@@ -57,6 +57,7 @@ else
   printf 'missing\n' >> "\$STUB_VIS_LOG"
 fi
 prompt="\$(cat)"
+printf '%s\n' "\$prompt" > "$TMP/claude.prompt"
 printf '%s\n' "\$prompt" | sed -n 's/^TARGET DOC (absolute path): //p' | head -n 1 \
   >> "\$STUB_DOC_LOG"
 artifact_id="\$(printf '%s\n' "\$prompt" | sed -n 's/^ARTIFACT ID: //p' | head -n 1)"
@@ -171,6 +172,9 @@ fi
 [ "$(sort -u "$TMP/doc.log")" = "$TMP/repoB/docs/design.md" ] \
     && ok "prompt carries the canonicalized absolute TARGET DOC" \
     || bad "TARGET DOC was not canonicalized: $(sort -u "$TMP/doc.log" | tr '\n' ' ')"
+grep -Fq 'round_1_codex.json#<prior finding_id>' "$TMP/claude.prompt" \
+    && ok "prompt binds source_ref to the original prior synthesis filename and finding ID" \
+    || bad "prompt lacks the prior synthesis filename and finding ID format"
 [ -f "$TMP/repoB/state/round_2_claude.json" ] \
     && [ -f "$TMP/repoB/state/round_2_claude.meta.json" ] \
     && ok "artifacts published to the canonical repo B out-prefix" \

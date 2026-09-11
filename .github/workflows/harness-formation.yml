@@ -9,6 +9,15 @@ on:
       - "plugins/harness-magi-codex/scripts/magi_classify_failure.py"
       - "plugins/harness-magi-codex/scripts/magi_fanout_codex.sh"
       - "plugins/harness-magi-codex/scripts/magi_xfamily.sh"
+      - "plugins/harness-magi-codex/scripts/magi_verify_xfamily_artifacts.py"
+      - "plugins/harness-magi-codex/scripts/magi_synthesize.py"
+      - "plugins/harness-magi-codex/scripts/magi_plateau_gate.sh"
+      - "plugins/harness-magi-codex/scripts/magi_verify_round.py"
+      - "plugins/harness-magi-codex/scripts/magi_protocol.py"
+      - "plugins/harness-magi-codex/tests/test_xfamily_publication.py"
+      - "plugins/harness-magi-codex/tests/test_synthesize.py"
+      - "plugins/harness-magi-codex/tests/test_plateau_gate.sh"
+      - "plugins/harness-magi-codex/tests/test_grok_provider.sh"
       - "plugins/harness-magi-codex/tests/test_claude_provider.sh"
       - "plugins/harness-magi/tests/test_dual_magi_freerange.py"
       - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
@@ -114,6 +123,15 @@ on:
       - "plugins/harness-magi-codex/scripts/magi_classify_failure.py"
       - "plugins/harness-magi-codex/scripts/magi_fanout_codex.sh"
       - "plugins/harness-magi-codex/scripts/magi_xfamily.sh"
+      - "plugins/harness-magi-codex/scripts/magi_verify_xfamily_artifacts.py"
+      - "plugins/harness-magi-codex/scripts/magi_synthesize.py"
+      - "plugins/harness-magi-codex/scripts/magi_plateau_gate.sh"
+      - "plugins/harness-magi-codex/scripts/magi_verify_round.py"
+      - "plugins/harness-magi-codex/scripts/magi_protocol.py"
+      - "plugins/harness-magi-codex/tests/test_xfamily_publication.py"
+      - "plugins/harness-magi-codex/tests/test_synthesize.py"
+      - "plugins/harness-magi-codex/tests/test_plateau_gate.sh"
+      - "plugins/harness-magi-codex/tests/test_grok_provider.sh"
       - "plugins/harness-magi-codex/tests/test_claude_provider.sh"
       - "plugins/harness-magi/tests/test_dual_magi_freerange.py"
       - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
@@ -216,6 +234,18 @@ permissions:
   contents: read
 
 jobs:
+  publication:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install jsonschema
+      - name: Verify publication, synthesis and G8 without live providers
+        run: |
+          python3 plugins/harness-magi-codex/tests/test_xfamily_publication.py
+          python3 plugins/harness-magi-codex/tests/test_synthesize.py
+          bash plugins/harness-magi-codex/tests/test_plateau_gate.sh
+          bash plugins/harness-magi-codex/tests/test_grok_provider.sh
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
