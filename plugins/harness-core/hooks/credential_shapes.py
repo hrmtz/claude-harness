@@ -24,10 +24,10 @@ def _rule(kind: str, needle: str, expression: str):
 
 
 _RULES = (
-    _rule("anthropic-key", "sk-ant-", r"sk-ant-[A-Za-z0-9_-]{20,}"),
-    _rule("openrouter-key", "sk-or-", r"sk-or-[A-Za-z0-9_-]{20,}"),
-    _rule("openai-proj-key", "sk-proj-", r"sk-proj-[A-Za-z0-9_-]{20,}"),
-    _rule("openai-key", "sk-", r"sk-[A-Za-z0-9]{32,}"),
+    _rule("anthropic-key", "sk-ant-", r"(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}"),
+    _rule("openrouter-key", "sk-or-", r"(?<![A-Za-z0-9])sk-or-[A-Za-z0-9_-]{20,}"),
+    _rule("openai-proj-key", "sk-proj-", r"(?<![A-Za-z0-9])sk-proj-[A-Za-z0-9_-]{20,}"),
+    _rule("openai-key", "sk-", r"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{32,}"),
     _rule("google-key", "AIza", r"AIza[A-Za-z0-9_-]{35}"),
     _rule("github-finegrained", "github_pat_", r"github_pat_[A-Za-z0-9_]{50,}"),
     _rule("github-refresh", "ghr_", r"ghr_[A-Za-z0-9]{36,}"),
@@ -45,10 +45,10 @@ _RULES = (
     _rule("jwt", "eyJ", r"eyJ[A-Za-z0-9_=-]{10,}\.(?:eyJ[A-Za-z0-9_=-]{10,}|[A-Za-z0-9_-]{20,})\.[A-Za-z0-9_=-]{10,}"),
     _rule("discord-webhook", "/api/webhooks/", r"https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/\d+/(?P<value>[A-Za-z0-9_-]{40,})"),
     _rule("discord-bot", ".", r"\b[MNO][A-Za-z0-9_-]{22,27}\.[A-Za-z0-9_-]{6}\.[A-Za-z0-9_-]{27,}"),
-    _rule("telegram-bot", ":", r"(?<!\d)\d{6,12}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])"),
-    _rule("private-key-block", "PRIVATE KEY-----", r"-----BEGIN (?P<type>(?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?)PRIVATE KEY-----[\s\S]*?-----END (?P=type)PRIVATE KEY-----"),
-    _rule("bearer-token", "", r"(?i:\bbearer)[ \t]+(?P<value>[A-Za-z0-9_.+/=-]{20,})"),
-    _rule("url-creds", "://", r"(?i:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|ftp|libsql)://[^:/@\s<>]+:(?P<value>[^@\s<>]+)@"),
+    _rule("telegram-bot", ":", r"(?<!\w)\d{6,12}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])"),
+    _rule("private-key-block", "PRIVATE KEY-----", r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"),
+    _rule("bearer-token", "", r"(?i:bearer)\s+(?P<value>[A-Za-z0-9_.+/=-]{20,})"),
+    _rule("url-creds", "://", r"(?i:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|ftp|libsql)://[^:/@\s<>]+:(?P<value>[^@\s]+)@"),
     _rule("url-creds-path", "", r"(?i:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp|libsql)[-:_]{2,3}[^:/@\s<>]+:(?P<value>[^@/\s<>]+)@"),
 )
 _ASSIGN_KINDS = ("env-secret-assign", "hex-secret-assign", "line-channel-assign",
@@ -57,14 +57,25 @@ KINDS = tuple(kind for kind, _, _ in _RULES) + _ASSIGN_KINDS
 # Match a whole identifier once, including prefixes/suffixes and optional
 # quotes around keys in JSON/YAML. A word boundary avoids quadratic retries
 # on long opaque strings (logs routinely contain base64-encoded attachments).
-_ASSIGN = re.compile(r"""\b([a-zA-Z_][a-zA-Z0-9_-]*)(?:\\?["'])?[ \t]*[=:][ \t]*""", re.ASCII)
-_VALUE = re.compile(r"""[^\s'"`;<>]+""")
-_VARIABLE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})")
+_ASSIGN = re.compile(r"""(?<![a-zA-Z0-9_-])([a-zA-Z_][a-zA-Z0-9_-]*)(?:\\?["'])?\s*[=:]\s*""", re.ASCII)
+# Allow commas inside a value, stopping before a comma-delimited next assignment.
+_VALUE_PART = r"""[^\s\x27";<>,`]"""
+_VALUE = re.compile(_VALUE_PART + r"*(?:,(?![\w-]+[=:])" + _VALUE_PART + r"*)*", re.ASCII)
+_PASSWORD_VALUE = re.compile(r"""[^\s\x27"]+""")
+_REFERENCE = re.compile(
+    r"\$(?:\{|[A-Za-z_]\w*$)|(?:process\.env|os\.(?:environ|getenv)|getenv)\b"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(|[a-z][a-z0-9+.-]*://|ENC\[|(?:\.\.?/|~/|[A-Za-z]:[\\/])|/(?:[\w.-]+/)+"
+)
+_METADATA = re.compile(
+    r"(?:tokenizer(?:[_-].*)?|(?:total|input|output|cached|completion|prompt)_tokens"
+    r"|.*(?:_path|_file|_name)|secretname|token[_-]type)$", re.I | re.ASCII
+)
 _GENERIC = re.compile(r"token|secret|passw(?:or)?d|api[_-]?key|private[_-]?key|access[_-]?key", re.I | re.ASCII)
-_LEGACY = re.compile(r"^[A-Z_]*(?:KEY|CREDENTIAL|PWD|AUTH|CERT|PRIVATE)[A-Z_]*$")
+_LEGACY_LABEL = re.compile(r"[A-Z_]+")
+_LEGACY_WORDS = ("KEY", "CREDENTIAL", "PWD", "AUTH", "CERT", "PRIVATE")
 _LINE = re.compile(r"(?:line[_-]?)?channel[_-]?(?:access[_-]?token|secret)$", re.I | re.ASCII)
 _HEX = re.compile(r"[a-fA-F0-9]{32,}")
-_PLACEHOLDER = re.compile(r"(?i:your[_-].*[_-]here|x{4,}|changeme|placeholder|dummy|example|test-token)")
+_PLACEHOLDER = re.compile(r"(?i:your[_-].*[_-]here|x{4,}|\*{4,}|replace[_-]?me|changeme|placeholder|dummy|example|test-token)")
 _ASSIGN_WORDS = ("token", "secret", "passw", "key", "credential", "pwd", "auth", "cert", "private")
 
 
@@ -90,11 +101,17 @@ def _quoted_end(text: str, start: int, quote: str, escaped: bool) -> int:
 
 
 def _assignment_hits(text: str) -> Iterator[Hit]:
-    for match in _ASSIGN.finditer(text):
+    cursor = 0
+    while match := _ASSIGN.search(text, cursor):
+        cursor = match.end()
         label = match[1]
         lower = label.lower()
         is_hex_key = lower in {"key", "token", "secret", "password"}
-        if lower == "nopasswd" or not (is_hex_key or _GENERIC.search(label) or _LEGACY.fullmatch(label) or lower.endswith("pwd")):
+        legacy = _LEGACY_LABEL.fullmatch(label) and any(w in label for w in _LEGACY_WORDS)
+        if (lower == "nopasswd" or _METADATA.fullmatch(label)
+                or not (is_hex_key or _GENERIC.search(label) or legacy or lower.endswith("pwd"))):
+            continue
+        if match.start() and text[match.start() - 1] == "/":
             continue
         start = match.end()
         if start == len(text):
@@ -105,13 +122,17 @@ def _assignment_hits(text: str) -> Iterator[Hit]:
             start += 1 + int(escaped)
             end = _quoted_end(text, start, quote, escaped)
         else:
-            value = _VALUE.match(text, start)
+            pattern = _PASSWORD_VALUE if lower.endswith(("password", "passwd", "pwd")) else _VALUE
+            value = pattern.match(text, start)
             if value is None:
                 continue
             end = value.end()
+        # Consume the parsed scalar once, even when it contains many embedded
+        # assignment delimiters. Rescanning its suffix at each label is quadratic.
+        cursor = max(cursor, end)
         value = text[start:end]
         if (value.startswith(("[REDACTED", "<REDACTED")) or
-                _PLACEHOLDER.fullmatch(value) or _VARIABLE.fullmatch(value)):
+                _PLACEHOLDER.fullmatch(value) or _REFERENCE.match(value)):
             continue
         if is_hex_key and quote not in "\"'":
             # Prose punctuation after a digest is outside the scalar.
@@ -127,9 +148,14 @@ def _assignment_hits(text: str) -> Iterator[Hit]:
             kind = "password-assign"
         elif lower.replace("-", "").replace("_", "") in {"apikey", "secretkey", "accesstoken", "authtoken"}:
             kind = "api-key-assign"
-        elif _GENERIC.search(label) or _LEGACY.fullmatch(label):
+        elif _GENERIC.search(label) or legacy:
             kind = "env-secret-assign"
         else:
+            continue
+        # Retain short mixed-character passwords from env exports. Bare words
+        # after a colon are usually type annotations or prose, e.g. password: string.
+        if (kind == "password-assign" and len(value) < 16 and value.rstrip(";,").isalpha()
+                and quote not in "\"'" and ":" in text[match.start():match.end()]):
             continue
         if len(value) >= (6 if kind == "password-assign" else 16):
             yield Hit(kind, match.start(), end, start, end)
@@ -151,6 +177,8 @@ def iter_hits(text: str | None) -> Iterator[Hit]:
         for match in pattern.finditer(text):
             start, end = match.span("value") if "value" in pattern.groupindex else match.span()
             value = text[start:end]
+            if kind == "aws-akid" and value == "AKIA" + "IOSFODNN7EXAMPLE":
+                continue
             if value.startswith(("[REDACTED", "<REDACTED")) or _PLACEHOLDER.fullmatch(value):
                 continue
             hits.append(Hit(kind, match.start(), match.end(), start, end))
