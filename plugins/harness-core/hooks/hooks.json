@@ -168,7 +168,7 @@
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Read|Grep|Glob|Edit|MultiEdit|Write|NotebookRead|NotebookEdit|BashOutput|Task|Agent|WebFetch|WebSearch|mcp__.*",
         "hooks": [
           {
             "type": "command",
