@@ -33,6 +33,21 @@ class CatalogControls(unittest.TestCase):
             with self.subTest(label=line.split()[0][:18]):
                 self.assertFalse(list(iter_hits(line)), "unexpected credential match")
 
+    def test_cli_values_and_yaml_child_keys(self):
+        secret = "rV3k" * 7
+        for option in ("--password", "--token", "--api-key"):
+            for separator in ("=", " "):
+                prefix = "tool " + option + separator
+                out = scrub_text(prefix + secret)
+                self.assertTrue(out.startswith(prefix))
+                self.assertNotIn(secret, out)
+                self.assertEqual(scrub_text(out), out)
+        yaml = "secrets:\\n  a_long_settings_field: a public value"
+        self.assertEqual(scrub_text(yaml), yaml)
+        nested = "secrets:\\n  SERVICE_SECRET_TOKEN: " + secret
+        self.assertTrue(scrub_text(nested).startswith("secrets:\\n  SERVICE_SECRET_TOKEN: "))
+        self.assertNotIn(secret, scrub_text(nested))
+
     def test_linear_dense_assignments(self):
         sensitive = "rV3k" * 6
         for fragment in ("secret=", "api_key:"):

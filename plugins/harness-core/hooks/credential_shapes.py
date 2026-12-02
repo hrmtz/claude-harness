@@ -57,19 +57,26 @@ KINDS = tuple(kind for kind, _, _ in _RULES) + _ASSIGN_KINDS
 # Match a whole identifier once, including prefixes/suffixes and optional
 # quotes around keys in JSON/YAML. A word boundary avoids quadratic retries
 # on long opaque strings (logs routinely contain base64-encoded attachments).
-_ASSIGN = re.compile(r"""(?<![a-zA-Z0-9_-])([a-zA-Z_][a-zA-Z0-9_-]*)(?:\\?["'])?\s*[=:]\s*""", re.ASCII)
+_ASSIGN = re.compile(
+    r"""(?<![\w-])(?P<option>--?)?(?P<label>[a-zA-Z_][\w-]*)(?:\\?["'])?"""
+    r"""(?:\s*[=:]\s*|(?(option)[ \t]+|(?!)))""", re.ASCII
+)
+_YAML_CHILD = re.compile(r"""(?:[\w.-]+|"[^"\r\n]+"|'[^'\r\n]+')[ \t]*:(?:\s|$)""", re.ASCII)
+_MYSQL_COMMAND = re.compile(r"\bmysql(?:dump)?(?=[ \t])[^;&|\r\n]*")
+_MYSQL_SHORT = re.compile(r"""[ \t]-p["']?(?P<value>[^\s'";|&]{6,})""")
 # Allow commas inside a value, stopping before a comma-delimited next assignment.
 _VALUE_PART = r"""[^\s\x27";<>,`]"""
 _VALUE = re.compile(_VALUE_PART + r"*(?:,(?![\w-]+[=:])" + _VALUE_PART + r"*)*", re.ASCII)
 _PASSWORD_VALUE = re.compile(r"""[^\s\x27"]+""")
-_REFERENCE = re.compile(
-    r"\$(?:\{|[A-Za-z_]\w*$)|(?:process\.env|os\.(?:environ|getenv)|getenv)\b"
-    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\(|[a-z][a-z0-9+.-]*://|ENC\[|(?:\.\.?/|~/|[A-Za-z]:[\\/])|/(?:[\w.-]+/)+"
+_VARIABLE = re.compile(r"\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*(?::[-+?=][^}]*)?\})")
+_CODE = re.compile(
+    r"(?:process\.env\.[A-Za-z_]\w*|(?:os\.(?:environ|getenv)|process\.env)(?:\[[^\]]*\]?)?"
+    r"|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\([^()\n]*\))"
 )
-_METADATA = re.compile(
-    r"(?:tokenizer(?:[_-].*)?|(?:total|input|output|cached|completion|prompt)_tokens"
-    r"|.*(?:_path|_file|_name)|secretname|token[_-]type)$", re.I | re.ASCII
-)
+_PATH = re.compile(r"(?:\.{0,2}/|~/|[A-Za-z]:[\\/])[^\s]+")
+_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s]+")
+_PUBLIC_LABEL = re.compile(r"(?:tokenizer|(?:total|input|output|cached|completion|prompt)_tokens)$", re.I)
+_TYPE_WORDS = {"string", "str", "bool", "boolean", "none", "null", "undefined", "assistant"}
 _GENERIC = re.compile(r"token|secret|passw(?:or)?d|api[_-]?key|private[_-]?key|access[_-]?key", re.I | re.ASCII)
 _LEGACY_LABEL = re.compile(r"[A-Z_]+")
 _LEGACY_WORDS = ("KEY", "CREDENTIAL", "PWD", "AUTH", "CERT", "PRIVATE")
@@ -104,16 +111,18 @@ def _assignment_hits(text: str) -> Iterator[Hit]:
     cursor = 0
     while match := _ASSIGN.search(text, cursor):
         cursor = match.end()
-        label = match[1]
+        label = match["label"]
         lower = label.lower()
         is_hex_key = lower in {"key", "token", "secret", "password"}
         legacy = _LEGACY_LABEL.fullmatch(label) and any(w in label for w in _LEGACY_WORDS)
-        if (lower == "nopasswd" or _METADATA.fullmatch(label)
+        if (lower == "nopasswd" or _PUBLIC_LABEL.fullmatch(label)
                 or not (is_hex_key or _GENERIC.search(label) or legacy or lower.endswith("pwd"))):
             continue
-        if match.start() and text[match.start() - 1] == "/":
+        if text[max(0, match.start() - 5):match.start()] == "/etc/" and lower == "passwd":
             continue
         start = match.end()
+        if ("\n" in match[0] or "\r" in match[0]) and _YAML_CHILD.match(text, start):
+            continue
         if start == len(text):
             continue
         escaped = text.startswith(('\\"', "\\'"), start)
@@ -131,8 +140,17 @@ def _assignment_hits(text: str) -> Iterator[Hit]:
         # assignment delimiters. Rescanning its suffix at each label is quadratic.
         cursor = max(cursor, end)
         value = text[start:end]
-        if (value.startswith(("[REDACTED", "<REDACTED")) or
-                _PLACEHOLDER.fullmatch(value) or _REFERENCE.match(value)):
+        if (value.startswith(("[REDACTED", "<REDACTED", "ENC[")) or
+                _PLACEHOLDER.fullmatch(value) or _VARIABLE.fullmatch(value)):
+            continue
+        # A reference or type is context, not the contents of the referenced secret.
+        # Only discard complete expressions; a substitution prefix can be part of a password.
+        public_field = lower.endswith(("_path", "_file", "_url", "_endpoint"))
+        if public_field and (_PATH.fullmatch(value) or _URL.fullmatch(value)):
+            continue
+        if (lower.endswith("_name") or lower in {"secretname", "token_type"}) and re.fullmatch(r"[a-z]+(?:[-_][a-z]+)+", value):
+            continue
+        if quote not in "\"'" and _CODE.fullmatch(value.rstrip(";,")):
             continue
         if is_hex_key and quote not in "\"'":
             # Prose punctuation after a digest is outside the scalar.
@@ -154,7 +172,7 @@ def _assignment_hits(text: str) -> Iterator[Hit]:
             continue
         # Retain short mixed-character passwords from env exports. Bare words
         # after a colon are usually type annotations or prose, e.g. password: string.
-        if (kind == "password-assign" and len(value) < 16 and value.rstrip(";,").isalpha()
+        if (kind == "password-assign" and value.rstrip(";,").lower() in _TYPE_WORDS
                 and quote not in "\"'" and ":" in text[match.start():match.end()]):
             continue
         if len(value) >= (6 if kind == "password-assign" else 16):
@@ -182,7 +200,15 @@ def iter_hits(text: str | None) -> Iterator[Hit]:
             if value.startswith(("[REDACTED", "<REDACTED")) or _PLACEHOLDER.fullmatch(value):
                 continue
             hits.append(Hit(kind, match.start(), match.end(), start, end))
-    if ("=" in text or ":" in text) and any(word in folded for word in _ASSIGN_WORDS):
+    if "-p" in text and "mysql" in text:
+        for command in _MYSQL_COMMAND.finditer(text):
+            for opt in _MYSQL_SHORT.finditer(text, command.start(), command.end()):
+                start, end = opt.span("value")
+                value = text[start:end]
+                if value.startswith(("[REDACTED", "<REDACTED")) or _PLACEHOLDER.fullmatch(value) or _VARIABLE.fullmatch(value):
+                    continue
+                hits.append(Hit("password-assign", opt.start() + 1, end, start, end))
+    if ("=" in text or ":" in text or "-" in text) and any(word in folded for word in _ASSIGN_WORDS):
         hits.extend(_assignment_hits(text))
     # Providers precede assignments for equal spans. Merge partial overlaps
     # so a wider quoted assignment or multiline PEM can never leak a suffix.
