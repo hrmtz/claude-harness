@@ -151,6 +151,25 @@ class ShapeHookTest(unittest.TestCase):
         self.assertTrue(after["toolUseResult"]["stdout"] == expected)
         self.assertEqual(after["message"]["role"], "user")
 
+    def test_cli_secret_options_through_bash_and_mcp_results(self):
+        options = ("--password", "--token", "--api-key")
+        for tool in ("Bash", "mcp__local__run"):
+            for sep in ("=", " "):
+                tokens = [option + sep + ("aQ" + str(i)) * 9 for i, option in enumerate(options)]
+                stdout = "tool " + " ".join(tokens)
+                wanted = "tool " + " ".join(option + sep + "<REDACTED>" for option in options)
+                block = {"type": "tool_result", "tool_use_id": "current", "content": stdout + "\n"}
+                record = {"type": "user", "message": {"role": "user", "content": [block]},
+                          "toolUseResult": {"stdout": stdout}}
+                self.path.write_text(json.dumps(record) + "\n")
+                status = self.run_hook({"tool_name": tool, "tool_use_id": "current",
+                                        "tool_response": {"stdout": stdout + "\n"}})
+                after = json.loads(self.path.read_text())
+                with self.subTest(tool=tool, separator=sep):
+                    self.assertTrue(after["message"]["content"][0]["content"] == wanted + "\n")
+                    self.assertTrue(after["toolUseResult"]["stdout"] == wanted)
+                    self.assertTrue("safe to continue" in status)
+
     def test_claude_secondary_copy_bound_by_unique_result_id(self):
         value = "aQ2" * 10
         assignment = "API_TOKEN=" + value
