@@ -100,4 +100,7 @@ else
     ROTATION_STATUS="autorotation is disabled; set HARNESS_AUTOROTATE_SCRIPT to an audited runbook to enable SOURCE-TRUST-gated rotation"
 fi
 MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}."
+if [ "$(jq -r '.complete' <<<"$RESULT")" != true ]; then
+    MSG="Credential-shaped output detected. Some replacements were confirmed, but other output matches could not be located in the transcript. Review this tool output."
+fi
 emit_context "PostToolUse" "$MSG"

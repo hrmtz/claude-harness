@@ -440,6 +440,11 @@ def _redact_record(line, pattern, replacements, *, plain):
             return _replace_matches(line, pattern, replacements)
         return line, 0
 
+    return rewrite_json_strings(line, lambda value: _replace_matches(value, pattern, replacements))
+
+
+def rewrite_json_strings(line, edit):
+    """Preserve untouched JSON tokens, including the spelling of numbers and escapes."""
     chunks = []
     pos = 0
     count = 0
@@ -453,7 +458,7 @@ def _redact_record(line, pattern, replacements, *, plain):
         if tail < len(line) and line[tail] == ':':
             chunks.append(line[quote:end])
         else:
-            cleaned, n = _replace_matches(value, pattern, replacements)
+            cleaned, n = edit(value)
             if n:
                 encoded = json.dumps(cleaned, ensure_ascii=False)
                 chunks.append(encoded.encode("utf-8", "backslashreplace").decode("utf-8"))
@@ -473,6 +478,15 @@ def redact_transcript(transcript_path: Path, replacements: dict[str, str], *, pl
     # overlapping one or change a marker emitted by an earlier replacement.
     ordered = sorted(replacements, key=len, reverse=True)
     pattern = re.compile("|".join(map(re.escape, ordered)))
+    def edit(line, short):
+        markers = dict.fromkeys(ordered, "*") if short else replacements
+        return _redact_record(line, pattern, markers, plain=plain)
+
+    return patch_transcript_records(transcript_path, edit)
+
+
+def patch_transcript_records(transcript_path, edit):
+    """The editor returns (line, count) and can use short markers to fit a record."""
     total = 0
     with transcript_path.open("r+b") as stream:
         fd = stream.fileno()
@@ -484,12 +498,12 @@ def redact_transcript(transcript_path: Path, replacements: dict[str, str], *, pl
             if not raw:
                 raise OSError("transcript truncated during scrub")
             line = raw.decode("utf-8", "surrogateescape")
-            cleaned, count = _redact_record(line, pattern, replacements, plain=plain)
+            cleaned, count = edit(line, False)
             if count:
                 data = cleaned.encode("utf-8", "surrogateescape")
                 if len(data) > len(raw):
                     # Very short DSNs can be smaller than their human-readable markers.
-                    cleaned, count = _redact_record(line, pattern, dict.fromkeys(ordered, "*"), plain=plain)
+                    cleaned, count = edit(line, True)
                     data = cleaned.encode("utf-8", "surrogateescape")
                 if len(data) > len(raw):
                     raise ValueError("redacted record exceeds its original size")

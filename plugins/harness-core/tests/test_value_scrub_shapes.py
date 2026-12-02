@@ -51,7 +51,7 @@ class ShapeHookTest(unittest.TestCase):
             "age": ("", "AGE-SECRET-KEY-1" + "92A" * 18),
             "stripe": ("", "sk_live_" + atom),
             "discord": ("", "M" + "A" * 23 + "." + "B" * 6 + "." + "c" * 32),
-            "telegram": ("", "12345678:" + "b2" * 17 + "a"),
+            "telegram": ("", "12345678:" + "AA" + "b2" * 16 + "a"),
             "line-secret": ("LINE_CHANNEL_SECRET=", "b17c" * 8),
             "line-access": ("CHANNEL_ACCESS_TOKEN=", atom + "/+="),
         }
@@ -130,12 +130,79 @@ class ShapeHookTest(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(capture.read_text(), expected)
 
+    def test_grep_binds_both_claude_result_copies_without_touching_other_records(self):
+        key = "SERVICE_TOKEN"
+        word = "ExampleAssistant" + "7" * 5
+        text = f"{key}={word}\nordinary prose {word}"
+        expected = f"{key}=<REDACTED>\nordinary prose {word}"
+        unrelated = {"type": "assistant", "message": {"role": "assistant", "content": text}}
+        wrong = {"type": "tool_result", "tool_use_id": "other", "content": text}
+        result = {"type": "tool_result", "tool_use_id": "active", "content": [{"type": "text", "text": text}]}
+        combined = {"type": "user", "message": {"role": "user", "content": [wrong, result]},
+                    "toolUseResult": {"stdout": text}}
+        self.path.write_text(json.dumps(unrelated) + "\n" + json.dumps(combined) + "\n")
+        status = self.run_hook({"tool_name": "Grep", "tool_use_id": "active",
+                                "tool_response": {"stdout": text}})
+        prior, after = map(json.loads, self.path.read_text().splitlines())
+        self.assertTrue("sanitized" in status)
+        self.assertTrue(prior == unrelated)
+        self.assertTrue(after["message"]["content"][0] == wrong)
+        self.assertTrue(after["message"]["content"][1]["content"][0]["text"] == expected)
+        self.assertTrue(after["toolUseResult"]["stdout"] == expected)
+        self.assertEqual(after["message"]["role"], "user")
+
+    def test_codex_decoded_and_json_encoded_structured_result(self):
+        key = "CLIENT_SECRET"
+        scalar = "pQ7" * 8 + '"quoted'
+        data = {key: scalar, "description": scalar}
+        result = {"type": "response_item", "payload": {"type": "function_call_output",
+                  "call_id": "active", "output": json.dumps(data)}}
+        prior = json.loads(json.dumps(result))
+        prior["payload"]["call_id"] = "other"
+        self.path.write_text(json.dumps(prior) + "\n" + json.dumps(result) + "\n")
+        self.run_hook({"tool_name": "Grep", "tool_use_id": "active", "tool_response": data})
+        old, after = map(json.loads, self.path.read_text().splitlines())
+        self.assertTrue(old == prior)
+        decoded = json.loads(after["payload"]["output"])
+        self.assertTrue(decoded[key] == "<REDACTED>")
+        self.assertTrue(decoded["description"] == scalar)
+        # Legacy adapters can persist a serialized response with no call identifier.
+        unbound = {"output": json.dumps(data), "unrelated": json.dumps(data)}
+        self.path.write_text(json.dumps(unbound) + "\n")
+        self.run_hook({"tool_name": "Grep", "tool_response": data})
+        flat = json.loads(self.path.read_text())
+        self.assertTrue(json.loads(flat["output"])[key] == "<REDACTED>")
+        self.assertTrue(flat["unrelated"] == unbound["unrelated"])
+
+    def test_partial_result_binding_warns(self):
+        prefix = "SERVICE_TOKEN="
+        present, absent = "ab1C" * 7, "bc2D" * 7
+        result = {"type": "tool_result", "tool_use_id": "g", "content": prefix + present}
+        self.path.write_text(json.dumps(result) + "\n")
+        status = self.run_hook({"tool_name": "Grep", "tool_use_id": "g",
+                                "tool_response": {"stdout": prefix + present + "\n" + prefix + absent}})
+        self.assertTrue("could not be located" in status and "safe to continue" not in status)
+        self.assertTrue(json.loads(self.path.read_text())["content"] == prefix + "<REDACTED>")
+
+    def test_dictionary_word_in_webfetch_cannot_rewrite_transcript_schema(self):
+        note = {"type": "assistant", "message": {"role": "assistant", "content": "string"}}
+        output = "login form: password: assistant\npassword: string;"
+        # These controls checked both catalog rejection and result isolation.
+        result = {"type": "tool_result", "tool_use_id": "w", "content": output}
+        self.path.write_text(json.dumps(note) + "\n" + json.dumps(result) + "\n")
+        status = self.run_hook({"tool_name": "WebFetch", "tool_use_id": "w",
+                                "tool_response": {"content": output}})
+        before, after = map(json.loads, self.path.read_text().splitlines())
+        self.assertTrue(before == note and after == result)
+        self.assertEqual(status, "")
+
     def test_positive_control_for_hook_registration(self):
         post = json.loads((HOOKS / "hooks.json").read_text())["hooks"]["PostToolUse"]
         matchers = [group["matcher"] for group in post for hook in group["hooks"]
                     if "hooks/credential_value_scrub.sh" in hook["command"]]
         self.assertEqual(len(matchers), 1)
-        for name in ("Bash", "Read", "Edit", "Write", "mcp__local__read"):
+        for name in ("Bash", "Read", "Grep", "Glob", "Edit", "MultiEdit", "Write",
+                     "NotebookRead", "NotebookEdit", "BashOutput", "WebSearch", "mcp__local__read"):
             self.assertIsNotNone(re.fullmatch(matchers[0], name), name)
 
 
