@@ -68,9 +68,12 @@ def result_regions(record, call_id, grok, containers):
     """Only tool result subtrees are eligible. Without an ID require exact event data."""
     regions = {}
 
+    def reference(node):
+        return (node.get("tool_use_id") or node.get("call_id") or node.get("tool_call_id")
+                or node.get("toolCallId") or node.get("toolUseId"))
+
     def result(path, node):
-        ref = (node.get("tool_use_id") or node.get("call_id") or node.get("tool_call_id")
-               or node.get("toolCallId") or node.get("toolUseId"))
+        ref = reference(node)
         if call_id and ref and ref != call_id:
             return
         mode = "bound" if call_id and ref == call_id else "exact"
@@ -96,12 +99,15 @@ def result_regions(record, call_id, grok, containers):
         return regions
     content = message.get("content") if isinstance(message, dict) else None
     if isinstance(content, list):
+        all_current = bool(call_id)
         for index, block in enumerate(content):
             if isinstance(block, dict) and block.get("type") == "tool_result":
                 result(parent + ("content", index), block)
+                all_current = all_current and reference(block) == call_id
         if regions and "toolUseResult" in record:
-            # Claude can persist a second copy beside message.content.
-            regions[("toolUseResult",)] = "exact"
+            # Claude persists this copy without a call ID. Formatting may differ
+            # when there is one owner. Mixed/unknown owners require exact data.
+            regions[("toolUseResult",)] = "bound" if all_current else "exact"
     if regions or parent or record.get("role") in {"user", "assistant", "system"}:
         return regions
     if record.get("type") in {"assistant", "user", "turn.prompt", "context.append_message"}:
@@ -124,6 +130,7 @@ def scrub_event(event, transcript):
     kinds = set()
     values = set()
     confirmed = set()
+    unresolved_copy = False
     for name in ("tool_response", "tool_output", "toolResponse", "toolOutput"):
         response = event.get(name)
         if isinstance(response, (list, dict)):
@@ -198,6 +205,7 @@ def scrub_event(event, transcript):
             return any(decoded == value for value in containers)
 
         def plan(node, path=(), key=None, mode=None):
+            nonlocal unresolved_copy
             mode = regions.get(path, mode)
             if isinstance(node, dict):
                 for name, child in node.items():
@@ -206,14 +214,17 @@ def scrub_event(event, transcript):
                 for index, child in enumerate(node):
                     yield from plan(child, path + (index,), key, mode)
             elif isinstance(node, str):
+                cleaned, count = node, 0
                 if mode and (key, node) in fields:
                     confirmed.add(node)
-                    yield node, "*" if short else fields[key, node], 1
+                    cleaned, count = "*" if short else fields[key, node], 1
                 elif mode and key not in _METADATA and (mode == "bound" or exact_output(node)):
                     cleaned, count = edit_text(node, short)
-                    yield node, cleaned, count
-                else:
-                    yield node, node, 0
+                if mode and path[:1] == ("toolUseResult",) and needles.search(cleaned):
+                    # A match in message.content cannot vouch for a separate
+                    # result copy that still contains a source value.
+                    unresolved_copy = True
+                yield node, cleaned, count
 
         edits = iter(plan(record))
 
@@ -228,7 +239,7 @@ def scrub_event(event, transcript):
     count = patch_transcript_records(transcript, edit_line)
     label = str(transcript)
     label = "<redacted path>" if needles.search(label) else scrub_text(label)
-    return {"replaced": count, "kinds": sorted(kinds), "complete": values <= confirmed,
+    return {"replaced": count, "kinds": sorted(kinds), "complete": values <= confirmed and not unresolved_copy,
             "roles": sorted({role for role, value in roles if value in confirmed and role not in values}),
             "transcript": label}
 

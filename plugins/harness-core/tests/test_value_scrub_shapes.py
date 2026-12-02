@@ -144,12 +144,35 @@ class ShapeHookTest(unittest.TestCase):
         status = self.run_hook({"tool_name": "Grep", "tool_use_id": "active",
                                 "tool_response": {"stdout": text}})
         prior, after = map(json.loads, self.path.read_text().splitlines())
-        self.assertTrue("sanitized" in status)
+        self.assertTrue("could not be located" in status and "safe to continue" not in status)
         self.assertTrue(prior == unrelated)
         self.assertTrue(after["message"]["content"][0] == wrong)
         self.assertTrue(after["message"]["content"][1]["content"][0]["text"] == expected)
         self.assertTrue(after["toolUseResult"]["stdout"] == expected)
         self.assertEqual(after["message"]["role"], "user")
+
+    def test_claude_secondary_copy_bound_by_unique_result_id(self):
+        value = "aQ2" * 10
+        assignment = "API_TOKEN=" + value
+        primary = {"type": "tool_result", "tool_use_id": "current", "content": assignment + "\n"}
+        for other_id in (None, "another"):
+            blocks = [primary]
+            if other_id:
+                blocks.append({"type": "tool_result", "tool_use_id": other_id, "content": "unchanged"})
+            record = {"type": "user", "message": {"role": "user", "content": blocks},
+                      "toolUseResult": {"stdout": "stored text: " + assignment}}
+            self.path.write_text(json.dumps(record) + "\n")
+            status = self.run_hook({"tool_name": "Grep", "tool_use_id": "current",
+                                    "tool_response": {"stdout": assignment + "\n"}})
+            after = json.loads(self.path.read_text())
+            self.assertTrue(value not in after["message"]["content"][0]["content"])
+            if other_id:
+                self.assertTrue(after["toolUseResult"] == record["toolUseResult"])
+                self.assertTrue("could not be located" in status and "safe to continue" not in status)
+            else:
+                self.assertTrue(after["toolUseResult"]["stdout"] == "stored text: API_TOKEN=<REDACTED>")
+                self.assertTrue("safe to continue" in status)
+        self.assertFalse(value in status)
 
     def test_codex_decoded_and_json_encoded_structured_result(self):
         key = "CLIENT_SECRET"
