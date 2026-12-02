@@ -168,7 +168,7 @@
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Read|Edit|Write|Task|Agent|WebFetch|mcp__.*",
         "hooks": [
           {
             "type": "command",

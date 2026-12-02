@@ -29,9 +29,8 @@ Revision rationale (= dual-magi round 1 findings consolidated):
               env-passed transcript_path + tool_output.
   - Melchior-4: blake3 fallback silent. FIX: hard preflight; manifest declares
               algorithm; mismatch → fail-safe + hook_log; never silent downgrade.
-  - Melchior-8: os.replace race. FIX: write to sibling tempfile in same dir,
-              os.replace; document that Claude's append fd may temporarily orphan
-              (rare, recoverable on next write since Claude opens by path).
+  - Melchior-8: preserve the producer's append fd by patching complete records at
+                fixed byte offsets, serializing concurrent scrubbers with flock.
   - Melchior-10: hash collision discards keys. FIX: dict[hmac] -> list[key_name].
   - Balthasar-1: P3 (millisecond literal) framing wrong. Doc-side fix.
   - Balthasar-4: stderr bypass. FIX: parse_tool_output (via lib.sh) emits all 4 fields.
@@ -63,6 +62,7 @@ Invariants:
 """
 
 from __future__ import annotations
+import fcntl
 import os, sys, json, re, datetime, time, hmac as _hmac, hashlib, traceback, subprocess, shutil
 from pathlib import Path
 from typing import Any
@@ -402,97 +402,127 @@ def scan_output(output_bytes: bytes,
 # ----------------------------------------------------------------------------
 # JSON-aware transcript redaction
 # ----------------------------------------------------------------------------
-def redact_string(s: str, literals: list[bytes]) -> tuple[str, int]:
-    """Replace each literal (decoded from bytes via utf-8) in s with GENERIC_REDACT_MARKER.
-    Returns (new_string, n_replacements)."""
-    n = 0
-    for lit in literals:
-        try:
-            needle = lit.decode("utf-8")
-        except UnicodeDecodeError:
-            # fall back: try latin-1 (round-trips arbitrary bytes); rare for credentials
-            needle = lit.decode("latin-1", errors="replace")
-        if needle and needle in s:
-            n += s.count(needle)
-            s = s.replace(needle, GENERIC_REDACT_MARKER)
-    return s, n
+def _replace_matches(text, pattern, replacements):
+    """Merge overlapping ranges so neither literal can leave an exposed suffix."""
+    match = pattern.search(text)
+    if not match:
+        return text, 0
+    chunks = []
+    pos = count = 0
+    while match:
+        start, end = match.span()
+        marker = replacements[match[0]]
+        match = pattern.search(text, start + 1)
+        while match and match.start() < end:
+            if match.end() > end:
+                end = match.end()
+                marker = replacements[match[0]]
+            match = pattern.search(text, match.start() + 1)
+        chunks.extend((text[pos:start], marker))
+        pos = end
+        count += 1
+    chunks.append(text[pos:])
+    return "".join(chunks), count
 
 
-def walk_and_redact(node: Any, literals: list[bytes]) -> tuple[Any, int]:
-    """Recursively walk JSON value, redacting in every string field."""
-    if isinstance(node, str):
-        new, n = redact_string(node, literals)
-        return new, n
-    if isinstance(node, list):
-        total = 0
-        out = []
-        for item in node:
-            new, n = walk_and_redact(item, literals)
-            out.append(new)
-            total += n
-        return out, total
-    if isinstance(node, dict):
-        total = 0
-        out = {}
-        for k, v in node.items():
-            new_v, n = walk_and_redact(v, literals)
-            out[k] = new_v
-            total += n
-        return out, total
-    return node, 0
+def _redact_record(line, pattern, replacements, *, plain):
+    """Keep the original JSON spelling outside changed string values."""
+    if line.endswith("\n") and "\\" not in line and not pattern.search(line):
+        return line, 0
+    try:
+        json.loads(line)
+    except (ValueError, RecursionError):
+        if not line.endswith("\n"):
+            # An append producer may still be writing this record. It is not
+            # safe to edit a partial JSON string or claim full coverage.
+            raise ValueError("incomplete trailing transcript record")
+        if plain:
+            return _replace_matches(line, pattern, replacements)
+        return line, 0
+
+    chunks = []
+    pos = 0
+    count = 0
+    while (quote := line.find('"', pos)) != -1:
+        value, end = json.decoder.scanstring(line, quote + 1)
+        chunks.append(line[pos:quote])
+        # Dictionary keys are part of the transcript schema.
+        tail = end
+        while tail < len(line) and line[tail].isspace():
+            tail += 1
+        if tail < len(line) and line[tail] == ':':
+            chunks.append(line[quote:end])
+        else:
+            cleaned, n = _replace_matches(value, pattern, replacements)
+            if n:
+                encoded = json.dumps(cleaned, ensure_ascii=False)
+                chunks.append(encoded.encode("utf-8", "backslashreplace").decode("utf-8"))
+            else:
+                chunks.append(line[quote:end])
+            count += n
+        pos = end
+    chunks.append(line[pos:])
+    return ''.join(chunks), count
+
+
+def redact_transcript(transcript_path: Path, replacements: dict[str, str], *, plain=False) -> int:
+    """Patch records at their original offsets. An append writer keeps its inode and tail."""
+    if not replacements:
+        return 0
+    # Single substitution pass: a short known literal cannot expose a longer
+    # overlapping one or change a marker emitted by an earlier replacement.
+    ordered = sorted(replacements, key=len, reverse=True)
+    pattern = re.compile("|".join(map(re.escape, ordered)))
+    total = 0
+    with transcript_path.open("r+b") as stream:
+        fd = stream.fileno()
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        size = os.fstat(fd).st_size
+        offset = 0
+        while offset < size:
+            raw = stream.readline(size - offset)
+            if not raw:
+                raise OSError("transcript truncated during scrub")
+            line = raw.decode("utf-8", "surrogateescape")
+            cleaned, count = _redact_record(line, pattern, replacements, plain=plain)
+            if count:
+                data = cleaned.encode("utf-8", "surrogateescape")
+                if len(data) > len(raw):
+                    # Very short DSNs can be smaller than their human-readable markers.
+                    cleaned, count = _redact_record(line, pattern, dict.fromkeys(ordered, "*"), plain=plain)
+                    data = cleaned.encode("utf-8", "surrogateescape")
+                if len(data) > len(raw):
+                    raise ValueError("redacted record exceeds its original size")
+                nl = b"\n" if raw.endswith(b"\n") else b""
+                if nl:
+                    data = data[:-1]
+                data = data.ljust(len(raw) - len(nl), b" ") + nl
+                written = 0
+                while written < len(data):
+                    n = os.pwrite(fd, data[written:], offset + written)
+                    if not n:
+                        raise OSError("short transcript write")
+                    written += n
+                total += count
+            offset += len(raw)
+    return total
 
 
 def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
-    """
-    Parse jsonl line-by-line as JSON, walk-redact, serialize back atomically.
-    Returns total replacement count.
-    """
-    if not literals:
-        return 0
+    """Redact known HMAC-matched literals from decoded JSON strings."""
+    replacements = {}
+    for literal in literals:
+        if literal:
+            try:
+                key = literal.decode("utf-8")
+            except UnicodeDecodeError:
+                key = literal.decode("latin-1")
+            replacements[key] = GENERIC_REDACT_MARKER
     try:
-        with open(transcript_path, "r", encoding="utf-8", errors="surrogateescape") as f:
-            raw_lines = f.readlines()
-    except OSError as e:
-        hook_log(f"transcript read error: {type(e).__name__}")
+        return redact_transcript(transcript_path, replacements)
+    except (OSError, ValueError) as exc:
+        hook_log(f"transcript rewrite error: {type(exc).__name__}")
         return 0
-
-    out_lines: list[str] = []
-    total_replaced = 0
-    for line in raw_lines:
-        stripped = line.rstrip("\n")
-        if not stripped:
-            out_lines.append(line)
-            continue
-        try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError:
-            # non-JSON line (rare); leave alone
-            out_lines.append(line)
-            continue
-        new_obj, n = walk_and_redact(obj, literals)
-        if n > 0:
-            new_line = json.dumps(new_obj, ensure_ascii=False, separators=(",", ":"))
-            out_lines.append(new_line + "\n")
-            total_replaced += n
-        else:
-            out_lines.append(line)
-
-    if total_replaced == 0:
-        return 0
-
-    tmp_path = transcript_path.with_suffix(transcript_path.suffix + ".scrub.tmp")
-    try:
-        with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.writelines(out_lines)
-        os.replace(tmp_path, transcript_path)
-    except OSError as e:
-        hook_log(f"transcript rewrite error: {type(e).__name__}")
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return 0
-    return total_replaced
 
 
 # ----------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Shared credential-shape catalog.
+# POSIX ERE prefilter for the backup and eradication utilities. Live transcript
+# and database redaction use credential_shapes.py.
 #
 # Consumers:
-#   - credential_value_scrub.sh redacts matched values from transcripts.
 #   - sanada_autobackup.sh refuses to create a second plaintext copy.
 #   - verify_credential_eradication.sh reports matching file paths, never values.
 #
