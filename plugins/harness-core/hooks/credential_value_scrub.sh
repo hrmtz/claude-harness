@@ -20,6 +20,18 @@ LEAK_DETECTED=0
 LEAK_SUMMARY=""
 LEAK_PG_ROLES=""   # roles parsed from leaked DSNs (usernames, NOT secrets) for autorotate
 
+# In-place ERE rewrite of the transcript, portable across GNU and BSD sed (#348).
+# `sed -i -E` is GNU-only: BSD sed takes `-E` as the -i backup suffix, so ERE is
+# off (nothing matches) and an unredacted copy is left at "$JSONL-E". The attached
+# suffix form works on both; the backup is the pre-scrub content, so remove it
+# whether or not sed succeeded.
+scrub_jsonl() {
+    sed -E -i.scrubbak "$1" "$JSONL"
+    local rc=$?
+    rm -f "$JSONL.scrubbak"
+    return $rc
+}
+
 for entry in "${PATTERNS[@]}"; do
     pattern="${entry%%|*}"
     replacement="${entry#*|}"
@@ -35,7 +47,7 @@ for entry in "${PATTERNS[@]}"; do
         fi
 
         # Sanitize active jsonl in place
-        sed -i -E "s|${pattern}|${replacement}|g" "$JSONL"
+        scrub_jsonl "s|${pattern}|${replacement}|g"
         LEAK_DETECTED=1
         # Log without exposing the value
         prefix=$(echo "$pattern" | head -c 30)
@@ -59,7 +71,7 @@ done
 # env 形式: KEY=value
 if echo "$OUTPUT" | grep -qE "${KEYWORD_PATTERN}=${VALUE_PATTERN}"; then
     if echo "$OUTPUT" | grep -oE "${KEYWORD_PATTERN}=${VALUE_PATTERN}" | grep -qvE "$ALLOWLIST_REGEX"; then
-        sed -i -E "s#(${KEYWORD_PATTERN})=(${VALUE_PATTERN})#\1=<REDACTED>#g" "$JSONL"
+        scrub_jsonl "s#(${KEYWORD_PATTERN})=(${VALUE_PATTERN})#\1=<REDACTED>#g"
         LEAK_DETECTED=1
         LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: keyword=value (env format)"
         hook_log "credential_value_scrub" "scrubbed keyword=value patterns in $JSONL"
@@ -69,7 +81,7 @@ fi
 # YAML 形式: KEY: "value" または KEY: 'value'
 if echo "$OUTPUT" | grep -qE "${KEYWORD_PATTERN}: [\"']${VALUE_PATTERN}"; then
     if echo "$OUTPUT" | grep -oE "${KEYWORD_PATTERN}: [\"']${VALUE_PATTERN}" | grep -qvE "$ALLOWLIST_REGEX"; then
-        sed -i -E "s#(${KEYWORD_PATTERN}: [\"'])(${VALUE_PATTERN})#\1<REDACTED>#g" "$JSONL"
+        scrub_jsonl "s#(${KEYWORD_PATTERN}: [\"'])(${VALUE_PATTERN})#\1<REDACTED>#g"
         LEAK_DETECTED=1
         LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: keyword: \"value\" (YAML format)"
         hook_log "credential_value_scrub" "scrubbed keyword: \"value\" patterns in $JSONL"

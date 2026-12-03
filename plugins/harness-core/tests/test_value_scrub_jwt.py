@@ -23,6 +23,8 @@ def run(jsonl_line):
                       "tool_input": {"command": "echo test"}})
     subprocess.run(["bash", HOOK], input=inp, capture_output=True, text=True,
                    env=dict(os.environ, HOME=home))
+    # #348: BSD `sed -i -E` left an unredacted copy (sess.jsonl-E) beside the transcript
+    assert os.listdir(tdir) == ["sess.jsonl"], os.listdir(tdir)
     return open(jp).read()
 
 
