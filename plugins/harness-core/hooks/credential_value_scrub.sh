@@ -22,14 +22,14 @@ LEAK_PG_ROLES=""   # roles parsed from leaked DSNs (usernames, NOT secrets) for 
 
 # In-place ERE rewrite of the transcript, portable across GNU and BSD sed (#348).
 # `sed -i -E` is GNU-only: BSD sed takes `-E` as the -i backup suffix, so ERE is
-# off (nothing matches) and an unredacted copy is left at "$JSONL-E". The attached
-# suffix form works on both; the backup is the pre-scrub content, so remove it
-# whether or not sed succeeded.
+# off (nothing matches) and an unredacted copy is left at "$JSONL-E". Use each
+# sed's no-backup form instead of a shared backup suffix: a backup would hold the
+# pre-scrub content, and on GNU it adds a second rename that can drop appends or,
+# if it fails, leave the backup as the only copy.
+if sed --version >/dev/null 2>&1; then SED_INPLACE=(-i); else SED_INPLACE=(-i ''); fi
+SCRUB_FAILED=0
 scrub_jsonl() {
-    sed -E -i.scrubbak "$1" "$JSONL"
-    local rc=$?
-    rm -f "$JSONL.scrubbak"
-    return $rc
+    sed -E "${SED_INPLACE[@]}" "$1" "$JSONL" || SCRUB_FAILED=1
 }
 
 for entry in "${PATTERNS[@]}"; do
@@ -158,6 +158,11 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
     else
         ROTATION_STATUS="autorotation is disabled; set HARNESS_AUTOROTATE_SCRIPT to an audited runbook to enable SOURCE-TRUST-gated rotation"
     fi
-    MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}."
+    if [ "$SCRUB_FAILED" -eq 1 ]; then
+        hook_log "credential_value_scrub" "in-place rewrite FAILED for $JSONL"
+        MSG="⚠️  credential leak detected but the in-place transcript rewrite FAILED: the value may still be in $JSONL. Stop and scrub it manually before continuing; ${INCIDENT_STATUS}. NOTE: ${ROTATION_STATUS}."
+    else
+        MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}."
+    fi
     emit_context "PostToolUse" "$MSG"
 fi
