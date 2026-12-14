@@ -86,6 +86,19 @@ class RenderKimiHooksTest(unittest.TestCase):
         self.assertEqual(removed_again, 0)
         self.assertEqual(second, new)
 
+    def test_migrates_pre_grep_matcher(self) -> None:
+        # #362 widened Read -> Read|Grep; an install with the old matcher is
+        # migrated, not left beside the new entry.
+        command = (
+            "export HARNESS_CHASSIS=kimi; bash "
+            "/canonical/plugins/harness-core/hooks/credential_file_read_guard.sh"
+        )
+        expected = [hook(command, matcher="Read|Grep")]
+        old = self.table(command, matcher="Read")
+        new, removed = MODULE.merge_config(old, expected)
+        self.assertEqual(removed, 1)
+        self.assertEqual(MODULE.verify_config(new, expected), [])
+
     def test_full_file_duplicate_is_drift(self) -> None:
         duplicate = self.table(
             "bash /old-worktree/plugins/harness-core/hooks/"

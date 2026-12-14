@@ -238,6 +238,13 @@ def merge_config(
     tomllib.loads(old)
     begin, end = _validate_markers(old)
     owned = {identity(hook) for hook in expected}
+    # #362 added Grep to three matchers; installs written before that carry the
+    # same hook under the old matcher and must be migrated, not duplicated.
+    for hook in expected:
+        matcher = hook.get("matcher")
+        if isinstance(matcher, str) and "Grep" in matcher.split("|"):
+            legacy = "|".join(m for m in matcher.split("|") if m != "Grep")
+            owned.add(identity({**hook, "matcher": legacy}))
     if begin is None:
         outside = old
         post = ""

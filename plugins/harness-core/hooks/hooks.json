@@ -111,7 +111,7 @@
         ]
       },
       {
-        "matcher": "Read",
+        "matcher": "Read|Grep",
         "hooks": [
           {
             "type": "command",
@@ -168,7 +168,7 @@
         ]
       },
       {
-        "matcher": "Bash",
+        "matcher": "Bash|Grep",
         "hooks": [
           {
             "type": "command",
@@ -178,7 +178,7 @@
         ]
       },
       {
-        "matcher": "Bash|Read|Edit|Write|Task|Agent|WebFetch|mcp__.*",
+        "matcher": "Bash|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.*",
         "hooks": [
           {
             "type": "command",

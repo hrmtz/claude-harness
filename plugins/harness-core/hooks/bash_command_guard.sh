@@ -1145,6 +1145,126 @@ for entry in "${PATTERNS_REASONS[@]}"; do
     fi
 done
 
+# ----------------------------------------
+# Issue #361 (audit 2026-08-03 #1): credential VALUES are matched on the raw
+# command, not SCRUBBED. The --body/--message/--title strip above exists so text
+# that DESCRIBES a pattern does not trip command-shape rules; a value-shaped
+# literal inside that text is still an outbound leak (gh/discord/git push it off
+# the machine before any PostToolUse scrub can run). Files handed over with
+# --body-file/--notes-file (any command), -F/--file (git commit/tag/notes and gh,
+# where they mean "message from file") and `@file` arguments of upload commands
+# (curl/wget/httpie/gh api) are read, bounded and text-only, and scanned too.
+# ponytail: `--body "$(cat f)"` is not followed.
+# Only the vendor/DSN/JWT shapes deny here; the generic KEY=<16+ chars> shape
+# stays a scrub-side rule because build ids like CACHE_KEY=linux-build-x match it.
+# ponytail: generic SECRET=<value> in a body still relies on the HMAC scrub.
+# Placeholders and regex source text are exempted by the catalog's allowlist.
+# ----------------------------------------
+source "$(dirname "$0")/credential_patterns.sh"
+RAW_SCAN="$CMD"
+while IFS= read -r _bf; do
+    _bf="${_bf/#\~/$HOME}"
+    [ -f "$_bf" ] || continue
+    head -c 1048576 -- "$_bf" 2>/dev/null | grep -Iq . || continue   # skip binary/empty
+    RAW_SCAN="$RAW_SCAN
+$(head -c 1048576 -- "$_bf" 2>/dev/null)"
+done < <(python3 - "$CMD" 2>/dev/null <<'PY'
+import re, shlex, sys
+# Per command segment, so `git status && grep -F p f` does not read f. The lexer
+# keeps quoted text whole, so `-m 'a; b'` is one token, not a segment boundary.
+OPS = {";", "&", "&&", "|", "||", "\n", ";;", "|&"}
+VALUE_OPTS = {"-m", "--message", "-e", "--regexp", "-t", "--title", "-b", "--body"}
+try:
+    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|\n")
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    all_toks = list(lex)
+except ValueError:
+    all_toks = sys.argv[1].split()
+segments, cur = [], []
+for t in all_toks:
+    if t in OPS or (t and set(t) <= set(";&|\n")):
+        segments.append(cur)
+        cur = []
+    else:
+        cur.append(t)
+segments.append(cur)
+for toks in segments:
+    words = list(toks)
+    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words.pop(0)  # leading VAR=value assignments only
+    if not words:
+        continue
+    head = words[0].rsplit("/", 1)[-1]
+    sub = words[1] if len(words) > 1 else ""
+    msg_file = (head == "git" and sub in ("commit", "tag", "notes")) or head == "gh"
+    upload = head in ("curl", "wget", "http", "https") or (head == "gh" and sub == "api")
+    if "--" in words:
+        words = words[:words.index("--")]  # after `--` nothing is an option
+    for i, t in enumerate(words):
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        prev = words[i - 1] if i else ""
+        if prev in VALUE_OPTS:
+            continue  # this token is the value of -m/-e/--title..., not a flag
+        for flag in (("--body-file", "--notes-file", "-F", "--file") if msg_file else ("--body-file", "--notes-file")):
+            if t == flag and nxt:
+                print(nxt)
+            elif t.startswith(flag + "="):
+                print(t.split("=", 1)[1])
+        # curl/wget/httpie read a file only for a leading @ (and not after
+        # --data-raw/--form-string); gh api only for -F/--field key=@file.
+        if upload and head != "gh" and t.startswith("@") and prev not in ("--data-raw", "--form-string"):
+            print(t[1:])
+        elif upload and head == "gh" and prev in ("-F", "--field") and "=@" in t:
+            print(t.split("=@", 1)[1])
+PY
+)
+if printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%%|*}") | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"; then
+    VIOLATION_FOUND=1
+    VIOLATION_MSGS="${VIOLATION_MSGS}- credential 値の形をした文字列が command 引数か本文ファイルに入っている。本文は伏字 (<REDACTED>) にし、値は sops exec-env で env 経由に\n"
+    hook_log "bash_command_guard" "matched credential value shape in raw command or body file (#361)"
+fi
+
+# ----------------------------------------
+# Issue #363 (audit 2026-08-03 #3): an innocently named symlink to a credential
+# file passes every basename rule. Resolve each existing path token and run
+# the Read guard's classifier on the target. Hardlinks are not covered here:
+# creating one needs `ln <credential-name>`, which the basename rules already deny.
+# ----------------------------------------
+_CLASSIFIER="$(dirname "$0")/credential_file_read_guard.sh"
+while IFS= read -r _target; do
+    [ -n "$_target" ] || continue
+    # ls/stat/test on the link itself read no content (same META_ALLOW as above)
+    [ "$META_ALLOW" -eq 1 ] && break
+    if bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1; then
+        VIOLATION_FOUND=1
+        VIOLATION_MSGS="${VIOLATION_MSGS}- symlink の先が credential file。リンク経由でも中身は読まない。key 名だけ要るなら件数か key 名一覧で確認\n"
+        hook_log "bash_command_guard" "symlink token resolves to credential file (#363)"
+        break
+    fi
+done < <(python3 - "$CMD" 2>/dev/null <<'PY'
+import os, re, shlex, sys
+NAME = re.compile(r"(^|/)(\.env(\.|$)|credentials\.|rclone\.conf$|\.netrc$)|\.aws/credentials$|\.cloudflared/[^/]*\.json$|\.(pem|key|p12|pfx)$")
+seen = set()
+try:
+    toks = shlex.split(sys.argv[1], posix=True)
+except ValueError:
+    toks = sys.argv[1].split()
+for t in toks[:500]:
+    t = os.path.expanduser(t.split("=", 1)[-1] if t.startswith("-") else t)
+    # Any existing path whose resolved form differs: the token itself or one of
+    # its parent directories is a symlink.
+    if t and os.path.lexists(t):
+        r = os.path.realpath(t)
+        # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do not
+        # spawn the classifier per token; it mirrors classify_credential_path.
+        if r != os.path.abspath(t) and NAME.search(r):
+            seen.add(r)
+for r in sorted(seen):
+    print(r)
+PY
+)
+
 if [ "$VIOLATION_FOUND" -eq 1 ]; then
     # Redirect via deny: action-only bullet list + retreat-counter close.
     # `printf -- '%b'` so VIOLATION_MSGS leading "- " isn't parsed as a flag,

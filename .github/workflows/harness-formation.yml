@@ -20,6 +20,7 @@ on:
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_credential_guard.sh"
+      - "plugins/harness-core/tests/test_audit0803_guard_holes.py"
       - "plugins/harness-core/hooks/identity_owner.sh"
       - "plugins/harness-core/hooks/tmux_self_name.sh"
       - "plugins/harness-core/hooks/codex_hippocampus_session_start.sh"
@@ -56,6 +57,7 @@ on:
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_credential_guard.sh"
+      - "plugins/harness-core/tests/test_audit0803_guard_holes.py"
       - "plugins/harness-core/hooks/identity_owner.sh"
       - "plugins/harness-core/hooks/tmux_self_name.sh"
       - "plugins/harness-core/hooks/codex_hippocampus_session_start.sh"
@@ -108,6 +110,8 @@ jobs:
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
         run: bash plugins/harness-core/tests/test_credential_guard.sh
+      - name: Test audit 2026-08-03 guard holes (#361-#363)
+        run: python3 plugins/harness-core/tests/test_audit0803_guard_holes.py
       - name: Test fabricated user-turn advisory
         run: python3 plugins/harness-core/tests/test_fabricated_user_turn_advisor.py
       - name: Test identity ownership core

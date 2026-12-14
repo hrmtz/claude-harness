@@ -101,7 +101,7 @@
       {
         "path": "harness-core/hooks/credential_file_read_guard.sh",
         "event": "PreToolUse",
-        "matcher": "Read"
+        "matcher": "Read|Grep"
       },
       {
         "path": "harness-core/hooks/credential_file_read_guard.sh",

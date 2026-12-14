@@ -93,7 +93,8 @@ if ! FILE_PATH=$(parse_tool_file_path_strict); then
   printf '%s\n' "credential read guard path parsing failed; refusing tool execution" >&2
   exit 2
 fi
-[ -z "$FILE_PATH" ] && exit 0
+# Grep may omit path (searches cwd); keep going so its glob is still checked.
+[ -z "$FILE_PATH" ] && FILE_PATH="."
 
 # MCP filesystem tools commonly use file:// URIs. URI schemes and hostnames are
 # case-insensitive. Decode only local file URIs; remote resources remain outside
@@ -132,6 +133,64 @@ fi
 
 classify_credential_path "$FILE_PATH"
 CLASSIFICATION=$?
+
+# Issue #363 (audit 2026-08-03 #3): the lexical name may be an alias. Classify the
+# resolved target too, so `notes.txt -> .env` (or a symlinked parent directory)
+# is refused like the direct path. The resolved path is never printed.
+if [ "$CLASSIFICATION" -eq 10 ] || [ "$CLASSIFICATION" -eq 11 ]; then
+  RESOLVED=$(python3 -c 'import os,sys; p=os.path.expanduser(sys.argv[1]); print(os.path.realpath(p) if os.path.lexists(p) else "")' "$FILE_PATH" 2>/dev/null)
+  if [ -n "$RESOLVED" ] && [ "$RESOLVED" != "$FILE_PATH" ]; then
+    classify_credential_path "$RESOLVED"
+    RC=$?
+    if [ "$RC" -eq 0 ]; then
+      CLASSIFICATION=0
+      REASON="$REASON (via symlink)"
+    fi
+  fi
+fi
+
+# Issue #362 (audit 2026-08-03 #2): Grep returns matching lines, so a glob that
+# selects credential files inside a directory is the same read as Read on them.
+# The glob is expanded ({a,b} alternatives), wildcard characters dropped, and the
+# result run through classify_credential_path, so `**/.env*` and `*.pem` deny
+# while `*.environment.ts` or `test_credentials.py` do not.
+# ponytail: a bare directory search still relies on ripgrep's hidden/ignored
+# skipping plus the PostToolUse scrubbers.
+if [ "$CLASSIFICATION" -ne 0 ]; then
+  GREP_GLOB=$(_hook_input | jq -r '.tool_input.glob // .toolInput.glob // empty' 2>/dev/null)
+  GLOB_HIT=1
+  if [ -n "$GREP_GLOB" ]; then
+    while IFS= read -r _cand; do
+      [ -n "$_cand" ] || continue
+      classify_credential_path "$_cand" && { GLOB_HIT=0; break; }
+    done < <(python3 - "$GREP_GLOB" <<'PY' 2>/dev/null
+import re, sys
+def expand(g):
+    m = re.search(r"\{([^{}]*)\}", g)
+    if not m:
+        return [g]
+    out = []
+    for alt in m.group(1).split(","):
+        out += expand(g[:m.start()] + alt + g[m.end():])
+    return out[:64]
+for g in expand(sys.argv[1]):
+    if g.startswith("!"):
+        continue  # ripgrep exclusion: selects nothing
+    g = re.sub(r"\[[!^][^\]]*\]", "x", g)           # negated class: neutral char
+    g = re.sub(r"\[([^\]])[^\]]*\]", r"\1", g)     # [12] matches one char
+    c = g.replace("?", "x").replace("*", "").strip("/")
+    if c:
+        print(c)
+PY
+)
+  fi
+  if [ "$GLOB_HIT" -eq 0 ]; then
+    CLASSIFICATION=0
+    REASON="credential file glob"
+    FILE_PATH="(Grep glob)"
+  fi
+fi
+
 case "$CLASSIFICATION" in
   0) ;;
   10|11) exit 0 ;;
