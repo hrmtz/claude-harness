@@ -66,6 +66,26 @@ present. Do not run `magi_autorun.py`: it is bound to Codex thread/Stop-hook sta
 continuation primitive. Resolve `RUNTIME` again in each separate Bash tool call; shell variables do
 not persist between Kimi tool invocations.
 
+## Finding verification
+
+Use the skill-level option `--verify-findings jev-verdict` to request this
+check. Never pass this option to runtime scripts.
+
+When explicitly approved, apply `jev-verdict` to each finding after steps 3
+and 6, including cross-family. Run
+`python3 "$RUNTIME/scripts/jev_verdict.py" --public-excerpts` with
+`TYPESAFE_API_KEY` in that process's environment only. Supply one JSON object
+on stdin. Only a factual `claim` (600 characters), `evidence` (800) and the
+cited `target` excerpt (1,600) may go to TypeSafe after scrubbing. For a long
+target, include a unique exact `quote` to select nearby lines. Exclude secrets,
+personal information, unpublished patient data and anything unsuitable for
+public disclosure. Keep uncertain cases local.
+
+Keep every finding. Record the result by artifact digest and `source_ref`
+in separate synthesis notes. Mark `UNSUPPORTED` **要再確認**. On `UNKNOWN` or
+unavailable verification, proceed with ordinary evidence review. Jev cannot
+edit artifacts, replace Claude/Grok or count toward cross-family plateau.
+
 ## One bounded campaign
 
 Fix one target document and state directory `${doc_dir}/.dual-magi/`. Number every provider phase

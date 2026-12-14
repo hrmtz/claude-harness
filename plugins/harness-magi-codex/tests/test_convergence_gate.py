@@ -299,8 +299,13 @@ class ConvergenceGateTest(unittest.TestCase):
                 "schemas/deja-review-slice0-manifest.schema.json",
                 "schemas/deja-review-slice0-record.schema.json",
                 "scripts/deja_review_slice0.py",
+                "scripts/jev_verdict.py",
                 "scripts/magi_deja_context.py",
             }.issubset(set(magi_protocol.RUNTIME_FILES))
+        )
+        self.assertIn(
+            "plugins/harness-magi/skills/dual-magi-review/adapters/jev-verdict.md",
+            magi_protocol.REPOSITORY_FILES,
         )
 
     def setUp(self) -> None:

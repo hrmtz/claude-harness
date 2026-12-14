@@ -184,6 +184,12 @@ as next-step scope; do not fix it opportunistically while the current job runs.
 [6] NEXT       update the epic with gate/test evidence; pick the next unblocked slice; back to [0].
 ```
 
+When explicitly requested, use [`jev-verdict` finding verification](../dual-magi-review/SKILL.md#finding-verification)
+at [2] and [4] for each reviewer, including cross-family. Send only public,
+scrubbed excerpts to TypeSafe. Mark `UNSUPPORTED` **要再確認** for the
+synthesizer. Keep all findings. Jev cannot replace Claude/Grok, change
+convergence decisions or count toward plateau.
+
 ## Gates that block the irreversible step
 
 Never cross these without the preceding review:

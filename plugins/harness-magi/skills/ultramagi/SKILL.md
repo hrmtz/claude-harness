@@ -246,6 +246,12 @@ edit lines within the block; do not promote a step to a heading or split the blo
 [6] NEXT       update the epic with gate/test evidence; pick the next unblocked slice; back to [0].
 ```
 
+When requested, apply [`jev-verdict` finding verification](../dual-magi-review/SKILL.md#finding-verification)
+at [2] and [4] for every reviewer, including cross-family. At [2b] preserve
+blinding and follow the judge's procedure. Only public, scrubbed excerpts may
+go to TypeSafe. Forward `UNSUPPORTED` as **要再確認** and keep all findings.
+Jev cannot replace the required Codex round or change plateau or launch limits.
+
 ## Plateau definition (when [2] stops) — severity-gated (v0.2.0)
 
 A design is at plateau ONLY when **all** hold:

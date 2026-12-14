@@ -71,6 +71,11 @@ as next-step scope; do not fix it opportunistically while the current job runs.
 8. Only after the implementation marker matches the current artifact, run final executable tests
    and inspect the final diff against both the design and implementation artifacts.
 
+When explicitly requested, apply [`jev-verdict`](../dual-magi-review/SKILL.md#finding-verification)
+to each design and implementation finding, including cross-family. Send only
+public, scrubbed excerpts to TypeSafe. Flag `UNSUPPORTED` **要再確認** and
+retain all findings. Jev cannot replace the cross-family reviewer or grant plateau.
+
 Preferred routing remains Claude design intent → Codex implementation/executable review → Claude
 adversarial review → Codex fixes/tests. Kimi may control or implement reversible work, but must not
 silently remove the Codex/Claude review gates. Kimi has no Codex autorun Stop hook; durable campaign

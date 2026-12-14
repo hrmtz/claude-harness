@@ -37,6 +37,12 @@ It preserves the existing mutation authority, review budget, and one-shot prefli
    invokes the deterministic evaluator, which reconstructs each prompt digest.
 5. Follow the emitted `PROCEED`, `PIVOT`, or `ABORT`. Preserve every
    `QUESTION` in `questions`; do not silently convert it into consensus.
+6. If explicitly requested, apply [`jev-verdict`](../dual-magi-review/SKILL.md#finding-verification)
+   after a valid decision. For each reviewer finding use a factual claim from
+   `summary`, an excerpt of `rationale` and the verified brief lines cited in
+   `evidence`. Send only public, scrubbed excerpts to TypeSafe. Mark
+   `UNSUPPORTED` **要再確認** in separate notes keyed by reviewer and finding ID.
+   Jev cannot change a question, veto or decision or count as another reviewer.
 
 ## Hard boundaries
 

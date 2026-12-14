@@ -48,6 +48,7 @@ scripts/
   magi_autorun.py             session-bound no-ack campaign controller
   magi_fanout_codex.sh        3 personas as parallel `codex exec` (sole author of their prompts)
   magi_synthesize.py          lossless, deterministic synthesis envelope
+  jev_verdict.py              optional advisory check of one public finding
   magi_xfamily.sh             provider-selectable adapter -> headless Claude or Grok
   magi_xfamily_claude.sh      backward-compatible Claude wrapper
   magi_campaign_guard.py      fixed global fuse + claim lifecycle + legacy migration
@@ -126,6 +127,16 @@ bounded to 120 seconds; `MAGI_DEJA_CAPTURE_TIMEOUT_S` may tighten that boundary
 to `1..120`.
 
 ## Use
+
+For [optional Jev finding verification](skills/dual-magi-review/SKILL.md#finding-verification),
+pass one public claim, evidence excerpt and target excerpt to `scripts/jev_verdict.py`
+on stdin with `--public-excerpts`. Supply `TYPESAFE_API_KEY` in its environment
+only. Reviewers and the gate never depend on it. See the
+[adapter contract](../harness-magi/skills/dual-magi-review/adapters/jev-verdict.md)
+and [calibration results](../../docs/jev-verdict.md).
+`MAGI_PREFLIGHT_MODEL` and `MAGI_PREFLIGHT_REASONING_EFFORT` configure only
+the Codex preflight reviewers. The advisory adapter always uses the calibrated
+`jev-1.14.0` model.
 
 One-shot pre-flight consumes exactly three independent artifacts bound to the
 same brief and never launches a second round:

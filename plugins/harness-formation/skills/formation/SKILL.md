@@ -180,6 +180,15 @@ Cross-family review stays mandatory regardless of who implements: at least one
 reviewer from a different family than the author. That rule is about correctness,
 not quota — a same-family panel shares the author's blind spots.
 
+For an explicitly requested `jev-verdict` check, the synthesizer may verify each
+finding after the cross-family reviewer responds. Follow the
+[Magi adapter contract](../../../harness-magi/skills/dual-magi-review/adapters/jev-verdict.md)
+with the trusted `harness-magi-codex` companion. Send TypeSafe only a public,
+scrubbed factual claim, evidence and the cited target excerpt. Exclude secrets,
+personal information and unpublished patient data. Flag `UNSUPPORTED` as
+**要再確認**, keep `UNKNOWN` for ordinary review and retain every finding.
+Jev cannot replace the reviewer, issue `formation verdict` or close a request.
+
 Check live headroom before a large fan-out, and prefer the provider with room:
 
 ```bash
