@@ -155,6 +155,7 @@ class SymlinkAlias(unittest.TestCase):
         self.assertEqual(bash(f"wc -l <{self.alias}>/dev/null"), "deny")
         self.assertEqual(bash(f": a#; cat <{self.alias}"), "deny")
         self.assertEqual(bash(f"git status; cat -m {self.alias}"), "deny")
+        self.assertEqual(bash(f"git status;<{self.plain} cat -m {self.alias}"), "deny")
         self.assertEqual(bash("echo " + "a " * 600 + f"; cat {self.alias}"), "deny")
         self.assertEqual(bash("ls -l /bin/bash /bin/cat /bin/ls"), "allow")
 
@@ -189,7 +190,9 @@ class GrepCoverage(unittest.TestCase):
                      "*" + CRED_NAME + ".staging", "**/*" + CRED_NAME + ".st*",
                      # wildcards inside the stem (security review round 3)
                      ".e?v.staging", ".e[!a]v.staging", ".e*v.prod", ".[d-f]nv.x",
-                     "cred*ls.toml", "*.p?x"]:
+                     "cred*ls.toml", "*.p?x",
+                     # round 4: leading * on non-hidden names, escapes
+                     "*ials.json", "*clone.conf", "*.e?v.staging", "\\." + "env", "cred\\entials.x"]:
             self.assertEqual(self.grep(glob=glob), "deny", glob)
         for glob in ["*", "**/*", "*e*", "*.json", "*.yaml", "*.conf"]:
             self.assertEqual(self.grep(glob=glob), "allow", glob)

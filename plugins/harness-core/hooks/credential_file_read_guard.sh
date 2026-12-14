@@ -249,6 +249,9 @@ BASE_FAMILIES = [(".env", ".env"), (".env.*", ".env.x"), ("credentials.*", "cred
 PATH_FAMILIES = [("*.aws/credentials", ".aws/credentials"),
                  ("*.cloudflared/*.json", "x/.cloudflared/x.json")]
 TEMPLATE = re.compile(r"\.env\.(example|sample|template|dist|test|local-example)$")
+if "\\" in sys.argv[1]:
+    print(".env")  # escapes are not modelled by the matchers below: fail closed
+    sys.exit(0)
 for g in expand(sys.argv[1]):
     if g.startswith("!"):
         continue  # ripgrep exclusion: selects nothing
@@ -261,13 +264,22 @@ for g in expand(sys.argv[1]):
     for fam, sample in BASE_FAMILIES:
         if fam.startswith(".env") and TEMPLATE.search(base):
             continue  # template files (.env.example ...) are not credentials
-        # A leading `*` can absorb a whole dot-name (`*.environment.ts` meets
-        # `.env.*` at `.env.environment.ts`); name-defined families are skipped then,
-        # extension-defined ones (`*.pem`) still intersect.
-        # ponytail: `*.e?v.x`-style globs rely on ripgrep's hidden-file skip
-        # and the scrubbers; the literal remainder check above still catches
-        # `*.env.staging`.
         if not fam.startswith("*") and base.startswith("*"):
+            # A leading `*` may absorb only a proper prefix of the family stem:
+            # `*ials.json` reaches credentials.json, `*.e?v.x` reaches .env.x,
+            # but `*.environment.ts` does not become credentials.environment.ts
+            # (that would make every `*.<ext>` glob a credential glob).
+            rest = gtokens(base.lstrip("*"))
+            # stem = the name part before the extension/suffix (`.env`,
+            # `credentials`, `rclone`, `.netrc`); tail = the rest (`.*`, `.conf`)
+            dot = fam.find(".", 1)
+            stem = fam if dot < 0 else fam[:dot]
+            tail = fam[len(stem):]
+            # the part left to the glob must still hold a stem character, so
+            # `*.conf` / `*.json` (extension only) do not count
+            if any(intersects(rest, gtokens(stem[k:] + tail))
+                   for k in range(len(stem)) if re.search(r"[A-Za-z0-9]", stem[k:])):
+                print(sample)
             continue
         if intersects(bt, gtokens(fam)):
             print(sample)

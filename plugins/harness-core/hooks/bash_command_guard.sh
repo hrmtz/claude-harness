@@ -1291,7 +1291,8 @@ SEG_BREAK = set(";&|()\n")
 seg_head = None
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
-    if tok and set(tok) <= SEG_BREAK:
+    # operator-only token holding a control char (`;`, `;<`, `)>`) ends a segment
+    if tok and set(tok) <= set(";&|()<>\n") and set(tok) & SEG_BREAK:
         seg_head = None
         continue
     if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
