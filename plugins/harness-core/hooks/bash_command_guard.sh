@@ -1174,8 +1174,9 @@ import re, shlex, sys
 # keeps quoted text whole, so `-m 'a; b'` is one token, not a segment boundary.
 OPS = {";", "&", "&&", "|", "||", "\n", ";;", "|&"}
 VALUE_OPTS = {"-m", "--message", "-e", "--regexp", "-t", "--title", "-b", "--body"}
+UPLOAD_FILE_OPTS = {"-T", "--upload-file", "--post-file", "--body-file"}
 try:
-    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|\n")
+    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|\n<>")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     all_toks = list(lex)
@@ -1201,6 +1202,7 @@ for toks in segments:
     upload = head in ("curl", "wget", "http", "https") or (head == "gh" and sub == "api")
     if "--" in words:
         words = words[:words.index("--")]  # after `--` nothing is an option
+    stdin_body = any(w in ("-", "/dev/stdin", "@-", "@/dev/stdin") or w.endswith("=@-") for w in words)
     for i, t in enumerate(words):
         nxt = words[i + 1] if i + 1 < len(words) else ""
         prev = words[i - 1] if i else ""
@@ -1211,12 +1213,31 @@ for toks in segments:
                 print(nxt)
             elif t.startswith(flag + "="):
                 print(t.split("=", 1)[1])
+        if (msg_file or upload) and t == "<" and nxt and stdin_body:
+            # stdin bodies: `--body-file - < f`, `-F /dev/stdin <f`, `-d @- <f`.
+            # The lexer splits only unquoted `<`, so `--data-raw '<x'` is literal.
+            print(nxt)
+        if not upload:
+            continue
         # curl/wget/httpie read a file only for a leading @ (and not after
         # --data-raw/--form-string); gh api only for -F/--field key=@file.
-        if upload and head != "gh" and t.startswith("@") and prev not in ("--data-raw", "--form-string"):
+        if head != "gh" and t.startswith("@") and prev not in ("--data-raw", "--form-string"):
             print(t[1:])
-        elif upload and head == "gh" and prev in ("-F", "--field") and "=@" in t:
+        elif head == "gh" and prev in ("-F", "--field") and "=@" in t:
             print(t.split("=@", 1)[1])
+        elif head != "gh" and prev in ("-F", "--form"):
+            m = re.match(r"^[^=]*=[@<]([^;]+)", t)   # name=@path / name=<path[;type=..]
+            if m:
+                print(m.group(1))
+        elif prev == "--data-urlencode":
+            m = re.match(r"^[^=@]*@(.+)$", t)         # @file / name@file
+            if m:
+                print(m.group(1))
+        if prev in UPLOAD_FILE_OPTS and (prev != "-T" or head == "curl"):
+            print(t)
+        for opt in UPLOAD_FILE_OPTS:
+            if opt.startswith("--") and t.startswith(opt + "="):
+                print(t.split("=", 1)[1])
 PY
 )
 if printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%%|*}") | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"; then
@@ -1250,16 +1271,26 @@ try:
     toks = shlex.split(sys.argv[1], posix=True)
 except ValueError:
     toks = sys.argv[1].split()
-for t in toks[:500]:
-    t = os.path.expanduser(t.split("=", 1)[-1] if t.startswith("-") else t)
-    # Any existing path whose resolved form differs: the token itself or one of
-    # its parent directories is a symlink.
-    if t and os.path.lexists(t):
-        r = os.path.realpath(t)
-        # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do not
-        # spawn the classifier per token; it mirrors classify_credential_path.
-        if r != os.path.abspath(t) and NAME.search(r):
-            seen.add(r)
+def candidates(tok):
+    tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
+    out = [tok]
+    if "=" in tok:
+        out.append(tok.split("=", 1)[1])          # --file=f, key=f, if=f
+    return [os.path.expanduser(c.lstrip("@")) for c in out if c]
+TEXT_OPTS = {"-m", "--message", "-e", "--regexp", "-t", "--title", "-b", "--body"}
+# No token cap: lexists/realpath are cheap and a cap is a bypass.
+for i, tok in enumerate(toks):
+    if i and toks[i - 1] in TEXT_OPTS:
+        continue  # message/pattern text, not a path
+    for t in candidates(tok):
+        # Any existing path whose resolved form differs: the token itself or
+        # one of its parent directories is a symlink.
+        if os.path.lexists(t):
+            r = os.path.realpath(t)
+            # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do
+            # not spawn the classifier per token; mirrors classify_credential_path.
+            if r != os.path.abspath(t) and NAME.search(r):
+                seen.add(r)
 for r in sorted(seen):
     print(r)
 PY

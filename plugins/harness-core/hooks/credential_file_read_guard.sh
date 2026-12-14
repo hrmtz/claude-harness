@@ -151,9 +151,9 @@ fi
 
 # Issue #362 (audit 2026-08-03 #2): Grep returns matching lines, so a glob that
 # selects credential files inside a directory is the same read as Read on them.
-# The glob is expanded ({a,b} alternatives), wildcard characters dropped, and the
-# result run through classify_credential_path, so `**/.env*` and `*.pem` deny
-# while `*.environment.ts` or `test_credentials.py` do not.
+# The glob is expanded ({a,b} alternatives) and matched (fnmatch) against sample
+# credential names, each confirmed by classify_credential_path, so `**/.env*`,
+# `.e?v` and `*.pem` deny while `*.environment.ts` or `test_credentials.py` do not.
 # ponytail: a bare directory search still relies on ripgrep's hidden/ignored
 # skipping plus the PostToolUse scrubbers.
 if [ "$CLASSIFICATION" -ne 0 ]; then
@@ -165,6 +165,7 @@ if [ "$CLASSIFICATION" -ne 0 ]; then
       classify_credential_path "$_cand" && { GLOB_HIT=0; break; }
     done < <(python3 - "$GREP_GLOB" <<'PY' 2>/dev/null
 import re, sys
+from fnmatch import fnmatchcase
 def expand(g):
     m = re.search(r"\{([^{}]*)\}", g)
     if not m:
@@ -173,14 +174,33 @@ def expand(g):
     for alt in m.group(1).split(","):
         out += expand(g[:m.start()] + alt + g[m.end():])
     return out[:64]
+# Sample names stand in for "any credential file"; the classifier then
+# confirms each. A glob that also matches ordinary files (`*`, `*e*`) is a
+# broad search, handled like a directory search (see ponytail note above).
+CRED = [".env", ".env.prod", ".env.local", "x.pem", "x.key", "x.p12", "x.pfx",
+        "credentials.json", "credentials.yaml", "rclone.conf", ".netrc"]
+CRED_PATHS = [".aws/credentials", ".cloudflared/x.json"]
+ORDINARY = ["x.py", "README.md", "main.go", "a.txt", "index.ts", "x.sh"]
+NAME_DEFINED = {"credentials.json", "credentials.yaml", "rclone.conf", ".netrc",
+                ".env", ".env.prod", ".env.local"}
+STEM = re.compile(r"cred|rclone|netrc|env", re.I)
 for g in expand(sys.argv[1]):
     if g.startswith("!"):
         continue  # ripgrep exclusion: selects nothing
-    g = re.sub(r"\[[!^][^\]]*\]", "x", g)           # negated class: neutral char
-    g = re.sub(r"\[([^\]])[^\]]*\]", r"\1", g)     # [12] matches one char
-    c = g.replace("?", "x").replace("*", "").strip("/")
-    if c:
-        print(c)
+    base = g.rstrip("/").rsplit("/", 1)[-1]
+    if any(fnmatchcase(o, base) for o in ORDINARY):
+        continue
+    for name in CRED:
+        # Extension-defined samples (x.pem, x.key...) match on extension alone.
+        # Name-defined ones need the glob to point at the name, so `*.json` or
+        # `*.conf` (generic extensions) do not stand for credentials.json.
+        if name in NAME_DEFINED and base.startswith("*") and not STEM.search(base):
+            continue
+        if fnmatchcase(name, base):
+            print(name)
+    for path in CRED_PATHS:
+        if fnmatchcase(path, g) or fnmatchcase("x/" + path, g):
+            print(path)
 PY
 )
   fi
