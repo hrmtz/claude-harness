@@ -1179,6 +1179,7 @@ try:
     lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|\n<>")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
+    lex.commenters = ""   # `a#; cat f` must not hide `cat f`
     all_toks = list(lex)
 except ValueError:
     all_toks = sys.argv[1].split()
@@ -1271,8 +1272,9 @@ NAME = re.compile(r"(^|/)(\.env(\.|$)|credentials\.|rclone\.conf$|\.netrc$)|\.aw
 seen = set()
 try:
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
-    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|<>()")
+    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|<>()\n")
     lex.whitespace_split = True
+    lex.commenters = ""   # `a#; cat <link` must not hide the read
     toks = list(lex)
 except ValueError:
     toks = re.split(r"[\s;&|<>()]+", sys.argv[1])
@@ -1283,11 +1285,18 @@ def candidates(tok):
         out.append(tok.split("=", 1)[1])          # --file=f, key=f, if=f
     return [os.path.expanduser(c.lstrip("@")) for c in out if c]
 MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
-# Message text of git/gh only; every other command's tokens are all checked.
-msg_cmd = bool(re.search(r"(^|[;&|(]\s*)(git|gh)\s", sys.argv[1]))
+# Message text of git/gh only, decided per command segment; every other
+# command's tokens are all checked.
+SEG_BREAK = set(";&|()\n")
+seg_head = None
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
-    if msg_cmd and i and toks[i - 1] in MSG_OPTS:
+    if tok and set(tok) <= SEG_BREAK:
+        seg_head = None
+        continue
+    if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+        seg_head = tok.rsplit("/", 1)[-1]
+    if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS:
         continue  # git/gh message text, not a path
     for t in candidates(tok):
         # Any existing path whose resolved form differs: the token itself or

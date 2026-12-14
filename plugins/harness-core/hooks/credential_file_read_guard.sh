@@ -184,12 +184,100 @@ ORDINARY = ["x.py", "README.md", "main.go", "a.txt", "index.ts", "x.sh"]
 NAME_DEFINED = {"credentials.json", "credentials.yaml", "rclone.conf", ".netrc",
                 ".env", ".env.prod", ".env.local"}
 STEM = re.compile(r"cred|rclone|netrc|env", re.I)
+def gtokens(g):
+    """Glob -> tokens: ('*',) | ('?',) | ('c', ch) | ('set', chars, negated)."""
+    out, i = [], 0
+    while i < len(g):
+        ch = g[i]
+        if ch == "*":
+            if not (out and out[-1] == ("*",)):
+                out.append(("*",))
+            i += 1
+        elif ch == "?":
+            out.append(("?",)); i += 1
+        elif ch == "[" and "]" in g[i + 2:]:
+            j = g.index("]", i + 2)
+            body = g[i + 1:j]
+            neg = body[:1] in ("!", "^")
+            if neg:
+                body = body[1:]
+            chars, k = set(), 0
+            while k < len(body):
+                if k + 2 < len(body) and body[k + 1] == "-":
+                    chars |= {chr(c) for c in range(ord(body[k]), ord(body[k + 2]) + 1)}
+                    k += 3
+                else:
+                    chars.add(body[k]); k += 1
+            out.append(("set", frozenset(chars), neg)); i = j + 1
+        else:
+            out.append(("c", ch)); i += 1
+    return out
+def one_char_overlap(a, b):
+    if a[0] == "?" or b[0] == "?":
+        return not (a[0] == "set" and not a[2] and not a[1]) and not (b[0] == "set" and not b[2] and not b[1])
+    sa = ({a[1]}, False) if a[0] == "c" else (a[1], a[2])
+    sb = ({b[1]}, False) if b[0] == "c" else (b[1], b[2])
+    if not sa[1] and not sb[1]:
+        return bool(sa[0] & sb[0])
+    if sa[1] and sb[1]:
+        return True
+    pos, neg = (sa[0], sb[0]) if not sa[1] else (sb[0], sa[0])
+    return bool(pos - neg)
+def intersects(a, b):
+    """Is there one string both globs match? DP over (i, j) positions."""
+    seen, todo = set(), [(0, 0)]
+    while todo:
+        i, j = todo.pop()
+        if (i, j) in seen:
+            continue
+        seen.add((i, j))
+        if i == len(a) and j == len(b):
+            return True
+        ai = a[i] if i < len(a) else None
+        bj = b[j] if j < len(b) else None
+        if ai == ("*",):
+            todo += [(i + 1, j)] + ([(i, j + 1)] if bj and bj != ("*",) else [])
+        if bj == ("*",):
+            todo += [(i, j + 1)] + ([(i + 1, j)] if ai and ai != ("*",) else [])
+        if ai and bj and ai != ("*",) and bj != ("*",) and one_char_overlap(ai, bj):
+            todo.append((i + 1, j + 1))
+    return False
+# Credential name families as globs, each with a classifier-confirmable sample.
+BASE_FAMILIES = [(".env", ".env"), (".env.*", ".env.x"), ("credentials.*", "credentials.x"),
+                 ("rclone.conf", "rclone.conf"), (".netrc", ".netrc"),
+                 ("*.pem", "x.pem"), ("*.key", "x.key"), ("*.p12", "x.p12"), ("*.pfx", "x.pfx")]
+PATH_FAMILIES = [("*.aws/credentials", ".aws/credentials"),
+                 ("*.cloudflared/*.json", "x/.cloudflared/x.json")]
+TEMPLATE = re.compile(r"\.env\.(example|sample|template|dist|test|local-example)$")
 for g in expand(sys.argv[1]):
     if g.startswith("!"):
         continue  # ripgrep exclusion: selects nothing
     base = g.rstrip("/").rsplit("/", 1)[-1]
     if any(fnmatchcase(o, base) for o in ORDINARY):
         continue
+    # Exact: could any name this glob selects be a credential name? Catches
+    # `.e?v.staging`, `.e[!a]v.x`, `.e*v.prod` that a representative misses.
+    bt, gt = gtokens(base), gtokens(g.strip("/"))
+    for fam, sample in BASE_FAMILIES:
+        if fam.startswith(".env") and TEMPLATE.search(base):
+            continue  # template files (.env.example ...) are not credentials
+        # A leading `*` can absorb a whole dot-name (`*.environment.ts` meets
+        # `.env.*` at `.env.environment.ts`); name-defined families are skipped then,
+        # extension-defined ones (`*.pem`) still intersect.
+        # ponytail: `*.e?v.x`-style globs rely on ripgrep's hidden-file skip
+        # and the scrubbers; the literal remainder check above still catches
+        # `*.env.staging`.
+        if not fam.startswith("*") and base.startswith("*"):
+            continue
+        if intersects(bt, gtokens(fam)):
+            print(sample)
+    for fam, sample in PATH_FAMILIES:
+        # Path families need a directory part; a bare `*.json` (any depth) meets
+        # `.cloudflared/*.json` only through a hidden dir ripgrep skips.
+        if "/" not in g.strip("/"):
+            continue
+        if intersects(gt, gtokens(fam)):
+            print(sample)
     for name in CRED:
         # Extension-defined samples (x.pem, x.key...) match on extension alone.
         # Name-defined ones need the glob to point at the name, so `*.json` or
