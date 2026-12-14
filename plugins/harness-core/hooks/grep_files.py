@@ -29,9 +29,12 @@ def timeout(*_):
 
 
 def main():
-    # Leave room for the other checks and deny serialization in the 5s hook.
+    # Charge input parsing and glob checks too. Bash SECONDS can undercount by <1s.
+    remaining = 3 - max(0, int(sys.argv[2]))
+    if remaining <= 0:
+        sys.exit(1)
     signal.signal(signal.SIGALRM, timeout)
-    signal.alarm(3)
+    signal.alarm(remaining)
     event = json.load(sys.stdin)
     tool = event.get("tool_input") or event.get("toolInput") or {}
     requested = os.path.expanduser(sys.argv[1].strip(JS_SPACE))

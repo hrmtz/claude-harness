@@ -71,6 +71,7 @@ if [ "$#" -gt 0 ]; then
   exit $?
 fi
 
+GUARD_START=$SECONDS
 source "$(dirname "$0")/lib.sh"
 
 MAX_HOOK_INPUT_BYTES=4194304
@@ -156,23 +157,34 @@ fi
 # `.e?v` and `*.pem` deny while `*.environment.ts` or `test_credentials.py` do not.
 # Keep this check even when no matching file currently exists.
 if [ "$CLASSIFICATION" -ne 0 ]; then
-  GREP_GLOB=$(_hook_input | jq -r '.tool_input.glob // .toolInput.glob // empty' 2>/dev/null)
   GLOB_HIT=1
+  GREP_GLOB=$(_hook_input | jq -r '
+    (.tool_input.glob // .toolInput.glob // "") |
+    if type == "string" and utf8bytelength <= 4096 then . else error("invalid glob") end
+  ' 2>/dev/null) || GLOB_HIT=0
   if [ -n "$GREP_GLOB" ]; then
-    while IFS= read -r _cand; do
-      [ -n "$_cand" ] || continue
-      classify_credential_path "$_cand" && { GLOB_HIT=0; break; }
-    done < <(python3 - "$GREP_GLOB" <<'PY' 2>/dev/null
-import re, sys
+    # Process substitution hid matcher errors. A timeout or incomplete expansion must deny.
+    GLOB_CANDIDATES=$(python3 -IS - "$GREP_GLOB" <<'PY' 2>/dev/null
+import re, signal, sys
 from fnmatch import fnmatchcase
-def expand(g):
+from functools import lru_cache
+
+# Reserve 3s for rg and the rest of the 5s hook for parsing and the deny response.
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(1))
+signal.setitimer(signal.ITIMER_REAL, 0.5)
+
+def expand(g, depth=0):
     m = re.search(r"\{([^{}]*)\}", g)
     if not m:
         return [g]
+    if depth >= 32:
+        sys.exit(1)
     out = []
     for alt in m.group(1).split(","):
-        out += expand(g[:m.start()] + alt + g[m.end():])
-    return out[:64]
+        out += expand(g[:m.start()] + alt + g[m.end():], depth + 1)
+        if len(out) > 64:
+            sys.exit(1)
+    return out
 # Sample names stand in for "any credential file"; the classifier then
 # confirms each. A glob that also matches ordinary files (`*`, `*e*`) is a
 # broad search, handled by enumerating the files below.
@@ -183,8 +195,11 @@ ORDINARY = ["x.py", "README.md", "main.go", "a.txt", "index.ts", "x.sh"]
 NAME_DEFINED = {"credentials.json", "credentials.yaml", "rclone.conf", ".netrc",
                 ".env", ".env.prod", ".env.local"}
 STEM = re.compile(r"cred|rclone|netrc|env", re.I)
+range_budget = 65536
+@lru_cache(maxsize=128)
 def gtokens(g):
     """Glob -> tokens: ('*',) | ('?',) | ('c', ch) | ('set', chars, negated)."""
+    global range_budget
     out, i = [], 0
     while i < len(g):
         ch = g[i]
@@ -203,7 +218,11 @@ def gtokens(g):
             chars, k = set(), 0
             while k < len(body):
                 if k + 2 < len(body) and body[k + 1] == "-":
-                    chars |= {chr(c) for c in range(ord(body[k]), ord(body[k + 2]) + 1)}
+                    codes = range(ord(body[k]), ord(body[k + 2]) + 1)
+                    range_budget -= len(codes)
+                    if range_budget < 0:
+                        sys.exit(1)
+                    chars.update(map(chr, codes))
                     k += 3
                 else:
                     chars.add(body[k]); k += 1
@@ -317,7 +336,11 @@ for g in expand(sys.argv[1]):
             if c:
                 print(c)
 PY
-)
+) || GLOB_HIT=0
+    while IFS= read -r _cand; do
+      [ -n "$_cand" ] || continue
+      classify_credential_path "$_cand" && { GLOB_HIT=0; break; }
+    done <<< "$GLOB_CANDIDATES"
   fi
   if [ "$GLOB_HIT" -eq 0 ]; then
     CLASSIFICATION=0
@@ -343,7 +366,8 @@ if [ "$TOOL_NAME" = Grep ]; then
         10|11) ;;
         *) REASON="credential file"; break ;;
       esac
-    done < <(_hook_input | python3 -IS "$(dirname "$0")/grep_files.py" "$FILE_PATH" 2>/dev/null)
+    done < <(_hook_input | python3 -IS "$(dirname "$0")/grep_files.py" \
+      "$FILE_PATH" "$((SECONDS - GUARD_START))" 2>/dev/null)
   fi
   FILE_PATH="(Grep glob)"
 fi

@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -244,6 +245,47 @@ class GrepCoverage(unittest.TestCase):
         self.assertEqual(self.grep(glob="[bad"), "deny")
         self.assertEqual(self.grep(type="no-such-rg-type"), "deny")
 
+    def test_grep_glob_expansion_limits(self):
+        def ranges(width):
+            return ("[a-" + chr(ord("a") + width - 1) + "]") * 2 + ".txt"
+
+        for label, safe, excessive in (
+            ("input", "x" * 4092 + ".txt", "x" * 4093 + ".txt"),
+            ("depth", "{a}" * 32 + ".txt", "{a}" * 33 + ".txt"),
+            ("alternatives", "{a,b}" * 6 + ".txt", "{a,b}" * 7 + ".txt"),
+            ("cumulative ranges", ranges(32768), ranges(32769)),
+            ("Unicode", "*[a-z]abc.xyz", "*[a-" + chr(0x10ffff) + "]abc.xyz"),
+        ):
+            with self.subTest(limit=label):
+                self.assertEqual(self.grep(glob=safe), "allow")
+                start = time.monotonic()
+                self.assertEqual(self.grep(glob=excessive), "deny")
+                self.assertLess(time.monotonic() - start, 2)
+
+    def test_grep_unicode_ranges_before_wildcard(self):
+        (self.root / CRED_NAME).touch()
+        glob = "{" + ("[0-" + chr(0x10ffff) + "],") * 8 + "*}"
+        start = time.monotonic()
+        self.assertEqual(self.grep(glob=glob), "deny")
+        self.assertLess(time.monotonic() - start, 2)
+
+    def test_grep_matcher_failure_or_exhausted_budget_denies(self):
+        # Interrupt or delay only the inline matcher. Enumeration alone would succeed.
+        fake = self.root / "python3"
+        for action in ("exit 142", "sleep 3"):
+            with self.subTest(action=action), patch.dict(
+                os.environ, PATH=f"{self.root}:{os.environ['PATH']}", REAL_PYTHON=sys.executable
+            ):
+                fake.write_text(f'''#!/bin/sh
+if [ "$1" = "-" ] || [ "$2" = "-" ]; then {action}; fi
+exec "$REAL_PYTHON" "$@"
+''')
+                fake.chmod(0o755)
+                self.assertEqual(self.grep(), "allow")
+                start = time.monotonic()
+                self.assertEqual(self.grep(glob="*.py"), "deny")
+                self.assertLess(time.monotonic() - start, 5)
+
     def test_grep_enumeration_limits_and_partial_failure(self):
         fake = self.root / "rg"
         emit = r'sys.stdout.buffer.write(b"ordinary.py\0" * {})'
@@ -299,6 +341,10 @@ class GrepCoverage(unittest.TestCase):
             return [h.get("matcher", "") for h in hooks[event]
                     if any(script in x.get("command", "") for x in h["hooks"])]
         self.assertTrue(any("Grep" in m.split("|") for m in matchers("PreToolUse", "credential_file_read_guard")))
+        for block in hooks["PreToolUse"]:
+            for hook in block["hooks"]:
+                if READ_GUARD.name in hook.get("command", ""):
+                    self.assertEqual(hook.get("onFailure"), "block", block.get("matcher"))
         self.assertTrue(any("Grep" in m.split("|") for m in matchers("PostToolUse", "credential_value_scrub")))
         self.assertTrue(any("Grep" in m.split("|") for m in matchers("PostToolUse", "credential_scrub.sh")))
 
