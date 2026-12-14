@@ -68,6 +68,9 @@ not persist between Kimi tool invocations.
 
 ## Finding verification
 
+Use the skill-level option `--verify-findings jev-verdict` to request this
+check. Never pass this option to runtime scripts.
+
 When explicitly approved, apply `jev-verdict` to each finding after steps 3
 and 6, including cross-family. Run
 `python3 "$RUNTIME/scripts/jev_verdict.py" --public-excerpts` with

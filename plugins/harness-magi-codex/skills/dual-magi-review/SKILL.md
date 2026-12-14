@@ -140,6 +140,9 @@ the separate campaign guard remains fail-closed for provider spend.
 
 ## Finding verification
 
+Use the skill-level option `--verify-findings jev-verdict` to request this
+check. Never pass this option to runtime scripts.
+
 With explicit approval for `jev-verdict` and public excerpts, check each source
 finding after synthesis, including cross-family findings. Read the matching
 revision first. Set `MAGI_ROOT` to the installed plugin root resolved above.
