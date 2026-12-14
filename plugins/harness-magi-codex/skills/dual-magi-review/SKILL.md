@@ -138,6 +138,32 @@ Never replace this with a user acknowledgement prompt.
 Hook-internal parse or I/O failure is deliberately fail-open to avoid an unrecoverable Stop loop;
 the separate campaign guard remains fail-closed for provider spend.
 
+## Finding verification
+
+With explicit approval for `jev-verdict` and public excerpts, check each source
+finding after synthesis, including cross-family findings. Read the matching
+revision first. Set `MAGI_ROOT` to the installed plugin root resolved above.
+Run `python3 "$MAGI_ROOT/scripts/jev_verdict.py" --public-excerpts` once per
+eligible finding within the approved TypeSafe budget. Supply
+`TYPESAFE_API_KEY` only to this process. The input is one JSON object on stdin
+
+```json
+{"claim":"The fourth job is dropped.","evidence":"Queue the fourth job.","target":"At capacity three the queue drops new jobs."}
+```
+
+Only the factual claim (up to 600 characters), relevant evidence (800) and
+target excerpt (1,600) go to TypeSafe after scrubbing. Use an exact unique
+`quote` to select its lines and at most two neighboring lines per side in a
+long target. Never send full artifacts, secrets, personal information or
+unpublished patient data. If disclosure is unclear, keep the item local.
+
+Record the returned JSON in synthesis notes keyed by artifact digest and
+`source_ref`. Mark `UNSUPPORTED` **要再確認** for independent rechecking.
+Keep `UNKNOWN` on abstention or failure and verify `SUPPORTED` against the
+source too. Preserve every finding and disposition. Never edit an envelope
+or create another `round_<N>_*.json` file for Jev. It cannot satisfy a
+cross-family round, replace Claude/Grok, change launch limits or decide plateau.
+
 ## You may not declare plateau
 
 **The model does not decide when review is finished.** `magi_plateau_gate.sh` does, and it

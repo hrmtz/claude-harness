@@ -105,6 +105,15 @@ anonymization earns its keep (kills the family-favoritism the deja-code
 blinded panel measured as a 0.26 self-scoring inflation). Strip author labels
 before handing attacks+rebuttals to the judge.
 
+If explicitly requested, use [`jev-verdict`](../dual-magi-review/adapters/jev-verdict.md)
+after blinding to check whether the cited design supports a factual premise
+of each `failure_scenario`. Send TypeSafe only a public, scrubbed claim,
+relevant evidence and the matching design excerpt. Keep names, seat labels
+and model identities local. Mark `UNSUPPORTED` **要再確認** for the judge and
+leave `UNKNOWN` open. The blinded cross-family judge still checks the full
+scenario and rebuttal and alone assigns the ruling. Jev cannot award a win,
+break a tie or replace that judge.
+
 **Victory condition (grounds the score — do not let it drift to vibes):**
 a red attack **wins its seam** only if it presents a *concrete failure
 scenario* — specific inputs / state → specific breakage — that blue **cannot

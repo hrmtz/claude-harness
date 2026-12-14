@@ -69,6 +69,12 @@ runner の lane/schema 定義であり、この surface の executable gate で�
 structural runner のある surface でも Magi は一回限りで、`PIVOT` 後に Round 2
 を起動しない。shipping / plateau authority は持たない。
 
+明示的に依頼された場合、構造的な runner の判定後に限り、各指摘の
+[`jev-verdict` 補助照合](../dual-magi-review/SKILL.md#finding-verification)を行う。
+TypeSafe に送れるのは公開可能で scrub 済みの主張、根拠、対象の抜粋だけ。
+`UNSUPPORTED` は「要再確認」として統合者に渡し、全指摘を保持する。
+Jev は runner や reviewer を代替できず、判定や拒否権を変えない。
+
 ## Anti-patterns
 
 - 1 人の agent に 3 視点を全部やらせない。独立性が肝。
