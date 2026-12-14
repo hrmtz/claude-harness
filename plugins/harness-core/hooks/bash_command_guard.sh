@@ -1202,7 +1202,6 @@ for toks in segments:
     upload = head in ("curl", "wget", "http", "https") or (head == "gh" and sub == "api")
     if "--" in words:
         words = words[:words.index("--")]  # after `--` nothing is an option
-    stdin_body = any(w in ("-", "/dev/stdin", "@-", "@/dev/stdin") or w.endswith("=@-") for w in words)
     for i, t in enumerate(words):
         nxt = words[i + 1] if i + 1 < len(words) else ""
         prev = words[i - 1] if i else ""
@@ -1213,8 +1212,11 @@ for toks in segments:
                 print(nxt)
             elif t.startswith(flag + "="):
                 print(t.split("=", 1)[1])
-        if (msg_file or upload) and t == "<" and nxt and stdin_body:
-            # stdin bodies: `--body-file - < f`, `-F /dev/stdin <f`, `-d @- <f`.
+        if (msg_file or upload) and t == "<" and nxt:
+            # stdin bodies: `--body-file - < f`, `-F- <f`, `-d@- <f`. Every
+            # redirect target of these commands is scanned: detecting the stdin
+            # marker has too many spellings (fail closed; `curl --version < f`
+            # with a credential-shaped f is denied too).
             # The lexer splits only unquoted `<`, so `--data-raw '<x'` is literal.
             print(nxt)
         if not upload:
@@ -1268,20 +1270,25 @@ import os, re, shlex, sys
 NAME = re.compile(r"(^|/)(\.env(\.|$)|credentials\.|rclone\.conf$|\.netrc$)|\.aws/credentials$|\.cloudflared/[^/]*\.json$|\.(pem|key|p12|pfx)$")
 seen = set()
 try:
-    toks = shlex.split(sys.argv[1], posix=True)
+    # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
+    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|<>()")
+    lex.whitespace_split = True
+    toks = list(lex)
 except ValueError:
-    toks = sys.argv[1].split()
+    toks = re.split(r"[\s;&|<>()]+", sys.argv[1])
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
     out = [tok]
     if "=" in tok:
         out.append(tok.split("=", 1)[1])          # --file=f, key=f, if=f
     return [os.path.expanduser(c.lstrip("@")) for c in out if c]
-TEXT_OPTS = {"-m", "--message", "-e", "--regexp", "-t", "--title", "-b", "--body"}
+MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
+# Message text of git/gh only; every other command's tokens are all checked.
+msg_cmd = bool(re.search(r"(^|[;&|(]\s*)(git|gh)\s", sys.argv[1]))
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
-    if i and toks[i - 1] in TEXT_OPTS:
-        continue  # message/pattern text, not a path
+    if msg_cmd and i and toks[i - 1] in MSG_OPTS:
+        continue  # git/gh message text, not a path
     for t in candidates(tok):
         # Any existing path whose resolved form differs: the token itself or
         # one of its parent directories is a symlink.

@@ -201,6 +201,23 @@ for g in expand(sys.argv[1]):
     for path in CRED_PATHS:
         if fnmatchcase(path, g) or fnmatchcase("x/" + path, g):
             print(path)
+    # Literal names go to the classifier as-is (a literal .env.<suffix>, a/credentials.toml),
+    # and a wildcard glob also sends its de-wildcarded remainder, so names
+    # outside the sample list still classify.
+    if not re.search(r"[*?\[]", g):
+        print(g.strip("/"))
+        print(base)
+    else:
+        # De-wildcarded remainder of the whole glob and of its basename, kept
+        # alongside the sample probe (deny if either hits): `*.env.staging` ->
+        # `.env.staging`. Negated classes become a neutral char, a class its
+        # first char, `?` a neutral char.
+        for cand in (g, base):
+            c = re.sub(r"\[[!^][^\]]*\]", "x", cand)
+            c = re.sub(r"\[([^\]])[^\]]*\]", r"\1", c)
+            c = c.replace("?", "x").replace("*", "").strip("/")
+            if c:
+                print(c)
 PY
 )
   fi
