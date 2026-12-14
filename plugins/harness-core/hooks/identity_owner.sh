@@ -615,20 +615,26 @@ harness_identity_apply() {
 # bash 4.1, while these hooks run under whatever the chassis ships.
 _HI_LOCK=""
 _hi_lock() {
-    local key="$1" dir waited=0
+    local key="$1" dir
     dir="$HARNESS_IDENTITY_SENTINEL_DIR/.locks"
     mkdir -p "$dir" 2>/dev/null || return 1
     # A process killed between mkdir and release leaves the lock behind.
     find "$dir" -mindepth 1 -maxdepth 1 -type d -mmin +1 -exec rm -rf {} + 2>/dev/null || true
-    while [ "$waited" -lt 50 ]; do
-        if mkdir "$dir/$key.lock" 2>/dev/null; then
-            _HI_LOCK="$dir/$key.lock"
-            return 0
-        fi
-        sleep 0.1
-        waited=$((waited + 1))
-    done
-    return 1
+    # uutils mkdir 0.10.0 can return success to both racers. Use the syscall result (#365).
+    python3 -IS - "$dir/$key.lock" 2>/dev/null <<'PY' || return 1
+import os, sys, time
+for attempt in range(50):
+    if attempt:
+        time.sleep(0.1)
+    try:
+        os.mkdir(sys.argv[1])
+        break
+    except FileExistsError:
+        continue
+else:
+    sys.exit(1)
+PY
+    _HI_LOCK="$dir/$key.lock"
 }
 _hi_unlock() {
     [ -n "$_HI_LOCK" ] || return 0

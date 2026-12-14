@@ -626,10 +626,25 @@ echo "lock refusal is logged"
 # args (resolve never ran), and defaults would let that parser rot invisibly —
 # deleting it entirely still logs "claude"/"session-start".
 mkdir -p "$HARNESS_IDENTITY_SENTINEL_DIR/.locks/_lk.lock"
+# Ubuntu 26.04's uutils mkdir can report success to both racers (#365).
+# Model the losing process after its peer has created the lock.
+cat > "$WORK/bin/mkdir" <<'FAKE'
+#!/usr/bin/env bash
+if [ "$1" = "$HARNESS_IDENTITY_SENTINEL_DIR/.locks/_lk.lock" ] && [ -d "$1" ]; then
+    exit 0
+fi
+exec /bin/mkdir "$@"
+FAKE
+chmod +x "$WORK/bin/mkdir"
 pane_reset %lk
 R=$("$WORK/bin/hi-claim" %lk kimi interactive)
 check "a held lock still refuses" "REFUSE" "$(field "$R" 1)"
 check "with the lock reason" "lock-unavailable" "$(field "$R" 2)"
+if [ -d "$HARNESS_IDENTITY_SENTINEL_DIR/.locks/_lk.lock" ]; then
+    ok "a false mkdir success cannot release the other claimant's lock"
+else
+    bad "the losing claimant removed the other claimant's lock"
+fi
 LOGGED=$(tail -n1 "$HARNESS_IDENTITY_SENTINEL_DIR/decisions.jsonl" 2>/dev/null)
 case "$LOGGED" in
     *'"pane":"%lk"'*'"chassis":"kimi"'*'"mode":"interactive"'*'"decision":"REFUSE"'*'"reason":"lock-unavailable"'*)
