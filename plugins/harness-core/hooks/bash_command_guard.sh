@@ -93,8 +93,9 @@ DEOBF=$(echo "$SCRUBBED" | sed -E '
 # `myscrip[t].py` does not occur literally in `myscript.py`, so the documented
 # bracket escape remains available. Dynamic patterns are not guessed.
 classify_execution_output_risks() {
-    [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* ]] || return 0
-    python3 - "$SCRUBBED" 2>/dev/null <<'PY'
+    [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* || "$CMD" == *'<<'* ]] || return 0
+    python3 - "$SCRUBBED" "$CMD" 2>/dev/null <<'PY'
+from functools import lru_cache
 import os
 import re
 import shlex
@@ -294,9 +295,8 @@ def ssh_remote_body(tokens, executable_index):
 # systemctl status prints process argv in the CGroup tree (#303). Reuse the
 # execution-position and wrapper parsing above; never match inert prose.
 # This remains a literal shell classifier, not an evaluator of dynamic programs.
-# Runtime-built commands, heredoc expansion, and shell-fed heredoc programs are
-# not resolved; the value scrubber and argv-free service configuration remain
-# independent defenses. Inert documentation heredocs must remain usable.
+# Runtime-built commands are not resolved; the value scrubber and argv-free
+# service configuration remain independent defenses.
 def systemctl_status(tokens, index):
     value_options = {
         "-H", "--host", "-M", "--machine", "-t", "--type", "--state",
@@ -322,40 +322,106 @@ def systemctl_status(tokens, index):
     return False
 
 
+# shlex loses the difference between '<<' and <<. Recognize literal delimiters
+# before tokenization and retain the stdin text for full-argv matches (#262).
+heredoc_word = re.compile(
+    r"""[ \t]*('[^'\n]+'|"[^"\\\n]+"|\\?[\w./:+-]+)(?=[ \t\n;&|()<>]|\Z)"""
+)
+shell_reader = re.compile(
+    r"(?:^|[;&|(])\s*(?:[\w./-]+/)?(?:ba|da|k|z)?sh(?:[ \t]+-[esux]+)*[ \t]*(?=<<|$)"
+)
+
+
+def heredoc_end(source, cursor, word, tabs):
+    delimiter = word[1:-1] if word[0] in "'\"" else word.lstrip("\\")
+    while cursor < len(source):
+        end = source.find("\n", cursor)
+        if end == -1:
+            end = len(source)
+        line = source[cursor:end]
+        if word == delimiter and (len(line) - len(line.rstrip("\\"))) % 2:
+            # Bash can assemble the terminator across a backslash-newline.
+            raise ValueError("ambiguous heredoc continuation")
+        if (line.lstrip("\t") if tabs else line) == delimiter:
+            return cursor, end + 1
+        cursor = end + 1
+    raise ValueError("unterminated heredoc")
+
+
+@lru_cache(maxsize=max_depth)
 def without_heredoc_data(source):
-    # Here-document bodies are stdin data, not top-level commands. Keep the
-    # command line itself, including commands after a heredoc redirection.
-    lines = source.splitlines(keepends=True)
-    result = []
-    pending = []
-    for line in lines:
-        if pending:
-            delimiter, strip_tabs = pending[0]
-            candidate = line.rstrip("\r\n")
-            if strip_tabs:
-                candidate = candidate.lstrip("\t")
-            if candidate == delimiter:
-                pending.pop(0)
+    if "<<" not in source:
+        return source, (), ()
+    result, data, programs = [], [], []
+    pending, outer = [], []
+    quote = None
+    arithmetic = False
+    start = cursor = 0
+    while cursor < len(source):
+        char = source[cursor]
+        if char == "\\" and quote != "'":
+            cursor += 2
             continue
-        result.append(line)
-        # Tokenize the line first so a quoted mention of << remains inert.
-        try:
-            words = tokenize(line)
-        except ValueError:
-            continue
-        for i, word in enumerate(words[:-1]):
-            if word != "<<":
+        if char in {"'", '"'} and (not quote or quote == char):
+            quote = None if quote else char
+        elif (quote != "'" and source.startswith("$(", cursor)) or (not quote and char == "("):
+            # A command substitution starts a new shell even in double quotes.
+            outer.append((quote, pending, arithmetic))
+            if char == "$":
+                cursor += 1
+                arithmetic = False
+            arithmetic = arithmetic or source.startswith("((", cursor)
+            quote, pending = None, []
+        elif quote is None:
+            if char == ")" and outer:
+                if pending:
+                    raise ValueError("missing heredoc body")
+                quote, pending, arithmetic = outer.pop()
+            elif char == "#" and (cursor == 0 or source[cursor - 1] in " \t\n;&|()"):
+                cursor = source.find("\n", cursor)
+                if cursor == -1:
+                    break
                 continue
-            delimiter = words[i + 1]
-            strip_tabs = delimiter.startswith("-")
-            if strip_tabs:
-                delimiter = delimiter[1:]
-            if delimiter:
-                pending.append((delimiter, strip_tabs))
-    return "".join(result)
+            elif source.startswith("<<<", cursor):
+                cursor += 3
+                continue
+            elif not arithmetic and source.startswith("<<", cursor):
+                tabs = source.startswith("<<-", cursor)
+                word = heredoc_word.match(source, cursor + (3 if tabs else 2))
+                if not word:
+                    raise ValueError("unsupported heredoc delimiter")
+                pending.append((word[1], tabs))
+                # Remove the redirection too so recursive inspection of $()
+                # sees a complete command, including any suffix on this line.
+                result.extend((source[start:cursor], " "))
+                start = cursor = word.end()
+                continue
+            elif char == "\n" and pending:
+                header = source[source.rfind("\n", 0, cursor) + 1:cursor]
+                reads_script = shell_reader.search(header)
+                cursor += 1
+                result.append(source[start:cursor])
+                for word, tabs in pending:
+                    body = cursor
+                    end, cursor = heredoc_end(source, cursor, word, tabs)
+                    data.append(source[body:cursor])
+                    # A literal shell reader consumes a program. Other stdin
+                    # only executes substitutions with an unquoted delimiter.
+                    if reads_script:
+                        programs.append(source[body:end])
+                    elif word[0] not in "'\"\\":
+                        programs.extend(command_substitutions(source[body:end], heredoc=True))
+                pending.clear()
+                start = cursor
+                continue
+        cursor += 1
+    if pending or outer:
+        raise ValueError("unterminated heredoc or subshell")
+    result.append(source[start:])
+    return "".join(result), tuple(data), tuple(programs)
 
 
-def command_substitutions(source):
+def command_substitutions(source, heredoc=False):
     # Quoted $() still executes inside double quotes, but single-quoted prose
     # and escaped dollar/backtick characters stay inert.
     quote = None
@@ -365,7 +431,7 @@ def command_substitutions(source):
         if char == "\\" and quote != "'":
             cursor += 2
             continue
-        if char in {"'", '"'}:
+        if not heredoc and char in {"'", '"'}:
             if quote == char:
                 quote = None
             elif quote is None:
@@ -396,6 +462,8 @@ def command_substitutions(source):
             if balance == 0:
                 yield source[start:end]
                 cursor = end
+            elif heredoc:
+                raise ValueError("unterminated heredoc substitution")
         elif quote != "'" and char == "`":
             end = cursor + 1
             while end < len(source):
@@ -408,6 +476,8 @@ def command_substitutions(source):
             if end < len(source):
                 yield source[cursor + 1:end]
                 cursor = end
+            elif heredoc:
+                raise ValueError("unterminated heredoc backtick")
         cursor += 1
 
 
@@ -478,8 +548,8 @@ def systemctl_command_position(tokens, index):
 def inspect_systemctl(source, depth=0):
     if depth > max_depth:
         raise ValueError("shell nesting exceeds classifier depth")
-    executable = without_heredoc_data(source)
-    for body in command_substitutions(executable):
+    executable, _, programs = without_heredoc_data(source)
+    for body in (*programs, *command_substitutions(executable)):
         if inspect_systemctl(body, depth + 1):
             return True
     tokens = tokenize(executable)
@@ -516,7 +586,15 @@ def inspect_systemctl(source, depth=0):
 def inspect(source, depth=0, inherited=()):
     if depth > max_depth:
         raise ValueError("shell nesting exceeds classifier depth")
-    tokens = tokenize(source)
+    executable, data, programs = without_heredoc_data(source)
+    inherited += data
+    if data:
+        if any(inspect(program, depth + 1) for program in programs):
+            return True
+        for body in command_substitutions(executable):
+            if inspect(body, depth + 1, inherited):
+                return True
+    tokens = tokenize(executable)
 
     for index, token in enumerate(tokens):
         base = os.path.basename(token)
@@ -582,6 +660,13 @@ def inspect(source, depth=0, inherited=()):
 
 
 try:
+    raw = sys.argv[2]
+    shell, stdin_data, _ = without_heredoc_data(raw)
+    if stdin_data:
+        # Supplement the original path scans. Quotes in the data can otherwise
+        # prevent shlex from recognizing a quoted filename after the terminator.
+        sys.stdout.write(shell)
+        command = raw
     literal_command = command.replace("'", "").replace('"', "").replace("\\", "")
     if "systemctl" in literal_command and inspect_systemctl(command):
         sys.exit(12)
@@ -592,7 +677,7 @@ sys.exit(10 if matched else 0)
 PY
 }
 
-classify_execution_output_risks
+SHELL_SCAN=$(classify_execution_output_risks)
 OUTPUT_RISK=$?
 if [ "$OUTPUT_RISK" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
@@ -1168,21 +1253,26 @@ while IFS= read -r _bf; do
     head -c 1048576 -- "$_bf" 2>/dev/null | grep -Iq . || continue   # skip binary/empty
     RAW_SCAN="$RAW_SCAN
 $(head -c 1048576 -- "$_bf" 2>/dev/null)"
-done < <(python3 - "$CMD" 2>/dev/null <<'PY'
+done < <(python3 - "$CMD" "$SHELL_SCAN" 2>/dev/null <<'PY'
 import re, shlex, sys
 # Per command segment, so `git status && grep -F p f` does not read f. The lexer
 # keeps quoted text whole, so `-m 'a; b'` is one token, not a segment boundary.
 OPS = {";", "&", "&&", "|", "||", "\n", ";;", "|&"}
 VALUE_OPTS = {"-m", "--message", "-e", "--regexp", "-t", "--title", "-b", "--body"}
 UPLOAD_FILE_OPTS = {"-T", "--upload-file", "--post-file", "--body-file"}
-try:
-    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|\n<>")
+all_toks = []
+for source in sys.argv[1:]:
+    if not source:
+        continue
+    lex = shlex.shlex(source, posix=True, punctuation_chars=";&|\n<>")
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""   # `a#; cat f` must not hide `cat f`
-    all_toks = list(lex)
-except ValueError:
-    all_toks = sys.argv[1].split()
+    try:
+        all_toks.extend(list(lex))
+    except ValueError:
+        all_toks.extend(source.split())
+    all_toks.append("\n")
 segments, cur = [], []
 for t in all_toks:
     if t in OPS or (t and set(t) <= set(";&|\n")):
@@ -1266,18 +1356,23 @@ while IFS= read -r _target; do
         hook_log "bash_command_guard" "symlink token resolves to credential file (#363)"
         break
     fi
-done < <(python3 - "$CMD" 2>/dev/null <<'PY'
+done < <(python3 - "$CMD" "$SHELL_SCAN" 2>/dev/null <<'PY'
 import os, re, shlex, sys
 NAME = re.compile(r"(^|/)(\.env(\.|$)|credentials\.|rclone\.conf$|\.netrc$)|\.aws/credentials$|\.cloudflared/[^/]*\.json$|\.(pem|key|p12|pfx)$")
 seen = set()
-try:
+toks = []
+for source in sys.argv[1:]:
+    if not source:
+        continue
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
-    lex = shlex.shlex(sys.argv[1], posix=True, punctuation_chars=";&|<>()\n")
+    lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
     lex.whitespace_split = True
     lex.commenters = ""   # `a#; cat <link` must not hide the read
-    toks = list(lex)
-except ValueError:
-    toks = re.split(r"[\s;&|<>()]+", sys.argv[1])
+    try:
+        toks.extend(list(lex))
+    except ValueError:
+        toks.extend(re.split(r"[\s;&|<>()]+", source))
+    toks.append("\n")
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
     out = [tok]

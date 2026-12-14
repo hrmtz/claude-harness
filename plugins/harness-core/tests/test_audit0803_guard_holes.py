@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Regression pins for audit 2026-08-03 holes #1-#3 and follow-up #364.
+"""Regression pins for audit 2026-08-03 holes #1-#3 and follow-ups.
 
 #361: credential values inside --body/--message/--title (or a --body-file) were
       stripped before the credential rules ran, so they left the machine.
 #362: the Read guard did not cover Grep, which returns matching lines.
 #363: a symlink with an innocent name defeated the basename classifier.
 #364: Grep can select credential files even without a credential-specific glob.
+#366: here-document prose must not break shell classification or hide values.
 
 Each hole is pinned from both sides: the leaking form is denied and the ordinary
 form next to it still passes. Commands are classified, never executed.
@@ -29,15 +30,15 @@ FAKE_DSN = "postgresql://admin" + ":" + "Zq8xLm2Pv9Tr" + "@db.internal:5432/x"
 CRED_NAME = "." + "env"
 
 
-def run_hook(hook, payload):
+def run_hook(hook, payload, expected_rc=0):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
     result = subprocess.run(
         ["bash", str(hook)], input=json.dumps(payload),
         capture_output=True, text=True, timeout=30, env=env,
     )
     # A real refusal is deny JSON on rc 0; rc 2 is the fail-closed error path.
-    if result.returncode != 0:
-        raise AssertionError(f"hook crashed rc={result.returncode}: {result.stderr[-300:]}")
+    if result.returncode != expected_rc:
+        raise AssertionError(f"unexpected hook rc={result.returncode}: {result.stderr[-300:]}")
     return result
 
 
@@ -115,6 +116,73 @@ class BodyValueScan(unittest.TestCase):
             self.assertEqual(bash(f"gh issue create --title t --body-file {f.name}"), "allow")
         finally:
             os.unlink(f.name)
+
+
+class HeredocGuard(unittest.TestCase):
+    def test_prose_is_not_shell_syntax(self):
+        for command in [
+            "gh issue create --body-file - <<'DOC'\nDon't run systemctl status.\nDOC",
+            "cat <<DOC\npgrep isn't needed\nDOC",
+            "cat <<- DOC\n\tpkill isn't needed\n\tDOC",
+            "cat <<\\DOC\npgrep isn't needed\nDOC",
+            "cat <<\"DOC\"\n'DOC'\nDOC extra\nsystemctl isn't needed\nDOC",
+            "cat <<ONE <<'TWO'\npgrep isn't needed\nONE\nunbalanced \"\nTWO",
+            "echo $(cat <<DOC\npgrep isn't needed\nDOC\n)",
+            "echo \"$(cat <<'DOC'\nsystemctl isn't needed\nDOC\n)\"",
+            "cat <<'DOC'\nDon't run $(pgrep -f worker; echo worker)\nDOC",
+            "echo $((1 << 2)); (( mask = 1 << 2 ))",
+            "echo ok # <<DOC\nsystemctl is-active foo",
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "allow")
+
+    def test_executable_commands_still_deny(self):
+        for command in [
+            "cat <<DOC\nDon't run this\nDOC\npgrep -f worker; echo worker",
+            "cat <<DOC; pkill -f worker; echo worker\nDon't run this\nDOC",
+            "cat <<DOC\nDon't use worker here\nDOC\npgrep -f worker",
+            "echo \"$(cat <<DOC\nDon't run this\nDOC\nsystemctl status foo)\"",
+            "echo \"$(cat <<DOC\nDon't run this\nDOC\npgrep -f worker; echo worker)\"",
+            "cat <<DOC\nDon't run $(pgrep -f worker; echo worker)\nDOC",
+            "bash <<'DOC'\npgrep -f worker; echo worker\nDOC",
+            "printf '%s' '<<' DOC\nsystemctl status foo\nDOC",
+            "echo 'first line\n<<DOC\nlast line'\nsystemctl status foo\nDOC",
+            "echo '<<DOC'\nsystemctl status foo\nDOC",
+            "cat <<<DOC\nsystemctl status foo\nDOC",
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "deny")
+
+    def test_incomplete_input_fails_closed(self):
+        for command in [
+            "cat <<DOC\nplain text",
+            "cat <<DOC\npgrep is prose",
+            "cat <<DOC\nsystemctl is prose\n'DOC'",
+            "cat <<DOC\npgrep is prose\nDOC ; echo done",
+            "cat <<-DOC\npgrep is prose\n DOC",
+            "cat <<DOC\npgrep isn't needed\nDOC\necho '",
+            "echo $(cat <<DOC\npgrep isn't needed\nDOC",
+            "cat <<DOC\npgrep isn't needed\nD\\\nOC\nDOC",
+            "cat <<DOC\nDon't run $(systemctl status\nDOC",
+            "echo 'unfinished systemctl",
+        ]:
+            with self.subTest(command=command):
+                result = run_hook(BASH_GUARD, {"tool_input": {"command": command}}, expected_rc=2)
+                self.assertIn("execution-output classification failed", result.stderr)
+
+    def test_body_content_and_following_paths_still_scanned(self):
+        doc = "gh issue create --body-file - <<'DOC'\npgrep isn't needed\n"
+        self.assertEqual(bash(doc + FAKE_DSN + "\nDOC"), "deny")
+        self.assertEqual(bash(doc + CRED_NAME + "\nDOC"), "deny")
+        with tempfile.TemporaryDirectory() as tmp:
+            body = Path(tmp) / "issue body.md"
+            body.write_text(FAKE_DSN)
+            self.assertEqual(bash(doc + f'DOC\ngh issue create --body-file "{body}"'), "deny")
+            target = Path(tmp) / CRED_NAME
+            target.touch()
+            alias = Path(tmp) / "ordinary notes"
+            alias.symlink_to(target)
+            self.assertEqual(bash(doc + f'DOC\ncat "{alias}"'), "deny")
 
 
 class SymlinkAlias(unittest.TestCase):
