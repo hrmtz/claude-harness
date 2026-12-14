@@ -116,13 +116,29 @@ def classify(choice, p_yes, threshold):
     return "SUPPORTED" if choice == "yes" and p_yes >= threshold else "UNSUPPORTED"
 
 
+def score_stdin():
+    def expired(signum, frame):
+        raise TimeoutError
+
+    # Socket timeouts alone do not bound DNS, a slow drip response or an open input pipe.
+    use_alarm = __name__ == "__main__" and hasattr(signal, "SIGALRM")
+    try:
+        if use_alarm:
+            signal.signal(signal.SIGALRM, expired)
+            signal.alarm(TIMEOUT_S)
+        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        if len(raw) <= MAX_INPUT_BYTES:
+            return score(strict_json_loads(raw))
+    finally:
+        if use_alarm:
+            signal.alarm(0)
+
+
 def main():
     result = None
     if sys.argv[1:] == ["--public-excerpts"] and os.environ.get("TYPESAFE_API_KEY"):
         try:
-            raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-            if len(raw) <= MAX_INPUT_BYTES:
-                result = score(strict_json_loads(raw))
+            result = score_stdin()
         except (OSError, ValueError, RecursionError):
             pass
     choice, p_yes = result or ("unknown", None)
@@ -131,11 +147,4 @@ def main():
 
 
 if __name__ == "__main__":
-    # Socket timeouts alone do not bound DNS, a slow drip response or an open input pipe.
-    if hasattr(signal, "SIGALRM"):
-        def expired(signum, frame):
-            raise TimeoutError
-
-        signal.signal(signal.SIGALRM, expired)
-        signal.alarm(TIMEOUT_S)
     main()

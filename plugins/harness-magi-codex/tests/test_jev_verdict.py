@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,23 @@ class VerdictTest(unittest.TestCase):
 
 
 class IntegrationTest(unittest.TestCase):
+    @unittest.skipUnless(hasattr(jev.signal, "SIGALRM"), "requires SIGALRM")
+    def test_deadline_disarmed_before_emitting_timeout_result(self):
+        events = []
+        with (
+            patch.dict(os.environ, {"TYPESAFE_API_KEY": KEY}, clear=True),
+            patch.object(sys, "argv", ["jev-verdict", "--public-excerpts"]),
+            patch.object(sys, "stdin") as stdin,
+            patch.object(jev.signal, "signal"),
+            patch.object(jev.signal, "alarm", side_effect=events.append),
+            patch("builtins.print", side_effect=events.append),
+        ):
+            stdin.buffer.read.side_effect = TimeoutError(KEY)
+            runpy.run_path(str(SCRIPTS / "jev_verdict.py"), run_name="__main__")
+        self.assertEqual(events[:2], [jev.TIMEOUT_S, 0])
+        self.assertEqual(len(events), 3)
+        self.assertEqual(json.loads(events[2])["verdict"], "UNKNOWN")
+
     def test_keyless_cli_returns_a_single_advisory_without_writing_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = subprocess.run(
@@ -175,18 +193,22 @@ class IntegrationTest(unittest.TestCase):
         })
 
     def test_jev_is_ineligible_for_a_cross_family_round_or_plateau(self):
-        for script, args in (
-            ("magi_xfamily.sh", ["--reviewer", "jev-verdict", "doc", "1", "-", "out"]),
-            ("magi_plateau_gate.sh", ["doc", "out", "--reviewer-family", "jev-verdict"]),
-        ):
-            with self.subTest(script=script), tempfile.TemporaryDirectory() as tmp:
-                result = subprocess.run(
-                    ["/bin/bash", SCRIPTS / script, *args], cwd=tmp, timeout=5,
-                    capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(result.returncode, 64)
-                self.assertIn("usage:", result.stderr)
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+        # Both checks exit 64. A valid reviewer reaches the missing-document check.
+        for reviewer in ("jev-verdict", "claude", "grok"):
+            for script, args in (
+                ("magi_xfamily.sh", ["--reviewer", reviewer, "doc", "1", "-", "out"]),
+                ("magi_plateau_gate.sh", ["doc", "out", "--reviewer-family", reviewer]),
+            ):
+                with self.subTest(script=script, reviewer=reviewer), tempfile.TemporaryDirectory() as tmp:
+                    result = subprocess.run(
+                        ["/bin/bash", SCRIPTS / script, *args], cwd=tmp, timeout=5,
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, 64)
+                    self.assertEqual("usage:" in result.stderr, reviewer == "jev-verdict")
+                    if reviewer != "jev-verdict":
+                        self.assertIn("doc not found: doc", result.stderr)
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 class CalibrationTest(unittest.TestCase):
