@@ -89,7 +89,7 @@ if [ -z "$HOOK_INPUT" ] || ! printf '%s' "$HOOK_INPUT" \
   exit 2
 fi
 
-if ! FILE_PATH=$(parse_tool_file_path_strict); then
+if ! TOOL_NAME=$(parse_tool_name) || ! FILE_PATH=$(parse_tool_file_path_strict); then
   printf '%s\n' "credential read guard path parsing failed; refusing tool execution" >&2
   exit 2
 fi
@@ -123,7 +123,7 @@ PY
   fi
   case "$URI_RESULT" in
     LOCAL:*) FILE_PATH="${URI_RESULT#LOCAL:}" ;;
-    REMOTE) exit 0 ;;
+    REMOTE) [ "$TOOL_NAME" = Grep ] || exit 0 ;;
     *)
       printf '%s\n' "credential read guard URI classification failed; refusing tool execution" >&2
       exit 2
@@ -154,8 +154,7 @@ fi
 # The glob is expanded ({a,b} alternatives) and matched (fnmatch) against sample
 # credential names, each confirmed by classify_credential_path, so `**/.env*`,
 # `.e?v` and `*.pem` deny while `*.environment.ts` or `test_credentials.py` do not.
-# ponytail: a bare directory search still relies on ripgrep's hidden/ignored
-# skipping plus the PostToolUse scrubbers.
+# Keep this check even when no matching file currently exists.
 if [ "$CLASSIFICATION" -ne 0 ]; then
   GREP_GLOB=$(_hook_input | jq -r '.tool_input.glob // .toolInput.glob // empty' 2>/dev/null)
   GLOB_HIT=1
@@ -176,7 +175,7 @@ def expand(g):
     return out[:64]
 # Sample names stand in for "any credential file"; the classifier then
 # confirms each. A glob that also matches ordinary files (`*`, `*e*`) is a
-# broad search, handled like a directory search (see ponytail note above).
+# broad search, handled by enumerating the files below.
 CRED = [".env", ".env.prod", ".env.local", "x.pem", "x.key", "x.p12", "x.pfx",
         "credentials.json", "credentials.yaml", "rclone.conf", ".netrc"]
 CRED_PATHS = [".aws/credentials", ".cloudflared/x.json"]
@@ -284,8 +283,7 @@ for g in expand(sys.argv[1]):
         if intersects(bt, gtokens(fam)):
             print(sample)
     for fam, sample in PATH_FAMILIES:
-        # Path families need a directory part; a bare `*.json` (any depth) meets
-        # `.cloudflared/*.json` only through a hidden dir ripgrep skips.
+        # Leave a bare `*.json` to the actual file enumeration below.
         if "/" not in g.strip("/"):
             continue
         if intersects(gt, gtokens(fam)):
@@ -326,6 +324,28 @@ PY
     REASON="credential file glob"
     FILE_PATH="(Grep glob)"
   fi
+fi
+
+# Issue #364: Grep includes hidden files, and a positive glob can override ignores.
+# An empty NUL record is proof of completion. EOF alone may mean a failed helper.
+if [ "$TOOL_NAME" = Grep ]; then
+  REASON="credential file"
+  if [ "$CLASSIFICATION" -ne 0 ]; then
+    CLASSIFICATION=0
+    REASON="unverified Grep scope (try a narrower path or glob)"
+    while LC_ALL=C IFS= read -r -d '' candidate; do
+      if [ -z "$candidate" ]; then
+        CLASSIFICATION=10
+        break
+      fi
+      classify_credential_path "$candidate"
+      case $? in
+        10|11) ;;
+        *) REASON="credential file"; break ;;
+      esac
+    done < <(_hook_input | python3 -IS "$(dirname "$0")/grep_files.py" "$FILE_PATH" 2>/dev/null)
+  fi
+  FILE_PATH="(Grep glob)"
 fi
 
 case "$CLASSIFICATION" in

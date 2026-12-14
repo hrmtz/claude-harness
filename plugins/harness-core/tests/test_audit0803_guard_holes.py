@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Regression pins for audit 2026-08-03 holes #1-#3 (#361 / #362 / #363).
+"""Regression pins for audit 2026-08-03 holes #1-#3 and follow-up #364.
 
 #361: credential values inside --body/--message/--title (or a --body-file) were
       stripped before the credential rules ran, so they left the machine.
 #362: the Read guard did not cover Grep, which returns matching lines.
 #363: a symlink with an innocent name defeated the basename classifier.
+#364: Grep can select credential files even without a credential-specific glob.
 
 Each hole is pinned from both sides: the leaking form is denied and the ordinary
 form next to it still passes. Commands are classified, never executed.
@@ -14,7 +15,9 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 BASH_GUARD = HOOKS / "bash_command_guard.sh"
@@ -25,7 +28,7 @@ FAKE_DSN = "postgresql://admin" + ":" + "Zq8xLm2Pv9Tr" + "@db.internal:5432/x"
 CRED_NAME = "." + "env"
 
 
-def decide(hook, payload):
+def run_hook(hook, payload):
     env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
     result = subprocess.run(
         ["bash", str(hook)], input=json.dumps(payload),
@@ -34,6 +37,11 @@ def decide(hook, payload):
     # A real refusal is deny JSON on rc 0; rc 2 is the fail-closed error path.
     if result.returncode != 0:
         raise AssertionError(f"hook crashed rc={result.returncode}: {result.stderr[-300:]}")
+    return result
+
+
+def decide(hook, payload):
+    result = run_hook(hook, payload)
     if not result.stdout.strip():
         return "allow"
     out = json.loads(result.stdout).get("hookSpecificOutput", {})
@@ -161,8 +169,95 @@ class SymlinkAlias(unittest.TestCase):
 
 
 class GrepCoverage(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "ordinary.py").touch()
+
     def grep(self, **tool_input):
-        return decide(READ_GUARD, {"tool_name": "Grep", "tool_input": {"pattern": "X", **tool_input}})
+        return decide(READ_GUARD, {"tool_name": "Grep", "cwd": str(self.root),
+                                   "tool_input": {"pattern": "X", **tool_input}})
+
+    def test_hidden_files_and_relative_search_root(self):
+        sub = self.root / "sub dir\nwith newline"
+        sub.mkdir()
+        (sub / (CRED_NAME + ".example")).touch()
+        self.assertEqual(self.grep(), "allow")
+        (sub / CRED_NAME).touch()
+        self.assertEqual(self.grep(), "deny")
+        self.assertEqual(self.grep(path=sub.name, glob="*"), "deny")
+        (self.root / f" {sub.name} ").mkdir()
+        self.assertEqual(self.grep(path=f" {sub.name} "), "deny")
+        self.assertEqual(self.grep(path=sub.name, glob="!**/" + CRED_NAME), "allow")
+        self.assertEqual(self.grep(type="py"), "allow")
+        self.assertEqual(self.grep(path="ordinary.py"), "allow")
+
+    def test_grep_ignores_and_glob_overrides(self):
+        name = "cred" + "entials.json"
+        (self.root / ".git").mkdir()
+        (self.root / ".git" / CRED_NAME).touch()
+        (self.root / ".gitignore").write_text(name + "\n")
+        (self.root / name).touch()
+        self.assertEqual(self.grep(), "allow")
+        self.assertEqual(self.grep(glob="*.py"), "allow")
+        for glob in ("*.json", "*.py *.json", "*.py,*.json", "*.{py,json}",
+                     "*.py,*.{xml,json}", "*.py\ufeff*.json", "*.py,foo},*.json"):
+            with self.subTest(glob=glob):
+                self.assertEqual(self.grep(glob=glob), "deny")
+        self.assertEqual(self.grep(glob="*.json !*.json"), "allow")
+
+    def test_rg_config_only_applies_to_external_rg(self):
+        (self.root / CRED_NAME).touch()
+        (self.root / ".ignore").write_text(CRED_NAME + "\n")
+        config = self.root / "rg-options"
+        config.write_text("--no-ignore\n")
+        with patch.dict(os.environ, RIPGREP_CONFIG_PATH=str(config), USE_BUILTIN_RIPGREP="1"):
+            self.assertEqual(self.grep(), "allow")
+            os.environ["USE_BUILTIN_RIPGREP"] = "0"
+            self.assertEqual(self.grep(), "deny")
+
+    def test_grep_realpath_and_no_follow(self):
+        tunnel = self.root / (".cloud" + "flared")
+        tunnel.mkdir()
+        (tunnel / "record.json").touch()
+        docs = self.root / "docs"
+        docs.mkdir()
+        (docs / "alias").symlink_to(tunnel)
+        self.assertEqual(self.grep(path="docs"), "allow")
+        self.assertEqual(self.grep(path="docs/alias", glob="*.json"), "deny")
+
+    def test_grep_denials_do_not_disclose_paths(self):
+        private = self.root / (CRED_NAME + ".synthetic-scope")
+        private.touch()
+        for target in (private, self.root):
+            with self.subTest(target=target):
+                result = run_hook(READ_GUARD, {"toolName": "Grep", "toolInput": {"path": str(target)}})
+                self.assertIn("(Grep glob)", result.stdout)
+                self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+                self.assertNotIn(str(self.root), result.stdout + result.stderr)
+                self.assertNotIn(private.name, result.stdout + result.stderr)
+
+    def test_grep_incomplete_enumeration_denies(self):
+        self.assertEqual(self.grep(glob="*.absent"), "allow")
+        self.assertEqual(self.grep(path="missing"), "deny")
+        self.assertEqual(self.grep(glob="[bad"), "deny")
+        self.assertEqual(self.grep(type="no-such-rg-type"), "deny")
+
+    def test_grep_enumeration_limits_and_partial_failure(self):
+        fake = self.root / "rg"
+        emit = r'sys.stdout.buffer.write(b"ordinary.py\0" * {})'
+        cases = [(emit.format(10000), "allow"), (emit.format(10001), "deny"),
+                 (emit.format(1) + "\nsys.exit(2)", "deny"), ("print('truncated')", "deny"),
+                 ("sys.stderr.write('failed')\nsys.exit(1)", "deny"), ("sys.exit(127)", "deny"),
+                 ("time.sleep(10)", "deny")]
+        for command, expected in cases:
+            with self.subTest(command=command), patch.dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}"):
+                fake.write_text("#!/usr/bin/env python3\nimport sys, time\n" + command + "\n")
+                fake.chmod(0o755)
+                start = time.monotonic()
+                self.assertEqual(self.grep(), expected)
+                self.assertLess(time.monotonic() - start, 5)
 
     def test_grep_on_credential_target_is_denied(self):
         with tempfile.TemporaryDirectory() as d:
