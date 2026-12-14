@@ -112,6 +112,14 @@ remain explicit `questions`.
 Magi is exactly one round on a surface with a structural runner. `PIVOT`
 narrows the implementation plan; it never authorizes a second Magi round.
 
+After a structural runner produces a valid decision, an explicit request for
+[`jev-verdict`](../dual-magi-review/adapters/jev-verdict.md) permits an advisory
+check of each finding. Use the summary's factual claim, a rationale excerpt
+and the verified brief lines. Only public, scrubbed excerpts may go to TypeSafe.
+Mark `UNSUPPORTED` **要再確認** in synthesis notes and keep `UNKNOWN` for source
+review. Preserve the decision, every question and every veto. Jev cannot supply
+the missing runner, a reviewer or a cross-family round.
+
 ## Output format
 
 A single markdown document:

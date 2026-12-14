@@ -144,6 +144,7 @@ branch policy invariant (see § Prerequisites).
   [--rounds N]                        # default 3
   [--perspectives p1,p2,p3]           # default: algorithm,adversarial,business
   [--external <adapter-id>]           # default: codex-exec (= v0.6.0 mandate)
+  [--verify-findings jev-verdict]     # optional public excerpts, separate from --external
   [--no-cross-family <reason>]        # explicit opt-out, must justify
   [--domain-preset <path>]            # extra perspective definitions
   [--freerange]                       # round 2+ only: add checklist-free 4th reviewer
@@ -404,6 +405,9 @@ Failure handling:
 
 ### Step 4: Synthesize
 
+With `--verify-findings jev-verdict`, apply [finding verification](#finding-verification)
+to each reviewer's findings before adjudication, including freerange when present.
+
 **Synthesize 入力は per-reviewer JSON file の Read** (= v0.10.0。返り値 text ではない —
 返り値は receipt、本体は file)。context 節約のため jq projection 推奨:
 
@@ -495,6 +499,9 @@ If `--external <adapter>` set:
 - User must re-invoke with `--round N --resume` after external reply received
 
 For non-async adapters (= synchronous API): adapter returns reviews inline.
+
+Apply the same optional finding verification to every cross-family finding
+on receipt, including a resumed round, before Step 6.
 
 ### Step 6: Convergence evaluation
 
@@ -763,7 +770,25 @@ Example presets:
 - `examples/ml_training_perspectives.md` (= future)
 - `examples/legal_document_perspectives.md` (= future)
 
+## Finding verification
+
+Only with explicit approval for public excerpts, follow the
+[`jev-verdict` adapter](adapters/jev-verdict.md) for one finding at a time.
+Check the cited revision yourself. Extract one factual `claim` from the title
+and rationale, `evidence` from the relevant observation or requirement and
+`target` around the cited location. Only these fields go to TypeSafe after
+scrubbing. Exclude secrets, personal information and unpublished patient data.
+
+Keep all findings. Record the result in the matching `verification.json` note
+using the Step 4 identity. Mark `UNSUPPORTED` **要再確認** for the synthesizer.
+On `UNKNOWN` continue with ordinary evidence review. Even `SUPPORTED` requires
+independent checking. The parent alone assigns `status`.
+
 ## Adapters (= cross-family transport)
+
+`jev-verdict` is an advisory finding verifier only. Never pass it as `--external`.
+Plateau still requires a prose-capable cross-family round such as `codex-exec`.
+Jev cannot replace Codex, count toward reviewer completeness or clear blockers.
 
 Cross-family reviewer integration is implemented via adapter modules in
 `adapters/<adapter-id>.md`. Each adapter defines:

@@ -61,6 +61,11 @@ defines the structured artifact consumed by the deterministic companion gate.
 
 ## Output
 
+For an optional second opinion on individual findings, see the
+[`jev-verdict` adapter](skills/dual-magi-review/adapters/jev-verdict.md)
+and its [synthetic calibration](../../docs/jev-verdict.md). Explicit approval
+is required to send public excerpts to TypeSafe. Keep every finding for synthesis.
+
 The deterministic gate requires a provider-specific structural runner. The
 Codex companion currently ships that runner; this Claude surface remains
 fail-closed until a Claude-native runner can produce truthful provenance.

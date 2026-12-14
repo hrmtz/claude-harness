@@ -11,6 +11,9 @@ on:
       - "plugins/harness-magi-codex/tests/test_convergence_gate.py"
       - "plugins/harness-magi-codex/scripts/magi_autorun.py"
       - "plugins/harness-magi-codex/tests/test_autorun.py"
+      - "plugins/harness-magi-codex/scripts/jev_verdict.py"
+      - "plugins/harness-magi-codex/tests/calibrate_jev.py"
+      - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
       - "plugins/harness-core/hooks/tmux_self_name_core.sh"
@@ -44,6 +47,9 @@ on:
       - "plugins/harness-magi-codex/tests/test_convergence_gate.py"
       - "plugins/harness-magi-codex/scripts/magi_autorun.py"
       - "plugins/harness-magi-codex/tests/test_autorun.py"
+      - "plugins/harness-magi-codex/scripts/jev_verdict.py"
+      - "plugins/harness-magi-codex/tests/calibrate_jev.py"
+      - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
       - "plugins/harness-core/hooks/tmux_self_name_core.sh"
@@ -79,6 +85,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install token lifecycle test dependencies
         run: python3 -m pip install pytest jsonschema
+      - name: Test Jev finding verification offline
+        run: python3 plugins/harness-magi-codex/tests/test_jev_verdict.py
       - name: Test bounded context, native compaction, and exact review coverage
         run: |
           python3 -m pytest -q plugins/harness-core/tests/test_context_lifecycle.py scripts/tests/test_configure_token_lifecycle.py plugins/harness-formation/tests/test_native_autocompact.py plugins/harness-magi-codex/tests/test_convergence_gate.py plugins/harness-magi-codex/tests/test_autorun.py
