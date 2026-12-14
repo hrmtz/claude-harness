@@ -78,9 +78,6 @@ case "${1:-}" in
     trap 'exit 143' TERM
     while :; do sleep 1; done
     ;;
-  signal-int)
-    exec sleep 10
-    ;;
 esac
 SH
 chmod +x "$TMP/bin/child"
@@ -136,26 +133,33 @@ fi
 set +e
 PATH="$TMP/bin:$PATH" TEST_TMUX_STATE="$STATE" TEST_TMUX_LOG="$LOG" \
   TMUX="fake" TMUX_PANE="%7" GUARD="$GUARD" python3 - <<'PY'
-import os, signal, subprocess, time
-p = subprocess.Popen([os.environ["GUARD"], "--", "child", "signal-int"],
-                     env=os.environ.copy(),
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-time.sleep(0.1)
-p.send_signal(signal.SIGINT)
-try:
-    rc = p.wait(timeout=2)
-except subprocess.TimeoutExpired:
-    p.terminate()
-    p.wait()
-    rc = 999
-raise SystemExit(0 if rc == 130 else 1)
+import os, select, signal, subprocess
+
+# #367: the tmux preflight can outlast a fixed delay. An echo proves that
+# cat is running with default signal handling. Keep stdin open until it exits.
+with subprocess.Popen([os.environ["GUARD"], "--", "cat"],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+    try:
+        p.stdin.write(b".")
+        p.stdin.flush()
+        if not select.select([p.stdout], [], [], 5)[0] or p.stdout.read(1) != b".":
+            raise SystemExit("child did not signal readiness")
+        p.send_signal(signal.SIGINT)
+        rc = p.wait(timeout=2)
+        if rc != 130:
+            raise SystemExit(f"expected SIGINT status 130, got {rc}")
+        if not select.select([p.stdout], [], [], 2)[0] or p.stdout.read(1) != b"":
+            raise SystemExit("child still holds stdout after guard exit")
+    finally:
+        if p.poll() is None:
+            p.kill()
 PY
 rc=$?
 set -e
 if [ "$rc" -eq 0 ]; then
   ok "forwards SIGINT to a child with default signal handling"
 else
-  bad "SIGINT left the supervised child running"
+  bad "SIGINT forwarding or child exit failed"
 fi
 
 if run_guard --isolate-tmux -- child env >/dev/null 2>&1; then
