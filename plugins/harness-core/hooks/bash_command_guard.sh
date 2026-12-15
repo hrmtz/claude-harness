@@ -109,7 +109,7 @@ import shlex
 import sys
 
 sys.path.insert(0, sys.argv[2])
-from guard_heredocs import MAX_DEPTH, command_substitutions, without_heredoc_data
+from guard_heredocs import MAX_DEPTH, command_substitutions, program_inputs, without_heredoc_data
 
 command = sys.argv[1]
 shells = {"bash", "sh", "dash", "zsh", "ksh"}
@@ -399,7 +399,7 @@ def inspect_systemctl(source, depth=0):
     if depth > MAX_DEPTH:
         raise ValueError("shell nesting exceeds classifier depth")
     executable, _, programs = without_heredoc_data(source)
-    for body in (*programs, *command_substitutions(executable)):
+    for body in command_substitutions(executable):
         if inspect_systemctl(body, depth + 1):
             return True
     tokens = tokenize(executable)
@@ -430,7 +430,7 @@ def inspect_systemctl(source, depth=0):
             remote = ssh_remote_body(tokens, index)
             if remote and inspect_systemctl(remote, depth + 1):
                 return True
-    return False
+    return any(inspect_systemctl(program, depth + 1) for program in program_inputs(programs))
 
 
 def inspect(source, depth=0, inherited=()):
@@ -438,10 +438,8 @@ def inspect(source, depth=0, inherited=()):
         raise ValueError("shell nesting exceeds classifier depth")
     executable, data, programs = without_heredoc_data(source)
     tokens = tokenize(executable)
+    program_ambient = tuple(tokens) + inherited if programs else ()
     if data:
-        ambient = tuple(tokens) + inherited
-        if any(inspect(program, depth + 1, ambient) for program in programs):
-            return True
         inherited += data
         for body in command_substitutions(executable):
             if inspect(body, depth + 1, inherited):
@@ -507,7 +505,7 @@ def inspect(source, depth=0, inherited=()):
             pattern in other for other in inherited
         ):
             return True
-    return False
+    return any(inspect(program, depth + 1, program_ambient) for program in program_inputs(programs))
 
 
 try:

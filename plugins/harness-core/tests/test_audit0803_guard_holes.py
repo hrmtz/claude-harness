@@ -119,6 +119,31 @@ class BodyValueScan(unittest.TestCase):
 
 
 class HeredocGuard(unittest.TestCase):
+    def test_unknown_commands_keep_programs_after_file_writes(self):
+        for command in [
+            "cat <<'DOC' > x.sh; chmod +x x.sh; ./x.sh\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x.sh; bash5 x.sh\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x.awk; awk -f x.awk\nBEGIN {system(\"systemctl status foo\")}\nDOC",
+            "cat <<'DOC' > x; any-command x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; /opt/custom/reader x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; /bin/cat x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; echo \"$(any-command x)\"\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; git custom x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; gh custom x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; git commit -- -F x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; gh issue create --body-file=\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; gh pr edit --title x\nsystemctl status foo\nDOC",
+            "cat <<'DOC' > x; any-command x\nrun('pkill -f worker; echo worker')\nDOC",
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "deny")
+        for header in [
+            "git commit -F -", "git commit --file=-", "gh pr create --body-file=-",
+            "gh issue comment 366 -F -", "tee notes; echo bash",
+        ]:
+            with self.subTest(header=header):
+                self.assertEqual(bash(f"{header} <<'DOC'\nDon't mention sops here\nDOC"), "allow")
+
     def test_executors_anywhere_keep_all_heredoc_programs(self):
         for header in [
             "tee >(bash) <<'DOC'", "tee <<'DOC' >(bash)",
@@ -140,7 +165,7 @@ class HeredocGuard(unittest.TestCase):
         self.assertEqual(bash("cat <<'DOC'\nDon't run bash or tee >(bash)\nDOC"), "allow")
 
     def test_only_known_data_readers_exclude_prose(self):
-        for reader in ["cat", "/bin/cat", "tee notes", "gh issue create --body-file -"]:
+        for reader in ["cat", "tee notes", "gh issue create --body-file -"]:
             for mention in ["sops", "exec-env"]:
                 with self.subTest(reader=reader, mention=mention):
                     self.assertEqual(bash(f"{reader} <<'DOC'\nDon't mention {mention} here\nDOC"), "allow")
@@ -148,8 +173,8 @@ class HeredocGuard(unittest.TestCase):
         self.assertEqual(bash("bash -c \"cat <<'DOC'\nDon't mention sops here\nDOC\""), "allow")
         self.assertEqual(bash("cat <<'DOC' || echo no\nDon't mention sops here\nDOC"), "allow")
         self.assertEqual(bash("cat <<'DOC' | gh issue create --body-file -\nDon't mention sops\nDOC"), "allow")
-        self.assertEqual(bash("cat <<'DOC'\nDon't mention sops here\nDOC\nsops exec-env missing true"), "deny")
-        self.assertEqual(bash("git commit -F - <<'DOC'\nDon't mention sops\nDOC\nsops exec-env missing true"), "deny")
+        self.assertEqual(bash("cat <<'DOC'\necho docs\nDOC\nsops exec-env missing true"), "deny")
+        self.assertEqual(bash("git commit -F - <<'DOC'\necho docs\nDOC\nsops exec-env missing true"), "deny")
 
     def test_shell_and_unknown_readers_keep_programs(self):
         for reader in [
@@ -214,6 +239,10 @@ class HeredocGuard(unittest.TestCase):
             "cat <<DOC\npgrep isn't needed\nD\\\nOC\nDOC",
             "cat <<DOC\nDon't run $(systemctl status\nDOC",
             "unknown-reader <<'DOC'\nDon't mention sops\nDOC",
+            # A subsequent command outside the data allowlist makes the
+            # unbalanced body executable too. Reject it before checking SOPS.
+            "cat <<'DOC'\nDon't mention sops here\nDOC\nsops exec-env missing true",
+            "git commit -F - <<'DOC'\nDon't mention sops\nDOC\nsops exec-env missing true",
             "echo 'unfinished systemctl",
         ]:
             with self.subTest(command=command):
