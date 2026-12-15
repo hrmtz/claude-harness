@@ -56,8 +56,11 @@ Optionally add `🗺️ Roadmap`.
 
 ## Deployment
 
-- Installed at `~/.local/bin/{discord-notify,discord-bot}` on chichibu, laddie,
-  and mars.
+- The canonical pair lives in `plugins/harness-core/bin/`. Deploy both executables
+  together to `~/.local/bin/` on chichibu, laddie, and mars. Updating the checkout
+  alone does not update installed copies.
+- Both CLIs handle `-h` and `--help` locally. Missing, blank or extra arguments
+  fail before SOPS. The shim accepts a message and an optional SOPS file path.
 - talisker / zetithnas / farm do not have it — `scp` the binary plus the sops
   file if you need it there.
 - `discord-notify` is a compatibility shim: a thin wrapper around

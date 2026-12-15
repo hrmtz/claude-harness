@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Discord progress notifications. Validate the complete request before SOPS.
+set -euo pipefail
+
+usage() {
+    printf '%s\n' 'Usage: discord-bot post <project-tag> <message>' \
+                  '       discord-bot list' \
+                  '       discord-bot ensure-channel <project-tag>'
+}
+
+for arg in "$@"; do
+    case "$arg" in -h|--help) usage; exit 0 ;; esac
+    [[ "$arg" == *[![:space:]]* ]] || { usage >&2; exit 1; }
+done
+case "${1-}:$#" in
+    post:3|list:1|ensure-channel:2) ;;
+    *) usage >&2; exit 1 ;;
+esac
+
+SOPS_FILE="${DISCORD_SOPS_FILE:-$HOME/projects/creds-migration/secrets-template/discord.enc.yaml}"
+
+if [[ -z "${SOPS_AGE_KEY_FILE:-}" ]] && [[ -f "$HOME/.config/sops/age/keys.txt" ]]; then
+    export SOPS_AGE_KEY_FILE="$HOME/.config/sops/age/keys.txt"
+fi
+
+# Keep message text out of the shell command evaluated by sops exec-env.
+work=$(mktemp -d)
+trap 'rm -f -- "$work/args" "$work/discord.py"; rmdir -- "$work"' EXIT
+export DISCORD_BOT_ARGS_FILE="$work/args"
+export DISCORD_BOT_SCRIPT_FILE="$work/discord.py"
+printf '%s\0' "$@" > "$DISCORD_BOT_ARGS_FILE"
+cat > "$DISCORD_BOT_SCRIPT_FILE" <<'PYEOF'
+import json, os, sys, urllib.request, urllib.error
+
+API = "https://discord.com/api/v10"
+TOKEN = os.environ["DISCORD_BOT_TOKEN"]
+GUILD = os.environ["DISCORD_GUILD_ID"]
+
+def api(method, path, body=None):
+    req = urllib.request.Request(
+        f"{API}{path}",
+        method=method,
+        headers={
+            "Authorization": f"Bot {TOKEN}",
+            "Content-Type": "application/json",
+            # Discord 必須: 不在だと Cloudflare 1010 で reject
+            "User-Agent": "DiscordBot (https://github.com/anthropics/claude-code, 1.0)",
+        },
+    )
+    data = json.dumps(body).encode() if body is not None else None
+    try:
+        with urllib.request.urlopen(req, data=data) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 403 and method == "POST" and path == f"/guilds/{GUILD}/channels":
+            raise
+        print(f"ERROR: HTTP {e.code} {method} {path}", file=sys.stderr)
+        sys.exit(2)
+
+def get_or_create_channel(name):
+    """指定 name の channel を find / 作成 / fallback。
+    autonomous fallback: Manage Channels 権限なしで 403 出たら、
+    first text channel に prefix [name] で post する形に degrade。
+    return: (channel_id, prefix_or_none)
+        prefix_or_none = None なら直 post、文字列なら "[name] msg" 形式
+    """
+    channels = api("GET", f"/guilds/{GUILD}/channels")
+    for ch in channels:
+        if ch.get("name") == name and ch.get("type") == 0:
+            return ch["id"], None
+    # 不存在 → create 試みる
+    try:
+        created = api("POST", f"/guilds/{GUILD}/channels", {"name": name, "type": 0})
+        return created["id"], None
+    except urllib.error.HTTPError:
+        # 403 Manage Channels 不足、first text channel に fallback
+        text_channels = [ch for ch in channels if ch.get("type") == 0]
+        if not text_channels:
+            print(f"ERROR: no text channel available, please create #{name} in Discord", file=sys.stderr)
+            sys.exit(2)
+        fallback_ch = text_channels[0]
+        print(f"WARN: cannot create #{name} (Manage Channels permission missing)、fallback #{fallback_ch['name']} with prefix [{name}]", file=sys.stderr)
+        return fallback_ch["id"], name
+
+def post(channel_id, content):
+    api("POST", f"/channels/{channel_id}/messages", {"content": content})
+
+with open(os.environ["DISCORD_BOT_ARGS_FILE"], "rb") as f:
+    args = f.read().decode("utf-8").split("\x00")[:-1]
+
+cmd = args[0]
+if cmd == "post":
+    tag = args[1]
+    msg = args[2]
+    cid, prefix = get_or_create_channel(tag)
+    final_msg = f"**[{prefix}]** {msg}" if prefix else msg
+    post(cid, final_msg)
+    print(f"posted to ch={cid}" + (f" (fallback、prefix [{prefix}])" if prefix else f" #{tag}"))
+elif cmd == "list":
+    channels = api("GET", f"/guilds/{GUILD}/channels")
+    for ch in channels:
+        if ch.get("type") == 0:
+            print(f"  #{ch['name']}  ({ch['id']})")
+elif cmd == "ensure-channel":
+    tag = args[1]
+    cid, prefix = get_or_create_channel(tag)
+    if prefix:
+        print(f"WARN: cannot create #{tag}、fallback channel id {cid} with prefix [{tag}]")
+    else:
+        print(f"channel ready: #{tag} (id {cid})")
+else:
+    print(f"unknown command: {cmd}", file=sys.stderr)
+    sys.exit(1)
+PYEOF
+sops exec-env "$SOPS_FILE" 'python3 "$DISCORD_BOT_SCRIPT_FILE"'

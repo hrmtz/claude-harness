@@ -3,6 +3,9 @@ name: harness-formation
 on:
   pull_request:
     paths:
+      - "plugins/harness-core/bin/discord-bot"
+      - "plugins/harness-core/bin/discord-notify"
+      - "plugins/harness-core/tests/test_discord_cli.py"
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
@@ -46,6 +49,9 @@ on:
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
+      - "plugins/harness-core/bin/discord-bot"
+      - "plugins/harness-core/bin/discord-notify"
+      - "plugins/harness-core/tests/test_discord_cli.py"
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
@@ -97,6 +103,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Test Discord argument validation with stubbed SOPS
+        run: python3 plugins/harness-core/tests/test_discord_cli.py
       - name: Test Sanada backup retention
         run: python3 scripts/tests/test_sanada_backup_retention.py
       - name: Install token lifecycle test dependencies

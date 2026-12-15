@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Compatibility shim. Preserve the final HTTP status line for existing callers.
+set -euo pipefail
+
+usage() {
+    echo "Usage: discord-notify <message> [sops-discord-file]"
+}
+
+for arg in "$@"; do
+    case "$arg" in -h|--help) usage; exit 0 ;; esac
+    [[ "$arg" == *[![:space:]]* ]] || { usage >&2; exit 1; }
+done
+[[ $# -eq 1 || $# -eq 2 ]] || { usage >&2; exit 1; }
+
+MSG="$1"
+if [[ $# -eq 2 ]]; then
+    export DISCORD_SOPS_FILE="$2"
+fi
+
+PROJECT_TAG="${DISCORD_BOT_PROJECT_TAG:-PRS-LLM}"
+
+if discord-bot post "$PROJECT_TAG" "$MSG"; then
+    echo "HTTP 204"
+    exit 0
+else
+    rc=$?
+    echo "HTTP 500"
+    exit "$rc"
+fi
