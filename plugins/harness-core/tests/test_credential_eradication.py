@@ -13,14 +13,20 @@ VERIFY = REPO / "scripts" / "verify_credential_eradication.sh"
 
 
 class CredentialEradicationTest(unittest.TestCase):
-    def run_verify(self, root: Path) -> subprocess.CompletedProcess[str]:
+    def run_verify(self, root: Path, *others: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            ["bash", str(VERIFY), str(root)],
+            ["bash", str(VERIFY), root, *others],
             capture_output=True,
             text=True,
             env={**os.environ, "HARNESS_ERADICATION_SCAN_TIMEOUT": "10"},
             check=False,
         )
+
+    def test_skill_examples_do_not_trigger_the_credential_catalog(self) -> None:
+        skills = sorted((REPO / "plugins").glob("*/skills/**/SKILL.md"))
+        self.assertIn(REPO / "plugins/harness-magi-codex/skills/dual-magi-review/SKILL.md", skills)
+        result = self.run_verify(*skills)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_reports_path_but_never_value(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

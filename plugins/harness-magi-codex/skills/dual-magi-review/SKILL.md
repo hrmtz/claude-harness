@@ -344,7 +344,7 @@ plateau; continuing without it is the exact failure this skill exists to prevent
 ## Constraints
 
 - **DB-grounded docs are out of scope for v1.** The reviewer allowlist contains no database tools.
-  A reviewer running `psql 'postgres://user:PASSWORD@host/db'` would persist that credential into
+  Passing a password in a `psql` connection string would record it in
   `verify_commands_executed`, which is then fed into the next round's prompt and re-transmitted to
   another vendor's API. A credential-safe wrapper is future work.
 - The doc is sent in full to another model vendor. Ensure it contains no secrets.
