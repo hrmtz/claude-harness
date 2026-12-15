@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,7 +21,7 @@ class SanadaRetentionTest(unittest.TestCase):
         self.home = Path(self.temp.name)
         self.backups = self.home / "sanada_backup_persistent"
         self.backups.mkdir()
-        self.now = 2_000_000_000.0
+        self.now = time.time() + 31 * 86400
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -122,6 +123,30 @@ class SanadaRetentionTest(unittest.TestCase):
         result = self.run_retention("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(exact.exists())
+
+    def test_preserved_mtime_does_not_age_a_fresh_copy(self) -> None:
+        source = self.home / "source"
+        source.mkdir()
+        (source / "data").write_text("snapshot")
+        old = time.time() - 30 * 86400
+        os.utime(source, (old, old))
+        auto = shutil.copytree(source, self.backups / "auto_snapshot")
+        named = shutil.copytree(source, self.backups / "snapshot", copy_function=os.link)
+        self.now = max(auto.stat().st_ctime, named.stat().st_ctime)
+        plan = self.run_retention()
+        self.assertEqual(plan.returncode, 0, plan.stderr)
+        self.assertIn("delete_dirs=0", plan.stdout)
+
+        self.now = named.stat().st_ctime + 7 * 86400
+        result = self.run_retention("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(auto.exists())
+        self.assertTrue(named.exists())
+        self.now += 1
+        result = self.run_retention("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(named.exists())
+        self.assertEqual((source / "data").read_text(), "snapshot")
 
     def test_symlink_root_fails_closed(self) -> None:
         link = self.home / "linked-root"

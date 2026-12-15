@@ -59,6 +59,16 @@ def top_level_directories(root: Path) -> list[Path]:
     return sorted(result, key=lambda item: item.name)
 
 
+def expired(path: Path, now: float) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    days = AUTO_DAYS if path.name.startswith("auto_") else NAMED_DAYS
+    # cp -a/-p can preserve an old mtime, but copying updates POSIX ctime (#352).
+    return stat.S_ISDIR(info.st_mode) and max(info.st_ctime, info.st_mtime) < now - days * 86400
+
+
 def scan(root: Path, now: float) -> tuple[list[tuple[Path, int]], int, int, int]:
     candidates: list[tuple[Path, int]] = []
     protected = 0
@@ -69,13 +79,7 @@ def scan(root: Path, now: float) -> tuple[list[tuple[Path, int]], int, int, int]
         if contains_keep:
             protected += 1
             continue
-        days = AUTO_DAYS if path.name.startswith("auto_") else NAMED_DAYS
-        cutoff = now - days * 86400
-        try:
-            old_enough = path.lstat().st_mtime < cutoff
-        except FileNotFoundError:
-            continue
-        if not old_enough:
+        if not expired(path, now):
             continue
         candidates.append((path, allocated))
         if path.name.startswith("auto_"):
@@ -96,14 +100,7 @@ def append_log(log_path: Path, message: str) -> None:
 
 
 def still_deletable(path: Path, root: Path, now: float) -> bool:
-    try:
-        mode = path.lstat().st_mode
-    except FileNotFoundError:
-        return False
-    if not stat.S_ISDIR(mode) or path.parent != root:
-        return False
-    days = AUTO_DAYS if path.name.startswith("auto_") else NAMED_DAYS
-    if path.lstat().st_mtime >= now - days * 86400:
+    if path.parent != root or not expired(path, now):
         return False
     contains_keep, _ = tree_info(path)
     return not contains_keep

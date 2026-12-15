@@ -3,6 +3,8 @@ name: harness-formation
 on:
   pull_request:
     paths:
+      - "scripts/sanada_backup_retention.py"
+      - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
       - "plugins/harness-core/tests/test_context_lifecycle.py"
       - "scripts/configure_token_lifecycle.py"
@@ -44,6 +46,8 @@ on:
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
+      - "scripts/sanada_backup_retention.py"
+      - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
       - "plugins/harness-core/tests/test_context_lifecycle.py"
       - "scripts/configure_token_lifecycle.py"
@@ -93,6 +97,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Test Sanada backup retention
+        run: python3 scripts/tests/test_sanada_backup_retention.py
       - name: Install token lifecycle test dependencies
         run: python3 -m pip install pytest jsonschema
       - name: Test Jev finding verification offline
