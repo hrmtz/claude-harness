@@ -118,7 +118,7 @@ jobs:
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
         run: bash plugins/harness-core/tests/test_credential_guard.sh
-      - name: Test audit guard holes, Grep scope and heredocs (#361-#364, #366)
+      - name: "Test audit guard holes, Grep scope and heredocs (#361-#364, #366)"
         run: |
           command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
           python3 plugins/harness-core/tests/test_audit0803_guard_holes.py
