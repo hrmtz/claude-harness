@@ -28,6 +28,28 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "integration-audit" ]]; then
   exec "$SCRIPT_DIR/formation-integration-audit" "$@"
 fi
 
+message_usage() {
+  local args
+  case "$1" in
+    report) args='<text>' ;;
+    done) args='<summary>' ;;
+    ask) args='[--next-state <state>] <question>' ;;
+    msg) args='[--inject] <worker_id> <text>' ;;
+    ack) args='<request_id> [summary]' ;;
+    resolve) args='<request_id> <summary>' ;;
+    review-request) args='<reviewer_id> <subject>' ;;
+    verdict) args='<review_id> <PASS|BLOCK> <summary>' ;;
+    *) return 1 ;;
+  esac
+  printf 'usage: formation %s %s\nUse -- immediately before option-like text.\n' "$1" "$args"
+}
+
+# Even a first-time help probe must not initialize the registry.
+if [[ "${BASH_SOURCE[0]}" == "$0" && ( "${2:-}" == -h || "${2:-}" == --help ) ]] &&
+   message_usage "$1"; then
+  exit 0
+fi
+
 FORMATION_HOME="${FORMATION_HOME:-$HOME/.formation}"
 FORMATION_DIR="$FORMATION_HOME/formation"
 REGISTRY="$FORMATION_DIR/registry.jsonl"
@@ -606,6 +628,9 @@ Worker-side commands (invoked by the worker agent via Bash):
   formation whoami [--pane]               Print the caller's verified identity/pane
   formation ask [--next-state <state>] <question>
                                           Create durable WAITING_PARENT state + mailbox ASK
+
+For commands that send text, -h or --help prints usage without sending.
+Put -- immediately before the body to send option-like text literally.
 
 Env:
   FORMATION_HOME   default ~/.formation
@@ -1410,16 +1435,43 @@ require_worker_parent() {
   fi
 }
 
+# Set the caller's local variable to the literal body, or leave it empty for help.
+message_body() {
+  local verb="$1" dest="$2" fields="$3" i
+  shift 3
+  printf -v "$dest" %s ''
+  for ((i=0; i<fields; i++)); do
+    case "${1:-}" in
+      -h|--help) message_usage "$verb"; return 0 ;;
+      '') message_usage "$verb" >&2; return 2 ;;
+    esac
+    shift
+  done
+  if [[ "$verb" == ack && $# == 0 ]]; then set -- acknowledged; fi
+  case "${1:-}" in
+    -h|--help) message_usage "$verb"; return 0 ;;
+    --) shift ;;
+    *)
+      if [[ "$*" =~ ^[[:space:]]*-- || "$*" =~ ^[[:space:]]*-[^[:space:]]*[[:space:]]*$ ]]; then
+        message_usage "$verb" >&2
+        return 2
+      fi ;;
+  esac
+  [[ "$*" =~ [^[:space:]] ]] || { message_usage "$verb" >&2; return 2; }
+  printf -v "$dest" %s "$*"
+}
+
 cmd_msg() {
-  local claimed_parent="${FORMATION_PARENT:-}"
-  mailbox_require_identity || return $?
+  local claimed_parent="${FORMATION_PARENT:-}" text
   local inject=0
   if [[ "${1:-}" == "--inject" ]]; then
     inject=1
     shift
   fi
-  [[ $# -ge 2 ]] || { echo "usage: formation msg [--inject] <worker_id> <text>" >&2; exit 2; }
-  local worker_id="$1"; shift
+  message_body msg text 1 "$@" || return $?
+  [[ -n "$text" ]] || return 0
+  mailbox_require_identity || return $?
+  local worker_id="$1"
   if [[ "$MAILBOX_CALLER_CONTEXT" != worker &&
         -n "${FORMATION_PARENT:-}${FORMATION_PARENT_PANE:-}${FORMATION_SESSION_ID:-}" ]]; then
     _mailbox_refuse_identity "worker routing variables are present but the caller has no matching worker registration"
@@ -1430,7 +1482,6 @@ cmd_msg() {
     echo "formation: REFUSED (exit 8): msg target '$worker_id' is the inherited parent. The registry names '${FORMATION_PARENT:-<none>}'. Nothing was sent." >&2
     return 8
   fi
-  local text="$*"
   local from; from="$(self_id)"
   if is_credential_like "$text"; then
     refuse_credential msg "$from" "to=$worker_id"
@@ -1476,13 +1527,11 @@ signal_review_recipient() {
 }
 
 cmd_review_request() {
+  local subject
+  message_body review-request subject 1 "$@" || return $?
+  [[ -n "$subject" ]] || return 0
   mailbox_require_identity || return $?
-  [[ $# -ge 2 ]] || {
-    echo "usage: formation review-request <reviewer_id> <subject>" >&2
-    return 2
-  }
-  local reviewer="$1"; shift
-  local subject="$*"
+  local reviewer="$1"
   local requester manager requester_pane manager_pane
   local reviewer_pane result request_id marker body notify_result notified seq signal_rc=0
   requester="$(self_id)"
@@ -1529,13 +1578,11 @@ cmd_review_request() {
 }
 
 cmd_verdict() {
+  local summary
+  message_body verdict summary 2 "$@" || return $?
+  [[ -n "$summary" ]] || return 0
   mailbox_require_identity || return $?
-  [[ $# -ge 3 ]] || {
-    echo "usage: formation verdict <review_id> <PASS|BLOCK> <summary>" >&2
-    return 2
-  }
-  local request_id="$1" verdict="$2"; shift 2
-  local summary="$*"
+  local request_id="$1" verdict="$2"
   [[ "$verdict" == "PASS" || "$verdict" == "BLOCK" ]] || {
     echo "invalid verdict: use PASS or BLOCK" >&2
     return 2
@@ -2151,51 +2198,51 @@ cmd_whoami() {
 }
 
 cmd_report() {
+  local text
+  message_body report text 0 "$@" || return $?
+  [[ -n "$text" ]] || return 0
   require_worker_parent report || return $?
-  [[ $# -ge 1 ]] || { echo "usage: formation report <text>" >&2; exit 2; }
   local from; from="$(self_id)"
   local to="$FORMATION_PARENT"
   local seq signal_rc=0
-  seq="$(mailbox_append "$from" "$to" "$*")"
+  seq="$(mailbox_append "$from" "$to" "$text")"
   mailbox_signal_durable_row "$to" "${FORMATION_PARENT_PANE:-}" "$seq" "$from" \
     "$FORMATION_DIR" >&2 || signal_rc=$?
-  update_own_status "$*"
+  update_own_status "$text"
   return "$signal_rc"
 }
 
 cmd_done() {
+  local text
+  message_body done text 0 "$@" || return $?
+  [[ -n "$text" ]] || return 0
   require_worker_parent done || return $?
-  [[ $# -ge 1 ]] || { echo "usage: formation done <summary>" >&2; exit 2; }
   local from; from="$(self_id)"
   local to="$FORMATION_PARENT"
-  local msg="[DONE] $*"
+  local msg="[DONE] $text"
   local seq signal_rc=0
   seq="$(mailbox_append "$from" "$to" "$msg")"
   mailbox_signal_durable_row "$to" "${FORMATION_PARENT_PANE:-}" "$seq" "$from" \
     "$FORMATION_DIR" >&2 || signal_rc=$?
-  update_own_status "✅ $*"
+  update_own_status "✅ $text"
   return "$signal_rc"
 }
 
 cmd_ask() {
-  local ask_usage="usage: formation ask [--next-state <state>] <question>"
-  local next_state="RUNNING"
+  local next_state="RUNNING" question
   if [[ "${1:-}" == "--next-state" ]]; then
-    [[ $# -ge 3 ]] || { echo "$ask_usage" >&2; return 2; }
+    [[ $# -ge 3 ]] || { message_usage ask >&2; return 2; }
     next_state="$2"; shift 2
   fi
-  case "${1:-}" in
-    -h|--help) echo "$ask_usage"; return 0 ;;
-  esac
+  message_body ask question 0 "$@" || return $?
+  [[ -n "$question" ]] || return 0
   [[ "$next_state" =~ ^[A-Z][A-Z0-9_-]{0,31}$ ]] || {
     echo "invalid --next-state: use 1-32 uppercase letters/digits/_/-" >&2
     return 2
   }
-  [[ $# -ge 1 ]] || { echo "$ask_usage" >&2; return 2; }
   require_worker_parent ask || return $?
   local from; from="$(self_id)"
   local to="$FORMATION_PARENT"
-  local question="$*"
   if is_credential_like "$question"; then
     refuse_credential ask "$from" "request refused"
     return 3
@@ -2217,18 +2264,12 @@ cmd_ask() {
 }
 
 cmd_request_transition() {
-  mailbox_require_identity || return $?
   local action="$1"; shift
-  local request_id="${1:-}"; shift || true
-  [[ -n "$request_id" ]] || {
-    echo "usage: formation $action <request_id> [summary]" >&2
-    return 2
-  }
-  if [[ "$action" == "resolve" && $# -lt 1 ]]; then
-    echo "usage: formation resolve <request_id> <summary>" >&2
-    return 2
-  fi
-  local summary="${*:-acknowledged}" actor current parent worker result
+  local summary
+  message_body "$action" summary 1 "$@" || return $?
+  [[ -n "$summary" ]] || return 0
+  mailbox_require_identity || return $?
+  local request_id="$1" actor current parent worker result
   local persisted_action persisted_summary state marker body notify_result
   local notified notify_seq row pane transitioned signal_rc=0 nudge_rc=0
   if is_credential_like "$summary"; then

@@ -377,6 +377,13 @@ formation reviews --stale-minutes <N>
 formation reap <id>       # stop relay daemon, close pane, drop registry row
 ```
 
+For `report`, `done`, `ask`, `msg`, `ack`, `resolve`, `review-request` and
+`verdict`, use `-h` or `--help` to print usage without sending (exit 0).
+An empty body, a lone option or a body starting with `--` gives a usage
+error (exit 2). Put `--` immediately before the body to send option-like
+text literally, as in `formation msg <id> -- "--help"`. Omitting the
+optional `ack` summary still sends the default acknowledgement.
+
 ### Optional mail nudge and window-list presentation
 
 The normal mailbox signal remains badge-only and sends zero prompt

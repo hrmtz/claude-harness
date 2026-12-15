@@ -113,14 +113,36 @@ driver() { FORMATION_TEST_OPERATOR=1 "$@"; }
 # #341: a tool shell can retain another campaign's worker environment even
 # without a usable tmux context. Refuse before writing ASK state or mail.
 stale_route="export FORMATION_SELF=caller-preempt FORMATION_PARENT=lead-now FORMATION_PARENT_PANE=$pane_lead FORMATION_SESSION_ID=stale-session"
-# Help must also work from a shell without worker proof.
+# Help must work with and without worker proof and never send or change status.
 for help_pane in "$pane_b" "$pane_plain"; do
-  printf '%s\n' "$stale_route" "bash '$CLI' ask --help" >"$FIXTURE/ask-help.sh"
-  run_in_pane "$help_pane" ask-help
-  [[ "$(rc_of ask-help)" == 0 ]]
-  grep -Fq 'formation ask [--next-state <state>] <question>' "$FIXTURE/ask-help.out"
-  [[ "$(rows)" == 0 && ! -s "$FORMATION_REQUEST_LOG" ]]
+  for args in ask report done msg ack resolve review-request verdict \
+              'ask --next-state READY' 'msg --inject worker-a' 'resolve req-test' \
+              'ack req-test' 'review-request worker-a' 'verdict review-test PASS'; do
+    for flag in -h --help; do
+      printf '%s\n' "$stale_route" "bash '$CLI' $args $flag" >"$FIXTURE/help.sh"
+      run_in_pane "$help_pane" help
+      if [[ "$(rc_of help)" != 0 ]] || ! grep -Fq "usage: formation ${args%% *} " "$FIXTURE/help.out"; then
+        echo "FAIL: $args $flag in $help_pane did not print usage (rows=$(rows))" >&2
+        exit 1
+      fi
+      if [[ "$args" == ask ]]; then
+        grep -Fq 'formation ask [--next-state <state>] <question>' "$FIXTURE/help.out"
+      fi
+    done
+  done
+  [[ -z "$(tmux show-options -pqv -t "$help_pane" @formation_status)" ]]
 done
+for args in 'ask -x' 'report --version' 'done --unknown text' 'done ""' 'done "   "' \
+            'done --' 'msg worker-a --version' 'review-request worker-a -v'; do
+  printf '%s\n' "bash '$CLI' $args" >"$FIXTURE/invalid.sh"
+  run_in_pane "$pane_b" invalid
+  [[ "$(rc_of invalid)" == 2 ]] && grep -Fq "usage: formation ${args%% *} " "$FIXTURE/invalid.err" || {
+    echo "FAIL: expected usage error for $args" >&2; exit 1
+  }
+done
+[[ "$(rows)" == 0 && ! -s "$FORMATION_REQUEST_LOG" && ! -s "$FORMATION_HOME/reviews/events.jsonl" ]]
+[[ -z "$(tmux show-options -pqv -t "$pane_b" @formation_status)" ]]
+[[ -z "$(tmux show-options -pqv -t "$pane_a" @formation_mail_pending)" ]]
 for verb in report ask done 'msg lead-now'; do
   label="misroute-${verb%% *}"
   refused_in "$pane_plain" "$label" "$stale_route" "unset TMUX" "bash '$CLI' $verb 'wrong campaign'"
@@ -131,6 +153,11 @@ done
 [[ -z "$(tmux show-options -pqv -t "$pane_lead" @formation_mail_pending)" ]]
 
 # --- 1. send: the proven pane's worker row outranks the inherited env ---------
+printf '%s\n' "bash '$CLI' report -- --help" "bash '$CLI' msg worker-a see --help" >"$FIXTURE/literal.sh"
+run_in_pane "$pane_b" literal
+[[ "$(rc_of literal)" == 0 && "$(rows)" == 2 ]]
+jq -se '.[0].body == "--help" and .[0].to == "lead-y" and
+        .[1].body == "see --help" and .[1].to == "worker-a"' "$FORMATION_MAILBOX" >/dev/null
 { poison; echo "bash '$CLI' report 'poisoned report'"; } >"$FIXTURE/send.sh"
 run_in_pane "$pane_b" send
 last_row | jq -e '.from == "worker-b" and .to == "lead-y" and .session_id == "sid-b"
