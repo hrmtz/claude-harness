@@ -78,6 +78,7 @@ on:
       - "plugins/harness-kimi/kimi-wrapper.sh"
       - "plugins/harness-kimi/install-kimi-wrapper.sh"
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
+      - "plugins/harness-kimi/tests/test_kimi_agents_load.py"
       - "plugins/harness-core/hooks/credential_scrub.py"
       - "plugins/harness-kimi/kimi_session_scrub.py"
       - "plugins/harness-kimi/tests/test_kimi_scrub.py"
@@ -159,6 +160,7 @@ on:
       - "plugins/harness-kimi/kimi-wrapper.sh"
       - "plugins/harness-kimi/install-kimi-wrapper.sh"
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
+      - "plugins/harness-kimi/tests/test_kimi_agents_load.py"
       - "plugins/harness-core/hooks/credential_scrub.py"
       - "plugins/harness-kimi/kimi_session_scrub.py"
       - "plugins/harness-kimi/tests/test_kimi_scrub.py"
@@ -200,6 +202,7 @@ jobs:
           bash plugins/harness-formation/tests/test_inbox_follow.sh
           bash plugins/harness-formation/tests/test_requests.sh
           bash plugins/harness-formation/tests/test_codex_identity_leak.sh
+          bash plugins/harness-formation/tests/test_worker_memory.sh
           bash scripts/check_cross_cli_hooks.sh
       - name: Test isolated hook installation
         run: bash plugins/harness-formation/tests/test_formation_suggest.sh
@@ -216,7 +219,9 @@ jobs:
       - name: Test structural stall watcher
         run: python3 plugins/harness-formation/tests/test_stall_watch.py
       - name: Test cross-CLI Formation identity
-        run: bash plugins/harness-kimi/tests/test_formation_identity.sh
+        run: |
+          bash plugins/harness-kimi/tests/test_formation_identity.sh
+          python3 plugins/harness-kimi/tests/test_kimi_agents_load.py
       - name: Test cross-CLI launch guard
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard

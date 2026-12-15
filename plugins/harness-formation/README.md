@@ -11,6 +11,7 @@ Peer-pane Claude Code and Codex worker orchestration. Spawn long-running workers
 | `skills/formation/SKILL.md` | Skill definition (when to spawn vs use Task tool, briefing template, R1-R4 long-run rules, credential discipline) |
 | `skills/babysit-pr/SKILL.md` | Receipt-gated CI monitoring, bounded source repair, and review follow-up for Formation-owned PRs |
 | `bin/formation` | CLI: worker coordination plus the read-only `integration-audit` report |
+| `lib/worker_memory.sh` | Worker CLI and test memory limit (`spawn --memory-mib`, default 8192 MiB). Uses a cgroup v2 user scope when available and per-process `RLIMIT_AS` otherwise. |
 | `bin/formation-mail-nudge` | Optional one-shot/watching escalation for ignored badges; never starts automatically |
 | `bin/formation-stall-watch` | Structural stall observer using mailbox silence and pane stability |
 | `bin/install-formation-mail-nudge-service` | Explicit systemd user-service install/uninstall for the optional watcher |

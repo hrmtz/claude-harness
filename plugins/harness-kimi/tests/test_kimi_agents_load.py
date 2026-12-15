@@ -61,10 +61,16 @@ class TestKimiAgentsLoad(unittest.TestCase):
         self.assertIn("flat mapping", self.text)
         self.assertIn("nested mapping", self.text)
 
+    def test_worker_memory_limit(self):
+        for term in ("formation spawn", "--memory-mib", "8192 MiB", "MemoryMax", "RLIMIT_AS"):
+            self.assertIn(term, self.text)
+
     def test_contains_identity_locked(self):
         """gh #231: §8 keeps the @formation_identity_locked source of truth."""
         self.assertIn("@formation_identity_locked", self.text)
-        self.assertIn("routing identity と表示名", self.text)
+        self.assertIn("`formation whoami`", self.text)
+        self.assertIn("routing identity と pane", self.text)
+        self.assertIn("表示名を確認", self.text)
 
     def test_contains_pane_messaging_section(self):
         """gh #231: §9 Formation pane messaging is present (31 installs lack it)."""

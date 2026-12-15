@@ -559,11 +559,14 @@ Parent (lead) commands:
                                           checkout divergence, and Formation worker state.
                                           Use --json for stable machine-readable output.
   formation spawn [--cli claude|codex|kimi] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator]
-                  [--exclusive-input]
+                  [--exclusive-input] [--memory-mib <MiB>]
                   [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]
                                           Create new window (default; isolates worker SessionStart
                                           rename-window from parent pane) or split current window (--split)
                                           Launches agent, injects briefing.
+                                          --memory-mib sets a worker limit (default 8192 MiB).
+                                          Uses cgroup v2 MemoryMax for the worker tree, with
+                                          per-process RLIMIT_AS on hosts without a user scope.
                                           Visibility (#93): pane border shows '<id> · <task>' colored
                                           by cli (claude=blue, codex=orange, kimi=magenta) + 🔒sandbox
                                           marker on the rare non-bypass workers;
@@ -1171,12 +1174,19 @@ cmd_spawn() {
   # (--bypass-sandbox), 0 = force normal sandbox (--sandbox). Either override
   # works for either cli.
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
+  local memory_mib=8192
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --cli)            cli="$2";   shift 2 ;;
       --model)          model="$2"; shift 2 ;;
       --effort)         effort="$2"; shift 2 ;;
       --task)           task="$2";  shift 2 ;;
+      --memory-mib)
+        if [[ ! ${2:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
+          echo "formation: --memory-mib requires a positive integer (1-999999999)" >&2
+          return 2
+        fi
+        memory_mib="$2"; shift 2 ;;
       --new-window)     placement="new-window"; shift ;;
       --split)          placement="split-window"; shift ;;
       --bypass-sandbox) bypass=1; shift ;;
@@ -1187,8 +1197,12 @@ cmd_spawn() {
     esac
   done
   [[ "$cli" == "claude" || "$cli" == "codex" || "$cli" == "kimi" ]] || { echo "unknown --cli: $cli (claude|codex|kimi)" >&2; exit 2; }
-  [[ $# -ge 1 ]] || { echo "usage: formation spawn [--cli claude|codex|kimi] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
+  [[ $# -ge 1 ]] || { echo "usage: formation spawn [--cli claude|codex|kimi] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
 
+  [[ -r "$LIB_DIR/worker_memory.sh" ]] || {
+    echo "formation: missing lib/worker_memory.sh, cannot limit worker memory" >&2
+    return 1
+  }
   # Delegate to the same cache guard used by direct launches. This happens
   # before pane/registry mutation and avoids a second, recursively acquired
   # generation lock inside Formation.
@@ -1306,7 +1320,7 @@ cmd_spawn() {
     expected_window="$(formation_window_name "$cli" "$name")"
     guard_command="$guard_command --expected-window $(printf '%q' "$expected_window")"
   fi
-  guard_command="$guard_command --"
+  guard_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib $guard_command --"
 
   # Seed prompt shared by both CLIs.
   local seed

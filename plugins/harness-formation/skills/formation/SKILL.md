@@ -75,8 +75,17 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 ```bash
 formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi] \
   [--model <model>] [--orchestrator] [--exclusive-input] [--task <label>] \
-  <path/to/briefing.md> [worker_name]
+  [--memory-mib <MiB>] <path/to/briefing.md> [worker_name]
 ```
+
+Each new worker CLI and its test processes get an 8192 MiB limit by default.
+For a larger build, use `formation spawn --memory-mib 12288 brief.md builder`.
+On hosts with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
+whole worker process tree. Otherwise each process inherits a hard virtual
+address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
+allow room for runtimes that reserve large address ranges, such as WebAssembly.
+These limits apply to Claude, Codex and Kimi, including split panes. Existing
+or manually registered panes keep their original limits.
 
 #### Registering a pre-existing pane
 

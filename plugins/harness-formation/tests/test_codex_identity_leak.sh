@@ -528,6 +528,21 @@ done
 # carry --no-daemon.
 cat >"$FIXTURE/guard" <<SH
 #!/bin/bash
+# Check from a child of the actual spawned process, including inherited limits.
+[[ -t 0 ]] || exit 1
+python3 -I - >"$FIXTURE/launch.memory" <<'PY'
+import pathlib, resource
+limit = 8192 * 1024**2
+soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+if 0 < soft <= hard <= limit:
+    print("bounded")
+else:
+    for row in pathlib.Path("/proc/self/cgroup").read_text().splitlines():
+        if row.startswith("0::/"):
+            maximum = pathlib.Path("/sys/fs/cgroup", row[4:], "memory.max").read_text().strip()
+            if maximum.isdecimal() and 0 < int(maximum) <= limit:
+                print("bounded")
+PY
 printf '%s\n' "\${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" >"$FIXTURE/launch.budget"
 printf '%s\n' "\$@" >"$FIXTURE/launch.args"
 sleep 300
@@ -548,6 +563,7 @@ for _ in {1..100}; do [[ -s "$FIXTURE/launch.args" ]] && break; sleep 0.05; done
 grep -Fxq -- '--no-daemon' "$FIXTURE/launch.args"
 grep -Fxq "$FIXTURE/cache-safe" "$FIXTURE/launch.args"
 grep -Fxq '120' "$FIXTURE/launch.budget"
+grep -Fxq 'bounded' "$FIXTURE/launch.memory"
 grep -Fq 'Subagents return results only to you' "$FIXTURE/launch.args"
 
 # --- 9. session-start hook assigns nothing from a daemon ----------------------

@@ -83,6 +83,11 @@ backup 先: `~/sanada_backup_persistent/<task>_<YYYYMMDD_HHMMSS>/` (persistent�
   test lockstep、doc 参照 object の存在、role/index/env 名から推測した用途を検証する。
   乖離はその場で直さず、次工程の変更範囲として記録する。
 
+- `formation spawn` で起動する CLI・テスト子プロセスのメモリ上限は既定 8192 MiB（#344）。
+  cgroup v2 の user scope では全体に `MemoryMax`、利用できない環境では各プロセスの
+  仮想アドレス空間に `RLIMIT_AS` が掛かる。後者では並列数にも注意する。
+  大きなテストでは必要量を見積もり、起動時に `--memory-mib <MiB>` で個別指定する。
+
 ## 8. Identity（自己命名・self-reference）
 
 tmux pane 内で動作している場合、起動時に window name が `<chassis>-<codename>` 形式で設定されている（例: `kimi-rust-fox` / `codex-iron-petal`）。
