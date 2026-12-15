@@ -104,6 +104,12 @@ class TestKimiScrub(unittest.TestCase):
         path.parent.mkdir(parents=True)
         return self._make_wire(text).rename(path)
 
+    def _prompt(self, text):
+        wire = self._session("placeholder")
+        wire.write_text(json.dumps({"type": "turn.prompt", "input": text}) + "\n")
+        os.utime(wire, (1, 1))
+        return wire
+
     def test_idle_open_writer_stays_linked_and_retries_after_close(self):
         literal = os.urandom(20).hex()
         self._make_manifest(literal.encode())
@@ -160,11 +166,11 @@ class TestKimiScrub(unittest.TestCase):
         scrub = ks.scrub_file
         checkpoint = []
 
-        def interrupt(path, rules):
+        def interrupt(path, rules, *args):
             if path == second:
                 checkpoint.append(ks.STATE_FILE.stat().st_size)
                 raise KeyboardInterrupt
-            return scrub(path, rules)
+            return scrub(path, rules, *args)
 
         with mock.patch.object(ks, "scrub_file", side_effect=interrupt):
             with self.assertRaises(KeyboardInterrupt):
@@ -201,6 +207,112 @@ class TestKimiScrub(unittest.TestCase):
             self.assertTrue(literal in wire.read_text())
         ks.main()
         self.assertFalse(literal in wire.read_text())
+
+    def test_over_budget_wires_rotate_then_stop_consuming_scan_time(self):
+        self._make_manifest(os.urandom(20).hex().encode())
+        # Each wire needs 178 windows, more than one entire file budget.
+        wires = [self._session("x" * 128, str(i)) for i in range(12)]
+        with mock.patch.object(cs, "MAX_SCAN_WINDOWS", 128), \
+             mock.patch.object(ks, "RUN_BUDGET_SECONDS", 0), \
+             mock.patch.object(ks, "scrub_file", wraps=ks.scrub_file) as scans:
+            for _ in wires:
+                ks.main()
+            self.assertCountEqual([call.args[0] for call in scans.call_args_list], wires)
+            for _ in range(5 * len(wires)):
+                ks.main()
+            scans.reset_mock()
+            ks.main()
+            scans.assert_not_called()
+        self.assertEqual(len(ks.STATE_FILE.read_bytes().splitlines()), len(wires))
+
+    def test_middle_hit_survives_scan_boundaries_and_an_open_writer(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        text = "x" * 380 + literal + "y" * 380
+        wire = self._prompt(text)
+        before = wire.stat()
+        with mock.patch.object(cs, "MAX_SCAN_WINDOWS", 256):
+            with wire.open("ab"):
+                for _ in range(10):
+                    ks.main()
+                self.assertTrue(literal in wire.read_text())
+            for _ in range(16):
+                ks.main()
+            self.assertTrue(os.path.samestat(before, wire.stat()))
+            self.assertTrue(json.loads(wire.read_text())["input"] == text.replace(literal, "<REDACTED>"))
+            with mock.patch.object(ks, "scrub_file") as scans:
+                ks.main()
+                scans.assert_not_called()
+
+    def test_progress_across_lengths_even_when_one_run_exceeds_many_budgets(self):
+        literal = os.urandom(32).hex()
+        self._make_manifest(literal.encode())
+        lengths, salt, algorithm = ks.scan_rules()
+        for size in (12, 20, 32, 40, 128):
+            lengths[size] = {cs.compute_hmac(os.urandom(size), salt, algorithm): ["FIXTURE"]}
+        wire = self._prompt("x" * 384 + literal + "y" * 352)
+        with mock.patch.object(ks, "scan_rules", return_value=(lengths, salt, algorithm)), \
+             mock.patch.object(cs, "MAX_SCAN_WINDOWS", 256):
+            for _ in range(50):
+                ks.main()
+            self.assertFalse(literal in wire.read_text())
+            with mock.patch.object(ks, "scrub_file") as scans:
+                ks.main()
+                scans.assert_not_called()
+
+    def test_deadline_retries_the_window_that_was_charged_but_not_hashed(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        first_unchecked = (cs.MAX_SCAN_WINDOWS % 8192 or 8192) - 1
+        wire = self._prompt("x" * first_unchecked + literal + "y" * 128)
+        with mock.patch.object(cs, "MAX_SCAN_SECONDS", -1):
+            ks.main()
+            self.assertTrue(literal in wire.read_text())
+            ks.main()
+            self.assertFalse(literal in wire.read_text())
+
+    def test_best_effort_head_and_tail_do_not_count_as_a_verified_prefix(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._prompt("x" * 5500 + literal + "y" * 6500)
+        with mock.patch.object(cs, "MAX_SCAN_WINDOWS", 8400):
+            ks.main()
+            self.assertTrue(literal in wire.read_text())
+            ks.main()
+            self.assertFalse(literal in wire.read_text())
+
+    def test_changed_cursor_or_manifest_cannot_skip_unchecked_windows(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(os.urandom(20).hex().encode())
+        wire = self._session(literal + "x" * 600)
+        with mock.patch.object(cs, "MAX_SCAN_WINDOWS", 256):
+            ks.main()
+            checkpoint = ks.STATE_FILE.read_bytes()
+            self.assertRegex(checkpoint, rb"^\+[0-9a-f]{64}:256:[0-9a-f]{64}\n$")
+            ks.STATE_FILE.write_bytes(checkpoint.replace(b":256:", b":512:"))
+            ks.main()
+            self.assertEqual(ks.STATE_FILE.read_bytes(), checkpoint)
+            self._make_manifest(literal.encode())
+            ks.main()
+            self.assertFalse(literal in wire.read_text())
+
+    def test_broken_json_does_not_starve_deferred_wires_or_rehash_forever(self):
+        self._make_manifest(os.urandom(20).hex().encode())
+        broken = self._session("x" * 200, "a")
+        with broken.open("ab") as stream:
+            stream.write(b'{"unfinished":')
+        rest = [self._session("y" * 64, f"b{i}") for i in range(9)]
+        with mock.patch.object(ks, "RUN_BUDGET_SECONDS", 0), \
+             mock.patch.object(ks, "scrub_file", wraps=ks.scrub_file) as scans:
+            for _ in range(1 + len(rest)):
+                ks.main()
+            self.assertEqual([call.args[0] for call in scans.call_args_list], [broken] + rest)
+            scans.reset_mock()
+            with mock.patch.object(cs, "compute_hmac", wraps=cs.compute_hmac) as hashes:
+                ks.main()
+                self.assertEqual([call.args[0] for call in scans.call_args_list], [broken])
+                hashes.assert_not_called()
+            self.assertIn("incomplete=1 skipped=9 deferred=0", self.hook_log.read_text().splitlines()[-1])
 
     def test_kill_switch_does_not_scan_or_change_state(self):
         self._session("ordinary message")

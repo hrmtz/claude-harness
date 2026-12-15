@@ -288,10 +288,20 @@ def _run_windows(run_len: int, lengths: list[int]) -> int:
     return total
 
 
+class ScanCursor:
+    """Verified contiguous window count for the same input, rules and scanner.
+
+    None requests the usual first pass, including best-effort head/tail coverage.
+    A count (even zero) resumes the full ordered scan at the first gap.
+    """
+    windows: int | None = None
+
+
 def scan_output(output_bytes: bytes,
                 by_length: dict[int, dict[str, list[str]]],
                 salt: bytes,
-                algorithm: str) -> tuple[list[tuple[bytes, list[str]]], bool]:
+                algorithm: str,
+                cursor: ScanCursor | None = None) -> tuple[list[tuple[bytes, list[str]]], bool]:
     """Bounded, no-fail-open scan (#39).
 
     Returns (hits, scan_complete) where:
@@ -312,17 +322,25 @@ def scan_output(output_bytes: bytes,
     max_len = lengths[-1]         # longest known secret (always <= MAX_CANDIDATE_RUN)
     budget = [MAX_SCAN_WINDOWS]   # boxed so the nested scanner can mutate it
     deadline = time.monotonic() + MAX_SCAN_SECONDS
-    complete = True
+    resume = cursor.windows if cursor else None
+    skip = resume or 0
+    first_gap = None
 
-    def scan_span(run: bytes, start: int, stop: int) -> bool:
+    def incomplete(unhashed: int = 0) -> None:
+        nonlocal first_gap
+        # Never credit best-effort head/tail windows or work after a deadline.
+        if first_gap is None:
+            first_gap = (resume or 0) + MAX_SCAN_WINDOWS - budget[0] - unhashed
+
+    def scan_span(run: bytes, start: int, stop: int) -> None:
         """Slide every known length over run, hashing windows whose START index is
-        in [start, stop). Returns False if the global window budget OR the wall-clock
-        soft-deadline ran out (so the caller can flag the scan incomplete). The
-        per-window HMAC match logic is unchanged; budget/deadline accounting is charged
+        in [start, stop). Mark the first gap if the global window budget OR the
+        wall-clock soft-deadline runs out. Budget/deadline accounting is charged
         for EVERY window iteration (before the duplicate-hit short-circuit) so a run of
         repeated already-matched windows can't bypass both bounds and run unbounded —
         slicing + the `in hits` lookup are themselves the cost in that pathological case
         (codex re-review MED: dedup `continue` previously skipped budget+deadline)."""
+        nonlocal skip
         rl = len(run)
         for L in lengths:
             if L > rl:
@@ -330,14 +348,18 @@ def scan_output(output_bytes: bytes,
             hash_lookup = by_length[L]
             last = min(stop, rl - L + 1)
             i = start if start > 0 else 0
+            if skip:
+                done = min(skip, last - i)
+                i += done
+                skip -= done
             while i < last:
                 if budget[0] <= 0:
-                    return False
+                    return incomplete()
                 budget[0] -= 1
                 # Wall-clock guard: sample time every 8192 iterations (amortizes the
                 # monotonic() call) so a slow runtime can't push past the hook timeout.
                 if budget[0] % 8192 == 0 and time.monotonic() > deadline:
-                    return False
+                    return incomplete(1)  # charged, but not hashed
                 window = run[i:i+L]
                 i += 1
                 if window in hits:
@@ -346,7 +368,6 @@ def scan_output(output_bytes: bytes,
                 keys = hash_lookup.get(h)
                 if keys:
                     hits[window] = list(keys)
-        return True
 
     # Pass 1 — scan all sub-cap (delimited) runs first. These are the cheap,
     # high-signal windows where ordinary credentials live (quoted/comma-delimited
@@ -361,8 +382,7 @@ def scan_output(output_bytes: bytes,
         if len(run) > MAX_CANDIDATE_RUN:
             oversized.append(run)
             continue
-        if not scan_span(run, 0, len(run)):
-            complete = False
+        scan_span(run, 0, len(run))
 
     # Pass 2 — giant contiguous in-class runs (rare: a SQL BYTEA / PEM body / base64
     # blob with no delimiters). Scan fully when the remaining budget covers it; else
@@ -371,13 +391,12 @@ def scan_output(output_bytes: bytes,
     for run in oversized:
         run_len = len(run)
         if budget[0] <= 0:
-            complete = False
+            incomplete()
             break
-        if _run_windows(run_len, lengths) <= budget[0]:
-            if not scan_span(run, 0, run_len):
-                complete = False
+        if resume is not None or _run_windows(run_len, lengths) <= budget[0]:
+            scan_span(run, 0, run_len)
         else:
-            complete = False
+            incomplete()
             head_stop = MAX_CANDIDATE_RUN
             # Back the tail window START off by (max_len - 1) bytes: a max-length
             # secret whose LAST byte lands at the first byte of the tail region begins
@@ -392,6 +411,12 @@ def scan_output(output_bytes: bytes,
             scan_span(run, 0, head_stop)
             scan_span(run, tail_start, run_len)
 
+    if skip:
+        # A cursor past the end cannot establish coverage.
+        first_gap = 0
+    complete = first_gap is None
+    if cursor is not None and not hits:
+        cursor.windows = (resume or 0) + MAX_SCAN_WINDOWS - budget[0] if complete else first_gap
     if not complete:
         # Count-only (no values): surfaces the bounded-coverage event in the log so
         # an oversized-output partial scan is observable rather than silent.

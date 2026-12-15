@@ -183,12 +183,33 @@ def scan_rules():
     return by_length, salt, algorithm
 
 
-def scan_file(path: Path, rules=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
+class ScanProgress(cs.ScanCursor):
+    """A resume position is valid only for this wire stamp and these rules."""
+
+    def __init__(self, key: bytes, pending: dict[bytes, bytes]):
+        # Never expose the complete-file proof for an unfinished scan.
+        self.key = key
+        self.label = b"+" + hashlib.sha256(key).hexdigest().encode()
+        record = pending.get(self.label, b"")
+        match = re.fullmatch(rb"\+[0-9a-f]{64}:(\d{1,19}):[0-9a-f]{64}", record)
+        if match:
+            self.windows = int(match.group(1))
+            if not hmac.compare_digest(record, self.record()):
+                self.windows = None
+
+    def record(self) -> bytes:
+        cursor = b"%s:%d" % (self.label, self.windows)
+        return cursor + b":" + hmac.digest(self.key, cursor, "sha256").hex().encode()
+
+
+def scan_file(path: Path, rules=None, progress=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
     rules = rules or scan_rules()
     if not rules:
         return [], False
     content, parsed = _read_corpus(path)
-    hits, complete = cs.scan_output(content, *rules)
+    hits, complete = cs.scan_output(content, *rules, progress)
+    if not parsed:
+        cs.hook_log("kimi_scrub incomplete_json")
     return hits, parsed and complete
 
 
@@ -269,7 +290,7 @@ def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
     return sum(edit[3] for edit in edits)
 
 
-def scrub_file(path: Path, rules=None) -> tuple[int, bool]:
+def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
     """Scan a single Kimi wire.jsonl and redact any matched credential literals.
 
     Returns (replaced_count, scan_complete).
@@ -278,7 +299,7 @@ def scrub_file(path: Path, rules=None) -> tuple[int, bool]:
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode):
             return 0, False
-        hits, scan_complete = scan_file(path, rules)
+        hits, scan_complete = scan_file(path, rules, progress)
     except Exception as exc:
         cs.hook_log(f"kimi_scrub scan error on {path}: {type(exc).__name__}")
         return 0, False
@@ -318,7 +339,7 @@ def _scan_sessions(rules, state) -> int:
     manifests, salt, algorithm = rules
     scope = hmac.new(salt, digestmod=hashlib.sha256)
     scope.update(json.dumps([algorithm, manifests], sort_keys=True).encode())
-    known = set()
+    records = []
     start_at = 0
     if state:
         try:
@@ -328,16 +349,18 @@ def _scan_sessions(rules, state) -> int:
             # An optional first line rotates the queue, never authorizes a skip.
             if records and re.fullmatch(rb"@[0-9]{1,10}", records[0]):
                 start_at = int(records[0][1:])
-            known = set(records)
         except OSError:
             cs.hook_log("kimi_scrub state unreadable; scanning without cache")
             state = None
-    clean = set()
+    known = set(records)
+    pending = {line.partition(b":")[0]: line for line in records if line.startswith(b"+")}
+    retained = set()
     total_replaced = 0
     files_scanned = 0
     incomplete = 0
     skipped = 0
     deferred = 0
+    partial = 0
     resume_at = None
 
     start = time.monotonic()
@@ -351,25 +374,33 @@ def _scan_sessions(rules, state) -> int:
             tag.update(repr(before).encode())
             key = tag.hexdigest().encode()
             if key in known:
-                clean.add(key)
+                retained.add(key)
                 skipped += 1
                 continue
+            progress = ScanProgress(key, pending) if state else None
             # Without writable state there is no way to resume. After the
             # cutoff, keep valid proofs even for wires later in the list.
             if state and files_scanned and time.monotonic() - start >= RUN_BUDGET_SECONDS:
                 if resume_at is None:
                     resume_at = index
+                if progress.windows is not None:
+                    retained.add(progress.record())
                 deferred += 1
                 continue
             files_scanned += 1
-            replaced, scan_complete = scrub_file(wire, rules)
+            replaced, scan_complete = scrub_file(wire, rules, progress)
             total_replaced += replaced
             if not scan_complete:
                 incomplete += 1
-            elif not replaced and _stamp(wire.lstat()) == before:
-                clean.add(key)
-                if state:
-                    # Publish each proof before starting the next expensive scan.
+            if state and not replaced and _stamp(wire.lstat()) == before:
+                if not scan_complete:
+                    if progress.windows is None:
+                        continue
+                    partial += 1
+                    key = progress.record()
+                retained.add(key)
+                if key not in known:
+                    # Publish each checkpoint before the next expensive scan.
                     state.write(key + b"\n")
                     state.flush()
                     known.add(key)
@@ -377,16 +408,16 @@ def _scan_sessions(rules, state) -> int:
             incomplete += 1
             cs.hook_log(f"kimi_scrub unexpected error on {wire}: {type(exc).__name__}")
 
-    if state and (known != clean or resume_at is not None):
+    if state and (known != retained or resume_at is not None):
         state.seek(0)
         if resume_at is not None:
             state.write(f"@{resume_at}\n".encode())
-        state.writelines(key + b"\n" for key in sorted(clean))
+        state.writelines(key + b"\n" for key in sorted(retained))
         state.truncate()
     elapsed = time.monotonic() - start
     cs.hook_log(
         f"kimi_scrub done files={files_scanned} replaced={total_replaced} "
-        f"incomplete={incomplete} skipped={skipped} deferred={deferred} elapsed={elapsed:.2f}s"
+        f"incomplete={incomplete} skipped={skipped} deferred={deferred} partial={partial} elapsed={elapsed:.2f}s"
     )
     return 0
 
