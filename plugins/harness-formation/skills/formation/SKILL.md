@@ -731,6 +731,18 @@ worker never promotes on its own.
 
 ## Nesting: fan out with subagents, not panes
 
+Only the pane owner uses Formation. Tell each subagent to return its result
+directly to the worker and skip all Formation commands, including the
+bootstrap acknowledgement. Subagents can inherit the pane and mailbox
+identity. A child's `done` can make the whole worker look ready to reap.
+Collect all results and verify the full mission before sending `formation done`.
+
+In a registered Codex worker, distinct nonempty `CODEX_SESSION_ID` and
+`CODEX_THREAD_ID` cause identity-dependent commands to exit 8 (#298).
+Neither value supplies a route. Other CLIs and shells missing a marker still
+rely on pane and registry checks, which cannot distinguish a child sharing
+the same pane. Include the return-only rule in every child prompt.
+
 A worker that needs parallelism has two ways to get it, and they are NOT
 interchangeable:
 

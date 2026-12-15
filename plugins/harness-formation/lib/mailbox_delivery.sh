@@ -381,6 +381,14 @@ mailbox_guard_identity() {
     fi
     MAILBOX_CALLER_CONTEXT="pane"
   else
+    # A Codex child shares the worker's pane and Formation SID (#298). The
+    # thread markers can reject a claim but never identify or route a caller.
+    if [[ -n "${CODEX_SESSION_ID:-}" && -n "${CODEX_THREAD_ID:-}" &&
+          "$CODEX_SESSION_ID" != "$CODEX_THREAD_ID" ]] &&
+       jq -e '.cli == "codex"' <<<"$row" >/dev/null; then
+      _mailbox_refuse_identity "a Codex subagent cannot act as the worker in pane $pane. Return results only to the parent worker"
+      return 8
+    fi
     MAILBOX_CALLER_CONTEXT="worker"
   fi
 

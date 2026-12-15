@@ -210,6 +210,11 @@ worker の `report` / `done` / `ask` には、呼出元 pane の lock と一致�
 registry row と、その row に記録された parent ID が必要。経路を確定できなければ
 mailbox / ASK state への書き込み前に exit `8` を返す。parent ID が記録済みで
 parent pane だけが欠ける場合は pull-only で配信する。
+同じ pane の subagent が worker の送信者名を引き継ぐ場合がある。子は結果を
+worker にだけ返し、進捗と全体の完了は worker 本体が送る。登録済みの Codex
+worker で `CODEX_THREAD_ID` と `CODEX_SESSION_ID` が両方とも空でなく異なる場合、
+mailbox や状態表示を変更する前に exit 8 で拒否する。他 CLI と、どちらかの
+値がない場合は従来の pane 検証が適用される。
 parent pane は `TMUX_PANE` を信用せず process ancestry だけで解決する。
 wrapper で root PID chain が切れる場合に controlling TTY の一致を使う
 fallback (#216) は #335 で削除した。その caller は拒否されるので、process chain

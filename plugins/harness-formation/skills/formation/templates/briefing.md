@@ -57,6 +57,10 @@ These defaults exist because earlier multi-worker runs lost hours to vague
 discipline. Override only with a written reason below.
 
 ### Mailbox discipline
+- Only the worker uses Formation. Include this instruction in each child task.
+  “Return your result directly to me. Skip all Formation commands, including
+  the bootstrap acknowledgement.” Collect and verify every child result
+  before reporting the whole mission complete.
 - The relay daemon signals new mailbox entries without typing into your prompt.
   At every turn boundary, run `formation inbox` (or inspect
   `tail -5 ~/.formation/mailbox/log.jsonl`) — a badge cannot wake an idle agent,

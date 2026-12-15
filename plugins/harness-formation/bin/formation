@@ -1312,7 +1312,7 @@ cmd_spawn() {
   local seed
   seed="Formation bootstrap. Your Formation identity is '$name' (routing id and self-reference; introduce yourself as '$name'). Parent routing id is '$parent_id'.
 Briefing: $briefing
-Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt before starting work. If it exits 4, the row is already durable; do not resend it automatically. Memory MCP is shared with parent. Credentials go through SOPS only; the mailbox/msg paths hard-refuse credential-shaped bodies."
+Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt before starting work. If it exits 4, the row is already durable; do not resend it automatically. Subagents return results only to you. Tell them to skip all Formation commands, including this acknowledgement. Memory MCP is shared with parent. Credentials go through SOPS only; the mailbox/msg paths hard-refuse credential-shaped bodies."
 
   if [[ "$cli" == "codex" ]]; then
     # Codex: pass seed as initial prompt argument.

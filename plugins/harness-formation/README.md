@@ -248,6 +248,11 @@ Worker `report`, `done`, and `ask` require the caller's proven pane lock to
 match its registry row and the row to name its parent. Exit 8 means the route
 check stopped the command before it wrote mail or ASK state. An absent parent
 pane with a known parent ID still permits pull-only delivery.
+Subagents sharing a pane can inherit its mailbox identity. They should return
+results only to the worker, who alone reports progress and completion. In a
+registered Codex worker, differing nonempty `CODEX_THREAD_ID` and
+`CODEX_SESSION_ID` trigger exit 8 before mail or status changes. Other CLIs
+and shells missing either marker keep the existing pane checks.
 The parent pane is discovered by process ancestry only. The controlling-TTY
 fallback that #216 added for wrapper processes that break the root-PID chain
 was removed in #335: such a caller is refused, so keep the process chain

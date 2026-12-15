@@ -36,7 +36,7 @@ export FORMATION_MAILBOX="$FORMATION_HOME/mailbox/log.jsonl"
 export FORMATION_REQUEST_DIR="$FORMATION_HOME/requests"
 export FORMATION_REQUEST_LOG="$FORMATION_REQUEST_DIR/events.jsonl"
 unset FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_SESSION_ID \
-  FORMATION_REGISTRY FORMATION_TEST_OPERATOR CODEX_THREAD_ID TMUX TMUX_PANE \
+  FORMATION_REGISTRY FORMATION_TEST_OPERATOR CODEX_THREAD_ID CODEX_SESSION_ID TMUX TMUX_PANE \
   MAILBOX_IDENTITY_NOTE _MAILBOX_GATE_PASSED
 REGISTRY="$FORMATION_HOME/formation/registry.jsonl"
 mkdir -p "$(dirname "$REGISTRY")" "$(dirname "$FORMATION_MAILBOX")" "$(dirname "$SOCK")"
@@ -152,8 +152,35 @@ done
 [[ ! -s "$FORMATION_REQUEST_LOG" ]]
 [[ -z "$(tmux show-options -pqv -t "$pane_lead" @formation_mail_pending)" ]]
 
+# #298: a subagent shares the worker's pane, registry row and Formation SID.
+# Distinct Codex thread and session ids can deny that claim, never supply it.
+child="export CODEX_SESSION_ID=fixture-root CODEX_THREAD_ID=fixture-child"
+for verb in 'report partial' 'done partial' 'ask partial' 'msg worker-a partial' inbox whoami; do
+  label="child-${verb%% *}"
+  refused_in "$pane_b" "$label" "$child" "bash '$CLI' $verb"
+  grep -Fq 'Return results only to the parent worker' "$FIXTURE/$label.err"
+  refute grep -Eq 'fixture-root|fixture-child' "$FIXTURE/$label.err"
+done
+refused_in "$pane_b" child-send "$child" "bash '$SEND' '$pane_lead' 'partial result' --no-nudge"
+[[ ! -s "$FORMATION_REQUEST_LOG" && ! -e "$FORMATION_HOME/mailbox/cursor/worker-b.txt" ]]
+[[ -z "$(tmux show-options -pqv -t "$pane_b" @formation_status)" ]]
+[[ -z "$(tmux show-options -pqv -t "$pane_lead" @formation_mail_pending)" ]]
+for marker in CODEX_SESSION_ID CODEX_THREAD_ID; do
+  echo "$marker=fixture-root bash '$CLI' whoami" >"$FIXTURE/one-marker.sh"
+  run_in_pane "$pane_b" one-marker
+  grep -Fxq "worker-b pane=$pane_b context=worker" "$FIXTURE/one-marker.out"
+done
+# Another CLI can inherit both markers. Its registry row still decides the CLI.
+cp "$REGISTRY" "$FIXTURE/registered"
+jq -c '.cli="claude"' "$FIXTURE/registered" >"$REGISTRY"
+printf '%s\n' "$child" "bash '$CLI' whoami" >"$FIXTURE/other-cli.sh"
+run_in_pane "$pane_b" other-cli
+grep -Fxq "worker-b pane=$pane_b context=worker" "$FIXTURE/other-cli.out"
+cp "$FIXTURE/registered" "$REGISTRY"
+
 # --- 1. send: the proven pane's worker row outranks the inherited env ---------
-printf '%s\n' "bash '$CLI' report -- --help" "bash '$CLI' msg worker-a see --help" >"$FIXTURE/literal.sh"
+printf '%s\n' "export CODEX_SESSION_ID=fixture-root CODEX_THREAD_ID=fixture-root" \
+  "bash '$CLI' report -- --help" "bash '$CLI' msg worker-a see --help" >"$FIXTURE/literal.sh"
 run_in_pane "$pane_b" literal
 [[ "$(rc_of literal)" == 0 && "$(rows)" == 2 ]]
 jq -se '.[0].body == "--help" and .[0].to == "lead-y" and
@@ -187,6 +214,7 @@ tail -n2 "$FORMATION_MAILBOX" | jq -se 'length == 2 and all(.from == "worker-b"
 # The socket and the process ancestry still identify the registered worker.
 cat >"$FIXTURE/stripped.sh" <<SH
 unset FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_SESSION_ID TMUX_PANE
+export CODEX_SESSION_ID=fixture-root CODEX_THREAD_ID=fixture-root
 bash '$CLI' done 'routing environment stripped'
 SH
 run_in_pane "$pane_b" stripped
@@ -518,6 +546,7 @@ run_in_pane "$pane_lead" spawn
 for _ in {1..100}; do [[ -s "$FIXTURE/launch.args" ]] && break; sleep 0.05; done
 grep -Fxq -- '--no-daemon' "$FIXTURE/launch.args"
 grep -Fxq "$FIXTURE/cache-safe" "$FIXTURE/launch.args"
+grep -Fq 'Subagents return results only to you' "$FIXTURE/launch.args"
 
 # --- 9. session-start hook assigns nothing from a daemon ----------------------
 { echo "$a_env"; detached "bash -c \"printf '{}' | bash '$HOOK'\""; } >"$FIXTURE/hook.sh"
