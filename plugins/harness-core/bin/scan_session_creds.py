@@ -77,15 +77,84 @@ class Hit(NamedTuple):
     pattern: str
     sha: str
     size: int
+    legacy_sha: str = ""
+
+
+PEM_BOUNDARY = re.compile(r"(" + PATS["private_key"] + r")|(?<!\\)\\+(?:[rn]|u000[aAdD])|\Z")
+PEM_QUOTE = re.compile(r"""\\*(["'`])""")
+PEM_CONTINUATION = re.compile(r"\s*(?:\\+(?:[rn]|u000[aAdD])|\Z)")
+PEM_CODE = re.compile(
+    r"""[\\'"`()\[\]{},:;\s]+|(?:[\w.]+\s*=\s*)?[\w.]+\([^\n]*\)[,;]?"""
+    r"""|\[REDACTED\]|<REDACTED>"""
+)
+
+
+def pem_fragment(header, raw):
+    """Return evidence, an empty string for a closed mention, or None to keep looking."""
+    raw = re.sub(r"(?<!\\)\\+(?:t|u0009)", "\t", raw)
+    quoted_body = re.fullmatch(r'\s*"([A-Za-z0-9+/=]+)"?\s*', raw)
+    if quoted_body:
+        return quoted_body[1]
+    closing = re.search(r'(?<!\\)"', raw)
+    text = raw[:closing.start() if closing else None].strip()
+    if text.startswith(header.replace("BEGIN", "END")):
+        return ""
+    # A quoted mention or ordinary prose can precede a later body line.
+    # Keep looking until the string ends. Ambiguous fragments remain hits.
+    if not text:
+        return "" if closing else None
+    if len(text) < 1024 and not re.search(r"[A-Za-z0-9+/]{16,}", text):
+        words = re.findall(r"\b[A-Za-z]{1,15}\b", text)
+        prose = (len(words) >= 2 and re.search(r"\s", text)
+                 and any(word.islower() or word.istitle() for word in words))
+        if prose or PEM_CODE.fullmatch(text):
+            return "" if closing else None
+    return text
+
+
+def scan_pem(line, ln, file_id, pending):
+    start = 0
+    for boundary in PEM_BOUNDARY.finditer(line):
+        if pending:
+            source_line, header = pending
+            body = pem_fragment(header, line[start:boundary.start()])
+            if body:
+                value = header + "\n" + body
+                digest = hashlib.sha256(value.encode()).hexdigest()[:8]
+                old = hashlib.sha256(header.encode()).hexdigest()[:8]
+                yield Hit(file_id, source_line, "private_key", digest, len(value), old)
+            if body is not None:
+                pending = None
+        start = boundary.end()
+        if boundary[1]:
+            pending = ln, boundary[1]
+            # A standalone quoted line can still introduce another line of key material.
+            quote = PEM_QUOTE.match(line, boundary.end())
+            if quote and boundary.start() and line[boundary.start() - 1] == quote[1]:
+                if PEM_CONTINUATION.match(line, quote.end()):
+                    start = quote.end()
+                else:
+                    pending = None
+    return pending
 
 
 def scan_file(path, file_id, errors):
+    pending = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for ln, line in enumerate(f, 1):
             if len(line) > MAX_BYTES:
                 errors.append("oversized line")
+                if pending:
+                    source_line, header = pending
+                    sha = hashlib.sha256(header.encode()).hexdigest()[:8]
+                    yield Hit(file_id, source_line, "private_key", sha, len(header))
+                    pending = None
                 continue
             for name, pat in PATS.items():
+                if name == "private_key":
+                    if pending or "-----BEGIN " in line:
+                        pending = yield from scan_pem(line, ln, file_id, pending)
+                    continue
                 for m in re.finditer(pat, line):
                     s = m.group(0)
                     if not is_benign(s, line[:m.start()]):
@@ -154,7 +223,8 @@ def scan(root, days, pending, errors):
             if aged and not missing:
                 continue
             for hit in scan_file(path, file_id, errors):
-                if not aged or hit.sha in missing:
+                # A legacy header digest can locate a key, never suppress its delivery.
+                if not aged or hit.sha in missing or hit.legacy_sha in missing:
                     yield hit
         except OSError as exc:
             errors.append(exc)
@@ -162,8 +232,8 @@ def scan(root, days, pending, errors):
 
 def report(hits):
     lines = [f"Session transcript backstop: {len(hits)} unresolved hit(s)"]
-    for file_id, ln, name, sha, size in hits:
-        lines.append(f"file={file_id} line={ln} {name} sha256={sha} len={size}")
+    for h in hits:
+        lines.append(f"file={h.file_id} line={h.line} {h.pattern} sha256={h.sha} len={h.size}")
     return "\n".join(lines)
 
 

@@ -65,6 +65,12 @@ scan warns on stderr and exits 2 if it found no hits. Reports contain the first
 local paths without publishing filenames. For an absolute path in `$candidate`,
 compare the first 16 digits of `printf '%s' "$candidate" | sha256sum`.
 
+For PEM private keys, a quoted header alone or a clearly empty block is a
+mention. The scanner checks subsequent lines, including escaped line breaks,
+and alerts on truncated or ambiguous material even without a footer. Its
+fingerprint covers the header and the first evidence line. A legacy header
+fingerprint can locate an older finding but cannot suppress a new body alert.
+
 External reporting is opt-in. Set `--gh-repo owner/repo` and/or
 `--discord-channel channel`, or use the environment variables below. With no
 destination, unresolved findings also trigger a warning on stderr. The scanner

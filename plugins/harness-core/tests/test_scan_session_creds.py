@@ -1,5 +1,6 @@
 """Exercise the periodic scanner with generated inputs and offline notification stubs."""
 
+import base64
 import hashlib
 import json
 import os
@@ -174,6 +175,86 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
             self.assertEqual(out.count("sha256="), len(self.values))
             self.assertEqual(calls.count("sha256="), count)
             self.assertEqual(calls.count("CALL gh"), int(count > 0))
+
+    def test_pem_mentions_and_empty_blocks_are_not_exposures(self):
+        for kind in ("", "RSA ", "OPENSSH ", "EC ", "PGP "):
+            header = "-----BE" + "GIN " + kind + "PRIVATE " + "KEY-----"
+            end = header.replace("BEGIN", "END")
+            mentions = [
+                header, header + "\n\n", header + "\n" + end, header + r"\n" + end,
+                header + "\n\t\n" + end,
+                "The line `" + header + "` is a header only.",
+                header + "\nThis is a header in a document.",
+                'marker = "' + header + '"',
+                'markers = [\n  "' + header + '",\n]\ncheck("name", markers)',
+                header + "\nThis is a scrubbed example.\n  [REDACTED]\n" + end,
+                header + "\nThis is a code sample.\nFIELD  <name>  -> [REDACTED: 20 chars]",
+            ]
+            self.file.write_text("".join(json.dumps({"message": m}) + "\n" for m in mentions))
+            with self.subTest(kind=kind):
+                self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
+        self.file.write_text(header)
+        self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
+
+    def test_pem_material_survives_raw_and_escaped_line_breaks_and_truncation(self):
+        material = base64.b64encode(bytes(range(48))).decode()
+        self.values.append(material)
+        for kind in ("", "RSA ", "OPENSSH ", "EC ", "PGP "):
+            header = "-----BE" + "GIN " + kind + "PRIVATE " + "KEY-----"
+            end = header.replace("BEGIN", "END")
+            complete = header + "\n" + material + "\n" + end
+            cases = [
+                complete, json.dumps(complete), json.dumps(json.dumps(complete)),
+                header + "\n\n  \n" + material, header + r"\r\n\r\n" + material,
+                header + r"\n" + material[:6], header + "\n" + material[:3],
+                header + material[:10], header + "\nThis looks like prose.\n" + material,
+                header + "\n]\n" + material, header + r"\n[REDACTED]\n" + material,
+                header + "\nThis is prose.\nFIELD  <name>  -> [REDACTED: 20 chars]\n" + material[:4],
+                header + "\n'" + material[:8] + "'",
+                header + '\n"' + material[:8] + '"',
+                '"' + header + '"\n\n"' + material[:8] + '"',
+                header + "\n?!",
+            ]
+            for i, text in enumerate(cases):
+                with self.subTest(kind=kind, case=i):
+                    self.file.write_text(text)
+                    out, _, _ = self.invoke("--quiet")
+                    self.assertIn("line=1 private_key", out)
+                    self.assertEqual(out.count("private_key"), 1)
+                    if i != len(cases) - 1:
+                        self.assertNotIn(f"len={len(header)}\n", out)
+
+    def test_pem_filter_preserves_other_hits_and_multiple_headers(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        payload = ["QUJD" * 5, "REVG" * 5]
+        self.values.extend(payload)
+        self.file.write_text(json.dumps([header, self.values[0]]) + "\n" +
+                             json.dumps([header + "\n" + body for body in payload]) + "\n")
+        out, _, calls = self.invoke("--gh-repo", "team/incidents")
+        self.assertIn(self.shas[0], out)
+        self.assertEqual(out.count("line=2 private_key"), 2)
+        self.assertEqual(calls.count("private_key"), 2)
+
+    def test_legacy_pem_digest_finds_aged_material_without_suppressing_delivery(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        old = hashlib.sha256(header.encode()).hexdigest()[:8]
+        self.state.parent.mkdir()
+        self.state.write_text(old + "\n")
+        self.file.write_text(header + "\n" + "QUJD" * 8)
+        os.utime(self.file, (1, 1))
+        args = ("--days", "1", "--gh-repo", "team/incidents")
+        out, _, calls = self.invoke(*args)
+        self.assertIn("private_key", out)
+        self.assertIn("CALL gh", calls)
+        self.assertNotIn(old, self.state.read_text())
+        self.assertNotIn("CALL gh", self.invoke(*args)[2])
+
+    def test_unreadable_pem_continuation_stays_visible(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        self.file.write_text(header + "\n" + (" " * 8_000_001))
+        out, err, _ = self.invoke()
+        self.assertIn("line=1 private_key", out)
+        self.assertIn("scan incomplete", err)
 
 
 if __name__ == "__main__":
