@@ -140,11 +140,12 @@ live pane の両方の exclusive 宣言、古い badge、一定時間不変の p
 row だけで、pane repaint は成功扱いしない。検証時間後もこの効果がなければ、
 spawn 時に記録した parent へ固定 metadata の durable alert を一度 append し、parent prompt には触れず
 zero-keystroke signal する。legacy / 不一致 parent route は可視化し、推測しない。
-pending seq が child 注入条件を一度も満たさない場合も、
-`FORMATION_MAIL_NUDGE_NO_ATTEMPT_ALERT`（既定300秒）の上限で parent へ一度だけ
-durable alert を送り、理由を `idle-never-stable` / `nonexclusive` /
-`registry-route-invalid` として記録する。この経路は child / parent prompt の
-keystroke をゼロに保ち、alert を再送しない。
+未試行のまま `FORMATION_MAIL_NUDGE_NO_ATTEMPT_ALERT`（既定300秒）を過ぎた場合、
+`nonexclusive` と `registry-route-invalid` は従来どおり要確認の警報を出す。
+両方の exclusive 宣言と親経路が有効で、稼働タイマーの変化または未読番号より新しい
+本人の直近の投稿があれば、`idle-never-stable` の通知を保留する。活動の証拠が
+なければ、同じ worker・pane の未読が続く間は番号が進んでも親への情報通知は1回。
+この経路ではキーを送らず、既読にも変更しない。
 
 ```bash
 formation-mail-nudge --dry-run

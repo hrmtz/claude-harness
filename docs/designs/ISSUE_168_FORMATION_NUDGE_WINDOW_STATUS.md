@@ -121,6 +121,8 @@ Use one strict JSON file per pane under the namespaced state directory:
   "first_seen_at": 0,
   "snapshot_crc": "12345",
   "snapshot_since": 0,
+  "timer_crc": "",
+  "idle_notified": false,
   "attempted": false,
   "attempt_result": "",
   "attempted_at": 0,
@@ -138,7 +140,9 @@ results, and checksums are bounded before serialization. No captured pane text
 is stored.
 
 When a pending sequence changes, reset `first_seen_at`, snapshot age, and
-attempt state. When a badge clears or a pane disappears, archive or remove only
+attempt state. Keep `idle_notified` as the sequence advances on the same
+worker and pane. Older v1 files without the two activity fields retain their
+attempt history. When a badge clears or a pane disappears, archive or remove only
 that pane's state. A stale state file can never authorize a nudge because all
 live and registry gates are rechecked.
 
@@ -215,14 +219,22 @@ State marks `parent_alerted=true` before signaling, so a crash or unconfirmed
 parent signal cannot duplicate durable alerts. A later new pending sequence
 gets fresh state.
 
-The watcher also has a bounded no-attempt ceiling,
-`FORMATION_MAIL_NUDGE_NO_ATTEMPT_ALERT` (default 300 seconds). If one pending
-sequence remains unchanged beyond that ceiling but no injection was attempted
-because the pane never satisfied the idle heuristic or an exclusive-input gate,
-send the same at-most-once parent alert with a distinct reason:
-`idle-never-stable`, `nonexclusive`, or `registry-route-invalid`. This alert
-does not authorize a child prompt write. It prevents “never attempted” from
-being silently conflated with “attempted but ineffective”.
+When a sequence remains pending without an attempt for
+`FORMATION_MAIL_NUDGE_NO_ATTEMPT_ALERT` seconds (default 300), escalate
+`nonexclusive` and `registry-route-invalid` as before. With both exclusive
+checks and a verified parent route, defer the `idle-never-stable` notice if
+either signal is present (#297).
+
+- A timer in a recognized activity footer has changed between observations.
+  Store only its checksum. The cumulative value alone says nothing about
+  the age of the current command.
+- A durable row from the worker has a sequence above the pending badge,
+  matches the registered session and falls within the last no-attempt
+  interval. Future timestamps do not qualify.
+
+Otherwise send one informational notice for the uninterrupted pending
+interval on this worker and pane. A new pending number alone does not repeat
+it. Deferral never establishes an effect or authorizes prompt input.
 
 Receipts and state therefore distinguish:
 

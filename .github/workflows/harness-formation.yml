@@ -219,6 +219,8 @@ jobs:
         run: |
           command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
           python3 plugins/harness-core/tests/test_audit0803_guard_holes.py
+      - name: Test mail nudge activity and escalation with a stub tmux
+        run: bash plugins/harness-formation/tests/test_mail_nudge.sh
       - name: Test fabricated user-turn advisory
         run: python3 plugins/harness-core/tests/test_fabricated_user_turn_advisor.py
       - name: Test identity ownership core

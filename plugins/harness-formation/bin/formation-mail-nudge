@@ -30,6 +30,10 @@ RECEIPTS = {
     "parent-alerted-no-effect",
 }
 NO_ATTEMPT_REASONS = {"", "idle-never-stable", "nonexclusive", "registry-route-invalid"}
+ACTIVITY_TIMER = re.compile(
+    r"\s*(?:[•◦·✢✳✶✻✽⠁-⣿]\s+)?(?:Working|Waiting for background terminal|[A-Z][a-z]{1,30}ing(?:…|\.\.\.))"
+    r"\s+\(((?:[0-9]{1,6}[hms]\s*){1,3})(?:[·•][^)]*)?\)\s*"
+)
 MAX_INTERVAL = 86400
 STOP = False
 
@@ -125,21 +129,29 @@ def registry_match(registry: Path, worker: str, pane: str) -> bool:
     return bool(latest and latest.get("pane_id") == pane and latest.get("exclusive_input") is True)
 
 
-def snapshot_crc(pane: str) -> str | None:
+def snapshot(pane: str) -> tuple[str, str] | None:
     result = run_tmux("capture-pane", "-p", "-S", "-40", "-t", pane)
     if result.returncode:
         return None
     # Render stability is only an activity gate. It cannot prove that the
     # prompt buffer is empty: drafts, ghosts, and auto-suggestions can render
     # identically. Injection still requires recorded exclusive ownership.
-    return hashlib.sha256(result.stdout.encode()).hexdigest()
+    # Only a changing activity timer near the bottom counts. A repaint, a
+    # spinner or the cumulative duration of a background wait alone does not.
+    timer_crc = ""
+    for line in reversed(result.stdout.rstrip().splitlines()[-8:]):
+        match = ACTIVITY_TIMER.fullmatch(line)
+        if match:
+            timer_crc = hashlib.sha256(match[1].replace(" ", "").encode()).hexdigest()
+            break
+    return hashlib.sha256(result.stdout.encode()).hexdigest(), timer_crc
 
 
 def state_path(state_dir: Path, pane: str) -> Path:
     return state_dir / f"pane-{pane[1:]}.json"
 
 
-def new_state(row: dict[str, str], now: int, checksum: str) -> dict[str, object]:
+def new_state(row: dict[str, str], now: int, checksum: str, timer_crc: str) -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
         "pane_id": row["pane"],
@@ -148,6 +160,8 @@ def new_state(row: dict[str, str], now: int, checksum: str) -> dict[str, object]
         "first_seen_at": now,
         "snapshot_crc": checksum,
         "snapshot_since": now,
+        "timer_crc": timer_crc,
+        "idle_notified": False,
         "attempted": False,
         "attempt_result": "",
         "attempted_at": 0,
@@ -165,6 +179,15 @@ def load_state(path: Path, row: dict[str, str]) -> dict[str, object] | None:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, OSError, json.JSONDecodeError, UnicodeDecodeError):
         return None
+    if not isinstance(value, dict):
+        return None
+    # Preserve v1 attempts written before the activity fields were added.
+    value.setdefault("timer_crc", "")
+    value.setdefault("idle_notified", (
+        value.get("receipt") == "parent-alerted-no-attempt"
+        and value.get("no_attempt_reason") == "idle-never-stable"
+        and not value.get("effect")
+    ))
     expected = {
         "schema_version",
         "pane_id",
@@ -173,6 +196,8 @@ def load_state(path: Path, row: dict[str, str]) -> dict[str, object] | None:
         "first_seen_at",
         "snapshot_crc",
         "snapshot_since",
+        "timer_crc",
+        "idle_notified",
         "attempted",
         "attempt_result",
         "attempted_at",
@@ -183,7 +208,7 @@ def load_state(path: Path, row: dict[str, str]) -> dict[str, object] | None:
         "receipt",
         "no_attempt_reason",
     }
-    if not isinstance(value, dict) or set(value) != expected:
+    if set(value) != expected:
         return None
     if (
         value["schema_version"] != SCHEMA_VERSION
@@ -196,6 +221,9 @@ def load_state(path: Path, row: dict[str, str]) -> dict[str, object] | None:
         or not 0 <= value["snapshot_since"] <= 2**63 - 1
         or not isinstance(value["snapshot_crc"], str)
         or not re.fullmatch(r"[0-9a-f]{64}", value["snapshot_crc"])
+        or not isinstance(value["timer_crc"], str)
+        or (value["timer_crc"] and not re.fullmatch(r"[0-9a-f]{64}", value["timer_crc"]))
+        or not isinstance(value["idle_notified"], bool)
         or not isinstance(value["attempted"], bool)
         or value["attempt_result"] not in RESULTS
         or not isinstance(value["attempted_at"], int)
@@ -289,7 +317,12 @@ def alert_parent(
 ) -> int:
     mailbox = script_dir.parent / "lib" / "mailbox.sh"
     delivery = script_dir.parent / "lib" / "mailbox_delivery.sh"
-    if no_attempt_reason:
+    if no_attempt_reason == "idle-never-stable":
+        body = (
+            f"mail-nudge info: worker={row['worker']} pane={row['pane']} seq={seq}\n"
+            f"pending for {verify_seconds}s without a nudge (reason=idle-never-stable)"
+        )
+    elif no_attempt_reason:
         body = (
             f"mail-nudge escalation: worker={row['worker']} pane={row['pane']} seq={seq}\n"
             f"no child nudge attempted after {verify_seconds}s; "
@@ -337,17 +370,24 @@ def mailbox_highwater(worker: str) -> int:
     return highwater
 
 
-def durable_worker_effect(worker: str, after_seq: int, attempted_at: int) -> bool:
+def durable_worker_effect(
+    worker: str, after_seq: int, since: int, *, until: int | None = None, session_id: object = None
+) -> bool:
     formation_home = Path(os.getenv("FORMATION_HOME", Path.home() / ".formation"))
     mailbox = Path(os.getenv("FORMATION_MAILBOX", formation_home / "mailbox" / "log.jsonl"))
     try:
-        with mailbox.open(encoding="utf-8") as handle:
+        with mailbox.open("rb") as handle:
             for line in handle:
                 try:
                     row = json.loads(line)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
                 if not isinstance(row, dict) or row.get("from") != worker:
+                    continue
+                if until is not None and (
+                    row.get("session_id") != session_id
+                    or (session_id is not None and not isinstance(session_id, str))
+                ):
                     continue
                 seq, timestamp = row.get("seq"), row.get("ts")
                 if (
@@ -358,25 +398,27 @@ def durable_worker_effect(worker: str, after_seq: int, attempted_at: int) -> boo
                 ):
                     continue
                 try:
-                    observed_at = int(datetime.fromisoformat(timestamp.replace("Z", "+00:00")).timestamp())
-                except ValueError:
+                    stamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                    if until is not None and stamp.tzinfo is None:
+                        continue
+                    observed_at = int(stamp.timestamp())
+                except (ValueError, OSError, OverflowError):
                     continue
-                if observed_at >= attempted_at:
+                if observed_at >= since and (until is None or observed_at <= until):
                     return True
-    except FileNotFoundError:
+    except OSError:
         pass
     return False
 
 
 def no_attempt_reason(
     row: dict[str, str],
-    registry: Path,
+    latest: dict[str, object] | None,
     age: int,
     stale_required: int,
     idle: int,
     idle_required: int,
 ) -> str:
-    latest = registry_row(registry, row["worker"])
     if latest is None or latest.get("pane_id") != row["pane"]:
         return "registry-route-invalid"
     if latest.get("exclusive_input") is not True or row["exclusive"] != "1":
@@ -389,7 +431,7 @@ def no_attempt_reason(
 def escalate_without_attempt(
     args: argparse.Namespace,
     script_dir: Path,
-    registry: Path,
+    route: tuple[str, str] | None,
     path: Path,
     row: dict[str, str],
     state: dict[str, object],
@@ -399,7 +441,6 @@ def escalate_without_attempt(
     state["no_attempt_reason"] = reason
     state["parent_alerted"] = True
     state["receipt"] = "parent-alerted-no-attempt"
-    route = parent_route(row, registry)
     if route is None:
         state["effect"] = "parent-route-unavailable"
         atomic_json(path, state)
@@ -410,6 +451,8 @@ def escalate_without_attempt(
         run_tmux("set-option", "-g", "@formation_mail_nudge_alert", message)
         print(message)
         return
+    if reason == "idle-never-stable":
+        state["idle_notified"] = True
     atomic_json(path, state)
     print(
         f"{row['pane']} worker={row['worker']} seq={row['seq']} "
@@ -454,9 +497,10 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
         if not valid_target(row):
             continue
         path = state_path(state_dir, row["pane"])
-        checksum = snapshot_crc(row["pane"])
-        if checksum is None:
+        observation = snapshot(row["pane"])
+        if observation is None:
             continue
+        checksum, timer_crc = observation
         state = load_state(path, row)
         if state is not None and state["pending_seq"] != int(row["seq"]):
             if state["attempted"]:
@@ -468,7 +512,10 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
             if not args.quiet:
                 print(f"{row['pane']} worker={row['worker']} seq={row['seq']} result=would-observe")
             if not args.dry_run:
-                atomic_json(path, new_state(row, now, checksum))
+                fresh = new_state(row, now, checksum, timer_crc)
+                if state and state["pending_seq"] < int(row["seq"]):
+                    fresh["idle_notified"] = state["idle_notified"]
+                atomic_json(path, fresh)
             continue
         if state["attempted"]:
             attempted_at = int(state["attempted_at"])
@@ -524,21 +571,34 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
             )
             print(f"parent={route[0]} alert_signal_rc={rc}", flush=True)
             continue
-        if state["receipt"] == "parent-alerted-no-attempt":
+        alerted = state["receipt"] == "parent-alerted-no-attempt"
+        if alerted and (state["no_attempt_reason"] != "idle-never-stable" or state["effect"]):
             continue
+        ticking = timer_crc and state["timer_crc"] and timer_crc != state["timer_crc"]
         if state["snapshot_crc"] != checksum:
             if not args.quiet:
                 print(f"{row['pane']} worker={row['worker']} seq={row['seq']} result=snapshot-changed")
+            state["snapshot_crc"] = checksum
+            state["snapshot_since"] = now
+            state["timer_crc"] = timer_crc
             if not args.dry_run:
-                state["snapshot_crc"] = checksum
-                state["snapshot_since"] = now
                 atomic_json(path, state)
         age = max(0, now - int(state["first_seen_at"]))
         idle = max(0, now - int(state["snapshot_since"]))
-        reason = no_attempt_reason(
-            row, registry, age, args.stale, idle, args.idle
-        )
+        latest = registry_row(registry, row["worker"])
+        reason = no_attempt_reason(row, latest, age, args.stale, idle, args.idle)
         if age >= args.no_attempt_alert and reason:
+            route = parent_route(row, registry)
+            if reason == "idle-never-stable" and route:
+                if alerted or state["idle_notified"]:
+                    continue
+                if ticking or durable_worker_effect(
+                    row["worker"], int(row["seq"]), now - args.no_attempt_alert,
+                    until=now, session_id=latest.get("session_id"),
+                ):
+                    if args.dry_run:
+                        print(f"{row['pane']} worker={row['worker']} seq={row['seq']} result=would-defer-idle-notice")
+                    continue
             if args.dry_run:
                 print(
                     f"{row['pane']} worker={row['worker']} seq={row['seq']} "
@@ -546,10 +606,10 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
                 )
             else:
                 escalate_without_attempt(
-                    args, script_dir, registry, path, row, state, reason
+                    args, script_dir, route, path, row, state, reason
                 )
             continue
-        if state["snapshot_crc"] != checksum:
+        if alerted:
             continue
         if age < args.stale or idle < args.idle:
             continue

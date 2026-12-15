@@ -177,11 +177,13 @@ canonical worker is the only success evidence; a pane repaint is not. If
 neither appears through the verification interval, it appends one fixed-metadata
 alert to the spawn-time parent and signals that parent with zero prompt keystrokes. Legacy or
 mismatched parent routes are reported visibly and are never guessed.
-If a pending sequence never becomes eligible for any child attempt, the
-bounded `FORMATION_MAIL_NUDGE_NO_ATTEMPT_ALERT` ceiling (default 300 seconds)
-still produces one durable parent alert with
-`idle-never-stable`, `nonexclusive`, or `registry-route-invalid`. This path
-sends zero child and parent prompt keystrokes and never retries the alert.
+After `FORMATION_MAIL_NUDGE_NO_ATTEMPT_ALERT` seconds (default 300),
+`nonexclusive` and `registry-route-invalid` still require inspection.
+With both exclusive checks and a valid parent route, an advancing activity
+timer or a recent report from that worker after the pending sequence defers
+`idle-never-stable`. Without either signal the parent receives one informational
+notice per worker and pane until the badge clears, even if its number rises.
+This path sends no prompt keystrokes and never marks mail as read.
 
 ```bash
 formation-mail-nudge --dry-run

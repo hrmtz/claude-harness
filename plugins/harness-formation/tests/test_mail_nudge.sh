@@ -132,6 +132,120 @@ for reason in nonexclusive registry-route-invalid idle-never-stable; do
   ! grep -Eq 'load-buffer|paste-buffer|send-keys' "$MUT"
 done
 
+# Activity can defer only the informational no-attempt notice (#297).
+sweep_pending() {
+  FORMATION_HOME="$home" "$HELPER" --idle 900 --no-attempt-alert 300 "$@"
+}
+
+observe_pending() {
+  state="$home/state/mail-nudge/pane-42.json"
+  sweep_pending >/dev/null
+  jq '.first_seen_at=0' "$state" >"$state.tmp" && mv "$state.tmp" "$state"
+}
+
+change_pane() {
+  jq "$@" "$CFG" >"$CFG.tmp" && mv "$CFG.tmp" "$CFG"
+}
+
+for footer in '◦ Working' '✻ Precipitating…' '• Waiting for background terminal'; do
+  home="$(mktemp -d "$TMP/busy.XXXXXXXX")"
+  write_fixture "$home" 1 1
+  change_pane --arg label "$footer" '.pane.snapshot="\($label) (24m 7s · ↓ 78.8k tokens)"'
+  observe_pending
+  change_pane '.pane.snapshot |= sub("7s"; "8s")'
+  before="$(sha256sum "$state")"
+  sweep_pending --dry-run >"$TMP/busy-dry.out"
+  grep -Fq 'would-defer-idle-notice' "$TMP/busy-dry.out"
+  [[ "$(sha256sum "$state")" == "$before" && ! -s "$MUT" ]]
+  sweep_pending >"$TMP/busy.out"
+  jq -e '.receipt=="not-attempted" and (.attempted or .parent_alerted | not)' "$state" >/dev/null
+  [[ ! -s "$home/mailbox/log.jsonl" && ! -s "$MUT" ]]
+  if grep -q '78.8k' "$state" "$TMP/busy.out"; then exit 1; fi
+
+  # The timer stopped. Repainting something else is not evidence of activity.
+  change_pane '.pane.snapshot = "repaint\n" + .pane.snapshot'
+  sweep_pending >/dev/null
+  jq -e '.to=="parent" and (.body|contains("mail-nudge info")) and
+    (.body|contains("reason=idle-never-stable")) and
+    (.body|contains("inspection required")|not)' "$home/mailbox/log.jsonl" >/dev/null
+done
+
+# Text in a prompt or a quote is not an activity footer.
+home="$TMP/quoted"
+write_fixture "$home" 1 1
+change_pane '.pane.snapshot="› Working (31s)"'
+observe_pending
+change_pane '.pane.snapshot="› Working (32s)"'
+sweep_pending >/dev/null
+[[ "$(grep -c 'reason=idle-never-stable' "$home/mailbox/log.jsonl")" == 1 ]]
+
+# Even with no activity at all the parent gets one notice across increasing
+# pending numbers. A badge clear starts another interval.
+home="$TMP/stopped"
+write_fixture "$home" 1 1
+for seq in 9 10 11; do
+  change_pane --arg seq "$seq" '.pane.seq=$seq'
+  observe_pending
+  sweep_pending >/dev/null
+  [[ "$(grep -c 'reason=idle-never-stable' "$home/mailbox/log.jsonl")" == 1 ]]
+  if [[ "$seq" == 9 ]]; then
+    # A v1 notice from before the upgrade still counts.
+    jq 'del(.timer_crc,.idle_notified)' "$state" >"$state.tmp" && mv "$state.tmp" "$state"
+  fi
+done
+change_pane '.pane.seq=""'
+sweep_pending >/dev/null
+change_pane '.pane.seq="12"'
+observe_pending
+sweep_pending >/dev/null
+[[ "$(grep -c 'reason=idle-never-stable' "$home/mailbox/log.jsonl")" == 2 ]]
+if grep -Eq 'load-buffer|paste-buffer|send-keys' "$MUT"; then exit 1; fi
+
+# Only a fresh, post-badge report from this worker incarnation qualifies.
+home="$TMP/pre-attempt-report"
+write_fixture "$home" 1 1
+jq -c '.session_id="current"' "$home/formation/registry.jsonl" >"$home/row"
+mv "$home/row" "$home/formation/registry.jsonl"
+observe_pending
+mkdir -p "$home/mailbox"
+jq -cn '{seq:10,ts:(now|todate),from:"child",session_id:"current",to:"parent",body:"progress"}' \
+  >"$home/mailbox/log.jsonl"
+sweep_pending >/dev/null
+[[ "$(wc -l <"$home/mailbox/log.jsonl")" == 1 && ! -s "$MUT" ]]
+jq -e '.receipt=="not-attempted" and .effect==""' "$state" >/dev/null
+jq -c '(.ts=((now-400)|todate)), (.ts=((now+400)|todate)), (.seq=9),
+    (.session_id="old"), del(.session_id), (.from="other")' \
+    "$home/mailbox/log.jsonl" >"$home/invalid"
+mv "$home/invalid" "$home/mailbox/log.jsonl"
+sweep_pending >/dev/null
+[[ "$(grep -c 'reason=idle-never-stable' "$home/mailbox/log.jsonl")" == 1 ]]
+
+# Activity and a previous idle notice cannot suppress a more serious failure.
+for reason in nonexclusive registry-route-invalid parent-route-unavailable; do
+  home="$TMP/busy-$reason"
+  write_fixture "$home" 1 1
+  observe_pending
+  sweep_pending >/dev/null
+  change_pane '.pane.seq="10" | .pane.snapshot="Working (31s)"'
+  observe_pending
+  change_pane '.pane.snapshot="Working (32s)"'
+  jq -cn '{seq:11,ts:(now|todate),from:"child",to:"parent",body:"working"}' >>"$home/mailbox/log.jsonl"
+  case "$reason" in
+    nonexclusive) change_pane '.pane.exclusive="0"' ;;
+    registry-route-invalid)
+      jq -cn '{id:"child",pane_id:"%99",exclusive_input:true,parent_id:"parent",parent_pane:"%7"}' \
+        >>"$home/formation/registry.jsonl" ;;
+    parent-route-unavailable) change_pane '.pane.parent_pane="%8"' ;;
+  esac
+  sweep_pending >/dev/null
+  if [[ "$reason" == parent-route-unavailable ]]; then
+    grep -Fq 'parent-route-unavailable' "$MUT"
+  else
+    grep -F "reason=$reason" "$home/mailbox/log.jsonl" | grep -Fq 'inspection required'
+  fi
+  if grep -Eq 'load-buffer|paste-buffer|send-keys' "$MUT"; then exit 1; fi
+done
+
 # Lead panes are never nudged.
 home="$TMP/lead"
 write_fixture "$home" 1 1 lead
@@ -158,6 +272,9 @@ jq -e '.receipt == "attempted-unconfirmed" and .attempted == true' \
 [[ "$(grep -c '^load-buffer ' "$MUT")" -eq 1 ]]
 [[ "$(grep -c '^send-keys ' "$MUT")" -eq 2 ]]
 before="$(grep -c '^load-buffer ' "$MUT")"
+# A legacy v1 record must not rearm an attempt after an upgrade.
+state="$home/state/mail-nudge/pane-42.json"
+jq 'del(.timer_crc,.idle_notified)' "$state" >"$state.tmp" && mv "$state.tmp" "$state"
 FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >/dev/null
 [[ "$(grep -c '^load-buffer ' "$MUT")" -eq "$before" ]]
 
