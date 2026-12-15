@@ -384,6 +384,13 @@ error (exit 2). Put `--` immediately before the body to send option-like
 text literally, as in `formation msg <id> -- "--help"`. Omitting the
 optional `ack` summary still sends the default acknowledgement.
 
+When `formation status` or a `formation-relay` message shows `[APPROVAL]`,
+inspect the named worker pane. Known Codex trust and approval dialogs,
+Claude tool approvals and Kimi confirmations can block a worker before
+it can ask. The alert is advisory. Never send blind keystrokes or infer
+approval from it. The relay sends one notice per visible dialog class,
+and can alert again after the dialog clears.
+
 ### Optional mail nudge and window-list presentation
 
 The normal mailbox signal remains badge-only and sends zero prompt

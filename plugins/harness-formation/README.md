@@ -102,6 +102,21 @@ do not prove that the recipient read its inbox. Do not resend the body. For an
 urgent instruction, inspect `formation status` or the explicit
 `formation-stall-watch`; an idle recipient may not act until a later turn.
 
+### Worker approval prompts
+
+`formation status` shows `[APPROVAL]` ahead of a stale report when a worker
+pane displays a recognized Codex folder, app or command approval, Claude tool
+approval or Kimi confirmation. The per-worker relay checks the visible pane
+every few seconds. It sends one alert per visible prompt class to the verified
+parent. A change of class or a cleared dialog followed by a recurrence can
+trigger another alert. The alert contains the worker ID, pane ID, prompt class
+and a fixed action summary. It omits captured text and commands.
+
+Inspect the named pane and decide there. Detection is best effort for known
+English prompts. It never submits input, changes folder trust or opens an ASK.
+If the relay is down or the recorded parent route cannot be verified, use
+`formation status` to check directly. A missing alert does not prove progress.
+
 ### Registering an existing pane
 
 Ordinary CLI panes with a startup-assigned `@formation_identity_locked` can

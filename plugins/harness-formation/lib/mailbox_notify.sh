@@ -5,6 +5,52 @@
 # durable mailbox row has been reflected into a pane option; it does NOT mean
 # the recipient received or read the message.
 
+# Only return fixed labels. Never pass the captured screen to argv, logs or
+# the mailbox. A failed observation is distinct from a cleared dialog.
+mailbox_approval_prompt() (
+  local pane="$1" worker="$2" cli="$3" live
+  [[ "$pane" =~ ^%[0-9]+$ && "$worker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || return 1
+  case "$cli" in codex|claude|kimi) ;; *) return 1 ;; esac
+  live="$(tmux display-message -p -t "$pane" \
+    '#{pane_dead}|#{@formation_identity_locked}|#{@formation_cli}|#{@formation_status}' 2>/dev/null)" || return 1
+  [[ "$live" == "0|$worker|$cli|"* ]] || return 1
+  case "${live#*|*|*|}" in ✅*|DONE|'[DONE]'*) return 0 ;; esac
+  set -o pipefail
+  tmux capture-pane -p -J -t "$pane" 2>/dev/null | awk -v cli="$cli" '
+    function mark(label) { found=label; at=n }
+    {
+      line=tolower($0)
+      sub(/^([[:space:]]|│|┃|║)+/, "", line)
+      sub(/([[:space:]]|│|┃|║)+$/, "", line)
+      if (!length(line)) next
+      n++
+      # A newer editor or activity footer displaces old dialog text.
+      if ((line ~ /^(›|❯|>)( |$)/ && line !~ /^(›|❯|>) +([0-9]+[.)]|yes|no|approve once|allow once|deny|reject|cancel)( |$)/) ||
+          line ~ /[?] for shortcuts|esc to interrupt|^working([ .]|$)/) {
+        found=""; folder=0; next
+      }
+      if (cli == "codex") {
+        if (line == "folder access") folder=n
+        if (line ~ /^(do you )?trust (this folder|the contents of this (folder|directory))[?]$/ ||
+            (folder && n-folder < 16 && line ~ /enter (to )?continue.*esc (to )?back/))
+          mark("class=codex-folder action=Review folder trust")
+        else if (line ~ /^allow .+ to .+[?]$/)
+          mark("class=codex-app action=Review app access")
+        else if (line ~ /^would you like to run the following command[?]$/)
+          mark("class=codex-command action=Review command approval")
+      } else if (cli == "claude" &&
+                 line ~ /^(this (command|tool) requires approval[.]?|do you want to (allow .+|proceed|make this edit to .+)[?])$/)
+        mark("class=claude-tool action=Review tool approval")
+      else if (cli == "kimi" &&
+               line ~ /^(approval (request|required)|confirm (execution|this action)|approve this action|do you want to (approve .+|proceed))[?]?([[:space:]]*(\[y\/n\]|\(y\/n\)))?$/)
+        mark("class=kimi-confirm action=Review confirmation")
+    }
+    END {
+      if (!n) exit 1
+      if (found && n-at < 16) print found
+    }'
+)
+
 mailbox_signal_pane() {
   local pane="$1" seq="$2" from="$3"
   local lock_path current

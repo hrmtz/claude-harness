@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/mailbox.sh"
 # shellcheck source=/dev/null
-source "$SCRIPT_DIR/mailbox_notify.sh"
+source "$SCRIPT_DIR/mailbox_delivery.sh"
 
 AGENT="${1:?agent name required (msg 'to' field value)}"
 PANE="${2:?tmux session/pane target}"
@@ -88,8 +88,52 @@ if [[ -n "$RELAY_STARTING_PID_FILE" &&
   rm -f "$RELAY_STARTING_PID_FILE"
 fi
 
+# Only a spawn-owned relay may notify the verified parent. The observer
+# never acts as the worker, types into a pane or opens an ASK.
+NEXT_APPROVAL_CHECK=0
+unset LAST_APPROVAL
+check_approval() {
+  local cli="${FORMATION_RELAY_CLI:-}" dir="$FORMATION_HOME/formation"
+  local prompt route parent target sid live body seq
+  [[ -n "$cli" && "$SECONDS" -ge "$NEXT_APPROVAL_CHECK" ]] || return 0
+  NEXT_APPROVAL_CHECK=$((SECONDS + 3))
+  prompt="$(mailbox_approval_prompt "$PANE" "$AGENT" "$cli")" || return 0
+  # A relay restart during the same dialog must not page the parent twice.
+  if [[ ! -v LAST_APPROVAL ]]; then
+    LAST_APPROVAL="$(tmux show-options -pqv -t "$PANE" @formation_approval_notice 2>/dev/null)" ||
+      { unset LAST_APPROVAL; return 0; }
+  fi
+  [[ "$prompt" != "$LAST_APPROVAL" ]] || return 0
+  if [[ -z "$prompt" ]]; then
+    tmux set-option -pu -t "$PANE" @formation_approval_notice 2>/dev/null || return 0
+    LAST_APPROVAL=""
+    return 0
+  fi
+  route="$(jq -ers --arg id "$AGENT" --arg pane "$PANE" --arg cli "$cli" --argjson pid "$$" '
+    map(select(.id == $id or .pane_id == $pane)) | select(length == 1) | .[0]
+    | select(.id == $id and .pane_id == $pane and .cli == $cli and .relay_pid == $pid)
+    | [.parent_id, .parent_pane, .session_id] | @tsv
+  ' "$dir/registry.jsonl" 2>/dev/null)" || return 0
+  IFS=$'\t' read -r parent target sid <<<"$route"
+  [[ "$parent" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && "$parent" != "$AGENT" &&
+     "$target" =~ ^%[0-9]+$ && "$target" != "$PANE" &&
+     "$sid" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 0
+  [[ "$(mailbox_last_report "$AGENT" "$sid")" != '[DONE]'* ]] || return 0
+  live="$(tmux display-message -p -t "$PANE" \
+    '#{pane_dead}|#{@formation_identity_locked}|#{@formation_cli}|#{@formation_parent_id}|#{@formation_parent_pane}' 2>/dev/null)" || return 0
+  [[ "$live" == "0|$AGENT|$cli|$parent|$target" &&
+     "$(tmux display-message -p -t "$target" '#{pane_dead}' 2>/dev/null)" == 0 &&
+     "$(mailbox_resolve_formation_pane_identity "$target")" == "$parent" ]] || return 0
+  body="[APPROVAL] worker=$AGENT pane=$PANE $prompt"
+  seq="$(MAILBOX_IDENTITY_NOTE="" mailbox_append formation-relay "$parent" "$body" "$sid")" || return 0
+  LAST_APPROVAL="$prompt"
+  tmux set-option -p -t "$PANE" @formation_approval_notice "$prompt" 2>/dev/null || true
+  mailbox_signal_durable_row "$parent" "$target" "$seq" formation-relay "$dir" || return 0
+}
+
 process_new_lines() {
   local current_seq
+  check_approval
   current_seq="$(jq -Rsc '[split("\n")[] | fromjson? | .seq? | numbers] | max // 0' "$MAILBOX")"
   [[ "$current_seq" =~ ^[0-9]+$ ]] || current_seq=0
   if [[ "$current_seq" -lt "$LAST_SEQ" ]]; then

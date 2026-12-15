@@ -1037,7 +1037,7 @@ start_mailbox_relay() {
 
   mkdir -p "$relay_log_dir"
   rm -f "$relay_pid_file" "$relay_ready_file" "$relay_starting_pid_file"
-  FORMATION_RELAY_READY_FILE="$relay_ready_file" \
+  FORMATION_RELAY_CLI="$cli" FORMATION_RELAY_READY_FILE="$relay_ready_file" \
     FORMATION_RELAY_PID_FILE="$relay_pid_file" \
     FORMATION_RELAY_STARTING_PID_FILE="$relay_starting_pid_file" \
     nohup bash "$LIB_DIR/mailbox_relay.sh" "$name" "$pane_id" \
@@ -1832,7 +1832,7 @@ cmd_status() {
   fi
   while IFS= read -r row; do
     local id pane cli task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
-    local relay parent_id parent_pane parent_route
+    local relay parent_id parent_pane parent_route approval sid
     id="$(echo "$row" | jq -r '.id')"
     pane="$(echo "$row" | jq -r '.pane_id // empty')"
     cli="$(echo "$row" | jq -r '.cli // "claude"')"
@@ -1883,9 +1883,13 @@ cmd_status() {
     # Every pipeline is `|| true`-guarded: the registry keeps rows from dead
     # panes and prior sessions, and one stale row must not abort the listing
     # (set -e + pipefail would otherwise kill the loop mid-table).
-    last="$(jq -r --arg id "$id" 'select(.from == $id) | .body' "$MAILBOX_LOG" 2>/dev/null \
-            | tail -n1 | tr -d '\000-\037\177' || true)"
+    sid="$(printf '%s\n' "$row" | jq -r '.session_id // empty')"
+    last="$(mailbox_last_report "$id" "$sid")"
     last="${last:0:60}"
+    if [[ "$last" != '[DONE]'* ]] && approval="$(mailbox_approval_prompt "$pane" "$id" "$cli")" &&
+       [[ -n "$approval" ]]; then
+      last="[APPROVAL] $approval"
+    fi
     if [[ -z "$last" && "$pane" =~ ^%[0-9]+$ ]]; then
       last="$(tmux capture-pane -p -t "$pane" 2>/dev/null | sed '/^$/d' | tail -n1 || true)"
     fi

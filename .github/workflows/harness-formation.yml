@@ -224,6 +224,8 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
+      - name: Test worker approval alerts (private tmux)
+        run: bash plugins/harness-formation/tests/test_worker_approval.sh
       - name: Test mailbox without registration (real tmux)
         run: bash plugins/harness-formation/tests/test_unregistered_mailbox.sh
       - name: Test hook dispatch chassis (real panes)
