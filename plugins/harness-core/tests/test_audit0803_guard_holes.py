@@ -119,6 +119,26 @@ class BodyValueScan(unittest.TestCase):
 
 
 class HeredocGuard(unittest.TestCase):
+    def test_executors_anywhere_keep_all_heredoc_programs(self):
+        for header in [
+            "tee >(bash) <<'DOC'", "tee <<'DOC' >(bash)",
+            "cat <<'DOC' | tee >(bash) >/dev/null",
+            "cat <<'DOC' > >(unknown-reader)", "cat <(other) <<'DOC'",
+            "cat <<'DOC' > x.sh; bash x.sh", "cat <<'DOC' > x.sh; env sh x.sh",
+            "cat <<'DOC' > x.sh; source x.sh", "cat <<'DOC' > x.sh; . x.sh",
+            "cat <<'DOC' > x.sh; exec zsh x.sh", "cat <<'DOC' > x.sh; eval run",
+            "cat <<'DOC' > x.sh; xargs run", "cat <<'DOC'; python3 -c 'pass'",
+            "echo x | unknown-reader; cat <<'DOC'",
+        ]:
+            with self.subTest(header=header):
+                self.assertEqual(bash(header + "\nsystemctl status foo\nDOC"), "deny")
+        for header in ["tee >(bash) <<'DOC'", "cat <<'DOC' | tee >(bash)", "cat <<'DOC' > x.sh; bash x.sh"]:
+            with self.subTest(header=header, rule="self-match"):
+                self.assertEqual(bash(header + "\npkill -f worker; echo worker\nDOC"), "deny")
+        self.assertEqual(bash("cat <<'DOC' > x.sh\nsystemctl status foo\nDOC\nbash x.sh"), "deny")
+        self.assertEqual(bash("cat <<A\nsystemctl status foo\nA\ncat <<B | sh\ntrue\nB"), "deny")
+        self.assertEqual(bash("cat <<'DOC'\nDon't run bash or tee >(bash)\nDOC"), "allow")
+
     def test_only_known_data_readers_exclude_prose(self):
         for reader in ["cat", "/bin/cat", "tee notes", "gh issue create --body-file -"]:
             for mention in ["sops", "exec-env"]:

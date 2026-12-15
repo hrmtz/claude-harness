@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import re
+import shlex
 
 MAX_DEPTH = 8
 
@@ -17,6 +18,23 @@ data_reader = re.compile(
     r"[ \t]*(?:(?:/usr)?/bin/)?(?:cat|tee|gh[ \t]+(?:issue|pr)[ \t]+(?:create|edit|comment)"
     r"|git[ \t]+(?:commit|tag|notes))(?=[ \t\n<>;|&]|\Z)"
 )
+executor = re.compile(
+    r"sh|ash|bash|csh|dash|fish|ksh\d*|mksh|pdksh|tcsh|yash|zsh|source|\.|eval|exec|env|xargs|"
+    r"(?:pythonw?|pypy|perl|ruby|php|lua|tclsh|node(?:js)?|deno|bun|Rscript|pwsh|powershell)"
+    r"(?:\d+(?:\.\d+)*)?"
+)
+
+
+def has_executor(shell, depth=0):
+    """Check whole command words, including quoted substitutions and wrappers."""
+    if depth > MAX_DEPTH:
+        raise ValueError("shell nesting exceeds classifier depth")
+    lexer = shlex.shlex(shell, posix=True, punctuation_chars=";&|()<>{}")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if any(executor.fullmatch(word.rsplit("/", 1)[-1]) for word in lexer):
+        return True
+    return any(has_executor(body, depth + 1) for body in command_substitutions(shell))
 
 
 def heredoc_end(source, cursor, word, tabs):
@@ -39,8 +57,9 @@ def heredoc_end(source, cursor, word, tabs):
 def without_heredoc_data(source):
     if "<<" not in source:
         return source, (), ()
-    result, data, programs = [], [], []
+    result, data, bodies, programs = [], [], [], []
     pending, outer = [], []
+    executable_input = False
     quote = None
     arithmetic = False
     start = cursor = command_start = 0
@@ -70,6 +89,8 @@ def without_heredoc_data(source):
                 if cursor == -1:
                     break
                 continue
+            elif source.startswith(("<(", ">("), cursor):
+                executable_input = True
             elif source.startswith("<<<", cursor):
                 cursor += 3
                 continue
@@ -78,8 +99,9 @@ def without_heredoc_data(source):
                 word = heredoc_word.match(source, cursor + (3 if tabs else 2))
                 if not word:
                     raise ValueError("unsupported heredoc delimiter")
-                inert = data_reader.match(source, command_start, cursor) is not None
-                pending.append((word[1], tabs, inert))
+                if not data_reader.match(source, command_start, cursor):
+                    executable_input = True
+                pending.append((word[1], tabs))
                 # Remove the redirection too so recursive inspection of $()
                 # sees a complete command, including any suffix on this line.
                 result.extend((source[start:cursor], " "))
@@ -88,12 +110,11 @@ def without_heredoc_data(source):
             elif char == "\n" and pending:
                 cursor += 1
                 result.append(source[start:cursor])
-                for word, tabs, inert in pending:
+                for word, tabs in pending:
                     body = cursor
                     end, cursor = heredoc_end(source, cursor, word, tabs)
                     data.append(source[body:cursor])
-                    if not inert:
-                        programs.append(source[body:end])
+                    bodies.append(source[body:end])
                     # The sending shell also expands unquoted input, even when
                     # the receiving shell would treat a substitution as quoted.
                     if word[0] not in "'\"\\":
@@ -106,15 +127,19 @@ def without_heredoc_data(source):
                 command_start = cursor
                 continue
             elif char in ";&|\n":
-                # A pipeline can forward cat's stdin to a shell.
-                if char == "|" and pending and not data_reader.match(source, cursor + 1):
-                    pending = [(word, tabs, False) for word, tabs, _ in pending]
+                if char == "|" and not data_reader.match(source, cursor + 1):
+                    executable_input = True
                 command_start = cursor + 1
         cursor += 1
     if pending or outer:
         raise ValueError("unterminated heredoc or subshell")
     result.append(source[start:])
-    return "".join(result), tuple(data), tuple(programs)
+    shell = "".join(result)
+    # A later command can execute a file written by cat or tee. Decide for all
+    # bodies together, after seeing every suffix and every pipeline stage.
+    if bodies and (executable_input or has_executor(shell) or any(map(has_executor, programs))):
+        programs.extend(bodies)
+    return shell, tuple(data), tuple(programs)
 
 
 def command_substitutions(source, heredoc=False):
