@@ -30,13 +30,22 @@ non-replacing bootstrap as its first Codex `SessionStart` hook, but the explicit
 install step above ensures the dispatcher and direct-launch guard exist before
 the first plugin-backed session starts.
 
-The launcher needs `jq`, `flock` and `timeout` (or `gtimeout`). It allows 30
-seconds per generation lock acquisition and per inventory query, with a
-two-second grace period before killing a stuck query. Formation prints a
-progress message before the check. A timeout exits 70 before a worker pane
-is created. Retry once the marketplace responds. The saved local inventory
-can prepublish generations but cannot confirm which plugins and versions
-Codex currently selects, so it never substitutes for either live check.
+The launcher needs Python 3, `jq`, `flock` and `timeout` (or `gtimeout`).
+It discovers configured marketplaces with `codex plugin marketplace list --json`
+and queries each by name, excluding `openai-curated` and `openai-curated-remote`.
+This avoids waiting for the remote catalog on startup. An explicit
+`codex plugin list --json` still requests the global catalog.
+
+Each inventory pass (read, then verification) allows 30 seconds total for
+discovery and all scoped queries, with two more seconds to terminate a stuck
+process. For a slow local marketplace, set `CODEX_CACHE_SAFE_TIMEOUT_SECONDS`
+to an integer from 1 to 3600 before launching Codex or Formation. For example,
+`CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 formation spawn --cli codex brief.md worker`
+applies the same budget to preflight and worker startup. The generation lock
+still waits up to 30 seconds and the SessionStart hook keeps its own deadline.
+Formation prints progress and exits 70 before creating a pane if preflight
+times out. The saved snapshot can prepublish generations but cannot verify
+which versions Codex selects. Both fresh checks must succeed.
 
 Formation's CLI still needs a PATH entry:
 

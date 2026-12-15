@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-unset CODEX_HOME CODEX_CACHE_SAFE_CHECK_ONLY
+unset CODEX_HOME CODEX_CACHE_SAFE_CHECK_ONLY CODEX_CACHE_SAFE_TIMEOUT_SECONDS
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WRAPPER="$HERE/../bin/codex-cache-safe"
@@ -22,7 +22,33 @@ jq -cn --arg source "$SOURCE" \
 cat > "$FAKE_CODEX" <<'FAKE'
 #!/bin/bash
 set -euo pipefail
+[[ -z "${TEST_QUERY_LOG:-}" ]] || printf '%s\n' "$*" >>"$TEST_QUERY_LOG"
+if [[ "$*" == "plugin marketplace list --json" ]]; then
+  case "${TEST_MARKETS:-}" in
+    malformed) echo '{"marketplaces":[{"name":null}]}' ;;
+    wrong-source) echo '{"marketplaces":[{"name":"test-market","marketplaceSource":{"sourceType":"local"}}]}' ;;
+    empty) echo '{"marketplaces":[]}' ;;
+    multiple|broken) echo '{"marketplaces":[{"name":"test-market"},{"name":"other"},{"name":"openai-curated"},{"name":"openai-curated-remote"}]}' ;;
+    *) echo '{"marketplaces":[{"name":"test-market"}]}' ;;
+  esac
+  exit 0
+fi
 if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; then
+  if [[ "$#" == 3 && "${TEST_MARKETS:-}" == multiple ]]; then
+    sleep 2  # A slow global catalog would outlast the fixture watchdog.
+  fi
+  if [[ "${4:-} ${5:-}" == "--marketplace other" ]]; then
+    [[ "$TEST_MARKETS" != broken ]] || exit 7
+    jq -cn --arg source "$TEST_PLUGIN_SOURCE" \
+      '{installed:[{pluginId:"safety-hooks@other",marketplaceName:"other",name:"safety-hooks",version:"1.2.0",installed:true,enabled:true,marketplaceSource:{sourceType:"local"},source:{path:$source}}]}'
+    exit 0
+  fi
+  [[ "$#" == 3 || "${4:-} ${5:-}" == "--marketplace test-market" ]] || exit 8
+  case "${TEST_MARKETS:-}" in
+    wrong-name) echo '{"installed":[{"marketplaceName":"other","installed":true,"enabled":true}]}' ; exit 0 ;;
+    wrong-source) echo '{"installed":[{"marketplaceName":"test-market","installed":true,"enabled":true,"marketplaceSource":{"sourceType":"remote"},"pluginId":"safety-hooks@test-market","version":"1.0.0","name":"safety-hooks","source":{"path":"other"}}]}' ; exit 0 ;;
+  esac
+  [[ -z "${TEST_DELAY:-}" ]] || sleep "$TEST_DELAY"
   count=0
   [[ -f "${TEST_LIST_COUNT_FILE:-}" ]] && count="$(<"$TEST_LIST_COUNT_FILE")"
   count=$((count + 1))
@@ -190,9 +216,13 @@ REAL_TIMEOUT="$(command -v timeout || command -v gtimeout)"
 mkdir "$FIXTURE/bin"
 cat >"$FIXTURE/bin/timeout" <<'SH'
 #!/bin/bash
-[[ "$1 $2 $3" == "-k 2s 30s" ]] || exit 90
+case "$1 $2 $3" in
+  "-k 2s 30s") budget=1s ;;
+  "-k 2s 120s") budget=4s ;;
+  *) exit 90 ;;
+esac
 shift 3
-exec "$REAL_TIMEOUT" -k 0.5s 1s "$@"
+exec "$REAL_TIMEOUT" -k 0.5s "$budget" "$@"
 SH
 chmod +x "$FIXTURE/bin/timeout"
 cp "$TEST_HOME/.codex/plugins/harness-local-inventory.json" "$FIXTURE/before"
@@ -211,5 +241,44 @@ for stage in 1 2; do
   cmp "$FIXTURE/before" "$TEST_HOME/.codex/plugins/harness-local-inventory.json"
   flock -n "$TEST_HOME/.codex/plugins/cache/.harness-generation.lock" true
 done
+
+probe_local() {
+  HOME="$TEST_HOME" PATH="$FIXTURE/bin:$PATH" REAL_TIMEOUT="$REAL_TIMEOUT" \
+    TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$FIXTURE/unsafe-launch" \
+    CODEX_REAL_BIN="$FAKE_CODEX" CODEX_CACHE_SAFE_CHECK_ONLY=1 \
+    "$REAL_TIMEOUT" -k 1s 10s "$WRAPPER"
+}
+TEST_QUERY_LOG="$FIXTURE/queries" TEST_MARKETS=multiple probe_local
+for query in 'plugin marketplace list --json' 'plugin list --json --marketplace test-market' \
+             'plugin list --json --marketplace other'; do
+  [[ "$(grep -Fxc "$query" "$FIXTURE/queries")" == 2 ]]
+done
+[[ "$(wc -l <"$FIXTURE/queries")" == 6 ]]
+[[ -d "$TEST_HOME/.codex/plugins/cache/other/safety-hooks/1.2.0" ]]
+inventory="$TEST_HOME/.codex/plugins/harness-local-inventory.json"
+jq -e 'map(.marketplace) | sort == ["other","test-market"]' "$inventory" >/dev/null
+cp "$inventory" "$FIXTURE/both"
+for failure in malformed broken wrong-name wrong-source; do
+  rc=0
+  TEST_MARKETS="$failure" probe_local 2>/dev/null || rc=$?
+  [[ "$rc" == 70 ]]
+  cmp "$FIXTURE/both" "$inventory"
+done
+for bad in 0 -1 1m 1.5 ""; do
+  rc=0
+  CODEX_CACHE_SAFE_TIMEOUT_SECONDS="$bad" probe_local 2>/dev/null || rc=$?
+  [[ "$rc" == 70 ]]
+  cmp "$FIXTURE/both" "$inventory"
+done
+# The same finite local probe exceeds the default budget but finishes with an override.
+rc=0
+TEST_DELAY=1.5 probe_local 2>"$FIXTURE/slow" || rc=$?
+[[ "$rc" == 70 ]]
+grep -Fq 'timed out' "$FIXTURE/slow"
+cmp "$FIXTURE/both" "$inventory"
+CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 TEST_DELAY=1.5 probe_local
+TEST_MARKETS=empty probe_local
+jq -e '. == []' "$inventory" >/dev/null
+[[ ! -e "$FIXTURE/unsafe-launch" ]]
 
 printf 'test_codex_cache_safe: PASS\n'

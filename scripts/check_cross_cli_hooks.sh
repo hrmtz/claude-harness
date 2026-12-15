@@ -65,7 +65,7 @@ if [[ $LIVE -eq 1 ]]; then
     CODEX_CONFIG="$HOME/.codex/config.toml"
     if [[ -f "$CODEX_CONFIG" ]]; then
         CODEX_RENDER_ARGS=()
-        if plugin_inventory="$(codex plugin list --json 2>/dev/null)"; then
+        if plugin_inventory="$(codex plugin list --json --marketplace claude-harness 2>/dev/null)"; then
             mapfile -t enabled_plugin_roots < <(
                 printf '%s\n' "$plugin_inventory" | jq -r '
                   .installed[]

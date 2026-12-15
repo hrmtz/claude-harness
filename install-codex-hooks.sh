@@ -73,7 +73,7 @@ CODEX_STATE_HOME="${CODEX_HOME:-$HOME/.codex}"
 INVENTORY_SNAPSHOT="$CODEX_STATE_HOME/plugins/harness-local-inventory.json"
 mkdir -p "$(dirname "$INVENTORY_SNAPSHOT")"
 INVENTORY_STAGE="$(mktemp "$(dirname "$INVENTORY_SNAPSHOT")/.harness-inventory.XXXXXX")"
-if ! PLUGIN_INVENTORY_JSON="$("$ORIGINAL_CODEX_REAL" plugin list --json 2>/dev/null)"; then
+if ! PLUGIN_INVENTORY_JSON="$(bash "$HARNESS_DIR/plugins/harness-core/lib/codex_local_inventory.sh" "$ORIGINAL_CODEX_REAL" 2>/dev/null)"; then
     rm -f "$INVENTORY_STAGE"
     echo "error: unable to read Codex plugin inventory." >&2
     exit 1

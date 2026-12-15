@@ -16,6 +16,7 @@ DEFAULT_REAL_CODEX="$HOME/.local/libexec/claude-harness-codex-real"
 REAL_CODEX="${CODEX_REAL_BIN:-$DEFAULT_REAL_CODEX}"
 CODEX_STATE_HOME="${CODEX_HOME:-$HOME/.codex}"
 INVENTORY_SNAPSHOT="$CODEX_STATE_HOME/plugins/harness-local-inventory.json"
+INVENTORY_READER="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/codex_local_inventory.sh"
 
 die() {
   echo "codex-cache-safe: $*" >&2
@@ -132,11 +133,12 @@ read_inventory() (
     die "could not stage Codex plugin inventory"
   trap 'rm -f -- "$output"' EXIT
   {
-    "$timeout_bin" -k 2s 30s "$REAL_CODEX" plugin list --json {lock_fd}>&- >"$output"
+    bash "$INVENTORY_READER" "$REAL_CODEX" {lock_fd}>&- >"$output"
   } 2>/dev/null || rc=$?
   case "$rc" in
     0) cat "$output" ;;
-    124|137) die "timed out waiting to $phase Codex plugin inventory (30s)" ;;
+    64) die "CODEX_CACHE_SAFE_TIMEOUT_SECONDS must be an integer from 1 to 3600" ;;
+    124|137) die "timed out waiting to $phase Codex plugin inventory (${CODEX_CACHE_SAFE_TIMEOUT_SECONDS-30}s)" ;;
     *) die "could not $phase Codex plugin inventory" ;;
   esac
 )
@@ -144,8 +146,7 @@ read_inventory() (
 cache_preflight() {
   command -v jq >/dev/null 2>&1 || die "jq is required"
   command -v flock >/dev/null 2>&1 || die "flock is required"
-  local timeout_bin
-  timeout_bin="$(command -v timeout || command -v gtimeout)" ||
+  command -v timeout >/dev/null || command -v gtimeout >/dev/null ||
     die "timeout or gtimeout is required for Codex plugin inventory"
   [[ -x "$REAL_CODEX" ]] || die "real Codex binary not found at $REAL_CODEX"
 

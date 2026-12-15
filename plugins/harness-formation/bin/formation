@@ -1325,6 +1325,10 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # global edit that would retune every running pane. harness#281.
     [[ -n "$effort" ]] && codex_effort_flag="-c model_reasoning_effort=$effort"
     codex_sandbox_flag="$(codex_launch_flags "$bypass")"
+    # A new pane inherits the tmux server environment, not the calling shell.
+    if [[ -n "${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" ]]; then
+      guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
+    fi
     if [[ "$bypass" == "1" ]]; then
       echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
     else

@@ -528,6 +528,7 @@ done
 # carry --no-daemon.
 cat >"$FIXTURE/guard" <<SH
 #!/bin/bash
+printf '%s\n' "\${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" >"$FIXTURE/launch.budget"
 printf '%s\n' "\$@" >"$FIXTURE/launch.args"
 sleep 300
 SH
@@ -541,11 +542,12 @@ refused_in "$pane_a" d_spawn "$a_env" "$stubs" \
 refute jq -e 'select(.id == "ghost-codex")' "$REGISTRY"
 [[ ! -e "$FIXTURE/launch.args" ]]
 
-printf '%s\n' "$stubs" "bash '$CLI' spawn --cli codex '$FIXTURE/brief.md' spawned-codex" >"$FIXTURE/spawn.sh"
+printf '%s\n' "$stubs" "CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 bash '$CLI' spawn --cli codex '$FIXTURE/brief.md' spawned-codex" >"$FIXTURE/spawn.sh"
 run_in_pane "$pane_lead" spawn
 for _ in {1..100}; do [[ -s "$FIXTURE/launch.args" ]] && break; sleep 0.05; done
 grep -Fxq -- '--no-daemon' "$FIXTURE/launch.args"
 grep -Fxq "$FIXTURE/cache-safe" "$FIXTURE/launch.args"
+grep -Fxq '120' "$FIXTURE/launch.budget"
 grep -Fq 'Subagents return results only to you' "$FIXTURE/launch.args"
 
 # --- 9. session-start hook assigns nothing from a daemon ----------------------

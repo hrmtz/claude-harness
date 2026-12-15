@@ -86,7 +86,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
         codex.write_text(
             "#!/bin/bash\n"
             "case \"$*\" in\n"
-            "  'plugin list --json') printf '%s\\n' '{\"installed\":[]}' ;;\n"
+            "  'plugin marketplace list --json') printf '%s\\n' '{\"marketplaces\":[{\"name\":\"claude-harness\"}]}' ;;\n"
+            "  'plugin list --json --marketplace claude-harness') printf '%s\\n' '{\"installed\":[]}' ;;\n"
             "  'features list') printf '%s\\n' 'hooks experimental true' ;;\n"
             "  'features enable hooks') exit 0 ;;\n"
             "  *) exit 0 ;;\n"

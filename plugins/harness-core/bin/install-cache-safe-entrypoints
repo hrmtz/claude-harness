@@ -35,7 +35,8 @@ fi
   exit 1
 }
 
-inventory="$("$codex_real" plugin list --json 2>/dev/null)" || {
+reader="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/codex_local_inventory.sh"
+inventory="$(bash "$reader" "$codex_real" 2>/dev/null)" || {
   echo "cache-safe bootstrap: could not read plugin inventory" >&2
   exit 1
 }

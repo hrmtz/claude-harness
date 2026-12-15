@@ -52,6 +52,11 @@ on:
       - "plugins/harness-core/hooks/tmux_self_name_core.sh"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/bin/codex-cache-safe"
+      - "plugins/harness-core/bin/install-cache-safe-entrypoints"
+      - "plugins/harness-core/lib/codex_local_inventory.sh"
+      - "plugins/harness-core/.codex-plugin/plugin.json"
+      - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
+      - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_credential_guard.sh"
@@ -128,6 +133,11 @@ on:
       - "plugins/harness-core/hooks/tmux_self_name_core.sh"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/bin/codex-cache-safe"
+      - "plugins/harness-core/bin/install-cache-safe-entrypoints"
+      - "plugins/harness-core/lib/codex_local_inventory.sh"
+      - "plugins/harness-core/.codex-plugin/plugin.json"
+      - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
+      - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_credential_guard.sh"
@@ -198,6 +208,8 @@ jobs:
       - name: Test bounded Codex preflight and mailbox delivery with local fixtures
         run: |
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
+          bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
+          python3 scripts/tests/test_cross_cli_canonical_root.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh

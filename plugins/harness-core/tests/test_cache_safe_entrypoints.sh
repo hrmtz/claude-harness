@@ -13,7 +13,11 @@ mkdir -p "$TEST_HOME" "$FAKE_BIN"
 
 printf '%s\n' \
   '#!/bin/bash' \
-  'if [[ "${1:-} ${2:-} ${3:-}" == "plugin list --json" ]]; then' \
+  'if [[ "$*" == "plugin marketplace list --json" ]]; then' \
+  '  jq -cn "{marketplaces:[{name:\"claude-harness\"}]}"' \
+  '  exit 0' \
+  'fi' \
+  'if [[ "$*" == "plugin list --json --marketplace claude-harness" ]]; then' \
   '  jq -cn --arg source "$TEST_CORE_SOURCE" '"'"'{installed:[{pluginId:"harness-core@claude-harness",marketplaceName:"claude-harness",name:"harness-core",version:"1.0.0",installed:true,enabled:true,marketplaceSource:{sourceType:"local"},source:{path:$source}}]}'"'"'' \
   '  exit 0' \
   'fi' \
@@ -49,7 +53,7 @@ HOME="$REGULAR_HOME" PATH="$REGULAR_HOME/.local/bin:/usr/bin:/bin" \
 [[ "$(readlink -f "$REGULAR_HOME/.local/bin/codex")" == \
    "$(readlink -f "$CORE_ROOT/bin/codex-cache-safe")" ]]
 HOME="$REGULAR_HOME" TEST_CORE_SOURCE="$CORE_ROOT" \
-  "$REGULAR_HOME/.local/libexec/claude-harness-codex-real" plugin list --json \
+  "$REGULAR_HOME/.local/libexec/claude-harness-codex-real" plugin list --json --marketplace claude-harness \
   | jq -e '.installed | length == 1' >/dev/null
 
 CUSTOM_HOME="$FIXTURE/custom-home"
