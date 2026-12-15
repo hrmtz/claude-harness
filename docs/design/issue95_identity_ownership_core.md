@@ -101,7 +101,8 @@ Evaluated top to bottom, first match wins:
 4. `mode = one-shot` → `PRESERVE(one-shot)` — never claims, even on a free pane
 5. live owner outside our ancestry → `REFUSE(owner-live-elsewhere)` — any chassis
 6. live owner in our ancestry, different chassis → `REFUSE(foreign-owner-nested)`
-7. no owner key, foreign chassis in ancestry by name → `REFUSE(legacy-foreign-ancestor)`
+7. missing or stale owner key, foreign chassis label or no label, and a live
+   foreign CLI in this pane's ancestry → `REFUSE(legacy-foreign-ancestor)`
 8. no owner key, sibling's label on a shared window → `REFUSE(legacy-shared-window)`
 9. `FORMATION_SELF` disagrees with `@formation_identity_locked` → `REFUSE(formation-mismatch)`
 10. `FORMATION_SELF` agrees → `CLAIM(formation)`
@@ -117,9 +118,9 @@ a second codex started while the first was suspended could take the pane,
 overwrite the owner token, exit, and leave the pane claimable while the original
 was still resumable.
 
-Rules 7 and 8 are a transitional fallback for panes claimed before this core
-existed and therefore carrying no `@harness_chassis`. They are the old
-name-matching check, kept deliberately weak and deliberately second.
+Rule 7 also covers a pane whose `@harness_chassis` survived its owner key.
+The fallback checks ancestor names only up to the pane process. Rule 8
+keeps the shared-window check for panes without a chassis label.
 
 ## Mode
 
@@ -132,7 +133,13 @@ name-matching check, kept deliberately weak and deliberately second.
 A wrapper decides its own mode; the core does not sniff argv. That keeps argv
 parsing where the argv grammar is known.
 
-A SessionStart hook has no argv at all, so it cannot tell `codex exec` from an
+The Grok SessionStart adapter checks the nearest Grok process in the verified
+pane ancestry for a prompt or print flag, including `-p`, `--prompt-file`
+and `--prompt-json`. Direct judge calls use the one-shot path through both the
+native and Claude-compatible hooks. Linux provides exact argument boundaries.
+On hosts without procfs, `ps` output is best effort. No command line is logged.
+
+A SessionStart payload has no argv, so it cannot tell `codex exec` from an
 interactive TUI by itself. Launchers that do know say so through
 `HARNESS_IDENTITY_MODE`, which every adapter reads; `harness-cross-cli` already
 disables naming outright for its children. Defaulting a hook to `session-start`

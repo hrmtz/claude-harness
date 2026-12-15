@@ -128,7 +128,7 @@ if [ ! -t 1 ] && [ "${HARNESS_KIMI_FORCE_INTERACTIVE_IDENTITY:-0}" != "1" ]; the
 fi
 for arg in "$@"; do
     case "$arg" in
-        -h|--help|-V|--version|-p|--prompt|\
+        -h|--help|-V|--version|-p|--prompt|--prompt=*|\
         export|provider|acp|web|server|login|doctor|vis|migrate|upgrade|update)
             KIMI_IDENTITY_MODE=one-shot
             ;;

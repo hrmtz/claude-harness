@@ -132,6 +132,41 @@ case "${S%%|*}" in
     *)      bad "and the compat pane is named grok-<codename>" "window_name=${S%%|*}" ;;
 esac
 
+# Simulate a bare Grok CLI whose SessionStart hook receives no prompt flags.
+cat > "$WORK/grok" <<'SH'
+#!/bin/bash
+export GROK_HOOK_EVENT=session_start
+"$JUDGE_DISPATCH" harness-core "$JUDGE_HOOK"
+exit $?
+SH
+chmod +x "$WORK/grok"
+judge_pane_state() {
+    tmux display-message -p -t "$1" \
+        '#{window_name}|#{pane_title}|#{@harness_chassis}|#{@harness_owner_key}|#{@formation_identity_locked}|#{@formation_id}'
+}
+for entry in grok_tmux_self_name tmux_self_name; do
+    P=$(new_pane "claude-$entry")
+    tmux select-pane -t "$P" -T claude-judge-host
+    tmux set-option -p -t "$P" @harness_chassis claude
+    tmux set-option -p -t "$P" @harness_owner_key 1:stale
+    tmux set-option -p -t "$P" @formation_identity_locked "judge-$entry"
+    tmux set-option -p -t "$P" @formation_id "judge-$entry"
+    before=$(judge_pane_state "$P")
+    for launch in "$WORK/grok -p fixture" "bash $WORK/grok --prompt-file=fixture"; do
+        run_chain "$P" "HARNESS_IDENTITY_SENTINEL_DIR=$HARNESS_IDENTITY_SENTINEL_DIR" \
+            "JUDGE_DISPATCH=$DISPATCH JUDGE_HOOK=hooks/$entry.sh" \
+            "$launch" --no-subagents --max-turns 5 || bad "judge launch timed out"
+        check "headless Grok via $entry preserves the parent pane" "$before" "$(judge_pane_state "$P")"
+        [ ! -s "$WORK/out.$$" ] || bad "headless Grok emitted an identity anchor"
+    done
+done
+# A real interactive handoff after the old owner exited must still work.
+run_chain "$P" "HARNESS_IDENTITY_SENTINEL_DIR=$HARNESS_IDENTITY_SENTINEL_DIR" \
+    "JUDGE_DISPATCH=$DISPATCH JUDGE_HOOK=hooks/grok_tmux_self_name.sh" \
+    "$WORK/grok" || bad "interactive Grok timed out"
+check "interactive Grok can reuse a pane after the previous owner exited" \
+    "grok-judge-$entry|grok" "$(pane_state "$P")"
+
 P=$(new_pane claude-over-grok-env)
 run_chain "$P" "HARNESS_IDENTITY_SENTINEL_DIR=$HARNESS_IDENTITY_SENTINEL_DIR HARNESS_CHASSIS=claude GROK_HOOK_EVENT=session_start GROK_SESSION_ID=compat-test" \
     "$DISPATCH" harness-core hooks/tmux_self_name.sh || bad "explicit claude with grok env timed out" ""

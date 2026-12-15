@@ -32,6 +32,45 @@ command -v tmux >/dev/null 2>&1 || exit 0
 # shellcheck source=./identity_owner.sh
 . "$(dirname "$0")/identity_owner.sh"
 
+# Direct grok -p launches bypass harness-cross-cli. Only the nearest Grok in
+# this pane supplies its mode. Never log the command line (#358).
+grok_headless() {
+    local pid exe arg chain HARNESS_IDENTITY_PANE_PID
+    local -a argv
+    harness_identity_disabled && return 1
+    HARNESS_IDENTITY_PANE_PID=$(tmux display-message -p -t "$TMUX_PANE" '#{pane_pid}' 2>/dev/null) || return 1
+    [[ "$HARNESS_IDENTITY_PANE_PID" =~ ^[0-9]+$ ]] || return 1
+    chain=$(_hi_ancestors)
+    [[ "${chain##*$'\n'}" = "$HARNESS_IDENTITY_PANE_PID" ]] || return 1
+    while read -r pid; do
+        if [ -r "/proc/$pid/cmdline" ]; then
+            mapfile -n 2 -d '' -t argv 2>/dev/null <"/proc/$pid/cmdline" || continue
+        else
+            # shortcut: use a native mode field when available. ps loses quoting.
+            read -r -a argv < <(ps -ww -o command= -p "$pid" 2>/dev/null) || continue
+        fi
+        exe="${argv[0]:-}"
+        case "${exe##*/}" in
+            bash|sh|node|bun) exe="${argv[1]:-}" ;;
+        esac
+        [ "${exe##*/}" = grok ] || continue
+        if [ -r "/proc/$pid/cmdline" ]; then
+            mapfile -d '' -t argv 2>/dev/null <"/proc/$pid/cmdline" || return 1
+        fi
+        for arg in "${argv[@]:1}"; do
+            case "$arg" in
+                --) break ;;
+                -p|--print|--prompt|--prompt-file|--prompt-json|\
+                -p=*|--print=*|--prompt=*|--prompt-file=*|--prompt-json=*) return 0 ;;
+            esac
+        done
+        return 1
+    done <<<"$chain"
+    return 1
+}
+
+if grok_headless; then HARNESS_IDENTITY_MODE=one-shot; fi
+
 harness_identity_claim \
     --pane "$TMUX_PANE" \
     --chassis grok \

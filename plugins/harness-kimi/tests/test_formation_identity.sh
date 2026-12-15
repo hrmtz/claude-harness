@@ -166,6 +166,15 @@ else
 fi
 
 : > "$TEST_ROOT/tmux.log"
+TEST_FORMATION_ID="judge-host" FORMATION_SELF="judge-host" run_wrapper -p fixture
+TEST_FORMATION_ID="judge-host" FORMATION_SELF="judge-host" run_wrapper --prompt=fixture
+if [[ ! -s "$TEST_ROOT/tmux.log" ]]; then
+  ok "Kimi prompt invocations preserve the parent pane even on a TTY"
+else
+  bad "Kimi prompt invocation changed the parent pane"
+fi
+
+: > "$TEST_ROOT/tmux.log"
 TEST_FORMATION_ID="" HARNESS_KIMI_DISPLAY_NAME="kimi-doctor-test" run_wrapper doctor
 if [[ ! -s "$TEST_ROOT/tmux.log" ]]; then
   ok "Kimi utility subcommands do not claim the parent pane"

@@ -500,6 +500,15 @@ R=$("$WORK/bin/codex" -c '"$@"; exit $?' _ "$WORK/bin/hi-resolve" %legacy claude
 check "a legacy label plus a live foreign ancestor is refused" "REFUSE" "$(field "$R" 1)"
 check "and says which signal it used" "legacy-foreign-ancestor" "$(field "$R" 2)"
 
+# A stale owner key must not disable the ancestor fallback (#358).
+for key in "" "$$:stale"; do
+    pane_reset %nested "@harness_chassis=codex" "@harness_owner_key=$key" \
+        "window_name=codex-fixture" "pane_title=codex-fixture"
+    R=$("$WORK/bin/codex" -c '"$@"; exit $?' _ "$WORK/bin/hi-resolve" --apply %nested grok session-start)
+    check "a foreign ancestor with key '$key' keeps its pane" "REFUSE" "$(field "$R" 1)"
+    check "the judge leaves ownership intact" "$key" "$(pane_get %nested @harness_owner_key)"
+done
+
 pane_reset %legacy_gone "window_name=codex-old-name" "pane_title=codex-old-name"
 R=$(resolve %legacy_gone claude session-start)
 check "a legacy label whose owner has exited allows sequential reuse" "CLAIM" "$(field "$R" 1)"

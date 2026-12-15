@@ -443,16 +443,13 @@ harness_identity_resolve() {
         HARNESS_IDENTITY_OWNER_KEY="$owner_key"
     fi
 
-    # Legacy panes claimed before this core existed carry no @harness_owner_key.
-    # Fall back to the window label, which is what those adapters wrote, so an
-    # in-flight upgrade does not hand every pane to the first CLI that restarts.
+    # A chassis label can outlive its owner key. A foreign CLI still in the
+    # pane's ancestry rules out sequential reuse even in that case (#358).
+    if [ "$owner_chassis" != "$HARNESS_IDENTITY_CHASSIS" ] && _hi_legacy_foreign_ancestor; then
+        _hi_decide REFUSE legacy-foreign-ancestor; return 0
+    fi
+    # Pre-core panes also need the old shared-window label check.
     if [ -z "$owner_chassis" ]; then
-        # Ancestry by name, unconditionally — a nested launch is nested whatever
-        # the window happens to be called, and a parent window renamed to
-        # something custom is exactly the case a label check misses.
-        if _hi_legacy_foreign_ancestor; then
-            _hi_decide REFUSE legacy-foreign-ancestor; return 0
-        fi
         local current_window_name
         current_window_name=$(_hi_tmux_get '#{window_name}')
         case "$current_window_name" in
@@ -551,9 +548,7 @@ harness_identity_resolve() {
     return 0
 }
 
-# Pre-core panes have no @harness_chassis to consult, so ancestry is the only
-# signal left for them. This is the old name-list check, kept strictly as a
-# transitional fallback and never as the primary answer.
+# Fallback for a missing or stale owner key. Stop at the pane shell.
 _hi_legacy_foreign_ancestor() {
     local pid comm
     while read -r pid; do
