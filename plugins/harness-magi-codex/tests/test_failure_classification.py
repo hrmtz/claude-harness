@@ -101,6 +101,54 @@ class FailureClassificationTests(unittest.TestCase):
         self.write_meta(parsed=False, input_bytes=0)
         self.assertEqual(self.result(provider_exit=1)["classification"], "provider-exit")
 
+    def test_codex_jsonl_schema_errors_are_diagnostic_only(self) -> None:
+        self.output.write_text("")
+        self.write_meta(parsed=False, input_bytes=0)
+        message = json.dumps({"error": {
+            "code": "invalid_json_schema", "message": "private provider detail"
+        }})
+        for event in (
+            {"type": "error", "message": message},
+            {"type": "turn.failed", "error": {"message": message}},
+            {"type": "error", "message": "invalid_json_schema: private provider detail"},
+            {"type": "turn.failed", "error": {"code": "invalid_json_schema"}},
+        ):
+            with self.subTest(event=event):
+                self.log.write_text(json.dumps(event) + "\n")
+                result = self.result(provider_exit=1)
+                self.assertEqual(result["classification"], "provider-invalid-json-schema")
+                self.assertNotIn("private provider detail", json.dumps(result))
+                self.assertEqual(self.result(provider_exit=124)["classification"], "provider-timeout")
+
+    def test_schema_text_in_other_messages_is_not_a_provider_error_code(self) -> None:
+        self.output.write_text("")
+        self.write_meta(parsed=False, input_bytes=0)
+        for event in (
+            {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": "invalid_json_schema"},
+            },
+            {"type": "error", "message": "document mentions invalid_json_schema"},
+            {"type": "error", "code": "other", "message": "invalid_json_schema"},
+            {"type": "error", "message": '{"error":{"code":"other","message":"invalid_json_schema"}}'},
+            {"type": "turn.failed", "error": "invalid_json_schema"},
+            {"type": "error", "message": "{"},
+        ):
+            with self.subTest(event=event):
+                self.log.write_text(json.dumps(event) + "\n")
+                self.assertEqual(self.result(provider_exit=1)["classification"], "provider-exit")
+
+    def test_oversize_log_cannot_classify_or_authorize_recovery(self) -> None:
+        self.output.write_text("")
+        self.write_meta(parsed=False, input_bytes=0)
+        event = '{"type":"error","code":"invalid_json_schema"}\n'
+        self.log.write_text(event.ljust(65536))
+        self.assertEqual(self.result(provider_exit=1)["classification"], "provider-invalid-json-schema")
+        self.log.write_text(event.ljust(65537))
+        result = self.result(provider_exit=1)
+        self.assertEqual(result["classification"], "provider-exit")
+        self.assertIs(result["turn_observed"], True)
+
     def test_model_jsonl_event_blocks_startup_recovery(self) -> None:
         self.output.write_text("")
         self.log.write_text(

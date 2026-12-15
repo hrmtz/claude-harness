@@ -32,7 +32,7 @@ def main() -> int:
         return 64
     if not isinstance(schema, dict) or schema.get("type") != "object":
         print(
-            "fanout: Codex output schema is provider-incompatible: "
+            "fanout: invalid_json_schema: Codex output schema is provider-incompatible: "
             "$ root type must be object",
             file=sys.stderr,
         )
@@ -78,7 +78,7 @@ def main() -> int:
     visit(schema)
     if found:
         print(
-            "fanout: Codex output schema is provider-incompatible: " + "; ".join(found),
+            "fanout: invalid_json_schema: Codex output schema is provider-incompatible: " + "; ".join(found),
             file=sys.stderr,
         )
         return 64

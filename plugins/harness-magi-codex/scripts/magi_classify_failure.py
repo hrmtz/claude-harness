@@ -14,6 +14,8 @@ import jsonschema
 from magi_scrub import scrub_text
 from magi_validate_findings import validate
 
+MAX_LOG_BYTES = 65536
+
 
 def file_size(path: Path) -> int:
     try:
@@ -30,14 +32,38 @@ def load_scrub_meta(path: Path) -> dict[str, object]:
     return payload if isinstance(payload, dict) else {}
 
 
-def codex_log_observation(log: Path) -> tuple[bool, bool]:
-    """Return (schema refusal signature, substantive JSONL item observed)."""
+def schema_error_event(event: dict) -> bool:
+    """Recognize Codex error envelopes without inspecting reviewer messages."""
+    if event.get("type") not in ("error", "turn.failed"):
+        return False
+    error = event if event["type"] == "error" else event.get("error")
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") is not None:
+        return error["code"] == "invalid_json_schema"
+    message = error.get("message")
+    if not isinstance(message, str):
+        return False
+    if re.match(r"(?:invalid_json_schema|Invalid schema for response_format)\b", message):
+        return True
+    # Codex --json can encode the provider's response body as a JSON string.
     try:
-        raw = log.read_bytes()
+        body = json.loads(message)
+    except (ValueError, RecursionError):
+        return False
+    nested = body.get("error") if isinstance(body, dict) else None
+    return isinstance(nested, dict) and nested.get("code") == "invalid_json_schema"
+
+
+def codex_log_observation(log: Path) -> tuple[bool, bool, bool]:
+    """Return (startup signature, turn observed, diagnostic-only schema error)."""
+    try:
+        with log.open("rb") as stream:
+            raw = stream.read(MAX_LOG_BYTES + 1)
     except OSError:
-        return False, True
-    if len(raw) > 65536:
-        return False, True
+        return False, True, False
+    if len(raw) > MAX_LOG_BYTES:
+        return False, True, False
     text = raw.decode("utf-8", errors="replace")
     signatures = (
         r"(?m)^(?:error:\s*)?invalid_json_schema:.*"
@@ -48,6 +74,7 @@ def codex_log_observation(log: Path) -> tuple[bool, bool]:
         re.search(pattern, text, re.IGNORECASE | re.DOTALL) for pattern in signatures
     )
     turn_observed = False
+    schema_error = False
     for line in text.splitlines():
         try:
             event = json.loads(line)
@@ -55,6 +82,7 @@ def codex_log_observation(log: Path) -> tuple[bool, bool]:
             continue
         if not isinstance(event, dict):
             continue
+        schema_error = schema_error or schema_error_event(event)
         event_type = str(event.get("type", ""))
         payload = event.get("payload")
         if event_type in {"thread.started", "session.started", "error"}:
@@ -97,7 +125,7 @@ def codex_log_observation(log: Path) -> tuple[bool, bool]:
         else:
             # Unknown JSONL is not evidence that the provider stayed pre-turn.
             turn_observed = True
-    return signature, turn_observed
+    return signature, turn_observed, schema_error
 
 
 def classify(
@@ -117,7 +145,7 @@ def classify(
     validator_error: Path | None = None,
 ) -> dict[str, object]:
     meta = load_scrub_meta(scrub_meta)
-    schema_refusal, turn_observed = codex_log_observation(log)
+    schema_refusal, turn_observed, schema_error = codex_log_observation(log)
     result: dict[str, object] = {
         "reviewer": reviewer,
         "round": round_number,
@@ -151,7 +179,10 @@ def classify(
         result["classification"] = "provider-schema-startup-rejection"
         return result
     if provider_exit != 0:
-        result["classification"] = "provider-exit"
+        # A JSONL error can follow turn.started. It never authorizes a replacement.
+        result["classification"] = (
+            "provider-invalid-json-schema" if schema_error else "provider-exit"
+        )
         return result
     try:
         current_artifact_sha = hashlib.sha256(doc.read_bytes()).hexdigest()

@@ -26,6 +26,42 @@ def test_preflight_review_schema_is_provider_compatible() -> None:
     assert result.stderr == ""
 
 
+def test_incompatible_finding_schema_stops_before_codex_or_campaign(tmp_path: Path) -> None:
+    scripts = tmp_path / "plugin" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("magi_fanout_codex.sh", "magi_target_root.sh", CHECKER.name):
+        shutil.copy2(PLUGIN / "scripts" / name, scripts / name)
+    schemas = scripts.parent / "schemas"
+    schemas.mkdir()
+    schema = schemas / "finding.codex.schema.json"
+    shipped = PLUGIN / "schemas" / schema.name
+    assert run_checker(shipped).returncode == 0
+    doc = tmp_path / "design.md"
+    doc.write_text("private document marker\n")
+    codex = tmp_path / "codex"
+    codex.write_text('#!/bin/bash\ntouch "$HOME/called"\nexit 1\n')
+    codex.chmod(0o755)
+    for bad in ("allOf", "required"):
+        value = json.loads(shipped.read_bytes())
+        item = value["properties"]["findings"]["items"]
+        if bad == "allOf":
+            item["allOf"] = [{}]
+        else:
+            item["required"].remove("subsystem")
+        schema.write_text(json.dumps(value))
+        result = subprocess.run(
+            ["bash", scripts / "magi_fanout_codex.sh", doc, "1", tmp_path / bad],
+            env={"HOME": str(tmp_path), "PATH": f"{tmp_path}:/usr/bin:/bin",
+                 "HARNESS_CROSS_CLI_GUARD": str(codex), "LC_ALL": "C"},
+            capture_output=True, text=True, timeout=10,
+        )
+        assert result.returncode == 64
+        assert "invalid_json_schema" in result.stderr and bad in result.stderr
+        assert "private document marker" not in result.stderr + result.stdout
+        assert not (tmp_path / "called").exists()
+        assert not (tmp_path / ".dual-magi").exists()
+
+
 def test_const_without_explicit_type_is_rejected(tmp_path: Path) -> None:
     schema = {
         "type": "object",

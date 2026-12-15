@@ -6,6 +6,16 @@ on:
       - "plugins/harness-magi-codex/.codex-plugin/plugin.json"
       - "plugins/harness-magi-codex/README.md"
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
+      - "plugins/harness-magi-codex/scripts/magi_classify_failure.py"
+      - "plugins/harness-magi-codex/scripts/magi_fanout_codex.sh"
+      - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
+      - "plugins/harness-magi-codex/tests/test_codex_schema_preflight.py"
+      - "plugins/harness-magi-codex/tests/test_failure_classification.py"
+      - "plugins/harness-magi-codex/schemas/finding.codex.schema.json"
+      - "plugins/harness-magi-codex/schemas/finding.schema.json"
+      - "plugins/harness-magi-codex/schemas/preflight-review.schema.json"
+      - "plugins/harness-magi-codex/scripts/magi_preflight_codex.sh"
+      - "plugins/harness-magi-codex/scripts/magi_validate_findings.py"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
       - "plugins/harness-magi-codex/scripts/magi_campaign_guard.py"
       - "plugins/harness-magi-codex/scripts/magi_design_convergence_gate.py"
@@ -88,6 +98,16 @@ on:
       - "plugins/harness-magi-codex/.codex-plugin/plugin.json"
       - "plugins/harness-magi-codex/README.md"
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
+      - "plugins/harness-magi-codex/scripts/magi_classify_failure.py"
+      - "plugins/harness-magi-codex/scripts/magi_fanout_codex.sh"
+      - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
+      - "plugins/harness-magi-codex/tests/test_codex_schema_preflight.py"
+      - "plugins/harness-magi-codex/tests/test_failure_classification.py"
+      - "plugins/harness-magi-codex/schemas/finding.codex.schema.json"
+      - "plugins/harness-magi-codex/schemas/finding.schema.json"
+      - "plugins/harness-magi-codex/schemas/preflight-review.schema.json"
+      - "plugins/harness-magi-codex/scripts/magi_preflight_codex.sh"
+      - "plugins/harness-magi-codex/scripts/magi_validate_findings.py"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
       - "plugins/harness-magi-codex/scripts/magi_campaign_guard.py"
       - "plugins/harness-magi-codex/scripts/magi_design_convergence_gate.py"
@@ -187,6 +207,10 @@ jobs:
         run: python3 plugins/harness-kimi/tests/test_kimi_scrub.py
       - name: Test Jev finding verification offline
         run: python3 plugins/harness-magi-codex/tests/test_jev_verdict.py
+      - name: Test Codex schema admission and reviewer failure diagnostics
+        run: |
+          python3 -m pytest -q plugins/harness-magi-codex/tests/test_codex_schema_preflight.py
+          python3 plugins/harness-magi-codex/tests/test_failure_classification.py
       - name: Check public paths and scoped review authority
         run: |
           python3 plugins/harness-magi-codex/tests/test_private_paths.py

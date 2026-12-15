@@ -684,6 +684,10 @@ reviewers = []
 for path in sys.argv[6:]:
     item = json.loads(pathlib.Path(path).read_text())
     reviewers.append({key: item[key] for key in allowed if key in item})
+if any(item.get("classification") in (
+    "provider-schema-startup-rejection", "provider-invalid-json-schema"
+) for item in reviewers):
+    print("fanout: invalid_json_schema: Codex rejected the response schema", file=sys.stderr)
 output.write_text(json.dumps({
     "status": "failed",
     "classification": "reviewer-fanout-failure",

@@ -1017,7 +1017,7 @@ print("incremental fixture")
         self.assertEqual(launches[-1]["phase"], "targeted")
         self.assertEqual(launches[-1]["model_launches"], 1)
 
-    def test_incremental_startup_rejection_authorizes_weight_one_replacement(self) -> None:
+    def run_incremental_schema_failure(self, log: str) -> tuple[Path, Path, dict]:
         ledger_path, output_state, deja_root = self.prepare_incremental_adapter_fixture()
         stub_bin = Path(self.temp.name) / "bin"
         stub_bin.mkdir()
@@ -1028,8 +1028,7 @@ print("incremental fixture")
             "if sys.argv[1:] == ['exec', '--help']:\n"
             "    print('--output-schema --output-last-message --ephemeral --json')\n"
             "    raise SystemExit(0)\n"
-            "print(\"invalid_json_schema: In context=('properties', 'findings', 'items'), "
-            "'allOf' is not permitted.\", file=sys.stderr)\n"
+            f"print({log!r}, file=sys.stderr)\n"
             "raise SystemExit(1)\n"
         )
         codex.chmod(0o755)
@@ -1053,11 +1052,44 @@ print("incremental fixture")
         )
 
         self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("invalid_json_schema", result.stderr)
+        self.assertNotIn("private provider detail", result.stderr + result.stdout)
         failures = list(output_state.glob("round_1_fanout.*.FAILED.json"))
         self.assertEqual(len(failures), 1)
         evidence = json.loads(failures[0].read_text())
         self.assertEqual(len(evidence["reviewers"]), 1)
         self.assertEqual(evidence["reviewers"][0]["reviewer"], "GNAT")
+        self.assertNotIn("private provider detail", json.dumps(evidence))
+        return ledger_path, output_state, evidence
+
+    def test_codex_jsonl_schema_failure_after_turn_is_charged(self) -> None:
+        message = json.dumps({"error": {
+            "message": "Invalid schema for response_format: private provider detail",
+            "type": "invalid_request_error", "param": "text.format.schema",
+            "code": "invalid_json_schema",
+        }})
+        events = [
+            {"type": "thread.started", "thread_id": "fixture"},
+            {"type": "turn.started"},
+            {"type": "error", "message": message},
+            {"type": "turn.failed", "error": {"message": message}},
+        ]
+        ledger_path, _, evidence = self.run_incremental_schema_failure(
+            "\n".join(map(json.dumps, events))
+        )
+        reviewer = evidence["reviewers"][0]
+        self.assertEqual(reviewer["classification"], "provider-invalid-json-schema")
+        self.assertIs(reviewer["turn_observed"], True)
+        launch = json.loads(ledger_path.read_text())["campaigns"][-1]["launches"][-1]
+        self.assertEqual(launch["status"], "failed")
+        self.assertEqual(launch["model_launches"], 1)
+        self.assertNotIn("recovery", launch)
+
+    def test_incremental_startup_rejection_authorizes_weight_one_replacement(self) -> None:
+        ledger_path, output_state, evidence = self.run_incremental_schema_failure(
+            "invalid_json_schema: In context=('properties', 'findings', 'items'), "
+            "'allOf' is not permitted."
+        )
         self.assertEqual(
             evidence["reviewers"][0]["classification"],
             "provider-schema-startup-rejection",

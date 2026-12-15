@@ -423,6 +423,11 @@ persona artifact path. Classifications distinguish missing child status, scrubbe
 failure, live-document drift, empty output, JSON parse/schema/convergence rejection, post-scrub
 corruption, exact artifact-identity rejection, and the narrowly allowlisted zero-output provider
 schema startup rejection used by the claim-bound replacement path.
+If Codex reports `invalid_json_schema` in a JSONL error, the adapter prints the
+error code and records `provider-invalid-json-schema` without the provider text.
+That diagnostic grants no replacement credit. Check the provider schema and
+the reported turn state before retrying. Only `provider-schema-startup-rejection`
+can qualify for the startup recovery described above.
 Fan-out lock I/O failure exits `2`; live lock contention exits `5`.
 
 Env: `MAGI_XFAMILY_CLAUDE_MODEL` (fallback legacy `MAGI_XFAMILY_MODEL`, default
