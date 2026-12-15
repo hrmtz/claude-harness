@@ -8,6 +8,9 @@ on:
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
       - "plugins/harness-magi-codex/scripts/magi_classify_failure.py"
       - "plugins/harness-magi-codex/scripts/magi_fanout_codex.sh"
+      - "plugins/harness-magi-codex/scripts/magi_xfamily.sh"
+      - "plugins/harness-magi-codex/tests/test_claude_provider.sh"
+      - "plugins/harness-magi/tests/test_dual_magi_freerange.py"
       - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
       - "plugins/harness-magi-codex/tests/test_codex_schema_preflight.py"
       - "plugins/harness-magi-codex/tests/test_failure_classification.py"
@@ -100,6 +103,9 @@ on:
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
       - "plugins/harness-magi-codex/scripts/magi_classify_failure.py"
       - "plugins/harness-magi-codex/scripts/magi_fanout_codex.sh"
+      - "plugins/harness-magi-codex/scripts/magi_xfamily.sh"
+      - "plugins/harness-magi-codex/tests/test_claude_provider.sh"
+      - "plugins/harness-magi/tests/test_dual_magi_freerange.py"
       - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
       - "plugins/harness-magi-codex/tests/test_codex_schema_preflight.py"
       - "plugins/harness-magi-codex/tests/test_failure_classification.py"
@@ -211,6 +217,10 @@ jobs:
         run: |
           python3 -m pytest -q plugins/harness-magi-codex/tests/test_codex_schema_preflight.py
           python3 plugins/harness-magi-codex/tests/test_failure_classification.py
+      - name: Test Claude review prompts and findings examples offline
+        run: |
+          python3 plugins/harness-magi/tests/test_dual_magi_freerange.py
+          bash plugins/harness-magi-codex/tests/test_claude_provider.sh
       - name: Check public paths and scoped review authority
         run: |
           python3 plugins/harness-magi-codex/tests/test_private_paths.py

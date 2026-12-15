@@ -252,8 +252,10 @@ session context に居座り、以降の全 turn で cache read され続ける 
 spawn 指示に以下を **必ず含める**:
 
 1. sub-agent は **general-purpose type** (= `Write` tool 必須。read-only type では file を書けない)
-2. full findings JSON (= § Finding schema の配列 + `verify_commands_executed` +
-   `schema_grounding_verdict`) を
+2. § Reviewer artifact MUST-emit の JSON object を作る。直下の `findings` は
+   **必ず配列**。0 件なら `[]`、1 件でも § Finding schema のように配列に入れる。
+   `findings` を二重に包まない。ルートにも各 finding にも定義外のフィールドを追加しない。
+   この JSON を
    `${magi_dir}/round_<N>_<perspective>.json` (= per-doc subdir、Step 1 参照) に
    **Write してから** return する
 3. **返り値契約 = ≤200 words**: file path echo + 総合 verdict (GO / GO-WITH-REVISE / REJECT) +
@@ -278,7 +280,7 @@ prompt は full doc、次の brief 1 行、出力契約だけで構成する。p
 `verify_commands_executed` と § Finding schema の `findings` 配列。
 `reviewer: "freerange"` と当該 `round` を設定して
 `${magi_dir}/round_<N>_freerange.json` に Write してから返すこと。
-§ Finding schema は各 finding object の例であり、companion
+§ Finding schema は Claude-native の `findings` 配列の例であり、companion
 `plugins/harness-magi-codex/schemas/finding.schema.json` の full envelope に
 Claude-native 出力を適合させるという意味ではない。
 返り値は通常 reviewer と同じく ≤200 words の receipt
@@ -324,24 +326,21 @@ behavioral rule の skill skeleton 焼付け)。
 
 #### Reviewer artifact MUST-emit (= v0.5.1、 efficacy anecdotal → measurable)
 
-Each sub-agent's output JSON MUST include `verify_commands_executed` field listing
-the actual psql / grep / Read commands run during the review:
+Each sub-agent's output JSON MUST include `verify_commands_executed` listing
+the actual psql / grep / Read commands run during the review. This Claude-native
+example shows a review with no findings. Replace all example values with actual results.
 
 ```json
 {
-  "reviewer": "MELCHIOR",
+  "reviewer": "algorithm",
   "round": 3,
-  "verdict": "GO-WITH-REVISE",
+  "verdict": "GO",
   "verify_commands_executed": [
-    "psql ... -c '\\d papers'",
-    "psql ... -c '\\d medical_facts'",
-    "grep -rn 'recall_flag' /home/.../migrations/",
-    "grep -rn 'PRO_DOMAIN_FILTER' /home/.../core/ /home/.../api/",
-    "Read core/retriever_pg.py:370-390",
-    "..."
+    "grep -n 'max_iter' core/ranking.py",
+    "Read core/ranking.py:37-52"
   ],
-  "schema_grounding_verdict": "PASS | PARTIAL | FAIL",
-  ...
+  "schema_grounding_verdict": "PASS",
+  "findings": []
 }
 ```
 
@@ -726,19 +725,24 @@ v0.11.0 release 日 2026-07-28 から 6 か月後の 2027-01-28 に 3 campaign �
 
 ## Finding schema (= standardized)
 
+The value of `findings` for one Claude-native finding is an array of one object.
+When a provider supplies a JSON schema, use its exact item fields instead.
+
 ```json
-{
-  "finding_id": "r1-algorithm-3",
-  "severity": "HIGH",
-  "verdict": "REVISE",
-  "title": "PageRank convergence criteria not auditable",
-  "location": "§3.3.1 lines 186-203",
-  "rationale": "L1 1e-8 threshold over 77.6M nodes is too strict; max-iter 100 has no fail behavior",
-  "required_fix": "tolerance 1e-6×N + top-k Jaccard + Kendall tau + explicit fail diagnostic + Discord alert",
-  "confidence": "high",
-  "dup_flag": "new",
-  "missed_angle": "single-model review treats convergence as solved; numerical rigor gap"
-}
+[
+  {
+    "finding_id": "r1-algorithm-3",
+    "severity": "HIGH",
+    "verdict": "REVISE",
+    "title": "PageRank convergence criteria not auditable",
+    "location": "§3.3.1 lines 186-203",
+    "rationale": "L1 1e-8 threshold over 77.6M nodes is too strict. Max-iter 100 has no fail behavior.",
+    "required_fix": "tolerance 1e-6×N + top-k Jaccard + Kendall tau + explicit fail diagnostic + Discord alert",
+    "confidence": "high",
+    "dup_flag": "new",
+    "missed_angle": "single-model review treats convergence as solved. Numerical rigor gap."
+  }
+]
 ```
 
 ## Perspective presets

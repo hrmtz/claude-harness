@@ -37,6 +37,26 @@ class FreerangeContractTest(unittest.TestCase):
         self.assertIn("freerange_artifact_digest", self.text)
         self.assertIn("freerange_severity_counts", self.text)
 
+    def test_native_reviewer_examples_use_findings_arrays(self) -> None:
+        def example(heading):
+            section = self.text.split(heading, 1)[1]
+            return json.loads(section.split("```json\n", 1)[1].split("```", 1)[0])
+
+        reviewer = example("#### Reviewer artifact MUST-emit")
+        self.assertEqual(set(reviewer), {
+            "reviewer", "round", "verdict", "verify_commands_executed",
+            "schema_grounding_verdict", "findings",
+        })
+        self.assertEqual(reviewer["findings"], [])
+        self.assertIn(reviewer["schema_grounding_verdict"], {"PASS", "PARTIAL", "FAIL"})
+        findings = example("## Finding schema")
+        self.assertIsInstance(findings, list)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(set(findings[0]), {
+            "finding_id", "severity", "verdict", "title", "location", "rationale",
+            "required_fix", "confidence", "dup_flag", "missed_angle",
+        })
+
     def test_severity_gate_is_prose_owned(self) -> None:
         normalized = " ".join(self.text.split())
         sentence = " ".join(

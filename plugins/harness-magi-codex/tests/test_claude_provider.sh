@@ -45,7 +45,7 @@ if [ -e "/proc/\$\$/fd/9" ]; then
 else
   printf 'absent\n' > "$TMP/claude_fd9"
 fi
-cat > /dev/null  # drain the stdin prompt; argv never carries the doc
+cat > "$TMP/claude_prompt"
 if [ "\${STUB_HANG:-}" = 1 ]; then
   : > "\${STUB_READY:?}"
   while :; do sleep 1; done
@@ -116,6 +116,11 @@ PATH="$TMP/bin:$PATH" HOME="$TMP/home" "$ADAPTER" --reviewer claude \
     "$DOC" 2 "$PRIOR" "$STATE/round_8_xfamily" >/dev/null 2>&1
 rc=$?
 [ $rc -eq 0 ] && ok "Claude adapter completes" || bad "Claude adapter rc=$rc"
+grep -Fq '"findings" must be an array' "$TMP/claude_prompt" \
+    && grep -Fq '[] for no findings' "$TMP/claude_prompt" \
+    && grep -Fq 'only the declared fields' "$TMP/claude_prompt" \
+    && ok "Claude prompt spells out the findings array and closed fields" \
+    || bad "Claude prompt omits the StructuredOutput shape (#278)"
 [ "$(cat "$TMP/claude_fd9" 2>/dev/null)" = absent ] \
     && ok "Claude provider does not inherit review-lock FD9" \
     || bad "Claude provider inherited review-lock FD9"

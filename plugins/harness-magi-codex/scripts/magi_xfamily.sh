@@ -389,6 +389,8 @@ demanding optional scope. If those are the only findings, verdict must be GO-WIT
 REVISE or REJECT.
 
 Return ONLY a JSON object conforming to the output schema.
+"findings" must be an array, even for one finding. Use [] for no findings.
+Use only the declared fields on the root object and on each finding. Do not nest "findings".
 HDR
     printf '\nREVIEWER FAMILY: %s\nROUND: %s\n' "$REVIEWER" "$ROUND"
     printf 'TARGET DOC (absolute path): %s\nARTIFACT ID: %s\nARTIFACT SHA256: %s\n' \
