@@ -41,6 +41,8 @@ STATE_FILE = KIMI_SESSIONS.parent / "harness-guard" / "scrub.state"
 
 # Keep the quiet period as a debounce. Even an old wire may have a live writer.
 QUIESCENCE_SECONDS = float(os.environ.get("HARNESS_KIMI_SCRUB_QUIESCENCE", "120"))
+# Soft limit between wires. Leave room for the last scan in the minute.
+RUN_BUDGET_SECONDS = 15.0
 
 CORE_HOOKS = Path(__file__).resolve().parents[1] / "harness-core" / "hooks"
 sys.path.insert(0, str(CORE_HOOKS))
@@ -317,11 +319,16 @@ def _scan_sessions(rules, state) -> int:
     scope = hmac.new(salt, digestmod=hashlib.sha256)
     scope.update(json.dumps([algorithm, manifests], sort_keys=True).encode())
     known = set()
+    start_at = 0
     if state:
         try:
             for source in (__file__, cs.__file__):
                 scope.update(hashlib.sha256(Path(source).read_bytes()).digest())
-            known = set(state.read().splitlines())
+            records = state.read().splitlines()
+            # An optional first line rotates the queue, never authorizes a skip.
+            if records and re.fullmatch(rb"@[0-9]{1,10}", records[0]):
+                start_at = int(records[0][1:])
+            known = set(records)
         except OSError:
             cs.hook_log("kimi_scrub state unreadable; scanning without cache")
             state = None
@@ -330,9 +337,14 @@ def _scan_sessions(rules, state) -> int:
     files_scanned = 0
     incomplete = 0
     skipped = 0
+    deferred = 0
+    resume_at = None
 
     start = time.monotonic()
-    for wire in sorted(KIMI_SESSIONS.glob("*/*/agents/main/wire.jsonl")):
+    wires = sorted(KIMI_SESSIONS.glob("*/*/agents/main/wire.jsonl"))
+    for offset in range(len(wires)):
+        index = (start_at + offset) % len(wires)
+        wire = wires[index]
         try:
             before = _stamp(wire.lstat())
             tag = scope.copy()
@@ -342,6 +354,13 @@ def _scan_sessions(rules, state) -> int:
                 clean.add(key)
                 skipped += 1
                 continue
+            # Without writable state there is no way to resume. After the
+            # cutoff, keep valid proofs even for wires later in the list.
+            if state and files_scanned and time.monotonic() - start >= RUN_BUDGET_SECONDS:
+                if resume_at is None:
+                    resume_at = index
+                deferred += 1
+                continue
             files_scanned += 1
             replaced, scan_complete = scrub_file(wire, rules)
             total_replaced += replaced
@@ -349,18 +368,25 @@ def _scan_sessions(rules, state) -> int:
                 incomplete += 1
             elif not replaced and _stamp(wire.lstat()) == before:
                 clean.add(key)
+                if state:
+                    # Publish each proof before starting the next expensive scan.
+                    state.write(key + b"\n")
+                    state.flush()
+                    known.add(key)
         except Exception as exc:
             incomplete += 1
             cs.hook_log(f"kimi_scrub unexpected error on {wire}: {type(exc).__name__}")
 
-    if state and known != clean:
+    if state and (known != clean or resume_at is not None):
         state.seek(0)
+        if resume_at is not None:
+            state.write(f"@{resume_at}\n".encode())
         state.writelines(key + b"\n" for key in sorted(clean))
         state.truncate()
     elapsed = time.monotonic() - start
     cs.hook_log(
         f"kimi_scrub done files={files_scanned} replaced={total_replaced} "
-        f"incomplete={incomplete} skipped={skipped} elapsed={elapsed:.2f}s"
+        f"incomplete={incomplete} skipped={skipped} deferred={deferred} elapsed={elapsed:.2f}s"
     )
     return 0
 

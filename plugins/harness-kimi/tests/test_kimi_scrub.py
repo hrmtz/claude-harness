@@ -99,8 +99,8 @@ class TestKimiScrub(unittest.TestCase):
         os.utime(path, (old, old))
         return path
 
-    def _session(self, text):
-        path = ks.KIMI_SESSIONS / "wd" / "session_a" / "agents" / "main" / "wire.jsonl"
+    def _session(self, text, name="session_a"):
+        path = ks.KIMI_SESSIONS / "wd" / name / "agents" / "main" / "wire.jsonl"
         path.parent.mkdir(parents=True)
         return self._make_wire(text).rename(path)
 
@@ -151,6 +151,46 @@ class TestKimiScrub(unittest.TestCase):
         os.utime(wire, ns=(before.st_atime_ns, before.st_mtime_ns))
         ks.main()
         self.assertFalse(literal in wire.read_text())
+
+    def test_clean_progress_is_visible_before_an_interruption(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        self._session("ordinary", "a")
+        second = self._session(literal, "b")
+        scrub = ks.scrub_file
+        checkpoint = []
+
+        def interrupt(path, rules):
+            if path == second:
+                checkpoint.append(ks.STATE_FILE.stat().st_size)
+                raise KeyboardInterrupt
+            return scrub(path, rules)
+
+        with mock.patch.object(ks, "scrub_file", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                ks.main()
+        self.assertGreater(checkpoint[0], 0)
+        with mock.patch.object(ks, "scrub_file", wraps=scrub) as retry:
+            ks.main()
+            self.assertEqual([call.args[0] for call in retry.call_args_list], [second])
+        self.assertFalse(literal in second.read_text())
+
+    def test_time_slice_advances_past_incomplete_wires_and_rechecks_hits(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        # Approximate the observed median, p80 and p95 sizes. Each text occurs twice.
+        first = self._session("x" * 120_000, "a")
+        second = self._session("word " * 44_000 + literal, "b")
+        third = self._session("word " * 100_000, "c")
+        with mock.patch.object(cs, "MAX_SCAN_WINDOWS", 128), \
+             mock.patch.object(ks, "RUN_BUDGET_SECONDS", 0, create=True), \
+             mock.patch.object(ks, "scrub_file", wraps=ks.scrub_file) as scan:
+            for expected in (first, second, third, first, second, first):
+                scan.reset_mock()
+                ks.main()
+                self.assertEqual([call.args[0] for call in scan.call_args_list], [expected])
+        self.assertFalse(literal in second.read_text())
+        self.assertFalse(literal in ks.STATE_FILE.read_text())
 
     def test_unchanged_open_hit_is_not_cached(self):
         literal = os.urandom(20).hex()
