@@ -5,6 +5,7 @@ import os
 import stat
 import subprocess
 import sys
+import time
 
 
 def filter_rows(data, program, count):
@@ -26,9 +27,11 @@ def rewrite(path, rules):
         snapshot = os.fstat(fd)
         if not stat.S_ISREG(snapshot.st_mode):
             raise ValueError("expected a regular transcript")
-        while stream.tell() < snapshot.st_size:
+        end = snapshot.st_size
+        rechecks = 0
+        while stream.tell() < end:
             offset = stream.tell()
-            data = b"".join(stream.readlines(1024 * 1024))[:snapshot.st_size - offset]
+            data = b"".join(stream.readlines(1024 * 1024))[:end - offset]
             if not data:
                 raise OSError("transcript truncated during scrub")
             rows = data.split(b"\n")
@@ -39,6 +42,9 @@ def rewrite(path, rules):
                 offset += len(before) + 1
                 if before == after:
                     continue
+                # Do not redact just the prefix of a value that grew while sed read it.
+                if index == len(rows) - 1 and os.fstat(fd).st_size > end:
+                    break
                 # Some short DSNs are smaller than the normal two-marker replacement.
                 if len(after) > len(before):
                     if shorter is None:
@@ -54,8 +60,18 @@ def rewrite(path, rules):
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
                 changed = True
-        if not os.path.samestat(snapshot, os.lstat(path)) or not changed:
-            raise OSError("transcript replacement or no confirmed redactions")
+            if stream.tell() >= end and os.fstat(fd).st_size > end:
+                # Revisit the unfinished row as well as new rows. Coalesce bursts
+                # within 1.275s of total backoff under the 10s hook timeout.
+                if rechecks >= 8:
+                    raise OSError("transcript kept growing during scrub")
+                stream.seek(end - len(rows[-1]))
+                time.sleep(0.005 * 2**rechecks)
+                rechecks += 1
+                end = os.fstat(fd).st_size
+        final = os.lstat(path)
+        if not os.path.samestat(snapshot, final) or final.st_size != end or not changed:
+            raise OSError("transcript changed or no confirmed redactions")
 
 
 if __name__ == "__main__":

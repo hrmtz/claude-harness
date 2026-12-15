@@ -43,17 +43,22 @@ class ValueScrubTest(unittest.TestCase):
         self.assertNotIn(VALUE, result.stdout + result.stderr)
         return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
 
-    def test_open_writer_keeps_appending_to_the_visible_transcript(self):
-        # Append after the filter has consumed its input, then again via an old fd.
+    def append_during_filter(self, data, repeat=False):
+        (self.home / "append").write_bytes(data)
         sed = self.bin / "sed"
         sed.rename(self.bin / "real-sed")
         sed.write_text("""#!/bin/sh
 real-sed "$@" || exit 1
-if [ "$1" = -E ]; then
-    echo '{"during":true}' >> "$HOME/session.jsonl"
+if [ "$1" = -E ] && [ -s "$HOME/append" ]; then
+    cat "$HOME/append" >> "$HOME/session.jsonl"
+    """ + ("" if repeat else ': > "$HOME/append"') + """
 fi
 """)
         sed.chmod(0o700)
+
+    def test_open_writer_keeps_appending_to_the_visible_transcript(self):
+        # Append after the filter has consumed its input, then again via an old fd.
+        self.append_during_filter(b'{"during":true}\n')
         self.log.write_bytes(json.dumps({"output": YAML}).encode() + b"\n")
         before = self.log.stat()
         with self.log.open("ab", buffering=0) as writer:
@@ -67,6 +72,24 @@ fi
         tail = b'{"during":true}\n{"next":true}\n'
         self.assertEqual(self.log.read_bytes()[before.st_size:], tail)
         self.assertEqual(list(self.home.glob("session*")), [self.log])
+
+    def test_rechecks_appended_values_and_the_previous_partial_record(self):
+        first = json.dumps({"first": YAML}).encode() + b"\n"
+        second = json.dumps({"split": YAML}).encode() + b"\n"
+        cut = second.index(VALUE.encode()) + 16
+        self.log.write_bytes(first + second[:cut])
+        self.append_during_filter(second[cut:] + json.dumps({"new": YAML}).encode() + b"\n")
+        self.assertIn("sanitized", self.invoke(YAML))
+        records = [json.loads(line) for line in self.log.read_bytes().splitlines()]
+        self.assertEqual(records, [{field: YAML.replace(VALUE, "<REDACTED>")}
+                                   for field in ("first", "split", "new")])
+
+    def test_continuous_growth_cannot_report_a_clean_tail(self):
+        row = json.dumps({"out": YAML}).encode() + b"\n"
+        self.log.write_bytes(row)
+        self.append_during_filter(row, repeat=True)
+        self.assertIn("FAILED", self.invoke(YAML))
+        self.assertGreater(self.log.stat().st_size, len(row))
 
     def test_short_match_cannot_overwrite_the_next_row(self):
         short = "amqp" + "://u:" + "p@db.invalid"
