@@ -65,11 +65,27 @@ scan warns on stderr and exits 2 if it found no hits. Reports contain the first
 local paths without publishing filenames. For an absolute path in `$candidate`,
 compare the first 16 digits of `printf '%s' "$candidate" | sha256sum`.
 
-For PEM private keys, a quoted header alone or a clearly empty block is a
-mention. The scanner checks subsequent lines, including escaped line breaks,
-and alerts on truncated or ambiguous material even without a footer. Its
-fingerprint covers the header and the first evidence line. A legacy header
-fingerprint can locate an older finding but cannot suppress a new body alert.
+For PEM private keys, the scanner recognizes standalone quoted or bracketed
+headers, quoted anchored patterns and empty blocks with a matching footer.
+It checks actual and escaped line breaks. An unquoted header at end of file,
+prose following a header and ambiguous fragments still trigger an alert.
+The fingerprint covers the header and the first evidence line when present.
+A legacy header fingerprint can locate an older finding but cannot suppress
+a new body alert.
+
+Each finding includes an `ack=` digest. After confirming a false positive,
+copy just its 64 lowercase hex digits to a separate human-maintained text
+file, one digest per line. Pass `--ack-file PATH` or set
+`SESSION_CRED_SCAN_ACK_FILE` to its absolute path. The scanner never edits
+this file. Each digest binds the file ID, line, match position, pattern and
+complete source line, including PEM continuations. Editing the record or
+moving the match requires a fresh review. Removing an entry restores alerts.
+
+When configured, each scan prints the number suppressed even with `--quiet`.
+A missing, malformed or symlinked file triggers a warning and suppresses
+nothing. Incomplete scans and `--all-hits` also ignore acknowledgements.
+To review every finding locally without writing the cache or sending alerts,
+use `--all-hits --no-gh --no-discord`.
 
 External reporting is opt-in. Set `--gh-repo owner/repo` and/or
 `--discord-channel channel`, or use the environment variables below. With no

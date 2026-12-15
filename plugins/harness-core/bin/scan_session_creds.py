@@ -6,7 +6,7 @@ match — precise, but blind to NOVEL secrets not in the manifest. This periodic
 broad-net BACKSTOP: it flags credential-SHAPED strings in the jsonl transcripts that slipped
 past the live hook, with a false-positive allowlist tuned from observed FPs (grep regex
 char-classes, doc placeholders, env-var refs, SQL format specifiers, the scrubber's own
-markers). It is leak-safe: it prints only {file, line, pattern, sha256[:8], len} — NEVER the
+markers). It prints only {file, line, pattern, sha256[:8], len, ack} — NEVER the
 matched value — so the audit log itself cannot leak.
 
 Exit 0 when clean, 1 while hits remain, 2 on an incomplete scan without hits.
@@ -77,79 +77,101 @@ class Hit(NamedTuple):
     pattern: str
     sha: str
     size: int
+    ack: str
     legacy_sha: str = ""
 
 
+def ack_digest(file_id, line, offset, name, line_hash):
+    identity = f"v1:{file_id}:{line}:{offset}:{name}:".encode()
+    return hashlib.sha256(identity + line_hash).hexdigest()
+
+
+class PendingPem(NamedTuple):
+    line: int
+    header: str
+    quoted: bool
+    ack: str
+    evidence: str = ""
+
+
 PEM_BOUNDARY = re.compile(r"(" + PATS["private_key"] + r")|(?<!\\)\\+(?:[rn]|u000[aAdD])|\Z")
-PEM_QUOTE = re.compile(r"""\\*(["'`])""")
 PEM_CONTINUATION = re.compile(r"\s*(?:\\+(?:[rn]|u000[aAdD])|\Z)")
-PEM_CODE = re.compile(
-    r"""[\\'"`()\[\]{},:;\s]+|(?:[\w.]+\s*=\s*)?[\w.]+\([^\n]*\)[,;]?"""
-    r"""|\[REDACTED\]|<REDACTED>"""
-)
+PEM_CLOSE = re.compile(r"""\\*(["'`)\]}])""")
+PEM_PAIRS = {'"': '"', "'": "'", "`": "`", "(": ")", "[": "]", "{": "}"}
 
 
-def pem_fragment(header, raw):
-    """Return evidence, an empty string for a closed mention, or None to keep looking."""
-    raw = re.sub(r"(?<!\\)\\+(?:t|u0009)", "\t", raw)
-    quoted_body = re.fullmatch(r'\s*"([A-Za-z0-9+/=]+)"?\s*', raw)
-    if quoted_body:
-        return quoted_body[1]
-    closing = re.search(r'(?<!\\)"', raw)
-    text = raw[:closing.start() if closing else None].strip()
-    if text.startswith(header.replace("BEGIN", "END")):
-        return ""
-    # A quoted mention or ordinary prose can precede a later body line.
-    # Keep looking until the string ends. Ambiguous fragments remain hits.
-    if not text:
-        return "" if closing else None
-    if len(text) < 1024 and not re.search(r"[A-Za-z0-9+/]{16,}", text):
-        words = re.findall(r"\b[A-Za-z]{1,15}\b", text)
-        prose = (len(words) >= 2 and re.search(r"\s", text)
-                 and any(word.islower() or word.istitle() for word in words))
-        if prose or PEM_CODE.fullmatch(text):
-            return "" if closing else None
-    return text
+def pem_literal_end(line, start, end):
+    """Recognize only a whole delimited literal or a quoted, anchored pattern."""
+    if start and line[start - 1] == "^" and line.startswith("$", end):
+        start -= 1
+        end += 1
+    close = PEM_CLOSE.match(line, end)
+    if start and close and PEM_PAIRS.get(line[start - 1]) == close[1]:
+        return close.end()
+    return None
+
+
+def pem_hit(file_id, pending):
+    value = pending.header
+    if pending.evidence:
+        value += "\n" + pending.evidence
+    digest = hashlib.sha256(value.encode(errors="surrogateescape")).hexdigest()[:8]
+    old = hashlib.sha256(pending.header.encode()).hexdigest()[:8]
+    return Hit(file_id, pending.line, "private_key", digest, len(value), pending.ack, old)
 
 
 def scan_pem(line, ln, file_id, pending):
+    line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
+    if pending:
+        # An independent JSONL record is not a continuation of a quoted example.
+        if line.lstrip().startswith(("{", '"-----BEGIN ')):
+            if pending.evidence or not pending.quoted:
+                yield pem_hit(file_id, pending)
+            pending = None
+        else:
+            # Bind the acknowledgement to every raw continuation, including blank lines.
+            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
     start = 0
     for boundary in PEM_BOUNDARY.finditer(line):
         if pending:
-            source_line, header = pending
-            body = pem_fragment(header, line[start:boundary.start()])
+            segment = line[start:boundary.start()]
+            body = re.sub(r"(?<!\\)\\+(?:t|u0009)", "\t", segment).strip()
             if body:
-                value = header + "\n" + body
-                digest = hashlib.sha256(value.encode()).hexdigest()[:8]
-                old = hashlib.sha256(header.encode()).hexdigest()[:8]
-                yield Hit(file_id, source_line, "private_key", digest, len(value), old)
-            if body is not None:
-                pending = None
+                footer = pending.header.replace("BEGIN", "END")
+                if body == footer or (body.startswith(footer) and PEM_CLOSE.match(body, len(footer))):
+                    if pending.evidence:
+                        yield pem_hit(file_id, pending)
+                    pending = None
+                elif not pending.evidence:
+                    pending = pending._replace(evidence=body)
+            if boundary[1] and pending and (pending.evidence or not pending.quoted):
+                yield pem_hit(file_id, pending)
         start = boundary.end()
         if boundary[1]:
-            pending = ln, boundary[1]
-            # A standalone quoted line can still introduce another line of key material.
-            quote = PEM_QUOTE.match(line, boundary.end())
-            if quote and boundary.start() and line[boundary.start() - 1] == quote[1]:
-                if PEM_CONTINUATION.match(line, quote.end()):
-                    start = quote.end()
-                else:
-                    pending = None
+            end = pem_literal_end(line, boundary.start(), start)
+            pending = None
+            # A standalone quoted line can still introduce a separate body line.
+            if end is None or PEM_CONTINUATION.match(line, end):
+                ack = ack_digest(file_id, ln, boundary.start(), "private_key", line_hash)
+                pending = PendingPem(ln, boundary[1], end is not None, ack)
+                start = end or start
+    if pending and pending.evidence and line.lstrip().startswith("{"):
+        yield pem_hit(file_id, pending)
+        return None
     return pending
 
 
 def scan_file(path, file_id, errors):
     pending = None
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
         for ln, line in enumerate(f, 1):
             if len(line) > MAX_BYTES:
                 errors.append("oversized line")
                 if pending:
-                    source_line, header = pending
-                    sha = hashlib.sha256(header.encode()).hexdigest()[:8]
-                    yield Hit(file_id, source_line, "private_key", sha, len(header))
+                    yield pem_hit(file_id, pending)
                     pending = None
                 continue
+            line_hash = None
             for name, pat in PATS.items():
                 if name == "private_key":
                     if pending or "-----BEGIN " in line:
@@ -157,8 +179,29 @@ def scan_file(path, file_id, errors):
                     continue
                 for m in re.finditer(pat, line):
                     s = m.group(0)
-                    if not is_benign(s, line[:m.start()]):
-                        yield Hit(file_id, ln, name, hashlib.sha256(s.encode()).hexdigest()[:8], len(s))
+                    if not is_benign(s, line[max(0, m.start() - 24):m.start()]):
+                        if line_hash is None:
+                            line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
+                        ack = ack_digest(file_id, ln, m.start(), name, line_hash)
+                        yield Hit(file_id, ln, name, hashlib.sha256(s.encode()).hexdigest()[:8], len(s), ack)
+    if pending and (pending.evidence or not pending.quoted):
+        # EOF alone cannot distinguish a mention from an interrupted paste.
+        yield pem_hit(file_id, pending)
+
+
+def load_ack(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="ascii") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError
+            digests = {line.rstrip("\n") for line in f}
+        if any(not re.fullmatch("[0-9a-f]{64}", value) for value in digests):
+            raise ValueError
+        return digests
+    except (OSError, ValueError):
+        print("WARNING: acknowledgement file unavailable or invalid, suppressing nothing", file=sys.stderr)
+        return set()
 
 
 def load_state(path):
@@ -233,7 +276,7 @@ def scan(root, days, pending, errors):
 def report(hits):
     lines = [f"Session transcript backstop: {len(hits)} unresolved hit(s)"]
     for h in hits:
-        lines.append(f"file={h.file_id} line={h.line} {h.pattern} sha256={h.sha} len={h.size}")
+        lines.append(f"file={h.file_id} line={h.line} {h.pattern} sha256={h.sha} len={h.size} ack={h.ack}")
     return "\n".join(lines)
 
 
@@ -273,7 +316,14 @@ def notify(args, hits, reported):
 def run(args):
     pending, reported = ({}, set()) if args.all_hits else load_state(args.state)
     errors = []
-    hits = list(scan(args.root, args.days, pending, errors))
+    observed = list(scan(args.root, args.days, pending, errors))
+    hits = observed
+    if args.ack_file:
+        accepted = set() if args.all_hits or errors else load_ack(args.ack_file)
+        hits = [h for h in observed if h.ack not in accepted]
+        print(f"Acknowledged hits suppressed: {len(observed) - len(hits)}")
+        if accepted:
+            reported.intersection_update(h.sha for h in hits)
     if errors:
         print(f"WARNING: scan incomplete ({len(errors)} errors), previous findings retained", file=sys.stderr)
         if args.seed:
@@ -284,14 +334,15 @@ def run(args):
     elif hits:
         print(report(hits))
         notify(args, hits, reported)
-    elif not errors and not args.quiet:
+    elif not errors and not args.quiet and not observed:
         print("clean — no credential-shaped hits in scanned transcripts")
-    if not args.all_hits and (hits or not errors):
+    if not args.all_hits and (observed or not errors):
         # Only a complete scan can retire old findings. Remember new ones
         # even on partial scans so they cannot age out of the next window.
         if not errors:
             pending.clear()
-        for hit in hits:
+        # Acknowledgements are reversible, including outside the --days window.
+        for hit in observed:
             pending.setdefault(hit.file_id, set()).add(hit.sha)
         try:
             save_state(args.state, pending, reported)
@@ -308,6 +359,8 @@ def main():
     ap.add_argument("--root", default=os.path.expanduser("~/.claude/projects"))
     ap.add_argument("--days", type=float, default=0, help="recent days plus unresolved files (0=all)")
     ap.add_argument("--state", default=DEFAULT_STATE, help="pending file IDs and reported digests")
+    ap.add_argument("--ack-file", default=os.getenv("SESSION_CRED_SCAN_ACK_FILE"),
+                    help="reviewed false positives, one exact ack digest per line")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--all-hits", action="store_true", help="ignore the cache and leave it unchanged")
     mode.add_argument("--seed", action="store_true", help="baseline without alerting on this run")
@@ -341,6 +394,10 @@ def main():
         if args.all_hits:
             return run(args)
         args.state = os.path.abspath(args.state)
+        if args.ack_file and os.path.realpath(args.ack_file) in (
+            os.path.realpath(args.state), os.path.realpath(args.state + ".lock")
+        ):
+            ap.error("--ack-file must be separate from the state file and its lock")
         if os.path.lexists(args.state) and not stat.S_ISREG(os.lstat(args.state).st_mode):
             ap.error("--state must be a regular file")
         os.makedirs(os.path.dirname(args.state), mode=0o700, exist_ok=True)

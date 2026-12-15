@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,7 @@ class BackstopTest(unittest.TestCase):
         self.root.mkdir()
         self.file = self.root / "one.jsonl"
         self.state = self.home / "state/seen.txt"
+        self.ack = self.home / "reviewed.txt"
         self.calls = self.home / "calls"
         self.env = {"HOME": str(self.home), "PATH": str(self.home)}
         for binary in ("gh", "discord-bot"):
@@ -181,20 +183,36 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
             header = "-----BE" + "GIN " + kind + "PRIVATE " + "KEY-----"
             end = header.replace("BEGIN", "END")
             mentions = [
-                header, header + "\n\n", header + "\n" + end, header + r"\n" + end,
+                header, header + "\n" + end, header + r"\n" + end,
                 header + "\n\t\n" + end,
                 "The line `" + header + "` is a header only.",
-                header + "\nThis is a header in a document.",
                 'marker = "' + header + '"',
-                'markers = [\n  "' + header + '",\n]\ncheck("name", markers)',
-                header + "\nThis is a scrubbed example.\n  [REDACTED]\n" + end,
-                header + "\nThis is a code sample.\nFIELD  <name>  -> [REDACTED: 20 chars]",
+                "label (" + header + ")",
+                'grep "^' + header + '$" input',
             ]
             self.file.write_text("".join(json.dumps({"message": m}) + "\n" for m in mentions))
             with self.subTest(kind=kind):
                 self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
-        self.file.write_text(header)
+        self.file.write_text(json.dumps(header) + "\n" + json.dumps(header) + '\n{"ok":1}\n')
         self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
+
+    def test_ambiguous_pem_inputs_remain_hits(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        end = header.replace("BEGIN", "END")
+        fragment = base64.b64encode(bytes([67, 239, 252])).decode()
+        spaced = base64.b64encode(b"ABCDEF").decode().lower()
+        samples = [
+            "Key body: " + fragment + "\n" + end,
+            spaced[:4] + " " + spaced[4:] + "\n" + end,
+            "foo(abc)", "This is a header in a document.",
+            "[REDACTED]", end.replace("END", "END RSA"), end + "extra",
+        ]
+        for case, text in enumerate([header, header + "\n \n"] +
+                                    [header + "\n" + s for s in samples]):
+            with self.subTest(case=case):
+                self.file.write_text(text)
+                out, _, _ = self.invoke("--quiet")
+                self.assertIn("line=1 private_key", out)
 
     def test_pem_material_survives_raw_and_escaped_line_breaks_and_truncation(self):
         material = base64.b64encode(bytes(range(48))).decode()
@@ -222,7 +240,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
                     self.assertIn("line=1 private_key", out)
                     self.assertEqual(out.count("private_key"), 1)
                     if i != len(cases) - 1:
-                        self.assertNotIn(f"len={len(header)}\n", out)
+                        self.assertNotRegex(out, rf"\blen={len(header)}\b")
 
     def test_pem_filter_preserves_other_hits_and_multiple_headers(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
@@ -255,6 +273,91 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         out, err, _ = self.invoke()
         self.assertIn("line=1 private_key", out)
         self.assertIn("scan incomplete", err)
+
+    def digests(self, out):
+        matches = re.findall(r"\back=([0-9a-f]{64})\b", out)
+        self.assertEqual(len(matches), out.count("file="))
+        return matches
+
+    def test_ack_requires_explicit_opt_in_and_counts_even_when_quiet(self):
+        digest, = self.digests(self.invoke()[0])
+        self.ack.write_text(digest + "\n")
+        self.assertIn(digest, self.invoke()[0])
+        self.env["SESSION_CRED_SCAN_ACK_FILE"] = str(self.ack)
+        self.env["SESSION_CRED_SCAN_GH_REPO"] = "team/incidents"
+        self.env["SESSION_CRED_SCAN_DISCORD_CHANNEL"] = "review"
+        out, err, calls = self.invoke("--quiet", status=0)
+        self.assertEqual(out.strip(), "Acknowledged hits suppressed: 1")
+        self.assertEqual((err, calls), ("", ""))
+        out, _, calls = self.invoke("--all-hits")
+        self.assertIn("Acknowledged hits suppressed: 0", out)
+        self.assertIn(digest, out)
+        self.assertIn("CALL gh", calls)
+        self.assertEqual(self.ack.read_text(), digest + "\n")
+        os.utime(self.file, (1, 1))
+        self.ack.write_text("")
+        self.assertIn(digest, self.invoke("--days", "1")[0])
+
+    def test_ack_is_bound_to_file_line_position_and_whole_record(self):
+        self.write(self.file, 0, 0)
+        one, two = self.digests(self.invoke()[0])
+        self.assertNotEqual(one, two)
+        self.ack.write_text(one + "\n")
+        args = ("--ack-file", str(self.ack))
+        out, _, _ = self.invoke(*args)
+        self.assertEqual(self.digests(out), [two])
+        self.assertIn("Acknowledged hits suppressed: 1", out)
+        original = self.file.read_text()
+        self.ack.write_text(one + "\n" + two + "\n")
+        self.file.write_text(original + original)
+        other = self.root / "copy.jsonl"
+        other.write_text(original)
+        out, _, _ = self.invoke(*args)
+        self.assertIn("Acknowledged hits suppressed: 2", out)
+        self.assertEqual(len(set(self.digests(out))), 4)
+        other.unlink()
+        self.file.write_text(original.rstrip() + " \n")
+        out, _, _ = self.invoke(*args)
+        self.assertIn("Acknowledged hits suppressed: 0", out)
+        self.assertNotIn(one, out)
+        self.write(self.file, 0, 1)
+        self.assertIn(self.shas[1], self.invoke(*args)[0])
+
+    def test_bad_ack_file_never_suppresses_even_the_valid_rows(self):
+        digest, = self.digests(self.invoke()[0])
+        self.env["SESSION_CRED_SCAN_ACK_FILE"] = str(self.ack)
+        self.ack.write_text(digest + "\n")
+        broken = self.home / "bad-ack"
+        for invalid in (None, digest + "\n" + self.shas[0] + "\n", "not a digest\n"):
+            if invalid is not None:
+                broken.write_text(invalid)
+            out, err, _ = self.invoke("--ack-file", str(broken), "--gh-repo", "team/incidents")
+            self.assertIn(digest, out)
+            self.assertIn("WARNING", err)
+            self.assertIn("Acknowledged hits suppressed: 0", out)
+
+    def test_ack_is_read_only_and_separate_from_the_scanner_cache(self):
+        digest, = self.digests(self.invoke()[0])
+        self.ack.write_text(digest + "\n")
+        alias = self.home / "alias"
+        alias.symlink_to(self.ack)
+        self.assertIn(digest, self.invoke("--ack-file", str(alias))[0])
+        saved = self.state.read_bytes()
+        self.invoke("--ack-file", str(self.state), status=2)
+        self.assertEqual(saved, self.state.read_bytes())
+        self.assertEqual(self.ack.read_text(), digest + "\n")
+
+    def test_ack_cannot_hide_new_material_in_a_pem_continuation(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        block = header + "\n\n" + "QUJD" * 8 + "\n" + "REVG" * 8 + "\n" + header.replace("BEGIN", "END")
+        self.file.write_text(block)
+        digest, = self.digests(self.invoke()[0])
+        self.ack.write_text(digest + "\n")
+        args = ("--ack-file", str(self.ack))
+        self.invoke(*args, status=0)
+        for changed in (block.replace("REVG", "QUJD"), block.replace("\n\n", "\n")):
+            self.file.write_text(changed)
+            self.assertNotIn(digest, self.invoke(*args)[0])
 
 
 if __name__ == "__main__":
