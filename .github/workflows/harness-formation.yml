@@ -46,6 +46,10 @@ on:
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
+      - "plugins/harness-core/hooks/fabricated_user_turn_advisor.py"
+      - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
+      - "plugins/harness-core/tests/test_fabricated_user_turn_advisor.py"
+      - "plugins/harness-core/tests/test_fabricated_user_turn_guard.py"
       - "plugins/harness-core/tests/test_context_lifecycle.py"
       - "scripts/configure_token_lifecycle.py"
       - "scripts/tests/test_configure_token_lifecycle.py"
@@ -141,6 +145,10 @@ on:
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
+      - "plugins/harness-core/hooks/fabricated_user_turn_advisor.py"
+      - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
+      - "plugins/harness-core/tests/test_fabricated_user_turn_advisor.py"
+      - "plugins/harness-core/tests/test_fabricated_user_turn_guard.py"
       - "plugins/harness-core/tests/test_context_lifecycle.py"
       - "scripts/configure_token_lifecycle.py"
       - "scripts/tests/test_configure_token_lifecycle.py"
@@ -274,8 +282,10 @@ jobs:
           python3 plugins/harness-core/tests/test_audit0803_guard_holes.py
       - name: Test mail nudge activity and escalation with a stub tmux
         run: bash plugins/harness-formation/tests/test_mail_nudge.sh
-      - name: Test fabricated user-turn advisory
-        run: python3 plugins/harness-core/tests/test_fabricated_user_turn_advisor.py
+      - name: Test fabricated user-turn advisory and quarantine
+        run: |
+          python3 plugins/harness-core/tests/test_fabricated_user_turn_advisor.py
+          python3 -m pytest -q plugins/harness-core/tests/test_fabricated_user_turn_guard.py
       - name: Test identity ownership core
         run: bash plugins/harness-core/tests/test_identity_owner.sh
       # The dispatch suite drives real tmux panes on purpose: #177 survived every

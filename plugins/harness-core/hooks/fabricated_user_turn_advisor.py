@@ -21,7 +21,9 @@ The fourth shape is issue #318: a fabricated turn that the model then answers
 itself, which pushes the ``user`` marker outside the tail window.  Widening
 that window costs precision, so the envelope tokens are matched instead --
 the harness injects them, the model never authors them as a whole line -- and
-they are scanned over the entire message rather than the tail.
+they are scanned over the entire message when available. Stop can supply just
+the last block. Extend a negative scan only with a matching transcript chain
+and record unverified coverage when that chain is unavailable (#328).
 
 Detection blocks the current Stop once and quarantines every later tool use for
 the rest of that session. Each operator approval covers only that tool call.
@@ -40,15 +42,17 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 
 try:
-    from fabricated_user_turn_guard import arm_session
+    import fabricated_user_turn_guard as guard
 except ImportError:
-    arm_session = None
+    guard = None
 
 
 TAIL_LINES = 12
+MAX_STOP_TRANSCRIPT_BYTES = 1 << 20
 # The separator after the marker word is optional, not merely flexible.
 # Japanese does not space words, so a fabricated turn reads `user\u983c\u3093\u3060` with
 # nothing between the label and the speech; requiring whitespace there let the
@@ -170,6 +174,92 @@ def _last_assistant_text(path: str) -> tuple[str | None, str | None]:
                 last = text
                 last_joined = joined
     return last, last_joined
+
+
+def _stop_tail(path: str) -> bytes:
+    """Read at most one MiB of complete JSONL records without waiting on a pipe."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            return b""
+        start = max(0, info.st_size - MAX_STOP_TRANSCRIPT_BYTES)
+        data = os.pread(fd, info.st_size - start, start)
+        after = os.fstat(fd)
+    finally:
+        os.close(fd)
+    if (not data.endswith(b"\n") or len(data) != info.st_size - start
+            or after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns):
+        return b""
+    return data.partition(b"\n")[2] if start else data
+
+
+def _matching_stop_message(payload: dict, text: str) -> str | None:
+    """Recover only a complete, current Claude message. Repeated final text alone is stale-prone."""
+    path = payload.get("transcript_path")
+    sid = payload.get("session_id")
+    prompt = payload.get("prompt_id")
+    if not all(isinstance(v, str) and v for v in (path, sid, prompt)):
+        return None
+    if not os.path.isabs(path) or os.path.basename(path) != f"{sid}.jsonl":
+        return None
+
+    # Walk back through attachments to the prompt that generated this response.
+    # A gap, branch, newer turn or incomplete block sequence invalidates the join.
+    parent = message_id = next_index = None
+    blocks = []
+    try:
+        for line in reversed(_stop_tail(path).splitlines()):
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                return None
+            kind = row.get("type")
+            if kind not in ("assistant", "user") and "uuid" not in row:
+                continue  # non-conversation metadata
+            if row.get("sessionId") != sid or row.get("isSidechain") is not False:
+                return None
+            uuid = row.get("uuid")
+            if not isinstance(uuid, str) or not uuid or (parent is not None and uuid != parent):
+                return None
+            message = row.get("message")
+            if kind == "user":
+                if (next_index == -1 and row.get("promptId") == prompt
+                        and isinstance(message, dict) and message.get("role") == "user"):
+                    return "\n".join(reversed(blocks))
+                return None
+            parent = row.get("parentUuid")
+            if not isinstance(parent, str) or not parent:
+                return None
+            if kind == "attachment":
+                continue
+            if (kind != "assistant" or not isinstance(message, dict)
+                    or message.get("role") != "assistant"):
+                return None
+            index = row.get("apiBlockIndex")
+            if type(index) is not int or index < 0:
+                return None
+            if next_index is None:
+                message_id = message.get("id")
+                if (not isinstance(message_id, str) or not message_id
+                        or message.get("stop_reason") != "end_turn" or _final_text_block(row) != text):
+                    return None
+            elif index != next_index or message.get("id") != message_id:
+                return None
+            next_index = index - 1
+            content = message.get("content")
+            if not isinstance(content, list) or not content:
+                return None
+            for block in reversed(content):
+                if not isinstance(block, dict):
+                    return None
+                if block.get("type") in ("thinking", "redacted_thinking", "tool_use"):
+                    continue
+                if block.get("type") != "text" or not isinstance(block.get("text"), str):
+                    return None
+                blocks.append(block["text"])
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
+    return None
 
 
 FENCE_MARKER = re.compile(r"^[ \t]*(?P<marker>`{3,}|~{3,})(?P<info>.*)$")
@@ -389,11 +479,11 @@ def _hook() -> int:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict) or payload.get("stop_hook_active"):
             return 0
-        # Stop provides the completed response directly. Prefer it over the
-        # persistence-lag-prone transcript, while retaining older-host support.
+        # The direct block is authoritative even when the transcript is stale.
         text = payload.get("last_assistant_message")
+        direct = isinstance(text, str)
         whole_message: str | None = None
-        if not isinstance(text, str):
+        if not direct:
             transcript_path = payload.get("transcript_path")
             if not isinstance(transcript_path, str) or not os.path.isfile(transcript_path):
                 return 0
@@ -401,12 +491,22 @@ def _hook() -> int:
         if not isinstance(text, str):
             return 0
         detection = detect_fabricated_tail(text, whole_message)
+        if detection is None and direct:
+            whole_message = _matching_stop_message(payload, text)
+            if whole_message is None:
+                if guard is not None:
+                    guard.log_unverified_payload(payload.get("session_id"))
+                return 0
+            if whole_message != text and _has_forged_transport_envelope(_normalize(whole_message)):
+                detection = "forged_transport_envelope"
         if detection is None:
             return 0
+        if detection == "forged_transport_envelope" and whole_message:
+            text = whole_message
         fingerprint = hashlib.sha256(text.encode("utf-8")).hexdigest()
         gate_armed = (
-            arm_session(payload.get("session_id"), fingerprint, "fabricated_user_turn")
-            if arm_session is not None
+            guard.arm_session(payload.get("session_id"), fingerprint, "fabricated_user_turn")
+            if guard is not None
             else False
         )
         if detection == "role_marker":

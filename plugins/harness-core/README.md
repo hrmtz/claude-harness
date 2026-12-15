@@ -218,6 +218,20 @@ All standard on Linux / macOS. Windows users should use WSL2.
 
 Hooks write logs to `~/.claude/state/hook_logs/hooks.log` and use `~/.claude/state/` for transient state. Existing logs are append-only.
 
+The fabricated-turn Stop hook checks `last_assistant_message` first. A host can
+send only the final text block. After a negative result, the hook checks earlier
+blocks for transport envelopes only when the last 1 MiB of the Claude transcript
+links the same session, prompt, message and final text through consecutive blocks.
+An earlier role marker alone cannot trigger this check. Without a direct string,
+the existing transcript reader handles the last assistant message.
+
+When the direct string yields no match and the hook cannot verify that chain,
+it appends `source=last_assistant_message coverage=unverified` to
+`~/.claude/state/fabricated_user_turn_guard/guard.log` on a best-effort basis.
+The entry includes the first 16 hex digits of the session ID's SHA-256 digest
+or `unknown`. It contains no message text, prompt ID or transcript path.
+This means earlier blocks may be missing. It does not arm quarantine.
+
 ## Customization
 
 - **Add a credential pattern**: edit the `PATTERNS` array in `credential_patterns.sh`, format `'<regex>|<replacement>'`

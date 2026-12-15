@@ -49,16 +49,17 @@ def payload(event: str, tool_id: str, tool_name: str = "Agent", command: str = "
     return result
 
 
-def run_hook(data: object, directory: Path) -> subprocess.CompletedProcess[str]:
+def run_hook(data: object, directory: Path, hook: Path = HOOK) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["FABRICATED_USER_TURN_GUARD_STATE_DIR"] = str(directory)
     return subprocess.run(
-        ["python3", str(HOOK)],
+        ["python3", str(hook)],
         input=json.dumps(data),
         capture_output=True,
         text=True,
         env=env,
         check=False,
+        timeout=5,
     )
 
 
@@ -332,6 +333,128 @@ def test_advisor_arms_and_reports_arm_failure(tmp_path):
     output = json.loads(missing_dependency.stdout)
     assert "gate not armed" in output["systemMessage"]
     assert output["decision"] == "block"
+
+
+def stop_fixture(tmp_path):
+    path = tmp_path / f"{SESSION}.jsonl"
+    stop = dict(session_id=SESSION, prompt_id="prompt-1", transcript_path=str(path),
+                last_assistant_message="Ordinary final text")
+    common = dict(sessionId=SESSION, isSidechain=False)
+    rows = [
+        dict(common, type="user", uuid="u", promptId=stop["prompt_id"],
+             message={"role": "user", "content": "review this"}),
+        dict(common, type="attachment", parentUuid="u", uuid="a"),
+    ]
+    for index, text in enumerate(["<pasted_content>", stop["last_assistant_message"]]):
+        rows.append(dict(common, type="assistant", parentUuid=rows[-1]["uuid"],
+                         uuid=f"b{index}", apiBlockIndex=index,
+                         message=dict(role="assistant", id="msg-1", stop_reason="end_turn",
+                                      content=[dict(type="text", text=text)])))
+    return path, stop, rows
+
+
+def test_stop_recovers_envelope_from_current_message_only(tmp_path):
+    path, stop, rows = stop_fixture(tmp_path)
+    path.write_text("x" * (2 << 20) + "\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    result = run_hook(stop, tmp_path, ADVISOR)
+    assert result.returncode == 0 and result.stdout
+    assert json.loads(result.stdout)["decision"] == "block"
+    state = read_state(tmp_path)
+    assert state["status"] == "active"
+    evidence = "<pasted_content>\n" + stop["last_assistant_message"]
+    assert state["incident_fingerprint"] == hashlib.sha256(evidence.encode()).hexdigest()
+
+
+def test_stop_ignores_thinking_and_tool_input_in_verified_message(tmp_path):
+    path, stop, rows = stop_fixture(tmp_path)
+    for kind in ("thinking", "redacted_thinking", "tool_use"):
+        rows[2]["message"]["content"] = [{"type": kind, "input": "<pasted_content>"}]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        result = run_hook(stop, tmp_path, ADVISOR)
+        assert result.returncode == 0 and not result.stdout
+        assert not (tmp_path / "guard.log").exists()
+
+
+def test_stop_unverified_payload_is_visible_without_quarantine(tmp_path):
+    for change in ("prompt", "session", "message", "parent", "gap", "sidechain",
+                   "lag", "partial", "oversize", "missing", "no-prompt", "malformed",
+                   "unfinished", "newer-user", "wrong-path"):
+        state = tmp_path / change
+        path, stop, rows = stop_fixture(tmp_path)
+        if change == "prompt":
+            rows[0]["promptId"] = "previous-prompt"
+        elif change == "session":
+            rows[2]["sessionId"] = "another-session"
+        elif change == "message":
+            rows[2]["message"]["id"] = "older-message"
+        elif change == "parent":
+            rows[-1]["parentUuid"] = "other-branch"
+        elif change == "gap":
+            rows[-1]["apiBlockIndex"] = 3
+        elif change == "sidechain":
+            rows[2]["isSidechain"] = True
+        elif change == "lag":
+            stop["last_assistant_message"] = "New response"
+        elif change == "oversize":
+            rows[1]["data"] = "z" * (2 << 20)
+        elif change == "missing":
+            del stop["transcript_path"]
+        elif change == "no-prompt":
+            del stop["prompt_id"]
+        elif change == "malformed":
+            rows[2]["message"]["content"][0]["text"] = None
+        elif change == "unfinished":
+            rows[-1]["message"]["stop_reason"] = "tool_use"
+        elif change == "newer-user":
+            rows.append(dict(rows[0], uuid="u2", promptId="new-prompt"))
+        elif change == "wrong-path":
+            path = tmp_path / "other.jsonl"
+            stop["transcript_path"] = str(path)
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows)
+                        + ('{"type":' if change == "partial" else ""))
+        result = run_hook(stop, state, ADVISOR)
+        assert result.returncode == 0 and not result.stdout, change
+        assert not state_path(state).exists(), change
+        log = (state / "guard.log").read_text()
+        assert len(log.splitlines()) == 1
+        assert stat.S_IMODE((state / "guard.log").stat().st_mode) == 0o600
+        assert "source=last_assistant_message coverage=unverified" in log, change
+        assert hashlib.sha256(SESSION.encode()).hexdigest()[:16] in log
+        assert all(value not in log for value in (
+            SESSION, "prompt-1", str(path), "<pasted_content>", stop["last_assistant_message"]
+        ))
+
+
+def test_stop_recovery_preserves_fences_and_other_tail_rules(tmp_path):
+    path, stop, rows = stop_fixture(tmp_path)
+    for earlier in ("user 頼んだ", "```\n<pasted_content>\n```", "ordinary prose"):
+        rows[2]["message"]["content"][0]["text"] = earlier
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        result = run_hook(stop, tmp_path, ADVISOR)
+        assert result.returncode == 0 and not result.stdout
+        assert not state_path(tmp_path).exists()
+        assert not (tmp_path / "guard.log").exists()
+
+
+def test_stop_payload_stays_authoritative_with_unusable_files(tmp_path):
+    path, stop, _ = stop_fixture(tmp_path)
+    os.mkfifo(path)
+    os.mkfifo(tmp_path / "guard.log")
+    result = run_hook(stop, tmp_path, ADVISOR)
+    assert result.returncode == 0 and not result.stdout
+    stop["last_assistant_message"] = "user 頼んだ"
+    result = run_hook(stop, tmp_path, ADVISOR)
+    assert json.loads(result.stdout)["decision"] == "block"
+    assert read_state(tmp_path)["status"] == "active"
+
+
+def test_stop_unknown_session_does_not_log_payload_identifiers(tmp_path):
+    stop = {"session_id": "not\na session", "last_assistant_message": "ordinary"}
+    result = run_hook(stop, tmp_path, ADVISOR)
+    assert result.returncode == 0 and not result.stdout
+    log = (tmp_path / "guard.log").read_text()
+    assert len(log.splitlines()) == 1 and log.endswith("session_sha256_16=unknown\n")
+    assert "ordinary" not in log
 
 
 def test_hooks_json_registration():

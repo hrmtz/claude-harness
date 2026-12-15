@@ -10,6 +10,7 @@ import contextlib
 import datetime as dt
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -95,10 +96,14 @@ def _log(message: str) -> None:
             os.O_WRONLY
             | os.O_APPEND
             | os.O_CREAT
+            | os.O_NONBLOCK
             | getattr(os, "O_NOFOLLOW", 0),
             0o600,
         )
         try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                return
             os.fchmod(fd, 0o600)
             stamp = dt.datetime.now(dt.timezone.utc).isoformat()
             os.write(fd, f"{stamp} {message}\n".encode())
@@ -106,6 +111,14 @@ def _log(message: str) -> None:
             os.close(fd)
     except Exception:
         pass
+
+
+def log_unverified_payload(session_id: object) -> None:
+    """Correlate incomplete Stop scans without storing payload or transcript data."""
+    sid = "unknown"
+    if isinstance(session_id, str) and SESSION_ID.fullmatch(session_id):
+        sid = hashlib.sha256(session_id.encode()).hexdigest()[:16]
+    _log(f"envelope_scan source=last_assistant_message coverage=unverified session_sha256_16={sid}")
 
 
 @contextlib.contextmanager
