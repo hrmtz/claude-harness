@@ -311,7 +311,7 @@ kill $OTHER 2>/dev/null
 # A nested launch of our own family must not repoint the owner token at itself:
 # the outer process is the one that actually holds the pane.
 pane_reset %samenest "@harness_chassis=codex" "@harness_owner_key=$(proc_key_of $$)" \
-    "@formation_identity_locked=iron-rook" "@formation_id=iron-rook"
+    "@formation_identity_locked=nested-rook" "@formation_id=nested-rook"
 BEFORE_KEY=$(pane_get %samenest @harness_owner_key)
 resolve_apply %samenest codex session-start >/dev/null
 check "a nested same-chassis launch leaves the owner token alone" "$BEFORE_KEY" "$(pane_get %samenest @harness_owner_key)"
@@ -394,13 +394,13 @@ ok "all six kill-switch names stop all four chassis (24 combinations)"
 echo
 echo "formation workers"
 
-pane_reset %fm "@formation_identity_locked=iron-wren" "@formation_id=iron-wren"
-R=$(FORMATION_SELF=iron-wren resolve %fm codex session-start)
+pane_reset %fm "@formation_identity_locked=fixture-wren" "@formation_id=fixture-wren"
+R=$(FORMATION_SELF=fixture-wren resolve %fm codex session-start)
 check "a worker on its own pane claims its locked id" "CLAIM" "$(field "$R" 1)"
-check "and the name carries its own chassis" "codex-iron-wren" "$(field "$R" 3)"
+check "and the name carries its own chassis" "codex-fixture-wren" "$(field "$R" 3)"
 
-pane_reset %fm2 "@formation_identity_locked=slate-rook" "@formation_id=slate-rook"
-R=$(FORMATION_SELF=iron-wren resolve %fm2 kimi session-start)
+pane_reset %fm2 "@formation_identity_locked=fixture-rook" "@formation_id=fixture-rook"
+R=$(FORMATION_SELF=fixture-wren resolve %fm2 kimi session-start)
 check "a worker on someone else's pane refuses" "REFUSE" "$(field "$R" 1)"
 check "and names the mismatch" "formation-mismatch" "$(field "$R" 2)"
 
@@ -415,9 +415,9 @@ check "a kimi child cannot restamp a codex parent's window" "codex-issue107-code
 echo
 echo "resume and compact"
 
-pane_reset %resume "@formation_identity_locked=amber-koto" "@formation_id=amber-koto"
+pane_reset %resume "@formation_identity_locked=fixture-koto" "@formation_id=fixture-koto"
 R=$(resolve %resume claude session-start)
-check "a locked routing id is reused, not regenerated" "amber-koto" "$(field "$R" 4)"
+check "a locked routing id is reused, not regenerated" "fixture-koto" "$(field "$R" 4)"
 check "and the session is marked resumed" "1" "$(field "$R" 5)"
 
 pane_reset %idem
@@ -472,8 +472,8 @@ check "the pane records the claiming chassis" "grok" "$(pane_get %tx @harness_ch
 echo
 echo "routing id collisions"
 
-pane_reset %holder "@formation_identity_locked=dusk-otter" "@formation_id=dusk-otter"
-pane_reset %taker  "@formation_identity_locked=dusk-otter" "@formation_id=dusk-otter"
+pane_reset %holder "@formation_identity_locked=fixture-otter" "@formation_id=fixture-otter"
+pane_reset %taker  "@formation_identity_locked=fixture-otter" "@formation_id=fixture-otter"
 R=$(resolve %taker claude session-start)
 check "two panes cannot hold one routing id" "REFUSE" "$(field "$R" 1)"
 check "and the reason is the collision" "routing-id-taken" "$(field "$R" 2)"
@@ -524,16 +524,16 @@ echo "sentinel scan at scale (#236)"
 
 # A session resuming its own recorded codename must not read its own sentinel
 # as a conflict — even with the dir crowded.
-printf 'claude-woven-vireo\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/sess_own"
+printf 'claude-fixture-vireo\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/sess_own"
 pane_reset %sen1
 R=$(resolve %sen1 claude session-start --session-key sess_own)
 check "own sentinel resumes its codename" "CLAIM" "$(field "$R" 1)"
 check "via the sentinel path" "sentinel" "$(field "$R" 2)"
-check "with the recorded name" "woven-vireo" "$(field "$R" 4)"
+check "with the recorded name" "fixture-vireo" "$(field "$R" 4)"
 
 # Two sessions must still not converge on one codename: a foreign sentinel
 # holding our recorded name forces a refusal, not a silent rename.
-printf 'claude-woven-vireo\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/sess_other"
+printf 'claude-fixture-vireo\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/sess_other"
 pane_reset %sen2
 R=$(resolve %sen2 claude session-start --session-key sess_own)
 check "a converged codename is refused" "REFUSE" "$(field "$R" 1)"
@@ -544,8 +544,8 @@ rm -f "$HARNESS_IDENTITY_SENTINEL_DIR/sess_own" "$HARNESS_IDENTITY_SENTINEL_DIR/
 # one: matched as a glob (`! -name`), an own key of `k[ab]` also hides a
 # foreign `ka`, whose burned name then goes unseen and the convergence above
 # silently passes. Same fixture as the converged case, hostile key.
-printf 'claude-frost-quill\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/k[ab]"
-printf 'claude-frost-quill\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/ka"
+printf 'claude-fixture-quill\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/k[ab]"
+printf 'claude-fixture-quill\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/ka"
 pane_reset %sen2b
 R=$(resolve %sen2b claude session-start --session-key 'k[ab]')
 check "a glob-metachar session key cannot hide foreign sentinels" "REFUSE" "$(field "$R" 1)"
@@ -570,10 +570,14 @@ POOL_TOTAL=$(
     . "$LIB"
     for a in $_HI_POOL_ADJ; do
         for n in $_HI_POOL_NOUN; do
+            printf '%s-%s\n' "$a" "$n"
             printf 'claude-%s-%s\n' "$a" "$n" > "$HARNESS_IDENTITY_SENTINEL_DIR/burn_${a}_${n}"
         done
     done
-)
+) > "$WORK/drawable"
+# A random claim in an earlier case can block a later fixed identity (#368).
+grep -nwFf "$WORK/drawable" "${BASH_SOURCE[0]}"
+check "no literal fixture name is drawable" 1 "$?"
 BURNED=$(find "$HARNESS_IDENTITY_SENTINEL_DIR" -maxdepth 1 -name 'burn_*' | wc -l | tr -d ' ')
 check "fixture burned the whole pool" "$POOL_TOTAL" "$BURNED"
 
@@ -599,7 +603,7 @@ rm -f "$HARNESS_IDENTITY_SENTINEL_DIR"/burn_* "$HARNESS_IDENTITY_SENTINEL_DIR/se
 # user would still resume, and a month of them burned a third of the pool.
 touch -d '10 days ago' "$HARNESS_IDENTITY_SENTINEL_DIR/sess_stale" 2>/dev/null \
     || touch -t "$(date -v-10d +%Y%m%d%H%M 2>/dev/null)" "$HARNESS_IDENTITY_SENTINEL_DIR/sess_stale"
-printf 'claude-slate-cairn\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/sess_recent"
+printf 'claude-fixture-cairn\n' > "$HARNESS_IDENTITY_SENTINEL_DIR/sess_recent"
 touch -d '2 days ago' "$HARNESS_IDENTITY_SENTINEL_DIR/sess_recent" 2>/dev/null \
     || touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null)" "$HARNESS_IDENTITY_SENTINEL_DIR/sess_recent"
 pane_reset %sen4
