@@ -119,6 +119,35 @@ class BodyValueScan(unittest.TestCase):
 
 
 class HeredocGuard(unittest.TestCase):
+    def test_only_known_data_readers_exclude_prose(self):
+        for reader in ["cat", "/bin/cat", "tee notes", "gh issue create --body-file -"]:
+            for mention in ["sops", "exec-env"]:
+                with self.subTest(reader=reader, mention=mention):
+                    self.assertEqual(bash(f"{reader} <<'DOC'\nDon't mention {mention} here\nDOC"), "allow")
+        self.assertEqual(bash("echo \"$(cat <<'DOC'\nDon't mention sops here\nDOC\n)\""), "allow")
+        self.assertEqual(bash("bash -c \"cat <<'DOC'\nDon't mention sops here\nDOC\""), "allow")
+        self.assertEqual(bash("cat <<'DOC' || echo no\nDon't mention sops here\nDOC"), "allow")
+        self.assertEqual(bash("cat <<'DOC' | gh issue create --body-file -\nDon't mention sops\nDOC"), "allow")
+        self.assertEqual(bash("cat <<'DOC'\nDon't mention sops here\nDOC\nsops exec-env missing true"), "deny")
+        self.assertEqual(bash("git commit -F - <<'DOC'\nDon't mention sops\nDOC\nsops exec-env missing true"), "deny")
+
+    def test_shell_and_unknown_readers_keep_programs(self):
+        for reader in [
+            "bash --", "sh -s", "zsh", "env bash", "bash -s --", "env -i /bin/bash --",
+            "unknown-reader", "cat | sh", "sh -s -- cat",
+        ]:
+            with self.subTest(reader=reader):
+                self.assertEqual(bash(f"{reader} <<'DOC'\nsystemctl status foo\nDOC"), "deny")
+        self.assertEqual(bash("cat <<'DOC' | bash --\nsystemctl status foo\nDOC"), "deny")
+        self.assertEqual(bash("cat <<'DOC' | tee | sh\nsystemctl status foo\nDOC"), "deny")
+        # Classified only, never executed. Build the prohibited form at runtime.
+        forbidden = " ".join(("sops", "-" + "d", "fixture.enc.yaml", "|", "wc -c"))
+        self.assertEqual(bash(f"env bash -- <<'DOC'\n{forbidden}\nDOC"), "deny")
+        self.assertEqual(bash("bash -- <<'DOC'\nsops exec-env missing true\nDOC"), "deny")
+        self.assertEqual(bash("cat <<DOC\n$(sops exec-env missing true)\nDOC"), "deny")
+        self.assertEqual(bash("bash -- <<'DOC'\npgrep -f worker\nDOC\necho worker"), "deny")
+        self.assertEqual(bash("bash -- <<DOC\n'$(systemctl status foo)'\nDOC"), "deny")
+
     def test_prose_is_not_shell_syntax(self):
         for command in [
             "gh issue create --body-file - <<'DOC'\nDon't run systemctl status.\nDOC",
@@ -164,6 +193,7 @@ class HeredocGuard(unittest.TestCase):
             "echo $(cat <<DOC\npgrep isn't needed\nDOC",
             "cat <<DOC\npgrep isn't needed\nD\\\nOC\nDOC",
             "cat <<DOC\nDon't run $(systemctl status\nDOC",
+            "unknown-reader <<'DOC'\nDon't mention sops\nDOC",
             "echo 'unfinished systemctl",
         ]:
             with self.subTest(command=command):
@@ -178,11 +208,13 @@ class HeredocGuard(unittest.TestCase):
             body = Path(tmp) / "issue body.md"
             body.write_text(FAKE_DSN)
             self.assertEqual(bash(doc + f'DOC\ngh issue create --body-file "{body}"'), "deny")
+            self.assertEqual(bash(doc + f'gh issue create --body-file "{body}"\nDOC'), "deny")
             target = Path(tmp) / CRED_NAME
             target.touch()
             alias = Path(tmp) / "ordinary notes"
             alias.symlink_to(target)
             self.assertEqual(bash(doc + f'DOC\ncat "{alias}"'), "deny")
+            self.assertEqual(bash(doc + f'cat "{alias}"\nDOC'), "deny")
 
 
 class SymlinkAlias(unittest.TestCase):

@@ -16,6 +16,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
+      - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
       - "plugins/harness-core/hooks/hooks.json"
@@ -56,6 +57,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
+      - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
       - "plugins/harness-core/hooks/hooks.json"
@@ -116,7 +118,7 @@ jobs:
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
         run: bash plugins/harness-core/tests/test_credential_guard.sh
-      - name: Test audit 2026-08-03 guard holes and Grep scope (#361-#364)
+      - name: Test audit guard holes, Grep scope and heredocs (#361-#364, #366)
         run: |
           command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
           python3 plugins/harness-core/tests/test_audit0803_guard_holes.py
