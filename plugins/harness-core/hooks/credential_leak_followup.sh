@@ -2,7 +2,7 @@
 # credential_leak_followup.sh — post-leak automation, step 2 of 3.
 #
 # Chain: a scrubber detects + sanitizes a credential leak (step 1) → invokes this
-# script DETACHED (setsid) so gh latency never blocks the PostToolUse hook → this
+# script detached so gh latency never blocks the PostToolUse hook → this
 # files/appends a GitHub incident issue (step 2) → the scrubber's terse "resume"
 # context lets Claude keep working (step 3).
 #
@@ -23,8 +23,8 @@
 # Inputs (env):
 #   LEAK_SOURCE       which scrubber fired (value_scrub | hash_scrub)
 #   LEAK_DETAIL       non-sensitive descriptor (pattern prefixes / key names)
-#   LEAK_REPLACED     replacement count (string ok)
-#   LEAK_TRANSCRIPT   transcript path that was sanitized
+#   LEAK_REPLACED     replacement count, see-log, or unconfirmed
+#   LEAK_TRANSCRIPT   transcript path
 #   LEAK_SESSION_ID   session id (for dedup + audit)
 #   CREDENTIAL_LEAK_ISSUE_REPO   target repo for rolling incident issue, e.g. owner/repo
 #   HARNESS_CREDENTIAL_LEAK_ISSUES=1  opt in to issue filing
@@ -50,6 +50,10 @@ _log() {
 LEAK_SOURCE="${LEAK_SOURCE:-unknown}"
 LEAK_DETAIL="${LEAK_DETAIL:-(unspecified)}"
 LEAK_REPLACED="${LEAK_REPLACED:-?}"
+sanitized=unconfirmed
+if [[ "$LEAK_REPLACED" == see-log || "$LEAK_REPLACED" =~ ^[1-9][0-9]*$ ]]; then
+    sanitized=yes
+fi
 LEAK_TRANSCRIPT="${LEAK_TRANSCRIPT:-}"
 LEAK_SESSION_ID="${LEAK_SESSION_ID:-unknown}"
 
@@ -79,8 +83,8 @@ safe_source=$(printf '%s' "$LEAK_SOURCE" | LC_ALL=C tr -c '[:print:]' ' ' | cut 
 safe_detail=$(printf '%s' "$LEAK_DETAIL" | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-256)
 safe_replaced=$(printf '%s' "$LEAK_REPLACED" | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-32)
 safe_session=$(printf '%s' "$LEAK_SESSION_ID" | LC_ALL=C tr -c '[:print:]' ' ' | cut -c1-128)
-if printf '[%s] source=%s detail=%s replacements=%s session=%s transcript_sanitized=yes\n' \
-    "$(date +%F_%T)" "$safe_source" "$safe_detail" "$safe_replaced" "$safe_session" \
+if printf '[%s] source=%s detail=%s replacements=%s session=%s transcript_sanitized=%s\n' \
+    "$(date +%F_%T)" "$safe_source" "$safe_detail" "$safe_replaced" "$safe_session" "$sanitized" \
     >> "$INCIDENT_LOG" 2>/dev/null; then
     chmod 600 "$INCIDENT_LOG" 2>/dev/null || true
 else
@@ -109,11 +113,11 @@ fi
 # gh preflight — fail-safe, no disruption if unavailable
 # ----------------------------------------------------------------------------
 if ! command -v gh >/dev/null 2>&1; then
-    _log "gh absent; incident NOT filed (transcript already sanitized by scrubber)"
+    _log "gh absent; incident NOT filed"
     exit 0
 fi
 if ! timeout 10 gh auth status >/dev/null 2>&1; then
-    _log "gh not authenticated; incident NOT filed (transcript already sanitized)"
+    _log "gh not authenticated; incident NOT filed"
     exit 0
 fi
 
@@ -130,23 +134,22 @@ COMMENT=$(cat <<EOF
 | replacements | $LEAK_REPLACED |
 | transcript | \`$LEAK_TRANSCRIPT\` |
 | session | \`$LEAK_SESSION_ID\` |
-| transcript sanitized | ✅ in-place (automatic) |
+| transcript sanitized | $sanitized |
 
-**Action tracked here:** plan rotation for the affected credential, then close this comment thread item.
+If sanitization is unconfirmed, check the transcript and remove any remaining exposure.
+Plan rotation for the affected credential, then record the resolution.
 
 _Auto-filed by \`credential_leak_followup\` hook. No credential value is included by design — only the matching pattern/key name and counts._
 EOF
 )
 
 ISSUE_BODY=$(cat <<'EOF'
-Rolling incident log for credential leaks auto-detected + sanitized by the
+Rolling incident log for credential leaks detected by the
 harness-core scrubbers (`credential_value_scrub.sh` regex + `credential_scrub.py`
 hash). Each comment below is one incident.
 
-**By the time a comment lands here, the leak is already neutralized:**
-1. ✅ the active session transcript (jsonl) was sanitized in-place
-2. ✅ this incident comment was filed automatically
-3. ➡️ remaining human/agent action = **rotate the affected credential**, then note it resolved
+Check each comment for the transcript sanitization status. Resolve any unconfirmed
+rewrite, rotate the affected credential, and record the resolution.
 
 No credential values ever appear in this issue — only pattern/key names + counts.
 
@@ -175,7 +178,7 @@ if [ -z "$NUM" ]; then
 fi
 
 if [ -z "$NUM" ]; then
-    _log "could not resolve/create incident issue in $REPO; transcript already sanitized"
+    _log "could not resolve/create incident issue in $REPO"
     exit 0
 fi
 
@@ -184,7 +187,7 @@ if timeout 20 gh issue comment -R "$REPO" "$NUM" --body "$COMMENT" >/dev/null 2>
     echo "$REPO#$NUM" > "$STATE_DIR/last_issue" 2>/dev/null
     _log "appended incident to $REPO#$NUM (source=$LEAK_SOURCE)"
 else
-    _log "comment append failed on $REPO#$NUM; transcript already sanitized"
+    _log "comment append failed on $REPO#$NUM"
 fi
 
 exit 0

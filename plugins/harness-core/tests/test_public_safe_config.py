@@ -119,6 +119,14 @@ class TestPublicSafeConfig(unittest.TestCase):
         self.assertNotIn("\x1b", "\n".join(lines))
         self.assertNotIn("雪", "\n".join(lines))
         self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
+        self.assertIn("transcript_sanitized=yes", lines[1])
+
+    def test_unconfirmed_scrub_is_not_logged_as_sanitized(self):
+        log = Path(os.environ["HOME"]) / ".claude/state/credential_scrub/incidents.log"
+        for replacements in ("unconfirmed", "0"):
+            result = self.run_followup(LEAK_REPLACED=replacements)
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("transcript_sanitized=unconfirmed", log.read_text().splitlines()[-1])
 
     def test_local_repo_config_opts_in_without_environment_flags(self):
         config = Path(os.environ["HOME"]) / ".claude" / "config"
@@ -149,6 +157,16 @@ class TestPublicSafeConfig(unittest.TestCase):
         calls = gh_log.read_text()
         self.assertIn("issue list -R private/incidents", calls)
         self.assertIn("issue comment -R private/incidents 42", calls)
+        self.assertIn("| transcript sanitized | yes |", calls)
+        result = self.run_followup(
+            PATH=f"{bin_dir}:/usr/bin:/bin",
+            GH_LOG=str(gh_log),
+            LEAK_SOURCE="value_scrub",
+            LEAK_REPLACED="unconfirmed",
+            LEAK_SESSION_ID="failed-scrub",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("| transcript sanitized | unconfirmed |", gh_log.read_text())
         last_issue = (
             Path(os.environ["HOME"])
             / ".claude"

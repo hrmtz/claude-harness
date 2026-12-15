@@ -3,6 +3,10 @@ name: harness-formation
 on:
   pull_request:
     paths:
+      - "plugins/harness-core/hooks/credential_leak_followup.sh"
+      - "plugins/harness-core/tests/test_public_safe_config.py"
+      - "plugins/harness-core/hooks/credential_value_scrub.py"
+      - "plugins/harness-core/tests/test_value_scrub_append.py"
       - "plugins/harness-core/hooks/credential_patterns.sh"
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
@@ -52,6 +56,10 @@ on:
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
+      - "plugins/harness-core/hooks/credential_leak_followup.sh"
+      - "plugins/harness-core/tests/test_public_safe_config.py"
+      - "plugins/harness-core/hooks/credential_value_scrub.py"
+      - "plugins/harness-core/tests/test_value_scrub_append.py"
       - "plugins/harness-core/hooks/credential_patterns.sh"
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
@@ -140,6 +148,10 @@ jobs:
         run: bash plugins/harness-core/tests/test_credential_guard.sh
       - name: Test credential assignment detection and JSONL redaction
         run: python3 plugins/harness-core/tests/test_credential_assignments.py
+      - name: Test concurrent JSONL appends and detached leak handling
+        run: |
+          python3 plugins/harness-core/tests/test_value_scrub_append.py
+          python3 plugins/harness-core/tests/test_public_safe_config.py
       - name: "Test audit guard holes, Grep scope and heredocs (#361-#364, #366)"
         run: |
           command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }

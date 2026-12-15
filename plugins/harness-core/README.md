@@ -148,7 +148,8 @@ Then copy the four scripts (`lib.sh`, `credential_value_scrub.sh`, `bash_command
 
 - `bash` (5+)
 - `jq` — for parsing hook stdin and emitting `hookSpecificOutput` JSON
-- `sed` — for in-place jsonl sanitize
+- `sed` — for regular expression substitutions
+- `python3` — for append-safe JSONL updates and detached follow-up processes
 - `grep` — POSIX ERE (`grep -E`)
 
 All standard on Linux / macOS. Windows users should use WSL2.
@@ -159,7 +160,7 @@ Hooks write logs to `~/.claude/state/hook_logs/hooks.log` and use `~/.claude/sta
 
 ## Customization
 
-- **Add a credential pattern**: edit `credential_value_scrub.sh` `PATTERNS` array, format `'<regex>|<replacement>'`
+- **Add a credential pattern**: edit the `PATTERNS` array in `credential_patterns.sh`, format `'<regex>|<replacement>'`
 - **Add a block rule**: edit `bash_command_guard.sh` `PATTERNS_REASONS` array, format `'<regex>:::<explanation>'`
 - **Add an admission keyword**: edit `admission_reminder.sh` `REMINDERS` dict, format `['<regex>']='<reminder text>'`
 - **Include memory mtimes in temporal grounding**: set `HARNESS_TEMPORAL_MEMORY_DIR=/path/to/memory`.

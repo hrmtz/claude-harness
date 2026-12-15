@@ -56,7 +56,8 @@ class CredentialAssignments(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             # Leave out the live reporting and rotation helpers.
-            for script in ("lib.sh", "credential_patterns.sh", "credential_value_scrub.sh"):
+            for script in ("lib.sh", "credential_patterns.sh", "credential_value_scrub.sh",
+                           "credential_value_scrub.py"):
                 shutil.copyfile(HOOKS / script, home / script)
             transcript = home / "sample.jsonl"
             text = "\n".join(CASES.values()) + "\n" + json.dumps({"color": VALUE})
