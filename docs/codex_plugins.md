@@ -30,6 +30,14 @@ non-replacing bootstrap as its first Codex `SessionStart` hook, but the explicit
 install step above ensures the dispatcher and direct-launch guard exist before
 the first plugin-backed session starts.
 
+The launcher needs `jq`, `flock` and `timeout` (or `gtimeout`). It allows 30
+seconds per generation lock acquisition and per inventory query, with a
+two-second grace period before killing a stuck query. Formation prints a
+progress message before the check. A timeout exits 70 before a worker pane
+is created. Retry once the marketplace responds. The saved local inventory
+can prepublish generations but cannot confirm which plugins and versions
+Codex currently selects, so it never substitutes for either live check.
+
 Formation's CLI still needs a PATH entry:
 
 ```bash

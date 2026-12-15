@@ -121,15 +121,38 @@ save_inventory_snapshot() {
   mv -f "$stage" "$INVENTORY_SNAPSHOT"
 }
 
+lock_generation() {
+  flock -x -w 30 "$1" || die "could not acquire plugin generation lock within 30s"
+}
+
+read_inventory() (
+  local phase="$1" output rc=0
+  # A helper left behind by Codex must not keep our stdout pipe or lock open.
+  output="$(mktemp "$CODEX_STATE_HOME/plugins/.inventory-probe.XXXXXX")" ||
+    die "could not stage Codex plugin inventory"
+  trap 'rm -f -- "$output"' EXIT
+  {
+    "$timeout_bin" -k 2s 30s "$REAL_CODEX" plugin list --json {lock_fd}>&- >"$output"
+  } 2>/dev/null || rc=$?
+  case "$rc" in
+    0) cat "$output" ;;
+    124|137) die "timed out waiting to $phase Codex plugin inventory (30s)" ;;
+    *) die "could not $phase Codex plugin inventory" ;;
+  esac
+)
+
 cache_preflight() {
   command -v jq >/dev/null 2>&1 || die "jq is required"
   command -v flock >/dev/null 2>&1 || die "flock is required"
+  local timeout_bin
+  timeout_bin="$(command -v timeout || command -v gtimeout)" ||
+    die "timeout or gtimeout is required for Codex plugin inventory"
   [[ -x "$REAL_CODEX" ]] || die "real Codex binary not found at $REAL_CODEX"
 
   mkdir -p "$CODEX_STATE_HOME/plugins/cache"
   local lock_fd
   exec {lock_fd}>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
-  flock -x "$lock_fd"
+  lock_generation "$lock_fd"
 
   # Publish the live source versions from the last validated inventory before
   # invoking Codex. A converged inventory query does not enter Codex's
@@ -138,8 +161,7 @@ cache_preflight() {
   publish_snapshot_generations
 
   local inventory
-  inventory="$("$REAL_CODEX" plugin list --json 2>/dev/null)" ||
-    die "could not read Codex plugin inventory"
+  inventory="$(read_inventory read)"
   jq -e '
     (.installed | type == "array") and
     all(.installed[];
@@ -207,8 +229,7 @@ cache_preflight() {
 
   # Re-read active versions after additive publication. Fail closed if Codex
   # would still refresh or select a different generation on startup.
-  inventory="$("$REAL_CODEX" plugin list --json 2>/dev/null)" ||
-    die "could not verify Codex plugin inventory"
+  inventory="$(read_inventory verify)"
   jq -e '
     (.installed | type == "array") and
     all(.installed[];
@@ -273,7 +294,7 @@ if [[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-0}" == "1" ]]; then
 fi
 
 exec {retention_lock_fd}>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
-flock -x "$retention_lock_fd"
+lock_generation "$retention_lock_fd"
 if [[ "${1:-}" == "plugin" && "${2:-}" != "help" ]]; then
   # The descriptor remains open across exec, so competing launcher mutations
   # cannot enter until the real Codex plugin command exits.

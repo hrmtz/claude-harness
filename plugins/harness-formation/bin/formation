@@ -1019,6 +1019,7 @@ codex_cache_preflight() {
     echo "formation: codex-cache-safe is required before spawning Codex workers." >&2
     return 1
   }
+  echo "formation: waiting for Codex plugin inventory (cache preflight)" >&2
   CODEX_CACHE_SAFE_CHECK_ONLY=1 "$safe_launcher" || return
   CODEX_LAUNCH_BIN="$safe_launcher"
 }
@@ -1192,7 +1193,7 @@ cmd_spawn() {
   # before pane/registry mutation and avoids a second, recursively acquired
   # generation lock inside Formation.
   if [[ "$cli" == "codex" ]]; then
-    codex_cache_preflight
+    codex_cache_preflight || return $?
   fi
 
   # Resolve the per-cli default when neither override was given.

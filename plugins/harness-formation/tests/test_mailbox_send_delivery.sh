@@ -157,7 +157,18 @@ fi
 # Spawn refuses before creating a worker when neither a real parent pane nor a
 # stable explicit Formation identity can receive replies.
 printf '# review fixture\n' >"$FIXTURE/spawn-briefing.md"
+printf '%s\n' '#!/bin/bash' '[[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-}" == 1 ]] || exit 1' \
+  'exit "${TEST_PREFLIGHT_RC:-0}"' >"$FAKE_BIN/codex-cache-safe"
+chmod +x "$FAKE_BIN/codex-cache-safe"
+unset CODEX_CACHE_SAFE_BIN
 : >"$TMUX_LOG"
+rc=0
+TEST_PREFLIGHT_RC=70 TMUX_LOG="$TMUX_LOG" FORMATION_HOME="$FORMATION_HOME_FIXTURE" \
+  FORMATION_MAILBOX="$MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
+  bash "$HERE/../bin/formation" spawn --cli codex "$FIXTURE/spawn-briefing.md" blocked \
+  >"$FIXTURE/spawn-timeout.out" 2>&1 || rc=$?
+[[ "$rc" == 70 && ! -s "$TMUX_LOG" ]]
+grep -Fq 'waiting for Codex plugin inventory' "$FIXTURE/spawn-timeout.out"
 if TMUX_PANE=%42 FORMATION_SELF="" TMUX_LOG="$TMUX_LOG" \
     FORMATION_HOME="$FORMATION_HOME_FIXTURE" FORMATION_MAILBOX="$MAILBOX" \
     PATH="$FAKE_BIN:/usr/bin:/bin" \

@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset CODEX_HOME CODEX_CACHE_SAFE_CHECK_ONLY
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WRAPPER="$HERE/../bin/codex-cache-safe"
@@ -26,6 +27,11 @@ if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; the
   [[ -f "${TEST_LIST_COUNT_FILE:-}" ]] && count="$(<"$TEST_LIST_COUNT_FILE")"
   count=$((count + 1))
   [[ -z "${TEST_LIST_COUNT_FILE:-}" ]] || printf '%s\n' "$count" >"$TEST_LIST_COUNT_FILE"
+  if [[ "${TEST_HANG_AT:-0}" == "$count" ]]; then
+    printf '%s\n' '{"installed":[]}'
+    if [[ "$count" == 2 ]]; then trap '' TERM; fi
+    exec sleep 20
+  fi
   expected="$(jq -r '.version' "$TEST_PLUGIN_SOURCE/.codex-plugin/plugin.json")"
   state_home="${CODEX_HOME:-$HOME/.codex}"
   if [[ -n "${TEST_DELETE_PATH:-}" && "$count" -eq 1 &&
@@ -143,5 +149,33 @@ HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" plugin add fixture
 grep -Fxq 'mutation lock held' "$EXEC_LOG"
 grep -Fxq 'plugin add fixture' "$EXEC_LOG"
+
+# Shorten the real timeout only in this fixture. Cover both the initial read
+# and a verification that prints valid JSON and ignores TERM before hanging.
+REAL_TIMEOUT="$(command -v timeout || command -v gtimeout)"
+mkdir "$FIXTURE/bin"
+cat >"$FIXTURE/bin/timeout" <<'SH'
+#!/bin/bash
+[[ "$1 $2 $3" == "-k 2s 30s" ]] || exit 90
+shift 3
+exec "$REAL_TIMEOUT" -k 0.5s 1s "$@"
+SH
+chmod +x "$FIXTURE/bin/timeout"
+cp "$TEST_HOME/.codex/plugins/harness-local-inventory.json" "$FIXTURE/before"
+for stage in 1 2; do
+  rc=0
+  HOME="$TEST_HOME" PATH="$FIXTURE/bin:$PATH" REAL_TIMEOUT="$REAL_TIMEOUT" \
+    TEST_HANG_AT="$stage" TEST_LIST_COUNT_FILE="$FIXTURE/count-$stage" \
+    TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$FIXTURE/launch-$stage" \
+    CODEX_REAL_BIN="$FAKE_CODEX" "$REAL_TIMEOUT" -k 1s 6s "$WRAPPER" exec blocked \
+    2>"$FIXTURE/error-$stage" || rc=$?
+  [[ "$rc" == 70 ]] || { echo "stage $stage did not fail closed in time (rc=$rc)" >&2; exit 1; }
+  grep -Fq 'timed out' "$FIXTURE/error-$stage"
+  [[ "$(wc -l < "$FIXTURE/error-$stage")" == 1 ]]
+  [[ "$(<"$FIXTURE/count-$stage")" == "$stage" && ! -e "$FIXTURE/launch-$stage" ]]
+  ! compgen -G "$TEST_HOME/.codex/plugins/.inventory-probe.*" >/dev/null || exit 1
+  cmp "$FIXTURE/before" "$TEST_HOME/.codex/plugins/harness-local-inventory.json"
+  flock -n "$TEST_HOME/.codex/plugins/cache/.harness-generation.lock" true
+done
 
 printf 'test_codex_cache_safe: PASS\n'
