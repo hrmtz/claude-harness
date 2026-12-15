@@ -119,6 +119,28 @@ class BodyValueScan(unittest.TestCase):
 
 
 class HeredocGuard(unittest.TestCase):
+    def test_continuations_do_not_hide_executable_bodies(self):
+        continuation = "\\\n"
+        for check in ("systemctl status foo", "pkill -f worker; echo worker"):
+            doc = f'bash <<"DOC"\n{check}\nDOC\n'
+            single_quoted = f"bash <<'DOC'\n{check}\nDOC\n"
+            for command in [
+                f'echo "${continuation}({doc})"',
+                f'echo "${continuation}{continuation}({doc})"',
+                f'echo ${continuation}({doc})',
+                f'echo "${continuation}({single_quoted})"',
+                f'echo `{continuation}{doc}`',
+                f'echo "`{continuation}{doc}`"',
+                f"echo 'one{continuation}two'; cat <<'DOC'\n{check}\nDOC",
+                f"cat {continuation}<<'DOC'\n{check}\nDOC",
+            ]:
+                with self.subTest(command=command):
+                    self.assertEqual(bash(command), "deny")
+            self.assertEqual(bash(f"echo '${continuation}({doc})'"), "allow")
+        # A quoted document preserves its own backslash-newline literally.
+        self.assertEqual(bash(f"cat <<'DOC'\nDon't{continuation}mention sops\nDOC"), "allow")
+        self.assertEqual(bash("echo \"`cat <<'DOC'\nDon't mention sops\nDOC\n`\""), "allow")
+
     def test_unknown_commands_keep_programs_after_file_writes(self):
         for command in [
             "cat <<'DOC' > x.sh; chmod +x x.sh; ./x.sh\nsystemctl status foo\nDOC",

@@ -12,6 +12,8 @@ MAX_DEPTH = 8
 heredoc_word = re.compile(
     r"""[ \t]*('[^'\n]+'|"[^"\\\n]+"|\\?[\w./:+-]+)(?=[ \t\n;&|()<>]|\Z)"""
 )
+# Bash can join the two characters of $( across physical lines.
+substitution_open = re.compile(r"\$(?:\\\n)*\(")
 
 
 def data_command(words):
@@ -91,22 +93,22 @@ def without_heredoc_data(source):
         if char == "\\" and quote != "'":
             cursor += 2
             continue
+        opening = char == "$" and quote != "'" and substitution_open.match(source, cursor)
         if char in {"'", '"'} and (not quote or quote == char):
             quote = None if quote else char
-        elif (quote != "'" and source.startswith("$(", cursor)) or (not quote and char == "("):
+        elif not quote and outer and char == outer[-1][3]:
+            if pending:
+                raise ValueError("missing heredoc body")
+            quote, pending, arithmetic, _ = outer.pop()
+        elif opening or (not quote and char == "(") or (char == "`" and quote != "'"):
             # A command substitution starts a new shell even in double quotes.
-            outer.append((quote, pending, arithmetic))
-            if char == "$":
-                cursor += 1
-                arithmetic = False
-            arithmetic = arithmetic or source.startswith("((", cursor)
+            outer.append((quote, pending, arithmetic, "`" if char == "`" else ")"))
+            if opening:
+                cursor = opening.end() - 1
+            arithmetic = (char == "(" and arithmetic) or source.startswith("((", cursor)
             quote, pending = None, []
         elif quote is None:
-            if char == ")" and outer:
-                if pending:
-                    raise ValueError("missing heredoc body")
-                quote, pending, arithmetic = outer.pop()
-            elif char == "#" and (cursor == 0 or source[cursor - 1] in " \t\n;&|()"):
+            if char == "#" and (cursor == 0 or source[cursor - 1] in " \t\n;&|()"):
                 cursor = source.find("\n", cursor)
                 if cursor == -1:
                     break
@@ -149,7 +151,9 @@ def without_heredoc_data(source):
     shell = "".join(result)
     # A later command can execute a file written by cat or tee. Decide for all
     # bodies together, after seeing every suffix and every pipeline stage.
-    if bodies and (process_substitution or not all(map(data_only, (shell, *programs)))):
+    if bodies and (
+        "\\\n" in shell or process_substitution or not all(map(data_only, (shell, *programs)))
+    ):
         programs.extend(bodies)
     return shell, tuple(data), tuple(programs)
 
@@ -169,8 +173,9 @@ def command_substitutions(source, heredoc=False):
                 quote = None
             elif quote is None:
                 quote = char
-        if quote != "'" and source.startswith("$(", cursor):
-            start = cursor + 2
+        opening = char == "$" and quote != "'" and substitution_open.match(source, cursor)
+        if opening:
+            start = opening.end()
             end = start
             balance = 1
             inner_quote = None
