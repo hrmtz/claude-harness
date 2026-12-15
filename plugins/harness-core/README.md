@@ -54,6 +54,44 @@ append-only `~/.claude/state/credential_scrub/incidents.log`, even when GitHub
 filing is not configured or is unavailable. Neither record includes a credential
 value.
 
+### Periodic transcript scan
+
+`bin/scan_session_creds.py` checks Claude session JSONL for credential shapes.
+It leaves transcripts untouched. Each scan prints unresolved findings and exits
+1 while any remain, even with `--quiet`. A clean scan exits 0. An incomplete
+scan warns on stderr and exits 2 if it found no hits. Reports contain the first
+16 hex digits of SHA-256 of the absolute file path, line number, pattern, first
+8 hex digits of the matching value's SHA-256 and length. Use the file ID to match
+local paths without publishing filenames. For an absolute path in `$candidate`,
+compare the first 16 digits of `printf '%s' "$candidate" | sha256sum`.
+
+External reporting is opt-in. Set `--gh-repo owner/repo` and/or
+`--discord-channel channel`, or use the environment variables below. With no
+destination, unresolved findings also trigger a warning on stderr. The scanner
+posts a Discord reminder each run and files a GitHub issue only for findings
+without a successful report (up to 100 new digests per run, with remaining
+digests eligible on the next scan). `--no-gh` and `--no-discord` disable their
+respective destinations, including those configured in the environment.
+
+Example crontab for a standalone copy installed in `~/.claude/bin`. Substitute
+the private incident repository and channel. Ensure `gh` and `discord-bot` are
+available on the cron PATH.
+
+```cron
+SESSION_CRED_SCAN_GH_REPO=owner/private-incidents
+SESSION_CRED_SCAN_DISCORD_CHANNEL=incident-triage
+30 6 * * * "$HOME/.claude/bin/scan_session_creds.py" --days 1 --quiet
+```
+
+Use a separate `--state` file per `--root`. The default
+`~/.claude/state/session_cred_scan/seen.txt` tracks pending files even outside
+the `--days` window. A legacy digest-only cache needs one wider scan to find
+those files. A complete rescan retires absent hits so a recurrence opens a new
+issue. `--seed` skips notifications for one baseline run and marks those hits
+as already filed. They still appear in subsequent scans. `--all-hits` ignores
+the cache and keeps it unchanged. For a local inspection, add
+`--no-gh --no-discord`.
+
 ### Program/data stdin collision
 
 Never prepend a secret to a program sent to an interpreter's stdin. Commands such

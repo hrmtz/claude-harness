@@ -19,6 +19,8 @@ on:
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
+      - "plugins/harness-core/bin/scan_session_creds.py"
+      - "plugins/harness-core/tests/test_scan_session_creds.py"
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
@@ -78,6 +80,8 @@ on:
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
+      - "plugins/harness-core/bin/scan_session_creds.py"
+      - "plugins/harness-core/tests/test_scan_session_creds.py"
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
       - "plugins/harness-core/hooks/context_lifecycle.py"
@@ -131,6 +135,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test Discord argument validation with stubbed SOPS
         run: python3 plugins/harness-core/tests/test_discord_cli.py
+      - name: Test session transcript backstop with offline notification stubs
+        run: python3 plugins/harness-core/tests/test_scan_session_creds.py
       - name: Test Sanada backup retention
         run: python3 scripts/tests/test_sanada_backup_retention.py
       - name: Install token lifecycle test dependencies
