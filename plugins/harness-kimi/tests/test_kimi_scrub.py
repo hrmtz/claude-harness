@@ -11,11 +11,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 
 # Ensure harness-core hooks and the local scrubber are importable.
-CORE_HOOKS = Path.home() / "projects" / "claude-harness" / "plugins" / "harness-core" / "hooks"
+CORE_HOOKS = HERE.parents[1] / "harness-core" / "hooks"
 sys.path.insert(0, str(CORE_HOOKS))
 sys.path.insert(0, str(HERE.parent))
 
@@ -27,15 +29,12 @@ class TestKimiScrub(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="kimi_scrub_test_"))
-        cls.manifest_dir = cls.tmp / "manifest"
-        cls.manifest_dir.mkdir()
         cls.salt_file = cls.tmp / "salt.bin"
         cls.hook_log = cls.tmp / "hooks.log"
         cls.salt = os.urandom(32)
         cls.salt_file.write_bytes(cls.salt)
 
         # Patch credential_scrub to use temp paths.
-        cs.MANIFEST_DIR = cls.manifest_dir
         cs.SALT_FILE = cls.salt_file
         cs.HOOK_LOG = cls.hook_log
         cs.STATE_DIR = cls.tmp / "credential_scrub"
@@ -43,6 +42,15 @@ class TestKimiScrub(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        root = self.tmp / self._testMethodName
+        self.manifest_dir = root / "manifest"
+        self.manifest_dir.mkdir(parents=True)
+        cs.MANIFEST_DIR = self.manifest_dir
+        ks.KIMI_SESSIONS = root / "sessions"
+        ks.KILL_SWITCH = root / "disabled"
+        ks.STATE_FILE = root / "guard" / "scrub.state"
 
     def _make_manifest(self, secret: bytes, key_name: str = "TEST_API_KEY") -> Path:
         h = hmac.new(self.salt, secret, hashlib.sha256).hexdigest()
@@ -90,6 +98,190 @@ class TestKimiScrub(unittest.TestCase):
         old = time.time() - (ks.QUIESCENCE_SECONDS + 60)
         os.utime(path, (old, old))
         return path
+
+    def _session(self, text):
+        path = ks.KIMI_SESSIONS / "wd" / "session_a" / "agents" / "main" / "wire.jsonl"
+        path.parent.mkdir(parents=True)
+        return self._make_wire(text).rename(path)
+
+    def test_idle_open_writer_stays_linked_and_retries_after_close(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        before = wire.stat()
+        appended = b'{"type":"turn.prompt","input":"after"}\n'
+        with wire.open("ab", buffering=0) as writer:
+            ks.main()
+            writer.write(appended)
+            self.assertTrue(os.path.samestat(before, wire.stat()))
+            self.assertTrue(wire.read_bytes().endswith(appended))
+            self.assertTrue(literal in wire.read_text())
+        os.utime(wire, ns=(before.st_atime_ns, before.st_mtime_ns))
+        ks.main()
+        self.assertTrue(os.path.samestat(before, wire.stat()))
+        self.assertFalse(literal in wire.read_text())
+        self.assertTrue(wire.read_bytes().endswith(appended))
+        self.assertEqual(len([json.loads(row) for row in wire.read_bytes().splitlines()]), 4)
+
+    def test_only_complete_clean_scans_are_cached(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(os.urandom(20).hex().encode())
+        wire = self._session(literal)
+        with mock.patch.object(cs, "scan_output", return_value=([], False)) as scan:
+            ks.main()
+            ks.main()
+            self.assertEqual(scan.call_count, 2)
+        with mock.patch.object(cs, "scan_output", wraps=cs.scan_output) as scan:
+            ks.main()
+            ks.main()
+            self.assertEqual(scan.call_count, 1)
+            self._make_manifest(literal.encode())
+            ks.main()
+            self.assertEqual(scan.call_count, 2)
+            self.assertFalse(literal in wire.read_text())
+            self.assertFalse(literal in ks.STATE_FILE.read_text())
+
+    def test_change_with_same_mtime_and_size_invalidates_cache(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session("x" * len(literal))
+        ks.main()
+        before = wire.stat()
+        wire.write_text(wire.read_text().replace("x" * len(literal), literal))
+        os.utime(wire, ns=(before.st_atime_ns, before.st_mtime_ns))
+        ks.main()
+        self.assertFalse(literal in wire.read_text())
+
+    def test_unchanged_open_hit_is_not_cached(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        with wire.open("ab"):
+            ks.main()
+            self.assertTrue(literal in wire.read_text())
+        ks.main()
+        self.assertFalse(literal in wire.read_text())
+
+    def test_kill_switch_does_not_scan_or_change_state(self):
+        self._session("ordinary message")
+        ks.KILL_SWITCH.touch()
+        with mock.patch.object(ks, "scrub_file") as scrub:
+            ks.main()
+            scrub.assert_not_called()
+        self.assertFalse(ks.STATE_FILE.exists())
+
+    def test_redaction_preserves_raw_numbers_keys_and_row_boundaries(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        digits = ",".join(["1e5"] * 25)
+        escaped = "".join("\\u%04x" % ord(c) for c in literal)
+        row = ('{"type":"turn.prompt","input":"' + literal + '","' + literal +
+               '":"' + escaped + '","numbers":[' + digits + ']}').encode()
+        raw = row + b"\r\n" + row
+        wire.write_bytes(raw)
+        os.utime(wire, (1, 1))
+        self.assertEqual(ks.scrub_file(wire), (4, True))
+        data = wire.read_bytes()
+        self.assertEqual(len(raw), len(data))
+        self.assertEqual(data.count(digits.encode()), 2)
+        self.assertEqual(data[len(row):len(row)+2], b"\r\n")
+        for line in data.splitlines():
+            obj = json.loads(line)
+            self.assertEqual(obj[literal], cs.GENERIC_REDACT_MARKER)
+            self.assertEqual(obj["input"], cs.GENERIC_REDACT_MARKER)
+
+    def test_preserves_utf8_and_escaped_surrogates_in_matched_values(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        for escaped in ("\\udc80", "\\ud800"):
+            row = ('{"input":["星' + escaped + ' ' + literal + '","' + literal + '"]}\n').encode()
+            wire.write_bytes(row)
+            os.utime(wire, (1, 1))
+            self.assertEqual(ks.scrub_file(wire), (2, True))
+            expected = json.loads(row.decode().replace(literal, cs.GENERIC_REDACT_MARKER))
+            self.assertEqual(json.loads(wire.read_text()), expected)
+            self.assertEqual(wire.stat().st_size, len(row))
+
+    def test_short_writes_finish_the_string_before_moving_on(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        size = wire.stat().st_size
+        write = os.pwrite
+        with mock.patch.object(os, "pwrite", side_effect=lambda fd, buf, pos: write(fd, buf[:7], pos)):
+            self.assertEqual(ks.scrub_file(wire), (2, True))
+        self.assertEqual(wire.stat().st_size, size)
+        self.assertFalse(literal in wire.read_text())
+        self.assertEqual(len([json.loads(row) for row in wire.read_bytes().splitlines()]), 3)
+
+    def test_append_during_scan_defers_all_edits(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        original = wire.read_bytes()
+        appended = b'{"type":"turn.prompt","input":"append"}\n'
+        scan = cs.scan_output
+
+        def append_after_read(*args):
+            with wire.open("ab") as stream:
+                stream.write(appended)
+            os.utime(wire, (1, 1))
+            return scan(*args)
+
+        with mock.patch.object(cs, "scan_output", side_effect=append_after_read):
+            self.assertEqual(ks.scrub_file(wire), (0, False))
+        self.assertTrue(wire.read_bytes() == original + appended)
+        self.assertEqual(ks.scrub_file(wire), (2, True))
+        self.assertTrue(wire.read_bytes().endswith(appended))
+
+    def test_nonlease_probe_defers_busy_or_unknown_writer(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        portable = SimpleNamespace(flock=ks.fcntl.flock, LOCK_EX=ks.fcntl.LOCK_EX,
+                                   LOCK_NB=ks.fcntl.LOCK_NB)
+        with mock.patch.object(ks, "fcntl", portable), mock.patch.object(ks.subprocess, "run") as probe:
+            for rc, out, err in [(0, b"123", b""), (1, b"", b"warning"), (2, b"", b"")]:
+                probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+                self.assertEqual(ks.scrub_file(wire), (0, False))
+            probe.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+            self.assertEqual(ks.scrub_file(wire), (2, True))
+
+    def test_scan_lock_salt_rotation_and_incomplete_json(self):
+        self._make_manifest(os.urandom(20).hex().encode())
+        wire = self._session("ordinary message")
+        ks.STATE_FILE.parent.mkdir()
+        with ks.STATE_FILE.open("wb") as lock:
+            ks.fcntl.flock(lock, ks.fcntl.LOCK_EX)
+            with mock.patch.object(ks, "scrub_file") as scrub:
+                ks.main()
+                scrub.assert_not_called()
+        with mock.patch.object(cs, "scan_output", wraps=cs.scan_output) as scan:
+            ks.main()
+            ks.main()
+            self.assertEqual(scan.call_count, 1)
+            with mock.patch.object(cs, "load_salt", return_value=os.urandom(32)):
+                ks.main()
+                self.assertEqual(scan.call_count, 2)
+            with wire.open("ab") as f:
+                f.write(b'{"unfinished":')
+            ks.main()
+            ks.main()
+            self.assertEqual(scan.call_count, 4)
+
+    def test_state_symlink_preserves_target_and_scans_without_cache(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        target = self.tmp / "unrelated"
+        target.write_text("unchanged")
+        ks.STATE_FILE.parent.mkdir()
+        ks.STATE_FILE.symlink_to(target)
+        ks.main()
+        self.assertFalse(literal in wire.read_text())
+        self.assertEqual(target.read_text(), "unchanged")
 
     def test_redacts_secret_in_wire_jsonl(self):
         secret = "sk-test-REDACTME_0123456789abcdef"

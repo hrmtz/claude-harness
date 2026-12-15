@@ -71,6 +71,9 @@ on:
       - "plugins/harness-kimi/kimi-wrapper.sh"
       - "plugins/harness-kimi/install-kimi-wrapper.sh"
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
+      - "plugins/harness-core/hooks/credential_scrub.py"
+      - "plugins/harness-kimi/kimi_session_scrub.py"
+      - "plugins/harness-kimi/tests/test_kimi_scrub.py"
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
@@ -142,6 +145,9 @@ on:
       - "plugins/harness-kimi/kimi-wrapper.sh"
       - "plugins/harness-kimi/install-kimi-wrapper.sh"
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
+      - "plugins/harness-core/hooks/credential_scrub.py"
+      - "plugins/harness-kimi/kimi_session_scrub.py"
+      - "plugins/harness-kimi/tests/test_kimi_scrub.py"
       - ".github/workflows/harness-formation.yml"
 
 permissions:
@@ -160,7 +166,9 @@ jobs:
       - name: Test Sanada backup retention
         run: python3 scripts/tests/test_sanada_backup_retention.py
       - name: Install token lifecycle test dependencies
-        run: python3 -m pip install pytest jsonschema
+        run: python3 -m pip install pytest jsonschema pyyaml
+      - name: Test Kimi wire redaction with synthetic sessions
+        run: python3 plugins/harness-kimi/tests/test_kimi_scrub.py
       - name: Test Jev finding verification offline
         run: python3 plugins/harness-magi-codex/tests/test_jev_verdict.py
       - name: Check public paths and scoped review authority

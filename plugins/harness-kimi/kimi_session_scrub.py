@@ -4,13 +4,11 @@ kimi_session_scrub.py — periodic credential scrubber for Kimi Code CLI session
 
 Kimi's native PostToolUse hook (>= 0.28) is observe-only — it cannot block and
 fires per tool call — so this script runs out-of-band (cron or systemd
-timer) as the standing detective layer, scanning every active Kimi wire.jsonl
+timer) as the standing detective layer, scanning changed Kimi wire.jsonl files
 for known credential literals.
 Matches are redacted in-place with a generic <REDACTED> marker.
 
-It reuses the HMAC manifest/salt system from claude-harness harness-core
-(~/projects/claude-harness/plugins/harness-core/hooks/credential_scrub.py) so
-no duplicate secret storage is needed.
+It reuses the HMAC manifest and salt from the adjacent harness-core plugin.
 
 Performance note: instead of scanning the entire raw wire.jsonl (which includes
 large system prompts), we parse JSONL and extract only the credential-bearing
@@ -20,8 +18,15 @@ the HMAC budget bounded.
 
 from __future__ import annotations
 
+import fcntl
+import hashlib
+import hmac
 import json
 import os
+import re
+import signal
+import stat
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -32,17 +37,12 @@ from typing import Any
 # ----------------------------------------------------------------------------
 KIMI_SESSIONS = Path.home() / ".kimi-code" / "sessions"
 KILL_SWITCH = Path.home() / ".kimi-code" / "harness-scrub.disabled"
+STATE_FILE = KIMI_SESSIONS.parent / "harness-guard" / "scrub.state"
 
-# wire.jsonl is append-only and may be actively written by a live Kimi session.
-# Rewriting it (read-all + os.replace) under an open writer drops concurrently
-# appended records and can strand the writer on the unlinked inode, corrupting
-# the transcript (code-review #52). Only touch files that have been idle at
-# least this long, and re-check mtime just before redacting; a still-active
-# file is left for a later run.
+# Keep the quiet period as a debounce. Even an old wire may have a live writer.
 QUIESCENCE_SECONDS = float(os.environ.get("HARNESS_KIMI_SCRUB_QUIESCENCE", "120"))
 
-# Reuse claude-harness credential_scrub module.
-CORE_HOOKS = Path.home() / "projects" / "claude-harness" / "plugins" / "harness-core" / "hooks"
+CORE_HOOKS = Path(__file__).resolve().parents[1] / "harness-core" / "hooks"
 sys.path.insert(0, str(CORE_HOOKS))
 
 try:
@@ -131,15 +131,13 @@ def _extract_record_corpus(record: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def extract_corpus(path: Path) -> bytes:
-    """Parse a Kimi wire.jsonl and return the credential-bearing corpus as bytes."""
-    try:
-        with path.open("r", encoding="utf-8", errors="surrogateescape") as f:
-            lines = f.readlines()
-    except OSError as exc:
-        cs.hook_log(f"kimi_scrub read error {path}: {type(exc).__name__}")
-        return b""
+def _read_corpus(path: Path) -> tuple[bytes, bool]:
+    """Return the scan corpus and whether every non-blank row parsed."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), encoding="utf-8", errors="surrogateescape") as f:
+        lines = f.readlines()
 
+    complete = True
     parts: list[str] = []
     for line in lines:
         stripped = line.rstrip("\n")
@@ -148,70 +146,156 @@ def extract_corpus(path: Path) -> bytes:
         try:
             record = json.loads(stripped)
         except json.JSONDecodeError:
-            # Malformed line; leave it for redact_jsonl to handle.
+            complete = False
             continue
         if isinstance(record, dict):
             corpus = _extract_record_corpus(record)
             if corpus:
                 parts.append(corpus)
+        else:
+            complete = False
 
-    return "\n".join(parts).encode("utf-8", errors="surrogateescape")
+    # Lone JSON surrogate escapes must not prevent scanning other text.
+    return "\n".join(parts).encode("utf-8", errors="surrogatepass"), complete
+
+
+def extract_corpus(path: Path) -> bytes:
+    return _read_corpus(path)[0]
 
 
 # ----------------------------------------------------------------------------
 # Scrubbing
 # ----------------------------------------------------------------------------
-def scan_file(path: Path) -> tuple[list[tuple[bytes, list[str]]], bool]:
-    """Read a wire.jsonl and scan it for known credential literals."""
-    content = extract_corpus(path)
-    if not content:
-        return [], True
-
+def scan_rules():
     salt = cs.load_salt()
     if salt is None:
-        return [], True
+        return None
 
     by_length, algorithm = cs.load_manifests()
     if not by_length or not algorithm:
-        return [], True
+        return None
 
     if not cs.algorithm_available(algorithm):
         cs.hook_log(f"kimi_scrub algorithm_unavailable {algorithm}")
-        return [], True
+        return None
+    return by_length, salt, algorithm
 
-    return cs.scan_output(content, by_length, salt, algorithm)
+
+def scan_file(path: Path, rules=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
+    rules = rules or scan_rules()
+    if not rules:
+        return [], False
+    content, parsed = _read_corpus(path)
+    hits, complete = cs.scan_output(content, *rules)
+    return hits, parsed and complete
 
 
-def scrub_file(path: Path) -> tuple[int, bool]:
+def _stamp(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _wire_edits(path: Path, literals: list[bytes]):
+    # Re-serializing a whole row can expand numbers (e.g. 1e5) or lose duplicate
+    # keys. Decode just the string tokens of valid JSON, preserving every offset.
+    decoder = json.JSONDecoder()
+    key_separator = re.compile(r"\s*:")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        while raw := stream.readline():
+            line = raw.decode("utf-8", "surrogateescape")
+            try:
+                decoder.decode(line)
+            except json.JSONDecodeError:
+                continue
+            offset = stream.tell() - len(raw)
+            end = consumed = 0
+            while (start := line.find('"', end)) >= 0:
+                value, end = decoder.raw_decode(line, start)
+                if key_separator.match(line, end):
+                    continue
+                clean, count = cs.redact_string(value, literals)
+                if not count:
+                    continue
+                offset += len(line[consumed:start].encode("utf-8", "surrogateescape"))
+                old = line[start:end].encode("utf-8", "surrogateescape")
+                new = json.dumps(clean, ensure_ascii=False).encode("utf-8", "backslashreplace")
+                if len(new) > len(old):
+                    raise ValueError("redacted string exceeds its original width")
+                yield offset, old, new.ljust(len(old)), count
+                offset += len(old)
+                consumed = end
+
+
+def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
+    # Plan edits before acquiring a lease, so new writers wait only for the
+    # actual writes. Never rename or truncate an append-only wire.
+    edits = list(_wire_edits(path, literals))
+    if not edits:
+        return 0
+    lease = hasattr(fcntl, "F_SETLEASE")
+    if not lease:
+        # lsof returns 1 with no diagnostics when no process holds the file.
+        probe = subprocess.run(["lsof", "-nP", "-t", "--", str(path)], capture_output=True, timeout=5)
+        if probe.returncode != 1 or probe.stdout or probe.stderr:
+            raise BlockingIOError("wire busy or ownership unknown")
+    if lease:
+        previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
+    try:
+        with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK), "r+b") as stream:
+            fd = stream.fileno()
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if lease:
+                # The kernel refuses this even for an idle, non-locking writer.
+                fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            if _stamp(os.fstat(fd)) != _stamp(before) or _stamp(path.lstat()) != _stamp(before):
+                raise BlockingIOError("wire changed")
+            for offset, old, new, _ in edits:
+                if lease and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
+                    raise BlockingIOError("lease break requested")
+                if os.pread(fd, len(old), offset) != old:
+                    raise BlockingIOError("wire changed")
+                remaining = memoryview(new)
+                while remaining:
+                    n = os.pwrite(fd, remaining, offset)
+                    if not n:
+                        raise OSError("short wire write")
+                    remaining = remaining[n:]
+                    offset += n
+    finally:
+        if lease:
+            signal.signal(signal.SIGIO, previous)
+    return sum(edit[3] for edit in edits)
+
+
+def scrub_file(path: Path, rules=None) -> tuple[int, bool]:
     """Scan a single Kimi wire.jsonl and redact any matched credential literals.
 
     Returns (replaced_count, scan_complete).
     """
     try:
-        hits, scan_complete = scan_file(path)
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return 0, False
+        hits, scan_complete = scan_file(path, rules)
     except Exception as exc:
         cs.hook_log(f"kimi_scrub scan error on {path}: {type(exc).__name__}")
-        return 0, True
+        return 0, False
 
     if not hits:
         return 0, scan_complete
 
-    # Race guard: if the file changed between the scan and now, a live session is
-    # writing it — skip this cycle so we never os.replace() over an active writer.
-    # A later run (once the session is idle) will redact it.
-    try:
-        if (time.time() - path.stat().st_mtime) < QUIESCENCE_SECONDS:
-            cs.hook_log(f"kimi_scrub skip active (mtime<{QUIESCENCE_SECONDS:.0f}s) {path}")
-            return 0, scan_complete
-    except OSError:
-        return 0, scan_complete
+    if time.time() - before.st_mtime < QUIESCENCE_SECONDS:
+        return 0, False
 
     literals = [w for w, _ in hits]
     try:
-        replaced = cs.redact_jsonl(path, literals)
+        replaced = _redact_idle(path, before, literals)
+    except BlockingIOError:
+        cs.hook_log(f"kimi_scrub deferred busy wire {path}")
+        return 0, False
     except Exception as exc:
         cs.hook_log(f"kimi_scrub redact error on {path}: {type(exc).__name__}")
-        return 0, scan_complete
+        return 0, False
 
     if replaced > 0:
         key_names = sorted({k for _, names in hits for k in names})
@@ -220,40 +304,92 @@ def scrub_file(path: Path) -> tuple[int, bool]:
             f"replaced={replaced} keys={','.join(key_names[:20])}"
         )
 
-    return replaced, scan_complete
+    return replaced, scan_complete and replaced > 0
 
 
 # ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
-def main() -> int:
-    if KILL_SWITCH.exists():
-        return 0
-
-    if not KIMI_SESSIONS.is_dir():
-        return 0
-
+def _scan_sessions(rules, state) -> int:
+    # Cache only opaque proofs of clean, complete scans. A change to either
+    # scanner, the manifest, the salt or the file invalidates the proof.
+    manifests, salt, algorithm = rules
+    scope = hmac.new(salt, digestmod=hashlib.sha256)
+    scope.update(json.dumps([algorithm, manifests], sort_keys=True).encode())
+    known = set()
+    if state:
+        try:
+            for source in (__file__, cs.__file__):
+                scope.update(hashlib.sha256(Path(source).read_bytes()).digest())
+            known = set(state.read().splitlines())
+        except OSError:
+            cs.hook_log("kimi_scrub state unreadable; scanning without cache")
+            state = None
+    clean = set()
     total_replaced = 0
     files_scanned = 0
     incomplete = 0
+    skipped = 0
 
     start = time.monotonic()
     for wire in sorted(KIMI_SESSIONS.glob("*/*/agents/main/wire.jsonl")):
-        files_scanned += 1
         try:
-            replaced, scan_complete = scrub_file(wire)
+            before = _stamp(wire.lstat())
+            tag = scope.copy()
+            tag.update(repr(before).encode())
+            key = tag.hexdigest().encode()
+            if key in known:
+                clean.add(key)
+                skipped += 1
+                continue
+            files_scanned += 1
+            replaced, scan_complete = scrub_file(wire, rules)
             total_replaced += replaced
             if not scan_complete:
                 incomplete += 1
+            elif not replaced and _stamp(wire.lstat()) == before:
+                clean.add(key)
         except Exception as exc:
+            incomplete += 1
             cs.hook_log(f"kimi_scrub unexpected error on {wire}: {type(exc).__name__}")
 
+    if state and known != clean:
+        state.seek(0)
+        state.writelines(key + b"\n" for key in sorted(clean))
+        state.truncate()
     elapsed = time.monotonic() - start
     cs.hook_log(
         f"kimi_scrub done files={files_scanned} replaced={total_replaced} "
-        f"incomplete={incomplete} elapsed={elapsed:.2f}s"
+        f"incomplete={incomplete} skipped={skipped} elapsed={elapsed:.2f}s"
     )
     return 0
+
+
+def main() -> int:
+    if KILL_SWITCH.exists() or not KIMI_SESSIONS.is_dir():
+        return 0
+    rules = scan_rules()
+    if not rules:
+        return 0
+    try:
+        STATE_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        state = os.fdopen(os.open(STATE_FILE, flags, 0o600), "r+b")
+    except OSError:
+        cs.hook_log("kimi_scrub state unavailable; scanning without cache")
+        return _scan_sessions(rules, None)
+    with state:
+        info = os.fstat(state.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            return _scan_sessions(rules, None)
+        try:
+            fcntl.flock(state, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            cs.hook_log("kimi_scrub another scan is running")
+            return 0
+        except OSError:
+            return _scan_sessions(rules, None)
+        return _scan_sessions(rules, state)
 
 
 if __name__ == "__main__":

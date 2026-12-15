@@ -53,7 +53,18 @@ cd /path/to/your/project
 ~/projects/claude-harness/plugins/harness-kimi/install-kimi-scrubber.sh
 ```
 
-1 分ごとに Kimi の `wire.jsonl` をスキャンする cron entry が追加される。
+1 分ごとに起動する cron entry が追加される。同時実行は抑止する。
+初回は全件を走査し、次回からは前回の走査が完了して対象値がなかった
+未変更ファイルを省く。`~/.kimi-code/harness-guard/scrub.state` には
+ファイル属性と照合条件を結び付ける HMAC だけを保存する。照合データ、
+salt、処理コードの変更時には再走査する。走査未完了や処理保留の場合も再試行する。
+
+更新から既定の 120 秒を過ぎても、Linux の書き込みリースを取得できない
+ファイルは書き換えない。リース API がない環境では `lsof` で開いている
+プロセスを確認し、判定不能なら保留する。伏字化は JSON 文字列の元の
+バイト範囲内で行い、inode と追記位置を維持する。
+`python3 tests/test_kimi_scrub.py` は一時ディレクトリの合成データを使う。
+実環境の停止スイッチ `~/.kimi-code/harness-scrub.disabled` は変更不要。
 
 ## Verify
 
