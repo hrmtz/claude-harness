@@ -78,13 +78,13 @@ if echo "$OUTPUT" | grep -qE "${KEYWORD_PATTERN}=${VALUE_PATTERN}"; then
     fi
 fi
 
-# YAML 形式: KEY: "value" または KEY: 'value'
-if echo "$OUTPUT" | grep -qE "${KEYWORD_PATTERN}: [\"']${VALUE_PATTERN}"; then
-    if echo "$OUTPUT" | grep -oE "${KEYWORD_PATTERN}: [\"']${VALUE_PATTERN}" | grep -qvE "$ALLOWLIST_REGEX"; then
-        scrub_jsonl "s#(${KEYWORD_PATTERN}: [\"'])(${VALUE_PATTERN})#\1<REDACTED>#g"
+# Quoted assignments in shell output, YAML, JSON, or nested JSON strings.
+if printf '%s\n' "$OUTPUT" | grep -qE "${QUOTED_VALUE_PREFIX}${VALUE_PATTERN}"; then
+    if printf '%s\n' "$OUTPUT" | grep -oE "${QUOTED_VALUE_PREFIX}${VALUE_PATTERN}" | grep -qvE "$ALLOWLIST_REGEX"; then
+        scrub_jsonl "s#(${QUOTED_VALUE_PREFIX})${VALUE_PATTERN}#\1<REDACTED>#g"
         LEAK_DETECTED=1
-        LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: keyword: \"value\" (YAML format)"
-        hook_log "credential_value_scrub" "scrubbed keyword: \"value\" patterns in $JSONL"
+        LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: quoted assignment"
+        hook_log "credential_value_scrub" "scrubbed quoted assignments in $JSONL"
     fi
 fi
 

@@ -49,6 +49,11 @@ PATTERNS=(
 
 KEYWORD_PATTERN='[A-Z_]*(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|PWD|AUTH|CERT|PRIVATE)[A-Z_]*'
 VALUE_PATTERN='[a-zA-Z0-9_/+=.:-]{16,}'
+# JSON strings may escape the quotes again at each level of embedding (#351).
+ASSIGNMENT_QUOTE="\\\\*[\"']"
+# Include JSON-escaped whitespace and keep the exported ERE compatible with Python re.
+ASSIGNMENT_SPACE=$'([ \t]|\\\\+[tnr])*'
+QUOTED_VALUE_PREFIX="${KEYWORD_PATTERN}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=]${ASSIGNMENT_SPACE}${ASSIGNMENT_QUOTE}"
 
 # Matches in documentation and placeholder fixtures are not live credentials.
 # The char-class fragments suppress this catalog's own DSN regex source text.
@@ -60,7 +65,7 @@ credential_shape_patterns() {
         printf '%s\n' "${entry%%|*}"
     done
     printf '%s\n' "${KEYWORD_PATTERN}=${VALUE_PATTERN}"
-    printf '%s\n' "${KEYWORD_PATTERN}: [\"']${VALUE_PATTERN}"
+    printf '%s\n' "${QUOTED_VALUE_PREFIX}${VALUE_PATTERN}"
 }
 
 credential_redact_text() {
@@ -76,7 +81,7 @@ credential_redact_text() {
     value=$(printf '%s' "$value" \
         | sed -E "s#(${KEYWORD_PATTERN})=(${VALUE_PATTERN})#\1=<REDACTED>#g")
     value=$(printf '%s' "$value" \
-        | sed -E "s#(${KEYWORD_PATTERN}: [\"'])(${VALUE_PATTERN})#\1<REDACTED>#g")
+        | sed -E "s#(${QUOTED_VALUE_PREFIX})${VALUE_PATTERN}#\1<REDACTED>#g")
     printf '%s' "$value"
 }
 

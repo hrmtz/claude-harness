@@ -3,6 +3,9 @@ name: harness-formation
 on:
   pull_request:
     paths:
+      - "plugins/harness-core/hooks/credential_patterns.sh"
+      - "plugins/harness-core/hooks/credential_value_scrub.sh"
+      - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -49,6 +52,9 @@ on:
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
+      - "plugins/harness-core/hooks/credential_patterns.sh"
+      - "plugins/harness-core/hooks/credential_value_scrub.sh"
+      - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -132,6 +138,8 @@ jobs:
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
         run: bash plugins/harness-core/tests/test_credential_guard.sh
+      - name: Test credential assignment detection and JSONL redaction
+        run: python3 plugins/harness-core/tests/test_credential_assignments.py
       - name: "Test audit guard holes, Grep scope and heredocs (#361-#364, #366)"
         run: |
           command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
