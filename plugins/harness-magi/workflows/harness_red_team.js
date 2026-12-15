@@ -18,7 +18,7 @@ const TARGETS = `
 - ~/.claude/skills/{dual-magi-review,formation,ultramagi,humanizer,calendar}/SKILL.md
 - ~/projects/claude-harness/plugins/harness-{core,formation,magi,rails}/  (canonical repo source: hooks/, hooks.json, README, bin/)
 - ~/projects/claude-harness/docs/  (PHILOSOPHY_RAIL_LEVELS, ROADMAP, incident write-ups)
-- /home/hrmtz/.claude/projects/-home-hrmtz-projects-claude-harness/memory/  (MEMORY.md + feedback_*.md — for [[link]] / drift checks)
+- ~/.claude/projects/<encoded-checkout>/memory/ (use the encoded path of ~/projects/claude-harness)  (MEMORY.md + feedback_*.md — for [[link]] / drift checks)
 `
 
 const GROUNDING = `

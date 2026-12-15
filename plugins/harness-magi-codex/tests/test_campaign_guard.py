@@ -118,11 +118,28 @@ def empty_review(doc: Path, round_no: int, reviewer: str) -> dict[str, object]:
     return payload
 
 
+def scoped_fixture(case: unittest.TestCase, ledger_id: str) -> Path:
+    """Exercise the actual policy against a synthetic document with its own path binding."""
+    doc = Path("/fixture") / f"{ledger_id}.md"
+    digest = campaign_guard.doc_path_sha256(doc)
+    current = SCOPED_GLOBAL_CEILING_OVERRIDES
+    history = campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES
+    key, = (key for key in current if key.startswith(ledger_id))
+    case.assertEqual(current[key]["doc_id"], ledger_id)
+    fixture_id = campaign_guard.doc_id(doc)
+    for table, value in (
+        (current, dict(current[key], doc_id=fixture_id)),
+        (history, history.get(key, ())),
+    ):
+        patcher = mock.patch.dict(table, {digest: value})
+        patcher.start()
+        case.addCleanup(patcher.stop)
+    return doc
+
+
 class ScopedFuseAuthorityTests(unittest.TestCase):
     def test_scoped_authority_extends_only_the_exact_slice_path(self) -> None:
-        fi_path = Path(next(
-            path for path in SCOPED_GLOBAL_CEILING_OVERRIDES if "TELEMETRY-FI" in path
-        ))
+        fi_path = scoped_fixture(self, "af61a5fa1b729d66")
         ceiling, authority = global_ceiling_policy(fi_path)
         self.assertEqual(ceiling, 36)
         self.assertIsNotNone(authority)
@@ -133,9 +150,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         self.assertEqual(authority["additional_slots"], 12)
         self.assertEqual(authority["doc_id"], campaign_guard.doc_id(fi_path))
 
-        e2a_path = Path(next(
-            path for path in SCOPED_GLOBAL_CEILING_OVERRIDES if "E2a3a1" in path
-        ))
+        e2a_path = scoped_fixture(self, "a3be751c394d935f")
         e2a_ceiling, e2a_authority = global_ceiling_policy(e2a_path)
         self.assertEqual(e2a_ceiling, 34)
         self.assertIsNotNone(e2a_authority)
@@ -147,7 +162,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         self.assertFalse(scope_review_checkpoint_required(e2a_path, 33))
         self.assertTrue(scope_review_checkpoint_required(e2a_path, 34))
         historical_e2a = campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-            str(e2a_path)
+            campaign_guard.doc_path_sha256(e2a_path)
         ]
         self.assertEqual(len(historical_e2a), 4)
         self.assertEqual(
@@ -171,11 +186,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         )
         self.assertEqual(historical_e2a[3]["new_ceiling"], 30)
 
-        knock_f0_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "KNOCK_TELEMETRY_F0_OVERLAY" in path
-        ))
+        knock_f0_path = scoped_fixture(self, "c2c6bef4d687838c")
         knock_f0_ceiling, knock_f0_authority = global_ceiling_policy(knock_f0_path)
         self.assertEqual(knock_f0_ceiling, 27)
         self.assertIsNotNone(knock_f0_authority)
@@ -297,7 +308,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
 
         historical_knock_f0 = (
             campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-                str(knock_f0_path)
+                campaign_guard.doc_path_sha256(knock_f0_path)
             ]
         )
         self.assertEqual(len(historical_knock_f0), 2)
@@ -390,7 +401,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
                 malformed_authority[field] = malformed_value
                 with mock.patch.dict(
                     SCOPED_GLOBAL_CEILING_OVERRIDES,
-                    {str(knock_f0_path): malformed_authority},
+                    {campaign_guard.doc_path_sha256(knock_f0_path): malformed_authority},
                 ):
                     with self.assertRaises(campaign_guard.StateError):
                         global_ceiling_policy(knock_f0_path)
@@ -413,7 +424,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
                 )
                 with mock.patch.dict(
                     SCOPED_GLOBAL_CEILING_OVERRIDES,
-                    {str(knock_f0_path): malformed_authority},
+                    {campaign_guard.doc_path_sha256(knock_f0_path): malformed_authority},
                 ):
                     with self.assertRaises(campaign_guard.StateError):
                         global_ceiling_policy(knock_f0_path)
@@ -422,7 +433,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         float_scope_correction_seq["scope_correction_mailbox_seqs"] = [4708.0, 4709]
         with mock.patch.dict(
             SCOPED_GLOBAL_CEILING_OVERRIDES,
-            {str(knock_f0_path): float_scope_correction_seq},
+            {campaign_guard.doc_path_sha256(knock_f0_path): float_scope_correction_seq},
         ):
             with self.assertRaises(campaign_guard.StateError):
                 global_ceiling_policy(knock_f0_path)
@@ -447,7 +458,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
                 malformed_authority["authorized_phase_plan"] = malformed_plan
                 with mock.patch.dict(
                     SCOPED_GLOBAL_CEILING_OVERRIDES,
-                    {str(knock_f0_path): malformed_authority},
+                    {campaign_guard.doc_path_sha256(knock_f0_path): malformed_authority},
                 ):
                     with self.assertRaises(campaign_guard.StateError):
                         global_ceiling_policy(knock_f0_path)
@@ -465,7 +476,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
                     ]
                     with mock.patch.dict(
                         SCOPED_GLOBAL_CEILING_OVERRIDES,
-                        {str(knock_f0_path): malformed_authority},
+                        {campaign_guard.doc_path_sha256(knock_f0_path): malformed_authority},
                     ):
                         with self.assertRaises(campaign_guard.StateError):
                             global_ceiling_policy(knock_f0_path)
@@ -474,7 +485,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         authority_with_false_resolution_claim["trigger_root_resolved"] = True
         with mock.patch.dict(
             SCOPED_GLOBAL_CEILING_OVERRIDES,
-            {str(knock_f0_path): authority_with_false_resolution_claim},
+            {campaign_guard.doc_path_sha256(knock_f0_path): authority_with_false_resolution_claim},
         ):
             with self.assertRaises(campaign_guard.StateError):
                 global_ceiling_policy(knock_f0_path)
@@ -483,7 +494,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         authority_missing_scope_classification.pop("scope_corrected_classification")
         with mock.patch.dict(
             SCOPED_GLOBAL_CEILING_OVERRIDES,
-            {str(knock_f0_path): authority_missing_scope_classification},
+            {campaign_guard.doc_path_sha256(knock_f0_path): authority_missing_scope_classification},
         ):
             with self.assertRaises(campaign_guard.StateError):
                 global_ceiling_policy(knock_f0_path)
@@ -503,7 +514,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         absent_authority["doc_id"] = campaign_guard.doc_id(absent_path)
         with mock.patch.dict(
             SCOPED_GLOBAL_CEILING_OVERRIDES,
-            {str(absent_path): absent_authority},
+            {campaign_guard.doc_path_sha256(absent_path): absent_authority},
         ):
             absent_ceiling, loaded_absent_authority = global_ceiling_policy(absent_path)
         self.assertEqual(absent_ceiling, 27)
@@ -516,11 +527,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         self.assertIsNone(default_authority)
 
     def test_abc_fp_orchestrator_audit_authorizes_one_exact_cycle(self) -> None:
-        abc_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "ABC_FP_CALIBRATION_IMPLEMENTATION_REVIEW" in path
-        ))
+        abc_path = scoped_fixture(self, "5e25a5a6211c2849")
         ceiling, authority = global_ceiling_policy(abc_path)
         self.assertEqual(ceiling, 18)
         self.assertIsNotNone(authority)
@@ -551,11 +558,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
             campaign_guard.enforce_scoped_artifact_sha(authority, "0" * 64)
 
     def test_abc_runtime_orchestrator_audit_authorizes_one_exact_cycle(self) -> None:
-        abc_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "RACEROM_ABC_CHANGER_V1.md" in path
-        ))
+        abc_path = scoped_fixture(self, "12044291bf20ce79")
         ceiling, authority = global_ceiling_policy(abc_path)
         self.assertEqual(ceiling, 31)
         self.assertIsNotNone(authority)
@@ -587,7 +590,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         self.assertTrue(scope_review_checkpoint_required(abc_path, 31))
 
         historical = campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-            str(abc_path)
+            campaign_guard.doc_path_sha256(abc_path)
         ]
         self.assertEqual(len(historical), 3)
         self.assertEqual(
@@ -774,17 +777,13 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
             with self.subTest(malformed_abc_runtime_authority=label):
                 with mock.patch.dict(
                     SCOPED_GLOBAL_CEILING_OVERRIDES,
-                    {str(abc_path): malformed},
+                    {campaign_guard.doc_path_sha256(abc_path): malformed},
                 ):
                     with self.assertRaises(campaign_guard.StateError):
                         global_ceiling_policy(abc_path)
 
     def test_s08a_rev20_orchestrator_audit_authorizes_one_exact_cycle(self) -> None:
-        s08a_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "S08A-RELOCATABLE-SHADOW-PACK" in path
-        ))
+        s08a_path = scoped_fixture(self, "a4cb34578437a22f")
         ceiling, authority = global_ceiling_policy(s08a_path)
         self.assertEqual(ceiling, 80)
         self.assertIsNotNone(authority)
@@ -822,7 +821,7 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
         self.assertTrue(scope_review_checkpoint_required(s08a_path, 80))
 
         historical = campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-            str(s08a_path)
+            campaign_guard.doc_path_sha256(s08a_path)
         ]
         self.assertEqual(len(historical), 16)
         self.assertEqual(
@@ -986,17 +985,13 @@ class ScopedFuseAuthorityTests(unittest.TestCase):
             with self.subTest(malformed_s08a_authority=label):
                 with mock.patch.dict(
                     SCOPED_GLOBAL_CEILING_OVERRIDES,
-                    {str(s08a_path): malformed},
+                    {campaign_guard.doc_path_sha256(s08a_path): malformed},
                 ):
                     with self.assertRaises(campaign_guard.StateError):
                         global_ceiling_policy(s08a_path)
 
     def test_scoped_phase_plan_is_exact_and_fail_closed(self) -> None:
-        knock_f0_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "KNOCK_TELEMETRY_F0_OVERLAY" in path
-        ))
+        knock_f0_path = scoped_fixture(self, "c2c6bef4d687838c")
         _, authority = global_ceiling_policy(knock_f0_path)
         assert authority is not None
         artifact_sha = str(authority["authorized_artifact_sha256"])
@@ -1490,16 +1485,12 @@ class CampaignGuardTest(unittest.TestCase):
         return self.root / "revisions" / f"{digest}{suffix}"
 
     def test_exact_current_and_historical_scoped_authorities_load(self) -> None:
-        knock_f0_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "KNOCK_TELEMETRY_F0_OVERLAY" in path
-        ))
+        knock_f0_path = scoped_fixture(self, "c2c6bef4d687838c")
         _, current_authority = global_ceiling_policy(knock_f0_path)
         assert current_authority is not None
         historical_authorities = (
             campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-                str(knock_f0_path)
+                campaign_guard.doc_path_sha256(knock_f0_path)
             ]
         )
 
@@ -1534,7 +1525,7 @@ class CampaignGuardTest(unittest.TestCase):
                     return_value=(27, current_authority),
                 ), mock.patch.dict(
                     campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES,
-                    {str(self.doc): historical_authorities},
+                    {campaign_guard.doc_path_sha256(self.doc): historical_authorities},
                 ):
                     loaded = campaign_guard.load_ledger(self.doc, create=False)
                 loaded_campaign = loaded["campaigns"][0]
@@ -1546,15 +1537,11 @@ class CampaignGuardTest(unittest.TestCase):
                 )
 
     def test_abc_runtime_current_and_historical_authorities_load(self) -> None:
-        runtime_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "RACEROM_ABC_CHANGER_V1.md" in path
-        ))
+        runtime_path = scoped_fixture(self, "12044291bf20ce79")
         ceiling, current_authority = global_ceiling_policy(runtime_path)
         assert current_authority is not None
         historical = campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-            str(runtime_path)
+            campaign_guard.doc_path_sha256(runtime_path)
         ]
         self.assertEqual(ceiling, 31)
         self.assertEqual(len(historical), 3)
@@ -1585,7 +1572,7 @@ class CampaignGuardTest(unittest.TestCase):
                 return_value=(ceiling, current_authority),
             ), mock.patch.dict(
                 campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES,
-                {str(self.doc): historical},
+                {campaign_guard.doc_path_sha256(self.doc): historical},
             ):
                 loaded = campaign_guard.load_ledger(self.doc, create=False)
             loaded_authority = loaded["campaigns"][0]["launches"][0][
@@ -1596,16 +1583,12 @@ class CampaignGuardTest(unittest.TestCase):
             )
 
     def test_ledger_authority_comparison_is_recursively_type_strict(self) -> None:
-        knock_f0_path = Path(next(
-            path
-            for path in SCOPED_GLOBAL_CEILING_OVERRIDES
-            if "KNOCK_TELEMETRY_F0_OVERLAY" in path
-        ))
+        knock_f0_path = scoped_fixture(self, "c2c6bef4d687838c")
         _, current_authority = global_ceiling_policy(knock_f0_path)
         assert current_authority is not None
         historical_authority = (
             campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES[
-                str(knock_f0_path)
+                campaign_guard.doc_path_sha256(knock_f0_path)
             ][1]
         )
 
@@ -1659,7 +1642,7 @@ class CampaignGuardTest(unittest.TestCase):
                     return_value=(27, current_authority),
                 ), mock.patch.dict(
                     campaign_guard.HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES,
-                    {str(self.doc): (historical_authority,)},
+                    {campaign_guard.doc_path_sha256(self.doc): (historical_authority,)},
                 ):
                     with self.assertRaises(campaign_guard.StateError):
                         campaign_guard.load_ledger(self.doc, create=False)

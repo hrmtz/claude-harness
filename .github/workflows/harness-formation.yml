@@ -5,6 +5,14 @@ on:
     paths:
       - "plugins/harness-magi-codex/README.md"
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
+      - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
+      - "plugins/harness-magi-codex/scripts/magi_campaign_guard.py"
+      - "plugins/harness-magi-codex/scripts/magi_design_convergence_gate.py"
+      - "plugins/harness-magi-codex/tests/test_campaign_guard.py"
+      - "plugins/harness-magi/skills/dual-magi-review/examples/harness_red_team_perspectives.md"
+      - "plugins/harness-magi/workflows/harness_red_team.js"
+      - "plugins/harness-magi-codex/tests/test_private_paths.py"
+      - "plugins/harness-magi-codex/tests/test_design_convergence_gate.py"
       - "docs/designs/CODEX_MAGI_MIRROR.md"
       - "plugins/*/skills/**/SKILL.md"
       - "plugins/harness-core/tests/test_credential_eradication.py"
@@ -66,6 +74,14 @@ on:
     paths:
       - "plugins/harness-magi-codex/README.md"
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
+      - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
+      - "plugins/harness-magi-codex/scripts/magi_campaign_guard.py"
+      - "plugins/harness-magi-codex/scripts/magi_design_convergence_gate.py"
+      - "plugins/harness-magi-codex/tests/test_campaign_guard.py"
+      - "plugins/harness-magi/skills/dual-magi-review/examples/harness_red_team_perspectives.md"
+      - "plugins/harness-magi/workflows/harness_red_team.js"
+      - "plugins/harness-magi-codex/tests/test_private_paths.py"
+      - "plugins/harness-magi-codex/tests/test_design_convergence_gate.py"
       - "docs/designs/CODEX_MAGI_MIRROR.md"
       - "plugins/*/skills/**/SKILL.md"
       - "plugins/harness-core/tests/test_credential_eradication.py"
@@ -143,6 +159,15 @@ jobs:
         run: python3 -m pip install pytest jsonschema
       - name: Test Jev finding verification offline
         run: python3 plugins/harness-magi-codex/tests/test_jev_verdict.py
+      - name: Check public paths and scoped review authority
+        run: |
+          python3 plugins/harness-magi-codex/tests/test_private_paths.py
+          python3 plugins/harness-magi-codex/tests/test_campaign_guard.py \
+            ScopedFuseAuthorityTests \
+            CampaignGuardTest.test_exact_current_and_historical_scoped_authorities_load \
+            CampaignGuardTest.test_abc_runtime_current_and_historical_authorities_load \
+            CampaignGuardTest.test_ledger_authority_comparison_is_recursively_type_strict
+          python3 plugins/harness-magi-codex/tests/test_design_convergence_gate.py
       - name: Test bounded context, native compaction, and exact review coverage
         run: |
           python3 -m pytest -q plugins/harness-core/tests/test_context_lifecycle.py scripts/tests/test_configure_token_lifecycle.py plugins/harness-formation/tests/test_native_autocompact.py plugins/harness-magi-codex/tests/test_convergence_gate.py plugins/harness-magi-codex/tests/test_autorun.py

@@ -52,7 +52,7 @@ WAL 捕捉=変更時 + 合成=時間 backstop と同型)。
 - hook の bash command guard を迂回できる構文 (= base64 / 変数展開 / 改行 injection)
 - mailbox / briefing / pane prompt に平文 credential が焼ける経路 (= formation の hard-refuse 漏れ)
 - `--fix` / mutation が read-only 約束を破れる抜け道 (= autonomous loop で人間 gate skip)
-- backup path が予測可能で第三者読取り可能 (`/home/hrmtz/sanada_backup_persistent/` の perm)
+- backup path が予測可能で第三者読取り可能 (`~/sanada_backup_persistent/` の perm)
 - hook が user 入力を unsanitized で eval / sh -c に渡す (= command injection)
 - ghost dub / memory embed が credential-shaped body を拾う経路 (`scope: private` 漏れ)
 

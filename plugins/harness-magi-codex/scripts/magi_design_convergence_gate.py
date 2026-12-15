@@ -30,25 +30,14 @@ FANOUT_PERSONA_SETS = (
     PERSONAS,
     ("hornet", "gnat", "wasp"),
 )
-SCOPED_FINAL_CYCLE_DOC = Path(
-    "/home/hrmtz/projects/ZN6/ecu-tuning/docs/designs/"
-    "TELEMETRY-FI-CALIBRATION-HARDENING/01a-canonical-inventory-publication.md"
-)
 SCOPED_FINAL_CYCLE_AUTHORITY = Path(
-    "/home/hrmtz/projects/ZN6/ecu-tuning/docs/designs/"
-    "TELEMETRY-FI-CALIBRATION-HARDENING/.dual-magi-01a/"
-    "CONVERGENCE-AUTHORITY.ZN6-01A-FINAL-CYCLE-2026-08-22.json"
+    ".dual-magi-01a/CONVERGENCE-AUTHORITY.ZN6-01A-FINAL-CYCLE-2026-08-22.json"
 )
 SCOPED_FINAL_CYCLE_AUTHORITY_SHA256 = (
     "73c8dd18ba99d4f88f1c09b1a92dd8f9828e4ada9fceae1348dcf3577c900ef6"
 )
-E2A_CHECKPOINT_DOC = Path(
-    "/home/hrmtz/projects/ZN6/ecu-re/docs/designs/TORQUE-CONTROL-REHOME/"
-    "E2a3a1-publisher-hardening-worktree.md"
-)
 E2A_CHECKPOINT_AUTHORITY = Path(
-    "/home/hrmtz/projects/ZN6/ecu-re/docs/designs/TORQUE-CONTROL-REHOME/.dual-magi/"
-    "CONVERGENCE-AUTHORITY.E2A3A1-CHECKPOINT-14-18.json"
+    ".dual-magi/CONVERGENCE-AUTHORITY.E2A3A1-CHECKPOINT-14-18.json"
 )
 E2A_CHECKPOINT_AUTHORITY_SHA256 = (
     "932dc80be50ec0e66cbd498e569b32e502f0ac17081c30ca39be45df0219b3ba"
@@ -323,19 +312,20 @@ def load_ledger(doc: Path) -> tuple[dict[str, Any], Path, str]:
 def scoped_max_logical_cycles(doc: Path, observed: dict[Path, str]) -> int:
     """Return the global default or one exact, hash-bound user-authorized exception."""
     resolved = doc.resolve()
-    if resolved == SCOPED_FINAL_CYCLE_DOC:
-        authority_path = SCOPED_FINAL_CYCLE_AUTHORITY
+    doc_sha = guard.doc_path_sha256(resolved)
+    if doc_sha == guard.SCOPED_FINAL_CYCLE_DOC_SHA256:
+        authority_path = resolved.parent / SCOPED_FINAL_CYCLE_AUTHORITY
         expected_digest = SCOPED_FINAL_CYCLE_AUTHORITY_SHA256
         expected = {
             "authority_kind": "exact-document-final-logical-cycle",
             "canonical_document_id": "af61a5fa1b729d66",
-            "canonical_document_path": str(SCOPED_FINAL_CYCLE_DOC),
+            "canonical_document_path": str(resolved),
             "effective_max_logical_cycles": 3,
             "global_weighted_launch_ceiling": 36,
             "prior_usage": 28,
         }
-    elif resolved == E2A_CHECKPOINT_DOC:
-        authority_path = E2A_CHECKPOINT_AUTHORITY
+    elif doc_sha == guard.E2A_CHECKPOINT_DOC_SHA256:
+        authority_path = resolved.parent / E2A_CHECKPOINT_AUTHORITY
         expected_digest = E2A_CHECKPOINT_AUTHORITY_SHA256
         expected = {
             "active_weighted_launch_ceiling": 18,
@@ -343,7 +333,7 @@ def scoped_max_logical_cycles(doc: Path, observed: dict[Path, str]) -> int:
             "authority_reference_mailbox_seq": 4401,
             "authorized_max_weighted_launch_ceiling": 32,
             "canonical_document_id": "a3be751c394d935f",
-            "canonical_document_path": str(E2A_CHECKPOINT_DOC),
+            "canonical_document_path": str(resolved),
             "checkpoint_interval": 4,
             "checkpoint_reviewer": "torque-integrator",
             "effective_max_logical_cycles": 3,

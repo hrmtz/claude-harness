@@ -62,9 +62,16 @@ FINAL_XFAMILY_RESERVE = PHASE_WEIGHT["xfamily"]
 # this boundary, and one shipped-blocking CRITICAL appeared at the 4th
 # cross-family round. Depth stays available; it just has to be earned.
 GLOBAL_MAX_MODEL_LAUNCHES = 16
+# Bind exceptions to the full SHA-256 of the exact canonical path.
+# The short ledger ID alone must never grant an exception.
+SCOPED_FINAL_CYCLE_DOC_SHA256 = (
+    "af61a5fa1b729d66d852ff23815ed2da1ae1344046a47f995b72d46d2fb1c918"
+)
+E2A_CHECKPOINT_DOC_SHA256 = (
+    "a3be751c394d935f47b363df1093925539a78832f46088c6410af4d92d70fd80"
+)
 SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
-    "/home/hrmtz/projects/ZN6/ecu-re-abc-calibration-bind-20260824/docs/re/"
-    "RACEROM_ABC_CHANGER_V1.md": {
+    "12044291bf20ce79be316f97704395db609e9f5cbbf09ce7fbce53ca48b476b4": {
         "authority_id": "ZN6-ABC-RUNTIME-I4-AUDIT-2026-08-25-27-31",
         "doc_id": "12044291bf20ce79",
         "scope": (
@@ -128,8 +135,7 @@ SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
         "authority_continuation_kind": "ONE_EXACT_REVISION_COMPLETE_CYCLE",
         "new_ceiling": 31,
     },
-    "/home/hrmtz/projects/ZN6/ecu-tuning-abc-fp-20260824/docs/designs/"
-    "ABC_FP_CALIBRATION_IMPLEMENTATION_REVIEW.md": {
+    "5e25a5a6211c2849be7bf6769a1bf69c14716fe8ac521eca78fe2acbaaad5a3f": {
         "authority_id": "ZN6-ABC-FP-ORCHESTRATOR-AUDIT-2026-08-24-14-18",
         "doc_id": "5e25a5a6211c2849",
         "scope": (
@@ -187,8 +193,7 @@ SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
         "authority_continuation_kind": "ONE_EXACT_REVISION_COMPLETE_CYCLE",
         "new_ceiling": 18,
     },
-    "/home/hrmtz/projects/ZN6/ecu-tuning/docs/designs/"
-    "TELEMETRY-FI-CALIBRATION-HARDENING/01a-canonical-inventory-publication.md": {
+    SCOPED_FINAL_CYCLE_DOC_SHA256: {
         "authority_id": "ZN6-01A-USER-ACK-2026-08-22-TO-36",
         "doc_id": "af61a5fa1b729d66",
         "scope": "Slice 01a exact-revision design review only",
@@ -199,8 +204,7 @@ SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
         "additional_slots": 12,
         "new_ceiling": 36,
     },
-    "/home/hrmtz/projects/ZN6/ecu-re/docs/designs/TORQUE-CONTROL-REHOME/"
-    "E2a3a1-publisher-hardening-worktree.md": {
+    E2A_CHECKPOINT_DOC_SHA256: {
         "authority_id": "ZN6-E2A3A1-USER-PASS-2026-08-23-CHECKPOINT-30-34",
         "doc_id": "a3be751c394d935f",
         "scope": "E2a3a1 final exact cycle after zero-writer risk acceptance",
@@ -213,8 +217,7 @@ SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
         "additional_slots": 4,
         "new_ceiling": 34,
     },
-    "/home/hrmtz/projects/ZN6/ecu-re/docs/designs/TORQUE-AR-ROM-INTEGRATION/"
-    "S08A-RELOCATABLE-SHADOW-PACK.md": {
+    "a4cb34578437a22fdda130ec01c51384da9951e9b73f11c1c98fa91df4f56dcb": {
         "authority_id": "ZN6-S08A-ORCHESTRATOR-AUDIT-2026-08-24-REV20-76-80",
         "doc_id": "a4cb34578437a22f",
         "scope": (
@@ -280,8 +283,7 @@ SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
         "authority_continuation_kind": "ONE_EXACT_REVISION_COMPLETE_CYCLE",
         "new_ceiling": 80,
     },
-    "/home/hrmtz/projects/ZN6/ecu-re-knock-telemetry-f0-overlay/docs/re/"
-    "KNOCK_TELEMETRY_F0_OVERLAY_WIRE.md": {
+    "c2c6bef4d687838cfeb16db50596951bf34fb032244ba15664f5df077747feda": {
         "authority_id": (
             "ZN6-KNOCK-F0-USER-AUTH-2026-08-23-"
             "SEQ4689-SCOPE4708-4709-23-27"
@@ -337,8 +339,7 @@ SCOPED_GLOBAL_CEILING_OVERRIDES: dict[str, dict[str, object]] = {
     },
 }
 HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES: dict[str, tuple[dict[str, object], ...]] = {
-    "/home/hrmtz/projects/ZN6/ecu-re-abc-calibration-bind-20260824/docs/re/"
-    "RACEROM_ABC_CHANGER_V1.md": (
+    "12044291bf20ce79be316f97704395db609e9f5cbbf09ce7fbce53ca48b476b4": (
         {
             "authority_id": "ZN6-ABC-RUNTIME-ORCHESTRATOR-AUDIT-2026-08-24-15-19",
             "doc_id": "12044291bf20ce79",
@@ -533,8 +534,7 @@ HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES: dict[str, tuple[dict[str, object],
             "new_ceiling": 27,
         },
     ),
-    "/home/hrmtz/projects/ZN6/ecu-tuning/docs/designs/"
-    "TELEMETRY-FI-CALIBRATION-HARDENING/01a-canonical-inventory-publication.md": (
+    SCOPED_FINAL_CYCLE_DOC_SHA256: (
         {
             "authority_id": "ZN6-01A-USER-ACK-2026-08-22",
             "doc_id": "af61a5fa1b729d66",
@@ -544,8 +544,7 @@ HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES: dict[str, tuple[dict[str, object],
             "new_ceiling": 20,
         },
     ),
-    "/home/hrmtz/projects/ZN6/ecu-re/docs/designs/TORQUE-CONTROL-REHOME/"
-    "E2a3a1-publisher-hardening-worktree.md": (
+    E2A_CHECKPOINT_DOC_SHA256: (
         {
             "authority_id": "ZN6-E2A3A1-USER-ACK-2026-08-22-CHECKPOINT-14-18",
             "doc_id": "a3be751c394d935f",
@@ -599,8 +598,7 @@ HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES: dict[str, tuple[dict[str, object],
             "new_ceiling": 30,
         },
     ),
-    "/home/hrmtz/projects/ZN6/ecu-re/docs/designs/TORQUE-AR-ROM-INTEGRATION/"
-    "S08A-RELOCATABLE-SHADOW-PACK.md": (
+    "a4cb34578437a22fdda130ec01c51384da9951e9b73f11c1c98fa91df4f56dcb": (
         {
             "authority_id": "ZN6-S08A-ORCHESTRATOR-AUDIT-2026-08-23-13-17",
             "doc_id": "a4cb34578437a22f",
@@ -1554,8 +1552,7 @@ HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES: dict[str, tuple[dict[str, object],
             "new_ceiling": 76,
         },
     ),
-    "/home/hrmtz/projects/ZN6/ecu-re-knock-telemetry-f0-overlay/docs/re/"
-    "KNOCK_TELEMETRY_F0_OVERLAY_WIRE.md": (
+    "c2c6bef4d687838cfeb16db50596951bf34fb032244ba15664f5df077747feda": (
         {
             "authority_id": "ZN6-KNOCK-F0-USER-AUTH-2026-08-23-SEQ4668-15-19",
             "doc_id": "c2c6bef4d687838c",
@@ -1607,14 +1604,8 @@ HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES: dict[str, tuple[dict[str, object],
         },
     ),
 }
-FINAL_CYCLE_CLOSED_DOC = (
-    "/home/hrmtz/projects/ZN6/ecu-tuning/docs/designs/"
-    "TELEMETRY-FI-CALIBRATION-HARDENING/01a-canonical-inventory-publication.md"
-)
 FINAL_CYCLE_CLOSED_RECEIPT = Path(
-    "/home/hrmtz/projects/ZN6/ecu-tuning/docs/designs/"
-    "TELEMETRY-FI-CALIBRATION-HARDENING/.dual-magi-01a/"
-    "FINAL-CYCLE-CLOSED.ZN6-01A-2026-08-22.json"
+    ".dual-magi-01a/FINAL-CYCLE-CLOSED.ZN6-01A-2026-08-22.json"
 )
 FINAL_CYCLE_CLOSED_RECEIPT_SHA256 = (
     "cc1d5503c427e83edbd5792cd7798b4d7df6b977511c5a386fa893e3d1dcf857"
@@ -1715,12 +1706,16 @@ def canonical_doc(raw: str) -> Path:
     return doc
 
 
+def doc_path_sha256(doc: Path) -> str:
+    return hashlib.sha256(os.fsencode(doc)).hexdigest()
+
+
 def doc_id(doc: Path) -> str:
-    return hashlib.sha256(os.fsencode(doc)).hexdigest()[:16]
+    return doc_path_sha256(doc)[:16]
 
 
 def global_ceiling_policy(doc: Path) -> tuple[int, dict[str, object] | None]:
-    authority = SCOPED_GLOBAL_CEILING_OVERRIDES.get(str(doc))
+    authority = SCOPED_GLOBAL_CEILING_OVERRIDES.get(doc_path_sha256(doc))
     if authority is None:
         return GLOBAL_MAX_MODEL_LAUNCHES, None
     cycle_weight = authority.get("authorized_cycle_weight")
@@ -2323,7 +2318,7 @@ def enforce_scoped_launch_plan(
 
 
 def scope_review_checkpoint_required(doc: Path, used: int) -> bool:
-    authority = SCOPED_GLOBAL_CEILING_OVERRIDES.get(str(doc))
+    authority = SCOPED_GLOBAL_CEILING_OVERRIDES.get(doc_path_sha256(doc))
     return bool(
         authority
         and authority.get("checkpoint_interval") == 4
@@ -2334,13 +2329,10 @@ def scope_review_checkpoint_required(doc: Path, used: int) -> bool:
 
 def final_cycle_is_closed(doc: Path, used: int) -> bool:
     """Hard-stop the exact user-scoped target after its one final review pair."""
-    if str(doc) != FINAL_CYCLE_CLOSED_DOC or used < FINAL_CYCLE_CLOSED_USAGE:
+    if doc_path_sha256(doc) != SCOPED_FINAL_CYCLE_DOC_SHA256 or used < FINAL_CYCLE_CLOSED_USAGE:
         return False
-    if (
-        not FINAL_CYCLE_CLOSED_RECEIPT.is_file()
-        or sha256_file(FINAL_CYCLE_CLOSED_RECEIPT)
-        != FINAL_CYCLE_CLOSED_RECEIPT_SHA256
-    ):
+    receipt = doc.parent / FINAL_CYCLE_CLOSED_RECEIPT
+    if not receipt.is_file() or sha256_file(receipt) != FINAL_CYCLE_CLOSED_RECEIPT_SHA256:
         raise StateError("final-cycle closure receipt is missing or changed")
     return True
 
@@ -2659,7 +2651,7 @@ def load_ledger(doc: Path, *, create: bool) -> dict[str, object]:
                 _, expected_authority = global_ceiling_policy(doc)
                 accepted_authorities = (
                     expected_authority,
-                    *HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES.get(str(doc), ()),
+                    *HISTORICAL_SCOPED_GLOBAL_CEILING_AUTHORITIES.get(doc_path_sha256(doc), ()),
                 )
                 if not any(
                     exact_json_equal(fuse_authority, accepted)
