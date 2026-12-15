@@ -69,8 +69,7 @@ mailbox_append() {
 # A DONE from an earlier incarnation of the same worker cannot hide a dialog.
 mailbox_last_report() {
   jq -Rr --arg id "$1" --arg sid "$2" '
-    fromjson? | select(.from == $id and
-      ($sid == "" or (.session_id // "") == "" or .session_id == $sid))
+    fromjson? | select(.from == $id and ($sid == "" or .session_id == $sid))
     | .body | strings | if startswith("[DONE]") then split("\n")[0] else . end
   ' "$MAILBOX_LOG" 2>/dev/null | tail -n1 | tr -d '\000-\037\177' || true
 }

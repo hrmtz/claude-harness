@@ -61,6 +61,10 @@ wait_count() {
 }
 
 mailbox_append worker-codex lead '[DONE] previous session' old-sid >/dev/null
+mailbox_append worker-codex lead '[DONE] legacy session' >/dev/null
+[[ "$(tail -1 "$MAILBOX_LOG" | jq .session_id)" == null ]]
+[[ "$(mailbox_last_report worker-codex '')" == '[DONE] legacy session' ]]
+[[ "$(mailbox_last_report worker-codex sid-codex)" == 'stale report' ]]
 private="$(printf '%s_%040d' ghp "$RANDOM")"
 render codex 'Folder access' 'enter continue · esc back'
 [[ "$(mailbox_approval_prompt "${panes[codex]}" worker-codex codex)" == class=codex-folder* ]]
