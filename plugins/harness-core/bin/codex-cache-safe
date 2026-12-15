@@ -274,7 +274,7 @@ cache_preflight() {
     expected="$(jq -er 'if has("version") then .version else "local" end' "$manifest")"
     cache_root="$CODEX_STATE_HOME/plugins/cache/$marketplace/$plugin_name"
     [[ "$active" == "$expected" && -d "$cache_root/$expected" ]] ||
-      die "$plugin_id did not converge: source=$expected active=$active"
+      die "$plugin_id did not converge: source=$expected active=$active. Update the registered local source to a fresh generation and retry CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe (docs/codex_plugins.md#recover-a-stale-generation)"
   done
 
   save_inventory_snapshot "$inventory"

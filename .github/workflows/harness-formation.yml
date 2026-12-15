@@ -3,6 +3,7 @@ name: harness-formation
 on:
   pull_request:
     paths:
+      - "plugins/harness-magi-codex/.codex-plugin/plugin.json"
       - "plugins/harness-magi-codex/README.md"
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
@@ -78,6 +79,7 @@ on:
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
+      - "plugins/harness-magi-codex/.codex-plugin/plugin.json"
       - "plugins/harness-magi-codex/README.md"
       - "plugins/harness-magi-codex/scripts/magi_scrub.py"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"

@@ -53,8 +53,11 @@ if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; the
       '{installed:[{pluginId:"safety-hooks@test-market",marketplaceName:"test-market",name:"safety-hooks",version:"1.0.0",installed:"yes",enabled:true,marketplaceSource:{sourceType:"local"},source:{path:$source}}]}'
     exit 0
   fi
+  # Reproduce Codex choosing the newer cached generation even after a rewind.
   active=1.0.0
-  [[ -d "$state_home/plugins/cache/test-market/safety-hooks/$expected" ]] && active="$expected"
+  for generation in "$state_home/plugins/cache/test-market/safety-hooks/"*; do
+    [[ -d "$generation" && ! -L "$generation" ]] && active="${generation##*/}"
+  done
   jq -cn --arg active "$active" --arg source "$TEST_PLUGIN_SOURCE" \
     '{installed:[{pluginId:"safety-hooks@test-market",marketplaceName:"test-market",name:"safety-hooks",version:$active,installed:true,enabled:true,marketplaceSource:{sourceType:"local"},source:{path:$source}}]}'
   exit 0
@@ -149,6 +152,37 @@ HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" plugin add fixture
 grep -Fxq 'mutation lock held' "$EXEC_LOG"
 grep -Fxq 'plugin add fixture' "$EXEC_LOG"
+
+# #326: a discarded checkout left a generation newer than the registered source.
+REWIND="$FIXTURE/rewind"
+CACHE="$REWIND/plugins/cache/test-market/safety-hooks"
+REWIND_SOURCE="$FIXTURE/rewind-source"
+ORPHAN=0.3.1+codex.20260913073531
+PRIOR=0.3.1+codex.20260911014837
+mkdir -p "$CACHE/$ORPHAN" "$REWIND_SOURCE/.codex-plugin"
+printf 'pinned\n' >"$CACHE/$ORPHAN/hook"
+jq --arg path "$REWIND_SOURCE" '.[0].source_path = $path' \
+  "$TEST_HOME/.codex/plugins/harness-local-inventory.json" >"$REWIND/plugins/harness-local-inventory.json"
+printf '{"name":"safety-hooks","version":"%s"}\n' "$PRIOR" >"$REWIND_SOURCE/.codex-plugin/plugin.json"
+check_rewind() {
+  HOME="$TEST_HOME" CODEX_HOME="$REWIND" CODEX_REAL_BIN="$FAKE_CODEX" \
+    TEST_PLUGIN_SOURCE="$REWIND_SOURCE" TEST_EXEC_LOG="$FIXTURE/rewind-launch" \
+    CODEX_CACHE_SAFE_CHECK_ONLY=1 "$WRAPPER"
+}
+rc=0
+check_rewind 2>"$FIXTURE/mismatch" || rc=$?
+[[ "$rc" == 70 && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]]
+grep -Fq "source=$PRIOR active=$ORPHAN" "$FIXTURE/mismatch"
+grep -Fq 'docs/codex_plugins.md#recover-a-stale-generation' "$FIXTURE/mismatch"
+
+# Use the actual replacement generation shipped with this tree.
+jq '.name = "safety-hooks"' "$HERE/../../harness-magi-codex/.codex-plugin/plugin.json" \
+  >"$REWIND_SOURCE/.codex-plugin/plugin.json"
+check_rewind
+GENERATION="$(jq -r .version "$REWIND_SOURCE/.codex-plugin/plugin.json")"
+[[ -d "$CACHE/$GENERATION" && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]]
+cmp "$REWIND_SOURCE/.codex-plugin/plugin.json" "$CACHE/$GENERATION/.codex-plugin/plugin.json"
+grep -Fxq pinned "$CACHE/$ORPHAN/hook"
 
 # Shorten the real timeout only in this fixture. Cover both the initial read
 # and a verification that prints valid JSON and ignores TERM before hanging.

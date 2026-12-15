@@ -67,19 +67,39 @@ instead of deleting the foreign entry through the harness installer.
 
 ## Update
 
-Pull the repository and reinstall each affected plugin so Codex refreshes its
-cached copy:
+The install steps register a local marketplace. The marketplace upgrade
+command only handles Git-backed marketplaces. For an enabled local plugin
+with a new manifest version, pull the registered checkout and let the
+launcher publish the new generation alongside the old ones.
 
 ```bash
 git pull --ff-only
-codex plugin add harness-core@claude-harness
+CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe
 ```
 
-The install instructions above register a **local** marketplace, which reads
-the checked-out marketplace directly; `codex plugin marketplace upgrade` is
-for Git-backed marketplaces and rejects local sources. Use the same `plugin
-add` command for each affected component, then start a new Codex thread.
-Re-review hooks whose definition hash changed.
+Start a new Codex thread and re-review hooks whose definition hash changed.
+If the manifest version is unchanged, the launcher preserves the cached copy.
+Only reinstall with `codex plugin add` after all sessions using that cache
+have stopped. Reinstallation can remove paths they still use.
+
+### Recover a stale generation
+
+If the launcher exits 70 with `did not converge`, compare `source` and `active`.
+A temporary checkout can leave a newer directory in the shared cache. Codex
+can keep selecting it after the checkout disappears. Editing `config.toml`
+or refreshing the local inventory snapshot does not remove that directory.
+
+1. Locate the registered checkout. In
+   `${CODEX_HOME:-$HOME/.codex}/plugins/harness-local-inventory.json`, match the
+   reported plugin ID to its `source_path`. A worker worktree may differ.
+2. Run the two update commands above in the registered checkout. For #326,
+   the replacement Magi generation is `0.3.1+codex.20261215164834`. This
+   supersedes the abandoned `0.3.1+codex.20260913073531` without removing it.
+3. Retry the original launch only after the check exits zero. If the source
+   still lags, ask the plugin maintainer for a reviewed generation with a
+   fresh `+codex.YYYYMMDDhhmmss` suffix later than the cached one for that
+   version. Keep older directories intact. Do not reuse an abandoned version
+   for different source contents or bypass the launcher.
 
 ## Disable or uninstall
 
