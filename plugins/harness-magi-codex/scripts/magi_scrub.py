@@ -3,8 +3,8 @@
 
 Design: docs/designs/CODEX_MAGI_MIRROR.md §4.2 (INV-5).
 
-A dual-magi round found the leak path this exists to close: a reviewer runs
-`psql 'postgres://user:PASSWORD@host/db'`, the command string lands verbatim in
+A dual-magi round identified a leak when a reviewer passed a password to
+`psql` on the command line. The command string lands verbatim in
 verify_commands_executed, that JSON is fed into the next round's prompt, and the
 credential is re-transmitted to another vendor's API. The default allowlist now has
 no DB tools at all, but doc text and reviewer quotes remain a path, so scrub anyway.

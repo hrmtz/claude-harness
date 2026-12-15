@@ -400,8 +400,8 @@ and invents its findings passes. That is the largest residual risk, and it is un
 
 ## Constraints
 
-- **DB-grounded docs are out of scope for v1.** The reviewer allowlist has no database tools: a
-  reviewer running `psql 'postgres://u:PASSWORD@h/db'` would persist that credential into
+- **DB-grounded docs are out of scope for v1.** The reviewer allowlist has no database tools.
+  Passing a password in a `psql` connection string would record it in
   `verify_commands_executed`, which is fed into the next round's prompt and shipped to another
   vendor's API. A credential-safe wrapper is future work.
 - The doc is transmitted in full to another model vendor. Ensure it contains no secrets.

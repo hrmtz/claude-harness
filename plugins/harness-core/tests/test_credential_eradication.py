@@ -22,10 +22,18 @@ class CredentialEradicationTest(unittest.TestCase):
             check=False,
         )
 
-    def test_skill_examples_do_not_trigger_the_credential_catalog(self) -> None:
+    def test_review_examples_do_not_trigger_the_credential_catalog(self) -> None:
         skills = sorted((REPO / "plugins").glob("*/skills/**/SKILL.md"))
         self.assertIn(REPO / "plugins/harness-magi-codex/skills/dual-magi-review/SKILL.md", skills)
-        result = self.run_verify(*skills)
+        examples = [
+            REPO / "plugins/harness-magi-codex/README.md",
+            REPO / "plugins/harness-magi-codex/scripts/magi_scrub.py",
+            REPO / "docs/designs/CODEX_MAGI_MIRROR.md",
+            REPO / "plugins/harness-core/hooks/bash_command_guard.sh",
+        ]
+        for path in examples:
+            self.assertTrue(path.is_file(), path)
+        result = self.run_verify(*skills, *examples)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_reports_path_but_never_value(self) -> None:

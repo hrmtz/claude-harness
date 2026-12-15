@@ -282,7 +282,7 @@ esac
 
 ### 4.2 INV-5 — round 1 で発見された実在の漏洩経路
 
-v0.1 は allowlist に `Bash(psql:*)` を置き、かつ「実行 command を逐語で記録せよ」と要求していた。合わせると `psql 'postgres://user:PASSWORD@host/db'` が findings json に永続化され、**その findings が次 round の prompt に混ぜられて別 vendor の API に再送信される** (r1-balthasar-3)。credential leak 9 件の環境で、INV-5 自身が漏洩経路を作っていた。
+v0.1 は allowlist に `Bash(psql:*)` を置き、かつ「実行 command を逐語で記録せよ」と要求していた。合わせると パスワードを含む `psql` の接続文字列 が findings json に永続化され、**その findings が次 round の prompt に混ぜられて別 vendor の API に再送信される** (r1-balthasar-3)。credential leak 9 件の環境で、INV-5 自身が漏洩経路を作っていた。
 
 1. **allowlist に DB tool を一切入れない。** v0.3 は `Bash(magi-pg-ro:*)` wrapper を opt-in で許すとしたが、round 3 の指摘どおり wrapper 自身の argv / 継承環境 / core dump / stderr が未規定であり、「INV-5 を満たす」と称せる状態に無い (r3-xfamily-3)。**規定できない機構を INV-5 の根拠に数えない。** v1 では **DB grounding を持つ doc の cross-family review は scope 外**とし、SKILL.md にそう書く。wrapper は仕様が固まってから別 PR で足す (§10)。
 2. `magi_scrub.py` が書込前に `://[^@]*@` / `PGPASSWORD=` / api-key 形状を伏字化。**findings と meta の両方**。DB tool が無くても、doc 本文や reviewer の引用に credential 形状が紛れる経路は残るため、scrub は維持する。

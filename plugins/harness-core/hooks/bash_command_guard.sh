@@ -1007,7 +1007,7 @@ declare -a PATTERNS_REASONS=(
     # === D 系 (#35、 2026-05-31 DSN-with-creds-in-argv) ===
     # issue #6 / #8 incident 群: password 入り DSN URI を psql 等の argv に直書きすると
     # (a) process-listing (ps aux | grep) で argv の password が露出、 (b) command 自体が
-    # 焼き付く。 PostScrub の DSN catalog (postgresql://user:pass@) と対称な prevent 層。
+    # 焼き付く。PostScrub のパスワード付き DSN 検出に対応する事前チェック。
     # `psql "$POSTGRES_URL"` 等の env 展開形は command text に password literal を含まない
     # ので誤爆しない — literal な user:pass@ を書いた時だけ発火。
     '(postgres(ql)?|mysql|mongodb(\+srv)?|redis|amqp|libsql)://[^:/@[:space:]]+:[^@[:space:]]+@:::password 入り DSN を argv に直書きせず、 sops exec-env <file> '"'"'psql "\$POSTGRES_URL" ...'"'"' で env 経由注入 (argv に password を出さない)'

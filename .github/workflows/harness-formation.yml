@@ -3,6 +3,9 @@ name: harness-formation
 on:
   pull_request:
     paths:
+      - "plugins/harness-magi-codex/README.md"
+      - "plugins/harness-magi-codex/scripts/magi_scrub.py"
+      - "docs/designs/CODEX_MAGI_MIRROR.md"
       - "plugins/*/skills/**/SKILL.md"
       - "plugins/harness-core/tests/test_credential_eradication.py"
       - "scripts/verify_credential_eradication.sh"
@@ -59,6 +62,9 @@ on:
       - ".github/workflows/harness-formation.yml"
   push:
     paths:
+      - "plugins/harness-magi-codex/README.md"
+      - "plugins/harness-magi-codex/scripts/magi_scrub.py"
+      - "docs/designs/CODEX_MAGI_MIRROR.md"
       - "plugins/*/skills/**/SKILL.md"
       - "plugins/harness-core/tests/test_credential_eradication.py"
       - "scripts/verify_credential_eradication.sh"
@@ -154,7 +160,7 @@ jobs:
         run: bash plugins/harness-core/tests/test_credential_guard.sh
       - name: Test credential assignment detection and JSONL redaction
         run: python3 plugins/harness-core/tests/test_credential_assignments.py
-      - name: Check skill examples against the credential catalog
+      - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
       - name: Test concurrent JSONL appends and detached leak handling
         run: |
