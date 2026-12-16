@@ -125,7 +125,7 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
 }
 
 _copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flattened name
-    local to="$1" p="$2" flat dest n=1 origin
+    local to="$1" p="$2" flat dest n=1 origin entry
     # The map records the full origin, not the path _backup screened: a working
     # directory whose ancestors look like a credential must not land in it.
     case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" || return 1 ;; esac
@@ -141,11 +141,15 @@ _copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flatte
     flat=$(printf '%s' "$p" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | tail -c 80)
     dest="$FLAT/$n-$flat"
     while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$FLAT/$n-$flat"; done
-    timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || { rm -rf -- "$dest"; return 1; }
+    # One record per line: the origin escapes \ as \\, TAB as \t and newline as \n
+    # (a directory name may hold either), so every path maps back exactly.
+    entry="${origin//\\/\\\\}"; entry="${entry//$'\t'/\\t}"; entry="${entry//$'\n'/\\n}"
+    # Cleanup is bounded like the copy: this runs before the tool call.
+    timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || { timeout 5 rm -rf -- "$dest" 2>/dev/null; return 1; }
     # A copy is only a backup with its map entry: the name alone cannot restore
     # the path. If the entry cannot be written, drop the copy and report failure.
-    if ! printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$BK_DIR/flattened.tsv" 2>/dev/null; then
-        rm -rf -- "$dest"
+    if ! printf '%s\t%s\n' "${dest##*/}" "$entry" >>"$BK_DIR/flattened.tsv" 2>/dev/null; then
+        timeout 5 rm -rf -- "$dest" 2>/dev/null
         hook_log "sanada_autobackup" "flattened map not written: copy dropped: $(credential_redact_text "$origin")"
         return 1
     fi

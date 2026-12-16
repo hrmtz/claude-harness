@@ -164,9 +164,14 @@ mkdir -p "$work/esc/d" "$work/esc/outside"
 ln -s ../.. "$work/esc/d/link"
 printf 'x\n' >"$work/esc/outside/x"
 bk=$(sanada "$work/esc" 'rm -rf d d/link/esc/outside/x')
-if [[ -n "$(find "$bk" -name x -not -path "$bk/auto_*" 2>/dev/null)" ]]; then
-    fail "sanada wrote outside BK_DIR through a copied symlink"
-elif [[ -z "$(find "$bk"/auto_* -name '*x' 2>/dev/null)" ]]; then
+# A copy that followed the link lands inside the run dir too (tree/d/link is
+# ../..), so require the one copy of x to be the flattened one, with its map row.
+run=$(ls -d "$bk"/auto_* 2>/dev/null | head -1)
+xs=$(find "$bk" -name '*x' -type f 2>/dev/null)
+if [[ -n "$(printf '%s\n' "$xs" | grep -v "^$run/flattened/" | grep .)" ]]; then
+    fail "sanada wrote a copy through a copied symlink: $xs"
+elif [[ "$(printf '%s\n' "$xs" | grep -c .)" != 1 ]] \
+     || ! grep -q "^${xs##*/}	.*/esc/d/link/esc/outside/x\$" "$run/flattened.tsv" 2>/dev/null; then
     fail "sanada skipped the target behind a copied symlink"
 else
     pass "sanada keeps a copy behind a copied symlink inside BK_DIR"
@@ -226,6 +231,22 @@ elif [[ -n "$(ls -A "$bk"/auto_*/flattened 2>/dev/null)" ]]; then
     fail "sanada kept a flattened copy without its map entry"
 else
     pass "sanada screens the absolute origin before the flattened map"
+fi
+
+# Map records stay one per line whatever the origin holds: TAB, newline and
+# backslash are escaped (\t, \n, \\) so the origin can be restored exactly.
+odd="$work/odd"$'\t'"tab"$'\n'"nl\\bs"
+mkdir -p "$odd/d"
+ln -s .. "$odd/d/link"
+printf 'odd\n' >"$odd/f"
+bk=$(sanada "$odd" 'rm -rf d d/link/f')
+want="$(cd "$odd" && pwd -P)/d/link/f"
+want="${want//\\/\\\\}"; want="${want//$'\t'/\\t}"; want="${want//$'\n'/\\n}"
+if [[ "$(cat "$bk"/auto_*/flattened.tsv 2>/dev/null | wc -l | tr -d ' ')" != 1 ]] \
+   || [[ "$(cut -f2- "$bk"/auto_*/flattened.tsv 2>/dev/null)" != "$want" ]]; then
+    fail "sanada map record for an origin with TAB/newline/backslash: $(cat "$bk"/auto_*/flattened.tsv 2>/dev/null)"
+else
+    pass "sanada escapes TAB, newline and backslash in the map"
 fi
 
 # A flattened name must fit one path component even behind a 255-byte name.
