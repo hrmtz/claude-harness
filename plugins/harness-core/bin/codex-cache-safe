@@ -122,6 +122,16 @@ save_inventory_snapshot() {
   mv -f "$stage" "$INVENTORY_SNAPSHOT"
 }
 
+# bash 3.2 (macOS /bin/bash) has no `exec {var}>` allocation. Pick the lowest fd
+# from 9 that this process has not opened, so a caller's fd (for example
+# `codex exec -o /dev/fd/9`) is inherited untouched. The probe runs in a
+# subshell, whose open fds include all of ours, so its free fd is free here too.
+free_fd() {
+  local fd=9
+  while [[ -e "/dev/fd/$fd" ]]; do fd=$((fd + 1)); done
+  printf '%s\n' "$fd"
+}
+
 lock_generation() {
   flock -x -w 30 "$1" || die "could not acquire plugin generation lock within 30s"
 }
@@ -134,7 +144,7 @@ read_inventory() (
   # Expand now: bash 3.2 runs a subshell's EXIT trap after `local` is gone.
   trap "rm -f -- $(printf '%q' "$output")" EXIT
   {
-    bash "$INVENTORY_READER" "$REAL_CODEX" 9>&- >"$output"
+    eval 'bash "$INVENTORY_READER" "$REAL_CODEX" '"$lock_fd"'>&- >"$output"'
   } 2>/dev/null || rc=$?
   case "$rc" in
     0) cat "$output" ;;
@@ -152,9 +162,9 @@ cache_preflight() {
   [[ -x "$REAL_CODEX" ]] || die "real Codex binary not found at $REAL_CODEX"
 
   mkdir -p "$CODEX_STATE_HOME/plugins/cache"
-  # Fixed fd: macOS /bin/bash 3.2 has no {var}> automatic fd allocation.
-  local lock_fd=9
-  exec 9>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
+  local lock_fd
+  lock_fd="$(free_fd)"
+  eval 'exec '"$lock_fd"'>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"'
   lock_generation "$lock_fd"
 
   # Publish the live source versions from the last validated inventory before
@@ -282,7 +292,7 @@ cache_preflight() {
 
   save_inventory_snapshot "$inventory"
   flock -u "$lock_fd"
-  exec 9>&-
+  eval 'exec '"$lock_fd"'>&-'
 }
 
 # Read-only/maintenance commands do not start a hook-bearing session.
@@ -296,8 +306,8 @@ if [[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-retention_lock_fd=9
-exec 9>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
+retention_lock_fd="$(free_fd)"
+eval 'exec '"$retention_lock_fd"'>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"'
 lock_generation "$retention_lock_fd"
 if [[ "${1:-}" == "plugin" && "${2:-}" != "help" ]]; then
   # The descriptor remains open across exec, so competing launcher mutations
@@ -305,5 +315,5 @@ if [[ "${1:-}" == "plugin" && "${2:-}" != "help" ]]; then
   exec "$REAL_CODEX" "$@"
 fi
 flock -u "$retention_lock_fd"
-exec 9>&-
+eval 'exec '"$retention_lock_fd"'>&-'
 exec "$REAL_CODEX" "$@"

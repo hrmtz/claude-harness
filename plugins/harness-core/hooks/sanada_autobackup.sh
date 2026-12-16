@@ -63,7 +63,8 @@ _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on err
         timeout "$1" du -sb -- "$2" 2>/dev/null | cut -f1
     else          # BSD du has no -b. -A is the apparent (logical) size like -b; a sparse or
                   # compressed file allocates fewer blocks and would slip past the caps.
-        timeout "$1" du -Ask -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
+                  # -l counts each hard link: BSD cp -a copies every link as a file.
+        timeout "$1" du -Alsk -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
     fi
 }
 
@@ -75,7 +76,9 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
         # BSD cp has no --parents. `..` is already rejected, so $p stays under BK_DIR.
         # Copy into the parent, not onto $BK_DIR/$p: when an earlier target in this
         # run already created $BK_DIR/$p, cp would nest the tree one level deeper.
-        rc=1; rel="${p%/}"
+        # Strip every trailing slash: BSD cp copies the contents of `dir/`, not dir.
+        rc=1; rel="$p"
+        while [ "${rel%/}" != "$rel" ]; do rel="${rel%/}"; done
         if [ -n "$rel" ]; then
             parent="$BK_DIR/$(dirname -- "$rel")"
             mkdir -p -- "$parent" 2>/dev/null \
@@ -232,7 +235,7 @@ while IFS= read -r seg; do
                               i=0; bk="'"$BK_DIR"'"; cap='"$TOTAL_CAP"'; mx='"$MAX_BYTES"'; gnu='"$_DU_GNU"'
                               git stash list --format=%gd 2>/dev/null | while read s; do
                                 if [ "$gnu" = 1 ]; then used=$(du -sb "$bk" 2>/dev/null | cut -f1)
-                                else used=$(du -Ask "$bk" 2>/dev/null | awk "{print \$1 * 1024}"); fi
+                                else used=$(du -Alsk "$bk" 2>/dev/null | awk "{print \$1 * 1024}"); fi
                                 used=${used:-0}
                                 rem=$((cap - used)); [ "$rem" -le 0 ] && break
                                 [ "$rem" -gt "$mx" ] && rem="$mx"

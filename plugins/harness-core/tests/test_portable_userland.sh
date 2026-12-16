@@ -120,6 +120,28 @@ else
     pass "sanada measures the logical size of a sparse dir"
 fi
 
+mkdir -p "$work/linked"
+dd if=/dev/zero of="$work/linked/a" bs=1048576 count=30 2>/dev/null
+ln "$work/linked/a" "$work/linked/b"  # 30 MiB on disk once, 60 MiB once copied
+bk=$(sanada "$work" 'rm -rf linked')
+if [[ "$(wc -c <"$work/linked/a" | tr -d ' ')" != 31457280 ]]; then
+    fail "could not create the hard-linked fixture"
+elif [[ -n "$(find "$bk" -name a 2>/dev/null)" ]]; then
+    fail "sanada copied a hard-linked dir past the 50 MiB cap"
+else
+    pass "sanada counts each hard link toward the cap"
+fi
+rm -rf "$work/linked"
+
+mkdir -p "$work/slashed/sub"
+printf 's\n' >"$work/slashed/sub/f"
+bk=$(sanada "$work" 'rm -rf slashed//')
+if [[ -f "$(echo "$bk"/auto_*/slashed/sub/f)" ]]; then
+    pass "sanada keeps the dir itself for a target with trailing slashes"
+else
+    fail "sanada lost the dir level for slashed//: $(cd "$bk" 2>/dev/null && find . -type f | tr '\n' ' ')"
+fi
+
 # A host with Homebrew's gtimeout but no `timeout` must still back up: the
 # credential scan runs under `timeout` and fails closed without it.
 notimeout="$FIXTURE/no-timeout-bin"
@@ -143,7 +165,31 @@ else
     fail "sanada skipped the backup with only gtimeout on PATH"
 fi
 
-# --- 6. lib.sh reverse_lines (tac is GNU-only) -------------------------------
+# --- 6. codex-cache-safe leaves the caller's fds alone -----------------------
+# The generation lock used to take fd 9 by number; a caller passing fd 9 (for
+# example `codex exec -o /dev/fd/9`) lost it.
+chome="$FIXTURE/codex-home"
+mkdir -p "$chome/.codex/plugins"
+printf '[]\n' >"$chome/.codex/plugins/harness-local-inventory.json"
+cat >"$FIXTURE/fake-codex" <<'FAKE'
+#!/bin/bash
+case "$*" in
+  'plugin marketplace list --json') echo '{"marketplaces":[]}' ;;
+  'plugin list --json'*) echo '{"installed":[]}' ;;
+  'exec write-fd9') echo through-fd9 >&9 ;;
+esac
+FAKE
+chmod +x "$FIXTURE/fake-codex"
+HOME="$chome" CODEX_REAL_BIN="$FIXTURE/fake-codex" \
+    "$ROOT/plugins/harness-core/bin/codex-cache-safe" exec write-fd9 \
+    9>"$FIXTURE/fd9.out" >/dev/null 2>"$FIXTURE/fd9.err"
+if [[ "$(cat "$FIXTURE/fd9.out" 2>/dev/null)" == through-fd9 ]]; then
+    pass "codex-cache-safe passes the caller's fd 9 through"
+else
+    fail "codex-cache-safe clobbered fd 9: $(head -c 200 "$FIXTURE/fd9.err")"
+fi
+
+# --- 7. lib.sh reverse_lines (tac is GNU-only) -------------------------------
 printf '1\n2\n3\n' >"$FIXTURE/lines"
 got=$(bash -c 'source "$1/lib.sh"; reverse_lines "$2" | tr "\n" " "' _ "$CORE" "$FIXTURE/lines")
 [[ "$got" == "3 2 1 " ]] && pass "reverse_lines reverses" || fail "reverse_lines gave [$got]"
