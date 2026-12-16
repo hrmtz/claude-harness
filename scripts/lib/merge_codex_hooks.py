@@ -12,7 +12,8 @@ from pathlib import Path
 
 BEGIN = "# BEGIN claude-harness managed hooks"
 END = "# END claude-harness managed hooks"
-HEADER = re.compile(r"(?m)^\s*(\[\[?[^\n]+\]\]?)\s*$")
+# A table or array-table header, optionally followed by a TOML comment.
+HEADER = re.compile(r"(?m)^\s*(\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\])\s*(?:#.*)?$")
 PARENT = re.compile(r"^\[\[hooks\.([^.\]]+)\]\]$")
 CHILD = re.compile(r"^\[\[hooks\.([^.\]]+)\.hooks\]\]$")
 # A one-line basic string, optionally followed by a TOML comment.
@@ -27,8 +28,11 @@ MATCHER = re.compile(r'^\s*matcher\s*=\s*"((?:[^"\\\n]|\\.)*)"\s*(?:#.*)?$', re.
 
 def _template_regex(command: str) -> re.Pattern[str]:
     pattern = re.escape(command)
-    pattern = pattern.replace(re.escape("${ROOT}"), r"/\S+")
-    pattern = pattern.replace(re.escape("${HIPPOCAMPUS}"), r"(?P<hc>\S+)")
+    # The installer wrote resolved paths, so only literal path characters count:
+    # `/opt/$CHECKOUT/...` or a quoted or substituted path is the user's own.
+    literal = r"/[A-Za-z0-9._/@+~-]+"
+    pattern = pattern.replace(re.escape("${ROOT}"), literal)
+    pattern = pattern.replace(re.escape("${HIPPOCAMPUS}"), f"(?P<hc>{literal})")
     return re.compile(f"^{pattern}$")
 
 
@@ -200,7 +204,9 @@ def classify_unmarked(content: str) -> tuple[set[tuple[str, str, str]], list[str
     home = os.environ.get("HOME", os.path.expanduser("~"))
     owned: set[tuple[str, str, str]] = set()
     review: list[str] = []
+    seen: dict[str, int] = {}
     for event, matcher, command in _hook_entries(tomllib.loads(outside)):
+        seen[event] = seen.get(event, 0) + 1
         key = (event, matcher or "", command)
         for known_event, known_matcher, regex in known:
             if (known_event, known_matcher) != key[:2]:
@@ -214,7 +220,9 @@ def classify_unmarked(content: str) -> tuple[set[tuple[str, str, str]], list[str
                 break
         else:
             if HARNESS_LOOKING.search(command):
-                review.append(command)
+                # Name the entry, not its command: arguments can carry secrets.
+                where = f"hooks.{event} entry {seen[event]}"
+                review.append(f"{where} (matcher {matcher!r})" if matcher else where)
     return owned, review
 
 
@@ -237,12 +245,12 @@ def _without(data: dict, owned: set[tuple[str, str, str]]) -> dict:
                 continue  # every child was ours: the parent table goes too
             group["hooks"] = kept
             kept_groups.append(group)
-        if kept_groups:
-            hooks[event] = kept_groups
+        if kept_groups or len(kept_groups) == len(groups):
+            hooks[event] = kept_groups  # an event that was already empty stays
         else:
             del hooks[event]
-    if "hooks" in result and not result["hooks"]:
-        del result["hooks"]
+    if "hooks" in result and not result["hooks"] and data.get("hooks"):
+        del result["hooks"]  # only when removing our tables emptied it
     return result
 
 

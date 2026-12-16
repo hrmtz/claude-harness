@@ -158,7 +158,10 @@ command = "{other_companion}"
 """
         cleaned, removed, review = self.remove(original)
         self.assertEqual((cleaned, removed), (original, 0))
-        self.assertEqual(sorted(review), sorted([custom, other_matcher, other_companion]))
+        self.assertEqual(review, ["hooks.PreToolUse entry 1 (matcher 'Bash')",
+                                  "hooks.PreToolUse entry 2 (matcher 'Grep')",
+                                  "hooks.SessionStart entry 1"])
+        self.assertFalse(any("bash " in line for line in review))  # never the command
 
     def test_same_command_under_another_matcher_survives(self):
         command = "bash /repo/plugins/harness-core/hooks/bash_command_guard.sh"
@@ -173,7 +176,7 @@ matcher = "Grep"
 command = "{command}"
 """
         cleaned, removed, review = self.remove(original)
-        self.assertEqual((removed, review), (1, [command]))
+        self.assertEqual((removed, review), (1, ["hooks.PreToolUse entry 2 (matcher 'Grep')"]))
         self.assertEqual(tomllib.loads(cleaned)["hooks"]["PreToolUse"],
                          [{"matcher": "Grep", "hooks": [{"command": command}]}])
 
@@ -181,7 +184,8 @@ command = "{command}"
         # fat_output_advisor.sh is a harness hook the Codex overlay never wired.
         command = "bash /repo/plugins/harness-core/hooks/fat_output_advisor.sh"
         original = f'[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\ncommand = "{command}"\n'
-        self.assertEqual(self.remove(original), (original, 0, [command]))
+        self.assertEqual(self.remove(original),
+                         (original, 0, ["hooks.PreToolUse entry 1 (matcher 'Bash')"]))
 
     def test_without_tomllib_marker_block_still_goes(self):
         # Python 3.10: the marked block needs no parser, so it is still removed.
@@ -202,6 +206,24 @@ command = "{command}"
                     'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"  # mine now\n')
         cleaned, removed, review = self.remove(original)
         self.assertEqual((cleaned, removed, review), ('model = "gpt-5"\n', 1, []))
+
+    def test_shell_expanded_root_is_the_users(self):
+        # The installer wrote resolved paths; a variable in the path is not its.
+        original = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /opt/$CHECKOUT/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
+        self.assertEqual(self.remove(original), (original, 0, ["hooks.Stop entry 1"]))
+
+    def test_commented_header_is_removed(self):
+        original = ('model = "gpt-5"\n[[hooks.Stop]] # legacy\n[[hooks.Stop.hooks]]   # me\n'
+                    'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
+        self.assertEqual(self.remove(original), ('model = "gpt-5"\n', 1, []))
+
+    def test_unrelated_empty_event_is_kept(self):
+        original = ('[hooks]\nSessionStart = []\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
+        cleaned, removed, _ = self.remove(original)
+        self.assertEqual(removed, 1)
+        self.assertEqual(tomllib.loads(cleaned), {"hooks": {"SessionStart": []}})
 
     def test_configured_companion_root_is_owned(self):
         original = (

@@ -73,22 +73,39 @@ def tool_output(payload: dict) -> str:
     return "\n".join(parts)
 
 
-# git push reports each ref it changed: " * [new branch]  main -> main" or
-# "   1a2b3c4..5d6e7f8  main -> main" ("+ a...b" when forced). "[up to date]",
-# "[rejected]" and "! " lines change nothing.
+# git push names the destination ("To <url>") and reports each ref it changed,
+# human-readable: " * [new branch]  main -> main", "   1a2b3c4..5d6e7f8  main -> main"
+# ("+ a...b" when forced), or with --porcelain: "*\tmain:refs/heads/main\t[new branch]",
+# " \trefs/heads/main:refs/heads/main\ta..b". "[up to date]", "[rejected]" and
+# "!" lines change nothing.
+PUSH_TO = re.compile(r"^To (\S+)\s*$", re.MULTILINE)
 PUSH_UPDATE = re.compile(
     r"^\s*[ +*]?\s*(?:\[new branch\]|[0-9a-f]{4,}\.\.\.?(?P<new>[0-9a-f]{4,}))"
-    r"\s+\S+\s+->\s+(?:refs/heads/)?(?P<dst>\S+)\s*(?:\(forced update\))?\s*$",
+    r"\s+(?P<src>\S+)\s+->\s+(?:refs/heads/)?(?P<dst>\S+)\s*(?:\(forced update\))?\s*$",
+    re.MULTILINE,
+)
+PORCELAIN_UPDATE = re.compile(
+    r"^[ +*]\t(?P<src>[^:\t]+):refs/heads/(?P<dst>[^\t]+)\t"
+    r"(?:\[new branch\]|[0-9a-f]{4,}\.\.\.?(?P<new>[0-9a-f]{4,}))",
     re.MULTILINE,
 )
 
 
-def pushed_update(output: str, ref: str) -> tuple[bool, str]:
-    """(push updated <ref>, new short SHA or "" for a new branch)."""
-    for match in PUSH_UPDATE.finditer(output):
-        if match.group("dst") == ref:
-            return True, match.group("new") or ""
-    return False, ""
+def _anonymized(url: str) -> str:
+    """git prints push URLs without userinfo; compare them the same way."""
+    return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url.rstrip("/"))
+
+
+def pushed_update(output: str, ref: str, push_url: str) -> tuple[str, str] | None:
+    """(source ref, new short SHA or "") for the update of <ref> at push_url, if any."""
+    destinations = PUSH_TO.findall(output)
+    if [_anonymized(d) for d in destinations] != [_anonymized(push_url)]:
+        return None  # pushed somewhere else, or to several remotes
+    for regex in (PUSH_UPDATE, PORCELAIN_UPDATE):
+        for match in regex.finditer(output):
+            if match.group("dst") == ref:
+                return match.group("src"), match.group("new") or ""
+    return None
 
 
 def is_dry_run(cmd: str) -> bool:
@@ -205,13 +222,7 @@ def main() -> int:
         return 0
 
     ref = "main" if branch == "main" or "main" in cmd else branch
-    # Only a push that really moved <ref> on the remote releases. The ref-update
-    # line in its output says so; a dry run, a push of another branch, a
-    # rejected or up-to-date push, or a quiet push (no output) does not.
     if is_dry_run(cmd):
-        return 0
-    updated, new_short = pushed_update(tool_output(payload), ref)
-    if not updated:
         return 0
     # Release what the push left on the remote, not HEAD: `git push origin main`
     # from a feature checkout must not tag the feature commit. Ask the push
@@ -220,14 +231,24 @@ def main() -> int:
     # reads the fetch URL, which remote.origin.pushurl can point elsewhere.
     try:
         push_url = run(["git", "remote", "get-url", "--push", "origin"], cwd=root).stdout.splitlines()[0]
-        listed = run(["git", "ls-remote", "--", push_url, f"refs/heads/{ref}"], cwd=root).stdout.split()
     except (subprocess.CalledProcessError, IndexError):
         return 0
-    target = listed[0] if listed else ""
-    if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", target):
+    # Only a push that really moved <ref> at origin's push URL releases, and only
+    # the commit it pushed. Its output names both the destination and the source
+    # ref; a dry run, another remote or branch, a rejected or up-to-date push, or
+    # a quiet push (no output) does not qualify.
+    update = pushed_update(tool_output(payload), ref, push_url)
+    if update is None:
         return 0
-    if new_short and not target.startswith(new_short):
-        return 0  # the remote has moved on since this push
+    source, new_short = update
+    try:
+        target = run(["git", "rev-parse", "--verify", f"{source}^{{commit}}"], cwd=root).stdout.strip()
+        listed = run(["git", "ls-remote", "--", push_url, f"refs/heads/{ref}"], cwd=root).stdout.split()
+    except subprocess.CalledProcessError:
+        return 0
+    # The remote must still hold exactly that commit (no later push in between).
+    if not listed or listed[0] != target or (new_short and not target.startswith(new_short)):
+        return 0
     # The pushed commit came from this repository, so it must exist locally.
     if run(["git", "cat-file", "-e", f"{target}^{{commit}}"], cwd=root, check=False).returncode:
         return 0

@@ -154,20 +154,49 @@ class TestVersioningAutorun(unittest.TestCase):
     def test_push_that_did_not_update_main_noops(self):
         repo = self.make_repo("feat: add release automation")
         tip = self.git(repo, "rev-parse", "HEAD")
+        to = f"To {self.tmp / 'origin.git'}"
         cases = {
             "dry run": ("git push --dry-run origin main", self.push_output),
             "short dry run": ("git push -n origin main", self.push_output),
             "other branch from main": ("git push origin feature",
-                                       f"   {tip[:7]}..{tip[:7]}  feature -> feature"),
+                                       f"{to}\n * [new branch]      feature -> feature"),
             "up to date": ("git push origin main", "Everything up-to-date"),
-            "rejected": ("git push origin main", " ! [rejected]        main -> main (fetch first)"),
+            "rejected": ("git push origin main", f"{to}\n ! [rejected]        main -> main (fetch first)"),
             "quiet": ("git push -q origin main", ""),
-            "remote moved on": ("git push origin main", "   1111111..2222222  main -> main"),
+            "no destination line": ("git push origin main", f" * [new branch]      main -> main"),
+            "another remote": ("git push backup main",
+                               f"To /elsewhere/backup.git\n * [new branch]      main -> main"),
+            "other sha": ("git push origin main", f"{to}\n   1111111..2222222  main -> main"),
         }
         for name, (command, output) in cases.items():
             with self.subTest(name):
                 result = self.run_hook(repo, command=command, output=output)
                 self.assertNotIn("bump after push", result.stderr)
+        self.assertIn(f"at {tip[:12]}", self.run_hook(repo).stderr)  # the real output still works
+
+    def test_remote_advanced_after_new_branch_push_noops(self):
+        # "[new branch]" names no SHA: the remote tip must equal the local source.
+        repo = self.make_repo("feat: add release automation")
+        other = self.tmp / "other"
+        subprocess.run(["git", "clone", "-q", str(self.tmp / "origin.git"), str(other)], check=True)
+        (other / "o.txt").write_text("o\n")
+        for args in (["add", "o.txt"], ["-c", "user.email=o@example.invalid", "-c", "user.name=O",
+                                         "commit", "-q", "-m", "feat: someone else"], ["push", "-q"]):
+            subprocess.run(["git", *args], cwd=other, check=True, capture_output=True)
+        result = self.run_hook(repo)
+        self.assertNotIn("bump after push", result.stderr)
+
+    def test_porcelain_push_output_releases(self):
+        repo = self.make_repo("feat: add release automation")
+        (repo / "p.txt").write_text("p\n")
+        self.git(repo, "add", "p.txt")
+        self.git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: porcelain")
+        out = subprocess.run(["git", "push", "--porcelain", "origin", "main"], cwd=repo,
+                             check=True, capture_output=True, text=True)
+        pushed = self.git(repo, "rev-parse", "HEAD")
+        result = self.run_hook(repo, command="git push --porcelain origin main",
+                               output=out.stdout + out.stderr)
+        self.assertIn(f"at {pushed[:12]}", result.stderr)
 
     def test_codex_plugin_host_without_chassis_runs(self):
         repo = self.make_repo("feat: add release automation")
