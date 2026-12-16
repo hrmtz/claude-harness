@@ -78,7 +78,10 @@ bash /absolute/path/to/claude-harness/uninstall-codex-hooks.sh
 bash /absolute/path/to/claude-harness/plugins/harness-magi-codex/uninstall-codex-skills.sh
 ```
 
-The hook uninstaller takes a Sanada backup and preserves third-party hooks,
+An unmarked hook is removed only when its whole command and its event/matcher
+match a registration the old installer wrote; a hook that merely calls a
+harness script is left in place and printed for you to check. The hook
+uninstaller takes a Sanada backup and preserves third-party hooks,
 `[hooks.state]`, profiles, and all non-harness config. It refuses ambiguous or
 duplicate managed markers. The Magi command removes only legacy skill links or
 copies carrying its ownership marker; native plugin skills remain in the plugin

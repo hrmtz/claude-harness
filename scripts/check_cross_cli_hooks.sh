@@ -81,11 +81,14 @@ try:
     spec.loader.exec_module(module)
     content = config_path.read_text()
     marked = module.BEGIN in content or module.END in content
-    unmarked = [] if marked else module.unmarked_harness_commands(content)
+    owned, review = ([], []) if marked else module.classify_unmarked(content)
 except Exception as exc:  # report, do not disguise as drift
     print(f"error: cannot inspect {config_path}: {exc}", file=sys.stderr)
     sys.exit(2)
-sys.exit(1 if marked or unmarked else 0)
+for command in review:
+    print(f"warn: {config_path}: hook runs a harness script but is not a known "
+          f"installer registration; check it by hand: {command}")
+sys.exit(1 if marked or owned else 0)
 PYEOF
         case $? in
             0) ;;

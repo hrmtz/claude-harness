@@ -172,13 +172,18 @@ def main() -> int:
 
     ref = "main" if branch == "main" or "main" in cmd else branch
     # Release what the remote now holds, not HEAD: `git push origin main` from a
-    # feature checkout must not tag the feature commit. A successful push
-    # updates the remote-tracking ref to exactly the pushed commit.
+    # feature checkout must not tag the feature commit. Ask the remote for the
+    # branch tip; refs/remotes/origin/<ref> can be absent or stale when
+    # remote.origin.fetch does not track that branch.
     try:
-        target = run(
-            ["git", "rev-parse", "--verify", f"refs/remotes/origin/{ref}^{{commit}}"], cwd=root
-        ).stdout.strip()
+        listed = run(["git", "ls-remote", "origin", f"refs/heads/{ref}"], cwd=root).stdout.split()
     except subprocess.CalledProcessError:
+        return 0
+    target = listed[0] if listed else ""
+    if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", target):
+        return 0
+    # The pushed commit came from this repository, so it must exist locally.
+    if run(["git", "cat-file", "-e", f"{target}^{{commit}}"], cwd=root, check=False).returncode:
         return 0
     try:
         last_tag = run(["git", "describe", "--tags", "--abbrev=0", target], cwd=root).stdout.strip()

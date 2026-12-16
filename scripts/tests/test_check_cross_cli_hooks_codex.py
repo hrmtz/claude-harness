@@ -74,6 +74,16 @@ class CodexLegacyBlockCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("uninstall-codex-hooks.sh", result.stderr)
 
+    def test_unknown_harness_hook_warns_without_drift(self):
+        # A user's own hook that calls a harness script is not the installer's.
+        result = self.run_check(
+            "[[hooks.Stop]]\n"
+            "[[hooks.Stop.hooks]]\n"
+            'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh; say done"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not a known installer registration", result.stdout)
+
     def test_unbalanced_marker_is_drift(self):
         result = self.run_check(f'model = "gpt-5"\n{BEGIN}\n')
         self.assertEqual(result.returncode, 1)

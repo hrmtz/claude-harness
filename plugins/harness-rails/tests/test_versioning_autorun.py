@@ -119,6 +119,17 @@ class TestVersioningAutorun(unittest.TestCase):
         self.assertEqual(self.git(repo, "rev-parse", "v1.1.0^{commit}"), pushed)
         self.assertEqual(self.git(self.tmp / "origin.git", "rev-parse", "v1.1.0^{commit}"), pushed)
 
+    def test_narrow_fetch_refspec_still_finds_pushed_main(self):
+        # remote.origin.fetch tracking another branch leaves origin/main stale.
+        repo = self.make_repo("feat: add release automation")
+        self.git(repo, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other")
+        stale = self.git(repo, "rev-parse", "HEAD~1")
+        self.git(repo, "update-ref", "refs/remotes/origin/main", stale)
+        pushed = self.git(repo, "ls-remote", "origin", "refs/heads/main").split()[0]
+        result = self.run_hook(repo)
+        self.assertIn(f"at {pushed[:12]}", result.stderr)
+        self.assertIn("v1.1.0", result.stderr)
+
     def test_codex_plugin_host_without_chassis_runs(self):
         repo = self.make_repo("feat: add release automation")
         result = self.run_hook(repo, PLUGIN_ROOT=str(HERE.parent))

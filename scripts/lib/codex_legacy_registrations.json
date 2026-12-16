@@ -1,0 +1,235 @@
+{
+  "_comment": "Frozen: every (event, matcher, script) any install-codex-hooks.sh (1e94a08..2714492) could register, from each plugins/*/hooks/hooks.json in that range plus the overlay externals (which had no matcher). The installer is retired, so this list never grows. merge_codex_hooks.py removes an unmarked hook only when it matches one of these exactly.",
+  "registrations": [
+    {
+      "event": "PostToolUse",
+      "matcher": "",
+      "script": "harness-rails/hooks/versioning_autorun.py"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Agent|Task|Bash",
+      "script": "harness-core/hooks/fabricated_user_turn_guard.py"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/credential_value_scrub.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "script": "harness-formation/hooks/pr_receipt.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "script": "harness-rails/hooks/self_check_reminder.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "script": "harness-rails/hooks/vastai_create_followup_check.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash|Read|Edit|Write|Task|Agent|WebFetch|mcp__.*",
+      "script": "harness-core/hooks/credential_scrub.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash|Read|Edit|Write|Task|WebFetch|mcp__.*",
+      "script": "harness-core/hooks/credential_scrub.sh"
+    },
+    {
+      "event": "PostToolUseFailure",
+      "matcher": "Agent|Task|Bash",
+      "script": "harness-core/hooks/fabricated_user_turn_guard.py"
+    },
+    {
+      "event": "PostToolUseFailure",
+      "matcher": "Bash",
+      "script": "harness-formation/hooks/pr_receipt.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Agent|Task|Bash",
+      "script": "harness-core/hooks/fabricated_user_turn_guard.py"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/bash_command_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/branch_policy_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/fat_output_advisor.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/long_task_advisor.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/pg_rotation_propagation_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-core/hooks/sanada_autobackup.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-rails/hooks/phase_review_gate.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "script": "harness-rails/hooks/pipeline_preflight_gate.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Read",
+      "script": "harness-core/hooks/credential_file_read_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit",
+      "script": "harness-core/hooks/check_early_check_timer.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit",
+      "script": "harness-core/hooks/check_zsh_reserved_vars.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit",
+      "script": "harness-rails/hooks/ssh_fanout_canonical_check.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "script": "harness-core/hooks/check_early_check_timer.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "script": "harness-core/hooks/check_psycopg_placeholders.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "script": "harness-core/hooks/check_zsh_reserved_vars.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "script": "harness-rails/hooks/ssh_fanout_canonical_check.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "mcp__.*__(read_file|read_text_file|get_file)$",
+      "script": "harness-core/hooks/credential_file_read_guard.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/codex_hippocampus_session_start.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/codex_tmux_self_name.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/ghost_inject.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/recent_topics_inject.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/temporal_anchor.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/tmux_hyperlink_guard.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-core/hooks/tmux_self_name.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "script": "harness-formation/hooks/mailbox_unread_advisor.sh"
+    },
+    {
+      "event": "Stop",
+      "matcher": "",
+      "script": "harness-core/hooks/fabricated_user_turn_advisor.py"
+    },
+    {
+      "event": "Stop",
+      "matcher": "",
+      "script": "harness-core/hooks/sr_depth_gate.py"
+    },
+    {
+      "event": "Stop",
+      "matcher": "",
+      "script": "harness-core/hooks/stall_autocontinue.sh"
+    },
+    {
+      "event": "Stop",
+      "matcher": "",
+      "script": "harness-magi-codex/hooks/magi_autorun_hook.sh"
+    },
+    {
+      "event": "SubagentStop",
+      "matcher": "",
+      "script": "harness-core/hooks/sr_depth_gate.py"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "script": "harness-core/hooks/admission_reminder.sh"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "script": "harness-core/hooks/code_review_suggest.sh"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "script": "harness-core/hooks/secret_delivery_prompt.py"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "script": "harness-formation/hooks/formation_suggest.sh"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "script": "harness-formation/hooks/mailbox_unread_advisor.sh"
+    }
+  ]
+}
