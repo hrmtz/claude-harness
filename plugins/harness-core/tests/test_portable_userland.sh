@@ -235,12 +235,12 @@ fi
 
 # Map records stay one per line whatever the origin holds: TAB, newline and
 # backslash are escaped (\t, \n, \\) so the origin can be restored exactly.
-odd="$work/odd"$'\t'"tab"$'\n'"nl\\bs"
+odd="$work/odd"$'\t'"tab"$'\n'"nl\\bs"$'\n'   # a trailing newline too
 mkdir -p "$odd/d"
 ln -s .. "$odd/d/link"
 printf 'odd\n' >"$odd/f"
 bk=$(sanada "$odd" 'rm -rf d d/link/f')
-want="$(cd "$odd" && pwd -P)/d/link/f"
+want=$(cd "$odd" && pwd -P && printf x); want="${want%x}"; want="${want%$'\n'}/d/link/f"
 want="${want//\\/\\\\}"; want="${want//$'\t'/\\t}"; want="${want//$'\n'/\\n}"
 if [[ "$(cat "$bk"/auto_*/flattened.tsv 2>/dev/null | wc -l | tr -d ' ')" != 1 ]] \
    || [[ "$(cut -f2- "$bk"/auto_*/flattened.tsv 2>/dev/null)" != "$want" ]]; then

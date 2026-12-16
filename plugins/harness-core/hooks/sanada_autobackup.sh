@@ -30,7 +30,8 @@ source "$(dirname "$0")/credential_patterns.sh"
 INPUT=$(cat); HOOK_INPUT="$INPUT"; export HOOK_INPUT
 CMD=$(parse_tool_command)
 [ -z "$CMD" ] && exit 0
-CWD=$(printf '%s' "$INPUT" | jq -r '.cwd // empty' 2>/dev/null)
+# A sentinel keeps a trailing newline of the directory name ($(...) drops it).
+CWD=$(printf '%s' "$INPUT" | jq -j '(.cwd // "") + "x"' 2>/dev/null); CWD="${CWD%x}"
 [ -n "$CWD" ] && cd "$CWD" 2>/dev/null
 
 BK_ROOT="$HOME/sanada_backup_persistent"
@@ -128,7 +129,14 @@ _copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flatte
     local to="$1" p="$2" flat dest n=1 origin entry
     # The map records the full origin, not the path _backup screened: a working
     # directory whose ancestors look like a credential must not land in it.
-    case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" || return 1 ;; esac
+    if [ "${p#/}" != "$p" ]; then
+        origin="$p"
+    else
+        # $(...) drops every trailing newline, and a directory name may end in
+        # one: read past a sentinel, then drop it and pwd's own newline only.
+        origin=$(pwd -P && printf x) || return 1
+        origin="${origin%x}"; origin="${origin%$'\n'}/$p"
+    fi
     if credential_label_has_shape "$origin"; then
         hook_log "sanada_autobackup" "credential-shaped origin: flattened backup suppressed: $(credential_redact_text "$origin")"
         return 1
