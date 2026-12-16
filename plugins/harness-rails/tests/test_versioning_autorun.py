@@ -130,6 +130,21 @@ class TestVersioningAutorun(unittest.TestCase):
         self.assertIn(f"at {pushed[:12]}", result.stderr)
         self.assertIn("v1.1.0", result.stderr)
 
+    def test_push_url_is_where_the_tip_is_read(self):
+        # remote.origin.pushurl differs from the fetch URL: the push went there.
+        repo = self.make_repo("feat: add release automation")
+        pushed_to = self.tmp / "push.git"
+        subprocess.run(["git", "init", "--bare", str(pushed_to)], check=True, capture_output=True)
+        self.git(repo, "config", "remote.origin.pushurl", str(pushed_to))
+        (repo / "more.txt").write_text("m\n")
+        self.git(repo, "add", "more.txt")
+        self.git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: only on push url")
+        self.git(repo, "push", "-q", "origin", "main")
+        pushed = self.git(repo, "rev-parse", "HEAD")
+        self.assertNotEqual(self.git(repo, "ls-remote", "origin", "refs/heads/main").split()[0], pushed)
+        result = self.run_hook(repo)
+        self.assertIn(f"at {pushed[:12]}", result.stderr)
+
     def test_codex_plugin_host_without_chassis_runs(self):
         repo = self.make_repo("feat: add release automation")
         result = self.run_hook(repo, PLUGIN_ROOT=str(HERE.parent))

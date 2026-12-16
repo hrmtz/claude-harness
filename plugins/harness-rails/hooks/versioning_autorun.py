@@ -171,13 +171,15 @@ def main() -> int:
         return 0
 
     ref = "main" if branch == "main" or "main" in cmd else branch
-    # Release what the remote now holds, not HEAD: `git push origin main` from a
-    # feature checkout must not tag the feature commit. Ask the remote for the
-    # branch tip; refs/remotes/origin/<ref> can be absent or stale when
-    # remote.origin.fetch does not track that branch.
+    # Release what the push left on the remote, not HEAD: `git push origin main`
+    # from a feature checkout must not tag the feature commit. Ask the push
+    # destination for the branch tip: refs/remotes/origin/<ref> can be absent or
+    # stale when remote.origin.fetch does not track it, and `git ls-remote origin`
+    # reads the fetch URL, which remote.origin.pushurl can point elsewhere.
     try:
-        listed = run(["git", "ls-remote", "origin", f"refs/heads/{ref}"], cwd=root).stdout.split()
-    except subprocess.CalledProcessError:
+        push_url = run(["git", "remote", "get-url", "--push", "origin"], cwd=root).stdout.splitlines()[0]
+        listed = run(["git", "ls-remote", "--", push_url, f"refs/heads/{ref}"], cwd=root).stdout.split()
+    except (subprocess.CalledProcessError, IndexError):
         return 0
     target = listed[0] if listed else ""
     if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", target):

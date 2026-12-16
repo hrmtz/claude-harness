@@ -16,26 +16,25 @@ HEADER = re.compile(r"(?m)^\s*(\[\[?[^\n]+\]\]?)\s*$")
 PARENT = re.compile(r"^\[\[hooks\.([^.\]]+)\]\]$")
 CHILD = re.compile(r"^\[\[hooks\.([^.\]]+)\.hooks\]\]$")
 COMMAND = re.compile(r'^\s*command\s*=\s*"(.*)"\s*$', re.MULTILINE)
-# The exact command shapes a pre-marker install-codex-hooks.sh rendered: a hook
-# script under <root>/plugins/harness-*/hooks/ run by bash or python3 (with the
-# overlay's fixed arguments), optionally with the #177 chassis stamp, and the
-# hippocampus companion adapter. Matching whole commands, not substrings, keeps
-# a user-written hook that merely calls a harness script out of scope.
-_STAMP = r"(?:export HARNESS_CHASSIS=codex; )?"
-LEGACY_SCRIPT = re.compile(
-    rf"^{_STAMP}(?:bash|python3) /\S+?/plugins/"
-    r"(?P<rel>harness-[a-z0-9-]+/hooks/[A-Za-z0-9_.-]+)"
-    r"(?: --hook)?(?: 2>/dev/null \|\| exit 0)?$"
-)
-LEGACY_COMPANION = re.compile(
-    rf"^{_STAMP}bash (?P<root>/\S+)/scripts/hooks/codex_session_start\.sh$"
-)
 LEGACY_REGISTRATIONS_PATH = Path(__file__).with_name("codex_legacy_registrations.json")
+# Anything that runs harness code but matches no known registration is reported.
+HARNESS_LOOKING = re.compile(
+    r"/plugins/harness-[a-z0-9-]+/hooks/|harness-hook|/scripts/hooks/codex_session_start\.sh"
+)
+MATCHER = re.compile(r'^\s*matcher\s*=\s*"(.*)"\s*$', re.MULTILINE)
 
 
-def _legacy_registrations() -> set[tuple[str, str, str]]:
+def _template_regex(command: str) -> re.Pattern[str]:
+    pattern = re.escape(command)
+    pattern = pattern.replace(re.escape("${ROOT}"), r"/\S+")
+    pattern = pattern.replace(re.escape("${HIPPOCAMPUS}"), r"(?P<hc>\S+)")
+    return re.compile(f"^{pattern}$")
+
+
+def _legacy_registrations() -> list[tuple[str, str, re.Pattern[str]]]:
     data = json.loads(LEGACY_REGISTRATIONS_PATH.read_text())
-    return {(r["event"], r["matcher"], r["script"]) for r in data["registrations"]}
+    return [(r["event"], r["matcher"], _template_regex(r["command"]))
+            for r in data["registrations"]]
 
 
 LEGACY_COMMENT = re.compile(
@@ -118,9 +117,14 @@ def remove_managed_block(content: str) -> tuple[str, bool]:
 def _migrate_legacy(content: str, owned_commands) -> str:
     """Remove only legacy leaf tables whose command is owned by this installer.
 
-    owned_commands is a set of exact commands or a predicate over a command.
+    owned_commands is a set of exact commands, or a predicate called with
+    (event, matcher, command) where matcher is "" when the parent has none.
     """
-    owns = owned_commands if callable(owned_commands) else owned_commands.__contains__
+    if callable(owned_commands):
+        owns = owned_commands
+    else:
+        owns = lambda _event, _matcher, command: command in owned_commands  # noqa: E731
+    matcher_of: dict[int, str] = {}
     sections = _sections(content)
     keep = [True] * len(sections)
     current_parent: dict[str, int] = {}
@@ -133,6 +137,8 @@ def _migrate_legacy(content: str, owned_commands) -> str:
         parent = PARENT.match(header)
         if parent:
             current_parent[parent.group(1)] = index
+            found = MATCHER.search(body)
+            matcher_of[index] = found.group(1) if found else ""
             continue
         child = CHILD.match(header)
         if not child:
@@ -140,7 +146,7 @@ def _migrate_legacy(content: str, owned_commands) -> str:
         event = child.group(1)
         parent_index = current_parent.get(event)
         command = COMMAND.search(body)
-        if command and owns(command.group(1)):
+        if command and owns(event, matcher_of.get(parent_index, ""), command.group(1)):
             keep[index] = False
             if parent_index is not None:
                 owned_removed.add(parent_index)
@@ -172,36 +178,41 @@ def _hook_entries(data: dict):
                     yield event, group.get("matcher"), hook.get("command", "")
 
 
-def classify_unmarked(content: str) -> tuple[set[str], list[str]]:
-    """Return (owned legacy commands, harness-looking commands left for review).
+def classify_unmarked(content: str) -> tuple[set[tuple[str, str, str]], list[str]]:
+    """Return (owned legacy (event, matcher, command)s, commands left for review).
 
     Only hooks outside the marker block are considered. A hook is owned only
-    when its whole command has the installer's shape and its (event, matcher,
-    script) is one the installer registered; anything else that runs a harness
-    script stays in place and is reported. Needs tomllib (Python 3.11+) to see
-    real tables rather than text inside strings.
+    when its event, matcher and whole command match a registration the old
+    installer wrote (codex_legacy_registrations.json); anything else that runs
+    harness code stays in place and is reported. Hooks are read by parsing TOML
+    (Python 3.11+), so table text inside a string is not a hook.
     """
-    import tomllib
-
+    tomllib = _tomllib()
     outside, _ = _remove_managed_blocks(content)
     known = _legacy_registrations()
     companion = _companion_root()
-    owned: set[str] = set()
+    home = os.environ.get("HOME", os.path.expanduser("~"))
+    owned: set[tuple[str, str, str]] = set()
     review: list[str] = []
     for event, matcher, command in _hook_entries(tomllib.loads(outside)):
-        script = LEGACY_SCRIPT.match(command)
-        if script and (event, matcher or "", script.group("rel")) in known:
-            owned.add(command)
-            continue
-        other = LEGACY_COMPANION.match(command)
-        if other and event == "SessionStart" and not matcher and other.group("root").rstrip("/") == companion:
-            owned.add(command)
-        elif other or re.search(r"/plugins/harness-[a-z0-9-]+/hooks/|harness-hook", command):
-            review.append(command)
+        key = (event, matcher or "", command)
+        for known_event, known_matcher, regex in known:
+            if (known_event, known_matcher) != key[:2]:
+                continue
+            match = regex.match(command)
+            if not match:
+                continue
+            root = match.groupdict().get("hc")
+            if root is None or root.replace("${HOME}", home).rstrip("/") == companion:
+                owned.add(key)
+                break
+        else:
+            if HARNESS_LOOKING.search(command):
+                review.append(command)
     return owned, review
 
 
-def _without(data: dict, owned: set[str]) -> dict:
+def _without(data: dict, owned: set[tuple[str, str, str]]) -> dict:
     """data with the owned hook commands removed, as the rewrite should leave it."""
     import copy
 
@@ -214,7 +225,8 @@ def _without(data: dict, owned: set[str]) -> dict:
         kept_groups = []
         for group in groups:
             entries = group.get("hooks", [])
-            kept = [h for h in entries if h.get("command") not in owned]
+            kept = [h for h in entries
+                    if (event, group.get("matcher") or "", h.get("command")) not in owned]
             if entries and not kept:
                 continue  # every child was ours: the parent table goes too
             group["hooks"] = kept
@@ -228,10 +240,19 @@ def _without(data: dict, owned: set[str]) -> dict:
     return result
 
 
+def _tomllib():
+    try:
+        import tomllib
+    except ImportError as exc:  # Python < 3.11
+        raise ValueError(
+            "needs Python 3.11+ (tomllib) to find legacy hooks outside the marker block"
+        ) from exc
+    return tomllib
+
+
 def _toml_basic_string(raw: str) -> str | None:
     """Decode the body of a one-line TOML basic string; None if it is not one."""
-    import tomllib
-
+    tomllib = _tomllib()
     try:
         return tomllib.loads(f'v = "{raw}"')["v"]
     except tomllib.TOMLDecodeError:
@@ -241,20 +262,22 @@ def _toml_basic_string(raw: str) -> str | None:
 def remove_legacy_hooks(content: str) -> tuple[str, int, list[str]]:
     """Remove the marker block and pre-marker harness hooks; keep other owners.
 
-    Returns (new content, number removed, companion commands left for review).
-    Without tomllib only the marker block is removed. The rewrite is checked
-    against the parsed original and refused if it would change anything else.
+    Returns (new content, number removed, commands left for review). The
+    rewrite is checked against the parsed original and refused (ValueError)
+    if it would change anything beyond the legacy hooks.
     """
+    tomllib = _tomllib()
     removed = 1 if managed_block(content) is not None else 0
     cleaned, _ = _remove_managed_blocks(content)
-    try:
-        import tomllib
-    except ImportError:
-        return (cleaned.rstrip("\n") + "\n" if removed else content), removed, []
     owned, review = classify_unmarked(content)
     if owned:
         expected = _without(tomllib.loads(cleaned), owned)
-        cleaned = _migrate_legacy(cleaned, lambda raw: _toml_basic_string(raw) in owned)
+        cleaned = _migrate_legacy(
+            cleaned,
+            lambda event, matcher, raw: (
+                event, _toml_basic_string(matcher) if matcher else "", _toml_basic_string(raw)
+            ) in owned,
+        )
         try:
             actual = tomllib.loads(cleaned)
         except tomllib.TOMLDecodeError as exc:

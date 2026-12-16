@@ -3,6 +3,7 @@
 import importlib.util
 import os
 import pathlib
+import sys
 import tomllib
 import unittest
 from unittest import mock
@@ -158,6 +159,34 @@ command = "{other_companion}"
         cleaned, removed, review = self.remove(original)
         self.assertEqual((cleaned, removed), (original, 0))
         self.assertEqual(sorted(review), sorted([custom, other_matcher, other_companion]))
+
+    def test_same_command_under_another_matcher_survives(self):
+        command = "bash /repo/plugins/harness-core/hooks/bash_command_guard.sh"
+        original = f"""[[hooks.PreToolUse]]
+matcher = "Bash"
+[[hooks.PreToolUse.hooks]]
+command = "{command}"
+
+[[hooks.PreToolUse]]
+matcher = "Grep"
+[[hooks.PreToolUse.hooks]]
+command = "{command}"
+"""
+        cleaned, removed, review = self.remove(original)
+        self.assertEqual((removed, review), (1, [command]))
+        self.assertEqual(tomllib.loads(cleaned)["hooks"]["PreToolUse"],
+                         [{"matcher": "Grep", "hooks": [{"command": command}]}])
+
+    def test_hook_the_installer_never_selected_is_kept(self):
+        # fat_output_advisor.sh is a harness hook the Codex overlay never wired.
+        command = "bash /repo/plugins/harness-core/hooks/fat_output_advisor.sh"
+        original = f'[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\ncommand = "{command}"\n'
+        self.assertEqual(self.remove(original), (original, 0, [command]))
+
+    def test_without_tomllib_refuses_instead_of_skipping(self):
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            with self.assertRaisesRegex(ValueError, "Python 3.11"):
+                MODULE.remove_legacy_hooks('model = "gpt-5"\n')
 
     def test_configured_companion_root_is_owned(self):
         original = (
