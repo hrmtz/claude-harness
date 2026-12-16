@@ -35,6 +35,12 @@ PATTERNS=()
 REMINDERS=()
 add_reminder() { PATTERNS+=("$1"); REMINDERS+=("$2"); }
 
+# A credential leak outranks every other rule: its rotate reminder must not be
+# lost to a generic match ("leak reported in incident 123").
+add_reminder '(リーク|leak|流出|クレデンシャル.*漏|credential.*leak|password.*expos|api.*key.*出)' \
+    '値が漏れていれば scrubber が自動 sanitize 済。残対応は rotate 検討のみ（手動 sed 不要）。
+早期発見できた、立て直せる。'
+
 add_reminder '(ちょうど書い|書いた直後|書いたばっか|書いた瞬間.*違反|memory 化した.*瞬間)' \
     'Hook / wrapper 化で structural rail に上げる.
 Memory 暗記より構造で押さえる方が確実。'
@@ -54,10 +60,6 @@ Just do it、ask 不要。'
 add_reminder '(GO で[?？]|どれで行く[?？]|どうする[?？]|どっち[?？])(.{0,150}.{0,150}A.{0,200}B.{0,200}C|.{0,200}.{0,200}\([1-9]\))' \
     '1 つ推奨で出す方が user 楽.
 「A 推奨、理由 X、A で進めていい?」が optimal。'
-
-add_reminder '(リーク|leak|流出|クレデンシャル.*漏|credential.*leak|password.*expos|api.*key.*出)' \
-    '値が漏れていれば scrubber が自動 sanitize 済。残対応は rotate 検討のみ（手動 sed 不要）。
-早期発見できた、立て直せる。'
 
 add_reminder '(沈黙|silent|broadcast.*忘|連絡.*ない.*\d+h)' \
     'Mailbox tail + 4-item broadcast (進捗 / 想定外 / 依存 / handoff).

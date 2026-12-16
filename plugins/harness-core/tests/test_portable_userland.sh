@@ -56,6 +56,9 @@ reminder_for() {
 [[ "$(reminder_for 'issue 化しとく？')" == "Autonomy-scope"* ]] \
     && pass "admission_reminder prefers autonomy over generic todo" \
     || fail "admission_reminder: generic todo rule won over autonomy"
+[[ "$(reminder_for 'Credential leak reported in incident 123')" == "値が漏れていれば"* ]] \
+    && pass "admission_reminder puts the leak rule before the incident rule" \
+    || fail "admission_reminder: the incident rule hid the credential-leak reminder"
 printf '%s' '{"prompt":"ordinary question with no keyword"}' | bash "$CORE/admission_reminder.sh" >/dev/null 2>"$FIXTURE/ar2.err"
 if [[ -s "$FIXTURE/ar2.err" ]]; then
     fail "admission_reminder: regex error on no-match: $(head -c 200 "$FIXTURE/ar2.err")"

@@ -21,7 +21,7 @@ on:
       - "plugins/harness-magi-codex/.codex-plugin/plugin.json"  # test_codex_cache_safe fixture
       - ".github/workflows/portability.yml"
   push:
-    branches: [main]
+    branches: [main, dev]
     paths: *portability_paths
 
 permissions:
