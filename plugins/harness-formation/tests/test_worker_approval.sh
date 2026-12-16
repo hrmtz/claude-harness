@@ -89,9 +89,21 @@ for _ in {1..60}; do
   sleep 0.05
 done
 pid="$(cat "$FORMATION_DIR/worker-codex.relay_pid")"
+if command -v setsid >/dev/null; then
+  # A Codex tool shell tears down its process group when spawn returns.
+  [[ "$(ps -p "$pid" -o sid= | tr -d ' ')" == "$pid" ]]
+fi
 kill "$pid"
 wait "$pid" || true
+# Simulate a host without setsid. The original nohup path must stay usable.
+command() {
+  [[ "$*" != "-v setsid" ]] || return 1
+  builtin command "$@"
+}
 start_mailbox_relay worker-codex "$pane" fixture codex >/dev/null
+unset -f command
+pid="$(cat "$FORMATION_DIR/worker-codex.relay_pid")"
+[[ "$(ps -p "$pid" -o sid=)" == "$(ps -p "$$" -o sid=)" ]]
 sleep 5
 [[ "$(alerts)" == 1 ]]
 jq -se --arg pane "$pane" '

@@ -1027,14 +1027,18 @@ start_mailbox_relay() {
   local ready_attempts="${FORMATION_RELAY_READY_ATTEMPTS:-40}"
   local ready_sleep="${FORMATION_RELAY_READY_SLEEP:-0.05}"
   local relay_ready=0 i relay_pid
+  # Codex cleans up the tool shell's process group on exit. nohup alone
+  # only ignores SIGHUP. Keep the original launcher where setsid is absent.
+  local -a relay_launcher=(nohup)
+  if command -v setsid >/dev/null 2>&1; then relay_launcher+=(setsid); fi
 
   mkdir -p "$relay_log_dir"
   rm -f "$relay_pid_file" "$relay_ready_file" "$relay_starting_pid_file"
   FORMATION_RELAY_CLI="$cli" FORMATION_RELAY_READY_FILE="$relay_ready_file" \
     FORMATION_RELAY_PID_FILE="$relay_pid_file" \
     FORMATION_RELAY_STARTING_PID_FILE="$relay_starting_pid_file" \
-    nohup bash "$LIB_DIR/mailbox_relay.sh" "$name" "$pane_id" \
-    > "$relay_log" 2>&1 &
+    "${relay_launcher[@]}" bash "$LIB_DIR/mailbox_relay.sh" "$name" "$pane_id" \
+    </dev/null > "$relay_log" 2>&1 &
   relay_pid=$!
   registry_set_relay_state "$name" STARTING "$relay_pid" launching "$relay_log"
 
