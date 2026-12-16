@@ -61,6 +61,40 @@ def parse_cmd(payload: dict) -> str:
     return str(tool_input.get("command") or "")
 
 
+def tool_output(payload: dict) -> str:
+    """The Bash tool's output, across the Codex/Claude/Kimi payload shapes."""
+    parts: list[str] = []
+    for key in ("tool_response", "toolResponse", "tool_output", "toolOutput"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            parts += [str(value.get(k)) for k in ("stdout", "stderr", "output", "content") if value.get(k)]
+        elif isinstance(value, str):
+            parts.append(value)
+    return "\n".join(parts)
+
+
+# git push reports each ref it changed: " * [new branch]  main -> main" or
+# "   1a2b3c4..5d6e7f8  main -> main" ("+ a...b" when forced). "[up to date]",
+# "[rejected]" and "! " lines change nothing.
+PUSH_UPDATE = re.compile(
+    r"^\s*[ +*]?\s*(?:\[new branch\]|[0-9a-f]{4,}\.\.\.?(?P<new>[0-9a-f]{4,}))"
+    r"\s+\S+\s+->\s+(?:refs/heads/)?(?P<dst>\S+)\s*(?:\(forced update\))?\s*$",
+    re.MULTILINE,
+)
+
+
+def pushed_update(output: str, ref: str) -> tuple[bool, str]:
+    """(push updated <ref>, new short SHA or "" for a new branch)."""
+    for match in PUSH_UPDATE.finditer(output):
+        if match.group("dst") == ref:
+            return True, match.group("new") or ""
+    return False, ""
+
+
+def is_dry_run(cmd: str) -> bool:
+    return bool(re.search(r"\bgit\s+push\b[^;&|]*\s(?:--dry-run|-n)(?=\s|$)", cmd))
+
+
 def should_trigger(cmd: str, branch: str) -> bool:
     if os.environ.get(AUTORUN_ENV, "1") != "1":
         return False
@@ -171,6 +205,14 @@ def main() -> int:
         return 0
 
     ref = "main" if branch == "main" or "main" in cmd else branch
+    # Only a push that really moved <ref> on the remote releases. The ref-update
+    # line in its output says so; a dry run, a push of another branch, a
+    # rejected or up-to-date push, or a quiet push (no output) does not.
+    if is_dry_run(cmd):
+        return 0
+    updated, new_short = pushed_update(tool_output(payload), ref)
+    if not updated:
+        return 0
     # Release what the push left on the remote, not HEAD: `git push origin main`
     # from a feature checkout must not tag the feature commit. Ask the push
     # destination for the branch tip: refs/remotes/origin/<ref> can be absent or
@@ -184,6 +226,8 @@ def main() -> int:
     target = listed[0] if listed else ""
     if not re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", target):
         return 0
+    if new_short and not target.startswith(new_short):
+        return 0  # the remote has moved on since this push
     # The pushed commit came from this repository, so it must exist locally.
     if run(["git", "cat-file", "-e", f"{target}^{{commit}}"], cwd=root, check=False).returncode:
         return 0

@@ -15,13 +15,14 @@ END = "# END claude-harness managed hooks"
 HEADER = re.compile(r"(?m)^\s*(\[\[?[^\n]+\]\]?)\s*$")
 PARENT = re.compile(r"^\[\[hooks\.([^.\]]+)\]\]$")
 CHILD = re.compile(r"^\[\[hooks\.([^.\]]+)\.hooks\]\]$")
-COMMAND = re.compile(r'^\s*command\s*=\s*"(.*)"\s*$', re.MULTILINE)
+# A one-line basic string, optionally followed by a TOML comment.
+COMMAND = re.compile(r'^\s*command\s*=\s*"((?:[^"\\\n]|\\.)*)"\s*(?:#.*)?$', re.MULTILINE)
 LEGACY_REGISTRATIONS_PATH = Path(__file__).with_name("codex_legacy_registrations.json")
 # Anything that runs harness code but matches no known registration is reported.
 HARNESS_LOOKING = re.compile(
     r"/plugins/harness-[a-z0-9-]+/hooks/|harness-hook|/scripts/hooks/codex_session_start\.sh"
 )
-MATCHER = re.compile(r'^\s*matcher\s*=\s*"(.*)"\s*$', re.MULTILINE)
+MATCHER = re.compile(r'^\s*matcher\s*=\s*"((?:[^"\\\n]|\\.)*)"\s*(?:#.*)?$', re.MULTILINE)
 
 
 def _template_regex(command: str) -> re.Pattern[str]:
@@ -187,8 +188,13 @@ def classify_unmarked(content: str) -> tuple[set[tuple[str, str, str]], list[str
     harness code stays in place and is reported. Hooks are read by parsing TOML
     (Python 3.11+), so table text inside a string is not a hook.
     """
-    tomllib = _tomllib()
     outside, _ = _remove_managed_blocks(content)
+    try:
+        tomllib = _tomllib()
+    except ValueError:
+        if HARNESS_LOOKING.search(outside):
+            raise  # there may be unmarked legacy hooks we cannot read safely
+        return set(), []
     known = _legacy_registrations()
     companion = _companion_root()
     home = os.environ.get("HOME", os.path.expanduser("~"))
@@ -266,11 +272,11 @@ def remove_legacy_hooks(content: str) -> tuple[str, int, list[str]]:
     rewrite is checked against the parsed original and refused (ValueError)
     if it would change anything beyond the legacy hooks.
     """
-    tomllib = _tomllib()
     removed = 1 if managed_block(content) is not None else 0
     cleaned, _ = _remove_managed_blocks(content)
-    owned, review = classify_unmarked(content)
+    owned, review = classify_unmarked(content)  # without tomllib: raises only if needed
     if owned:
+        tomllib = _tomllib()
         expected = _without(tomllib.loads(cleaned), owned)
         cleaned = _migrate_legacy(
             cleaned,

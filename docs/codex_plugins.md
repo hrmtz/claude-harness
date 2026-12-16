@@ -80,7 +80,9 @@ bash /absolute/path/to/claude-harness/plugins/harness-magi-codex/uninstall-codex
 
 An unmarked hook is removed only when its whole command and its event/matcher
 match a registration the old installer wrote; a hook that merely calls a
-harness script is left in place and printed for you to check. The hook
+harness script is left in place and printed for you to check. Finding unmarked
+hooks needs Python 3.11+ (`tomllib`); on an older Python the uninstaller still
+removes the marked block, and refuses if harness hooks may sit outside it. The hook
 uninstaller takes a Sanada backup and preserves third-party hooks,
 `[hooks.state]`, profiles, and all non-harness config. It refuses ambiguous or
 duplicate managed markers. The Magi command removes only legacy skill links or

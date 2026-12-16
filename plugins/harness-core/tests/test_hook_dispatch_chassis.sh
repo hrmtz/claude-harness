@@ -275,12 +275,14 @@ UNSTAMPED=$(printf 'export HARNESS_CHASSIS=codex; bash /x/y.sh\nHARNESS_CHASSIS=
 check "unstamp reverses both the current and the previous stamp forms" \
     "bash /x/y.sh|bash /a/b.sh|bash /plain.sh|" "$UNSTAMPED"
 UNSTAMP_SITES=$(grep -c -- '--unstamp' "$ROOT/scripts/check_cross_cli_hooks.sh")
-if [ "$UNSTAMP_SITES" = 2 ] \
+# Codex has no inline section any more (native plugins), so the stamped
+# installers left are Grok (inline filter) and Kimi (renderer delegation).
+if [ "$UNSTAMP_SITES" = 1 ] \
    && grep -q "chassis_stamp.unstamp(" "$ROOT/scripts/lib/render_kimi_hooks.py"; then
-    ok "the drift checker normalises all three CLI sections"
+    ok "the drift checker normalises both stamped CLI sections"
 else
-    bad "the drift checker normalises all three CLI sections" \
-        "expected two inline filters plus Kimi renderer delegation"
+    bad "the drift checker normalises both stamped CLI sections" \
+        "expected one inline Grok filter plus Kimi renderer delegation"
 fi
 
 # ── the direct fallback must still find the codex adapter ───────────────────

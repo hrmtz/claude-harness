@@ -183,10 +183,25 @@ command = "{command}"
         original = f'[[hooks.PreToolUse]]\nmatcher = "Bash"\n[[hooks.PreToolUse.hooks]]\ncommand = "{command}"\n'
         self.assertEqual(self.remove(original), (original, 0, [command]))
 
-    def test_without_tomllib_refuses_instead_of_skipping(self):
+    def test_without_tomllib_marker_block_still_goes(self):
+        # Python 3.10: the marked block needs no parser, so it is still removed.
+        original = MODULE.merge('model = "gpt-5"\n', MANAGED)
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            cleaned, removed, review = MODULE.remove_legacy_hooks(original)
+        self.assertEqual((cleaned, removed, review), ('model = "gpt-5"\n', 1, []))
+
+    def test_without_tomllib_refuses_when_unmarked_hooks_may_exist(self):
+        original = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
         with mock.patch.dict(sys.modules, {"tomllib": None}):
             with self.assertRaisesRegex(ValueError, "Python 3.11"):
-                MODULE.remove_legacy_hooks('model = "gpt-5"\n')
+                MODULE.remove_legacy_hooks(original)
+
+    def test_command_line_with_trailing_comment_is_removed(self):
+        original = ('model = "gpt-5"\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"  # mine now\n')
+        cleaned, removed, review = self.remove(original)
+        self.assertEqual((cleaned, removed, review), ('model = "gpt-5"\n', 1, []))
 
     def test_configured_companion_root_is_owned(self):
         original = (

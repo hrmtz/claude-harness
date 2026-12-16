@@ -44,16 +44,20 @@ class TestVersioningAutorun(unittest.TestCase):
         origin = self.tmp / "origin.git"
         subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
         subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=repo, check=True)
-        subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True)
+        self.push_output = subprocess.run(
+            ["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True, text=True
+        ).stderr
         return repo
 
     def git(self, repo: Path, *args: str) -> str:
         return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
-    def run_hook(self, repo: Path, command: str = "git push origin main", **chassis: str):
+    def run_hook(self, repo: Path, command: str = "git push origin main", output: str | None = None,
+                 **chassis: str):
         payload = {
             "tool_name": "Bash",
             "tool_input": {"command": command},
+            "tool_response": {"stdout": "", "stderr": self.push_output if output is None else output},
             "cwd": str(repo),
             "transcript_path": str(repo / "session.jsonl"),
         }
@@ -111,7 +115,8 @@ class TestVersioningAutorun(unittest.TestCase):
         bin_dir = self.tmp / "git-only"
         bin_dir.mkdir()
         (bin_dir / "git").symlink_to(shutil.which("git"))
-        payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}, "cwd": str(repo)}
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"},
+                   "tool_response": {"stderr": self.push_output}, "cwd": str(repo)}
         env = dict(os.environ, HARNESS_CHASSIS="codex", HARNESS_VERSIONING_AUTORUN="1", PATH=str(bin_dir))
         env.pop("HARNESS_VERSIONING_DRYRUN", None)
         subprocess.run([sys.executable, str(HOOK)], cwd=repo, input=json.dumps(payload),
@@ -139,11 +144,30 @@ class TestVersioningAutorun(unittest.TestCase):
         (repo / "more.txt").write_text("m\n")
         self.git(repo, "add", "more.txt")
         self.git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: only on push url")
-        self.git(repo, "push", "-q", "origin", "main")
+        self.push_output = subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True,
+                                          capture_output=True, text=True).stderr
         pushed = self.git(repo, "rev-parse", "HEAD")
         self.assertNotEqual(self.git(repo, "ls-remote", "origin", "refs/heads/main").split()[0], pushed)
         result = self.run_hook(repo)
         self.assertIn(f"at {pushed[:12]}", result.stderr)
+
+    def test_push_that_did_not_update_main_noops(self):
+        repo = self.make_repo("feat: add release automation")
+        tip = self.git(repo, "rev-parse", "HEAD")
+        cases = {
+            "dry run": ("git push --dry-run origin main", self.push_output),
+            "short dry run": ("git push -n origin main", self.push_output),
+            "other branch from main": ("git push origin feature",
+                                       f"   {tip[:7]}..{tip[:7]}  feature -> feature"),
+            "up to date": ("git push origin main", "Everything up-to-date"),
+            "rejected": ("git push origin main", " ! [rejected]        main -> main (fetch first)"),
+            "quiet": ("git push -q origin main", ""),
+            "remote moved on": ("git push origin main", "   1111111..2222222  main -> main"),
+        }
+        for name, (command, output) in cases.items():
+            with self.subTest(name):
+                result = self.run_hook(repo, command=command, output=output)
+                self.assertNotIn("bump after push", result.stderr)
 
     def test_codex_plugin_host_without_chassis_runs(self):
         repo = self.make_repo("feat: add release automation")
