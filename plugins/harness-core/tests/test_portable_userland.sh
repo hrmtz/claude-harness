@@ -330,7 +330,10 @@ for d in /usr/bin /bin /usr/sbin /sbin "$(dirname "$(command -v jq)")"; do
             && ln -s "$f" "$notimeout/$name"
     done
 done
-ln -s "$real_timeout" "$notimeout/gtimeout"
+# uutils coreutils dispatches on argv0, so a symlink named gtimeout refuses
+# to run. An exec wrapper keeps argv0 as the real timeout binary.
+printf '#!/bin/sh\nexec %s "$@"\n' "$real_timeout" >"$notimeout/gtimeout"
+chmod +x "$notimeout/gtimeout"
 printf 'x\n' >"$work/target.txt"
 home="$FIXTURE/gtimeout-home"; mkdir -p "$home"
 jq -cn --arg w "$work" '{tool_input:{command:"rm target.txt"},cwd:$w}' \
