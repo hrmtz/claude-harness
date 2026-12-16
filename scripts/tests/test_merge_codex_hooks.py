@@ -225,6 +225,12 @@ command = "{command}"
         self.assertEqual(removed, 1)
         self.assertEqual(tomllib.loads(cleaned), {"hooks": {"SessionStart": []}})
 
+    def test_explicit_hooks_table_left_empty(self):
+        original = ('[hooks]\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
+        cleaned, removed, _ = self.remove(original)
+        self.assertEqual((removed, tomllib.loads(cleaned)), (1, {"hooks": {}}))
+
     def test_configured_companion_root_is_owned(self):
         original = (
             "[[hooks.SessionStart]]\n"

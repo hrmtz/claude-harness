@@ -78,7 +78,7 @@ def tool_output(payload: dict) -> str:
 # ("+ a...b" when forced), or with --porcelain: "*\tmain:refs/heads/main\t[new branch]",
 # " \trefs/heads/main:refs/heads/main\ta..b". "[up to date]", "[rejected]" and
 # "!" lines change nothing.
-PUSH_TO = re.compile(r"^To (\S+)\s*$", re.MULTILINE)
+PUSH_TO = re.compile(r"^To (.+?)\s*$", re.MULTILINE)  # a local path may contain spaces
 PUSH_UPDATE = re.compile(
     r"^\s*[ +*]?\s*(?:\[new branch\]|[0-9a-f]{4,}\.\.\.?(?P<new>[0-9a-f]{4,}))"
     r"\s+(?P<src>\S+)\s+->\s+(?:refs/heads/)?(?P<dst>\S+)\s*(?:\(forced update\))?\s*$",
@@ -241,9 +241,22 @@ def main() -> int:
     if update is None:
         return 0
     source, new_short = update
+    # Read the tip through the named remote when it pushes where it fetches; a
+    # separate push URL goes on argv only if it carries no userinfo, which may
+    # hold a token (AGENTS.md §3: no credentials in argv).
+    try:
+        fetch_url = run(["git", "remote", "get-url", "origin"], cwd=root).stdout.strip()
+    except subprocess.CalledProcessError:
+        return 0
+    if push_url == fetch_url:
+        remote = "origin"
+    elif re.match(r"^[a-z][a-z0-9+.-]*://[^/]*@", push_url):
+        return 0
+    else:
+        remote = push_url
     try:
         target = run(["git", "rev-parse", "--verify", f"{source}^{{commit}}"], cwd=root).stdout.strip()
-        listed = run(["git", "ls-remote", "--", push_url, f"refs/heads/{ref}"], cwd=root).stdout.split()
+        listed = run(["git", "ls-remote", "--", remote, f"refs/heads/{ref}"], cwd=root).stdout.split()
     except subprocess.CalledProcessError:
         return 0
     # The remote must still hold exactly that commit (no later push in between).

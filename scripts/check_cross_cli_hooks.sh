@@ -92,7 +92,7 @@ sys.exit(1 if marked or owned else 0)
 PYEOF
         case $? in
             0) ;;
-            1) err "legacy claude-harness hooks in $CODEX_CONFIG duplicate the native plugin hooks (run uninstall-codex-hooks.sh)" ;;
+            1) err "legacy claude-harness hooks in $CODEX_CONFIG: migrate per docs/codex_plugins.md#migrate-from-the-legacy-installers (install and trust the native plugins first, then run uninstall-codex-hooks.sh)" ;;
             *) err "unable to inspect $CODEX_CONFIG for legacy claude-harness hooks" ;;
         esac
     else

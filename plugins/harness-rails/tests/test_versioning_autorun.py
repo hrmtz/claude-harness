@@ -42,7 +42,7 @@ class TestVersioningAutorun(unittest.TestCase):
         subprocess.run(["git", "commit", "--no-verify", "-m", subject], cwd=repo, check=True, capture_output=True, env=env)
         # The hook releases what origin/main holds after the push.
         origin = self.tmp / "origin.git"
-        subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
         subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=repo, check=True)
         self.push_output = subprocess.run(
             ["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True, text=True
@@ -139,7 +139,7 @@ class TestVersioningAutorun(unittest.TestCase):
         # remote.origin.pushurl differs from the fetch URL: the push went there.
         repo = self.make_repo("feat: add release automation")
         pushed_to = self.tmp / "push.git"
-        subprocess.run(["git", "init", "--bare", str(pushed_to)], check=True, capture_output=True)
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(pushed_to)], check=True, capture_output=True)
         self.git(repo, "config", "remote.origin.pushurl", str(pushed_to))
         (repo / "more.txt").write_text("m\n")
         self.git(repo, "add", "more.txt")
@@ -185,6 +185,34 @@ class TestVersioningAutorun(unittest.TestCase):
             subprocess.run(["git", *args], cwd=other, check=True, capture_output=True)
         result = self.run_hook(repo)
         self.assertNotIn("bump after push", result.stderr)
+
+    def test_credential_push_url_never_reaches_argv(self):
+        repo = self.make_repo("feat: add release automation")
+        self.git(repo, "config", "remote.origin.pushurl", "https://user:s3cret@example.invalid/r.git")
+        output = "To https://example.invalid/r.git\n * [new branch]      main -> main"
+        bin_dir = self.tmp / "spy"
+        bin_dir.mkdir()
+        log = self.tmp / "git-argv.log"
+        (bin_dir / "git").write_text(f'#!/bin/sh\necho "$*" >>"{log}"\nexec {shutil.which("git")} "$@"\n')
+        (bin_dir / "git").chmod(0o755)
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"},
+                   "tool_response": {"stderr": output}, "cwd": str(repo)}
+        env = dict(os.environ, HARNESS_CHASSIS="codex", HARNESS_VERSIONING_AUTORUN="1",
+                   HARNESS_VERSIONING_DRYRUN="1", PATH=f"{bin_dir}:{os.environ['PATH']}")
+        subprocess.run([sys.executable, str(HOOK)], cwd=repo, input=json.dumps(payload),
+                       text=True, capture_output=True, check=True, env=env)
+        self.assertNotIn("s3cret", log.read_text() if log.exists() else "")
+
+    def test_push_url_with_spaces_is_matched(self):
+        repo = self.make_repo("feat: add release automation")
+        spaced = self.tmp / "with space.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(spaced)], check=True, capture_output=True)
+        self.git(repo, "remote", "set-url", "origin", str(spaced))
+        out = subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True,
+                             capture_output=True, text=True).stderr
+        self.assertIn("with space", out)
+        result = self.run_hook(repo, output=out)
+        self.assertIn("bump after push", result.stderr)
 
     def test_porcelain_push_output_releases(self):
         repo = self.make_repo("feat: add release automation")

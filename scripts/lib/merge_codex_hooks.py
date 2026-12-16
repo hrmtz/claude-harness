@@ -226,7 +226,7 @@ def classify_unmarked(content: str) -> tuple[set[tuple[str, str, str]], list[str
     return owned, review
 
 
-def _without(data: dict, owned: set[tuple[str, str, str]]) -> dict:
+def _without(data: dict, owned: set[tuple[str, str, str]], keep_hooks_table: bool = False) -> dict:
     """data with the owned hook commands removed, as the rewrite should leave it."""
     import copy
 
@@ -249,8 +249,8 @@ def _without(data: dict, owned: set[tuple[str, str, str]]) -> dict:
             hooks[event] = kept_groups  # an event that was already empty stays
         else:
             del hooks[event]
-    if "hooks" in result and not result["hooks"] and data.get("hooks"):
-        del result["hooks"]  # only when removing our tables emptied it
+    if "hooks" in result and not result["hooks"] and data.get("hooks") and not keep_hooks_table:
+        del result["hooks"]  # removing our tables emptied an implicit [hooks]
     return result
 
 
@@ -285,7 +285,9 @@ def remove_legacy_hooks(content: str) -> tuple[str, int, list[str]]:
     owned, review = classify_unmarked(content)  # without tomllib: raises only if needed
     if owned:
         tomllib = _tomllib()
-        expected = _without(tomllib.loads(cleaned), owned)
+        # An explicit `[hooks]` header survives the text rewrite even when empty.
+        explicit = re.search(r"(?m)^\s*\[hooks\]\s*(?:#.*)?$", cleaned) is not None
+        expected = _without(tomllib.loads(cleaned), owned, keep_hooks_table=explicit)
         cleaned = _migrate_legacy(
             cleaned,
             lambda event, matcher, raw: (
