@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import unittest
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -95,68 +96,21 @@ class ProfileMirrorTest(unittest.TestCase):
                 self.assertIn("never authorizes shipping", text)
                 self.assertIn("background wait estimated at 30 minutes or more", text)
 
-    def test_legacy_installer_and_uninstaller_cover_all_codex_skills(self) -> None:
+    def test_legacy_uninstaller_covers_all_codex_skills(self) -> None:
         expected = "for skill in magi dual-magi-review ultramagi; do"
-        self.assertIn(expected, (PLUGIN / "install-codex-skills.sh").read_text())
         self.assertIn(expected, (PLUGIN / "uninstall-codex-skills.sh").read_text())
 
-    def test_installer_refuses_foreign_magi_directory_and_symlink(self) -> None:
-        installer = PLUGIN / "install-codex-skills.sh"
-        for kind in ("directory", "symlink"):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as raw:
-                root = Path(raw)
-                home = root / "codex"
-                skills = home / "skills"
-                skills.mkdir(parents=True)
-                foreign = root / "foreign"
-                foreign.mkdir()
-                (foreign / "SKILL.md").write_text("user owned\n")
-                target = skills / "magi"
-                if kind == "directory":
-                    target.mkdir()
-                    (target / "SKILL.md").write_text("user owned\n")
-                else:
-                    target.symlink_to(foreign)
-                before = (foreign if kind == "symlink" else target) / "SKILL.md"
-                env = os.environ.copy()
-                env["CODEX_HOME"] = str(home)
-                result = subprocess.run(
-                    ["bash", str(installer)],
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                    env=env,
-                )
-                self.assertEqual(result.returncode, 1)
-                self.assertEqual(before.read_text(), "user owned\n")
-
-    def test_copy_install_resolves_runtime_and_uninstall_preserves_foreign_marker(self) -> None:
-        installer = PLUGIN / "install-codex-skills.sh"
+    def test_uninstall_preserves_copy_with_foreign_marker(self) -> None:
+        # The retired installer's --copy mode left a dir with an ownership
+        # marker. A marker naming anything else is not ours to delete.
         uninstaller = PLUGIN / "uninstall-codex-skills.sh"
         with tempfile.TemporaryDirectory() as raw:
             home = Path(raw) / "codex"
+            skill = home / "skills/magi"
+            shutil.copytree(PLUGIN / "skills/magi", skill)
+            (skill / ".harness-magi-codex").write_text("foreign marker\n")
             env = os.environ.copy()
             env["CODEX_HOME"] = str(home)
-            installed = subprocess.run(
-                ["bash", str(installer), "--copy"],
-                text=True,
-                capture_output=True,
-                check=False,
-                env=env,
-            )
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            resolver = home / "skills/magi/scripts/resolve-root.sh"
-            resolved = subprocess.run(
-                ["bash", str(resolver)],
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(resolved.returncode, 0, resolved.stderr)
-            self.assertEqual(Path(resolved.stdout.strip()), PLUGIN)
-
-            marker = home / "skills/magi/.harness-magi-codex"
-            marker.write_text("foreign marker\n")
             removed = subprocess.run(
                 ["bash", str(uninstaller)],
                 text=True,
@@ -166,36 +120,7 @@ class ProfileMirrorTest(unittest.TestCase):
             )
             self.assertEqual(removed.returncode, 1)
             self.assertIn("invalid ownership marker", removed.stderr)
-            self.assertTrue((home / "skills/magi/SKILL.md").is_file())
-
-    def test_default_symlink_install_resolves_runtime_outside_plugin_tree(self) -> None:
-        installer = PLUGIN / "install-codex-skills.sh"
-        with tempfile.TemporaryDirectory() as raw:
-            temp_root = Path(raw)
-            home = temp_root / "codex"
-            unrelated = temp_root / "unrelated"
-            unrelated.mkdir()
-            env = os.environ.copy()
-            env["CODEX_HOME"] = str(home)
-            installed = subprocess.run(
-                ["bash", str(installer)],
-                text=True,
-                capture_output=True,
-                check=False,
-                env=env,
-            )
-            self.assertEqual(installed.returncode, 0, installed.stderr)
-            resolver = home / "skills/magi/scripts/resolve-root.sh"
-            resolved = subprocess.run(
-                ["bash", str(resolver)],
-                cwd=unrelated,
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(resolved.returncode, 0, resolved.stderr)
-            self.assertEqual(Path(resolved.stdout.strip()), PLUGIN)
-
+            self.assertTrue((skill / "SKILL.md").is_file())
 
 if __name__ == "__main__":
     unittest.main()

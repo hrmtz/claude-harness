@@ -7,7 +7,8 @@
 #      (the SSOT that drives Claude via sync_hooks_to_live.py)
 #
 # Live checks (--live):
-#   3. the claude-harness-owned Codex block contains exactly the overlay commands
+#   3. no legacy claude-harness block remains in ~/.codex/config.toml: Codex
+#      loads the hooks from the native plugins, so a leftover block double-fires
 #   4. the harness-kimi marker block in ~/.kimi-code/config.toml contains exactly
 #      the overlay's kimi hook commands
 #   5. ~/.grok/hooks/harness.json contains exactly the overlay's grok hook commands
@@ -38,7 +39,11 @@ err() { echo "DRIFT: $*" >&2; fail=1; }
 [[ -f "$OVERLAY" ]] || { echo "error: $OVERLAY missing" >&2; exit 1; }
 
 # All hook paths referenced anywhere in the overlay.
-mapfile -t ALL_HOOKS < <(jq -r '[.codex.hooks[], .grok.hooks[], .kimi.hooks[]] | map(if type == "object" then .path else . end) | unique | .[]' "$OVERLAY")
+# (A read loop, not mapfile: macOS ships bash 3.2.)
+ALL_HOOKS=()
+while IFS= read -r hook; do
+    ALL_HOOKS+=("$hook")
+done < <(jq -r '[.grok.hooks[], .kimi.hooks[]] | map(if type == "object" then .path else . end) | unique | .[]' "$OVERLAY")
 
 for hook in "${ALL_HOOKS[@]}"; do
     plugin="${hook%%/*}"
@@ -59,70 +64,23 @@ for hook in "${ALL_HOOKS[@]}"; do
 done
 
 if [[ $LIVE -eq 1 ]]; then
-    # 3. Codex merges native plugin hooks with config.toml hooks. Derive enabled
-    # harness plugin manifests first, then require the managed block to contain
-    # only missing-generation fallbacks and genuinely global hooks (#254).
+    # 3. Codex reads hooks from the native plugins (docs/codex_plugins.md). The
+    # retired install-codex-hooks.sh wrote a marker-bounded inline block; any
+    # copy still present runs every hook a second time.
     CODEX_CONFIG="$HOME/.codex/config.toml"
     if [[ -f "$CODEX_CONFIG" ]]; then
-        CODEX_RENDER_ARGS=()
-        if plugin_inventory="$(codex plugin list --json --marketplace claude-harness 2>/dev/null)"; then
-            mapfile -t enabled_plugin_roots < <(
-                printf '%s\n' "$plugin_inventory" | jq -r '
-                  .installed[]
-                  | select(
-                      .installed == true and
-                      .enabled == true and
-                      .marketplaceName == "claude-harness" and
-                      (.name | startswith("harness-"))
-                    )
-                  | "\(.name)=\(.source.path)"
-                '
-            )
-            for plugin_root in "${enabled_plugin_roots[@]}"; do
-                CODEX_RENDER_ARGS+=(--enabled-plugin-root "$plugin_root")
-            done
-        else
-            err "unable to read Codex plugin inventory"
-        fi
-        want=$(mktemp); got=$(mktemp)
-        python3 "$HARNESS_DIR/scripts/lib/render_codex_hooks.py" \
-            commands "$OVERLAY" "$HARNESS_DIR" "${CODEX_RENDER_ARGS[@]}" \
-            | sort > "$want"
-        if ! python3 - "$CODEX_CONFIG" "$HARNESS_DIR/scripts/lib/merge_codex_hooks.py" > "$got" <<'PYEOF'
-import importlib.util, json, pathlib, re, sys
+        if ! python3 - "$CODEX_CONFIG" "$HARNESS_DIR/scripts/lib/merge_codex_hooks.py" <<'PYEOF'
+import importlib.util, pathlib, sys
 config_path, helper_path = map(pathlib.Path, sys.argv[1:])
 spec = importlib.util.spec_from_file_location("merge_codex_hooks", helper_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-block = module.managed_block(config_path.read_text())
-if block is None:
-    print("error: no claude-harness managed hook block", file=sys.stderr)
-    sys.exit(1)
-for match in re.finditer(r'^\s*command\s*=\s*"(.*)"\s*$', block, re.MULTILINE):
-    # Installer renders commands with json.dumps, which is valid TOML basic
-    # string escaping. Compare decoded command values, not their `\"` source.
-    print(json.loads(f'"{match.group(1)}"'))
+content = config_path.read_text()
+sys.exit(1 if module.BEGIN in content or module.END in content else 0)
 PYEOF
         then
-            err "codex managed hook block is absent or malformed (run install-codex-hooks.sh + re-trust)"
-        else
-            # Live commands carry the chassis stamp the overlay has no reason to
-            # know about (#177). Comparing raw would make every managed block
-            # read as missing-and-extra the moment an installer is re-run.
-            python3 "$HARNESS_DIR/scripts/lib/chassis_stamp.py" --unstamp < "$got" > "$got.n" && mv "$got.n" "$got"
-            sort -o "$got" "$got"
-            missing="$(comm -23 "$want" "$got")"
-            extra="$(comm -13 "$want" "$got")"
-            if [[ -n "$missing" ]]; then
-                printf 'MISSING managed Codex hooks:\n%s\n' "$missing" >&2
-                err "codex managed block is missing overlay hooks"
-            fi
-            if [[ -n "$extra" ]]; then
-                printf 'DUPLICATE/UNEXPECTED managed Codex hooks:\n%s\n' "$extra" >&2
-                err "codex managed block has duplicate or unexpected hooks"
-            fi
+            err "legacy claude-harness hook block in $CODEX_CONFIG duplicates the native plugin hooks (run uninstall-codex-hooks.sh)"
         fi
-        rm -f "$want" "$got"
     else
         echo "skip: $CODEX_CONFIG not present"
     fi

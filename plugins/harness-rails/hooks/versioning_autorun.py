@@ -144,7 +144,23 @@ def release_notes(tag: str, commits: list[Commit], next_tag: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def codex_session() -> bool:
+    """Only Codex runs this hook.
+
+    hooks.json is shared with Claude Code, which must not tag and release on
+    push. Mirror codex_hippocampus_session_start.sh: trust an explicit chassis,
+    else treat PLUGIN_ROOT (set by the Codex plugin host, never by Claude or
+    the harness-hook dispatcher) as the Codex signal.
+    """
+    chassis = os.environ.get("HARNESS_CHASSIS", "")
+    if chassis:
+        return chassis == "codex"
+    return bool(os.environ.get("PLUGIN_ROOT"))
+
+
 def main() -> int:
+    if not codex_session():
+        return 0
     payload = json.loads(sys.stdin.read() or "{}")
     cmd = parse_cmd(payload)
     root = repo_root()

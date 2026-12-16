@@ -60,7 +60,7 @@ echo '{"toolInput":{"command":"sops -d secrets.enc.yaml"}}' \
 
 | CLI | ドキュメント | インストーラ | overlay |
 |-----|-------------|-------------|---------|
-| Codex | `docs/codex_hooks.md` | `install-codex-hooks.sh` | `cross_cli_hooks.json` → `codex` |
+| Codex | `docs/codex_hooks.md` | native plugin（`install-codex-hooks.sh` は退役済み） | 各 plugin の `hooks/hooks.json` |
 | Kimi | `docs/kimi_hooks.md` | `install-kimi-hooks.sh` | `cross_cli_hooks.json` → `kimi` |
 | **Grok** | `docs/grok_hooks.md`（新規） | `install-grok-hooks.sh`（新規） | `cross_cli_hooks.json` → `grok`（新規） |
 
@@ -401,7 +401,7 @@ Notes: ...
 | `docs/codex_hooks.md` | Codex 移植の完成形 |
 | `docs/kimi_hooks.md` | hook なし CLI 向け代替（Grok には不要） |
 | `plugins/cross_cli_hooks.json` | overlay SSOT |
-| `install-codex-hooks.sh` | インストーラ雛形 |
+| `install-codex-hooks.sh` | インストーラ雛形（退役済み。git 履歴で参照） |
 | `plugins/harness-core/hooks/lib.sh` | 正規化の主戦場 |
 | `plugins/harness-kimi/guard-check.sh` | PreToolUse JSON 組み立ての参考 |
 | `~/.grok/docs/user-guide/10-hooks.md` | Grok hook 公式仕様 |

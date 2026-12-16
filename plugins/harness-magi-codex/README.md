@@ -92,12 +92,10 @@ Install both the native `harness-core` and `harness-magi-codex` plugins from the
 repository Codex marketplace; see
 [`docs/codex_plugins.md`](../../docs/codex_plugins.md). `harness-core` supplies
 the mandatory cross-CLI identity guard used for every reviewer launch.
-The legacy `install-codex-skills.sh` symlink flow remains only for migration and
-is removed with `uninstall-codex-skills.sh` after native plugin installation.
-Both commands refuse foreign skill paths: the installer will not replace an
-unowned directory or symlink, and the uninstaller removes only entries carrying
-the harness ownership marker. The three skill publications commit as one
-generation; a later publication failure restores earlier predecessors.
+The legacy `install-codex-skills.sh` symlink flow is retired. On a machine that
+used it, run `uninstall-codex-skills.sh` after installing the native plugin. It
+removes only symlinks into this plugin and copies carrying the harness ownership
+marker, and refuses any foreign skill path.
 
 Requires `codex`, `flock`, `bubblewrap`, Python 3 with `jsonschema`, and the
 selected reviewer CLI (`claude` or `grok`). Magi pre-flight uses a private

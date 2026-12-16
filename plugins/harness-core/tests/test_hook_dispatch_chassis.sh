@@ -243,16 +243,9 @@ else
 fi
 
 # The installers must go through the shared helper, not re-invent a prefix.
-for f in install-codex-hooks.sh install-grok-hooks.sh install-kimi-hooks.sh; do
-    if [ "$f" = "install-codex-hooks.sh" ]; then
-        if grep -q "render_codex_hooks.py" "$ROOT/$f" \
-           && grep -q "chassis_stamp.stamp(" "$ROOT/scripts/lib/render_codex_hooks.py"; then
-            ok "$f stamps through the shared renderer/helper"
-        else
-            bad "$f stamps through the shared renderer/helper" \
-                "installer no longer delegates to the stamped renderer"
-        fi
-    elif [ "$f" = "install-kimi-hooks.sh" ]; then
+# (Codex has no installer: its native plugin host sets PLUGIN_ROOT instead.)
+for f in install-grok-hooks.sh install-kimi-hooks.sh; do
+    if [ "$f" = "install-kimi-hooks.sh" ]; then
         if grep -q "render_kimi_hooks.py" "$ROOT/$f" \
            && grep -q "chassis_stamp.stamp(" "$ROOT/scripts/lib/render_kimi_hooks.py"; then
             ok "$f stamps through the shared renderer/helper"

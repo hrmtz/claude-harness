@@ -58,8 +58,10 @@ definitions. The app can enable or disable each installed plugin individually.
 
 ## Migrate from the legacy installers
 
-After installing the native plugins, remove only the old marker-bounded inline
-hook block to prevent double execution:
+The inline installers `install-codex-hooks.sh` and
+`plugins/harness-magi-codex/install-codex-skills.sh` are retired. On a machine
+that ran them, install the native plugins, then remove only the old
+marker-bounded inline hook block to prevent double execution:
 
 ```bash
 bash /absolute/path/to/claude-harness/uninstall-codex-hooks.sh

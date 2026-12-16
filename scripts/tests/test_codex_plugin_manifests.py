@@ -110,56 +110,35 @@ class CodexPluginManifestTest(unittest.TestCase):
         self.assertTrue(launcher.is_file())
         self.assertTrue(bootstrap.is_file())
 
-    def test_legacy_codex_installer_resolves_dispatcher_commands(self):
-        overlay = json.loads(
-            (ROOT / "plugins/cross_cli_hooks.json").read_text()
-        )["codex"]
-        specs = [
-            {"path": item} if isinstance(item, str) else item
-            for item in overlay["hooks"]
-        ]
-        lookup = {}
-        for plugin in sorted({spec["path"].split("/")[0] for spec in specs}):
-            hooks = json.loads(
-                (ROOT / "plugins" / plugin / "hooks/hooks.json").read_text()
-            )
-            for event, blocks in hooks.get("hooks", {}).items():
-                for block in blocks:
-                    matcher = block.get("matcher")
-                    for hook in block.get("hooks", []):
-                        tail = hook["command"].rsplit(";", 1)[-1]
-                        match = re.search(
-                            r"(?:^|[ /])hooks/(.+)$", tail
-                        )
-                        if not match:
-                            self.assertIn(
-                                "install-cache-safe-entrypoints",
-                                hook["command"],
-                            )
-                            continue
-                        key = f"{plugin}/hooks/{match.group(1)}"
-                        lookup.setdefault(key, []).append((event, matcher))
-
-        for spec in specs:
-            candidates = lookup.get(spec["path"], [])
-            if "event" in spec:
-                candidates = [
-                    item for item in candidates if item[0] == spec["event"]
-                ]
-            if "matcher" in spec:
-                candidates = [
-                    item for item in candidates if item[1] == spec["matcher"]
-                ]
-            self.assertEqual(len(candidates), 1, spec["path"])
-
-        installer = (ROOT / "install-codex-hooks.sh").read_text()
-        self.assertIn("harness-cross-cli", installer)
-        self.assertIn("STANDALONE_CURRENT", installer)
-        self.assertLess(
-            installer.index('INVENTORY_SNAPSHOT='),
-            installer.index('install_stable_link "$SAFE_LAUNCHER"'),
+    def test_legacy_installers_are_retired(self):
+        # Native plugins load hooks/hooks.json directly; the inline installers
+        # remain only as uninstallers for machines migrating off them.
+        self.assertFalse((ROOT / "install-codex-hooks.sh").exists())
+        self.assertFalse(
+            (ROOT / "plugins/harness-magi-codex/install-codex-skills.sh").exists()
         )
+        self.assertTrue((ROOT / "uninstall-codex-hooks.sh").is_file())
+        self.assertTrue(
+            (ROOT / "plugins/harness-magi-codex/uninstall-codex-skills.sh").is_file()
+        )
+        overlay = json.loads((ROOT / "plugins/cross_cli_hooks.json").read_text())
+        self.assertNotIn("codex", overlay)
 
+    def test_native_rails_carries_former_inline_autorun(self):
+        # versioning_autorun.py was the one hook only the inline installer
+        # wired. It must stay reachable from the native harness-rails plugin.
+        hooks = json.loads(
+            (ROOT / "plugins/harness-rails/hooks/hooks.json").read_text()
+        )["hooks"]
+        commands = [
+            hook["command"]
+            for block in hooks.get("PostToolUse", [])
+            if block.get("matcher") == "Bash"
+            for hook in block.get("hooks", [])
+        ]
+        autorun = [c for c in commands if "hooks/versioning_autorun.py" in c]
+        self.assertEqual(len(autorun), 1, commands)
+        self.assertIn("harness-hook\" harness-rails hooks/versioning_autorun.py", autorun[0])
 
 if __name__ == "__main__":
     unittest.main()

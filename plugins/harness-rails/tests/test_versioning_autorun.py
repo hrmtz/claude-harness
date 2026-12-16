@@ -41,7 +41,7 @@ class TestVersioningAutorun(unittest.TestCase):
         subprocess.run(["git", "commit", "--no-verify", "-m", subject], cwd=repo, check=True, capture_output=True, env=env)
         return repo
 
-    def run_hook(self, repo: Path):
+    def run_hook(self, repo: Path, **chassis: str):
         payload = {
             "tool_name": "Bash",
             "tool_input": {"command": "git push origin main"},
@@ -49,6 +49,9 @@ class TestVersioningAutorun(unittest.TestCase):
             "transcript_path": str(repo / "session.jsonl"),
         }
         env = dict(os.environ, HARNESS_VERSIONING_AUTORUN="1", HARNESS_VERSIONING_DRYRUN="1")
+        for name in ("HARNESS_CHASSIS", "PLUGIN_ROOT"):
+            env.pop(name, None)
+        env.update(chassis or {"HARNESS_CHASSIS": "codex"})
         return subprocess.run(
             ["python3", str(HOOK)],
             cwd=repo,
@@ -72,6 +75,21 @@ class TestVersioningAutorun(unittest.TestCase):
         self.assertIn("v1.1.0", result.stderr)
         self.assertIn("v1.1.0", result.stdout)
         self.assertIn("automated release", result.stdout)
+
+    def test_codex_plugin_host_without_chassis_runs(self):
+        repo = self.make_repo("feat: add release automation")
+        result = self.run_hook(repo, PLUGIN_ROOT=str(HERE.parent))
+        self.assertIn("v1.1.0", result.stdout)
+
+    def test_non_codex_sessions_noop(self):
+        # hooks.json is shared with Claude Code, which must never tag on push.
+        repo = self.make_repo("feat: add release automation")
+        for chassis in ({"HARNESS_CHASSIS": "claude"}, {"HARNESS_CHASSIS": "kimi"},
+                        {"CLAUDE_PLUGIN_ROOT": str(HERE.parent)}):
+            with self.subTest(chassis=chassis):
+                result = self.run_hook(repo, **chassis)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

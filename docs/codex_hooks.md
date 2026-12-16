@@ -139,42 +139,26 @@ reading stdin directly.
 
 ## Setup
 
-For new installations, prefer the native Codex plugins documented in
-[`codex_plugins.md`](codex_plugins.md). They use Codex's marketplace lifecycle
-and bundle the same hook definitions with their owning components. The inline
-installer below remains supported for compatibility; after installing the
-native plugins, run `uninstall-codex-hooks.sh` to remove only the legacy
-marker-bounded block while preserving unrelated config and trust state.
+Install the native Codex plugins documented in
+[`codex_plugins.md`](codex_plugins.md). Each plugin's `hooks/hooks.json` is the
+hook set: Codex loads it directly, and the same file drives Claude Code. To
+add or remove a Codex hook, edit the owning plugin's `hooks/hooks.json` and
+publish a new plugin generation (see `codex_plugins.md#update`).
 
-### Install (one-time)
+The inline installer `install-codex-hooks.sh` is retired. A machine that ran it
+still has a marker-bounded block in `~/.codex/config.toml` that runs every hook
+a second time next to the plugins. Remove only that block, keeping unrelated
+config and trust state:
 
 ```bash
-bash ~/projects/claude-harness/install-codex-hooks.sh
+bash ~/projects/claude-harness/uninstall-codex-hooks.sh
 ```
 
-This:
-1. Verifies the canonical stable `hooks` feature, enabling it only when present
-   but disabled; unsupported older versions fail with an upgrade message.
-2. Replaces only the marker-bounded hook block owned by claude-harness. Hooks
-   from other installers and `[hooks.state]` trust records are preserved.
-3. Generates and appends the hook config from `plugins/cross_cli_hooks.json`
-   (hook set) + each plugin's `hooks/hooks.json` (event/matcher/timeout SSOT —
-   the same files that drive Claude via `sync_hooks_to_live.py`)
-4. Verifies the config parses
-
-To add/remove a Codex hook: edit the `codex` section of
-`plugins/cross_cli_hooks.json`, re-run the installer, re-trust. Script
-*content* changes need no re-run — the config references repo paths directly.
-Check sync state anytime with:
+The live drift check reports a leftover block:
 
 ```bash
 bash ~/projects/claude-harness/scripts/check_cross_cli_hooks.sh --live
 ```
-
-The live check reads only the `BEGIN/END claude-harness managed hooks` block.
-Hooks owned by other installers are ignored; missing and duplicate harness
-commands are reported separately. Re-running the installer is the
-non-destructive repair path and preserves those unrelated hook sources.
 
 ### Trust step (one-time per machine)
 
@@ -186,22 +170,21 @@ Codex requires explicit trust before running any hook script:
 4. Repeat for event rows that still show pending review.
 
 Trust state is stored in `~/.codex/config.toml` under `[hooks.state]` as a
-SHA-256 hash of the hook config. If you re-run `install-codex-hooks.sh`
-(which rewrites the hooks block), the hashes become stale and you must
-re-trust.
+SHA-256 hash of each hook definition. A plugin generation that changes a
+definition makes its hash stale, and you must re-trust it.
 
 ---
 
 ## What each hook does in Codex
 
-The authoritative hook set lives in `plugins/cross_cli_hooks.json` (`codex`
-section). It includes the portable Bash gates (sanada, bash_command_guard,
+The authoritative hook set is the union of the enabled plugins'
+`hooks/hooks.json`. It includes the portable Bash gates (sanada, bash_command_guard,
 branch_policy, pg_rotation, pipeline_preflight, phase_review,
 long_task_advisor), patch-aware Write/Edit rails (`check_zsh_reserved_vars`,
 `check_early_check_timer`, `ssh_fanout_canonical_check`), Stop hooks
 (`stall_autocontinue`, `sr_depth_gate`), Bash PostToolUse hooks
 (`credential_value_scrub`, `credential_scrub`, `self_check_reminder`,
-`vastai_create_followup_check`), UserPromptSubmit hooks (`admission_reminder`,
+`vastai_create_followup_check`, `versioning_autorun`), UserPromptSubmit hooks (`admission_reminder`,
 `code_review_suggest`, `formation_suggest`), and SessionStart context
 (`temporal_anchor`, hippocampus injector, codex tmux self-name). Hook behavior
 uses the same scripts and pattern catalogs where the Codex payload shape is
@@ -212,7 +195,7 @@ compatible. Notable Codex-specific points:
 | `credential_value_scrub.sh` | PostToolUse / Bash, Grep, Task, Agent, WebFetch and MCP | Uses `transcript_path` from hook JSON to locate the Codex session file under `~/.codex/sessions/`. |
 | `credential_scrub.sh` | PostToolUse / Bash and compatible tool events | Sources repo-local `lib.sh`, then uses `transcript_path` rather than Claude project scanning when available. |
 | `formation_suggest.sh` | UserPromptSubmit | Emits JSON `additionalContext` so Codex honors the hint. Active by default; `FORMATION_SUGGEST_MODE=shadow` logs without injecting. |
-| `versioning_autorun.py` | PostToolUse / Bash | After a main-branch `git push`, auto-detects semver bump, tags, and creates a GitHub Release. Docs-only pushes no-op. |
+| `versioning_autorun.py` | PostToolUse / Bash | After a main-branch `git push`, auto-detects semver bump, tags, and creates a GitHub Release. Docs-only pushes no-op. Codex only: it no-ops unless `HARNESS_CHASSIS=codex` or the Codex plugin host's `PLUGIN_ROOT` is set, so Claude Code never releases. Disable with `HARNESS_VERSIONING_AUTORUN=0`. |
 | `sr_depth_gate.py` | Stop, SubagentStop | Normalizes Claude messages and Codex rollout records; SubagentStop reads `agent_transcript_path`. |
 | `stall_autocontinue.sh` | Stop | Uses Codex's stable `last_assistant_message` field instead of parsing its unstable rollout format. |
 | `check_zsh_reserved_vars.sh` | PreToolUse / `apply_patch` | Blocks only when the patch itself shows zsh context (`.zsh` path or zsh shebang), avoiding false positives on bash `.sh` hunks. |
@@ -246,14 +229,9 @@ paths only; this repository does not claim hosted-tool parity.
 → Ensure `HOOK_INPUT=$(cat); export HOOK_INPUT` is at the top of the hook
   script before calling any lib.sh function.
 
-**Config parse error on Codex startup**  
-→ Run `install-codex-hooks.sh` again; it strips and rewrites the hooks block
-  cleanly.
+**Every harness hook runs twice**
+→ A block from the retired inline installer is still in
+  `~/.codex/config.toml`. Run `uninstall-codex-hooks.sh`.
 
-**After re-running install script, hooks show `Review > 0` again**  
-→ Expected. The trust hashes cover the config content; rewriting the block
-  invalidates them. Re-trust via Tab → Enter → t.
-
-**Installer reports canonical `hooks` as unknown or removed**
-→ Upgrade Codex. The installer fails closed instead of claiming that a removed
-feature was enabled.
+**Codex reports canonical `hooks` as unknown or removed**
+→ Upgrade Codex; plugin hooks need the stable `hooks` feature.
