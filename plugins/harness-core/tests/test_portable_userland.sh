@@ -49,16 +49,34 @@ reminder_for() {
     jq -cn --arg p "$1" '{prompt:$p}' | bash "$CORE/admission_reminder.sh" 2>/dev/null \
         | jq -r '.hookSpecificOutput.additionalContext // empty'
 }
-# Declaration order is the priority: a specific rule beats a generic keyword.
-[[ "$(reminder_for 'ちょうど書いたメモ')" == "Hook / wrapper 化"* ]] \
-    && pass "admission_reminder prefers the specific rule over generic メモ" \
-    || fail "admission_reminder: generic メモ rule won over the specific one"
-[[ "$(reminder_for 'issue 化しとく？')" == "Autonomy-scope"* ]] \
-    && pass "admission_reminder prefers autonomy over generic todo" \
-    || fail "admission_reminder: generic todo rule won over autonomy"
-[[ "$(reminder_for 'Credential leak reported in incident 123')" == "値が漏れていれば"* ]] \
-    && pass "admission_reminder puts the leak rule before the incident rule" \
-    || fail "admission_reminder: the incident rule hid the credential-leak reminder"
+# prompt<TAB>expected prefix. One sample per rule, plus overlaps a generic
+# keyword must not steal (書こう loses to メモ and to 復元; メモ loses to
+# ちょうど書い and to autonomy; incident loses to leak).
+while IFS=$'\t' read -r prompt expect; do
+    [ -n "$prompt" ] || continue
+    got=$(reminder_for "$prompt")
+    if [[ "$got" == "$expect"* ]]; then
+        pass "admission [$prompt]"
+    else
+        fail "admission [$prompt]: expected [$expect] got [${got%%$'\n'*}]"
+    fi
+done <<'EOF'
+credential leak found	値が漏れていれば
+Credential leak reported in incident 123	値が漏れていれば
+ちょうど書いたメモ	Hook / wrapper 化
+issue 化しとく？	Autonomy-scope
+このメモを書こう	gh issue create
+復元できないのでメモを書こう	gh issue create
+メモしておいて	gh issue create
+incident 7	Hook / wrapper を即実装
+どうする？ (1)	1 つ推奨で出す方が user 楽.
+放置している	即 catch up
+壊れた behavioral remember を書こう	Structural rail へ昇格
+復元できないので書こう	Persistent backup path
+create a script	既存検索先:
+behavioral remember	Structural rail へ昇格
+沈黙が続く	Mailbox tail
+EOF
 printf '%s' '{"prompt":"ordinary question with no keyword"}' | bash "$CORE/admission_reminder.sh" >/dev/null 2>"$FIXTURE/ar2.err"
 if [[ -s "$FIXTURE/ar2.err" ]]; then
     fail "admission_reminder: regex error on no-match: $(head -c 200 "$FIXTURE/ar2.err")"
