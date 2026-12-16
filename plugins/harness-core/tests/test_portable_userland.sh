@@ -158,6 +158,28 @@ else
     fail "temporal_anchor: project age not numeric"
 fi
 
+# Exercise the sops-rotate symlink without reading secrets or invoking real sops.
+rotate="$FIXTURE/rotate"
+mkdir -p "$rotate"
+ln -s "$CORE/sops_edit_wrapper.sh" "$rotate/sops-rotate"
+cat >"$rotate/sops" <<'SHIM'
+#!/bin/bash
+case "$1" in
+    edit) touch -t 202001010000 "$2" ;;
+    exec-env) test -s "$TMPDIR"/credential_scrub_baseline.* && echo rebuild >>"$TMPDIR/builds" ;;
+    *) exit 1 ;;
+esac
+SHIM
+chmod +x "$rotate/sops" || exit 1
+printf 'fixture: 1\n' >"$rotate/test.enc.yaml"
+for run in 1 2; do
+    TMPDIR="$rotate" PATH="$rotate:$PATH" "$rotate/sops-rotate" "$rotate/test.enc.yaml" \
+        >/dev/null || fail "sops-rotate run $run"
+done
+[[ "$(cat "$rotate/builds" 2>/dev/null)" == rebuild ]] \
+    && pass "sops-rotate rebuilds only after mtime changes" \
+    || fail "sops-rotate did not rebuild exactly once"
+
 # --- 4. preflight/phase gates honor a fresh ack ------------------------------
 gate_rc() {  # $1 = hook, $2 = command; HOME is the fixture
     jq -cn --arg c "$2" '{tool_name:"Bash",tool_input:{command:$c}}' \

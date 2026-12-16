@@ -64,10 +64,12 @@ class TestTemporalAnchor(unittest.TestCase):
     def test_optional_memory_dir(self):
         mem = self.tmp / "memory"
         mem.mkdir()
-        (mem / "feedback_example.md").write_text("x\n")
-        result = self.run_hook(self.repo, {"HARNESS_TEMPORAL_MEMORY_DIR": str(mem)})
+        entry = mem / "feedback_example.md"
+        entry.write_text("x\n")
+        os.utime(entry, (86401, 86401))  # Jan 2 UTC, Jan 1 in EST.
+        result = self.run_hook(self.repo, {"HARNESS_TEMPORAL_MEMORY_DIR": str(mem), "TZ": "EST5"})
         ctx = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("feedback_example", ctx)
+        self.assertIn("feedback_example (1970-01-01)", ctx)
 
     def test_non_git_dir_silent_skip(self):
         outside = self.tmp / "outside"

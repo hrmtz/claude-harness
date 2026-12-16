@@ -33,6 +33,7 @@
 
 set -u
 umask 077
+source "$(dirname "$0")/lib.sh"
 
 REPO=""
 ISSUES_ENABLED="${HARNESS_CREDENTIAL_LEAK_ISSUES:-0}"
@@ -100,9 +101,7 @@ fi
 # Dedup: hash(session + detail) → one comment per leak class per session.
 # Always log; only the gh issue write is suppressed on repeat.
 # ----------------------------------------------------------------------------
-DEDUP_KEY=$(printf '%s|%s' "$LEAK_SESSION_ID" "$LEAK_DETAIL" \
-    | { command -v sha256sum >/dev/null 2>&1 && sha256sum || shasum -a 256; } 2>/dev/null \
-    | cut -c1-32)
+DEDUP_KEY=$(printf '%s|%s' "$LEAK_SESSION_ID" "$LEAK_DETAIL" | h_sha256 - 2>/dev/null | cut -c1-32)
 MARKER="$FILED_DIR/${DEDUP_KEY:-fallback}"
 if [ -f "$MARKER" ]; then
     _log "dedup hit (session=$LEAK_SESSION_ID); issue write skipped, leak already filed this session"

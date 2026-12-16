@@ -6,8 +6,6 @@ plugins/harness-core/hooks/ghost_inject.sh
 plugins/harness-core/hooks/lib.sh
 plugins/harness-core/hooks/recent_topics_inject.sh
 plugins/harness-core/hooks/sanada_autobackup.sh
-plugins/harness-core/hooks/sops_edit_wrapper.sh
-plugins/harness-core/hooks/temporal_anchor.sh
 plugins/harness-core/lib/codex_local_inventory.sh
 plugins/harness-core/lib/remote_secret.sh
 plugins/harness-core/tests/test_cache_safe_entrypoints.sh

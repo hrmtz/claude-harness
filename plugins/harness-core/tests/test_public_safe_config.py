@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Regression tests for public-safe opt-in credential incident behavior."""
 
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -158,6 +159,9 @@ class TestPublicSafeConfig(unittest.TestCase):
         self.assertIn("issue list -R private/incidents", calls)
         self.assertIn("issue comment -R private/incidents 42", calls)
         self.assertIn("| transcript sanitized | yes |", calls)
+        key = hashlib.sha256(b"local-config|SYNTHETIC_KEY").hexdigest()[:32]
+        marker = Path(os.environ["HOME"]) / ".claude/state/credential_scrub/filed" / key
+        self.assertTrue(marker.is_file())
         result = self.run_followup(
             PATH=f"{bin_dir}:/usr/bin:/bin",
             GH_LOG=str(gh_log),

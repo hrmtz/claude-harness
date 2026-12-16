@@ -1,7 +1,7 @@
 #!/bin/bash
 # sops_edit_wrapper.sh — wrapper that runs `sops edit` THEN regenerates manifest
 #
-# Place as `~/.local/bin/sops-rotate` (or shell alias) so the user's rotation
+# Symlink as `~/.local/bin/sops-rotate` (or use a shell alias) so the user's rotation
 # muscle memory is preserved while staleness is structurally enforced.
 #
 # Usage:
@@ -32,8 +32,12 @@ if [ ! -f "$SOPS_FILE" ]; then
     exit 2
 fi
 
+# Resolve the sops-rotate symlink before loading the plugin's helpers.
+wrapper=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0") || exit 1
+source "$(dirname "$wrapper")/../lib/portable.sh" || exit 1
+
 # Snapshot mtime BEFORE edit
-mtime_before=$(stat -c %Y "$SOPS_FILE" 2>/dev/null || stat -f %m "$SOPS_FILE" 2>/dev/null || echo "0")
+mtime_before=$(h_mtime "$SOPS_FILE" 2>/dev/null || echo "0")
 
 # Run sops edit (= user's interactive flow)
 sops edit "$SOPS_FILE"
@@ -44,28 +48,25 @@ if [ "$rc" != "0" ]; then
 fi
 
 # Check mtime — if unchanged, the user discarded changes, skip rebuild
-mtime_after=$(stat -c %Y "$SOPS_FILE" 2>/dev/null || stat -f %m "$SOPS_FILE" 2>/dev/null || echo "0")
+mtime_after=$(h_mtime "$SOPS_FILE" 2>/dev/null || echo "0")
 if [ "$mtime_before" = "$mtime_after" ]; then
     echo "no edit detected (mtime unchanged); manifest not regenerated"
     exit 0
 fi
 
 # Baseline env snapshot for ambient-collision detection
-BASELINE_ENV=$(mktemp --tmpdir credential_scrub_baseline.XXXXXX)
+BASELINE_ENV=$(mktemp "${TMPDIR:-/tmp}/credential_scrub_baseline.XXXXXX") || exit 1
 trap 'rm -f "$BASELINE_ENV"' EXIT
 env | cut -d= -f1 | sort -u > "$BASELINE_ENV"
-
-include_manifest="${SOPS_FILE%.enc.yaml}.scrub.yaml"
-include_args=()
-if [ -f "$include_manifest" ]; then
-    include_args+=(--include-manifest "$include_manifest")
-fi
 
 cmd=(python3 "$BUILD_PY"
      --source-file "$SOPS_FILE"
      --algorithm "$ALGORITHM"
-     --baseline-env-file "$BASELINE_ENV"
-     "${include_args[@]}")
+     --baseline-env-file "$BASELINE_ENV")
+include_manifest="${SOPS_FILE%.enc.yaml}.scrub.yaml"
+if [ -f "$include_manifest" ]; then
+    cmd+=(--include-manifest "$include_manifest")
+fi
 
 inner=$(printf '%q ' "${cmd[@]}")
 inner="${inner% }"
