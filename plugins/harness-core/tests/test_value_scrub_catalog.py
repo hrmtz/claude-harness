@@ -19,7 +19,9 @@ class CatalogControls(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name) / "hooks"
+        self.home.mkdir()
+        (self.home.parent / "lib").symlink_to(HOOKS.parent / "lib")
         for name in ("credential_value_scrub.sh", "credential_value_scrub.py",
                      "credential_patterns.sh", "lib.sh"):
             shutil.copyfile(HOOKS / name, self.home / name)

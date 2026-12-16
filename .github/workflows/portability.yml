@@ -9,10 +9,13 @@ name: portability
 on:
   pull_request:
     paths: &portability_paths
+      - "**/*.sh"  # The idiom check covers all tracked shell scripts.
+      - "scripts/portable_idioms.allowlist"
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
       - "plugins/harness-core/lib/**"
       - "plugins/harness-rails/hooks/**"
+      - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_portable_userland.sh"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_sanada_autobackup.py"
@@ -40,6 +43,15 @@ jobs:
         with:
           # test_portable_userland compares admission_reminder to dev 3922470.
           fetch-depth: 0
+      - name: Check portable helper copies and new GNU idioms
+        run: |
+          canonical=plugins/harness-core/lib/portable.sh
+          test ! -L "$canonical"
+          for copy in plugins/harness-{formation,rails}/lib/portable.sh; do
+            test ! -L "$copy"
+            cmp "$canonical" "$copy"
+          done
+          bash scripts/check_portable_idioms.sh
       - name: Build a system-only toolchain shim (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -60,6 +72,7 @@ jobs:
         run: |
           [ -z "${SHIM:-}" ] || export PATH="$SHIM:/usr/bin:/bin:/usr/sbin:/sbin"
           bash --version | head -1
+          PATH=/usr/bin:/bin bash plugins/harness-core/tests/test_portable_helpers.sh
           bash plugins/harness-core/tests/test_portable_userland.sh
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
           python3 plugins/harness-core/tests/test_sanada_autobackup.py

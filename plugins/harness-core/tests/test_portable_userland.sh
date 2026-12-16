@@ -92,6 +92,7 @@ if bash -c 'declare -A _t=([a]=1)' 2>/dev/null; then
     pairdir="$FIXTURE/admission-dev"
     mkdir -p "$pairdir"
     ln -s "$CORE/lib.sh" "$pairdir/lib.sh"
+    ln -s "$CORE/../lib" "$FIXTURE/lib"
     if ! git -C "$ROOT" cat-file -e '3922470^{commit}' 2>/dev/null; then
         git -C "$ROOT" fetch --depth=1 origin 3922470 >/dev/null 2>&1 || true
     fi
@@ -379,8 +380,7 @@ else
     fail "sanada sized a BSD copy with GNU du without -l: $(tr '\n' ' ' <"$mixbin/du.log" 2>/dev/null)"
 fi
 
-# A host with Homebrew's gtimeout but no `timeout` must still back up: the
-# credential scan runs under `timeout` and fails closed without it.
+# A host without timeout must still back up, with or without Homebrew.
 notimeout="$FIXTURE/no-timeout-bin"
 mkdir -p "$notimeout"
 real_timeout="$(command -v timeout || command -v gtimeout)"
@@ -391,19 +391,22 @@ for d in /usr/bin /bin /usr/sbin /sbin "$(dirname "$(command -v jq)")"; do
             && ln -s "$f" "$notimeout/$name"
     done
 done
-# uutils coreutils dispatches on argv0, so a symlink named gtimeout refuses
-# to run. An exec wrapper keeps argv0 as the real timeout binary.
-printf '#!/bin/sh\nexec %s "$@"\n' "$real_timeout" >"$notimeout/gtimeout"
-chmod +x "$notimeout/gtimeout"
 printf 'x\n' >"$work/target.txt"
-home="$FIXTURE/gtimeout-home"; mkdir -p "$home"
-jq -cn --arg w "$work" '{tool_input:{command:"rm target.txt"},cwd:$w}' \
-    | HOME="$home" PATH="$notimeout" "$BASH" "$CORE/sanada_autobackup.sh" >/dev/null 2>&1
-if [[ -n "$(find "$home/sanada_backup_persistent" -name target.txt 2>/dev/null)" ]]; then
-    pass "sanada backs up with only gtimeout on PATH"
-else
-    fail "sanada skipped the backup with only gtimeout on PATH"
-fi
+for fallback in python3 gtimeout; do
+    if [[ "$fallback" == gtimeout ]]; then
+        # uutils coreutils dispatches on argv0, so use a wrapper instead of a symlink.
+        printf '#!/bin/sh\nexec %s "$@"\n' "$real_timeout" >"$notimeout/gtimeout"
+        chmod +x "$notimeout/gtimeout"
+    fi
+    home="$FIXTURE/$fallback-home"; mkdir -p "$home"
+    jq -cn --arg w "$work" '{tool_input:{command:"rm target.txt"},cwd:$w}' \
+        | HOME="$home" PATH="$notimeout" "$BASH" "$CORE/sanada_autobackup.sh" >/dev/null 2>&1
+    if [[ -n "$(find "$home/sanada_backup_persistent" -name target.txt 2>/dev/null)" ]]; then
+        pass "sanada backs up with the $fallback fallback"
+    else
+        fail "sanada skipped the backup with the $fallback fallback"
+    fi
+done
 
 # --- 6. codex-cache-safe leaves the caller's fds alone -----------------------
 # The generation lock used to take fd 9 by number; a caller passing fd 9 (for
