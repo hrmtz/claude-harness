@@ -7,8 +7,9 @@
 #      (the SSOT that drives Claude via sync_hooks_to_live.py)
 #
 # Live checks (--live):
-#   3. no legacy claude-harness block remains in ~/.codex/config.toml: Codex
-#      loads the hooks from the native plugins, so a leftover block double-fires
+#   3. no legacy claude-harness hooks remain in ~/.codex/config.toml (marked
+#      block or pre-marker tables): Codex loads the hooks from the native
+#      plugins, so a leftover registration double-fires
 #   4. the harness-kimi marker block in ~/.kimi-code/config.toml contains exactly
 #      the overlay's kimi hook commands
 #   5. ~/.grok/hooks/harness.json contains exactly the overlay's grok hook commands
@@ -65,22 +66,32 @@ done
 
 if [[ $LIVE -eq 1 ]]; then
     # 3. Codex reads hooks from the native plugins (docs/codex_plugins.md). The
-    # retired install-codex-hooks.sh wrote a marker-bounded inline block; any
-    # copy still present runs every hook a second time.
+    # retired install-codex-hooks.sh wrote a marker-bounded inline block (older
+    # versions wrote unmarked tables); either one runs every hook a second time.
     CODEX_CONFIG="$HOME/.codex/config.toml"
     if [[ -f "$CODEX_CONFIG" ]]; then
-        if ! python3 - "$CODEX_CONFIG" "$HARNESS_DIR/scripts/lib/merge_codex_hooks.py" <<'PYEOF'
+        # The detector is checker logic, not a live registration path: load it
+        # from the checkout running this script so the two always agree.
+        python3 - "$CODEX_CONFIG" "$INVOKED_HARNESS_DIR/scripts/lib/merge_codex_hooks.py" <<'PYEOF'
 import importlib.util, pathlib, sys
 config_path, helper_path = map(pathlib.Path, sys.argv[1:])
-spec = importlib.util.spec_from_file_location("merge_codex_hooks", helper_path)
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-content = config_path.read_text()
-sys.exit(1 if module.BEGIN in content or module.END in content else 0)
+try:
+    spec = importlib.util.spec_from_file_location("merge_codex_hooks", helper_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    content = config_path.read_text()
+    marked = module.BEGIN in content or module.END in content
+    unmarked = [] if marked else module.unmarked_harness_commands(content)
+except Exception as exc:  # report, do not disguise as drift
+    print(f"error: cannot inspect {config_path}: {exc}", file=sys.stderr)
+    sys.exit(2)
+sys.exit(1 if marked or unmarked else 0)
 PYEOF
-        then
-            err "legacy claude-harness hook block in $CODEX_CONFIG duplicates the native plugin hooks (run uninstall-codex-hooks.sh)"
-        fi
+        case $? in
+            0) ;;
+            1) err "legacy claude-harness hooks in $CODEX_CONFIG duplicate the native plugin hooks (run uninstall-codex-hooks.sh)" ;;
+            *) err "unable to inspect $CODEX_CONFIG for legacy claude-harness hooks" ;;
+        esac
     else
         echo "skip: $CODEX_CONFIG not present"
     fi

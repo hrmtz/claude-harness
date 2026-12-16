@@ -15,6 +15,15 @@ HEADER = re.compile(r"(?m)^\s*(\[\[?[^\n]+\]\]?)\s*$")
 PARENT = re.compile(r"^\[\[hooks\.([^.\]]+)\]\]$")
 CHILD = re.compile(r"^\[\[hooks\.([^.\]]+)\.hooks\]\]$")
 COMMAND = re.compile(r'^\s*command\s*=\s*"(.*)"\s*$', re.MULTILINE)
+# Commands only claude-harness installers ever wrote into config.toml: a hook
+# script under plugins/harness-*/hooks/ (direct, or through the harness-hook
+# dispatcher), or the hippocampus companion adapter it wired at the default
+# path. Native plugins never write config.toml, so any match there is legacy.
+HARNESS_COMMAND = re.compile(
+    r"/plugins/harness-[a-z0-9-]+/hooks/[A-Za-z0-9_.-]+"
+    r'|harness-hook(?:\\")?\s+harness-[a-z0-9-]+\s+hooks/'
+    r"|/hippocampus-mcp/scripts/hooks/codex_session_start\.sh"
+)
 LEGACY_COMMENT = re.compile(
     r"^\s*#\s*(?:harness hooks —|plugins/cross_cli_hooks\.json|"
     r"Do not edit this block by hand|To trust: open Codex).*$",
@@ -92,8 +101,16 @@ def remove_managed_block(content: str) -> tuple[str, bool]:
     return cleaned.rstrip("\n") + "\n", removed
 
 
-def _migrate_legacy(content: str, owned_commands: set[str]) -> str:
-    """Remove only legacy leaf tables whose command is owned by this installer."""
+def is_harness_command(command: str) -> bool:
+    return bool(HARNESS_COMMAND.search(command))
+
+
+def _migrate_legacy(content: str, owned_commands) -> str:
+    """Remove only legacy leaf tables whose command is owned by this installer.
+
+    owned_commands is a set of exact commands or a predicate over a command.
+    """
+    owns = owned_commands if callable(owned_commands) else owned_commands.__contains__
     sections = _sections(content)
     keep = [True] * len(sections)
     current_parent: dict[str, int] = {}
@@ -113,7 +130,7 @@ def _migrate_legacy(content: str, owned_commands: set[str]) -> str:
         event = child.group(1)
         parent_index = current_parent.get(event)
         command = COMMAND.search(body)
-        if command and command.group(1) in owned_commands:
+        if command and owns(command.group(1)):
             keep[index] = False
             if parent_index is not None:
                 owned_removed.add(parent_index)
@@ -125,6 +142,23 @@ def _migrate_legacy(content: str, owned_commands: set[str]) -> str:
 
     migrated = "".join(body for flag, (_, body) in zip(keep, sections) if flag)
     return LEGACY_COMMENT.sub("", migrated)
+
+
+def unmarked_harness_commands(content: str) -> list[str]:
+    """Harness commands outside any marker block: pre-marker installer output."""
+    outside, _ = _remove_managed_blocks(content)
+    return [c for c in COMMAND.findall(outside) if is_harness_command(c)]
+
+
+def remove_legacy_hooks(content: str) -> tuple[str, int]:
+    """Remove the marker block and pre-marker harness hooks; keep other owners."""
+    count = 1 if managed_block(content) is not None else 0
+    count += len(unmarked_harness_commands(content))
+    if not count:
+        return content, 0
+    cleaned, _ = _remove_managed_blocks(content)
+    cleaned = _migrate_legacy(cleaned, is_harness_command)
+    return cleaned.rstrip("\n") + "\n", count
 
 
 def merge(content: str, block: str) -> str:

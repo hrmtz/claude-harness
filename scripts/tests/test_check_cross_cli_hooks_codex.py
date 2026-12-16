@@ -65,6 +65,15 @@ class CodexLegacyBlockCheckTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("uninstall-codex-hooks.sh", result.stderr)
 
+    def test_pre_marker_harness_hook_is_drift(self):
+        result = self.run_check(
+            "[[hooks.Stop]]\n"
+            "[[hooks.Stop.hooks]]\n"
+            'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh"\n'
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uninstall-codex-hooks.sh", result.stderr)
+
     def test_unbalanced_marker_is_drift(self):
         result = self.run_check(f'model = "gpt-5"\n{BEGIN}\n')
         self.assertEqual(result.returncode, 1)
@@ -74,6 +83,47 @@ class CodexLegacyBlockCheckTest(unittest.TestCase):
         result = self.run_check(None)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(".codex/config.toml not present", result.stdout)
+
+
+class UninstallCodexHooksTest(unittest.TestCase):
+    """uninstall-codex-hooks.sh removes both legacy shapes, backs up first."""
+
+    def test_removes_marked_and_pre_marker_hooks_keeping_others(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            config = home / ".codex/config.toml"
+            config.parent.mkdir(parents=True)
+            original = (
+                'model = "gpt-5"\n'
+                "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n"
+                'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh"\n'
+                "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n"
+                'command = "printf user-owned-hook"\n'
+                "[hooks.state]\n"
+                'trusted = "keep"\n'
+                f"{BEGIN}\n[[hooks.PostToolUse]]\n[[hooks.PostToolUse.hooks]]\n"
+                'command = "bash /old/plugins/harness-core/hooks/credential_scrub.sh"\n'
+                f"{END}\n"
+            )
+            config.write_text(original)
+            fake_bin = home / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "codex").write_text("#!/bin/sh\nexit 0\n")
+            (fake_bin / "codex").chmod(0o755)
+            env = dict(os.environ, HOME=str(home), PATH=f"{fake_bin}:{os.environ['PATH']}")
+            result = subprocess.run(
+                ["bash", str(ROOT / "uninstall-codex-hooks.sh")],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            cleaned = config.read_text()
+            self.assertNotIn("/plugins/harness-core/hooks/", cleaned)
+            self.assertNotIn(BEGIN, cleaned)
+            self.assertIn("printf user-owned-hook", cleaned)
+            self.assertIn('trusted = "keep"', cleaned)
+            backups = list((home / "sanada_backup_persistent").glob("codex_hooks_uninstall_*/config.toml"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(), original)
 
 
 if __name__ == "__main__":

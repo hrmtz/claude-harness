@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -39,12 +40,20 @@ class TestVersioningAutorun(unittest.TestCase):
         subprocess.run(["git", "add", "change.txt"], cwd=repo, check=True)
         env = dict(os.environ, GIT_AUTHOR_DATE="2026-01-02T00:00:00+0000", GIT_COMMITTER_DATE="2026-01-02T00:00:00+0000")
         subprocess.run(["git", "commit", "--no-verify", "-m", subject], cwd=repo, check=True, capture_output=True, env=env)
+        # The hook releases what origin/main holds after the push.
+        origin = self.tmp / "origin.git"
+        subprocess.run(["git", "init", "--bare", str(origin)], check=True, capture_output=True)
+        subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=repo, check=True)
+        subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True)
         return repo
 
-    def run_hook(self, repo: Path, **chassis: str):
+    def git(self, repo: Path, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def run_hook(self, repo: Path, command: str = "git push origin main", **chassis: str):
         payload = {
             "tool_name": "Bash",
-            "tool_input": {"command": "git push origin main"},
+            "tool_input": {"command": command},
             "cwd": str(repo),
             "transcript_path": str(repo / "session.jsonl"),
         }
@@ -75,6 +84,40 @@ class TestVersioningAutorun(unittest.TestCase):
         self.assertIn("v1.1.0", result.stderr)
         self.assertIn("v1.1.0", result.stdout)
         self.assertIn("automated release", result.stdout)
+
+    def test_push_from_feature_checkout_targets_pushed_main(self):
+        # `git push origin main` while a feature branch is checked out must
+        # release origin/main, never the feature HEAD.
+        repo = self.make_repo("feat: add release automation")
+        pushed = self.git(repo, "rev-parse", "origin/main")
+        self.git(repo, "switch", "-q", "-c", "feature")
+        (repo / "feature.txt").write_text("f\n")
+        self.git(repo, "add", "feature.txt")
+        self.git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: feature-only work")
+        self.assertNotEqual(self.git(repo, "rev-parse", "HEAD"), pushed)
+        result = self.run_hook(repo)
+        self.assertIn(f"at {pushed[:12]}", result.stderr)
+        self.assertIn("v1.1.0", result.stderr)  # feat on main, not the feature's fix
+        self.assertNotIn("feature-only work", result.stdout)
+
+    def test_real_tag_lands_on_pushed_main(self):
+        repo = self.make_repo("feat: add release automation")
+        pushed = self.git(repo, "rev-parse", "origin/main")
+        self.git(repo, "switch", "-q", "-c", "feature")
+        (repo / "feature.txt").write_text("f\n")
+        self.git(repo, "add", "feature.txt")
+        self.git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: feature-only work")
+        # PATH with git only: no gh, so no GitHub Release call leaves the test.
+        bin_dir = self.tmp / "git-only"
+        bin_dir.mkdir()
+        (bin_dir / "git").symlink_to(shutil.which("git"))
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"}, "cwd": str(repo)}
+        env = dict(os.environ, HARNESS_CHASSIS="codex", HARNESS_VERSIONING_AUTORUN="1", PATH=str(bin_dir))
+        env.pop("HARNESS_VERSIONING_DRYRUN", None)
+        subprocess.run([sys.executable, str(HOOK)], cwd=repo, input=json.dumps(payload),
+                       text=True, capture_output=True, check=True, env=env)
+        self.assertEqual(self.git(repo, "rev-parse", "v1.1.0^{commit}"), pushed)
+        self.assertEqual(self.git(self.tmp / "origin.git", "rev-parse", "v1.1.0^{commit}"), pushed)
 
     def test_codex_plugin_host_without_chassis_runs(self):
         repo = self.make_repo("feat: add release automation")

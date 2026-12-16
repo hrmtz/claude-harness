@@ -171,14 +171,23 @@ def main() -> int:
         return 0
 
     ref = "main" if branch == "main" or "main" in cmd else branch
+    # Release what the remote now holds, not HEAD: `git push origin main` from a
+    # feature checkout must not tag the feature commit. A successful push
+    # updates the remote-tracking ref to exactly the pushed commit.
     try:
-        last_tag = run(["git", "describe", "--tags", "--abbrev=0", ref], cwd=root).stdout.strip()
+        target = run(
+            ["git", "rev-parse", "--verify", f"refs/remotes/origin/{ref}^{{commit}}"], cwd=root
+        ).stdout.strip()
+    except subprocess.CalledProcessError:
+        return 0
+    try:
+        last_tag = run(["git", "describe", "--tags", "--abbrev=0", target], cwd=root).stdout.strip()
     except subprocess.CalledProcessError:
         return 0
     if not last_tag:
         return 0
 
-    commits = commits_since(root, last_tag, ref=ref)
+    commits = commits_since(root, last_tag, ref=target)
     if not commits:
         return 0
 
@@ -197,7 +206,7 @@ def main() -> int:
 
     print(
         f"[versioning_autorun] {bump} bump after push: {last_tag} -> {next_tag} "
-        f"({len(commits)} commit(s))",
+        f"at {target[:12]} ({len(commits)} commit(s))",
         file=sys.stderr,
     )
     if dryrun:
@@ -205,7 +214,7 @@ def main() -> int:
         return 0
 
     try:
-        run(["git", "tag", "-a", next_tag, "-m", f"{next_tag} — automated release"], cwd=root)
+        run(["git", "tag", "-a", next_tag, target, "-m", f"{next_tag} — automated release"], cwd=root)
         run(["git", "push", "origin", next_tag], cwd=root)
 
         gh = shutil.which("gh")

@@ -86,6 +86,51 @@ command = "bash /other/hooks/guard.sh"
         self.assertEqual(result.count('matcher = "Bash"'), 2)
         self.assertIn("/other/hooks/guard.sh", result)
 
+    def test_remove_legacy_hooks_drops_pre_marker_harness_tables_only(self):
+        # An installer from before the markers wrote plain [[hooks.*]] tables.
+        original = f'''model = "gpt-5"
+
+[[hooks.PreToolUse]]
+matcher = "Bash"
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "bash /repo/plugins/harness-core/hooks/guard.sh"
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+command = "bash /home/u/projects/hippocampus-mcp/scripts/hooks/codex_session_start.sh"
+[[hooks.SessionStart.hooks]]
+command = "bash /other/hooks/start.sh"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+command = "printf user-owned"
+
+[hooks.state]
+trusted = "keep-this-hash"
+
+{MODULE.BEGIN}
+[[hooks.PostToolUse]]
+[[hooks.PostToolUse.hooks]]
+command = "export HARNESS_CHASSIS=codex; exec \\"${{HOME}}/.local/bin/harness-hook\\" harness-core hooks/scrub.sh"
+{MODULE.END}
+'''
+        cleaned, removed = MODULE.remove_legacy_hooks(original)
+        self.assertEqual(removed, 3)  # the block plus two unmarked commands
+        tomllib.loads(cleaned)
+        for gone in ("harness-core/hooks/guard.sh", "codex_session_start.sh",
+                     "hooks/scrub.sh", MODULE.BEGIN):
+            self.assertNotIn(gone, cleaned)
+        for kept in ("/other/hooks/start.sh", "printf user-owned",
+                     'trusted = "keep-this-hash"', 'model = "gpt-5"'):
+            self.assertIn(kept, cleaned)
+        self.assertEqual(cleaned.count("[[hooks.SessionStart]]"), 1)  # parent of a kept child
+        self.assertEqual(MODULE.unmarked_harness_commands(cleaned), [])
+
+    def test_remove_legacy_hooks_leaves_clean_config_unchanged(self):
+        original = 'model = "gpt-5"\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ncommand = "printf x"\n'
+        self.assertEqual(MODULE.remove_legacy_hooks(original), (original, 0))
+
     def test_unbalanced_markers_fail_closed(self):
         with self.assertRaises(ValueError):
             MODULE.merge(f"{MODULE.BEGIN}\nold", MANAGED)

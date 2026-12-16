@@ -146,9 +146,11 @@ add or remove a Codex hook, edit the owning plugin's `hooks/hooks.json` and
 publish a new plugin generation (see `codex_plugins.md#update`).
 
 The inline installer `install-codex-hooks.sh` is retired. A machine that ran it
-still has a marker-bounded block in `~/.codex/config.toml` that runs every hook
-a second time next to the plugins. Remove only that block, keeping unrelated
-config and trust state:
+still has its hooks in `~/.codex/config.toml` (a marker-bounded block, or
+unmarked tables from older versions) that run every hook a second time next to
+the plugins. After the migration steps in
+[`codex_plugins.md`](codex_plugins.md#migrate-from-the-legacy-installers),
+remove only those, keeping unrelated config and trust state:
 
 ```bash
 bash ~/projects/claude-harness/uninstall-codex-hooks.sh
