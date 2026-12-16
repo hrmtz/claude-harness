@@ -14,6 +14,10 @@ trap 'rm -rf "$FIXTURE"' EXIT
 # Hooks log under $HOME; keep the caller's live hook log out of it.
 export HOME="$FIXTURE/caller-home"
 mkdir -p "$HOME"
+# The launcher prefers these over HOME; a caller's value would send the fake
+# codex's empty inventory into the real Codex state.
+unset CODEX_HOME CODEX_STATE_HOME CODEX_REAL_BIN CODEX_CACHE_SAFE_CHECK_ONLY \
+      CODEX_CACHE_SAFE_TIMEOUT_SECONDS
 
 fails=0
 pass() { printf '  ok   %s\n' "$1"; }
@@ -174,14 +178,40 @@ ln -s .. "$work/col/d/link"
 printf 'underscore\n' >"$work/col/a_b"
 printf 'nested\n' >"$work/col/a/b"
 bk=$(sanada "$work/col" 'rm -rf d d/link/a_b d/link/a/b')
-flat=$(cat "$bk"/auto_*/d_link_a_b* 2>/dev/null | sort | tr '\n' ' ')
+flat=$(cat "$bk"/auto_*/.sanada_flattened/d_link_a_b* 2>/dev/null | sort | tr '\n' ' ')
 if [[ "$flat" != "nested underscore " ]]; then
     fail "sanada flattened copies overwrote each other: '$flat'"
-elif (( $(grep -c "$work/col/d/link/a" "$bk"/auto_*/FLATTENED_PATHS.tsv 2>/dev/null || echo 0) != 2 )); then
+elif (( $(grep -c "$work/col/d/link/a" "$bk"/auto_*/.sanada_flattened/PATHS.tsv 2>/dev/null || echo 0) != 2 )); then
     fail "sanada did not record the origin of each flattened copy"
 else
     pass "sanada keeps colliding flattened copies apart and records origins"
 fi
+
+# Normal copies cannot reach the flattened area or its map, in either order: a
+# target named like the reserved dir is itself flattened.
+mkdir -p "$work/res/d/.sanada_flattened" "$work/res/.sanada_flattened"
+ln -s .. "$work/res/d/link"
+printf 'mine\n' >"$work/res/.sanada_flattened/PATHS.tsv"
+printf 'flat\n' >"$work/res/f"
+for order in 'd/link/f .sanada_flattened d' '.sanada_flattened d d/link/f' 'd d/link/f .sanada_flattened'; do
+    bk=$(sanada "$work/res" "rm -rf $order")
+    run=$(ls -d "$bk"/auto_* 2>/dev/null | head -1)
+    users=$(grep -rlx mine "$run" 2>/dev/null | grep -vx "$run/.sanada_flattened/PATHS.tsv")
+    if [[ -z "$run" ]]; then
+        fail "sanada made no backup for 'rm -rf $order'"
+    elif grep -qx mine "$run/.sanada_flattened/PATHS.tsv" 2>/dev/null; then
+        fail "sanada let a normal copy overwrite its map for 'rm -rf $order'"
+    elif [[ -z "$users" ]]; then
+        fail "sanada lost the user's own .sanada_flattened for 'rm -rf $order'"
+    elif ! grep -rqx flat "$run" 2>/dev/null; then
+        fail "sanada lost d/link/f for 'rm -rf $order'"
+    elif cut -f1 "$run/.sanada_flattened/PATHS.tsv" 2>/dev/null | while read -r name; do
+             [[ -e "$run/.sanada_flattened/$name" ]] || echo missing; done | grep -q missing; then
+        fail "sanada map names a copy that is not there for 'rm -rf $order'"
+    else
+        pass "sanada keeps its map apart from normal copies ('rm -rf $order')"
+    fi
+done
 
 # The size check follows the cp in use: GNU du with BSD cp must count every link.
 mixbin="$FIXTURE/mixed-bin"

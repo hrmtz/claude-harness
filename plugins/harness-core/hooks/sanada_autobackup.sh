@@ -93,7 +93,9 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
     # through it (GNU --parents, or mkdir -p here) would write outside BK_DIR, so
     # such a target goes to its flattened name directly under BK_DIR.
     if [ -n "$rel" ] && ! _dest_has_symlink "$rel"; then
-        if [ "$_CP_GNU" = 1 ]; then
+        if [ "${rel%%/*}" = "$FLAT_DIR" ]; then
+            rc=1   # the flattened area is ours alone: a target named like it goes flat
+        elif [ "$_CP_GNU" = 1 ]; then
             timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null; rc=$?
         else
             # BSD cp has no --parents. `..` is already rejected, so $p stays under
@@ -111,16 +113,21 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
     _copy_flat "$to" "$p"
 }
 
+# Copies that cannot keep their layout go to one reserved dir, with a map of where
+# each came from. Normal copies never write there (see _copy), so neither kind can
+# overwrite the other, whatever order the operands come in.
+FLAT_DIR=.sanada_flattened
 _copy_flat() {    # $1 = timeout (s), $2 = path; copy to a fresh flattened name
-    local to="$1" p="$2" flat dest n=1 origin
+    local to="$1" p="$2" flat dir="$BK_DIR/$FLAT_DIR" dest n=1 origin
+    [ -L "$dir" ] && return 1
+    mkdir -p -- "$dir" 2>/dev/null || return 1
     flat=$(printf '%s' "$p" | tr '/ ' '__')
-    dest="$BK_DIR/$flat"
+    dest="$dir/$flat"
     # Flattening is lossy (a/b and a_b meet): never copy over an earlier snapshot.
-    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$BK_DIR/$flat.$n"; done
+    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$dir/$flat.$n"; done
     timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || return 1
     case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" ;; esac
-    # Record where each flattened copy came from, for the restore.
-    printf '%s\t%s\n' "${dest#"$BK_DIR"/}" "$origin" >>"$BK_DIR/FLATTENED_PATHS.tsv" 2>/dev/null
+    printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$dir/PATHS.tsv" 2>/dev/null
     return 0
 }
 
