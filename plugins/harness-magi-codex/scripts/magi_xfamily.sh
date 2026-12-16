@@ -388,6 +388,8 @@ behavior itself is unsafe, classify it new or regression instead. Do not perpetu
 demanding optional scope. If those are the only findings, verdict must be GO-WITH-REVISE, not
 REVISE or REJECT.
 
+Set reviewer to the exact REVIEWER FAMILY value below.
+
 Return ONLY a JSON object conforming to the output schema.
 "findings" must be an array, even for one finding. Use [] for no findings.
 Use only the declared fields on the root object and on each finding. Do not nest "findings".
@@ -396,6 +398,8 @@ HDR
     printf 'TARGET DOC (absolute path): %s\nARTIFACT ID: %s\nARTIFACT SHA256: %s\n' \
         "$DOC_PATH" "$DOC_LOCK_ID" "$ARTIFACT_SHA"
     if [ "$SNAPSHOT_PRIOR" != "-" ]; then
+        printf '\nFor carried or duplicate dispositions, set source_ref to %s#<prior finding_id>.\n' "${PRIOR##*/}"
+        printf 'Use the exact finding_id from the prior synthesis findings array after #.\n'
         printf '\nPRIOR FINDINGS (check resolution, do not merely repeat):\n'
         python3 "$SCRUB" < "$SNAPSHOT_PRIOR"
     fi
