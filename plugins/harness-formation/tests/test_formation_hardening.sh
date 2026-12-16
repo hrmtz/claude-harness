@@ -722,27 +722,33 @@ chmod +x "$ORACLE_BIN/tmux"
 ADMISSION_BRIEF="$TMPDIR_T/admission-brief.md"
 printf '%s\n' '# Refused worker must never launch' > "$ADMISSION_BRIEF"
 
-# #370: even a later bypass flag must not silently promote a sandbox request.
+# #370/#378: even a later bypass flag must not silently promote a sandbox request.
 printf '%s\n' '#!/bin/bash' 'touch "$FORMATION_HOME/preflight"' 'exit 97' > "$ORACLE_BIN/cache-probe"
 chmod +x "$ORACLE_BIN/cache-probe"
-expect_codex_sandbox_refusal() {
-  local home rc=0
-  home="$(mktemp -d "$TMPDIR_T/codex-sandbox.XXXXXXXX")" || { bad "sandbox fixture creation failed"; return; }
+expect_sandbox_refusal() {
+  local cli="$1" reason="$2" home rc=0
+  shift 2
+  home="$(mktemp -d "$TMPDIR_T/$cli-sandbox.XXXXXXXX")" || { bad "sandbox fixture creation failed"; return; }
   PATH="$ORACLE_BIN:$PATH" FORMATION_HOME="$home" TMUX_CALL_LOG="$home/tmux.log" \
     CODEX_CACHE_SAFE_BIN="$ORACLE_BIN/cache-probe" \
-    bash "$BIN" spawn "$@" "$ADMISSION_BRIEF" blocked-codex 2>"$home/error" || rc=$?
+    bash "$BIN" spawn "$@" "$ADMISSION_BRIEF" "blocked-$cli" 2>"$home/error" || rc=$?
   if [[ "$rc" == 2 && ! -e "$home/preflight" && ! -e "$home/tmux.log" &&
-        ! -s "$home/formation/registry.jsonl" ]] &&
-     grep -q -- '--sandbox.*codex.*workspace-write.*tmux.*report' "$home/error"; then
-    ok "refuses $* before preflight and pane creation"
+        ! -e "$home/formation/registry.jsonl" ]] &&
+     grep -q -- "--sandbox.*$cli.*$reason.*report" "$home/error"; then
+    ok "refuses $* before preflight, registry and pane creation"
   else
-    bad "expected early Codex sandbox refusal for $* (exit=$rc)"
+    bad "expected early sandbox refusal for $* (exit=$rc)"
   fi
 }
-expect_codex_sandbox_refusal --sandbox --cli codex
-expect_codex_sandbox_refusal --cli codex --split --sandbox
-expect_codex_sandbox_refusal --cli codex --sandbox --bypass-sandbox
-expect_codex_sandbox_refusal --bypass-sandbox --cli codex --sandbox
+for cli in codex grok; do
+  reason='workspace-write.*tmux'
+  # Grok's workspace sandbox hides the tmux socket and denies mailbox writes.
+  if [[ "$cli" == grok ]]; then reason='tmux.*~/[.]formation'; fi
+  expect_sandbox_refusal "$cli" "$reason" --sandbox --cli "$cli"
+  expect_sandbox_refusal "$cli" "$reason" --cli "$cli" --split --sandbox
+  expect_sandbox_refusal "$cli" "$reason" --cli "$cli" --sandbox --bypass-sandbox
+  expect_sandbox_refusal "$cli" "$reason" --bypass-sandbox --cli "$cli" --sandbox
+done
 
 # A structurally valid positive response is the only path that yields a model.
 capacity-oracle() {

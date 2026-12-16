@@ -1,7 +1,7 @@
 #!/bin/bash
 # formation - spawn and coordinate long-running peer AI agent panes.
 #
-# A "worker" is a separate tmux pane running its own AI CLI (claude, codex, or kimi),
+# A "worker" is a separate tmux pane running its own AI CLI (claude, codex, kimi or grok),
 # given a briefing file and an addressable id. Worker reports flow back via an
 # append-only jsonl mailbox and a zero-keystroke pane signal when the spawn-time
 # parent route is verifiable. The parent also polls `formation inbox` when idle.
@@ -66,8 +66,15 @@ source "$LIB_DIR/requests.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/reviews.sh"
 
-mkdir -p "$FORMATION_DIR"
-touch "$REGISTRY"
+registry_init() {
+  mkdir -p "$FORMATION_DIR"
+  touch "$REGISTRY"
+}
+
+# Spawn must reject unsupported sandbox requests before touching the registry.
+if [[ "${BASH_SOURCE[0]}" != "$0" || "${1:-}" != spawn ]]; then
+  registry_init
+fi
 
 self_id() {
   # Semantic identity must not depend on mutable window names or the
@@ -370,12 +377,13 @@ registry_repair_parent_route() {
 }
 
 registry_remove() {
-  local worker_id="$1"
+  local worker_id="$1" session_id="${2:-}"
   (
     flock -x 202
     local tmp
     tmp="$(mktemp "$FORMATION_DIR/.registry.remove.XXXXXX")"
-    jq -c --arg id "$worker_id" 'select(.id != $id)' "$REGISTRY" > "$tmp"
+    jq -c --arg id "$worker_id" --arg sid "$session_id" \
+      'select(.id != $id or ($sid != "" and .session_id != $sid))' "$REGISTRY" > "$tmp"
     mv "$tmp" "$REGISTRY"
   ) 202>"$REGISTRY_LOCK"
 }
@@ -515,7 +523,7 @@ extract_goal() {
 }
 
 # Pane-border line for formation panes: immutable identity colored by cli
-# (claude=blue, codex=orange, kimi=magenta), with current task/status beside it.
+# (claude=blue, codex=orange, kimi=magenta, grok=green), with task/status beside it.
 # Bypass is the de facto universal mode here (user runs ~100% bypass workers),
 # so marking it would be an always-on no-signal badge — the RARE case gets the
 # marker instead: 🔒sandbox on --sandbox workers. Non-formation panes in the
@@ -550,7 +558,7 @@ update_own_status() {
 
 usage() {
   cat <<'USAGE'
-formation - long-running peer AI agent panes (claude, codex, or kimi)
+formation - long-running peer AI agent panes (claude, codex, kimi or grok)
 
 Parent (lead) commands:
   formation integration-audit --repo OWNER/REPO [options]
@@ -558,7 +566,7 @@ Parent (lead) commands:
                                           PRs, issues, evidence, refs/worktrees, parent
                                           checkout divergence, and Formation worker state.
                                           Use --json for stable machine-readable output.
-  formation spawn [--cli claude|codex|kimi] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator]
+  formation spawn [--cli claude|codex|kimi|grok] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator]
                   [--exclusive-input] [--memory-mib <MiB>]
                   [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]
                                           Create new window (default; isolates worker SessionStart
@@ -568,20 +576,23 @@ Parent (lead) commands:
                                           Uses cgroup v2 MemoryMax for the worker tree, with
                                           per-process RLIMIT_AS on hosts without a user scope.
                                           Visibility (#93): pane border shows '<id> · <task>' colored
-                                          by cli (claude=blue, codex=orange, kimi=magenta) + 🔒sandbox
+                                          by cli (claude=blue, codex=orange, kimi=magenta, grok=green) + 🔒sandbox
                                           marker on the rare non-bypass workers;
                                           claude workers also pin '🎯 <goal>' in a statusline
                                           (goal = first line under '## Mission' in the briefing,
                                           task label = --task or briefing basename).
-                                          Sandbox default: Claude and Codex full bypass; Kimi
+                                          Sandbox default: Claude, Codex and Grok full bypass. Kimi
                                             --auto (autonomous), guarded by the always-on
                                             harness-kimi bash guard.
                                           --bypass-sandbox forces full privilege bypass
                                           (claude bypassPermissions / codex dangerously-bypass /
-                                          kimi --auto).
+                                          kimi --auto / grok --always-approve --sandbox disabled).
+                                          Grok uses --no-leader and a positional bootstrap prompt.
                                           --sandbox selects Claude normal approval or Kimi -y.
                                           Codex refuses --sandbox (exit 2) because workspace-write
                                           blocks tmux identity checks needed by formation report.
+                                          Grok also refuses --sandbox (exit 2). Its workspace profile
+                                          hides the tmux socket and blocks writes to ~/.formation.
                                           A one-line stderr notice states the chosen mode and why.
                                           --orchestrator (claude, no explicit --model): capacity-oracle
                                             picks the tier (opus vs fable) by live headroom — fable only
@@ -658,6 +669,7 @@ Remote access:
   codex workers:  use tmux or formation msg. `codex remote-control` may exist,
                   but currently manages an experimental app-server daemon and
                   cannot attach to an existing Formation worker TUI.
+  kimi and grok workers: use tmux or formation msg.
   Run `formation remote-check` to inspect the installed Codex CLI capability.
 USAGE
 }
@@ -1163,10 +1175,15 @@ cmd_spawn() {
   # で worker の SessionStart hook が tmux rename-window 走らせると parent pane の
   # window 名を巻き込み identity drift。 別 window 化で隔離。 --split で旧挙動)
   # Track --sandbox separately so a later override cannot silently promote a
-  # sandboxed Codex request to a full-authority launch (#370).
+  # sandboxed Codex or Grok request to a full-authority launch (#370, #378).
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
   local memory_mib=8192 sandbox_requested=0
   while [[ $# -gt 0 ]]; do
+    # A missing value must not consume the user's next flag, especially --sandbox.
+    if [[ "$1" =~ ^--(cli|model|effort|task)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
+      echo "formation: $1 requires a value" >&2
+      return 2
+    fi
     case "$1" in
       --cli)            cli="$2";   shift 2 ;;
       --model)          model="$2"; shift 2 ;;
@@ -1187,11 +1204,17 @@ cmd_spawn() {
       *) break ;;
     esac
   done
-  [[ "$cli" == "claude" || "$cli" == "codex" || "$cli" == "kimi" ]] || { echo "unknown --cli: $cli (claude|codex|kimi)" >&2; exit 2; }
-  [[ $# -ge 1 ]] || { echo "usage: formation spawn [--cli claude|codex|kimi] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
+  [[ "$cli" =~ ^(claude|codex|kimi|grok)$ ]] || { echo "unknown --cli: $cli (claude|codex|kimi|grok)" >&2; exit 2; }
+  [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
 
   if [[ "$cli" == "codex" && "$sandbox_requested" == 1 ]]; then
     echo "formation: --sandbox is unsupported for --cli codex. workspace-write blocks access to the tmux socket needed for pane identity. formation report and done would exit 8. No worker started." >&2
+    return 2
+  fi
+  # Grok 1.0.112: workspace (bwrap) hid the tmux socket (whoami exit 8)
+  # and denied writes to ~/.formation/mailbox even with --no-leader (#378).
+  if [[ "$cli" == "grok" && "$sandbox_requested" == 1 ]]; then
+    echo "formation: --sandbox is unsupported for --cli grok. Its workspace profile hides the tmux socket and blocks writes to ~/.formation. formation report and done cannot reach the parent. No worker started." >&2
     return 2
   fi
   [[ -r "$LIB_DIR/worker_memory.sh" ]] || {
@@ -1201,8 +1224,16 @@ cmd_spawn() {
   # Delegate to the same cache guard used by direct launches. This happens
   # before pane/registry mutation and avoids a second, recursively acquired
   # generation lock inside Formation.
+  local grok_bin
   if [[ "$cli" == "codex" ]]; then
     codex_cache_preflight || return $?
+  elif [[ "$cli" == "grok" ]]; then
+    # The new pane's PATH may differ from the caller's.
+    grok_bin="$(type -P grok || printf '%s' "$HOME/.grok/bin/grok")"
+    [[ -f "$grok_bin" && -x "$grok_bin" ]] || {
+      echo "formation: grok executable required on PATH or at ~/.grok/bin/grok. No worker started." >&2
+      return 2
+    }
   fi
 
   # Resolve the per-cli default when neither override was given.
@@ -1216,8 +1247,8 @@ cmd_spawn() {
     model="$ORCHESTRATOR_MODEL"
   fi
 
-  # Identity gate (#335): the caller becomes this worker's parent, so it must
-  # be proven before any pane or registry mutation.
+  registry_init
+  # Prove the parent before creating a pane or adding a worker row (#335).
   mailbox_require_identity || return $?
 
   local briefing="$1" name="${2:-}"
@@ -1317,7 +1348,7 @@ cmd_spawn() {
   fi
   guard_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib $guard_command --"
 
-  # Seed prompt shared by both CLIs.
+  # Seed prompt shared by all CLIs.
   local seed
   seed="Formation bootstrap. Your Formation identity is '$name' (routing id and self-reference; introduce yourself as '$name'). Parent routing id is '$parent_id'.
 Briefing: $briefing
@@ -1341,6 +1372,9 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
     tmux send-keys -t "$pane_id" "$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_effort_flag $(printf '%q' "$seed")" Enter
     sleep 2
+  elif [[ "$cli" == "grok" ]]; then
+    # A positional prompt can start tools immediately. Launch after registration.
+    session_name="grok-$name"
   elif [[ "$cli" == "kimi" ]]; then
     # Kimi: launch the interactive TUI, then inject the seed. Kimi has no
     # positional prompt arg (its -p is one-shot non-interactive), so we can't
@@ -1427,6 +1461,21 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
     echo "formation: spawn of '$name' lost a race with another spawn of the same name; its pane $pane_id was closed." >&2
     return 2
+  fi
+
+  if [[ "$cli" == "grok" ]]; then
+    # Pin tool shells to this pane even when the user has enabled a shared leader.
+    local -a grok_args=("$grok_bin" --no-leader --always-approve --sandbox disabled)
+    [[ -z "$model" ]] || grok_args+=(-m "$model")
+    local grok_command
+    printf -v grok_command '%q ' "${grok_args[@]}" "$seed"
+    echo "formation: spawning grok worker '$name' with --always-approve --sandbox disabled. The worker has unrestricted local authority." >&2
+    if ! tmux send-keys -t "$pane_id" "$guard_command $grok_command" Enter; then
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      # A simultaneous reap and respawn may already own the same name.
+      registry_remove "$name" "$spawn_id"
+      return 1
+    fi
   fi
 
   # Auto-start mailbox relay daemon: inotifywait on mailbox and signal messages

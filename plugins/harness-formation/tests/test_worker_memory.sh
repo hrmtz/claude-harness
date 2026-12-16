@@ -16,7 +16,7 @@ printf '#!/bin/bash\nexit 1\n' >"$work/systemd-run"
 cat >"$work/guard" <<'SH'
 #!/bin/bash
 while [[ "$1" != -- ]]; do shift; done
-printf '%s\n' "$2" >"$HOME/cli"
+printf '%s\0' "${@:2}" >"$HOME/argv"
 exec python3 -I - <<'PY'
 import mmap, os, resource, subprocess, sys
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -34,7 +34,8 @@ subprocess.run([sys.executable, "-I", "-c",
     check=True)
 PY
 SH
-chmod +x "$work/guard" "$work/systemd-run"
+printf '#!/bin/bash\nexit 99\n' >"$work/grok"
+chmod +x "$work/guard" "$work/systemd-run" "$work/grok"
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 start_mailbox_relay() { :; }
@@ -44,7 +45,19 @@ sleep() { :; }
 tmux() {
   case "$1" in
     new-window|split-window) echo '%99' ;;
-    send-keys) printf '%s\n' "$4" >"$work/launch" ;;
+    send-keys)
+      if [[ "$4" == *' --no-leader '* ]]; then
+        registry_get fixture | jq -e '.cli == "grok"' >/dev/null || return 1
+        case "${failed_launch:-}" in
+          fail) return 1 ;;
+          replaced)
+            registry_remove fixture
+            registry_add fixture %100 replacement "$work/brief.md" new-session grok
+            return 1 ;;
+        esac
+      fi
+      printf '%s\n' "$4" >"$work/launch" ;;
+    kill-pane) echo "$3" >"$work/killed" ;;
     capture-pane) echo '│ >' ;;
   esac
 }
@@ -56,13 +69,57 @@ for cli in codex kimi claude; do
   if [[ "$cli" != codex ]]; then options=(--sandbox --memory-mib 256 --split); expected=256; fi
   cmd_spawn --cli "$cli" "${options[@]}" "$work/brief.md" fixture
   EXPECTED_MIB="$expected" bash "$work/launch"
-  [[ "$(<"$work/cli")" == "$cli" ]]
+  mapfile -d '' -t argv <"$work/argv"
+  [[ "${argv[0]}" == "$cli" ]]
+  registry_remove fixture
+done
+
+# Grok takes one positional bootstrap. Exercise actual shell quoting (#378).
+for mode in default explicit; do
+  options=()
+  model='grok trial; false'
+  if [[ "$mode" == explicit ]]; then
+    options=(--bypass-sandbox --split --exclusive-input --model "$model")
+  fi
+  cmd_spawn --cli grok "${options[@]}" "$work/brief.md" fixture
+  EXPECTED_MIB=8192 bash "$work/launch"
+  mapfile -d '' -t argv <"$work/argv"
+  [[ "${argv[0]}" == "$work/grok" && "${argv[*]:1:4}" == '--no-leader --always-approve --sandbox disabled' ]]
+  if [[ "$mode" == explicit ]]; then
+    [[ ${#argv[@]} == 8 && "${argv[5]}" == -m && "${argv[6]}" == "$model" ]]
+  else
+    [[ ${#argv[@]} == 6 ]]
+  fi
+  [[ "${argv[-1]}" == "Formation bootstrap."*"identity is 'fixture'"*"Briefing: $work/brief.md"*"formation report"* ]]
+  registry_get fixture | jq -e --arg mode "$mode" '
+    .cli == "grok" and .session_name == "grok-fixture" and .pane_id == "%99"
+    and .parent_id == "fixture-lead" and .exclusive_input == ($mode == "explicit")' >/dev/null
   registry_remove fixture
 done
 [[ "$(ulimit -Sv) $(ulimit -Hv)" == "$before" ]]
 # An inherited lower soft limit must survive as a hard ceiling too.
 (ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
 rm "$work/preflight" "$work/launch"
+for failed_launch in fail replaced; do
+  rc=0
+  (cmd_spawn --cli grok "$work/brief.md" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == 1 && "$(<"$work/killed")" == %99 && ! -e "$work/launch" ]]
+  if [[ "$failed_launch" == replaced ]]; then
+    registry_get fixture | jq -e '.session_id == "new-session"' >/dev/null
+    registry_remove fixture
+  fi
+  [[ ! -s "$REGISTRY" ]]
+done
+unset failed_launch
+# Malformed options must not silently turn a sandbox request into full access.
+for flag in --model --task --effort; do
+  rc=0
+  (cmd_spawn --cli grok "$flag" --sandbox "$work/brief.md" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
+done
+rc=0
+(cmd_spawn --cli grok "$work/brief.md" fixture --sandbox) 2>"$work/err" || rc=$?
+[[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
 rc=0
 (cmd_spawn --cli codex --memory-mib) 2>"$work/err" || rc=$?
 [[ "$rc" == 2 && ! -e "$work/preflight" && ! -e "$work/launch" ]]

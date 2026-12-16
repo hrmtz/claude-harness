@@ -2,7 +2,7 @@
 name: formation
 version: 0.2.0
 description: |
-  Spawn a long-running peer Claude Code or Codex worker in a new tmux pane when
+  Spawn a Claude Code, Codex, Kimi or Grok worker in a new tmux pane when
   a task justifies hours of wall time and needs live observability, mid-flight
   redirection, or human-in-the-loop acks. Use this when an ephemeral subagent is
   insufficient: specifically for work where the user wants to tail the worker's
@@ -19,7 +19,7 @@ allowed-tools:
 
 # formation — peer pane orchestration
 
-A "worker" is a separate Claude Code or Codex CLI running in its own tmux pane,
+A "worker" is a separate Claude Code, Codex, Kimi or Grok CLI running in its own tmux pane,
 seeded with a briefing file. Workers are for tasks that earn the cost of a fresh
 agent process: **minutes-to-hours of wall time, multi-turn, observable**.
 
@@ -73,7 +73,7 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 ### 2. Spawn
 
 ```bash
-formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi] \
+formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok] \
   [--model <model>] [--orchestrator] [--exclusive-input] [--task <label>] \
   [--memory-mib <MiB>] <path/to/briefing.md> [worker_name]
 ```
@@ -84,7 +84,7 @@ On hosts with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
 whole worker process tree. Otherwise each process inherits a hard virtual
 address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
-These limits apply to Claude, Codex and Kimi, including split panes. Existing
+These limits apply to Claude, Codex, Kimi and Grok, including split panes. Existing
 or manually registered panes keep their original limits.
 
 #### Registering a pre-existing pane
@@ -140,7 +140,7 @@ Default assignment, unless the task argues otherwise:
 | Long-running **implementation** worker, and the orchestrator of an implementation campaign | **codex** | See below — this is the load-bearing assignment. |
 | **Coordination across repos, design, and questioning a premise** | claude | See below. |
 | **Large-diff / whole-document review**, full-path traces | kimi | 1M context takes a whole doc or a wide diff in one pass. Note its window is ~5h rolling, not weekly — good for bounded review bursts, poor for a multi-hour trunk. |
-| Cheap **independent verdict** | grok | `--no-subagents --max-turns 20` headless. Not quota-tracked; treat as a free second opinion, not a workhorse. |
+| Cheap **independent verdict** | grok | Use `formation spawn --cli grok` for interactive review or `--no-subagents --max-turns 20` for headless review. Grok usage is outside capacity-oracle tracking. |
 
 #### What the record shows about Claude vs Codex
 
@@ -226,6 +226,15 @@ Do not rely on it to spread load; choose by the table above from the start.
   flag. The seed briefing is injected into the TUI (Kimi has no positional
   prompt arg). Coordinate via `formation msg`/tmux (Kimi has no `/remote-control`).
   The offload target from `capacity-oracle substitute` (`k3`) lands here.
+- **Grok (`--cli grok`)** launches the interactive TUI with
+  `--no-leader --always-approve --sandbox disabled`. Each worker keeps tool
+  shells in its own pane's process tree. The bootstrap is one positional
+  prompt, and `--model` maps to `-m`. Install the native Bash guard using
+  `install-grok-hooks.sh` before launching an autonomous worker.
+  Grok 1.0.112's Linux workspace sandbox hides the tmux socket required by
+  `formation whoami` and blocks writes to `~/.formation`. Formation refuses
+  `--sandbox` with exit 2 before creating a pane or registry entry, even
+  alongside `--bypass-sandbox` (#378). If isolation is required, stop there.
 - `--model` is omitted by default, so the worker inherits the global default
   model; set it explicitly when a worker needs a different tier than the
   session default.
@@ -239,8 +248,8 @@ Do not rely on it to spread load; choose by the table above from the start.
   this is how you safely launch a *peer* orchestrator on the right tier.
 - **Placement defaults to a new tmux window** (isolates the worker's SessionStart
   window-rename from the parent — the ember-tanuki incident); pass `--split` for
-  the old split-pane behavior. Either way it launches `claude --session-name
-  formation-<name>` in the new pane and paste-loads the briefing.
+  the old split-pane behavior. Claude and Kimi receive a pasted bootstrap.
+  Codex and Grok receive it as a positional prompt.
 - Registers the worker in `~/.formation/formation/registry.jsonl`.
 - `--exclusive-input` is an explicit promise that no human or other sender
   will type into this worker's prompt concurrently. It records
@@ -351,7 +360,7 @@ Do not rely on it to spread load; choose by the table above from the start.
     fixture that points at live state reaches it.
 - **Pane visibility (#93)**: the worker window gets a `pane-border-status`
   strip showing `<locked-id> · <task> — <live-status>` — blue for claude,
-  orange for codex, magenta for kimi, plus a
+  orange for codex, magenta for kimi and green (colour48) for grok, plus a
   `🔒sandbox` marker on the rare non-bypass workers (bypass is the de facto
   universal mode, so marking it would carry no signal) — and
   `formation report/done` update the strip's status suffix live. The task label is `--task` if given, else the briefing
@@ -573,7 +582,7 @@ For a Claude worker, from phone / web / another machine:
 Attaches the remote client to the worker's session. The user can type
 directly at the worker's prompt — no separate injection mechanism.
 
-For a Codex worker, use `formation msg <worker_id> "..."` or attach to its tmux
+For Codex, Kimi or Grok, use `formation msg <worker_id> "..."` or attach to the tmux
 pane. `formation msg` is mailbox-first: it appends the durable body and lets the
 relay set a non-destructive badge with zero keystrokes into the prompt. An idle
 agent is not proof that its draft is empty. **Never hand-roll a raw

@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-兄弟 tmux pane に常駐させた AI agent worker (claude / codex) を束ねるための最小オーケストレーション層。`formation` CLI と同名の agent skill として出荷する。
+tmux pane に常駐する Claude Code、Codex、Kimi、Grok の worker を束ねる。`formation` CLI と同名の agent skill として出荷する。
 
 ## なぜ作ったか
 
@@ -31,7 +31,7 @@
 
 ## いつ使うか
 
-worker 起動のコストは「fresh な AI agent プロセス (claude or codex) 1 個 + pane 分割 + 数秒の bootstrap」。これを払う価値があるのは **数分から数時間レンジ** のタスクで、かつ以下のいずれかが欲しい場合:
+worker 起動には AI agent プロセス 1 個、tmux pane、数秒の bootstrap が必要。**数分から数時間レンジ** のタスクで、以下のいずれかが必要な場合に使う。
 
 - 生観測 (pane を tail してリアルタイムで見たい)
 - 途中で方針変更 (`formation msg worker-1 "approach B に切り替え"`)
@@ -83,6 +83,9 @@ formation spawn ./briefing.md refactor-1
 # spawn — codex worker
 formation spawn --cli codex --model gpt-4.1-mini ./briefing.md refactor-1
 
+# spawn — grok worker
+formation spawn --cli grok ./briefing.md reviewer
+
 # Formation 外で起動済みの現在 pane を登録
 formation register --cli claude --task coordination lead
 
@@ -97,9 +100,14 @@ formation msg refactor-1 "approach B に切り替えて"
 formation reap refactor-1
 ```
 
-`formation spawn --cli codex --sandbox` は worker 起動前に終了コード 2 で拒否する（#370）。
-Codex の `workspace-write` では tmux に接続できず、`formation report` や
-`formation done` の本人確認に失敗するため。`--bypass-sandbox` を併記しても拒否する。
+Grok は `--no-leader --always-approve --sandbox disabled` で対話起動し、初回指示を
+位置引数で渡す（#378）。モデルは `--model` で指定できる。全権限で起動する前に
+[Grok hooks](../../docs/grok_hooks.md) を導入する。
+
+Codex（#370）と Grok（#378）は `--sandbox` を指定すると worker 起動前に終了コード 2 で拒否する。
+Codex の `workspace-write` と Grok の Linux workspace sandbox では tmux に接続できず、
+`formation report` や `formation done` の本人確認に失敗する。Grok は `~/.formation` への
+書き込みも制限する。`--bypass-sandbox` を併記しても拒否する。
 隔離が必要な場合は既定の全権限モードで再試行しない。Claude と Kimi の
 `--sandbox` は引き続き利用できる。
 
@@ -196,7 +204,7 @@ formation-stall-watch --silence 900 --idle 900 --json
 formation-stall-watch --watch --quiet
 ```
 
-### 3. worker 側 (worker の agent が Bash tool から叩く — claude/codex 共通)
+### 3. worker 側 (全 CLI 共通)
 
 ```bash
 formation report "phase 1 完了、phase 2 着手"

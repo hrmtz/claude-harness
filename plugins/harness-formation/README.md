@@ -1,6 +1,6 @@
 # harness-formation
 
-Peer-pane Claude Code and Codex worker orchestration. Spawn long-running workers in tmux panes and coordinate through an append-only jsonl mailbox. Claude workers also support Claude Code phone/web remote control via `/rc`; Codex workers use tmux or mailbox messages. Auto-suggests itself when the user's prompt matches natural-language worker-spawn intent ("裏のclaude にやらせる", "並行で", etc).
+Spawn Claude Code, Codex, Kimi or Grok workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`. Formation suggests itself when the user's prompt matches worker-spawn intent ("裏のclaude にやらせる", "並行で", etc).
 
 > All `formation` CLI + `mailbox_relay` runtime ships inside this plugin.
 
@@ -89,10 +89,16 @@ After install:
    state, preserves foreign content, and takes a persistent Sanada backup
    before modifying an existing file.
 
-`formation spawn --cli codex --sandbox` exits 2 before starting a worker (#370).
-The Codex `workspace-write` sandbox prevents the tmux identity check required
-by `formation report` and `formation done`. Supplying both sandbox flags also
-refuses the launch. If isolation is required, do not retry in the default
+`formation spawn --cli grok ./briefing.md reviewer` starts an interactive
+Grok worker with `--no-leader --always-approve --sandbox disabled` (#378).
+The bootstrap is a positional prompt. Use `--model` to select a model.
+Install the [Grok hooks](../../docs/grok_hooks.md) before granting this authority.
+
+Codex (#370) and Grok (#378) both refuse `--sandbox` with exit 2 before
+creating a worker, even alongside `--bypass-sandbox`. Codex's `workspace-write`
+and Grok's Linux workspace sandbox block the tmux identity check required
+by `formation report` and `formation done`. Grok also blocks writes to
+`~/.formation`. If isolation is required, do not retry in the default
 full-authority mode. Claude and Kimi still accept `--sandbox`.
 
 Prompt injection is not inferred from an apparently idle pane. If a worker
