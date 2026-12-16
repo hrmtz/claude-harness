@@ -180,8 +180,10 @@ class TestVersioningAutorun(unittest.TestCase):
         other = self.tmp / "other"
         subprocess.run(["git", "clone", "-q", str(self.tmp / "origin.git"), str(other)], check=True)
         (other / "o.txt").write_text("o\n")
-        for args in (["add", "o.txt"], ["-c", "user.email=o@example.invalid", "-c", "user.name=O",
-                                         "commit", "-q", "-m", "feat: someone else"], ["push", "-q"]):
+        for args in (["add", "o.txt"],
+                     ["-c", "core.hooksPath=/dev/null", "-c", "user.email=o@example.invalid",
+                      "-c", "user.name=O", "commit", "-q", "-m", "feat: someone else"],
+                     ["push", "-q"]):
             subprocess.run(["git", *args], cwd=other, check=True, capture_output=True)
         result = self.run_hook(repo)
         self.assertNotIn("bump after push", result.stderr)
