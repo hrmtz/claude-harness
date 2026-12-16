@@ -123,12 +123,13 @@ save_inventory_snapshot() {
 }
 
 # bash 3.2 (macOS /bin/bash) has no `exec {var}>` allocation. Pick the lowest fd
-# from 9 that this process has not opened, so a caller's fd (for example
-# `codex exec -o /dev/fd/9`) is inherited untouched. The probe runs in a
+# from 10 that this process has not opened, so a caller's fd (for example
+# `codex exec -o /dev/fd/9`) is inherited untouched. Duplicating an fd fails
+# only when it is closed, so this needs no /dev/fd. The probe runs in a
 # subshell, whose open fds include all of ours, so its free fd is free here too.
 free_fd() {
-  local fd=9
-  while [[ -e "/dev/fd/$fd" ]]; do fd=$((fd + 1)); done
+  local fd=10
+  while { true >&"$fd"; } 2>/dev/null; do fd=$((fd + 1)); done
   printf '%s\n' "$fd"
 }
 

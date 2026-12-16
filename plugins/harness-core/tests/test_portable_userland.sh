@@ -167,6 +167,46 @@ else
     pass "sanada keeps a copy behind a copied symlink inside BK_DIR"
 fi
 
+# Fallback names are flattened (a/b and a_b meet); neither copy may overwrite
+# the other, and each records where it came from.
+mkdir -p "$work/col/d" "$work/col/a"
+ln -s .. "$work/col/d/link"
+printf 'underscore\n' >"$work/col/a_b"
+printf 'nested\n' >"$work/col/a/b"
+bk=$(sanada "$work/col" 'rm -rf d d/link/a_b d/link/a/b')
+flat=$(cat "$bk"/auto_*/d_link_a_b* 2>/dev/null | sort | tr '\n' ' ')
+if [[ "$flat" != "nested underscore " ]]; then
+    fail "sanada flattened copies overwrote each other: '$flat'"
+elif (( $(grep -c "$work/col/d/link/a" "$bk"/auto_*/FLATTENED_PATHS.tsv 2>/dev/null || echo 0) != 2 )); then
+    fail "sanada did not record the origin of each flattened copy"
+else
+    pass "sanada keeps colliding flattened copies apart and records origins"
+fi
+
+# The size check follows the cp in use: GNU du with BSD cp must count every link.
+mixbin="$FIXTURE/mixed-bin"
+mkdir -p "$mixbin"
+cat >"$mixbin/du" <<'SHIM'
+#!/bin/bash
+# GNU-flavoured du: logs its flags, reports a tiny size.
+echo "$1" >>"${0%/*}/du.log"
+case "$1" in -s*b) for last; do :; done; printf '1\t%s\n' "$last" ;; *) exit 1 ;; esac
+SHIM
+cat >"$mixbin/cp" <<SHIM
+#!/bin/bash
+[ "\$1" = --version ] && exit 1   # look like BSD cp
+exec $(command -v cp) "\$@"
+SHIM
+chmod +x "$mixbin/du" "$mixbin/cp"
+mkdir -p "$work/mixed/tree"
+printf 'x\n' >"$work/mixed/tree/f"
+PATH="$mixbin:$PATH" sanada "$work/mixed" 'rm -rf tree' >/dev/null
+if grep -qx -- '-slb' "$mixbin/du.log" 2>/dev/null; then
+    pass "sanada counts hard links when cp is BSD, even with GNU du"
+else
+    fail "sanada sized a BSD copy with GNU du without -l: $(tr '\n' ' ' <"$mixbin/du.log" 2>/dev/null)"
+fi
+
 # A host with Homebrew's gtimeout but no `timeout` must still back up: the
 # credential scan runs under `timeout` and fails closed without it.
 notimeout="$FIXTURE/no-timeout-bin"
@@ -201,17 +241,18 @@ cat >"$FIXTURE/fake-codex" <<'FAKE'
 case "$*" in
   'plugin marketplace list --json') echo '{"marketplaces":[]}' ;;
   'plugin list --json'*) echo '{"installed":[]}' ;;
-  'exec write-fd9') echo through-fd9 >&9 ;;
+  'exec write-fd9') echo through-fd9 >&9; echo through-fd10 >&10 ;;
 esac
 FAKE
 chmod +x "$FIXTURE/fake-codex"
 HOME="$chome" CODEX_REAL_BIN="$FIXTURE/fake-codex" \
     "$ROOT/plugins/harness-core/bin/codex-cache-safe" exec write-fd9 \
-    9>"$FIXTURE/fd9.out" >/dev/null 2>"$FIXTURE/fd9.err"
-if [[ "$(cat "$FIXTURE/fd9.out" 2>/dev/null)" == through-fd9 ]]; then
-    pass "codex-cache-safe passes the caller's fd 9 through"
+    9>"$FIXTURE/fd9.out" 10>"$FIXTURE/fd10.out" >/dev/null 2>"$FIXTURE/fd9.err"
+if [[ "$(cat "$FIXTURE/fd9.out" 2>/dev/null)" == through-fd9 &&
+      "$(cat "$FIXTURE/fd10.out" 2>/dev/null)" == through-fd10 ]]; then
+    pass "codex-cache-safe passes the caller's fds 9 and 10 through"
 else
-    fail "codex-cache-safe clobbered fd 9: $(head -c 200 "$FIXTURE/fd9.err")"
+    fail "codex-cache-safe clobbered a caller fd: $(head -c 200 "$FIXTURE/fd9.err")"
 fi
 
 # --- 7. lib.sh reverse_lines (tac is GNU-only) -------------------------------

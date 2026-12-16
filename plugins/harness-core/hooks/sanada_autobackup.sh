@@ -58,13 +58,16 @@ if du -sb /dev/null >/dev/null 2>&1; then _DU_GNU=1; else _DU_GNU=0; fi
 if cp --version >/dev/null 2>&1; then _CP_GNU=1; else _CP_GNU=0; fi   # GNU-only flag
 _mode() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1" 2>/dev/null; }
 _fsize() { stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1" 2>/dev/null || echo 0; }
+# Size what the copy will write. GNU cp -a keeps hard links (one copy per inode);
+# BSD cp -a copies every name, so count each link then (du -l, in both dus). This
+# follows the cp in use, not the du: a PATH can mix GNU du with BSD cp.
+if [ "$_CP_GNU" = 1 ]; then _DU_LINKS=; else _DU_LINKS=l; fi
 _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on error/timeout
     if [ "$_DU_GNU" = 1 ]; then
-        timeout "$1" du -sb -- "$2" 2>/dev/null | cut -f1
+        timeout "$1" du -s${_DU_LINKS}b -- "$2" 2>/dev/null | cut -f1
     else          # BSD du has no -b. -A is the apparent (logical) size like -b; a sparse or
                   # compressed file allocates fewer blocks and would slip past the caps.
-                  # -l counts each hard link: BSD cp -a copies every link as a file.
-        timeout "$1" du -Alsk -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
+        timeout "$1" du -A${_DU_LINKS}sk -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
     fi
 }
 
@@ -105,7 +108,20 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
     # A timeout means the tree is too slow to copy: a second copy to the flattened
     # name would only add another full window to this pre-tool hook.
     [ "$rc" = 124 ] && return 1
-    timeout "$to" cp -a -- "$p" "$BK_DIR/$(printf '%s' "$p" | tr '/ ' '__')" 2>/dev/null
+    _copy_flat "$to" "$p"
+}
+
+_copy_flat() {    # $1 = timeout (s), $2 = path; copy to a fresh flattened name
+    local to="$1" p="$2" flat dest n=1 origin
+    flat=$(printf '%s' "$p" | tr '/ ' '__')
+    dest="$BK_DIR/$flat"
+    # Flattening is lossy (a/b and a_b meet): never copy over an earlier snapshot.
+    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$BK_DIR/$flat.$n"; done
+    timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || return 1
+    case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" ;; esac
+    # Record where each flattened copy came from, for the restore.
+    printf '%s\t%s\n' "${dest#"$BK_DIR"/}" "$origin" >>"$BK_DIR/FLATTENED_PATHS.tsv" 2>/dev/null
+    return 0
 }
 
 _ensure_dir() {   # returns 0 ONLY if BK_DIR is a safe (real, non-symlink) private dir
