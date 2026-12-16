@@ -10,6 +10,10 @@
 # A word can start after a JSON-escaped newline even in nested transcripts.
 WORD_START='(^|[^a-zA-Z0-9_]|\\+[nrt])'
 DB_SCHEME='([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss]|[Aa][Mm][Qq][Pp]|[Ll][Ii][Bb][Ss][Qq][Ll])'
+PEM_LABEL='(RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----'
+PEM_SPACE='([[:space:]]|\\+[rnt])*'
+# Traditional encrypted PEMs have Proc-Type and DEK-Info lines before the body.
+PEM_HEADER='[a-zA-Z][a-zA-Z0-9-]*:[a-zA-Z0-9_.+/=,[:blank:]-]+(\\+[rn])+'
 
 PATTERNS=(
     'sk-ant-[a-zA-Z0-9_-]{20,}|sk-ant-<REDACTED>'
@@ -66,7 +70,7 @@ PATTERNS=(
     '(([Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[^:/@[:space:]<>"]+:)[^@[:space:]"]+@|\1<REDACTED>@'
     "$DB_SCHEME"'://[^:/@[:space:]<>"]+:[^@[:space:]"]+@|\1://<REDACTED>:<REDACTED>@'
     "$DB_SCHEME"'[-:_]{2,3}[^:/@[:space:]<>"]+:[^@/[:space:]<>"]+@|\1::<REDACTED>:<REDACTED>@'
-    '-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----([[:space:]]|\\+[rnt])*[A-Za-z0-9+/=]{4,}[[:space:]\\A-Za-z0-9+/=]*-----END (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----|<REDACTED>'
+    "-----BEGIN $PEM_LABEL$PEM_SPACE($PEM_HEADER)*$PEM_SPACE"'[A-Za-z0-9+/=]{4,}[[:space:]\\A-Za-z0-9+/=]*'"-----END $PEM_LABEL|<REDACTED>"
 )
 
 KEYWORD_PATTERN='[A-Z_]*(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|PWD|AUTH|CERT|PRIVATE)[A-Z_]*'
@@ -77,14 +81,18 @@ ASSIGNMENT_QUOTE="\\\\*[\"']"
 ASSIGNMENT_SPACE=$'([ \t]|\\\\+[tnr])*'
 QUOTED_VALUE_PREFIX="${KEYWORD_PATTERN}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=]${ASSIGNMENT_SPACE}${ASSIGNMENT_QUOTE}"
 
-# Match the sensitive suffix of snake_case and camelCase names. An option
-# must end at the separator, so file options are not treated as values.
-SECRET_SUFFIX='([Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Kk][Ee][Yy]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Ww][Dd]|[Aa][Uu][Tt][Hh]|[Cc][Ee][Rr][Tt]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee])([_-]?[Vv][Aa][Ll][Uu][Ee])?[0-9]*'
+# Strong keywords may occur anywhere in a label. Keep the generic words
+# anchored to the suffix to avoid matching e.g. "authority" and "keyboard".
+SECRET_WORD='[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|([Aa][Pp][Ii]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Aa][Cc][Cc][Ee][Ss][Ss])[_-]?[Kk][Ee][Yy]'
+SECRET_SUFFIX='[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Ww][Dd]|[Aa][Uu][Tt][Hh]|[Cc][Ee][Rr][Tt]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]'
+SECRET_LABEL="(($SECRET_WORD)[a-zA-Z0-9_-]*|($SECRET_SUFFIX)([_-]?[Vv][Aa][Ll][Uu][Ee])?[0-9]*)"
 OPTION_SPACE='([[:blank:]]|\\+t)'
+# An unquoted YAML value cannot start on a child key's line.
+LABEL_PREFIX="${SECRET_LABEL}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=](${ASSIGNMENT_SPACE}${ASSIGNMENT_QUOTE}|${OPTION_SPACE}*)"
 ASSIGNMENT_PREFIXES=(
     "${KEYWORD_PATTERN}="
     "$QUOTED_VALUE_PREFIX"
-    "${SECRET_SUFFIX}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=]${ASSIGNMENT_SPACE}(${ASSIGNMENT_QUOTE})?"
+    "$LABEL_PREFIX"
     "--(password|token|api-key|auth-token|access-token)(=|${OPTION_SPACE}+)(${ASSIGNMENT_QUOTE})?"
     "${WORD_START}mysql(dump)?(${OPTION_SPACE}+"'[^[:space:]\\;&|]+)*'"${OPTION_SPACE}+-p${OPTION_SPACE}*(${ASSIGNMENT_QUOTE})?"
 )

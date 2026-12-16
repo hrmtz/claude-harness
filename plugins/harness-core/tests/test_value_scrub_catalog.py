@@ -97,6 +97,23 @@ class CatalogControls(unittest.TestCase):
                 self.assertIn("sanitized", message)
                 self.assertTrue(cleaned == "before " + MASK + " after")
 
+    def test_encrypted_pem_headers(self):
+        label = "RSA PRIVATE KEY-----"
+        lines = ["-----BEGIN " + label, "Proc-Type: 4,ENCRYPTED",
+                 "DEK-Info: AES-256-CBC," + "71FA" * 8, "", VALUE, VALUE,
+                 "-----END " + label]
+        for separator in ("\n", "\r\n", "\\n"):
+            with self.subTest(separator=separator):
+                message, cleaned = self.invoke("before " + separator.join(lines) + " after")
+                self.assertIn("sanitized", message)
+                self.assertTrue(cleaned == "before " + MASK + " after")
+
+    def test_embedded_label_keywords(self):
+        for label in ("dbPasswd", "clientSecrets", "accessTokenBackup", "serviceApiKeyPrimary",
+                      "client_secret_v2", "DB_PASSWD", "user_password_hash"):
+            with self.subTest(label=label):
+                self.check_cases([(label + "=" + VALUE, label + "=" + MASK)])
+
     def test_labels_cli_and_yaml(self):
         prefixes = ["export Remote_TOKEN = ", "apiKey=", "clientSecret = ", "KEY = ",
                     "access_token: ", "password=", "LINE_CHANNEL_SECRET=",
@@ -146,7 +163,11 @@ class CatalogControls(unittest.TestCase):
     def test_references_next_to_assignments(self):
         digest = "ab19" * 10
         references = ("key: " + digest, "const apiKey = process.env.OPENAI_API_KEY;",
-                      "token = tokenizer.encode(sample_text)")
+                      "token = tokenizer.encode(sample_text)", "secretName: my-app-tls-certificate",
+                      "input_tokens: " + "9" * 18, "tokenizer_path=/models/llama/tokenizer.json",
+                      'token_type: "bearer_access_refresh"', "self.secret_manager = SecretManagerClient(project)",
+                      "/etc/passwd: root:x:0:0:root:/root:/bin/bash", "secrets:\\n  a_long_settings_field: public",
+                      "tool --auth-token-file=/home/service/config.json")
         cases = [(ref, ref) for ref in references]
         cases.extend([("api_key: " + digest, "api_key: " + MASK),
                       ("token=" + VALUE, "token=" + MASK)])

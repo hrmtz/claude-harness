@@ -82,25 +82,32 @@ done
 # ----------------------------------------
 # Part 2: キーワードベース catch-all
 # ----------------------------------------
-# A temporary line break keeps these exact references out of the additional
-# rule, even if another assignment on the same JSONL row triggers a rewrite.
+# Keep exact source/config references intact even beside a real assignment.
+# These exceptions apply only to the additional mixed-case label rule.
+sep="(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*[:=]${OPTION_SPACE}*(${ASSIGNMENT_QUOTE})?"
+reference='key:[[:blank:]]*[a-f0-9]{40}'
+reference+='|/etc/passwd:[[:blank:]]*[a-zA-Z0-9_-]+:x:[0-9]+:[0-9]+:[^:"\\]*:/[a-zA-Z0-9_./-]*:/[a-zA-Z0-9_./-]+'
+reference+='|[a-zA-Z_][a-zA-Z0-9_]*[[:blank:]]*=[[:blank:]]*(process\.env\.[a-zA-Z0-9_]+|[a-zA-Z_][a-zA-Z0-9_.]*\([^()"]*\))'
+reference+="|(((total|input|output|cached|completion|prompt)_)?tokens|token_count)${sep}[0-9]+"
+reference+="|([a-zA-Z0-9_-]+_name|secretName|token_type)${sep}[a-z]+([-_][a-z]+)+"
+reference+="|[a-zA-Z0-9_-]+[_-](file|path|url|endpoint)${sep}"'(/|\.{1,2}/|https?://)[a-zA-Z0-9_./-]+'
+reference='(^|[^a-zA-Z0-9_-]|\\+[nrt])(('"$reference"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
+# sed reads one record at a time. Mark a reference with a newline, then move
+# the break just before its separator and remove it before writing the row.
 gap=$'\\\n'
-protect="s~((^|[^a-zA-Z0-9_-]|\\\\+[nrt])key:)([[:blank:]]*[a-f0-9]{40})([^a-zA-Z0-9_/+=.:-]|$)~\1${gap}\3\4~g"
-protect+=";s~(=)([[:blank:]]*(process\.env\.[a-zA-Z0-9_]+|tokenizer\.encode))([;(,[:space:]]|$)~\1${gap}\2\4~g"
+protect="s~${reference}~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
+protect+=";$protect"  # Adjacent references can share the consumed boundary.
 for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
-    safe="$ALLOWLIST_REGEX" before="" after=""
-    if [[ "$prefix" == "$SECRET_SUFFIX"* ]]; then
+    safe="$ALLOWLIST_REGEX" before="" after="" input="$OUTPUT"
+    if [ "$prefix" = "$LABEL_PREFIX" ]; then
         safe='placeholder|changeme|example[0-9]+$|YOUR_|dummy|test-token'
         before="$protect;"
         after=';s~\n~~g'
-    fi
-    if {
-        if [ -n "$before" ] && [[ "$OUTPUT" == *key:* || "$OUTPUT" == *process.env.* || "$OUTPUT" == *tokenizer.encode* ]]; then
-            printf '%s\n' "$OUTPUT" | sed -E "$protect"
-        else
-            printf '%s\n' "$OUTPUT"
+        if printf '%s\n' "$OUTPUT" | grep -qE "$reference"; then
+            input=$(printf '%s\n' "$OUTPUT" | sed -E "$protect") || input="$OUTPUT"
         fi
-    } | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
+    fi
+    if printf '%s\n' "$input" | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
         queue_scrub "${before}s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g${after}"
         LEAK_DETECTED=1
         LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: credential assignment"
