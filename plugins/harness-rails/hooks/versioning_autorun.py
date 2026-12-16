@@ -112,6 +112,22 @@ def _anonymized(url: str) -> str:
     return url
 
 
+def has_credential(url: str) -> bool:
+    """True if the URL's userinfo may hold a secret (AGENTS.md §3: never on argv).
+
+    A password (user:pass@) always counts; so does any userinfo on HTTP(S), where
+    a token is often the user name. An SSH or git user name (git@) is not secret.
+    """
+    m = re.match(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<user>[^/@]*)@", url)
+    if not m:
+        return False
+    return ":" in m.group("user") or m.group("scheme") not in ("ssh", "git+ssh", "ssh+git", "git")
+
+
+# SSH-only endpoints and the host gh must be given for them.
+GH_API_HOST = {"ssh.github.com": "github.com"}
+
+
 def gh_repo(push_url: str) -> str | None:
     """HOST/OWNER/REPO for `gh --repo`, from the URL the push went to, or None."""
     url = push_url.strip().rstrip("/")
@@ -123,7 +139,8 @@ def gh_repo(push_url: str) -> str | None:
     parts = re.sub(r"\.git$", "", m.group("path").strip("/")).split("/")
     if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts):
         return None
-    return f"{m.group('host')}/{parts[0]}/{parts[1]}"
+    host = m.group("host").lower()
+    return f"{GH_API_HOST.get(host, host)}/{parts[0]}/{parts[1]}"
 
 
 def pushed_update(output: str, ref: str, push_url: str) -> tuple[str, str] | None:
@@ -260,9 +277,17 @@ def main() -> int:
     # stale when remote.origin.fetch does not track it, and `git ls-remote origin`
     # reads the fetch URL, which remote.origin.pushurl can point elsewhere.
     try:
-        push_url = run(["git", "remote", "get-url", "--push", "origin"], cwd=root).stdout.splitlines()[0]
-    except (subprocess.CalledProcessError, IndexError):
+        push_urls = run(["git", "remote", "get-url", "--push", "--all", "origin"], cwd=root).stdout.splitlines()
+    except subprocess.CalledProcessError:
         return 0
+    # `git push origin <tag>` goes to every push URL, but only one can be checked
+    # against the push output: with several, tag nothing rather than tag a
+    # repository whose main this push never moved.
+    if len(push_urls) != 1:
+        if len(push_urls) > 1:
+            print("[versioning_autorun] skip: origin has several push URLs", file=sys.stderr)
+        return 0
+    push_url = push_urls[0]
     # Only a push that really moved <ref> at origin's push URL releases, and only
     # the commit it pushed. Its output names both the destination and the source
     # ref; a dry run, another remote or branch, a rejected or up-to-date push, or
@@ -280,7 +305,7 @@ def main() -> int:
         return 0
     if push_url == fetch_url:
         remote = "origin"
-    elif re.match(r"^[a-z][a-z0-9+.-]*://[^/]*@", push_url):
+    elif has_credential(push_url):
         return 0
     else:
         remote = push_url

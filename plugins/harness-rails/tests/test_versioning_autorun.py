@@ -243,6 +243,31 @@ class TestVersioningAutorun(unittest.TestCase):
                 self.assertEqual(hook.pushed_update(out, "main", url), ("main", "89abcde"))
         self.assertIsNone(hook.pushed_update(out, "main", "git@github.com:org/other.git"))
 
+    def test_only_passwords_and_http_userinfo_are_credentials(self):
+        hook = self.load_hook()
+        cases = {
+            "ssh://git@github.com/org/repo.git": False,
+            "git@github.com:org/repo.git": False,
+            "ssh://git:pw@github.com/org/repo.git": True,
+            "https://tok@github.com/org/repo.git": True,
+            "https://user:tok@github.com/org/repo.git": True,
+            "https://github.com/org/repo.git": False,
+        }
+        for url, want in cases.items():
+            with self.subTest(url):
+                self.assertEqual(hook.has_credential(url), want)
+
+    def test_several_push_urls_tag_nothing(self):
+        # `git push origin <tag>` would reach every push URL; only one was checked.
+        repo = self.make_repo("feat: add release automation")
+        other = self.tmp / "other.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(other)], check=True, capture_output=True)
+        self.git(repo, "config", "--add", "remote.origin.pushurl", str(self.tmp / "origin.git"))
+        self.git(repo, "config", "--add", "remote.origin.pushurl", str(other))
+        result = self.run_hook(repo)
+        self.assertNotIn("bump after push", result.stderr)
+        self.assertIn("several push URLs", result.stderr)
+
     def test_translated_push_summary_still_matches(self):
         # Localized git translates "[new branch]" / "(forced update)", not the flags.
         hook = self.load_hook()
@@ -266,6 +291,7 @@ class TestVersioningAutorun(unittest.TestCase):
             "git@github.com:org/repo.git": "github.com/org/repo",
             "https://user:tok@github.com/org/repo.git": "github.com/org/repo",
             "ssh://git@ghe.example.invalid:2222/org/repo": "ghe.example.invalid/org/repo",
+            "ssh://git@ssh.github.com:443/org/repo.git": "github.com/org/repo",
             "/srv/git/repo.git": None,
             "https://github.com/org/group/repo.git": None,
         }
