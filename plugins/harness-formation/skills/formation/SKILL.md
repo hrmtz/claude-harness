@@ -213,10 +213,12 @@ Do not rely on it to spread load; choose by the table above from the start.
   autonomous peer has the authority needed to finish its briefing. Safety is
   enforced by the Formation harness: scoped briefing and decision boundaries,
   credential refusal, mailbox/audit trails, stop conditions, and review gates.
-  `--sandbox` is an explicit per-spawn opt-in; for Codex it selects
-  `workspace-write`, disables approval prompts, and adds `FORMATION_HOME` as a
-  writable directory for `formation report/done/ask`. Flags go before the
-  briefing.
+  `--sandbox` selects normal approval for Claude. Codex refuses `--sandbox`
+  with exit 2 before cache preflight or pane creation, even when combined
+  with `--bypass-sandbox`. Its `workspace-write` sandbox blocks the tmux socket
+  needed to prove pane identity, so `formation report` and `formation done`
+  would exit 8 (#370). If sandboxing is required, do not retry without it.
+  Flags go before the briefing.
 - **Kimi (`--cli kimi`)** launches the Kimi Code TUI with `--auto` (fully
   autonomous); `--sandbox` picks the softer `-y` (auto-approve tools, may still
   ask). Kimi has no CLI-level sandbox — its safety layer is the always-on

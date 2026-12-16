@@ -4,8 +4,7 @@ export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only;
 export TMUX="${TMUX:-/nonexistent/formation-test-stub-tmux,1,0}"
 # Regression tests for the formation security-hardening layer (PR #43).
 # Covers the codex REVISE findings:
-#   - HIGH #38/#67: Formation workers default to full capability; an explicit
-#     --sandbox override still forces the scoped mode.
+#   - HIGH #38/#67 and #370: defaults and explicit sandbox handling.
 #   - MED  #37: the inbox UNTRUSTED-DATA envelope strips raw ANSI/control chars
 #     from the body (keeping newlines/tabs, preserving UTF-8).
 #   - LOW: is_credential_like catches lowercase keys, 'export KEY=', and
@@ -78,19 +77,10 @@ expect_bypass() { # cli bypass-arg expected label
 # Defaults (empty = pick per-cli)
 expect_bypass codex  "" 1 "codex default = full bypass"
 expect_bypass claude "" 1 "claude default = BYPASS (unattended worker)"
-# Explicit overrides win for either cli
-expect_bypass codex  0 0 "codex + --sandbox forces normal sandbox"
 expect_bypass claude 1 1 "claude + --bypass-sandbox forces bypass"
 expect_bypass codex  1 1 "codex + --bypass-sandbox stays bypass"
 expect_bypass claude 0 0 "claude + --sandbox stays normal sandbox"
-
-CODEX_DEFAULT_FLAGS="$(codex_launch_flags "$(resolve_bypass_default codex "")")"
-if [[ "$CODEX_DEFAULT_FLAGS" == "--dangerously-bypass-approvals-and-sandbox" ]]; then ok "codex default uses full bypass"; else bad "codex default bypass changed [$CODEX_DEFAULT_FLAGS]"; fi
-CODEX_SANDBOX_FLAGS="$(codex_launch_flags 0)"
-if [[ "$CODEX_SANDBOX_FLAGS" == *"--sandbox workspace-write"* ]]; then ok "codex explicit sandbox uses workspace-write"; else bad "codex explicit sandbox missing workspace-write [$CODEX_SANDBOX_FLAGS]"; fi
-if [[ "$CODEX_SANDBOX_FLAGS" == *"--ask-for-approval never"* ]]; then ok "codex explicit sandbox remains autonomous"; else bad "codex explicit sandbox missing never approval policy [$CODEX_SANDBOX_FLAGS]"; fi
-if [[ "$CODEX_SANDBOX_FLAGS" == *"--add-dir"*"$FORMATION_HOME"* ]]; then ok "codex explicit sandbox adds formation runtime write root"; else bad "codex explicit sandbox missing formation add-dir [$CODEX_SANDBOX_FLAGS]"; fi
-if [[ "$CODEX_SANDBOX_FLAGS" != *"dangerously-bypass"* ]]; then ok "codex explicit sandbox excludes bypass"; else bad "codex explicit sandbox unexpectedly bypasses [$CODEX_SANDBOX_FLAGS]"; fi
+expect_bypass kimi   0 0 "kimi + --sandbox stays in approval mode"
 
 echo "== codex cache-safe delegation (#110) =="
 CACHE_SAFE_FIXTURE="$TMPDIR_T/codex-cache-safe"
@@ -731,6 +721,28 @@ chmod +x "$ORACLE_BIN/tmux"
 
 ADMISSION_BRIEF="$TMPDIR_T/admission-brief.md"
 printf '%s\n' '# Refused worker must never launch' > "$ADMISSION_BRIEF"
+
+# #370: even a later bypass flag must not silently promote a sandbox request.
+printf '%s\n' '#!/bin/bash' 'touch "$FORMATION_HOME/preflight"' 'exit 97' > "$ORACLE_BIN/cache-probe"
+chmod +x "$ORACLE_BIN/cache-probe"
+expect_codex_sandbox_refusal() {
+  local home rc=0
+  home="$(mktemp -d "$TMPDIR_T/codex-sandbox.XXXXXXXX")" || { bad "sandbox fixture creation failed"; return; }
+  PATH="$ORACLE_BIN:$PATH" FORMATION_HOME="$home" TMUX_CALL_LOG="$home/tmux.log" \
+    CODEX_CACHE_SAFE_BIN="$ORACLE_BIN/cache-probe" \
+    bash "$BIN" spawn "$@" "$ADMISSION_BRIEF" blocked-codex 2>"$home/error" || rc=$?
+  if [[ "$rc" == 2 && ! -e "$home/preflight" && ! -e "$home/tmux.log" &&
+        ! -s "$home/formation/registry.jsonl" ]] &&
+     grep -q -- '--sandbox.*codex.*workspace-write.*tmux.*report' "$home/error"; then
+    ok "refuses $* before preflight and pane creation"
+  else
+    bad "expected early Codex sandbox refusal for $* (exit=$rc)"
+  fi
+}
+expect_codex_sandbox_refusal --sandbox --cli codex
+expect_codex_sandbox_refusal --cli codex --split --sandbox
+expect_codex_sandbox_refusal --cli codex --sandbox --bypass-sandbox
+expect_codex_sandbox_refusal --bypass-sandbox --cli codex --sandbox
 
 # A structurally valid positive response is the only path that yields a model.
 capacity-oracle() {

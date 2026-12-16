@@ -579,9 +579,9 @@ Parent (lead) commands:
                                           --bypass-sandbox forces full privilege bypass
                                           (claude bypassPermissions / codex dangerously-bypass /
                                           kimi --auto).
-                                          --sandbox explicitly opts into normal sandbox/approval
-                                          mode (Codex: workspace-write + never-ask + scoped
-                                          FORMATION_HOME; Kimi: the softer -y auto-approve).
+                                          --sandbox selects Claude normal approval or Kimi -y.
+                                          Codex refuses --sandbox (exit 2) because workspace-write
+                                          blocks tmux identity checks needed by formation report.
                                           A one-line stderr notice states the chosen mode and why.
                                           --orchestrator (claude, no explicit --model): capacity-oracle
                                             picks the tier (opus vs fable) by live headroom — fable only
@@ -938,8 +938,8 @@ cmd_register() {
 # Formation workers default to full capability. Safety is enforced by the
 # surrounding harness (briefing boundaries, credential refusal, mailbox
 # auditability, review gates, and explicit stop conditions), not by silently
-# reducing a worker's filesystem or network authority. --sandbox remains an
-# explicit per-spawn opt-in.
+# reducing a worker's filesystem or network authority. Only Claude and Kimi
+# support the explicit --sandbox opt-in.
 # Echoes 1 (bypass) or 0 (normal sandbox).
 resolve_bypass_default() {
   local cli="$1" bypass="$2"
@@ -954,16 +954,6 @@ resolve_bypass_default() {
 # FORMATION_PARENT, FORMATION_SESSION_ID and TMUX_PANE (#335).
 codex_isolation_flags() {
   echo "--no-daemon"
-}
-
-codex_launch_flags() {
-  local bypass="$1"
-  if [[ "$bypass" == "1" ]]; then
-    echo "--dangerously-bypass-approvals-and-sandbox"
-  else
-    printf '%s %s %s %s %s %q' \
-      --sandbox workspace-write --ask-for-approval never --add-dir "$FORMATION_HOME"
-  fi
 }
 
 # Kimi has no fine-grained sandbox like codex; its safety layer is the
@@ -1168,13 +1158,10 @@ cmd_spawn() {
   # placement default = new-window (= 2026-05-25 ember-tanuki incident: split-window
   # で worker の SessionStart hook が tmux rename-window 走らせると parent pane の
   # window 名を巻き込み identity drift。 別 window 化で隔離。 --split で旧挙動)
-  # All Formation workers default to full capability. The harness provides the
-  # control plane; --sandbox is an explicit per-spawn opt-in.
-  # bypass is tri-state: "" = pick the default, 1 = force bypass
-  # (--bypass-sandbox), 0 = force normal sandbox (--sandbox). Either override
-  # works for either cli.
+  # Track --sandbox separately so a later override cannot silently promote a
+  # sandboxed Codex request to a full-authority launch (#370).
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
-  local memory_mib=8192
+  local memory_mib=8192 sandbox_requested=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --cli)            cli="$2";   shift 2 ;;
@@ -1190,7 +1177,7 @@ cmd_spawn() {
       --new-window)     placement="new-window"; shift ;;
       --split)          placement="split-window"; shift ;;
       --bypass-sandbox) bypass=1; shift ;;
-      --sandbox)        bypass=0; shift ;;
+      --sandbox)        bypass=0; sandbox_requested=1; shift ;;
       --orchestrator)   orchestrator=1; shift ;;
       --exclusive-input) exclusive_input=1; shift ;;
       *) break ;;
@@ -1199,6 +1186,10 @@ cmd_spawn() {
   [[ "$cli" == "claude" || "$cli" == "codex" || "$cli" == "kimi" ]] || { echo "unknown --cli: $cli (claude|codex|kimi)" >&2; exit 2; }
   [[ $# -ge 1 ]] || { echo "usage: formation spawn [--cli claude|codex|kimi] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
 
+  if [[ "$cli" == "codex" && "$sandbox_requested" == 1 ]]; then
+    echo "formation: --sandbox is unsupported for --cli codex. workspace-write blocks access to the tmux socket needed for pane identity. formation report and done would exit 8. No worker started." >&2
+    return 2
+  fi
   [[ -r "$LIB_DIR/worker_memory.sh" ]] || {
     echo "formation: missing lib/worker_memory.sh, cannot limit worker memory" >&2
     return 1
@@ -1331,23 +1322,19 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   if [[ "$cli" == "codex" ]]; then
     # Codex: pass seed as initial prompt argument.
     session_name="codex-$name"
-    local codex_model_flag="" codex_sandbox_flag="" codex_effort_flag=""
+    local codex_model_flag="" codex_effort_flag=""
+    local codex_sandbox_flag="--dangerously-bypass-approvals-and-sandbox"
     [[ -n "$model" ]] && codex_model_flag="-m $model"
     # Reasoning effort is a config key, not a flag: codex reads
     # model_reasoning_effort from ~/.codex/config.toml. Overriding it per-worker
     # with -c keeps concurrent workers on their own tiers instead of forcing a
     # global edit that would retune every running pane. harness#281.
     [[ -n "$effort" ]] && codex_effort_flag="-c model_reasoning_effort=$effort"
-    codex_sandbox_flag="$(codex_launch_flags "$bypass")"
     # A new pane inherits the tmux server environment, not the calling shell.
     if [[ -n "${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" ]]; then
       guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
     fi
-    if [[ "$bypass" == "1" ]]; then
-      echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
-    else
-      echo "formation: spawning codex worker '$name' with EXPLICIT workspace-write sandbox (--sandbox), approvals disabled, and scoped mailbox write access at $FORMATION_HOME." >&2
-    fi
+    echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
     tmux send-keys -t "$pane_id" "$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_effort_flag $(printf '%q' "$seed")" Enter
     sleep 2
   elif [[ "$cli" == "kimi" ]]; then

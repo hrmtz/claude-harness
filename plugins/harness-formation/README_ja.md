@@ -97,6 +97,12 @@ formation msg refactor-1 "approach B に切り替えて"
 formation reap refactor-1
 ```
 
+`formation spawn --cli codex --sandbox` は worker 起動前に終了コード 2 で拒否する（#370）。
+Codex の `workspace-write` では tmux に接続できず、`formation report` や
+`formation done` の本人確認に失敗するため。`--bypass-sandbox` を併記しても拒否する。
+隔離が必要な場合は既定の全権限モードで再試行しない。Claude と Kimi の
+`--sandbox` は引き続き利用できる。
+
 `formation register` は pane-local な `$TMUX_PANE` と、process ancestry
 から独立解決した pane、targeted tmux lookup の一致を要求する。
 pane 不一致、重複 id、重複 pane、`FORMATION_SELF` 不一致、既存 locked identity

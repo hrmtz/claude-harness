@@ -561,10 +561,18 @@ printf '%s\n' "$stubs" "CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 bash '$CLI' spawn -
 run_in_pane "$pane_lead" spawn
 for _ in {1..100}; do [[ -s "$FIXTURE/launch.args" ]] && break; sleep 0.05; done
 grep -Fxq -- '--no-daemon' "$FIXTURE/launch.args"
+grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$FIXTURE/launch.args"
 grep -Fxq "$FIXTURE/cache-safe" "$FIXTURE/launch.args"
 grep -Fxq '120' "$FIXTURE/launch.budget"
 grep -Fxq 'bounded' "$FIXTURE/launch.memory"
 grep -Fq 'Subagents return results only to you' "$FIXTURE/launch.args"
+
+# The supported Codex launch must still route a report from its pane (#370).
+spawn_pane="$(jq -er 'select(.id == "spawned-codex") | .pane_id' "$REGISTRY")"
+echo "bash '$CLI' report 'spawn confirmed'" >"$FIXTURE/spawn-report.sh"
+run_in_pane "$spawn_pane" spawn-report
+[[ "$(rc_of spawn-report)" == 0 ]]
+last_row | jq -e '.from == "spawned-codex" and .to == "lead-now" and .body == "spawn confirmed"' >/dev/null
 
 # --- 9. session-start hook assigns nothing from a daemon ----------------------
 { echo "$a_env"; detached "bash -c \"printf '{}' | bash '$HOOK'\""; } >"$FIXTURE/hook.sh"

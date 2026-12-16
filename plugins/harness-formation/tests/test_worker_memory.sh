@@ -53,8 +53,8 @@ before="$(ulimit -Sv) $(ulimit -Hv)"
 for cli in codex kimi claude; do
   options=()
   expected=8192
-  if [[ "$cli" != codex ]]; then options=(--memory-mib 256 --split); expected=256; fi
-  cmd_spawn --cli "$cli" --sandbox "${options[@]}" "$work/brief.md" fixture
+  if [[ "$cli" != codex ]]; then options=(--sandbox --memory-mib 256 --split); expected=256; fi
+  cmd_spawn --cli "$cli" "${options[@]}" "$work/brief.md" fixture
   EXPECTED_MIB="$expected" bash "$work/launch"
   [[ "$(<"$work/cli")" == "$cli" ]]
   registry_remove fixture

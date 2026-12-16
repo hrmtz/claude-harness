@@ -89,6 +89,12 @@ After install:
    state, preserves foreign content, and takes a persistent Sanada backup
    before modifying an existing file.
 
+`formation spawn --cli codex --sandbox` exits 2 before starting a worker (#370).
+The Codex `workspace-write` sandbox prevents the tmux identity check required
+by `formation report` and `formation done`. Supplying both sandbox flags also
+refuses the launch. If isolation is required, do not retry in the default
+full-authority mode. Claude and Kimi still accept `--sandbox`.
+
 Prompt injection is not inferred from an apparently idle pane. If a worker
 truly has no concurrent human input, create it with
 `formation spawn --exclusive-input ...`; this records the contract in both the
