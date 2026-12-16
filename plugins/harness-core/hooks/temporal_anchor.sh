@@ -24,16 +24,15 @@ if [ -z "$PROJ_ROOT" ]; then
     exit 0
 fi
 
+source "$(dirname "$0")/../lib/portable.sh"
+
 FIRST_COMMIT=$(cd "$PROJ_ROOT" && git log --reverse --format=%ai 2>/dev/null | head -1 | awk '{print $1}')
 LAST_COMMIT=$(cd "$PROJ_ROOT" && git log -1 --format=%ai 2>/dev/null | awk '{print $1}')
 
 # age 日数
 AGE_DAYS=""
 if [ -n "$FIRST_COMMIT" ]; then
-    # GNU date -d, else BSD/macOS date -j -f (pinned to midnight like GNU).
-    FIRST_TS=$(date -d "$FIRST_COMMIT" +%s 2>/dev/null \
-        || date -j -f '%Y-%m-%d %H:%M:%S' "$FIRST_COMMIT 00:00:00" +%s 2>/dev/null \
-        || echo 0)
+    FIRST_TS=$(h_date_parse "$FIRST_COMMIT" 2>/dev/null || echo 0)
     if [ "$FIRST_TS" -gt 0 ]; then
         AGE_DAYS=$(( (TODAY_TS - FIRST_TS) / 86400 ))
     fi
@@ -47,8 +46,7 @@ RECENT_MEM=""
 if [ -n "$MEM_DIR" ] && [ -d "$MEM_DIR" ]; then
     RECENT_MEM=$(ls -t "$MEM_DIR"/feedback_*.md 2>/dev/null | head -3 | while read f; do
         basename=$(basename "$f" .md)
-        mtime=$(stat -c %y "$f" 2>/dev/null | awk '{print $1}')
-        [ -n "$mtime" ] || mtime=$(stat -f %Sm -t %Y-%m-%d "$f" 2>/dev/null)
+        mtime=$(h_mtime "$f" 2>/dev/null | jq -r 'strflocaltime("%Y-%m-%d")')
         echo "  - ${basename} (${mtime})"
     done)
 fi
