@@ -135,7 +135,8 @@ ACK_FILE="$ACK_DIR/${trigger}.ack"
 ACK_VALID_SECS=1800  # 30 min
 
 if [ -f "$ACK_FILE" ]; then
-  age=$(( $(date +%s) - $(stat -c %Y "$ACK_FILE" 2>/dev/null || echo 0) ))
+  # GNU stat -c, else BSD/macOS stat -f: a lone GNU call made every ack look expired.
+  age=$(( $(date +%s) - $(stat -c %Y "$ACK_FILE" 2>/dev/null || stat -f %m "$ACK_FILE" 2>/dev/null || echo 0) ))
   if [ "$age" -lt "$ACK_VALID_SECS" ]; then
     # ack still valid; let it through
     exit 0

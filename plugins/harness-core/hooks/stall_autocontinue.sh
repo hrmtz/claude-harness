@@ -63,7 +63,9 @@ if printf '%s' "$INPUT" | jq -e 'has("turn_id") and has("last_assistant_message"
 else
     TP=$(printf '%s' "$INPUT" | jq -r '.transcript_path // empty' 2>/dev/null)
     [ -n "$TP" ] && [ -f "$TP" ] || allow
-    LAST=$(tac "$TP" 2>/dev/null | grep -m1 '"type":"assistant"') || allow
+    # GNU tac, else BSD/macOS tail -r: a missing tac made this hook never fire.
+    if command -v tac >/dev/null 2>&1; then REV=(tac); else REV=(tail -r); fi
+    LAST=$("${REV[@]}" "$TP" 2>/dev/null | grep -m1 '"type":"assistant"') || allow
     [ -n "$LAST" ] || allow
     HAS_TOOLUSE=$(printf '%s' "$LAST" | jq -r '[.message.content[]?.type] | any(. == "tool_use")' 2>/dev/null)
     TXT=$(printf '%s' "$LAST" | jq -r '.message.content[]?.text // empty' 2>/dev/null)

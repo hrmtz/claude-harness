@@ -16,7 +16,9 @@ HOOK = HERE.parent / "hooks" / "temporal_anchor.sh"
 
 class TestTemporalAnchor(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="temporal_anchor_"))
+        # resolve(): macOS TMPDIR is under /var, a symlink to /private/var, and
+        # git may report the repo root by its physical path.
+        self.tmp = Path(tempfile.mkdtemp(prefix="temporal_anchor_")).resolve()
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init"], cwd=self.repo, check=True, capture_output=True)

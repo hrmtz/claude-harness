@@ -1,0 +1,67 @@
+name: portability
+
+# Hooks and the Codex launcher run under macOS /bin/bash 3.2 and BSD userland.
+# The other workflows run on Linux only, where GNU-only syntax and flags pass
+# unnoticed. The same tests run on both. On macOS PATH is pinned to the system
+# tools plus a small shim, so a Homebrew bash or GNU coreutils on the runner
+# cannot mask a regression.
+
+on:
+  pull_request:
+    paths: &portability_paths
+      - "plugins/harness-core/hooks/**"
+      - "plugins/harness-core/bin/codex-cache-safe"
+      - "plugins/harness-core/lib/**"
+      - "plugins/harness-rails/hooks/**"
+      - "plugins/harness-core/tests/test_portable_userland.sh"
+      - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_sanada_autobackup.py"
+      - "plugins/harness-core/tests/test_temporal_anchor.py"
+      - "plugins/harness-core/tests/test_stall_autocontinue_codex.py"
+      - "plugins/harness-magi-codex/.codex-plugin/plugin.json"  # test_codex_cache_safe fixture
+      - ".github/workflows/portability.yml"
+  push:
+    branches: [main, dev]
+    paths: *portability_paths
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # test_portable_userland compares admission_reminder to dev 3922470.
+          fetch-depth: 0
+      - name: Build a system-only toolchain shim (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list flock >/dev/null 2>&1 || brew install flock
+          shim="$RUNNER_TEMP/shim"
+          mkdir -p "$shim"
+          ln -s /bin/bash "$shim/bash"
+          ln -s "$(command -v jq)" "$shim/jq"
+          ln -s "$(brew --prefix flock)/bin/flock" "$shim/flock"
+          # The test harnesses call `timeout` themselves. The hooks' own gtimeout
+          # fallback is covered separately by test_portable_userland.sh.
+          if [ ! -x /usr/bin/timeout ]; then
+            brew list coreutils >/dev/null 2>&1 || brew install coreutils
+            ln -s "$(brew --prefix coreutils)/bin/gtimeout" "$shim/timeout"
+          fi
+          echo "SHIM=$shim" >>"$GITHUB_ENV"
+      - name: Run hook and launcher tests
+        run: |
+          [ -z "${SHIM:-}" ] || export PATH="$SHIM:/usr/bin:/bin:/usr/sbin:/sbin"
+          bash --version | head -1
+          bash plugins/harness-core/tests/test_portable_userland.sh
+          bash plugins/harness-core/tests/test_codex_cache_safe.sh
+          python3 plugins/harness-core/tests/test_sanada_autobackup.py
+          python3 plugins/harness-core/tests/test_temporal_anchor.py
+          python3 plugins/harness-core/tests/test_stall_autocontinue_codex.py
