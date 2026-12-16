@@ -28,6 +28,14 @@
 # named-field jq and the guard silently passes (fail-open) — the exact defect the
 # harness-grok port closes.
 
+# A macOS without /usr/bin/timeout may have only Homebrew's gtimeout. Hooks
+# (and credential_patterns.sh, sourced after this file) bound filesystem scans
+# with `timeout`; a missing command made those scans fail closed and silently
+# disabled the persistent backup. A function resolves before PATH lookup.
+if ! command -v timeout >/dev/null 2>&1 && command -v gtimeout >/dev/null 2>&1; then
+    timeout() { gtimeout "$@"; }
+fi
+
 CLAUDE_HOME="$HOME/.claude"
 STATE_DIR="$CLAUDE_HOME/state"
 LOG_DIR="$CLAUDE_HOME/state/hook_logs"

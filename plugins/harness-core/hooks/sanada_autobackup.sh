@@ -55,6 +55,7 @@ DISABLED=0
 # GNU coreutils and BSD/macOS userland spell file metadata differently. Probe once
 # instead of retrying each call: a retry after a GNU timeout would double the bound.
 if du -sb /dev/null >/dev/null 2>&1; then _DU_GNU=1; else _DU_GNU=0; fi
+if cp --version >/dev/null 2>&1; then _CP_GNU=1; else _CP_GNU=0; fi   # GNU-only flag
 _mode() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1" 2>/dev/null; }
 _fsize() { stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1" 2>/dev/null || echo 0; }
 _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on error/timeout
@@ -67,17 +68,24 @@ _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on err
 }
 
 _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GNU --parents does
-    local to="$1" p="$2"
-    timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null && return 0
-    # BSD cp has no --parents. `..` is already rejected, so $p stays under BK_DIR.
-    # Copy into the parent, not onto $BK_DIR/$p: when an earlier target in this run
-    # already created $BK_DIR/$p, cp would nest the tree one level deeper.
-    local rel="${p%/}" parent
-    if [ -n "$rel" ]; then
-        parent="$BK_DIR/$(dirname -- "$rel")"
-        mkdir -p -- "$parent" 2>/dev/null \
-            && timeout "$to" cp -a -- "$rel" "$parent/" 2>/dev/null && return 0
+    local to="$1" p="$2" rel parent rc
+    if [ "$_CP_GNU" = 1 ]; then
+        timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null; rc=$?
+    else
+        # BSD cp has no --parents. `..` is already rejected, so $p stays under BK_DIR.
+        # Copy into the parent, not onto $BK_DIR/$p: when an earlier target in this
+        # run already created $BK_DIR/$p, cp would nest the tree one level deeper.
+        rc=1; rel="${p%/}"
+        if [ -n "$rel" ]; then
+            parent="$BK_DIR/$(dirname -- "$rel")"
+            mkdir -p -- "$parent" 2>/dev/null \
+                && { timeout "$to" cp -a -- "$rel" "$parent/" 2>/dev/null; rc=$?; }
+        fi
     fi
+    [ "$rc" = 0 ] && return 0
+    # A timeout means the tree is too slow to copy: a second copy to the flattened
+    # name would only add another full window to this pre-tool hook.
+    [ "$rc" = 124 ] && return 1
     timeout "$to" cp -a -- "$p" "$BK_DIR/$(printf '%s' "$p" | tr '/ ' '__')" 2>/dev/null
 }
 

@@ -109,12 +109,38 @@ else
     fail "sanada nested or lost the dir layout: $(cd "$bk" 2>/dev/null && find . -type f | tr '\n' ' ')"
 fi
 mkdir -p "$work/sparse"
-dd if=/dev/zero of="$work/sparse/big" bs=1 count=0 seek=60m 2>/dev/null
+# Numeric seek: GNU dd rejects BSD's lowercase `m` suffix.
+dd if=/dev/zero of="$work/sparse/big" bs=1 count=0 seek=62914560 2>/dev/null
 bk=$(sanada "$work" 'rm -rf sparse')  # 60 MiB logical, ~0 blocks allocated
-if [[ -n "$(find "$bk" -name big 2>/dev/null)" ]]; then
+if [[ "$(wc -c <"$work/sparse/big" 2>/dev/null | tr -d ' ')" != 62914560 ]]; then
+    fail "could not create the 60 MiB sparse fixture"
+elif [[ -n "$(find "$bk" -name big 2>/dev/null)" ]]; then
     fail "sanada copied a sparse dir past the 50 MiB logical cap"
 else
     pass "sanada measures the logical size of a sparse dir"
+fi
+
+# A host with Homebrew's gtimeout but no `timeout` must still back up: the
+# credential scan runs under `timeout` and fails closed without it.
+notimeout="$FIXTURE/no-timeout-bin"
+mkdir -p "$notimeout"
+real_timeout="$(command -v timeout)"
+for d in /usr/bin /bin /usr/sbin /sbin "$(dirname "$(command -v jq)")"; do
+    for f in "$d"/*; do
+        name="${f##*/}"
+        [[ -x "$f" && ! -e "$notimeout/$name" && "$name" != timeout && "$name" != gtimeout ]] \
+            && ln -s "$f" "$notimeout/$name"
+    done
+done
+ln -s "$real_timeout" "$notimeout/gtimeout"
+printf 'x\n' >"$work/target.txt"
+home="$FIXTURE/gtimeout-home"; mkdir -p "$home"
+jq -cn --arg w "$work" '{tool_input:{command:"rm target.txt"},cwd:$w}' \
+    | HOME="$home" PATH="$notimeout" "$BASH" "$CORE/sanada_autobackup.sh" >/dev/null 2>&1
+if [[ -n "$(find "$home/sanada_backup_persistent" -name target.txt 2>/dev/null)" ]]; then
+    pass "sanada backs up with only gtimeout on PATH"
+else
+    fail "sanada skipped the backup with only gtimeout on PATH"
 fi
 
 # --- 6. lib.sh reverse_lines (tac is GNU-only) -------------------------------

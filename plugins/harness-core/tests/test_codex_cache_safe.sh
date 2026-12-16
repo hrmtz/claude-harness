@@ -1,6 +1,9 @@
 #!/bin/bash
 set -euo pipefail
 unset CODEX_HOME CODEX_CACHE_SAFE_CHECK_ONLY CODEX_CACHE_SAFE_TIMEOUT_SECONDS
+# bash 3.2 (macOS /bin/bash) does not exit under `set -e` when a `[[ ]]` or
+# `(( ))` test fails, so every assertion names its failure explicitly.
+fail() { echo "test_codex_cache_safe: assertion failed at line $1" >&2; exit 1; }
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 WRAPPER="$HERE/../bin/codex-cache-safe"
@@ -111,16 +114,16 @@ HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   TEST_DELETE_DEST="$FIXTURE/deleted-during-first-list" \
   CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" exec "safe fixture"
 
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" ]]
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" ]]
-[[ ! -e "$FIXTURE/deleted-during-first-list" ]]
+[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" ]] || fail $LINENO
+[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" ]] || fail $LINENO
+[[ ! -e "$FIXTURE/deleted-during-first-list" ]] || fail $LINENO
 grep -Fxq 'exec safe fixture' "$EXEC_LOG"
 
 mv "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" \
   "$FIXTURE/missing-active-generation"
 HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" exec "restore fixture"
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" ]]
+[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" ]] || fail $LINENO
 grep -Fxq 'exec restore fixture' "$EXEC_LOG"
 
 if HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
@@ -176,8 +179,8 @@ jq -e --arg source "$SOURCE" \
 printf '%s\n' '{"name":"safety-hooks","version":"1.2.0"}' > "$SOURCE/.codex-plugin/plugin.json"
 HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" exec "next generation fixture"
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.2.0" ]]
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" ]]
+[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.2.0" ]] || fail $LINENO
+[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" ]] || fail $LINENO
 
 HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   TEST_LOCK_PATH="$TEST_HOME/.codex/plugins/cache/.harness-generation.lock" \
@@ -203,7 +206,7 @@ check_rewind() {
 }
 rc=0
 check_rewind 2>"$FIXTURE/mismatch" || rc=$?
-[[ "$rc" == 70 && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]]
+[[ "$rc" == 70 && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]] || fail $LINENO
 grep -Fq "source=$PRIOR active=$ORPHAN" "$FIXTURE/mismatch"
 grep -Fq 'docs/codex_plugins.md#recover-a-stale-generation' "$FIXTURE/mismatch"
 
@@ -212,7 +215,7 @@ jq '.name = "safety-hooks"' "$HERE/../../harness-magi-codex/.codex-plugin/plugin
   >"$REWIND_SOURCE/.codex-plugin/plugin.json"
 check_rewind
 GENERATION="$(jq -r .version "$REWIND_SOURCE/.codex-plugin/plugin.json")"
-[[ -d "$CACHE/$GENERATION" && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]]
+[[ -d "$CACHE/$GENERATION" && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]] || fail $LINENO
 cmp "$REWIND_SOURCE/.codex-plugin/plugin.json" "$CACHE/$GENERATION/.codex-plugin/plugin.json"
 grep -Fxq pinned "$CACHE/$ORPHAN/hook"
 
@@ -241,8 +244,8 @@ for stage in 1 2; do
     2>"$FIXTURE/error-$stage" || rc=$?
   [[ "$rc" == 70 ]] || { echo "stage $stage did not fail closed in time (rc=$rc)" >&2; exit 1; }
   grep -Fq 'timed out' "$FIXTURE/error-$stage"
-  [[ "$(wc -l < "$FIXTURE/error-$stage")" == 1 ]]
-  [[ "$(<"$FIXTURE/count-$stage")" == "$stage" && ! -e "$FIXTURE/launch-$stage" ]]
+  (( $(wc -l < "$FIXTURE/error-$stage") == 1 )) || fail $LINENO
+  [[ "$(<"$FIXTURE/count-$stage")" == "$stage" && ! -e "$FIXTURE/launch-$stage" ]] || fail $LINENO
   ! compgen -G "$TEST_HOME/.codex/plugins/.inventory-probe.*" >/dev/null || exit 1
   cmp "$FIXTURE/before" "$TEST_HOME/.codex/plugins/harness-local-inventory.json"
   flock -n "$TEST_HOME/.codex/plugins/cache/.harness-generation.lock" true
@@ -257,34 +260,34 @@ probe_local() {
 TEST_QUERY_LOG="$FIXTURE/queries" TEST_MARKETS=multiple probe_local
 for query in 'plugin marketplace list --json' 'plugin list --json --marketplace test-market' \
              'plugin list --json --marketplace other'; do
-  [[ "$(grep -Fxc "$query" "$FIXTURE/queries")" == 2 ]]
+  [[ "$(grep -Fxc "$query" "$FIXTURE/queries")" == 2 ]] || fail $LINENO
 done
-[[ "$(wc -l <"$FIXTURE/queries")" == 6 ]]
-[[ -d "$TEST_HOME/.codex/plugins/cache/other/safety-hooks/1.2.0" ]]
+(( $(wc -l <"$FIXTURE/queries") == 6 )) || fail $LINENO
+[[ -d "$TEST_HOME/.codex/plugins/cache/other/safety-hooks/1.2.0" ]] || fail $LINENO
 inventory="$TEST_HOME/.codex/plugins/harness-local-inventory.json"
 jq -e 'map(.marketplace) | sort == ["other","test-market"]' "$inventory" >/dev/null
 cp "$inventory" "$FIXTURE/both"
 for failure in malformed broken wrong-name wrong-source; do
   rc=0
   TEST_MARKETS="$failure" probe_local 2>/dev/null || rc=$?
-  [[ "$rc" == 70 ]]
+  [[ "$rc" == 70 ]] || fail $LINENO
   cmp "$FIXTURE/both" "$inventory"
 done
 for bad in 0 -1 1m 1.5 ""; do
   rc=0
   CODEX_CACHE_SAFE_TIMEOUT_SECONDS="$bad" probe_local 2>/dev/null || rc=$?
-  [[ "$rc" == 70 ]]
+  [[ "$rc" == 70 ]] || fail $LINENO
   cmp "$FIXTURE/both" "$inventory"
 done
 # The same finite local probe exceeds the default budget but finishes with an override.
 rc=0
 TEST_DELAY=1.5 probe_local 2>"$FIXTURE/slow" || rc=$?
-[[ "$rc" == 70 ]]
+[[ "$rc" == 70 ]] || fail $LINENO
 grep -Fq 'timed out' "$FIXTURE/slow"
 cmp "$FIXTURE/both" "$inventory"
 CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 TEST_DELAY=1.5 probe_local
 TEST_MARKETS=empty probe_local
 jq -e '. == []' "$inventory" >/dev/null
-[[ ! -e "$FIXTURE/unsafe-launch" ]]
+[[ ! -e "$FIXTURE/unsafe-launch" ]] || fail $LINENO
 
 printf 'test_codex_cache_safe: PASS\n'

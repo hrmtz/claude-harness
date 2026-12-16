@@ -45,6 +45,8 @@ jobs:
           ln -s /bin/bash "$shim/bash"
           ln -s "$(command -v jq)" "$shim/jq"
           ln -s "$(brew --prefix flock)/bin/flock" "$shim/flock"
+          # The test harnesses call `timeout` themselves. The hooks' own gtimeout
+          # fallback is covered separately by test_portable_userland.sh.
           if [ ! -x /usr/bin/timeout ]; then
             brew list coreutils >/dev/null 2>&1 || brew install coreutils
             ln -s "$(brew --prefix coreutils)/bin/gtimeout" "$shim/timeout"
