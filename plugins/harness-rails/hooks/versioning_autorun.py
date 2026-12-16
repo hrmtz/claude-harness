@@ -112,34 +112,41 @@ def _anonymized(url: str) -> str:
     return url
 
 
-def has_credential(url: str) -> bool:
-    """True if the URL's userinfo may hold a secret (AGENTS.md §3: never on argv).
-
-    A password (user:pass@) always counts; so does any userinfo on HTTP(S), where
-    a token is often the user name. An SSH or git user name (git@) is not secret.
-    """
-    m = re.match(r"^(?P<scheme>[a-z][a-z0-9+.-]*)://(?P<user>[^/@]*)@", url)
-    if not m:
-        return False
-    return ":" in m.group("user") or m.group("scheme") not in ("ssh", "git+ssh", "ssh+git", "git")
-
-
 # SSH-only endpoints and the host gh must be given for them.
 GH_API_HOST = {"ssh.github.com": "github.com"}
 
 
-def gh_repo(push_url: str) -> str | None:
-    """HOST/OWNER/REPO for `gh --repo`, from the URL the push went to, or None."""
+def ssh_hostname(alias: str) -> str:
+    """The host an SSH alias connects to (`Host github-work` -> github.com)."""
+    try:
+        out = subprocess.run(["ssh", "-G", "--", alias], text=True, capture_output=True,
+                             timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return alias
+    for line in out.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "hostname" and value.strip():
+            return value.strip()
+    return alias
+
+
+def gh_repo(push_url: str, resolve=ssh_hostname) -> str | None:
+    """HOST/OWNER/REPO for `gh --repo`, from the URL the push went to, or None.
+
+    An SSH host may be an alias from ~/.ssh/config; gh needs the real host.
+    """
     url = push_url.strip().rstrip("/")
-    m = re.match(r"^(?:https?|ssh|git)://(?:[^/@]*@)?(?P<host>[^/:]+)(?::\d+)?/(?P<path>.+)$", url)
+    m = re.match(r"^(?P<scheme>https?|ssh|git\+ssh|ssh\+git|git)://(?:[^/@]*@)?(?P<host>[^/:]+)(?::\d+)?/(?P<path>.+)$", url)
+    ssh = bool(m) and m.group("scheme") in ("ssh", "git+ssh", "ssh+git")
     if not m and "://" not in url and not url.startswith("/"):
         m = SCP_LIKE.match(url)
+        ssh = bool(m)
     if not m:
         return None
     parts = re.sub(r"\.git$", "", m.group("path").strip("/")).split("/")
     if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts):
         return None
-    host = m.group("host").lower()
+    host = (resolve(m.group("host")) if ssh else m.group("host")).lower()
     return f"{GH_API_HOST.get(host, host)}/{parts[0]}/{parts[1]}"
 
 
@@ -296,23 +303,31 @@ def main() -> int:
     if update is None:
         return 0
     source, new_short = update
-    # Read the tip through the named remote when it pushes where it fetches; a
-    # separate push URL goes on argv only if it carries no userinfo, which may
-    # hold a token (AGENTS.md §3: no credentials in argv).
+    # Read the tip where the push went. When origin pushes where it fetches, ask
+    # origin. Otherwise define a one-off remote through GIT_CONFIG_* (the
+    # environment, never argv: the URL may hold a token, AGENTS.md §3) whose URL
+    # is the configured pushurl before rewriting, so url.*.insteadOf applies once,
+    # as it did for the push.
     try:
         fetch_url = run(["git", "remote", "get-url", "origin"], cwd=root).stdout.strip()
+        raw_push = run(["git", "config", "--get-all", "remote.origin.pushurl"], cwd=root,
+                       check=False).stdout.splitlines()
     except subprocess.CalledProcessError:
         return 0
-    if push_url == fetch_url:
+    env = None
+    if push_url == fetch_url and not raw_push:
         remote = "origin"
-    elif has_credential(push_url):
-        return 0
     else:
-        remote = push_url
+        remote = "harness-versioning-push-target"
+        env = dict(os.environ)
+        n = int(env.get("GIT_CONFIG_COUNT", "0") or 0)
+        env.update({"GIT_CONFIG_COUNT": str(n + 1), f"GIT_CONFIG_KEY_{n}": f"remote.{remote}.url",
+                    f"GIT_CONFIG_VALUE_{n}": raw_push[0] if raw_push else push_url})
     try:
         target = run(["git", "rev-parse", "--verify", f"{source}^{{commit}}"], cwd=root).stdout.strip()
-        listed = run(["git", "ls-remote", "--", remote, f"refs/heads/{ref}"], cwd=root).stdout.split()
-    except subprocess.CalledProcessError:
+        listed = subprocess.run(["git", "ls-remote", "--", remote, f"refs/heads/{ref}"], cwd=root,
+                                env=env, check=True, text=True, capture_output=True).stdout.split()
+    except (subprocess.CalledProcessError, ValueError):
         return 0
     # The remote must still hold exactly that commit (no later push in between).
     if not listed or listed[0] != target or (new_short and not target.startswith(new_short)):

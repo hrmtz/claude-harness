@@ -243,19 +243,34 @@ class TestVersioningAutorun(unittest.TestCase):
                 self.assertEqual(hook.pushed_update(out, "main", url), ("main", "89abcde"))
         self.assertIsNone(hook.pushed_update(out, "main", "git@github.com:org/other.git"))
 
-    def test_only_passwords_and_http_userinfo_are_credentials(self):
+    def test_ssh_alias_resolves_to_the_api_host(self):
         hook = self.load_hook()
-        cases = {
-            "ssh://git@github.com/org/repo.git": False,
-            "git@github.com:org/repo.git": False,
-            "ssh://git:pw@github.com/org/repo.git": True,
-            "https://tok@github.com/org/repo.git": True,
-            "https://user:tok@github.com/org/repo.git": True,
-            "https://github.com/org/repo.git": False,
-        }
-        for url, want in cases.items():
-            with self.subTest(url):
-                self.assertEqual(hook.has_credential(url), want)
+        aliases = {"github-work": "github.com"}
+        resolve = lambda h: aliases.get(h, h)  # noqa: E731
+        self.assertEqual(hook.gh_repo("git@github-work:org/repo.git", resolve), "github.com/org/repo")
+        self.assertEqual(hook.gh_repo("ssh://git@github-work/org/repo", resolve), "github.com/org/repo")
+        # Only SSH hosts are aliases; an HTTPS host is used as written.
+        self.assertEqual(hook.gh_repo("https://github-work/org/repo", resolve), "github-work/org/repo")
+
+    def test_insteadof_applies_once_to_the_push_url(self):
+        # pushurl "a:" -> insteadOf -> "b:" -> insteadOf -> elsewhere. The push
+        # rewrote once; verifying the rewritten URL would rewrite it again.
+        repo = self.make_repo("feat: add release automation")
+        origin = self.tmp / "origin.git"
+        decoy = self.tmp / "decoy.git"
+        subprocess.run(["git", "init", "--bare", "-b", "main", str(decoy)], check=True, capture_output=True)
+        self.git(repo, "config", f"url.{origin}.insteadOf", "first:")
+        self.git(repo, "config", f"url.{decoy}.insteadOf", str(origin))
+        self.git(repo, "config", "remote.origin.pushurl", "first:")
+        (repo / "once.txt").write_text("o\n")
+        self.git(repo, "add", "once.txt")
+        self.git(repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "fix: rewritten once")
+        out = subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True,
+                             capture_output=True, text=True).stderr
+        self.assertIn(f"To {origin}", out)
+        pushed = self.git(repo, "rev-parse", "HEAD")
+        result = self.run_hook(repo, output=out)
+        self.assertIn(f"at {pushed[:12]}", result.stderr)
 
     def test_several_push_urls_tag_nothing(self):
         # `git push origin <tag>` would reach every push URL; only one was checked.

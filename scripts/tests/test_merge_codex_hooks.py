@@ -237,6 +237,12 @@ command = "{command}"
                 cleaned, removed, review = self.remove(original)
                 self.assertEqual((cleaned.strip(), removed, review), ("", 1, []))
 
+    def test_literal_strings_from_a_reformatter_are_owned(self):
+        original = ("model = 'gpt-5'\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n"
+                    "command = 'bash /r/plugins/harness-core/hooks/stall_autocontinue.sh'\n")
+        cleaned, removed, review = self.remove(original)
+        self.assertEqual((tomllib.loads(cleaned), removed, review), ({"model": "gpt-5"}, 1, []))
+
     def test_unrelated_empty_event_is_kept(self):
         original = ('[hooks]\nSessionStart = []\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
                     'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')

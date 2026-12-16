@@ -19,14 +19,16 @@ _DOTTED = rf"\s*{_KEY}(?:\s*\.\s*{_KEY})*\s*"
 HEADER = re.compile(rf"(?m)^\s*(\[\[{_DOTTED}\]\]|\[{_DOTTED}\])\s*(?:#.*)?$")
 PARENT = re.compile(r"^\[\[hooks\.([^.\]]+)\]\]$")
 CHILD = re.compile(r"^\[\[hooks\.([^.\]]+)\.hooks\]\]$")
-# A one-line basic string, optionally followed by a TOML comment.
-COMMAND = re.compile(r'^\s*command\s*=\s*"((?:[^"\\\n]|\\.)*)"\s*(?:#.*)?$', re.MULTILINE)
+# A one-line basic or literal string token, optionally followed by a TOML
+# comment; _toml_string decodes it. A reformatter may turn "x" into 'x'.
+_STRING = r"""("(?:[^"\\\n]|\\.)*"|'[^'\n]*')"""
+COMMAND = re.compile(rf"^\s*command\s*=\s*{_STRING}\s*(?:#.*)?$", re.MULTILINE)
 LEGACY_REGISTRATIONS_PATH = Path(__file__).with_name("codex_legacy_registrations.json")
 # Anything that runs harness code but matches no known registration is reported.
 HARNESS_LOOKING = re.compile(
     r"/plugins/harness-[a-z0-9-]+/hooks/|harness-hook|/scripts/hooks/codex_session_start\.sh"
 )
-MATCHER = re.compile(r'^\s*matcher\s*=\s*"((?:[^"\\\n]|\\.)*)"\s*(?:#.*)?$', re.MULTILINE)
+MATCHER = re.compile(rf"^\s*matcher\s*=\s*{_STRING}\s*(?:#.*)?$", re.MULTILINE)
 
 
 def _template_regex(command: str) -> re.Pattern[str]:
@@ -68,7 +70,7 @@ def _sections(content: str) -> list[tuple[str | None, str]]:
 
 
 def _commands(block: str) -> set[str]:
-    return {match.group(1) for match in COMMAND.finditer(block)}
+    return {_toml_string(match.group(1)) for match in COMMAND.finditer(block)}
 
 
 def _non_hook_tables(block: str) -> str:
@@ -149,7 +151,7 @@ def _migrate_legacy(content: str, owned_commands) -> str:
         if parent:
             current_parent[parent.group(1)] = index
             found = MATCHER.search(body)
-            matcher_of[index] = found.group(1) if found else ""
+            matcher_of[index] = _toml_string(found.group(1)) if found else ""
             continue
         child = CHILD.match(header)
         if not child:
@@ -157,7 +159,7 @@ def _migrate_legacy(content: str, owned_commands) -> str:
         event = child.group(1)
         parent_index = current_parent.get(event)
         command = COMMAND.search(body)
-        if command and owns(event, matcher_of.get(parent_index, ""), command.group(1)):
+        if command and owns(event, matcher_of.get(parent_index, ""), _toml_string(command.group(1))):
             keep[index] = False
             if parent_index is not None:
                 owned_removed.add(parent_index)
@@ -270,13 +272,20 @@ def _tomllib():
     return tomllib
 
 
-def _toml_basic_string(raw: str) -> str | None:
-    """Decode the body of a one-line TOML basic string; None if it is not one."""
-    tomllib = _tomllib()
+def _toml_string(token: str) -> str | None:
+    """Decode a one-line TOML string token ("basic" or 'literal'); None if invalid."""
+    if token.startswith("'"):
+        return token[1:-1]
+    if "\\" not in token:
+        return token[1:-1]
     try:
-        return tomllib.loads(f'v = "{raw}"')["v"]
-    except tomllib.TOMLDecodeError:
-        return None
+        return _tomllib().loads(f"v = {token}")["v"]
+    except ValueError:  # no tomllib (Python 3.10), or not a valid string
+        try:
+            value = json.loads(token)  # TOML basic escapes are JSON's, plus \U and \e
+        except ValueError:
+            return None
+        return value if isinstance(value, str) else None
 
 
 def remove_legacy_hooks(content: str) -> tuple[str, int, list[str]]:
@@ -296,9 +305,7 @@ def remove_legacy_hooks(content: str) -> tuple[str, int, list[str]]:
         expected = _without(tomllib.loads(cleaned), owned, keep_hooks_table=explicit)
         cleaned = _migrate_legacy(
             cleaned,
-            lambda event, matcher, raw: (
-                event, _toml_basic_string(matcher) if matcher else "", _toml_basic_string(raw)
-            ) in owned,
+            lambda event, matcher, command: (event, matcher, command) in owned,
         )
         try:
             actual = tomllib.loads(cleaned)
