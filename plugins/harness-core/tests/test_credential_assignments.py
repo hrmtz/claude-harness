@@ -54,7 +54,9 @@ class CredentialAssignments(unittest.TestCase):
 
     def test_scrubs_jsonl_without_changing_surrounding_text(self):
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
+            home = Path(tmp) / "hooks"
+            home.mkdir()
+            (home.parent / "lib").symlink_to(HOOKS.parent / "lib")
             # Leave out the live reporting and rotation helpers.
             for script in ("lib.sh", "credential_patterns.sh", "credential_value_scrub.sh",
                            "credential_value_scrub.py"):

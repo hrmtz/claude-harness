@@ -19,7 +19,9 @@ class ValueScrubTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name) / "hooks"
+        self.home.mkdir()
+        (self.home.parent / "lib").symlink_to(HOOKS.parent / "lib")
         self.log = self.home / "session.jsonl"
         self.hook = self.home / "credential_value_scrub.sh"
         for name in ("lib.sh", "credential_patterns.sh"):
