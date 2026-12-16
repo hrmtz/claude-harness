@@ -13,8 +13,8 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
+# Codex has no installer: it loads the native plugins' hooks.json directly.
 INSTALLERS = (
-    "install-codex-hooks.sh",
     "install-grok-hooks.sh",
     "install-kimi-hooks.sh",
 )
@@ -133,9 +133,10 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 encoding="utf-8",
             )
             env = self.fake_cli_env(root, home)
+            codex_config = home / ".codex/config.toml"
+            codex_before = codex_config.read_bytes()
 
             configs = (
-                home / ".codex/config.toml",
                 home / ".grok/hooks/harness.json",
                 home / ".kimi-code/config.toml",
             )
@@ -152,10 +153,9 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             combined = b"\n".join(path.read_bytes() for path in configs).decode()
             self.assertIn(str(primary), combined)
             self.assertNotIn(str(linked), combined)
-            self.assertIn("keep-codex-user-setting", configs[0].read_text())
-            self.assertIn("keep-kimi-user-setting", configs[2].read_text())
-            self.assertIn("codex-user-owned-hook", configs[0].read_text())
-            self.assertIn("kimi-user-owned-hook", configs[2].read_text())
+            self.assertEqual(codex_config.read_bytes(), codex_before)
+            self.assertIn("keep-kimi-user-setting", configs[1].read_text())
+            self.assertIn("kimi-user-owned-hook", configs[1].read_text())
 
             checked = run(
                 "bash",
@@ -168,7 +168,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
 
             linked_overlay = linked / "plugins/cross_cli_hooks.json"
             payload = json.loads(linked_overlay.read_text(encoding="utf-8"))
-            payload["codex"]["hooks"].append(
+            payload["grok"]["hooks"].append(
                 "harness-core/hooks/linked-only-missing.sh"
             )
             linked_overlay.write_text(json.dumps(payload), encoding="utf-8")
@@ -204,7 +204,6 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 scripts_lib / "resolve_harness_root.sh",
             )
             targets = {
-                "install-codex-hooks.sh": Path(".codex/config.toml"),
                 "install-grok-hooks.sh": Path(".grok/hooks/harness.json"),
                 "install-kimi-hooks.sh": Path(".kimi-code/config.toml"),
             }

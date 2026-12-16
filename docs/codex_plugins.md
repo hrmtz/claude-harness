@@ -53,20 +53,42 @@ Formation's CLI still needs a PATH entry:
 ln -s /absolute/path/to/claude-harness/plugins/harness-formation/bin/formation ~/.local/bin/formation
 ```
 
+Plugin hooks run only when Codex's `hooks` feature is on. Check it on every
+install, not only when migrating:
+
+```bash
+codex features list | grep -E '^hooks[[:space:]]'   # expect: true
+codex features enable hooks                          # only if it shows false
+```
+
+If `hooks` is not listed, this Codex build has no hook support: upgrade Codex
+before relying on the harness guards.
+
 Restart Codex, open `/hooks`, review the plugin sources, and trust the hook
 definitions. The app can enable or disable each installed plugin individually.
 
 ## Migrate from the legacy installers
 
-After installing the native plugins, remove only the old marker-bounded inline
-hook block to prevent double execution:
+The inline installers `install-codex-hooks.sh` and
+`plugins/harness-magi-codex/install-codex-skills.sh` are retired. On a machine
+that ran them, install the native plugins first, including the `hooks`
+feature check above (the old installer used to enable it).
+
+Open `/hooks` in a new Codex session and trust the plugin hook definitions.
+Then remove only the old inline hooks (the marker-bounded block, and the
+unmarked tables an older installer wrote) to prevent double execution:
 
 ```bash
 bash /absolute/path/to/claude-harness/uninstall-codex-hooks.sh
 bash /absolute/path/to/claude-harness/plugins/harness-magi-codex/uninstall-codex-skills.sh
 ```
 
-The hook uninstaller takes a Sanada backup and preserves third-party hooks,
+An unmarked hook is removed only when its whole command and its event/matcher
+match a registration the old installer wrote; a hook that merely calls a
+harness script is left in place and printed for you to check. Finding unmarked
+hooks needs Python 3.11+ (`tomllib`); on an older Python the uninstaller still
+removes the marked block, and refuses if harness hooks may sit outside it. The hook
+uninstaller takes a Sanada backup and preserves third-party hooks,
 `[hooks.state]`, profiles, and all non-harness config. It refuses ambiguous or
 duplicate managed markers. The Magi command removes only legacy skill links or
 copies carrying its ownership marker; native plugin skills remain in the plugin

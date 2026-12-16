@@ -57,6 +57,11 @@ config-layer command could exit 0 immediately, so "never dispatched" and
 "dispatched, then silently no-oped" are currently indistinguishable. The handoff
 is recorded on the issue itself.
 
+> **Retired (2026-12-16):** `install-codex-hooks.sh` is gone. Codex hooks come
+> from the native plugins (`docs/codex_plugins.md`). A machine that still has
+> the old inline block should run `uninstall-codex-hooks.sh` after that
+> install. The commands below are the 2026-07-27 record, not the current path.
+
 ```
 bash install-codex-hooks.sh && bash install-grok-hooks.sh && bash install-kimi-hooks.sh
 python3 scripts/sync_hooks_to_live.py

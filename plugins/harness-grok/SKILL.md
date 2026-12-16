@@ -60,7 +60,7 @@ echo '{"toolInput":{"command":"sops -d secrets.enc.yaml"}}' \
 
 | CLI | ドキュメント | インストーラ | overlay |
 |-----|-------------|-------------|---------|
-| Codex | `docs/codex_hooks.md` | `install-codex-hooks.sh` | `cross_cli_hooks.json` → `codex` |
+| Codex | `docs/codex_hooks.md` | native plugin（`install-codex-hooks.sh` は退役済み） | 各 plugin の `hooks/hooks.json` |
 | Kimi | `docs/kimi_hooks.md` | `install-kimi-hooks.sh` | `cross_cli_hooks.json` → `kimi` |
 | **Grok** | `docs/grok_hooks.md`（新規） | `install-grok-hooks.sh`（新規） | `cross_cli_hooks.json` → `grok`（新規） |
 
@@ -184,7 +184,7 @@ active_jsonl() {
 
 ### PR-3: `install-grok-hooks.sh` + `docs/grok_hooks.md`
 
-**新規**: `install-grok-hooks.sh`（`install-codex-hooks.sh` をテンプレに）
+**新規**: `install-grok-hooks.sh`（event/matcher/timeout は各 plugin の `hooks/hooks.json`。退役した `install-codex-hooks.sh` はテンプレにしない。Codex の現行は native plugin。`docs/codex_hooks.md`）
 
 - 出力先: `~/.grok/hooks/harness.json`（グローバル、常に trusted）
 - JSON 形式は Grok user guide `10-hooks.md` に準拠:
@@ -205,7 +205,7 @@ active_jsonl() {
 ```
 
 - hook パスは **repo の絶対パス**（Codex と同様。content 変更は re-install 不要）
-- event/matcher/timeout は owning plugin の `hooks.json` から lookup（Codex installer の Python ジェネレータを流用・共通化してよい）
+- event/matcher/timeout は owning plugin の `hooks.json` から lookup（Codex も同じ `hooks/hooks.json` を native plugin として直接読む。`render_codex_hooks.py` は退役。`docs/codex_plugins.md`）
 - インストール後の手順:
   1. `grok /hooks` でロード確認
   2. **`~/.grok/config.toml` に `[compat.claude] hooks = false` を推奨**（二重発火回避）
@@ -267,15 +267,12 @@ Grok の `read_file` / `search_replace` の `toolInput` フィールド名を **
 
 ---
 
-## 4. 共通化の提案（任意だが推奨）
+## 4. 共通化（不要）
 
-`install-codex-hooks.sh` と `install-grok-hooks.sh` の Python ジェネレータが重複する。時間があれば:
-
-```
-scripts/generate_hook_overlay.py <vendor>   # codex|grok
-```
-
-に抽出。必須ではない。
+Codex の Python ジェネレータ `scripts/lib/render_codex_hooks.py` と
+`install-codex-hooks.sh` は退役。Codex は各 plugin の `hooks/hooks.json` を
+そのまま読む（`docs/codex_plugins.md`）。Grok の `install-grok-hooks.sh` は
+同じ `hooks.json` を lookup する。共有ジェネレータは抽出しない。
 
 ---
 
@@ -401,7 +398,7 @@ Notes: ...
 | `docs/codex_hooks.md` | Codex 移植の完成形 |
 | `docs/kimi_hooks.md` | hook なし CLI 向け代替（Grok には不要） |
 | `plugins/cross_cli_hooks.json` | overlay SSOT |
-| `install-codex-hooks.sh` | インストーラ雛形 |
+| `install-codex-hooks.sh` | インストーラ雛形（退役済み。git 履歴で参照） |
 | `plugins/harness-core/hooks/lib.sh` | 正規化の主戦場 |
 | `plugins/harness-kimi/guard-check.sh` | PreToolUse JSON 組み立ての参考 |
 | `~/.grok/docs/user-guide/10-hooks.md` | Grok hook 公式仕様 |

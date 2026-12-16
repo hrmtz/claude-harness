@@ -1,0 +1,120 @@
+{
+  "_comment": "Frozen: every hook registration a pre-marker install-codex-hooks.sh (1e94a08..29bdf98^) wrote, replayed from each installer revision's own selection logic against that commit's overlay and plugin hooks.json. ${ROOT} is the checkout the installer ran from; ${HIPPOCAMPUS} is the companion checkout. The installer is retired, so this list never grows. merge_codex_hooks.py removes an unmarked hook only when event, matcher and the whole command match one entry.",
+  "registrations": [
+    {
+      "event": "PostToolUse",
+      "matcher": "",
+      "command": "python3 ${ROOT}/plugins/harness-rails/hooks/versioning_autorun.py"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/credential_value_scrub.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-rails/hooks/self_check_reminder.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-rails/hooks/vastai_create_followup_check.sh"
+    },
+    {
+      "event": "PostToolUse",
+      "matcher": "Bash|Read|Edit|Write|Task|WebFetch|mcp__.*",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/credential_scrub.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/bash_command_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/branch_policy_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/long_task_advisor.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/pg_rotation_propagation_guard.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/sanada_autobackup.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-rails/hooks/phase_review_gate.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Bash",
+      "command": "bash ${ROOT}/plugins/harness-rails/hooks/pipeline_preflight_gate.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/check_early_check_timer.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
+    },
+    {
+      "event": "PreToolUse",
+      "matcher": "Write|Edit|apply_patch",
+      "command": "bash ${ROOT}/plugins/harness-rails/hooks/ssh_fanout_canonical_check.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "command": "bash ${HIPPOCAMPUS}/scripts/hooks/codex_session_start.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/codex_tmux_self_name.sh"
+    },
+    {
+      "event": "SessionStart",
+      "matcher": "",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/temporal_anchor.sh"
+    },
+    {
+      "event": "Stop",
+      "matcher": "",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/stall_autocontinue.sh"
+    },
+    {
+      "event": "Stop",
+      "matcher": "",
+      "command": "python3 ${ROOT}/plugins/harness-core/hooks/sr_depth_gate.py --hook 2>/dev/null || exit 0"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/admission_reminder.sh"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "command": "bash ${ROOT}/plugins/harness-core/hooks/code_review_suggest.sh"
+    },
+    {
+      "event": "UserPromptSubmit",
+      "matcher": "",
+      "command": "bash ${ROOT}/plugins/harness-formation/hooks/formation_suggest.sh"
+    }
+  ]
+}

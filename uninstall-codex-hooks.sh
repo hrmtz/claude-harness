@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Remove only the legacy claude-harness inline Codex block after plugin migration.
+# Remove only the legacy claude-harness inline Codex hooks after plugin migration:
+# the marker-bounded block, and harness commands an older, pre-marker installer
+# wrote without markers. Other hooks, [hooks.state] and all other config stay.
 set -euo pipefail
 
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,13 +25,19 @@ spec = importlib.util.spec_from_file_location("merge_codex_hooks", helper)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 content = config.read_text()
-cleaned, removed = module.remove_managed_block(content)
+try:
+    cleaned, removed, review = module.remove_legacy_hooks(content)
+except ValueError as exc:
+    print(f"error: {config}: {exc}; unchanged", file=sys.stderr)
+    raise SystemExit(1)
+for command in review:
+    print(f"left for review (not a known installer registration): {command}", file=sys.stderr)
 if not removed:
-    print("no claude-harness managed hook block; unchanged")
+    print("no legacy claude-harness hooks; unchanged")
     raise SystemExit(0)
 output.write_text(cleaned)
 os.replace(output, config)
-print("removed claude-harness managed hook block; unrelated config preserved")
+print(f"removed {removed} legacy claude-harness hook registration(s); unrelated config preserved")
 PY
 
 codex features list >/dev/null

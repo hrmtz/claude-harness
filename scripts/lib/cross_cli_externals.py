@@ -14,7 +14,7 @@ a standalone claude-harness install silently ignores them instead of wiring a
 dead path.
 
 This module is the SINGLE SOURCE OF TRUTH for "the external set" shared by
-install-codex-hooks.sh, install-grok-hooks.sh, and scripts/check_cross_cli_hooks.sh
+install-grok-hooks.sh and scripts/check_cross_cli_hooks.sh
 (the drift test). If each re-implemented the token expansion + optional filter,
 those copies could disagree — and the drift test, which exists to catch exactly
 that kind of divergence, would be diffing against its own hand-rolled variant.

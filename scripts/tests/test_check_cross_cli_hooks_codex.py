@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Fixture regression for the Codex managed-block drift checker (gh #174)."""
+"""Codex live drift check: native plugins only, no legacy inline block.
+
+Codex loads every harness hook from the native plugins' hooks/hooks.json. The
+retired install-codex-hooks.sh wrote a marker-bounded block into
+~/.codex/config.toml; a block left behind runs each hook a second time, so the
+checker reports it and points at uninstall-codex-hooks.sh.
+"""
 
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 import tempfile
@@ -12,185 +17,123 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-OVERLAY = ROOT / "plugins/cross_cli_hooks.json"
-RENDER = ROOT / "scripts/lib/render_codex_hooks.py"
-MERGE = ROOT / "scripts/lib/merge_codex_hooks.py"
 CHECK = ROOT / "scripts/check_cross_cli_hooks.sh"
 BEGIN = "# BEGIN claude-harness managed hooks"
 END = "# END claude-harness managed hooks"
 
 
-class CodexManagedBlockFixtureTest(unittest.TestCase):
-    def test_fresh_installer_block_has_zero_findings(self):
+class CodexLegacyBlockCheckTest(unittest.TestCase):
+    def run_check(self, config_text: str | None) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            env = dict(os.environ)
-            env["HOME"] = str(home)
-            env["HIPPOCAMPUS_HOME"] = str(home / "no-companion-repo")
-            fake_bin = home / "bin"
-            fake_bin.mkdir()
-            fake_codex = fake_bin / "codex"
-            fake_codex.write_text(
-                '#!/bin/sh\n'
-                'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
-                '  printf \'%s\\n\' \'{"installed":[]}\'\n'
-                '  exit 0\n'
-                'fi\n'
-                'exit 1\n'
-            )
-            fake_codex.chmod(0o755)
-            env["PATH"] = f"{fake_bin}:{env['PATH']}"
-            block = subprocess.run(
-                ["python3", str(RENDER), "block", str(OVERLAY), str(ROOT)],
-                env=env,
-                check=True,
-                text=True,
-                capture_output=True,
-            ).stdout
-            config = home / ".codex/config.toml"
-            config.parent.mkdir(parents=True)
-            config.write_text(f"{BEGIN}\n{block}{END}\n")
-
-            self.assertIn("harness-hook", block)
-            self.assertIn("codex_tmux_self_name.sh", block)
-
-            result = subprocess.run(
+            if config_text is not None:
+                config = home / ".codex/config.toml"
+                config.parent.mkdir(parents=True)
+                config.write_text(config_text)
+            env = dict(os.environ, HOME=str(home), KIMI_CODE_HOME=str(home / ".kimi-code"))
+            return subprocess.run(
                 ["bash", str(CHECK), "--live"],
                 cwd=ROOT,
                 env=env,
                 text=True,
                 capture_output=True,
             )
-            self.assertEqual(
-                result.returncode,
-                0,
-                msg=f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}",
-            )
-            self.assertNotIn("DRIFT:", result.stderr)
-            self.assertNotIn("DUPLICATE/UNEXPECTED", result.stderr)
-            self.assertNotIn("MISSING managed Codex hooks", result.stderr)
 
-    def test_enabled_plugins_leave_only_global_inline_hook(self):
-        enabled = [
-            ("harness-core", ROOT / "plugins/harness-core"),
-            ("harness-rails", ROOT / "plugins/harness-rails"),
-            ("harness-formation", ROOT / "plugins/harness-formation"),
-            ("harness-magi-codex", ROOT / "plugins/harness-magi-codex"),
-        ]
-        command = [
-            "python3",
-            str(RENDER),
-            "block",
-            str(OVERLAY),
-            str(ROOT),
-        ]
-        for plugin, root in enabled:
-            command.extend(["--enabled-plugin-root", f"{plugin}={root}"])
-        block = subprocess.run(
-            command,
-            check=True,
-            text=True,
-            capture_output=True,
-        ).stdout
+    def test_native_only_config_is_in_sync(self):
+        result = self.run_check(
+            'model = "gpt-5"\n'
+            '[plugins."harness-core@claude-harness"]\n'
+            "enabled = true\n"
+            "[[hooks.UserPromptSubmit]]\n"
+            "[[hooks.UserPromptSubmit.hooks]]\n"
+            'type = "command"\n'
+            'command = "printf user-owned-hook"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("DRIFT:", result.stderr)
 
-        self.assertIn("versioning_autorun.py", block)
-        self.assertNotIn("admission_reminder.sh", block)
-        self.assertNotIn("temporal_anchor.sh", block)
-        self.assertNotIn("codex_session_start.sh", block)
-        self.assertNotIn("codex_tmux_self_name.sh", block)
+    def test_leftover_legacy_block_is_drift(self):
+        result = self.run_check(
+            'model = "gpt-5"\n'
+            f"{BEGIN}\n"
+            "[[hooks.Stop]]\n"
+            "[[hooks.Stop.hooks]]\n"
+            'type = "command"\n'
+            'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh"\n'
+            f"{END}\n"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uninstall-codex-hooks.sh", result.stderr)
 
-    def test_plugin_enabled_migration_removes_legacy_inline_duplicates(self):
-        full = subprocess.run(
-            [
-                "python3",
-                str(RENDER),
-                "block",
-                str(OVERLAY),
-                str(ROOT),
-            ],
-            check=True,
-            text=True,
-            capture_output=True,
-        ).stdout
-        filtered = subprocess.run(
-            [
-                "python3",
-                str(RENDER),
-                "block",
-                str(OVERLAY),
-                str(ROOT),
-                "--enabled-plugin-root",
-                f"harness-core={ROOT / 'plugins/harness-core'}",
-                "--enabled-plugin-root",
-                f"harness-rails={ROOT / 'plugins/harness-rails'}",
-                "--enabled-plugin-root",
-                f"harness-formation={ROOT / 'plugins/harness-formation'}",
-                "--enabled-plugin-root",
-                f"harness-magi-codex={ROOT / 'plugins/harness-magi-codex'}",
-            ],
-            check=True,
-            text=True,
-            capture_output=True,
-        ).stdout
+    def test_pre_marker_harness_hook_is_drift(self):
+        result = self.run_check(
+            "[[hooks.Stop]]\n"
+            "[[hooks.Stop.hooks]]\n"
+            'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh"\n'
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uninstall-codex-hooks.sh", result.stderr)
 
+    def test_unknown_harness_hook_warns_without_drift(self):
+        # A user's own hook that calls a harness script is not the installer's.
+        result = self.run_check(
+            "[[hooks.Stop]]\n"
+            "[[hooks.Stop.hooks]]\n"
+            'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh; say done"\n'
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not a known installer registration", result.stdout)
+
+    def test_unbalanced_marker_is_drift(self):
+        result = self.run_check(f'model = "gpt-5"\n{BEGIN}\n')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uninstall-codex-hooks.sh", result.stderr)
+
+    def test_missing_config_is_skipped(self):
+        result = self.run_check(None)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(".codex/config.toml not present", result.stdout)
+
+
+class UninstallCodexHooksTest(unittest.TestCase):
+    """uninstall-codex-hooks.sh removes both legacy shapes, backs up first."""
+
+    def test_removes_marked_and_pre_marker_hooks_keeping_others(self):
         with tempfile.TemporaryDirectory() as temp:
-            temp = Path(temp)
-            config = temp / "config.toml"
-            block = temp / "block.toml"
-            output = temp / "output.toml"
-            config.write_text(
-                f'model = "gpt-5"\n[hooks.state]\ntrusted = "keep"\n'
-                f"{BEGIN}\n{full}{END}\n"
+            home = Path(temp)
+            config = home / ".codex/config.toml"
+            config.parent.mkdir(parents=True)
+            original = (
+                'model = "gpt-5"\n'
+                "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n"
+                'command = "bash /old/plugins/harness-core/hooks/stall_autocontinue.sh"\n'
+                "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n"
+                'command = "printf user-owned-hook"\n'
+                "[hooks.state]\n"
+                'trusted = "keep"\n'
+                f"{BEGIN}\n[[hooks.PostToolUse]]\n[[hooks.PostToolUse.hooks]]\n"
+                'command = "bash /old/plugins/harness-core/hooks/credential_scrub.sh"\n'
+                f"{END}\n"
             )
-            block.write_text(filtered)
-            subprocess.run(
-                ["python3", str(MERGE), str(config), str(block), str(output)],
-                check=True,
+            config.write_text(original)
+            fake_bin = home / "bin"
+            fake_bin.mkdir()
+            (fake_bin / "codex").write_text("#!/bin/sh\nexit 0\n")
+            (fake_bin / "codex").chmod(0o755)
+            env = dict(os.environ, HOME=str(home), PATH=f"{fake_bin}:{os.environ['PATH']}")
+            result = subprocess.run(
+                ["bash", str(ROOT / "uninstall-codex-hooks.sh")],
+                env=env, text=True, capture_output=True,
             )
-            result = config.read_text()
-
-        self.assertEqual(result.count(BEGIN), 1)
-        self.assertIn('trusted = "keep"', result)
-        self.assertIn("versioning_autorun.py", result)
-        self.assertNotIn("admission_reminder.sh", result)
-        self.assertNotIn("temporal_anchor.sh", result)
-
-    def test_older_plugin_generation_keeps_missing_hook_inline(self):
-        with tempfile.TemporaryDirectory() as temp:
-            plugin_root = Path(temp) / "harness-core"
-            hooks_dir = plugin_root / "hooks"
-            hooks_dir.mkdir(parents=True)
-            hooks_dir.joinpath("hooks.json").write_text(json.dumps({
-                "hooks": {
-                    "UserPromptSubmit": [{
-                        "hooks": [{
-                            "command": (
-                                '"${HOME}/.local/bin/harness-hook" '
-                                "harness-core hooks/admission_reminder.sh"
-                            )
-                        }]
-                    }]
-                }
-            }))
-            block = subprocess.run(
-                [
-                    "python3",
-                    str(RENDER),
-                    "block",
-                    str(OVERLAY),
-                    str(ROOT),
-                    "--enabled-plugin-root",
-                    f"harness-core={plugin_root}",
-                ],
-                check=True,
-                text=True,
-                capture_output=True,
-            ).stdout
-
-        self.assertNotIn("admission_reminder.sh", block)
-        self.assertIn("secret_delivery_prompt.py", block)
-        self.assertIn("codex_session_start.sh", block)
-        self.assertIn("codex_tmux_self_name.sh", block)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            cleaned = config.read_text()
+            self.assertNotIn("/plugins/harness-core/hooks/", cleaned)
+            self.assertNotIn(BEGIN, cleaned)
+            self.assertIn("printf user-owned-hook", cleaned)
+            self.assertIn('trusted = "keep"', cleaned)
+            backups = list((home / "sanada_backup_persistent").glob("codex_hooks_uninstall_*/config.toml"))
+            self.assertEqual(len(backups), 1)
+            self.assertEqual(backups[0].read_text(), original)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,11 @@
             "type": "command",
             "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/vastai_create_followup_check.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-rails hooks/vastai_create_followup_check.sh",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/versioning_autorun.py\" || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-rails hooks/versioning_autorun.py || exit 0",
+            "timeout": 30
           }
         ]
       }
