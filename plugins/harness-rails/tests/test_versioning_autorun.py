@@ -226,6 +226,55 @@ class TestVersioningAutorun(unittest.TestCase):
                                output=out.stdout + out.stderr)
         self.assertIn(f"at {pushed[:12]}", result.stderr)
 
+    def load_hook(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("versioning_autorun_hook", HOOK)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module  # dataclasses look the module up by name
+        spec.loader.exec_module(module)
+        return module
+
+    def test_scp_like_push_url_matches_git_output(self):
+        # git prints `git@github.com:org/repo.git` as `To github.com:org/repo.git`.
+        hook = self.load_hook()
+        out = "To github.com:org/repo.git\n   1234567..89abcde  main -> main"
+        for url in ("git@github.com:org/repo.git", "github.com:org/repo.git"):
+            with self.subTest(url):
+                self.assertEqual(hook.pushed_update(out, "main", url), ("main", "89abcde"))
+        self.assertIsNone(hook.pushed_update(out, "main", "git@github.com:org/other.git"))
+
+    def test_release_repo_comes_from_the_push_url(self):
+        hook = self.load_hook()
+        cases = {
+            "git@github.com:org/repo.git": "github.com/org/repo",
+            "https://user:tok@github.com/org/repo.git": "github.com/org/repo",
+            "ssh://git@ghe.example.invalid:2222/org/repo": "ghe.example.invalid/org/repo",
+            "/srv/git/repo.git": None,
+            "https://github.com/org/group/repo.git": None,
+        }
+        for url, want in cases.items():
+            with self.subTest(url):
+                self.assertEqual(hook.gh_repo(url), want)
+
+    def test_no_release_when_push_url_names_no_github_repo(self):
+        # gh would otherwise guess the target from the local remotes.
+        repo = self.make_repo("feat: add release automation")
+        bin_dir = self.tmp / "gh-spy"
+        bin_dir.mkdir()
+        log = self.tmp / "gh-argv.log"
+        (bin_dir / "git").symlink_to(shutil.which("git"))
+        (bin_dir / "gh").write_text(f'#!/bin/sh\necho "$*" >>"{log}"\n')
+        (bin_dir / "gh").chmod(0o755)
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"},
+                   "tool_response": {"stderr": self.push_output}, "cwd": str(repo)}
+        env = dict(os.environ, HARNESS_CHASSIS="codex", HARNESS_VERSIONING_AUTORUN="1", PATH=str(bin_dir))
+        env.pop("HARNESS_VERSIONING_DRYRUN", None)
+        result = subprocess.run(["/bin/sh", "-c", f'exec "{sys.executable}" "{HOOK}"'], cwd=repo,
+                                input=json.dumps(payload), text=True, capture_output=True, check=True, env=env)
+        self.assertIn("v1.1.0", self.git(self.tmp / "origin.git", "tag", "--list").split())
+        self.assertFalse(log.exists(), log.read_text() if log.exists() else "")
+        self.assertIn("without GitHub Release", result.stderr)
+
     def test_codex_plugin_host_without_chassis_runs(self):
         repo = self.make_repo("feat: add release automation")
         result = self.run_hook(repo, PLUGIN_ROOT=str(HERE.parent))

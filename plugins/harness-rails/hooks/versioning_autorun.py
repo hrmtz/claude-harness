@@ -91,9 +91,37 @@ PORCELAIN_UPDATE = re.compile(
 )
 
 
+SCP_LIKE = re.compile(r"^(?:[^/@:]*@)?(?P<host>[^/:]+):(?P<path>.*)$")
+
+
 def _anonymized(url: str) -> str:
-    """git prints push URLs without userinfo; compare them the same way."""
-    return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url.rstrip("/"))
+    """git prints push URLs without userinfo; compare them the same way.
+
+    Covers both URL forms (scheme://user@host/path) and scp-like ones
+    (user@host:path, printed as host:path).
+    """
+    url = url.rstrip("/")
+    if "://" in url:
+        return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url)
+    if not url.startswith("/"):
+        scp = SCP_LIKE.match(url)
+        if scp:
+            return f"{scp.group('host')}:{scp.group('path')}"
+    return url
+
+
+def gh_repo(push_url: str) -> str | None:
+    """HOST/OWNER/REPO for `gh --repo`, from the URL the push went to, or None."""
+    url = push_url.strip().rstrip("/")
+    m = re.match(r"^(?:https?|ssh|git)://(?:[^/@]*@)?(?P<host>[^/:]+)(?::\d+)?/(?P<path>.+)$", url)
+    if not m and "://" not in url and not url.startswith("/"):
+        m = SCP_LIKE.match(url)
+    if not m:
+        return None
+    parts = re.sub(r"\.git$", "", m.group("path").strip("/")).split("/")
+    if len(parts) != 2 or not all(re.fullmatch(r"[A-Za-z0-9_.-]+", x) for x in parts):
+        return None
+    return f"{m.group('host')}/{parts[0]}/{parts[1]}"
 
 
 def pushed_update(output: str, ref: str, push_url: str) -> tuple[str, str] | None:
@@ -303,15 +331,20 @@ def main() -> int:
         run(["git", "push", "origin", next_tag], cwd=root)
 
         gh = shutil.which("gh")
-        if gh:
+        # Publish the Release where the tag was pushed, never where gh would
+        # guess from the local remotes (the fetch URL may be another repository).
+        repo = gh_repo(push_url)
+        if gh and not repo:
+            print("[versioning_autorun] push URL is not a GitHub-style OWNER/REPO; tag pushed without GitHub Release", file=sys.stderr)
+        elif gh:
             with tempfile.NamedTemporaryFile("w", delete=False, encoding="utf-8") as fh:
                 fh.write(notes)
                 notes_path = fh.name
             try:
-                existing = subprocess.run([gh, "release", "view", next_tag], cwd=root, text=True, capture_output=True)
+                existing = subprocess.run([gh, "release", "view", next_tag, "--repo", repo], cwd=root, text=True, capture_output=True)
                 if existing.returncode != 0:
                     subprocess.run(
-                        [gh, "release", "create", next_tag, "--latest", "--title", f"{next_tag} — automated release", "--notes-file", notes_path],
+                        [gh, "release", "create", next_tag, "--repo", repo, "--latest", "--title", f"{next_tag} — automated release", "--notes-file", notes_path],
                         cwd=root,
                         check=True,
                         text=True,

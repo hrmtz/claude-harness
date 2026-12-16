@@ -218,6 +218,23 @@ command = "{command}"
                     'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
         self.assertEqual(self.remove(original), ('model = "gpt-5"\n', 1, []))
 
+    def test_quoted_table_name_with_brackets_is_kept(self):
+        trust = '[hooks.state."/tmp/[sandbox]/config.toml:stop:0:0"]\ntrusted_hash = "abc"\n'
+        original = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n' + trust)
+        cleaned, removed, _ = self.remove(original)
+        self.assertEqual(removed, 1)
+        self.assertEqual(tomllib.loads(cleaned), tomllib.loads(trust))
+        inside = f"{MODULE.BEGIN}\n{MANAGED}\n{trust}{MODULE.END}\n"
+        result, _ = MODULE.remove_managed_block(inside)
+        self.assertEqual(tomllib.loads(result), tomllib.loads(trust))
+
+    def test_non_ascii_install_root_is_owned(self):
+        original = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                    'command = "bash /repos/開発/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
+        cleaned, removed, review = self.remove(original)
+        self.assertEqual((cleaned.strip(), removed, review), ("", 1, []))
+
     def test_unrelated_empty_event_is_kept(self):
         original = ('[hooks]\nSessionStart = []\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
                     'command = "bash /r/plugins/harness-core/hooks/stall_autocontinue.sh"\n')

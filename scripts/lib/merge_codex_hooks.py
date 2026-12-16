@@ -12,8 +12,11 @@ from pathlib import Path
 
 BEGIN = "# BEGIN claude-harness managed hooks"
 END = "# END claude-harness managed hooks"
-# A table or array-table header, optionally followed by a TOML comment.
-HEADER = re.compile(r"(?m)^\s*(\[\[[^\[\]\n]+\]\]|\[[^\[\]\n]+\])\s*(?:#.*)?$")
+# A table or array-table header, optionally followed by a TOML comment. Keys
+# are bare or quoted; a quoted key may hold brackets ("/tmp/[x]/config.toml").
+_KEY = r"""(?:[A-Za-z0-9_-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')"""
+_DOTTED = rf"\s*{_KEY}(?:\s*\.\s*{_KEY})*\s*"
+HEADER = re.compile(rf"(?m)^\s*(\[\[{_DOTTED}\]\]|\[{_DOTTED}\])\s*(?:#.*)?$")
 PARENT = re.compile(r"^\[\[hooks\.([^.\]]+)\]\]$")
 CHILD = re.compile(r"^\[\[hooks\.([^.\]]+)\.hooks\]\]$")
 # A one-line basic string, optionally followed by a TOML comment.
@@ -30,7 +33,8 @@ def _template_regex(command: str) -> re.Pattern[str]:
     pattern = re.escape(command)
     # The installer wrote resolved paths, so only literal path characters count:
     # `/opt/$CHECKOUT/...` or a quoted or substituted path is the user's own.
-    literal = r"/[A-Za-z0-9._/@+~-]+"
+    # Non-ASCII path characters are literal too (`/repos/開発`); whitespace is not.
+    literal = r"/(?:[A-Za-z0-9._/@+~-]|[^\x00-\x7f\s])+"
     pattern = pattern.replace(re.escape("${ROOT}"), literal)
     pattern = pattern.replace(re.escape("${HIPPOCAMPUS}"), f"(?P<hc>{literal})")
     return re.compile(f"^{pattern}$")
