@@ -51,7 +51,9 @@ If you'd rather copy the files directly:
 
 ```bash
 git clone https://github.com/hrmtz/claude-harness
+mkdir -p ~/.claude/hooks
 cp -r claude-harness/plugins/harness-core/hooks/* ~/.claude/hooks/
+cp claude-harness/plugins/harness-core/lib/portable.sh ~/.claude/hooks/portable.sh
 # then add to ~/.claude/settings.json — see plugins/harness-core/README.md
 ```
 

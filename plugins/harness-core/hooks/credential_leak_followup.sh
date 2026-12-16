@@ -101,7 +101,16 @@ fi
 # Dedup: hash(session + detail) → one comment per leak class per session.
 # Always log; only the gh issue write is suppressed on repeat.
 # ----------------------------------------------------------------------------
-DEDUP_KEY=$(printf '%s|%s' "$LEAK_SESSION_ID" "$LEAK_DETAIL" | h_sha256 - 2>/dev/null | cut -c1-32)
+dedup_hash() {
+    if declare -F h_sha256 >/dev/null; then
+        h_sha256 -
+    elif command -v sha256sum >/dev/null 2>&1; then
+        sha256sum
+    else
+        shasum -a 256
+    fi
+}
+DEDUP_KEY=$(printf '%s|%s' "$LEAK_SESSION_ID" "$LEAK_DETAIL" | dedup_hash 2>/dev/null | cut -c1-32)
 MARKER="$FILED_DIR/${DEDUP_KEY:-fallback}"
 if [ -f "$MARKER" ]; then
     _log "dedup hit (session=$LEAK_SESSION_ID); issue write skipped, leak already filed this session"

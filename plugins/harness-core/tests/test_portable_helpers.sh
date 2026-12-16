@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 export PATH=/usr/bin:/bin
-source "$(dirname "$0")/../lib/portable.sh"
+portable="$(cd "$(dirname "$0")/../lib" && pwd)/portable.sh"
+source "$portable"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -34,12 +35,58 @@ python3 -I -c 'import os; os.utime("a file", (10, 1234567890.75))'
 [[ "$(h_mtime link)" == 1234567890 ]] || fail "mtime"
 
 expect_status 17 h_timeout 5s sh -c 'exit 17'
+expect_status 0 h_timeout 0 sleep 0.2
+expect_status 17 h_timeout 0s sh -c 'exit 17'
 expect_status 125 h_timeout invalid true
 expect_status 127 h_timeout 5 ./missing
 [[ "$(printf abc | h_timeout 5 cat)" == abc ]] || fail "command stdin"
 [[ "$(h_timeout 5 cat <(printf abc))" == abc ]] || fail "process substitution"
 expect_status 124 h_timeout 0.5 sh -c 'echo $$ >pid; trap "" TERM; exec sleep 30'
 [[ -s pid ]] && ! kill -0 "$(cat pid)" 2>/dev/null || fail "command survived deadline"
+
+for sig in TERM INT; do
+    expected=143
+    [[ $sig != INT ]] || expected=130
+    # A fresh Bash gives the foreground caller its own $$ and default traps.
+    expect_status "$expected" "$BASH" -c '
+        source "$1"
+        h_timeout 0 sh -c "kill -$2 $$; sleep 1"
+        echo AFTER
+    ' _ "$portable" "$sig" >foreground
+    [[ ! -s foreground ]] || fail "caller continued after $sig"
+
+    expect_status "$expected" "$BASH" -c '
+        source "$1"
+        trap "echo HANDLED" "$2"
+        h_timeout 0 sh -c "kill -$2 $$; sleep 1"
+    ' _ "$portable" "$sig" >handled
+    [[ "$(cat handled)" == HANDLED ]] || fail "saved $sig handler did not run"
+
+    # A background function exposes a Bash PID via $!, distinct from the Python supervisor.
+    for target in supervisor shell; do
+        ready="$target-$sig"
+        # Bash 3.2 ignores INT in asynchronous functions unless job control is on.
+        if [[ $target == shell && $sig == INT ]]; then set -m; fi
+        h_timeout 0 sh -c '
+            trap "" TERM INT
+            echo "$$ $PPID" >pids
+            mv pids "$1"
+            exec sleep 5
+        ' sh "$ready" &
+        runner=$!
+        wait_for_file "$ready"
+        read -r child supervisor <"$ready"
+        pid=$supervisor
+        [[ $target != shell ]] || pid=$runner
+        kill -"$sig" "$pid"
+        expect_status "$expected" wait "$runner"
+        if kill -0 "$child" 2>/dev/null; then
+            kill -KILL "$child" 2>/dev/null || :
+            fail "command survived $sig to $target"
+        fi
+    done
+done
+set +m
 
 # Keep the first holder inside its critical section until the second is waiting.
 h_lock lock sh -c '

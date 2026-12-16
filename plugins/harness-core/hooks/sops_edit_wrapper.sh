@@ -33,8 +33,15 @@ if [ ! -f "$SOPS_FILE" ]; then
 fi
 
 # Resolve the sops-rotate symlink before loading the plugin's helpers.
-wrapper=$(python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$0") || exit 1
-source "$(dirname "$wrapper")/../lib/portable.sh" || exit 1
+here=$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0") || exit 1
+if [[ -f "$here/../lib/portable.sh" ]]; then
+    source "$here/../lib/portable.sh"
+elif [[ -f "$here/portable.sh" ]]; then
+    source "$here/portable.sh"
+fi
+if ! declare -F h_mtime >/dev/null; then
+    h_mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+fi
 
 # Snapshot mtime BEFORE edit
 mtime_before=$(h_mtime "$SOPS_FILE" 2>/dev/null || echo "0")

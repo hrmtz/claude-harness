@@ -206,9 +206,13 @@ If you don't want to use the plugin marketplace, add to `~/.claude/settings.json
 }
 ```
 
-Copy `lib.sh`, `credential_patterns.sh`, `credential_value_scrub.sh`,
-`credential_value_scrub.py`, `credential_file_read_guard.sh`,
-`bash_command_guard.sh` and `admission_reminder.sh` into `~/.claude/hooks/`.
+From the repository root, copy the hooks and their shared helper together.
+
+```bash
+mkdir -p ~/.claude/hooks
+cp -r plugins/harness-core/hooks/* ~/.claude/hooks/
+cp plugins/harness-core/lib/portable.sh ~/.claude/hooks/portable.sh
+```
 
 ## Dependencies
 

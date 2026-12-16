@@ -4,7 +4,7 @@
 plugin (SoT) -> live ~/.claude/:
   1. backup live settings.json + ~/.claude/hooks/ to ~/sanada_backup_persistent/
   2. syntax-gate every plugin hook (bash -n / py_compile)
-  3. copy all plugin hook files -> ~/.claude/hooks/
+  3. copy all plugin hook files and the core portable helper -> ~/.claude/hooks/
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
      $HOME/.claude/hooks/), PRESERVING live-only events (e.g. SessionEnd) and all
      non-hooks keys.
@@ -119,14 +119,16 @@ def _parse_argv(argv):
 
 
 DRY, TS, _KNOWN = _parse_argv(sys.argv[1:])
+HOOK_FILES = [f for p in PLUGINS for ext in ("sh", "py")
+              for f in glob.glob(f"{PLUG}/{p}/hooks/*.{ext}")]
+HOOK_FILES.append(f"{PLUG}/harness-core/lib/portable.sh")
 
 def gate():
     fail = []
-    for p in PLUGINS:
-        for f in glob.glob(f"{PLUG}/{p}/hooks/*.sh"):
-            if subprocess.run(["bash", "-n", f], capture_output=True).returncode: fail.append(f)
-        for f in glob.glob(f"{PLUG}/{p}/hooks/*.py"):
-            if subprocess.run(["python3", "-m", "py_compile", f], capture_output=True).returncode: fail.append(f)
+    for f in HOOK_FILES:
+        check = ["bash", "-n"] if f.endswith(".sh") else ["python3", "-m", "py_compile"]
+        if subprocess.run([*check, f], capture_output=True).returncode:
+            fail.append(f)
     if fail:
         print("SYNTAX GATE FAILED:", fail); sys.exit(1)
     print("syntax gate: OK")
@@ -158,13 +160,12 @@ def main():
         shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", dirs_exist_ok=True)
     print(f"backup -> {bk}{' (dry-run, skipped)' if DRY else ''}")
 
-    files = [f for p in PLUGINS for ext in ("sh", "py") for f in glob.glob(f"{PLUG}/{p}/hooks/*.{ext}")]
-    for f in files:
+    for f in HOOK_FILES:
         dst = f"{LIVE_HOOKS}/{os.path.basename(f)}"
         # skip if src and dst are the same file (hardlink/symlink/identical path)
         if os.path.exists(dst) and os.path.samefile(f, dst): continue
         if not DRY: shutil.copy2(f, dst)
-    print(f"{'would copy' if DRY else 'copied'} {len(files)} hook files -> {LIVE_HOOKS}")
+    print(f"{'would copy' if DRY else 'copied'} {len(HOOK_FILES)} hook files -> {LIVE_HOOKS}")
 
     new, preserved = build_settings()
     if not DRY:

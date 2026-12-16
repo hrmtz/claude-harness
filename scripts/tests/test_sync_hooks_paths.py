@@ -35,6 +35,7 @@ class SyncHookPathsTest(unittest.TestCase):
             home = root / "home"
             script = primary / "scripts" / SCRIPT.name
             hooks_json = primary / "plugins/harness-core/hooks/hooks.json"
+            portable = primary / "plugins/harness-core/lib/portable.sh"
             entrypoint = (
                 primary
                 / "plugins/harness-core/bin/install-cache-safe-entrypoints"
@@ -42,6 +43,8 @@ class SyncHookPathsTest(unittest.TestCase):
 
             script.parent.mkdir(parents=True)
             hooks_json.parent.mkdir(parents=True)
+            portable.parent.mkdir(parents=True)
+            portable.write_text("# primary helper\n", encoding="utf-8")
             entrypoint.parent.mkdir(parents=True)
             shutil.copy2(SCRIPT, script)
             hooks_json.write_text(
@@ -96,6 +99,7 @@ class SyncHookPathsTest(unittest.TestCase):
                 cwd=primary,
             )
 
+            (linked / portable.relative_to(primary)).write_text("# linked helper\n", encoding="utf-8")
             live = home / ".claude"
             (live / "hooks").mkdir(parents=True)
             (live / "settings.json").write_text(
@@ -116,6 +120,7 @@ class SyncHookPathsTest(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((live / "hooks/portable.sh").read_bytes(), portable.read_bytes())
 
             payload = json.loads((live / "settings.json").read_text(encoding="utf-8"))
             command = payload["hooks"]["SessionStart"][0]["hooks"][0]["command"]

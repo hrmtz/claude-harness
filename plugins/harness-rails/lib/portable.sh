@@ -28,6 +28,8 @@ h_mtime() {
 }
 
 h_timeout() {
+    local saved_traps supervisor status=0 _h_timeout_signal=
+    saved_traps=$(trap -p INT TERM)
     python3 -I -c '
 import math, os, signal, subprocess, sys
 duration = sys.argv[1]
@@ -37,6 +39,24 @@ except ValueError:
     sys.exit(125)
 if not math.isfinite(seconds) or seconds < 0:
     sys.exit(125)
+
+child = None
+interrupted = 0
+
+def kill_group():
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+def interrupt(signum, frame):
+    global interrupted
+    interrupted = signum
+    if child is not None and child.returncode is None:
+        kill_group()
+
+signal.signal(signal.SIGTERM, interrupt)
+signal.signal(signal.SIGINT, interrupt)
 # Shell process substitutions pass their input as inherited /dev/fd paths.
 try:
     child = subprocess.Popen(sys.argv[2:], start_new_session=True, close_fds=False)
@@ -44,14 +64,30 @@ except FileNotFoundError:
     sys.exit(127)
 except PermissionError:
     sys.exit(126)
+if interrupted:  # Signal arrived during Popen.
+    kill_group()
 try:
-    status = child.wait(timeout=seconds)
+    status = child.wait(timeout=seconds or None)
 except subprocess.TimeoutExpired:
-    os.killpg(child.pid, signal.SIGKILL)
+    kill_group()
     child.wait()
-    sys.exit(124)
+    status = 124
+if interrupted:
+    sys.exit(128 + interrupted)
 sys.exit(status if status >= 0 else 128 - status)
-' "$@"
+' "$@" <&0 &
+    supervisor=$!
+    # In `h_timeout ... &`, $! names Bash. Forward signals and wait for cleanup.
+    trap '_h_timeout_signal=TERM; kill -TERM "$supervisor" 2>/dev/null || :; wait "$supervisor" || :' TERM
+    trap '_h_timeout_signal=INT; kill -INT "$supervisor" 2>/dev/null || :; wait "$supervisor" || :' INT
+    wait "$supervisor" || status=$?
+    trap - INT TERM
+    eval "$saved_traps"
+    if [[ -n $_h_timeout_signal ]]; then
+        # $$ still names the parent in a subshell. Bash 3.2 lacks BASHPID.
+        kill -s "$_h_timeout_signal" "$(exec /bin/sh -c 'echo "$PPID"')"
+    fi
+    return "$status"
 }
 
 h_lock() {

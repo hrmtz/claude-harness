@@ -28,13 +28,19 @@
 # named-field jq and the guard silently passes (fail-open) — the exact defect the
 # harness-grok port closes.
 
-source "$(dirname "${BASH_SOURCE[0]}")/../lib/portable.sh"
+_h_hooks_dir=$(dirname "${BASH_SOURCE[0]}")
+if [[ -f "$_h_hooks_dir/../lib/portable.sh" ]]; then
+    source "$_h_hooks_dir/../lib/portable.sh"
+elif [[ -f "$_h_hooks_dir/portable.sh" ]]; then
+    source "$_h_hooks_dir/portable.sh"
+fi
+unset _h_hooks_dir
 
 # Keep filesystem scans bounded even on macOS without Homebrew.
 if ! command -v timeout >/dev/null 2>&1; then
     if command -v gtimeout >/dev/null 2>&1; then
         timeout() { gtimeout "$@"; }
-    else
+    elif declare -F h_timeout >/dev/null; then
         timeout() { h_timeout "$@"; }
     fi
 fi
