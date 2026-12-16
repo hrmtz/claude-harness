@@ -110,7 +110,7 @@ work="$FIXTURE/sanada-work"
 mkdir -p "$work/d"
 printf 'a\n' >"$work/d/a"; printf 'b\n' >"$work/d/b"
 bk=$(sanada "$work" 'rm -rf d/a d')   # file first, then its parent dir
-if [[ -f "$(echo "$bk"/auto_*/d/a)" && -f "$(echo "$bk"/auto_*/d/b)" && ! -e "$(echo "$bk"/auto_*/d/d)" ]]; then
+if [[ -f "$(echo "$bk"/auto_*/tree/d/a)" && -f "$(echo "$bk"/auto_*/tree/d/b)" && ! -e "$(echo "$bk"/auto_*/tree/d/d)" ]]; then
     pass "sanada keeps dir layout when a child was backed up first"
 else
     fail "sanada nested or lost the dir layout: $(cd "$bk" 2>/dev/null && find . -type f | tr '\n' ' ')"
@@ -151,7 +151,7 @@ rm -rf "$work/linked"
 mkdir -p "$work/slashed/sub"
 printf 's\n' >"$work/slashed/sub/f"
 bk=$(sanada "$work" 'rm -rf slashed//')
-if [[ -f "$(echo "$bk"/auto_*/slashed/sub/f)" ]]; then
+if [[ -f "$(echo "$bk"/auto_*/tree/slashed/sub/f)" ]]; then
     pass "sanada keeps the dir itself for a target with trailing slashes"
 else
     fail "sanada lost the dir level for slashed//: $(cd "$bk" 2>/dev/null && find . -type f | tr '\n' ' ')"
@@ -178,40 +178,51 @@ ln -s .. "$work/col/d/link"
 printf 'underscore\n' >"$work/col/a_b"
 printf 'nested\n' >"$work/col/a/b"
 bk=$(sanada "$work/col" 'rm -rf d d/link/a_b d/link/a/b')
-flat=$(cat "$bk"/auto_*/.sanada_flattened/d_link_a_b* 2>/dev/null | sort | tr '\n' ' ')
+flat=$(cat "$bk"/auto_*/flattened/d_link_a_b* 2>/dev/null | sort | tr '\n' ' ')
 if [[ "$flat" != "nested underscore " ]]; then
     fail "sanada flattened copies overwrote each other: '$flat'"
-elif (( $(grep -c "$work/col/d/link/a" "$bk"/auto_*/.sanada_flattened/PATHS.tsv 2>/dev/null || echo 0) != 2 )); then
+elif (( $(grep -c "$work/col/d/link/a" "$bk"/auto_*/flattened.tsv 2>/dev/null || echo 0) != 2 )); then
     fail "sanada did not record the origin of each flattened copy"
 else
     pass "sanada keeps colliding flattened copies apart and records origins"
 fi
 
-# Normal copies cannot reach the flattened area or its map, in either order: a
-# target named like the reserved dir is itself flattened.
-mkdir -p "$work/res/d/.sanada_flattened" "$work/res/.sanada_flattened"
+# Normal copies cannot reach the flattened copies or their map, in any order and
+# whatever the target is named: `./flattened.tsv`, `flattened/x` or `.` itself.
+mkdir -p "$work/res/d" "$work/res/flattened"
 ln -s .. "$work/res/d/link"
-printf 'mine\n' >"$work/res/.sanada_flattened/PATHS.tsv"
+printf 'mine\n' >"$work/res/flattened.tsv"
+printf 'mine-too\n' >"$work/res/flattened/x"
 printf 'flat\n' >"$work/res/f"
-for order in 'd/link/f .sanada_flattened d' '.sanada_flattened d d/link/f' 'd d/link/f .sanada_flattened'; do
+for order in 'd d/link/f ./flattened.tsv flattened/x' './flattened.tsv flattened/x d d/link/f' 'd d/link/f .'; do
     bk=$(sanada "$work/res" "rm -rf $order")
     run=$(ls -d "$bk"/auto_* 2>/dev/null | head -1)
-    users=$(grep -rlx mine "$run" 2>/dev/null | grep -vx "$run/.sanada_flattened/PATHS.tsv")
     if [[ -z "$run" ]]; then
         fail "sanada made no backup for 'rm -rf $order'"
-    elif grep -qx mine "$run/.sanada_flattened/PATHS.tsv" 2>/dev/null; then
-        fail "sanada let a normal copy overwrite its map for 'rm -rf $order'"
-    elif [[ -z "$users" ]]; then
-        fail "sanada lost the user's own .sanada_flattened for 'rm -rf $order'"
-    elif ! grep -rqx flat "$run" 2>/dev/null; then
-        fail "sanada lost d/link/f for 'rm -rf $order'"
-    elif cut -f1 "$run/.sanada_flattened/PATHS.tsv" 2>/dev/null | while read -r name; do
-             [[ -e "$run/.sanada_flattened/$name" ]] || echo missing; done | grep -q missing; then
-        fail "sanada map names a copy that is not there for 'rm -rf $order'"
+    elif grep -q mine "$run/flattened.tsv" 2>/dev/null || [[ -e "$run/flattened/x" ]]; then
+        fail "sanada let a normal copy into its flattened area for 'rm -rf $order'"
+    elif ! grep -q "/res/d/link/f\$" "$run/flattened.tsv" 2>/dev/null \
+         || ! grep -qx flat "$run/flattened/$(cut -f1 "$run/flattened.tsv" | head -1)" 2>/dev/null; then
+        fail "sanada lost the flattened d/link/f for 'rm -rf $order'"
+    elif [[ "$(cat "$run/tree/flattened.tsv" 2>/dev/null)" != mine ]] \
+         || [[ "$(cat "$run/tree/flattened/x" 2>/dev/null)" != mine-too ]]; then
+        fail "sanada lost the user's own flattened* files for 'rm -rf $order'"
     else
         pass "sanada keeps its map apart from normal copies ('rm -rf $order')"
     fi
 done
+
+# `link/` names the directory behind a symlink: back up what is in it, which is
+# what gets deleted, not just the link.
+mkdir -p "$work/sl/real"
+printf 'inside\n' >"$work/sl/real/f"
+ln -s real "$work/sl/link"
+bk=$(sanada "$work/sl" 'rm -rf link/')
+if grep -rqx inside "$bk" 2>/dev/null; then
+    pass "sanada backs up the contents behind 'link/'"
+else
+    fail "sanada saved only the symlink for 'rm -rf link/'"
+fi
 
 # The size check follows the cp in use: GNU du with BSD cp must count every link.
 mixbin="$FIXTURE/mixed-bin"

@@ -71,8 +71,15 @@ _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on err
     fi
 }
 
-_dest_has_symlink() {  # $1 = relative path; 0 if an existing component under BK_DIR is a link
-    local rest="$1" cur="$BK_DIR" comp
+# Layout of one run: tree/<path> keeps each target's own path (as GNU --parents
+# does); flattened/ holds copies that cannot, with flattened.tsv mapping each back
+# to its origin. A target's path only ever lands under tree/, so no operand, not
+# even `.` or `./flattened.tsv`, can reach the flattened copies or their map.
+TREE="$BK_DIR/tree"
+FLAT="$BK_DIR/flattened"
+
+_dest_has_symlink() {  # $1 = relative path; 0 if an existing component under TREE is a link
+    local rest="$1" cur="$TREE" comp
     while [ -n "$rest" ]; do
         comp="${rest%%/*}"
         if [ "$comp" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
@@ -89,22 +96,26 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
     # Strip every trailing slash: BSD cp copies the contents of `dir/`, not dir.
     rel="$p"
     while [ "${rel%/}" != "$rel" ]; do rel="${rel%/}"; done
-    # An earlier operand may have copied a symlink into BK_DIR. Creating parents
-    # through it (GNU --parents, or mkdir -p here) would write outside BK_DIR, so
-    # such a target goes to its flattened name directly under BK_DIR.
-    if [ -n "$rel" ] && ! _dest_has_symlink "$rel"; then
-        if [ "${rel%%/*}" = "$FLAT_DIR" ]; then
-            rc=1   # the flattened area is ours alone: a target named like it goes flat
-        elif [ "$_CP_GNU" = 1 ]; then
-            timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null; rc=$?
-        else
-            # BSD cp has no --parents. `..` is already rejected, so $p stays under
-            # BK_DIR. Copy into the parent, not onto $BK_DIR/$p: when an earlier
-            # target already created $BK_DIR/$p, cp would nest the tree deeper.
-            parent="$BK_DIR/$(dirname -- "$rel")"
-            mkdir -p -- "$parent" 2>/dev/null \
-                && { timeout "$to" cp -a -- "$rel" "$parent/" 2>/dev/null; rc=$?; }
-        fi
+    if [ -z "$rel" ] || { [ "$rel" != "$p" ] && [ -L "$rel" ]; }; then
+        # `link/` names the directory behind a symlink, and that is what was
+        # measured and will be deleted. Copying `link` would save only the link;
+        # the flattened copy below keeps the slash, so it copies the contents.
+        rc=1
+    elif _dest_has_symlink "$rel"; then
+        # An earlier operand copied a symlink into TREE. Creating parents through
+        # it (GNU --parents, or mkdir -p here) would write outside the backup.
+        rc=1
+    elif ! mkdir -p -- "$TREE" 2>/dev/null || [ -L "$TREE" ]; then
+        rc=1
+    elif [ "$_CP_GNU" = 1 ]; then
+        timeout "$to" cp -a --parents -- "$p" "$TREE/" 2>/dev/null; rc=$?
+    else
+        # BSD cp has no --parents. `..` is already rejected, so $p stays under
+        # TREE. Copy into the parent, not onto $TREE/$p: when an earlier target
+        # already created $TREE/$p, cp would nest the tree deeper.
+        parent="$TREE/$(dirname -- "$rel")"
+        mkdir -p -- "$parent" 2>/dev/null \
+            && { timeout "$to" cp -a -- "$rel" "$parent/" 2>/dev/null; rc=$?; }
     fi
     [ "$rc" = 0 ] && return 0
     # A timeout means the tree is too slow to copy: a second copy to the flattened
@@ -113,21 +124,17 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
     _copy_flat "$to" "$p"
 }
 
-# Copies that cannot keep their layout go to one reserved dir, with a map of where
-# each came from. Normal copies never write there (see _copy), so neither kind can
-# overwrite the other, whatever order the operands come in.
-FLAT_DIR=.sanada_flattened
-_copy_flat() {    # $1 = timeout (s), $2 = path; copy to a fresh flattened name
-    local to="$1" p="$2" flat dir="$BK_DIR/$FLAT_DIR" dest n=1 origin
-    [ -L "$dir" ] && return 1
-    mkdir -p -- "$dir" 2>/dev/null || return 1
+_copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flattened name
+    local to="$1" p="$2" flat dest n=1 origin
+    [ -L "$FLAT" ] && return 1
+    mkdir -p -- "$FLAT" 2>/dev/null || return 1
     flat=$(printf '%s' "$p" | tr '/ ' '__')
-    dest="$dir/$flat"
+    dest="$FLAT/$flat"
     # Flattening is lossy (a/b and a_b meet): never copy over an earlier snapshot.
-    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$dir/$flat.$n"; done
+    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$FLAT/$flat.$n"; done
     timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || return 1
     case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" ;; esac
-    printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$dir/PATHS.tsv" 2>/dev/null
+    printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$BK_DIR/flattened.tsv" 2>/dev/null
     return 0
 }
 
