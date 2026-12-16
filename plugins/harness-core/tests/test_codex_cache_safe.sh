@@ -90,9 +90,15 @@ if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; the
 fi
 if [[ "${1:-} ${2:-}" == "plugin add" && -n "${TEST_LOCK_PATH:-}" ]]; then
   held=0
-  for fd in /proc/$$/fd/*; do
-    [[ "$(readlink "$fd" 2>/dev/null || true)" == "$TEST_LOCK_PATH" ]] && held=1
-  done
+  if [[ -d /proc/$$/fd ]]; then
+    for fd in /proc/$$/fd/*; do
+      [[ "$(readlink "$fd" 2>/dev/null || true)" == "$TEST_LOCK_PATH" ]] && held=1
+    done
+  else
+    # macOS has no /proc; lsof reports the resolved (/private/...) path.
+    want="$(cd "$(dirname "$TEST_LOCK_PATH")" && pwd -P)/${TEST_LOCK_PATH##*/}"
+    lsof -a -p $$ -Fn 2>/dev/null | grep -Fxq "n$want" && held=1
+  fi
   [[ "$held" == "1" ]] || exit 8
   printf '%s\n' "mutation lock held" >>"$TEST_EXEC_LOG"
 fi

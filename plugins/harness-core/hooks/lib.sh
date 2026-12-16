@@ -354,6 +354,11 @@ classify_leak_trust() {
 # ----------------------------------------
 # Recent assistant turns from active jsonl
 # ----------------------------------------
+# Print a file's lines last-first. GNU has tac; BSD/macOS has `tail -r` instead.
+reverse_lines() {
+    if command -v tac >/dev/null 2>&1; then tac "$1"; else tail -r "$1"; fi
+}
+
 recent_assistant_turns() {
     local n="${1:-3}"
     local jsonl
@@ -365,7 +370,7 @@ recent_assistant_turns() {
     # string content. Try the Claude array walk first, then the Grok string.
     # Kimi wire.jsonl: assistant text lives in context.append_loop_event entries as
     # .event{type:"content.part", part:{type:"text", text}} — walk those too.
-    tac "$jsonl" 2>/dev/null \
+    reverse_lines "$jsonl" 2>/dev/null \
         | jq -r '(select(.type == "assistant")
                   | (.message.content[]?.text // (.content | select(type == "string")) // empty)),
                  (select(.type == "context.append_loop_event" and .event.type == "content.part" and .event.part.type == "text")

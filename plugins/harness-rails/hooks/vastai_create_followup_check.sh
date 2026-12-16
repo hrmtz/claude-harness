@@ -46,7 +46,8 @@ for id in $IDS; do
     continue
   fi
   # Fire +CHECK_MIN from now
-  fire_ts=$(date -d "+$CHECK_MIN minutes" '+%M %H %d %m')
+  fire_ts=$(date -d "+$CHECK_MIN minutes" '+%M %H %d %m' 2>/dev/null \
+    || date -v+"$CHECK_MIN"M '+%M %H %d %m')   # BSD/macOS date has no -d
   read fmin fhr fdom fmon <<< "$fire_ts"
   # Check cmd: log always, notify only when operator configured a channel.
   if [ -n "$DISCORD_CHANNEL" ]; then

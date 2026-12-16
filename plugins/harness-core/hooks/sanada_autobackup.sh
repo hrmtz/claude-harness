@@ -52,13 +52,35 @@ DISABLED=0
 [ -L "$BK_DIR" ] && { DISABLED=1; hook_log "sanada_autobackup" "BK_DIR is a symlink — refusing"; }
 [ -e "$BK_DIR" ] && [ ! -d "$BK_DIR" ] && DISABLED=1
 
+# GNU coreutils and BSD/macOS userland spell file metadata differently. Probe once
+# instead of retrying each call: a retry after a GNU timeout would double the bound.
+if du -sb /dev/null >/dev/null 2>&1; then _DU_GNU=1; else _DU_GNU=0; fi
+_mode() { stat -c %a -- "$1" 2>/dev/null || stat -f %Lp -- "$1" 2>/dev/null; }
+_fsize() { stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1" 2>/dev/null || echo 0; }
+_du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on error/timeout
+    if [ "$_DU_GNU" = 1 ]; then
+        timeout "$1" du -sb -- "$2" 2>/dev/null | cut -f1
+    else          # BSD du has no -b: KiB blocks over-estimate, which only tightens the caps
+        timeout "$1" du -sk -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
+    fi
+}
+
+_copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GNU --parents does
+    local to="$1" p="$2"
+    timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null && return 0
+    # BSD cp has no --parents. `..` is already rejected, so $p stays under BK_DIR.
+    mkdir -p -- "$BK_DIR/$(dirname -- "$p")" 2>/dev/null \
+        && timeout "$to" cp -a -- "$p" "$BK_DIR/${p%/}" 2>/dev/null && return 0
+    timeout "$to" cp -a -- "$p" "$BK_DIR/$(printf '%s' "$p" | tr '/ ' '__')" 2>/dev/null
+}
+
 _ensure_dir() {   # returns 0 ONLY if BK_DIR is a safe (real, non-symlink) private dir
     [ "$DISABLED" = 1 ] && return 1
     [ -d "$BK_DIR" ] || mkdir -p "$BK_DIR" 2>/dev/null
     chmod 700 "$BK_ROOT" "$BK_DIR" 2>/dev/null    # always (codex #35-5: a pre-existing dir was left un-tightened)
     # success ONLY if it is a real non-symlink dir whose mode is VERIFIED 700 (codex
     # #35-6: don't write secrets if chmod silently failed / was ineffective).
-    [ -d "$BK_DIR" ] && [ ! -L "$BK_DIR" ] && [ "$(stat -c %a "$BK_DIR" 2>/dev/null)" = 700 ]
+    [ -d "$BK_DIR" ] && [ ! -L "$BK_DIR" ] && [ "$(_mode "$BK_DIR")" = 700 ]
 }
 
 _cap_reached() {   # aggregate guard: stop after MAX_FILES copies this invocation
@@ -71,7 +93,7 @@ TOTAL_CAP=$((200 * 1024 * 1024))   # per-invocation AGGREGATE byte budget (disk-
 MAX_DIR_FILES=5000                 # per-dir-target inode/file-count cap
 _remaining() {     # bytes left under TOTAL_CAP for this invocation (0 if over)
     [ -d "$BK_DIR" ] || { echo "$TOTAL_CAP"; return; }
-    local used; used=$(timeout 2 du -sb "$BK_DIR" 2>/dev/null | cut -f1); [ -z "$used" ] && used=0
+    local used; used=$(_du_bytes 2 "$BK_DIR"); [ -z "$used" ] && used=0
     local r=$((TOTAL_CAP - used)); [ "$r" -lt 0 ] && r=0; echo "$r"
 }
 
@@ -98,18 +120,16 @@ _backup() {   # $1 = path to snapshot if it exists, named (no glob), size/time-b
     [ "$rem" -le 0 ] && { hook_log "sanada_autobackup" "budget exhausted this run, skip $p"; return 0; }
     cap=$MAX_BYTES; [ "$rem" -lt "$cap" ] && cap=$rem   # never write past the remaining aggregate budget
     if [ -f "$p" ] && [ ! -L "$p" ]; then
-        sz=$(stat -c %s -- "$p" 2>/dev/null || echo 0)             # cheap (no tree walk)
+        sz=$(_fsize "$p")                                          # cheap (no tree walk)
         [ "$sz" -gt "$cap" ] && { hook_log "sanada_autobackup" "skip (>cap/remaining): $p"; return 0; }
-        timeout "$TO_FILE" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null \
-            || timeout "$TO_FILE" cp -a -- "$p" "$BK_DIR/$(printf '%s' "$p" | tr '/ ' '__')" 2>/dev/null
+        _copy "$TO_FILE" "$p"
     elif [ -d "$p" ] && [ ! -L "$p" ]; then
-        sz=$(timeout 3 du -sb -- "$p" 2>/dev/null | cut -f1)        # bounded walk
+        sz=$(_du_bytes 3 "$p")                                     # bounded walk
         { [ -z "$sz" ] || [ "$sz" -gt "$cap" ]; } && { hook_log "sanada_autobackup" "skip dir (>cap/remaining/slow): $p"; return 0; }
         # inode guard: skip a dir with too many files (codex #35-8: 50MB can hold millions of tiny files)
         nf=$(timeout 2 find "$p" -type f 2>/dev/null | head -n $((MAX_DIR_FILES + 1)) | wc -l)
         [ "$nf" -gt "$MAX_DIR_FILES" ] && { hook_log "sanada_autobackup" "skip dir (>$MAX_DIR_FILES files): $p"; return 0; }
-        timeout "$TO_DIR" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null \
-            || timeout "$TO_DIR" cp -a -- "$p" "$BK_DIR/$(printf '%s' "$p" | tr '/ ' '__')" 2>/dev/null
+        _copy "$TO_DIR" "$p"
     else
         return 0   # symlink / special: don't follow
     fi
@@ -139,7 +159,8 @@ while IFS= read -r seg; do
         rm)
             printf '%s' "$ops" | grep -vE '^-' | while IFS= read -r t; do _backup "$t"; done ;;
         truncate)
-            printf '%s' "$ops" | grep -vE '^-|^[0-9]+[KMG]?$|^[+-@]?%?[0-9]' | while IFS= read -r t; do _backup "$t"; done ;;
+            # [+-@] spelled out: BSD grep rejects that range under a UTF-8 locale.
+            printf '%s' "$ops" | grep -vE '^-|^[0-9]+[KMG]?$|^[-+,./0-9:;<=>?@]?%?[0-9]' | while IFS= read -r t; do _backup "$t"; done ;;
         sed)
             if printf '%s' "$body" | grep -qE '(^|[[:space:]])-i'; then
                 printf '%s' "$ops" | grep -vE '^-' | while IFS= read -r t; do _backup "$t"; done
@@ -193,9 +214,11 @@ while IFS= read -r seg; do
                             timeout 5 git stash list 2>/dev/null | head -c 1000000 > "$BK_DIR/stash_list_$$.txt"
                             # per-iteration remaining-budget check (codex #35-9: 20×50MB could blow TOTAL_CAP)
                             timeout 8 bash -c '
-                              i=0; bk="'"$BK_DIR"'"; cap='"$TOTAL_CAP"'; mx='"$MAX_BYTES"'
+                              i=0; bk="'"$BK_DIR"'"; cap='"$TOTAL_CAP"'; mx='"$MAX_BYTES"'; gnu='"$_DU_GNU"'
                               git stash list --format=%gd 2>/dev/null | while read s; do
-                                used=$(du -sb "$bk" 2>/dev/null | cut -f1); used=${used:-0}
+                                if [ "$gnu" = 1 ]; then used=$(du -sb "$bk" 2>/dev/null | cut -f1)
+                                else used=$(du -sk "$bk" 2>/dev/null | awk "{print \$1 * 1024}"); fi
+                                used=${used:-0}
                                 rem=$((cap - used)); [ "$rem" -le 0 ] && break
                                 [ "$rem" -gt "$mx" ] && rem="$mx"
                                 git stash show -p --include-untracked "$s" 2>/dev/null | head -c "$rem" > "$bk/stash_${i}_$$.patch"

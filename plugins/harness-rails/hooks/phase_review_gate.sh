@@ -67,7 +67,8 @@ ACK_FILE="$ACK_DIR/${PHASE_ROOT}.ack"
 ACK_VALID_SECS=3600  # 60 min (longer than pipeline_preflight、Phase は重い)
 
 if [ -f "$ACK_FILE" ]; then
-    age=$(( $(date +%s) - $(stat -c %Y "$ACK_FILE" 2>/dev/null || echo 0) ))
+    # GNU stat -c, else BSD/macOS stat -f: a lone GNU call made every ack look expired.
+    age=$(( $(date +%s) - $(stat -c %Y "$ACK_FILE" 2>/dev/null || stat -f %m "$ACK_FILE" 2>/dev/null || echo 0) ))
     if [ "$age" -lt "$ACK_VALID_SECS" ]; then
         exit 0
     fi

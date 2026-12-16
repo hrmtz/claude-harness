@@ -131,9 +131,10 @@ read_inventory() (
   # A helper left behind by Codex must not keep our stdout pipe or lock open.
   output="$(mktemp "$CODEX_STATE_HOME/plugins/.inventory-probe.XXXXXX")" ||
     die "could not stage Codex plugin inventory"
-  trap 'rm -f -- "$output"' EXIT
+  # Expand now: bash 3.2 runs a subshell's EXIT trap after `local` is gone.
+  trap "rm -f -- $(printf '%q' "$output")" EXIT
   {
-    bash "$INVENTORY_READER" "$REAL_CODEX" {lock_fd}>&- >"$output"
+    bash "$INVENTORY_READER" "$REAL_CODEX" 9>&- >"$output"
   } 2>/dev/null || rc=$?
   case "$rc" in
     0) cat "$output" ;;
@@ -151,8 +152,9 @@ cache_preflight() {
   [[ -x "$REAL_CODEX" ]] || die "real Codex binary not found at $REAL_CODEX"
 
   mkdir -p "$CODEX_STATE_HOME/plugins/cache"
-  local lock_fd
-  exec {lock_fd}>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
+  # Fixed fd: macOS /bin/bash 3.2 has no {var}> automatic fd allocation.
+  local lock_fd=9
+  exec 9>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
   lock_generation "$lock_fd"
 
   # Publish the live source versions from the last validated inventory before
@@ -280,7 +282,7 @@ cache_preflight() {
 
   save_inventory_snapshot "$inventory"
   flock -u "$lock_fd"
-  exec {lock_fd}>&-
+  exec 9>&-
 }
 
 # Read-only/maintenance commands do not start a hook-bearing session.
@@ -294,7 +296,8 @@ if [[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-0}" == "1" ]]; then
   exit 0
 fi
 
-exec {retention_lock_fd}>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
+retention_lock_fd=9
+exec 9>"$CODEX_STATE_HOME/plugins/cache/.harness-generation.lock"
 lock_generation "$retention_lock_fd"
 if [[ "${1:-}" == "plugin" && "${2:-}" != "help" ]]; then
   # The descriptor remains open across exec, so competing launcher mutations
@@ -302,5 +305,5 @@ if [[ "${1:-}" == "plugin" && "${2:-}" != "help" ]]; then
   exec "$REAL_CODEX" "$@"
 fi
 flock -u "$retention_lock_fd"
-exec {retention_lock_fd}>&-
+exec 9>&-
 exec "$REAL_CODEX" "$@"
