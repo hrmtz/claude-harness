@@ -81,14 +81,13 @@ ASSIGNMENT_QUOTE="\\\\*[\"']"
 ASSIGNMENT_SPACE=$'([ \t]|\\\\+[tnr])*'
 QUOTED_VALUE_PREFIX="${KEYWORD_PATTERN}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=]${ASSIGNMENT_SPACE}${ASSIGNMENT_QUOTE}"
 
-# Strong keywords may occur anywhere in a label. Keep the generic words
-# anchored to the suffix to avoid matching e.g. "authority" and "keyboard".
-SECRET_WORD='[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|([Aa][Pp][Ii]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Aa][Cc][Cc][Ee][Ss][Ss])[_-]?[Kk][Ee][Yy]'
-SECRET_SUFFIX='[Kk][Ee][Yy]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Ww][Dd]|[Aa][Uu][Tt][Hh]|[Cc][Ee][Rr][Tt]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]'
-SECRET_LABEL="(($SECRET_WORD)[a-zA-Z0-9_-]*|($SECRET_SUFFIX)([_-]?[Vv][Aa][Ll][Uu][Ee])?[0-9]*)"
+# Strong keywords may occur anywhere. After a generic word require a
+# component boundary so that "authority" and "keyboard" remain ordinary labels.
+SECRET_WORD='[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]|[Pp][Aa][Ss][Ss][Ww]([Oo][Rr])?[Dd]|([Aa][Pp][Ii]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Aa][Cc][Cc][Ee][Ss][Ss])[_-]?[Kk][Ee][Yy]'
+SECRET_COMPONENT='[Kk][Ee][Yy]|[Pp][Ww][Dd]|[Aa][Uu][Tt][Hh]|[Cc][Ee][Rr][Tt]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]'
+SECRET_LABEL="(($SECRET_WORD)[a-zA-Z0-9_-]*|($SECRET_COMPONENT)(([A-Z][a-z]|[0-9_-])[a-zA-Z0-9_-]*|[Vv][Aa][Ll][Uu][Ee][0-9]*)?)"
 OPTION_SPACE='([[:blank:]]|\\+t)'
-# An unquoted YAML value cannot start on a child key's line.
-LABEL_PREFIX="${SECRET_LABEL}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=](${ASSIGNMENT_SPACE}${ASSIGNMENT_QUOTE}|${OPTION_SPACE}*)"
+LABEL_PREFIX="${SECRET_LABEL}(${ASSIGNMENT_QUOTE})?${ASSIGNMENT_SPACE}[:=]${ASSIGNMENT_SPACE}(${ASSIGNMENT_QUOTE})?"
 ASSIGNMENT_PREFIXES=(
     "${KEYWORD_PATTERN}="
     "$QUOTED_VALUE_PREFIX"

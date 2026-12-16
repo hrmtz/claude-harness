@@ -25,10 +25,11 @@ class CatalogControls(unittest.TestCase):
             shutil.copyfile(HOOKS / name, self.home / name)
         self.path = self.home / "session.jsonl"
 
-    def invoke(self, text, tool="Bash", *, content=False):
+    def invoke(self, text, tool="Bash", *, content=False, plain=False):
         response = {"content": [{"text": text}]} if content else {"stdout": text}
         event = {"tool_name": tool, "tool_input": {"command": "pg_dump db"},
-                 "tool_response": response, "transcript_path": str(self.path)}
+                 "transcript_path": str(self.path)}
+        event.update({"tool_output": text} if plain else {"tool_response": response})
         # An assistant echo and a tool result can both contain the value.
         self.path.write_text(json.dumps({"command": text}) + "\n" + json.dumps(response) + "\n")
         result = subprocess.run(
@@ -104,15 +105,28 @@ class CatalogControls(unittest.TestCase):
                  "-----END " + label]
         for separator in ("\n", "\r\n", "\\n"):
             with self.subTest(separator=separator):
-                message, cleaned = self.invoke("before " + separator.join(lines) + " after")
+                message, cleaned = self.invoke("before " + separator.join(lines) + " after", plain=True)
                 self.assertIn("sanitized", message)
                 self.assertTrue(cleaned == "before " + MASK + " after")
 
     def test_embedded_label_keywords(self):
         for label in ("dbPasswd", "clientSecrets", "accessTokenBackup", "serviceApiKeyPrimary",
-                      "client_secret_v2", "DB_PASSWD", "user_password_hash"):
+                      "client_secret_v2", "DB_PASSWD", "user_password_hash", "clientCredentials",
+                      "service_credential_code", "somePwdHash", "authInfo", "cert_data", "private_data"):
             with self.subTest(label=label):
                 self.check_cases([(label + "=" + VALUE, label + "=" + MASK)])
+
+    def test_multiline_yaml_scalars_and_child_keys(self):
+        for newline in ("\n", "\r\n", "\\n"):
+            for plain in (False, True):
+                with self.subTest(newline=newline, plain=plain):
+                    field = "secrets:" + newline + "  a_long_settings_field: public"
+                    nested = "secrets:" + newline + "  SERVICE_SECRET_TOKEN: " + VALUE
+                    for text in ("apiKey:" + newline + "  " + VALUE,
+                                 newline.join((field, nested, "apiKey:  ", '  "' + VALUE + '"'))):
+                        message, cleaned = self.invoke(text, plain=plain)
+                        self.assertIn("sanitized", message)
+                        self.assertTrue(cleaned == text.replace(VALUE, MASK))
 
     def test_labels_cli_and_yaml(self):
         prefixes = ["export Remote_TOKEN = ", "apiKey=", "clientSecret = ", "KEY = ",
@@ -144,6 +158,8 @@ class CatalogControls(unittest.TestCase):
             'token_type: "bearer_access_refresh"', "password: ENC[" + "AES256_GCM,data:example,iv:example]",
             "/etc/passwd: root:x:0:0:root:/root:/bin/bash", "input_tokens: " + "9" * 18,
             "task-" + "abc4" * 12, "secrets:\\n  a_long_settings_field: a public value",
+            "keyboard=international-layout", "authority=service.internal.invalid",
+            "CRED_KEYWORDS = STRONG_CRED_KEYWORDS + extra",
             "token_count: " + "9" * 22, "tool --auth-token-file /home/service/config.json",
             "the secret: ordinary words describe how to use it", "key: " + "ab19" * 10,
             "mysql -p" + VALUE[:15], "tool --password " + VALUE[:15], "token=" + VALUE[:15],

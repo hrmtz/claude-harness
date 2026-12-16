@@ -16,9 +16,13 @@ OUTPUT=$(parse_tool_output)
 JSONL=$(active_jsonl)
 [ -z "$JSONL" ] && exit 0
 
-# grep sees one line at a time. Match PEM blocks as serialized in JSONL.
-if [[ "$OUTPUT" == *"PRIVATE KEY-----"* ]]; then
-    OUTPUT+=$'\n'"${OUTPUT//$'\n'/\\n}"
+# grep scans one line at a time. Structured results already include their
+# JSON encoding, but plain-string adapters need it for multiline YAML and PEM.
+if [[ "$OUTPUT" == *$'\n'* ]]; then
+    serialized=$(printf '%s' "$HOOK_INPUT" | jq -c '
+        (.tool_response, .tool_output, .toolResponse, .toolOutput)
+        | strings | select(contains("\n"))' 2>/dev/null)
+    [ -z "$serialized" ] || OUTPUT+=$'\n'"$serialized"
 fi
 
 LEAK_DETECTED=0
@@ -91,6 +95,10 @@ reference+='|[a-zA-Z_][a-zA-Z0-9_]*[[:blank:]]*=[[:blank:]]*(process\.env\.[a-zA
 reference+="|(((total|input|output|cached|completion|prompt)_)?tokens|token_count)${sep}[0-9]+"
 reference+="|([a-zA-Z0-9_-]+_name|secretName|token_type)${sep}[a-z]+([-_][a-z]+)+"
 reference+="|[a-zA-Z0-9_-]+[_-](file|path|url|endpoint)${sep}"'(/|\.{1,2}/|https?://)[a-zA-Z0-9_./-]+'
+# A colon after an indented YAML key identifies a nested mapping. Only
+# protect its parent, leaving any assignment on the child line visible.
+reference+="|[a-zA-Z0-9_-]+(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*:${OPTION_SPACE}*"'(\\+[rn])+'
+reference+="${ASSIGNMENT_SPACE}(${ASSIGNMENT_QUOTE})?[a-zA-Z0-9_.-]+(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*:"
 reference='(^|[^a-zA-Z0-9_-]|\\+[nrt])(('"$reference"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
 # sed reads one record at a time. Mark a reference with a newline, then move
 # the break just before its separator and remove it before writing the row.
