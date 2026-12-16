@@ -37,6 +37,17 @@ if [[ "$out" == *additionalContext* && ! -s "$FIXTURE/ar.err" ]]; then
 else
     fail "admission_reminder: no reminder or stderr: $(head -c 200 "$FIXTURE/ar.err")"
 fi
+reminder_for() {
+    jq -cn --arg p "$1" '{prompt:$p}' | bash "$CORE/admission_reminder.sh" 2>/dev/null \
+        | jq -r '.hookSpecificOutput.additionalContext // empty'
+}
+# Declaration order is the priority: a specific rule beats a generic keyword.
+[[ "$(reminder_for 'ちょうど書いたメモ')" == "Hook / wrapper 化"* ]] \
+    && pass "admission_reminder prefers the specific rule over generic メモ" \
+    || fail "admission_reminder: generic メモ rule won over the specific one"
+[[ "$(reminder_for 'issue 化しとく？')" == "Autonomy-scope"* ]] \
+    && pass "admission_reminder prefers autonomy over generic todo" \
+    || fail "admission_reminder: generic todo rule won over autonomy"
 printf '%s' '{"prompt":"ordinary question with no keyword"}' | bash "$CORE/admission_reminder.sh" >/dev/null 2>"$FIXTURE/ar2.err"
 if [[ -s "$FIXTURE/ar2.err" ]]; then
     fail "admission_reminder: regex error on no-match: $(head -c 200 "$FIXTURE/ar2.err")"
@@ -80,7 +91,33 @@ touch "$FIXTURE/home/.local/state/phase-review/phase3.ack"
     && pass "phase_review_gate honors a fresh ack" \
     || fail "phase_review_gate ignored a fresh ack"
 
-# --- 5. lib.sh reverse_lines (tac is GNU-only) -------------------------------
+# --- 5. sanada_autobackup: layout and logical size on any userland -----------
+sanada() {  # $1 = workdir, $2 = command; HOME is fresh per call
+    local home="$FIXTURE/sanada-home-$RANDOM$RANDOM"
+    mkdir -p "$home"
+    jq -cn --arg c "$2" --arg w "$1" '{tool_input:{command:$c},cwd:$w}' \
+        | HOME="$home" bash "$CORE/sanada_autobackup.sh" >/dev/null 2>&1
+    printf '%s\n' "$home/sanada_backup_persistent"
+}
+work="$FIXTURE/sanada-work"
+mkdir -p "$work/d"
+printf 'a\n' >"$work/d/a"; printf 'b\n' >"$work/d/b"
+bk=$(sanada "$work" 'rm -rf d/a d')   # file first, then its parent dir
+if [[ -f "$(echo "$bk"/auto_*/d/a)" && -f "$(echo "$bk"/auto_*/d/b)" && ! -e "$(echo "$bk"/auto_*/d/d)" ]]; then
+    pass "sanada keeps dir layout when a child was backed up first"
+else
+    fail "sanada nested or lost the dir layout: $(cd "$bk" 2>/dev/null && find . -type f | tr '\n' ' ')"
+fi
+mkdir -p "$work/sparse"
+dd if=/dev/zero of="$work/sparse/big" bs=1 count=0 seek=60m 2>/dev/null
+bk=$(sanada "$work" 'rm -rf sparse')  # 60 MiB logical, ~0 blocks allocated
+if [[ -n "$(find "$bk" -name big 2>/dev/null)" ]]; then
+    fail "sanada copied a sparse dir past the 50 MiB logical cap"
+else
+    pass "sanada measures the logical size of a sparse dir"
+fi
+
+# --- 6. lib.sh reverse_lines (tac is GNU-only) -------------------------------
 printf '1\n2\n3\n' >"$FIXTURE/lines"
 got=$(bash -c 'source "$1/lib.sh"; reverse_lines "$2" | tr "\n" " "' _ "$CORE" "$FIXTURE/lines")
 [[ "$got" == "3 2 1 " ]] && pass "reverse_lines reverses" || fail "reverse_lines gave [$got]"

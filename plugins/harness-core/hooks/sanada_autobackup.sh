@@ -60,8 +60,9 @@ _fsize() { stat -c %s -- "$1" 2>/dev/null || stat -f %z -- "$1" 2>/dev/null || e
 _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on error/timeout
     if [ "$_DU_GNU" = 1 ]; then
         timeout "$1" du -sb -- "$2" 2>/dev/null | cut -f1
-    else          # BSD du has no -b: KiB blocks over-estimate, which only tightens the caps
-        timeout "$1" du -sk -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
+    else          # BSD du has no -b. -A is the apparent (logical) size like -b; a sparse or
+                  # compressed file allocates fewer blocks and would slip past the caps.
+        timeout "$1" du -Ask -- "$2" 2>/dev/null | awk '{print $1 * 1024}'
     fi
 }
 
@@ -69,8 +70,14 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
     local to="$1" p="$2"
     timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null && return 0
     # BSD cp has no --parents. `..` is already rejected, so $p stays under BK_DIR.
-    mkdir -p -- "$BK_DIR/$(dirname -- "$p")" 2>/dev/null \
-        && timeout "$to" cp -a -- "$p" "$BK_DIR/${p%/}" 2>/dev/null && return 0
+    # Copy into the parent, not onto $BK_DIR/$p: when an earlier target in this run
+    # already created $BK_DIR/$p, cp would nest the tree one level deeper.
+    local rel="${p%/}" parent
+    if [ -n "$rel" ]; then
+        parent="$BK_DIR/$(dirname -- "$rel")"
+        mkdir -p -- "$parent" 2>/dev/null \
+            && timeout "$to" cp -a -- "$rel" "$parent/" 2>/dev/null && return 0
+    fi
     timeout "$to" cp -a -- "$p" "$BK_DIR/$(printf '%s' "$p" | tr '/ ' '__')" 2>/dev/null
 }
 
@@ -217,7 +224,7 @@ while IFS= read -r seg; do
                               i=0; bk="'"$BK_DIR"'"; cap='"$TOTAL_CAP"'; mx='"$MAX_BYTES"'; gnu='"$_DU_GNU"'
                               git stash list --format=%gd 2>/dev/null | while read s; do
                                 if [ "$gnu" = 1 ]; then used=$(du -sb "$bk" 2>/dev/null | cut -f1)
-                                else used=$(du -sk "$bk" 2>/dev/null | awk "{print \$1 * 1024}"); fi
+                                else used=$(du -Ask "$bk" 2>/dev/null | awk "{print \$1 * 1024}"); fi
                                 used=${used:-0}
                                 rem=$((cap - used)); [ "$rem" -le 0 ] && break
                                 [ "$rem" -gt "$mx" ] && rem="$mx"
