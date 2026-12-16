@@ -178,7 +178,7 @@ ln -s .. "$work/col/d/link"
 printf 'underscore\n' >"$work/col/a_b"
 printf 'nested\n' >"$work/col/a/b"
 bk=$(sanada "$work/col" 'rm -rf d d/link/a_b d/link/a/b')
-flat=$(cat "$bk"/auto_*/flattened/d_link_a_b* 2>/dev/null | sort | tr '\n' ' ')
+flat=$(cat "$bk"/auto_*/flattened/*-d_link_a_b 2>/dev/null | sort | tr '\n' ' ')
 if [[ "$flat" != "nested underscore " ]]; then
     fail "sanada flattened copies overwrote each other: '$flat'"
 elif (( $(grep -c "$work/col/d/link/a" "$bk"/auto_*/flattened.tsv 2>/dev/null || echo 0) != 2 )); then
@@ -211,6 +211,18 @@ for order in 'd d/link/f ./flattened.tsv flattened/x' './flattened.tsv flattened
         pass "sanada keeps its map apart from normal copies ('rm -rf $order')"
     fi
 done
+
+# A flattened name must fit one path component even behind a 255-byte name.
+long=$(printf 'n%.0s' $(seq 1 255))
+mkdir -p "$work/ln/real"
+printf 'deep\n' >"$work/ln/real/f"
+ln -s real "$work/ln/$long"   # `$long/` is flattened: the old name was 256 bytes
+bk=$(sanada "$work/ln" "rm -rf $long/")
+if grep -rqx deep "$bk" 2>/dev/null; then
+    pass "sanada backs up behind a 255-byte name with a bounded flattened name"
+else
+    fail "sanada lost the target behind a 255-byte name"
+fi
 
 # `link/` names the directory behind a symlink: back up what is in it, which is
 # what gets deleted, not just the link.
@@ -252,7 +264,7 @@ fi
 # credential scan runs under `timeout` and fails closed without it.
 notimeout="$FIXTURE/no-timeout-bin"
 mkdir -p "$notimeout"
-real_timeout="$(command -v timeout)"
+real_timeout="$(command -v timeout || command -v gtimeout)"
 for d in /usr/bin /bin /usr/sbin /sbin "$(dirname "$(command -v jq)")"; do
     for f in "$d"/*; do
         name="${f##*/}"

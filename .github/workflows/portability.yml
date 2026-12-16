@@ -18,6 +18,7 @@ on:
       - "plugins/harness-core/tests/test_sanada_autobackup.py"
       - "plugins/harness-core/tests/test_temporal_anchor.py"
       - "plugins/harness-core/tests/test_stall_autocontinue_codex.py"
+      - "plugins/harness-magi-codex/.codex-plugin/plugin.json"  # test_codex_cache_safe fixture
       - ".github/workflows/portability.yml"
   push:
     branches: [main]

@@ -128,10 +128,12 @@ _copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flatte
     local to="$1" p="$2" flat dest n=1 origin
     [ -L "$FLAT" ] && return 1
     mkdir -p -- "$FLAT" 2>/dev/null || return 1
-    flat=$(printf '%s' "$p" | tr '/ ' '__')
-    dest="$FLAT/$flat"
-    # Flattening is lossy (a/b and a_b meet): never copy over an earlier snapshot.
-    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$FLAT/$flat.$n"; done
+    # A sequence number keeps names unique (flattening a/b and a_b would meet);
+    # the hint is ASCII and at most 80 bytes, so the name always fits one path
+    # component (255 bytes) however long the path. flattened.tsv keeps the path.
+    flat=$(printf '%s' "$p" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | tail -c 80)
+    dest="$FLAT/$n-$flat"
+    while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$FLAT/$n-$flat"; done
     timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || return 1
     case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" ;; esac
     printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$BK_DIR/flattened.tsv" 2>/dev/null
