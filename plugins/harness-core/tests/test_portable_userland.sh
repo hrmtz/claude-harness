@@ -151,34 +151,58 @@ repo="$FIXTURE/repo"
 git init -q "$repo"
 GIT_AUTHOR_DATE='2020-01-01T12:00:00' GIT_COMMITTER_DATE='2020-01-01T12:00:00' \
     git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
-out=$(printf '{"cwd":"%s"}' "$repo" | bash "$CORE/temporal_anchor.sh" 2>/dev/null)
-if [[ "$out" =~ project\ age\*\*:\ [0-9]+\ days ]]; then
-    pass "temporal_anchor computes project age"
-else
-    fail "temporal_anchor: project age not numeric"
-fi
-
-# Exercise the sops-rotate symlink without reading secrets or invoking real sops.
+# Exercise the plugin, a legacy hooks-only copy and the same copy after sync.
+flat="$FIXTURE/flat/hooks"
 rotate="$FIXTURE/rotate"
-mkdir -p "$rotate"
-ln -s "$CORE/sops_edit_wrapper.sh" "$rotate/sops-rotate"
+mkdir -p "$rotate" "$flat"
+cp "$CORE"/{lib,sops_edit_wrapper,temporal_anchor}.sh "$flat/"
+touch -t 202001011200 "$repo/feedback_sample.md"
 cat >"$rotate/sops" <<'SHIM'
 #!/bin/bash
 case "$1" in
-    edit) touch -t 202001010000 "$2" ;;
+    edit) echo edit >>"$TMPDIR/edits"; touch -t 202001010000 "$2" ;;
     exec-env) test -s "$TMPDIR"/credential_scrub_baseline.* && echo rebuild >>"$TMPDIR/builds" ;;
     *) exit 1 ;;
 esac
 SHIM
 chmod +x "$rotate/sops" || exit 1
-printf 'fixture: 1\n' >"$rotate/test.enc.yaml"
-for run in 1 2; do
-    TMPDIR="$rotate" PATH="$rotate:$PATH" "$rotate/sops-rotate" "$rotate/test.enc.yaml" \
-        >/dev/null || fail "sops-rotate run $run"
+for layout in plugin legacy flat; do
+    hooks="$flat"
+    [[ "$layout" != plugin ]] || hooks="$CORE"
+    if [[ "$layout" == flat ]]; then
+        cp "$CORE/../lib/portable.sh" "$flat/"
+        echo 'echo "${BASH_SOURCE[1]##*/}" >>"$TMPDIR/loads"' >>"$flat/portable.sh"
+    fi
+    tmp="$rotate/$layout"
+    mkdir -p "$tmp"
+    if [[ "$layout" == legacy ]]; then
+        ln -s "$(command -v dirname)" "$tmp/dirname"
+        ln -s "$(command -v mkdir)" "$tmp/mkdir"
+        PATH="$tmp" "$BASH" -ec 'source "$1/lib.sh"; ! declare -F timeout >/dev/null' _ "$flat" \
+            || fail "legacy lib.sh installed a timeout without a backend"
+    fi
+    out=$(printf '{"cwd":"%s"}' "$repo" | HARNESS_TEMPORAL_MEMORY_DIR="$repo" \
+        TMPDIR="$tmp" bash "$hooks/temporal_anchor.sh" 2>"$tmp/err")
+    if [[ "$out" =~ project\ age\*\*:\ [0-9]+\ days && "$out" == *'feedback_sample (2020-01-01)'* && ! -s "$tmp/err" ]]; then
+        pass "temporal_anchor computes age and memory date ($layout)"
+    else
+        fail "temporal_anchor: missing age, date or unexpected stderr ($layout)"
+    fi
+    ln -s "$hooks/sops_edit_wrapper.sh" "$tmp/sops-rotate"
+    printf 'fixture: 1\n' >"$tmp/test.enc.yaml"
+    for run in 1 2; do
+        TMPDIR="$tmp" PATH="$rotate:$PATH" "$tmp/sops-rotate" "$tmp/test.enc.yaml" \
+            >/dev/null || fail "sops-rotate run $run ($layout)"
+    done
+    [[ "$(cat "$tmp/edits" 2>/dev/null)" == $'edit\nedit' && "$(cat "$tmp/builds" 2>/dev/null)" == rebuild ]] \
+        && pass "sops-rotate rebuilds only after mtime changes ($layout)" \
+        || fail "sops-rotate did not edit twice and rebuild once ($layout)"
 done
-[[ "$(cat "$rotate/builds" 2>/dev/null)" == rebuild ]] \
-    && pass "sops-rotate rebuilds only after mtime changes" \
-    || fail "sops-rotate did not rebuild exactly once"
+TMPDIR="$tmp" bash -c 'source "$1/lib.sh" && declare -F h_timeout >/dev/null' _ "$flat" \
+    || fail "flat lib.sh did not load h_timeout"
+[[ "$(cat "$tmp/loads" 2>/dev/null)" == $'temporal_anchor.sh\nsops-rotate\nsops-rotate\nlib.sh' ]] \
+    && pass "flat hooks load the adjacent portable.sh" \
+    || fail "missing flat portable.sh load"
 
 # --- 4. preflight/phase gates honor a fresh ack ------------------------------
 gate_rc() {  # $1 = hook, $2 = command; HOME is the fixture

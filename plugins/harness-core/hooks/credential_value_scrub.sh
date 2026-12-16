@@ -37,7 +37,15 @@ queue_scrub() {
 }
 
 run_detached() {
-    h_detach bash "$1" || hook_log "credential_value_scrub" "could not launch ${1##*/}"
+    if declare -F h_detach >/dev/null; then
+        h_detach bash "$1"
+    else
+        python3 -I -c '
+import subprocess, sys
+subprocess.Popen(["bash", sys.argv[1]], start_new_session=True,
+                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+' "$1"
+    fi || hook_log "credential_value_scrub" "could not launch ${1##*/}"
 }
 
 # Avoid copying a multi-megabyte result once per provider on the common no-hit path.
