@@ -28,9 +28,9 @@ PROMPT_LOWER=$(parse_prompt | tr '[:upper:]' '[:lower:]')
 # "denied", emoji warnings, ALL-CAPS, or memory-file references).
 # Parallel indexed arrays, not `declare -A`: macOS ships bash 3.2, which has no
 # associative arrays and rejected the whole catalog. Declaration order is the
-# match priority. Leak is first. Generic 書こう/作ろう stays after the specific
-# rules it overlaps (メモ, 復元, behavioral). ちょうど書い and autonomy stay
-# ahead of generic メモ. Relative order otherwise follows dev 3922470 bash 5.2.
+# match priority. Two moves from dev 3922470's bash 5.2 hash order: the leak
+# rule is first, and 書こう/作ろう sits after メモ, behavioral, and 復元.
+# Every other pair keeps that hash order.
 # BSD grep caps a bound at 255, so a longer gap is written as two adjacent bounds.
 PATTERNS=()
 REMINDERS=()
@@ -42,14 +42,6 @@ add_reminder '(リーク|leak|流出|クレデンシャル.*漏|credential.*leak
     '値が漏れていれば scrubber が自動 sanitize 済。残対応は rotate 検討のみ（手動 sed 不要）。
 早期発見できた、立て直せる。'
 
-add_reminder '(ちょうど書い|書いた直後|書いたばっか|書いた瞬間.*違反|memory 化した.*瞬間)' \
-    'Hook / wrapper 化で structural rail に上げる.
-Memory 暗記より構造で押さえる方が確実。'
-
-add_reminder '((issue|memory|todo|タスク).*(化|登録|追加).*(しとく|する).*[?？]|書いとく.*[?？]|入れとく.*[?？])' \
-    'Autonomy-scope task は黙ってやって事後報告で OK.
-Just do it、ask 不要。'
-
 add_reminder '(todo|あとで|メモ|忘れ.*ない|忘れる|思い出.*書)' \
     'gh issue create で外出し、頭から下ろす。
 スッキリした方が次の手が出る。'
@@ -57,6 +49,10 @@ add_reminder '(todo|あとで|メモ|忘れ.*ない|忘れる|思い出.*書)' \
 add_reminder '(連発|systematic.*failure|[0-9]+ 回目|incidents? [0-9]+|事故 [0-9]+|repeat.*[0-9]|[0-9]+ 連発)' \
     'Hook / wrapper を即実装 (≤ 30 min)、N+1 回目を待たない.
 100 回叩く前に構造で先回り。'
+
+add_reminder '(ちょうど書い|書いた直後|書いたばっか|書いた瞬間.*違反|memory 化した.*瞬間)' \
+    'Hook / wrapper 化で structural rail に上げる.
+Memory 暗記より構造で押さえる方が確実。'
 
 add_reminder '(GO で[?？]|どれで行く[?？]|どうする[?？]|どっち[?？])(.{0,150}.{0,150}A.{0,200}B.{0,200}C|.{0,200}.{0,200}\([1-9]\))' \
     '1 つ推奨で出す方が user 楽.
@@ -77,6 +73,10 @@ add_reminder '(壊れ|broken|失敗.*再現|reproduce.*fail|復元.*でき)' \
 add_reminder '(新.*script|scripts/.*新規|書こう|作ろう|create.*script)' \
     '既存検索先: catalog grep / scripts/ grep / git log / memory grep.
 既存 idiom (命名 / CLI / log) 継承で書き始める方が早い。'
+
+add_reminder '((issue|memory|todo|タスク).*(化|登録|追加).*(しとく|する).*[?？]|書いとく.*[?？]|入れとく.*[?？])' \
+    'Autonomy-scope task は黙ってやって事後報告で OK.
+Just do it、ask 不要。'
 
 add_reminder '(沈黙|silent|broadcast.*忘|連絡.*ない.*\d+h)' \
     'Mailbox tail + 4-item broadcast (進捗 / 想定外 / 依存 / handoff).

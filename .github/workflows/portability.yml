@@ -37,6 +37,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          # test_portable_userland compares admission_reminder to dev 3922470.
+          fetch-depth: 0
       - name: Build a system-only toolchain shim (macOS)
         if: runner.os == 'macOS'
         run: |

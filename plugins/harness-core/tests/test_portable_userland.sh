@@ -49,9 +49,9 @@ reminder_for() {
     jq -cn --arg p "$1" '{prompt:$p}' | bash "$CORE/admission_reminder.sh" 2>/dev/null \
         | jq -r '.hookSpecificOutput.additionalContext // empty'
 }
-# prompt<TAB>expected prefix. One sample per rule, plus overlaps a generic
-# keyword must not steal (書こう loses to メモ and to 復元; メモ loses to
-# ちょうど書い and to autonomy; incident loses to leak).
+# prompt<TAB>expected prefix. One sample per rule, plus the overlaps whose
+# winner is fixed: leak before incident, 書こう after メモ and 復元, and
+# autonomy after incident and behavioral (dev's relative order).
 while IFS=$'\t' read -r prompt expect; do
     [ -n "$prompt" ] || continue
     got=$(reminder_for "$prompt")
@@ -63,8 +63,10 @@ while IFS=$'\t' read -r prompt expect; do
 done <<'EOF'
 credential leak found	値が漏れていれば
 Credential leak reported in incident 123	値が漏れていれば
-ちょうど書いたメモ	Hook / wrapper 化
+ちょうど書いたメモ	gh issue create
 issue 化しとく？	Autonomy-scope
+issue 化しとく？ behavioral remember	Structural rail へ昇格
+issue 化しとく？ incident 7	Hook / wrapper を即実装
 このメモを書こう	gh issue create
 復元できないのでメモを書こう	gh issue create
 メモしておいて	gh issue create
@@ -82,6 +84,65 @@ if [[ -s "$FIXTURE/ar2.err" ]]; then
     fail "admission_reminder: regex error on no-match: $(head -c 200 "$FIXTURE/ar2.err")"
 else
     pass "admission_reminder no-match is quiet (no regex errors)"
+fi
+# 110 ordered pairs. Head matches dev 3922470 except leak-first, and except
+# 書こう/作ろう moving behind メモ, behavioral, and 復元. bash 3.2 cannot run
+# the dev hook (declare -A); that job still checks the fixture rows above.
+if bash -c 'declare -A _t=([a]=1)' 2>/dev/null; then
+    pairdir="$FIXTURE/admission-dev"
+    mkdir -p "$pairdir"
+    ln -s "$CORE/lib.sh" "$pairdir/lib.sh"
+    if ! git -C "$ROOT" cat-file -e '3922470^{commit}' 2>/dev/null; then
+        git -C "$ROOT" fetch --depth=1 origin 3922470 >/dev/null 2>&1 || true
+    fi
+    if git -C "$ROOT" show '3922470:plugins/harness-core/hooks/admission_reminder.sh' >"$pairdir/admission_reminder.sh"; then
+        reminder_of() {
+            jq -cn --arg p "$2" '{prompt:$p}' | bash "$1" 2>/dev/null \
+                | jq -r '.hookSpecificOutput.additionalContext // empty'
+        }
+        samples=(
+            'credential leak found'
+            'メモしておいて'
+            'incident 7'
+            '書いた直後'
+            'どうする？ (1)'
+            '放置している'
+            'behavioral remember'
+            '復元できない'
+            'create a script'
+            'issue 化しとく？'
+            '沈黙が続く'
+        )
+        pair_bad=0
+        i=0
+        while [ "$i" -lt "${#samples[@]}" ]; do
+            j=0
+            while [ "$j" -lt "${#samples[@]}" ]; do
+                if [ "$i" -ne "$j" ]; then
+                    prompt="${samples[$i]} ${samples[$j]}"
+                    dev=$(reminder_of "$pairdir/admission_reminder.sh" "$prompt")
+                    got=$(reminder_of "$CORE/admission_reminder.sh" "$prompt")
+                    if [[ "$got" == "$dev" ]]; then
+                        :
+                    elif [[ "$got" == "値が漏れていれば"* && "$prompt" == *leak* ]]; then
+                        :
+                    elif [[ "$dev" == "既存検索先:"* && ( "$got" == "gh issue create"* || "$got" == "Structural rail へ昇格"* || "$got" == "Persistent backup path:"* ) ]]; then
+                        :
+                    else
+                        fail "admission pair [$prompt] dev=[${dev%%$'\n'*}] head=[${got%%$'\n'*}]"
+                        pair_bad=$((pair_bad + 1))
+                    fi
+                fi
+                j=$((j + 1))
+            done
+            i=$((i + 1))
+        done
+        [ "$pair_bad" -eq 0 ] && pass "admission 110 pairs match dev except leak-first and 書こう"
+    else
+        fail "admission pairs: cannot read dev hook at 3922470"
+    fi
+else
+    pass "admission pair check skipped (bash has no declare -A)"
 fi
 
 # --- 3. temporal_anchor: project age is a number -----------------------------
