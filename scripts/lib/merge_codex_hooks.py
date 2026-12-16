@@ -33,8 +33,10 @@ def _template_regex(command: str) -> re.Pattern[str]:
     pattern = re.escape(command)
     # The installer wrote resolved paths, so only literal path characters count:
     # `/opt/$CHECKOUT/...` or a quoted or substituted path is the user's own.
-    # Non-ASCII path characters are literal too (`/repos/開発`); whitespace is not.
-    literal = r"/(?:[A-Za-z0-9._/@+~-]|[^\x00-\x7f\s])+"
+    # Any character the shell takes literally inside a word counts (`,` `=` `%`
+    # `:` `^`, non-ASCII such as `/repos/開発`); whitespace, quotes, `$`, globs,
+    # braces and other metacharacters do not.
+    literal = r"/(?:[A-Za-z0-9._/@+~,=%:^-]|[^\x00-\x7f\s])+"
     pattern = pattern.replace(re.escape("${ROOT}"), literal)
     pattern = pattern.replace(re.escape("${HIPPOCAMPUS}"), f"(?P<hc>{literal})")
     return re.compile(f"^{pattern}$")

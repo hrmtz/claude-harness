@@ -243,6 +243,23 @@ class TestVersioningAutorun(unittest.TestCase):
                 self.assertEqual(hook.pushed_update(out, "main", url), ("main", "89abcde"))
         self.assertIsNone(hook.pushed_update(out, "main", "git@github.com:org/other.git"))
 
+    def test_translated_push_summary_still_matches(self):
+        # Localized git translates "[new branch]" / "(forced update)", not the flags.
+        hook = self.load_hook()
+        url = "/srv/o.git"
+        cases = {
+            "new": (f"To {url}\n * [neuer Branch]    main -> main", ("main", "")),
+            "forced": (f"To {url}\n + 1234567...89abcde main -> main (Aktualisierung erzwungen)",
+                       ("main", "89abcde")),
+        }
+        for name, (out, want) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(hook.pushed_update(out, "main", url), want)
+        for out in (f"To {url}\n ! [abgewiesen]       main -> main (zuerst holen)",
+                    f"To {url}\n = [aktuell]          main -> main"):
+            with self.subTest(out):
+                self.assertIsNone(hook.pushed_update(out, "main", url))
+
     def test_release_repo_comes_from_the_push_url(self):
         hook = self.load_hook()
         cases = {

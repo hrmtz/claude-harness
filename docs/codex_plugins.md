@@ -53,6 +53,17 @@ Formation's CLI still needs a PATH entry:
 ln -s /absolute/path/to/claude-harness/plugins/harness-formation/bin/formation ~/.local/bin/formation
 ```
 
+Plugin hooks run only when Codex's `hooks` feature is on. Check it on every
+install, not only when migrating:
+
+```bash
+codex features list | grep -E '^hooks[[:space:]]'   # expect: true
+codex features enable hooks                          # only if it shows false
+```
+
+If `hooks` is not listed, this Codex build has no hook support: upgrade Codex
+before relying on the harness guards.
+
 Restart Codex, open `/hooks`, review the plugin sources, and trust the hook
 definitions. The app can enable or disable each installed plugin individually.
 
@@ -60,14 +71,8 @@ definitions. The app can enable or disable each installed plugin individually.
 
 The inline installers `install-codex-hooks.sh` and
 `plugins/harness-magi-codex/install-codex-skills.sh` are retired. On a machine
-that ran them, install the native plugins first. The old installer also
-enabled Codex's `hooks` feature; plugin hooks need it too, so confirm it before
-removing anything:
-
-```bash
-codex features list | grep -E '^hooks[[:space:]]'   # expect: true
-codex features enable hooks                          # only if it shows false
-```
+that ran them, install the native plugins first, including the `hooks`
+feature check above (the old installer used to enable it).
 
 Open `/hooks` in a new Codex session and trust the plugin hook definitions.
 Then remove only the old inline hooks (the marker-bounded block, and the

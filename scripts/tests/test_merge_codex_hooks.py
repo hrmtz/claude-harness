@@ -229,11 +229,13 @@ command = "{command}"
         result, _ = MODULE.remove_managed_block(inside)
         self.assertEqual(tomllib.loads(result), tomllib.loads(trust))
 
-    def test_non_ascii_install_root_is_owned(self):
-        original = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
-                    'command = "bash /repos/開発/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
-        cleaned, removed, review = self.remove(original)
-        self.assertEqual((cleaned.strip(), removed, review), ("", 1, []))
+    def test_literal_path_characters_in_install_root_are_owned(self):
+        for root in ("/repos/開発", "/repo/harness,old", "/repo/harness=old"):
+            with self.subTest(root):
+                original = ('[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'
+                            f'command = "bash {root}/plugins/harness-core/hooks/stall_autocontinue.sh"\n')
+                cleaned, removed, review = self.remove(original)
+                self.assertEqual((cleaned.strip(), removed, review), ("", 1, []))
 
     def test_unrelated_empty_event_is_kept(self):
         original = ('[hooks]\nSessionStart = []\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\n'

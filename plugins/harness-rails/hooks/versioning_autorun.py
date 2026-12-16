@@ -79,9 +79,11 @@ def tool_output(payload: dict) -> str:
 # " \trefs/heads/main:refs/heads/main\ta..b". "[up to date]", "[rejected]" and
 # "!" lines change nothing.
 PUSH_TO = re.compile(r"^To (.+?)\s*$", re.MULTILINE)  # a local path may contain spaces
+# A new ref's summary ("[new branch]") may be translated; its "*" flag is not,
+# and only a successful new ref carries it ("!" is rejected, "=" up to date).
 PUSH_UPDATE = re.compile(
-    r"^\s*[ +*]?\s*(?:\[new branch\]|[0-9a-f]{4,}\.\.\.?(?P<new>[0-9a-f]{4,}))"
-    r"\s+(?P<src>\S+)\s+->\s+(?:refs/heads/)?(?P<dst>\S+)\s*(?:\(forced update\))?\s*$",
+    r"^\s*(?:\*\s*\[[^\]\n]+\]|[ +]?\s*[0-9a-f]{4,}\.\.\.?(?P<new>[0-9a-f]{4,}))"
+    r"\s+(?P<src>\S+)\s+->\s+(?:refs/heads/)?(?P<dst>\S+)\s*(?:\([^)\n]*\))?\s*$",  # "(forced update)", maybe translated
     re.MULTILINE,
 )
 PORCELAIN_UPDATE = re.compile(
