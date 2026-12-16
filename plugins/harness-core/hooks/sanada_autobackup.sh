@@ -126,6 +126,13 @@ _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GN
 
 _copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flattened name
     local to="$1" p="$2" flat dest n=1 origin
+    # The map records the full origin, not the path _backup screened: a working
+    # directory whose ancestors look like a credential must not land in it.
+    case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" || return 1 ;; esac
+    if credential_label_has_shape "$origin"; then
+        hook_log "sanada_autobackup" "credential-shaped origin: flattened backup suppressed: $(credential_redact_text "$origin")"
+        return 1
+    fi
     [ -L "$FLAT" ] && return 1
     mkdir -p -- "$FLAT" 2>/dev/null || return 1
     # A sequence number keeps names unique (flattening a/b and a_b would meet);
@@ -134,9 +141,14 @@ _copy_flat() {    # $1 = timeout (s), $2 = path as given; copy to a fresh flatte
     flat=$(printf '%s' "$p" | LC_ALL=C tr -c 'A-Za-z0-9._-' '_' | tail -c 80)
     dest="$FLAT/$n-$flat"
     while [ -e "$dest" ] || [ -L "$dest" ]; do n=$((n + 1)); dest="$FLAT/$n-$flat"; done
-    timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || return 1
-    case "$p" in /*) origin="$p" ;; *) origin="$(pwd -P)/$p" ;; esac
-    printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$BK_DIR/flattened.tsv" 2>/dev/null
+    timeout "$to" cp -a -- "$p" "$dest" 2>/dev/null || { rm -rf -- "$dest"; return 1; }
+    # A copy is only a backup with its map entry: the name alone cannot restore
+    # the path. If the entry cannot be written, drop the copy and report failure.
+    if ! printf '%s\t%s\n' "${dest##*/}" "$origin" >>"$BK_DIR/flattened.tsv" 2>/dev/null; then
+        rm -rf -- "$dest"
+        hook_log "sanada_autobackup" "flattened map not written: copy dropped: $(credential_redact_text "$origin")"
+        return 1
+    fi
     return 0
 }
 
@@ -188,14 +200,14 @@ _backup() {   # $1 = path to snapshot if it exists, named (no glob), size/time-b
     if [ -f "$p" ] && [ ! -L "$p" ]; then
         sz=$(_fsize "$p")                                          # cheap (no tree walk)
         [ "$sz" -gt "$cap" ] && { hook_log "sanada_autobackup" "skip (>cap/remaining): $p"; return 0; }
-        _copy "$TO_FILE" "$p"
+        _copy "$TO_FILE" "$p" || { hook_log "sanada_autobackup" "backup failed: $p"; return 0; }
     elif [ -d "$p" ] && [ ! -L "$p" ]; then
         sz=$(_du_bytes 3 "$p")                                     # bounded walk
         { [ -z "$sz" ] || [ "$sz" -gt "$cap" ]; } && { hook_log "sanada_autobackup" "skip dir (>cap/remaining/slow): $p"; return 0; }
         # inode guard: skip a dir with too many files (codex #35-8: 50MB can hold millions of tiny files)
         nf=$(timeout 2 find "$p" -type f 2>/dev/null | head -n $((MAX_DIR_FILES + 1)) | wc -l)
         [ "$nf" -gt "$MAX_DIR_FILES" ] && { hook_log "sanada_autobackup" "skip dir (>$MAX_DIR_FILES files): $p"; return 0; }
-        _copy "$TO_DIR" "$p"
+        _copy "$TO_DIR" "$p" || { hook_log "sanada_autobackup" "backup failed: $p"; return 0; }
     else
         return 0   # symlink / special: don't follow
     fi

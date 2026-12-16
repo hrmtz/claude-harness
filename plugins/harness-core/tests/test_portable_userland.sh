@@ -9,7 +9,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
 CORE="$ROOT/plugins/harness-core/hooks"
 RAILS="$ROOT/plugins/harness-rails/hooks"
-FIXTURE="$(mktemp -d)"
+FIXTURE="$(mktemp -d)" && [[ -n "$FIXTURE" && -d "$FIXTURE" ]] || {
+    printf 'FAIL cannot create a fixture directory\n' >&2; exit 1; }
 trap 'rm -rf "$FIXTURE"' EXIT
 # Hooks log under $HOME; keep the caller's live hook log out of it.
 export HOME="$FIXTURE/caller-home"
@@ -211,6 +212,21 @@ for order in 'd d/link/f ./flattened.tsv flattened/x' './flattened.tsv flattened
         pass "sanada keeps its map apart from normal copies ('rm -rf $order')"
     fi
 done
+
+# The map records the absolute origin; a credential-shaped ancestor of the
+# working directory (never seen by the relative-path screen) must not reach it.
+shaped="ghp_$(printf 'Z%.0s' $(seq 1 30))"
+mkdir -p "$work/$shaped/cr/d"
+ln -s .. "$work/$shaped/cr/d/link"
+printf 'f\n' >"$work/$shaped/cr/f"
+bk=$(sanada "$work/$shaped/cr" 'rm -rf d d/link/f')
+if grep -rqs "ghp_" "$bk"/auto_*/flattened.tsv 2>/dev/null; then
+    fail "sanada wrote a credential-shaped origin into flattened.tsv"
+elif [[ -n "$(ls -A "$bk"/auto_*/flattened 2>/dev/null)" ]]; then
+    fail "sanada kept a flattened copy without its map entry"
+else
+    pass "sanada screens the absolute origin before the flattened map"
+fi
 
 # A flattened name must fit one path component even behind a 255-byte name.
 long=$(printf 'n%.0s' $(seq 1 255))
