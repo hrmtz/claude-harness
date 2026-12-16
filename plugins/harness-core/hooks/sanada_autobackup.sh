@@ -68,18 +68,34 @@ _du_bytes() {     # $1 = timeout (s), $2 = path; prints bytes, or nothing on err
     fi
 }
 
+_dest_has_symlink() {  # $1 = relative path; 0 if an existing component under BK_DIR is a link
+    local rest="$1" cur="$BK_DIR" comp
+    while [ -n "$rest" ]; do
+        comp="${rest%%/*}"
+        if [ "$comp" = "$rest" ]; then rest=""; else rest="${rest#*/}"; fi
+        [ -z "$comp" ] && continue
+        cur="$cur/$comp"
+        [ -L "$cur" ] && return 0
+        [ -e "$cur" ] || return 1   # nothing below a missing component exists yet
+    done
+    return 1
+}
+
 _copy() {         # $1 = timeout (s), $2 = path; keep the relative layout, as GNU --parents does
-    local to="$1" p="$2" rel parent rc
-    if [ "$_CP_GNU" = 1 ]; then
-        timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null; rc=$?
-    else
-        # BSD cp has no --parents. `..` is already rejected, so $p stays under BK_DIR.
-        # Copy into the parent, not onto $BK_DIR/$p: when an earlier target in this
-        # run already created $BK_DIR/$p, cp would nest the tree one level deeper.
-        # Strip every trailing slash: BSD cp copies the contents of `dir/`, not dir.
-        rc=1; rel="$p"
-        while [ "${rel%/}" != "$rel" ]; do rel="${rel%/}"; done
-        if [ -n "$rel" ]; then
+    local to="$1" p="$2" rel parent rc=1
+    # Strip every trailing slash: BSD cp copies the contents of `dir/`, not dir.
+    rel="$p"
+    while [ "${rel%/}" != "$rel" ]; do rel="${rel%/}"; done
+    # An earlier operand may have copied a symlink into BK_DIR. Creating parents
+    # through it (GNU --parents, or mkdir -p here) would write outside BK_DIR, so
+    # such a target goes to its flattened name directly under BK_DIR.
+    if [ -n "$rel" ] && ! _dest_has_symlink "$rel"; then
+        if [ "$_CP_GNU" = 1 ]; then
+            timeout "$to" cp -a --parents -- "$p" "$BK_DIR/" 2>/dev/null; rc=$?
+        else
+            # BSD cp has no --parents. `..` is already rejected, so $p stays under
+            # BK_DIR. Copy into the parent, not onto $BK_DIR/$p: when an earlier
+            # target already created $BK_DIR/$p, cp would nest the tree deeper.
             parent="$BK_DIR/$(dirname -- "$rel")"
             mkdir -p -- "$parent" 2>/dev/null \
                 && { timeout "$to" cp -a -- "$rel" "$parent/" 2>/dev/null; rc=$?; }

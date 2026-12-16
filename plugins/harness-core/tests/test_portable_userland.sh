@@ -11,6 +11,9 @@ CORE="$ROOT/plugins/harness-core/hooks"
 RAILS="$ROOT/plugins/harness-rails/hooks"
 FIXTURE="$(mktemp -d)"
 trap 'rm -rf "$FIXTURE"' EXIT
+# Hooks log under $HOME; keep the caller's live hook log out of it.
+export HOME="$FIXTURE/caller-home"
+mkdir -p "$HOME"
 
 fails=0
 pass() { printf '  ok   %s\n' "$1"; }
@@ -122,14 +125,22 @@ fi
 
 mkdir -p "$work/linked"
 dd if=/dev/zero of="$work/linked/a" bs=1048576 count=30 2>/dev/null
-ln "$work/linked/a" "$work/linked/b"  # 30 MiB on disk once, 60 MiB once copied
+ln "$work/linked/a" "$work/linked/b"  # one 30 MiB inode, two names
 bk=$(sanada "$work" 'rm -rf linked')
+copied_a=$(find "$bk" -name a 2>/dev/null | head -1)
 if [[ "$(wc -c <"$work/linked/a" | tr -d ' ')" != 31457280 ]]; then
     fail "could not create the hard-linked fixture"
-elif [[ -n "$(find "$bk" -name a 2>/dev/null)" ]]; then
-    fail "sanada copied a hard-linked dir past the 50 MiB cap"
+elif cp --version >/dev/null 2>&1; then
+    # GNU cp -a keeps the link: 30 MiB written, under the cap, so it is copied.
+    if [[ -n "$copied_a" && "$copied_a" -ef "${copied_a%/a}/b" ]]; then
+        pass "sanada (GNU) backs up a hard-linked dir with the link kept"
+    else
+        fail "sanada (GNU) did not back up the hard-linked dir as one inode"
+    fi
+elif [[ -n "$copied_a" ]]; then
+    fail "sanada (BSD) copied a hard-linked dir past the 50 MiB cap"
 else
-    pass "sanada counts each hard link toward the cap"
+    pass "sanada (BSD) counts each hard link toward the cap"
 fi
 rm -rf "$work/linked"
 
@@ -140,6 +151,20 @@ if [[ -f "$(echo "$bk"/auto_*/slashed/sub/f)" ]]; then
     pass "sanada keeps the dir itself for a target with trailing slashes"
 else
     fail "sanada lost the dir level for slashed//: $(cd "$bk" 2>/dev/null && find . -type f | tr '\n' ' ')"
+fi
+
+# A symlink copied by an earlier operand must not redirect a later copy out of
+# BK_DIR (BSD has no --parents; mkdir -p and cp would follow it).
+mkdir -p "$work/esc/d" "$work/esc/outside"
+ln -s ../.. "$work/esc/d/link"
+printf 'x\n' >"$work/esc/outside/x"
+bk=$(sanada "$work/esc" 'rm -rf d d/link/esc/outside/x')
+if [[ -n "$(find "$bk" -name x -not -path "$bk/auto_*" 2>/dev/null)" ]]; then
+    fail "sanada wrote outside BK_DIR through a copied symlink"
+elif [[ -z "$(find "$bk"/auto_* -name '*x' 2>/dev/null)" ]]; then
+    fail "sanada skipped the target behind a copied symlink"
+else
+    pass "sanada keeps a copy behind a copied symlink inside BK_DIR"
 fi
 
 # A host with Homebrew's gtimeout but no `timeout` must still back up: the
