@@ -28,7 +28,7 @@ h_mtime() {
 }
 
 h_timeout() {
-    local saved_traps supervisor status=0
+    local saved_traps supervisor status=0 _h_timeout_signal=
     saved_traps=$(trap -p INT TERM)
     python3 -I -c '
 import math, os, signal, subprocess, sys
@@ -78,11 +78,15 @@ sys.exit(status if status >= 0 else 128 - status)
 ' "$@" <&0 &
     supervisor=$!
     # In `h_timeout ... &`, $! names Bash. Forward signals and wait for cleanup.
-    trap 'kill -TERM "$supervisor" 2>/dev/null || :; wait "$supervisor" || :' TERM
-    trap 'kill -INT "$supervisor" 2>/dev/null || :; wait "$supervisor" || :' INT
+    trap '_h_timeout_signal=TERM; kill -TERM "$supervisor" 2>/dev/null || :; wait "$supervisor" || :' TERM
+    trap '_h_timeout_signal=INT; kill -INT "$supervisor" 2>/dev/null || :; wait "$supervisor" || :' INT
     wait "$supervisor" || status=$?
     trap - INT TERM
     eval "$saved_traps"
+    if [[ -n $_h_timeout_signal ]]; then
+        # $$ still names the parent in a subshell. Bash 3.2 lacks BASHPID.
+        kill -s "$_h_timeout_signal" "$(exec /bin/sh -c 'echo "$PPID"')"
+    fi
     return "$status"
 }
 
