@@ -1,21 +1,25 @@
 #!/bin/bash
-# PostToolUse Bash hook: scan tool output for credential value patterns,
+# PostToolUse hook: scan tool output for credential value patterns,
 # in-place sanitize active jsonl if leak detected.
 # Defense in depth #1: catches silent leaks even if Claude doesn't notice.
 
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/credential_patterns.sh"
 
-# Read stdin once; export for lib.sh functions (Codex compat — avoids double-consume).
+# Shell functions see HOOK_INPUT directly. Exporting a large event breaks exec.
+export -n HOOK_INPUT
 HOOK_INPUT=$(cat)
-export HOOK_INPUT
 
 OUTPUT=$(parse_tool_output)
 [ -z "$OUTPUT" ] && exit 0
 
 JSONL=$(active_jsonl)
 [ -z "$JSONL" ] && exit 0
-export -n HOOK_INPUT  # Never pass raw tool output to detached helpers.
+
+# grep sees one line at a time. Match PEM blocks as serialized in JSONL.
+if [[ "$OUTPUT" == *"PRIVATE KEY-----"* ]]; then
+    OUTPUT+=$'\n'"${OUTPUT//$'\n'/\\n}"
+fi
 
 LEAK_DETECTED=0
 LEAK_SUMMARY=""
@@ -37,21 +41,27 @@ subprocess.Popen(["bash", sys.argv[1]], start_new_session=True,
 ' "$1" || hook_log "credential_value_scrub" "could not launch ${1##*/}"
 }
 
+# Avoid copying a multi-megabyte result once per provider on the common no-hit path.
+printf '%s\n' "$OUTPUT" | grep -qE -f <(printf '%s\n' "${PATTERNS[@]%|*}")
+if [ "$?" -eq 1 ]; then PATTERNS=(); fi
 for entry in "${PATTERNS[@]}"; do
-    pattern="${entry%%|*}"
-    replacement="${entry#*|}"
+    pattern="${entry%|*}"
+    replacement="${entry##*|}"
 
     # Check if output contains this pattern
-    if echo "$OUTPUT" | grep -qE "$pattern"; then
+    if printf '%s\n' "$OUTPUT" | grep -qE -e "$pattern"; then
         # Allow-list check (gh #13 fix): skip ONLY if EVERY match is a placeholder.
         # The old `head -1` check let a single placeholder poison the whole pattern,
         # so a REAL secret co-occurring with a placeholder escaped scrubbing. Now we
         # skip only when there is no non-placeholder (real) match.
-        if ! echo "$OUTPUT" | grep -oE "$pattern" | grep -qvE "$ALLOWLIST_REGEX"; then
+        if ! printf '%s\n' "$OUTPUT" | grep -oE -e "$pattern" | grep -qvE "$ALLOWLIST_REGEX"; then
             continue
         fi
 
-        queue_scrub "s|${pattern}|${replacement}|g" "s|${pattern}|<REDACTED>|g"
+        # A consumed word boundary can be the opening quote of a JSON string.
+        compact='<REDACTED>'
+        [[ "$pattern" == "$WORD_START"* ]] && compact='\1<REDACTED>'
+        queue_scrub "s~${pattern}~${replacement}~g" "s~${pattern}~${compact}~g"
         LEAK_DETECTED=1
         # Log without exposing the value
         prefix=$(echo "$pattern" | head -c 30)
@@ -72,25 +82,31 @@ done
 # ----------------------------------------
 # Part 2: キーワードベース catch-all
 # ----------------------------------------
-# env 形式: KEY=value
-if echo "$OUTPUT" | grep -qE "${KEYWORD_PATTERN}=${VALUE_PATTERN}"; then
-    if echo "$OUTPUT" | grep -oE "${KEYWORD_PATTERN}=${VALUE_PATTERN}" | grep -qvE "$ALLOWLIST_REGEX"; then
-        queue_scrub "s#(${KEYWORD_PATTERN})=(${VALUE_PATTERN})#\1=<REDACTED>#g"
-        LEAK_DETECTED=1
-        LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: keyword=value (env format)"
-        hook_log "credential_value_scrub" "detected keyword=value patterns for $JSONL"
+# A temporary line break keeps these exact references out of the additional
+# rule, even if another assignment on the same JSONL row triggers a rewrite.
+gap=$'\\\n'
+protect="s~((^|[^a-zA-Z0-9_-]|\\\\+[nrt])key:)([[:blank:]]*[a-f0-9]{40})([^a-zA-Z0-9_/+=.:-]|$)~\1${gap}\3\4~g"
+protect+=";s~(=)([[:blank:]]*(process\.env\.[a-zA-Z0-9_]+|tokenizer\.encode))([;(,[:space:]]|$)~\1${gap}\2\4~g"
+for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
+    safe="$ALLOWLIST_REGEX" before="" after=""
+    if [[ "$prefix" == "$SECRET_SUFFIX"* ]]; then
+        safe='placeholder|changeme|example[0-9]+$|YOUR_|dummy|test-token'
+        before="$protect;"
+        after=';s~\n~~g'
     fi
-fi
-
-# Quoted assignments in shell output, YAML, JSON, or nested JSON strings.
-if printf '%s\n' "$OUTPUT" | grep -qE "${QUOTED_VALUE_PREFIX}${VALUE_PATTERN}"; then
-    if printf '%s\n' "$OUTPUT" | grep -oE "${QUOTED_VALUE_PREFIX}${VALUE_PATTERN}" | grep -qvE "$ALLOWLIST_REGEX"; then
-        queue_scrub "s#(${QUOTED_VALUE_PREFIX})${VALUE_PATTERN}#\1<REDACTED>#g"
+    if {
+        if [ -n "$before" ] && [[ "$OUTPUT" == *key:* || "$OUTPUT" == *process.env.* || "$OUTPUT" == *tokenizer.encode* ]]; then
+            printf '%s\n' "$OUTPUT" | sed -E "$protect"
+        else
+            printf '%s\n' "$OUTPUT"
+        fi
+    } | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
+        queue_scrub "${before}s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g${after}"
         LEAK_DETECTED=1
-        LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: quoted assignment"
-        hook_log "credential_value_scrub" "detected quoted assignments for $JSONL"
+        LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: credential assignment"
+        hook_log "credential_value_scrub" "detected credential assignment for $JSONL"
     fi
-fi
+done
 
 if [ "$LEAK_DETECTED" -eq 1 ]; then
     replacements=see-log
@@ -122,8 +138,12 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
     # Source-trust classification (gh #41, shared lib fn). AUTO requires a
     # positively-identified trusted-op (allowlist); untrusted/ambiguous never auto
     # without a human ack — so a denylist-evading external fetch cannot reach auto.
-    CMD_TEXT=$(printf '%s' "$HOOK_INPUT" | jq -r '.tool_input.command // .toolInput.command // empty' 2>/dev/null)
-    LEAK_TRUST=$(classify_leak_trust "$CMD_TEXT")
+    LEAK_TRUST=untrusted
+    case "$(parse_tool_name)" in
+        Bash|run_terminal_command|exec_command|shell_command)
+            CMD_TEXT=$(parse_tool_command_strict)
+            LEAK_TRUST=$(classify_leak_trust "$CMD_TEXT") ;;
+    esac
     AUTOROTATE="$(dirname "$0")/autorotate_leaked_cred.sh"
     if [ -f "$AUTOROTATE" ]; then
         for r in $(printf '%s' "$LEAK_PG_ROLES" | tr ' ' '\n' | sort -u); do

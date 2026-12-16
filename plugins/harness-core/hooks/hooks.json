@@ -170,7 +170,7 @@
         ]
       },
       {
-        "matcher": "Bash|Grep",
+        "matcher": "Bash|Grep|Task|Agent|WebFetch|mcp__.*",
         "hooks": [
           {
             "type": "command",

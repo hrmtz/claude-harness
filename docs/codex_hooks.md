@@ -209,7 +209,7 @@ compatible. Notable Codex-specific points:
 
 | Hook | Event | Codex-specific note |
 |---|---|---|
-| `credential_value_scrub.sh` | PostToolUse / Bash | Uses `transcript_path` from hook JSON to locate the Codex session file under `~/.codex/sessions/`. |
+| `credential_value_scrub.sh` | PostToolUse / Bash, Grep, Task, Agent, WebFetch and MCP | Uses `transcript_path` from hook JSON to locate the Codex session file under `~/.codex/sessions/`. |
 | `credential_scrub.sh` | PostToolUse / Bash and compatible tool events | Sources repo-local `lib.sh`, then uses `transcript_path` rather than Claude project scanning when available. |
 | `formation_suggest.sh` | UserPromptSubmit | Emits JSON `additionalContext` so Codex honors the hint. Active by default; `FORMATION_SUGGEST_MODE=shadow` logs without injecting. |
 | `versioning_autorun.py` | PostToolUse / Bash | After a main-branch `git push`, auto-detects semver bump, tags, and creates a GitHub Release. Docs-only pushes no-op. |

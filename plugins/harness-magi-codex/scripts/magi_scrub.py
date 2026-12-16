@@ -52,8 +52,8 @@ PATTERNS = [
     # DSN userinfo: scheme://user:secret@host (including an empty user) -> keep shape.
     (re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)(?P<user>[^:/@\s]*):(?P<pw>[^@/\s]+)@"),
      lambda m: f"{m.group('scheme')}{m.group('user')}:{REDACTED}@"),
-    # KEY=VALUE secrets. Case-insensitive, and the name may end in _KEY: AWS_SECRET_ACCESS_KEY=,
-    # ANTHROPIC_API_KEY=, and libpq's lowercase conninfo `password=` all have to be caught.
+    # Match names ending in _KEY case-insensitively, including AWS_SECRET_ACCESS_KEY
+    # and ANTHROPIC_API_KEY, as well as libpq's lowercase conninfo `password=`.
     # Anchor on a name that ENDS in a secret word so `--json-schema key=` style flags are unaffected.
     (re.compile(r"(?i)\b(?P<k>[a-z0-9_]*(?:password|passwd|token|secret|api_?key|access_key|_key))"
                 r"\s*=\s*(?:"

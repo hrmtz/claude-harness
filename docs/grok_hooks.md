@@ -241,7 +241,7 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | `pipeline_preflight_gate.sh` | PreToolUse / Bash | blocks via `exit 2` (Grok honors as deny); reason on stderr scrollback |
 | `phase_review_gate.sh` | PreToolUse / Bash | same `exit 2` block path |
 | `long_task_advisor.sh` | PreToolUse / Bash | advisory (Grok may ignore PreToolUse additionalContext) |
-| `credential_value_scrub.sh` | PostToolUse / Bash | `active_jsonl` resolves Grok `chat_history.jsonl` by sessionId |
+| `credential_value_scrub.sh` | PostToolUse / Bash, Grep, Task, Agent, WebFetch and MCP | `active_jsonl` resolves Grok `chat_history.jsonl` by sessionId |
 | `admission_reminder.sh` | UserPromptSubmit | context injection — **Verifier must confirm** Grok honors passive-event stdout |
 
 ---

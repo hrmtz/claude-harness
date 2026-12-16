@@ -1,0 +1,189 @@
+"""Run the #374 catalog against the installed hook layout, without external helpers."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+VALUE = "aB2" * 12
+MASK = "<REDACTED>"
+
+
+class CatalogControls(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        for name in ("credential_value_scrub.sh", "credential_value_scrub.py",
+                     "credential_patterns.sh", "lib.sh"):
+            shutil.copyfile(HOOKS / name, self.home / name)
+        self.path = self.home / "session.jsonl"
+
+    def invoke(self, text, tool="Bash", *, content=False):
+        response = {"content": [{"text": text}]} if content else {"stdout": text}
+        event = {"tool_name": tool, "tool_input": {"command": "pg_dump db"},
+                 "tool_response": response, "transcript_path": str(self.path)}
+        # An assistant echo and a tool result can both contain the value.
+        self.path.write_text(json.dumps({"command": text}) + "\n" + json.dumps(response) + "\n")
+        result = subprocess.run(
+            ["bash", self.home / "credential_value_scrub.sh"], input=json.dumps(event),
+            env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+        self.assertFalse(result.stderr)
+        self.assertNotIn(VALUE, result.stdout)
+        echo, record = map(json.loads, self.path.read_text().splitlines())
+        output = record["content"][0]["text"] if content else record["stdout"]
+        self.assertTrue(echo["command"] == output, "inconsistent rewrite across rows")
+        return result.stdout, output
+
+    def check_cases(self, cases, **kwargs):
+        message, cleaned = self.invoke("\n".join(raw for raw, _ in cases), **kwargs)
+        self.assertIn("sanitized", message)
+        self.assertEqual(len(cleaned.splitlines()), len(cases))
+        for i, ((_, expected), actual) in enumerate(zip(cases, cleaned.splitlines())):
+            with self.subTest(case=i):
+                self.assertTrue(actual == expected, "incorrect redaction")
+
+    def test_provider_markers_and_boundaries(self):
+        prefixes = ("sk-ant-", "sk-or-", "sk-proj-", "sk-", "tskey-auth-", "hf_",
+                    "ghp_", "ghs_", "ghu_", "gho_", "ghr_", "github_pat_",
+                    "sk_live_", "rk_live_", "cfut_", "cfat_", "xoxb-", "xoxp-",
+                    "xoxa-", "xoxs-", "xoxr-", "xoxo-", "xapp-", "xwfp-", "xoxe-",
+                    "xoxe.xoxb-", "xoxe-xoxp-", "xoxe.xapp-")
+        cases = []
+        for prefix in prefixes:
+            marker = "tskey-" if prefix.startswith("tskey-") else prefix
+            cases.append((prefix + VALUE * 2, marker + MASK))
+        for prefix, value in (("AGE-SECRET-KEY-1", "92A" * 18), ("AIza", VALUE[:35]),
+                              ("AKIA", "7M" * 8), ("ASIA", "4R" * 8)):
+            cases.append((prefix + value, prefix + MASK))
+        cases.extend([
+            ("M" + "A" * 23 + "." + "B" * 6 + "." + "c" * 32, MASK),
+            ("12345678:" + "AA" + VALUE[:33], MASK),
+            ("eyJ" + VALUE + "." + VALUE + "." + VALUE, "<REDACTED_JWT>"),
+            ("Authorization: bEaReR " + VALUE, "Authorization: bEaReR " + MASK),
+        ])
+        for host in ("discord.com", "canary.discordapp.com", "ptb.discord.com"):
+            url = "https://" + host + "/api/webhooks/123456789/"
+            cases.append((url + VALUE * 2, url + MASK))
+        for scheme in ("https", "HTTP", "ftp"):
+            url = scheme + "://fixture:"
+            cases.append((url + VALUE + "@host.invalid", url + MASK + "@host.invalid"))
+        for scheme, sep in (("PoStGreSQL", "://"), ("MoNgoDB+Srv", "::")):
+            cases.append((scheme + sep + "fixture:" + VALUE + "@host.invalid",
+                          scheme + sep + MASK + ":" + MASK + "@host.invalid"))
+        self.check_cases(cases, tool="Task", content=True)
+
+    def test_compact_replacements_keep_json_delimiters(self):
+        short = "amqp" + "://u:p@h "
+        message, cleaned = self.invoke("hf_" + VALUE + " " + short * 6)
+        self.assertIn("sanitized", message)
+        self.assertNotIn(VALUE, cleaned)
+        self.assertNotIn(short, cleaned)
+
+    def test_private_key_blocks(self):
+        for kind in ("", "RSA ", "EC ", "DSA ", "OPENSSH ", "ENCRYPTED "):
+            label = kind + "PRIVATE KEY-----"
+            block = "-----BEGIN " + label + "\n" + VALUE * 2 + "\n-----END " + label
+            with self.subTest(kind=kind):
+                message, cleaned = self.invoke("before " + block + " after", "Grep")
+                self.assertIn("sanitized", message)
+                self.assertTrue(cleaned == "before " + MASK + " after")
+
+    def test_labels_cli_and_yaml(self):
+        prefixes = ["export Remote_TOKEN = ", "apiKey=", "clientSecret = ", "KEY = ",
+                    "access_token: ", "password=", "LINE_CHANNEL_SECRET=",
+                    "CHANNEL_ACCESS_TOKEN=", "secrets:\\n  SERVICE_SECRET_TOKEN: ",
+                    "mysql -p", "mysqldump db -p", "mysql\t-p", "clientSecretValue = "]
+        for option in ("--password", "--token", "--api-key"):
+            prefixes.extend("tool " + option + sep for sep in ("=", " ", "\t"))
+        cases = [(prefix + VALUE, prefix + MASK) for prefix in prefixes]
+        cases.extend([
+            ("key: " + "a19b" * 12, "key: " + MASK),
+            ('"apiKey": "' + VALUE + '"', '"apiKey": "' + MASK + '"'),
+            ("token = '" + VALUE + "'", "token = '" + MASK + "'"),
+            ("token=" + VALUE[:16], "token=" + MASK),
+            ("tool --password " + VALUE[:10] + "!@%" + VALUE, "tool --password " + MASK),
+            ("export Remote_TOKEN = " + VALUE + "example-S", "export Remote_TOKEN = " + MASK),
+        ])
+        for tool in ("Bash", "mcp__local__run"):
+            with self.subTest(tool=tool):
+                self.check_cases(cases, tool=tool)
+
+    def test_ordinary_source_and_configuration(self):
+        lines = (
+            "type Props = { password: string; }", "login form: password: assistant",
+            "const apiKey = process.env.OPENAI_API_KEY;", 'token = os.environ["SERVICE_TOKEN"]',
+            "API_TOKEN=" + "$" + "{API_TOKEN:-unset}", "tokenizer_path=/models/llama/tokenizer.json",
+            "secretName: my-app-tls-certificate", "self.secret_manager = SecretManagerClient(project)",
+            "token = tokenizer.encode(sample_text)", "PASSWORD=********", "password=replace_me",
+            'token_type: "bearer_access_refresh"', "password: ENC[" + "AES256_GCM,data:example,iv:example]",
+            "/etc/passwd: root:x:0:0:root:/root:/bin/bash", "input_tokens: " + "9" * 18,
+            "task-" + "abc4" * 12, "secrets:\\n  a_long_settings_field: a public value",
+            "token_count: " + "9" * 22, "tool --auth-token-file /home/service/config.json",
+            "the secret: ordinary words describe how to use it", "key: " + "ab19" * 10,
+            "mysql -p" + VALUE[:15], "tool --password " + VALUE[:15], "token=" + VALUE[:15],
+            "ssh -p" + VALUE, "-----BEGIN " + "RSA PRIVATE KEY-----",
+        )
+        text = "\n".join(lines)
+        message, cleaned = self.invoke(text, "WebFetch")
+        self.assertFalse(message)
+        self.assertTrue(cleaned == text)
+
+    def test_legacy_uppercase_assignments_remain_protected(self):
+        # Dev already treated these two #346 controls as sensitive.
+        self.check_cases([(key + "=" + value, key + "=" + MASK)
+                          for key, value in (("CREDENTIAL_PATH", "/home/service/config.json"),
+                                             ("TOKEN_URL", "https://service.invalid/catalog"))])
+
+    def test_references_next_to_assignments(self):
+        digest = "ab19" * 10
+        references = ("key: " + digest, "const apiKey = process.env.OPENAI_API_KEY;",
+                      "token = tokenizer.encode(sample_text)")
+        cases = [(ref, ref) for ref in references]
+        cases.extend([("api_key: " + digest, "api_key: " + MASK),
+                      ("token=" + VALUE, "token=" + MASK)])
+        self.check_cases(cases)
+        self.check_cases([("api_key: " + digest, "api_key: " + MASK)])
+
+    def test_dense_assignments(self):
+        for fragment in ("secret=", "api_key:"):
+            text = fragment * (1024 * 1024 // len(fragment)) + "\nSERVICE_TOKEN=" + VALUE
+            with self.subTest(fragment=fragment):
+                message, cleaned = self.invoke(text)
+                self.assertIn("sanitized", message)
+                self.assertNotIn(VALUE, cleaned)
+
+    def test_only_shell_metadata_can_authorize_rotation(self):
+        capture = self.home / "trust"
+        (self.home / "autorotate_leaked_cred.sh").write_text(
+            'printf "%s" "$LEAK_TRUST" > "$HOME/trust"\n')
+        for tool, expected in (("Bash", "trusted"), ("WebFetch", "untrusted")):
+            capture.unlink(missing_ok=True)
+            self.invoke("postgres" + "://fixture_role:" + VALUE + "@localhost", tool)
+            for _ in range(100):
+                if capture.exists() and capture.stat().st_size:
+                    break
+                time.sleep(0.02)
+            self.assertEqual(capture.read_text(), expected)
+
+    def test_registration(self):
+        post = json.loads((HOOKS / "hooks.json").read_text())["hooks"]["PostToolUse"]
+        matchers = [group["matcher"] for group in post for hook in group["hooks"]
+                    if "hooks/credential_value_scrub.sh" in hook["command"]]
+        self.assertEqual(len(matchers), 1)
+        for tool in ("Bash", "Grep", "Task", "Agent", "WebFetch", "mcp__local__read"):
+            self.assertIsNotNone(re.fullmatch(matchers[0], tool), tool)
+        for tool in ("Edit", "Write", "Read"):
+            self.assertIsNone(re.fullmatch(matchers[0], tool), tool)
+
+
+if __name__ == "__main__":
+    unittest.main()

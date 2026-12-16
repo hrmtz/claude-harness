@@ -22,18 +22,22 @@ After adding it to an already running server, detach and reattach once if the
 current client was created before the feature was declared. In WezTerm, the
 configured mouse modifier may still be required when opening a link.
 
-### 1. `credential_value_scrub.sh` — PostToolUse / Bash
+### 1. `credential_value_scrub.sh` — PostToolUse
 
-Scans every Bash tool output for credential value patterns. If matched, **sanitizes the active session jsonl in-place** with `sed -i` (replacing the value with `<REDACTED>`) and emits a warning to Claude.
+Scans output from Bash, Grep, Task, Agent, WebFetch and MCP tools. Direct Read,
+Edit and Write stay outside this matcher because ordinary source and test
+fixtures can resemble credentials. The separate manifest scrubber still checks
+those events for known values.
 
-**Pattern catalog** (extend in the script):
+On a match, the hook warns the user and applies the matching rules across the
+active JSONL transcript, including earlier echoes. The writer preserves the
+inode and row lengths and rechecks appended data. Only shell tools can supply
+a trusted command for automatic rotation.
 
-- `sk-ant-*`, `sk-or-*`, `sk_live_*` — Anthropic / OpenRouter / Stripe
-- `tskey-*` — Tailscale auth keys
-- `AKIA[0-9A-Z]{16}` — AWS access keys
-- `eyJ...` — JWT (Turso etc.)
-- `gh[ps]_*` — GitHub tokens
-- `POSTGRES_PASSWORD=`, `PGPASSWORD=`, `ANTHROPIC_API_KEY=`, `OPENAI_API_KEY=`, `GEMINI_API_KEY=`, `CF_API_TOKEN=` — common env-var-shaped leaks
+The shared catalog in `credential_patterns.sh` covers provider tokens, bearer
+headers, URL passwords, private key blocks and assignments. The assignment
+rules require at least 16 characters and cover quoted values, spaces around
+`=`, camelCase labels, `--password`, `--token`, `--api-key` and MySQL's `-p`.
 
 Allowlist filters out placeholders (`<REDACTED>`, `placeholder`, `example`, `changeme`, `<your-key>`, `YOUR_*`).
 
@@ -192,7 +196,7 @@ If you don't want to use the plugin marketplace, add to `~/.claude/settings.json
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/bash_command_guard.sh", "timeout": 5 }]
     }],
     "PostToolUse": [{
-      "matcher": "Bash",
+      "matcher": "Bash|Grep|Task|Agent|WebFetch|mcp__.*",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/credential_value_scrub.sh", "timeout": 10 }]
     }],
     "UserPromptSubmit": [{
@@ -202,7 +206,9 @@ If you don't want to use the plugin marketplace, add to `~/.claude/settings.json
 }
 ```
 
-Then copy the four scripts (`lib.sh`, `credential_value_scrub.sh`, `bash_command_guard.sh`, `admission_reminder.sh`) into `~/.claude/hooks/`.
+Copy `lib.sh`, `credential_patterns.sh`, `credential_value_scrub.sh`,
+`credential_value_scrub.py`, `credential_file_read_guard.sh`,
+`bash_command_guard.sh` and `admission_reminder.sh` into `~/.claude/hooks/`.
 
 ## Dependencies
 
@@ -234,7 +240,7 @@ This means earlier blocks may be missing. It does not arm quarantine.
 
 ## Customization
 
-- **Add a credential pattern**: edit the `PATTERNS` array in `credential_patterns.sh`, format `'<regex>|<replacement>'`
+- **Add a credential pattern** by editing `PATTERNS` in `credential_patterns.sh`. The last `|` separates the POSIX ERE from the replacement. Reserve `~` for the sed delimiter.
 - **Add a block rule**: edit `bash_command_guard.sh` `PATTERNS_REASONS` array, format `'<regex>:::<explanation>'`
 - **Add an admission keyword**: edit `admission_reminder.sh` `REMINDERS` dict, format `['<regex>']='<reminder text>'`
 - **Include memory mtimes in temporal grounding**: set `HARNESS_TEMPORAL_MEMORY_DIR=/path/to/memory`.

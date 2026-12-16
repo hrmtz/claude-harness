@@ -242,7 +242,11 @@ def merge_config(
     # same hook under the old matcher and must be migrated, not duplicated.
     for hook in expected:
         matcher = hook.get("matcher")
-        if isinstance(matcher, str) and "Grep" in matcher.split("|"):
+        if (hook.get("event") == "PostToolUse"
+                and owned_path(str(hook["command"])) == "harness-core/hooks/credential_value_scrub.sh"):
+            for legacy in ("Bash", "Bash|Grep"):
+                owned.add(identity({**hook, "matcher": legacy}))
+        elif isinstance(matcher, str) and "Grep" in matcher.split("|"):
             legacy = "|".join(m for m in matcher.split("|") if m != "Grep")
             owned.add(identity({**hook, "matcher": legacy}))
     if begin is None:

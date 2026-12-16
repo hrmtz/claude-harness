@@ -38,6 +38,7 @@ on:
       - "plugins/harness-core/hooks/credential_patterns.sh"
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
+      - "plugins/harness-core/tests/test_value_scrub_catalog.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -90,6 +91,8 @@ on:
       - "install-codex-hooks.sh"
       - "install-grok-hooks.sh"
       - "install-kimi-hooks.sh"
+      - "scripts/lib/render_kimi_hooks.py"
+      - "scripts/tests/test_render_kimi_hooks.py"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -137,6 +140,7 @@ on:
       - "plugins/harness-core/hooks/credential_patterns.sh"
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
+      - "plugins/harness-core/tests/test_value_scrub_catalog.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -189,6 +193,8 @@ on:
       - "install-codex-hooks.sh"
       - "install-grok-hooks.sh"
       - "install-kimi-hooks.sh"
+      - "scripts/lib/render_kimi_hooks.py"
+      - "scripts/tests/test_render_kimi_hooks.py"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -255,6 +261,7 @@ jobs:
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
           bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
           python3 scripts/tests/test_cross_cli_canonical_root.py
+          python3 scripts/tests/test_render_kimi_hooks.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
@@ -269,7 +276,9 @@ jobs:
       - name: Test Bash command guard
         run: bash plugins/harness-core/tests/test_credential_guard.sh
       - name: Test credential assignment detection and JSONL redaction
-        run: python3 plugins/harness-core/tests/test_credential_assignments.py
+        run: |
+          python3 plugins/harness-core/tests/test_credential_assignments.py
+          python3 plugins/harness-core/tests/test_value_scrub_catalog.py
       - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
       - name: Test concurrent JSONL appends and detached leak handling

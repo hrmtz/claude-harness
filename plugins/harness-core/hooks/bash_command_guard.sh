@@ -1187,7 +1187,7 @@ for toks in segments:
                 print(t.split("=", 1)[1])
 PY
 )
-if printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%%|*}") | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"; then
+if printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%|*}") | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"; then
     VIOLATION_FOUND=1
     VIOLATION_MSGS="${VIOLATION_MSGS}- credential 値の形をした文字列が command 引数か本文ファイルに入っている。本文は伏字 (<REDACTED>) にし、値は sops exec-env で env 経由に\n"
     hook_log "bash_command_guard" "matched credential value shape in raw command or body file (#361)"

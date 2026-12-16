@@ -99,6 +99,18 @@ class RenderKimiHooksTest(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual(MODULE.verify_config(new, expected), [])
 
+    def test_migrates_both_previous_value_scrub_matchers(self) -> None:
+        expected = [entry for entry in MODULE.entries(ROOT / "plugins/cross_cli_hooks.json", ROOT)
+                    if str(entry["command"]).endswith("/credential_value_scrub.sh")]
+        self.assertEqual(len(expected), 1)
+        command = str(expected[0]["command"])
+        old = "".join(self.table(command, event="PostToolUse", matcher=matcher, timeout=10)
+                      for matcher in ("Bash", "Bash|Grep"))
+        new, removed = MODULE.merge_config(old, expected)
+        self.assertEqual(removed, 2)
+        self.assertEqual(MODULE.verify_config(new, expected), [])
+        self.assertEqual(MODULE.merge_config(new, expected), (new, 0))
+
     def test_full_file_duplicate_is_drift(self) -> None:
         duplicate = self.table(
             "bash /old-worktree/plugins/harness-core/hooks/"
