@@ -10,6 +10,36 @@
 #                   wrapper, drop "Review CLAUDE.md..." trail, each pattern's
 #                   reason now states the alternative action only.
 
+# #386: the hook is killed at 5s and a killed hook lets the tool run. Run the
+# guard as a child in its own process group under a bash-only watchdog: if it
+# has not finished within 4s, kill the whole group and refuse. The per-step
+# deadlines below (guard_timeout) stay as the finer bound.
+if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
+    set -m
+    BASH_COMMAND_GUARD_INNER=$$ "$BASH" "$0" "$@" <&0 &
+    _guard_run=$!
+    set +m
+    (
+        trap 'kill -KILL "$_guard_sleeper" 2>/dev/null; exit 0' TERM
+        sleep 4 &
+        _guard_sleeper=$!
+        wait "$_guard_sleeper"
+        kill -KILL -- "-$_guard_run" "$_guard_run"
+    ) >/dev/null 2>&1 &
+    _guard_watcher=$!
+    wait "$_guard_run" 2>/dev/null   # no "Killed" job notice on stderr
+    _guard_rc=$?
+    # A watcher already gone either fired or never started its timer.
+    if ! kill -TERM "$_guard_watcher" 2>/dev/null; then
+        wait "$_guard_watcher" 2>/dev/null
+        kill -KILL -- "-$_guard_run" 2>/dev/null
+        printf '%s\n' "bash command guard run timed out or its watchdog could not start; refusing tool execution" >&2
+        exit 2
+    fi
+    wait "$_guard_watcher" 2>/dev/null
+    exit "$_guard_rc"
+fi
+
 GUARD_HOOKS="$(dirname "$0")"
 if ! source "$GUARD_HOOKS/lib.sh"; then
     printf '%s\n' "bash command guard helper load failed; refusing tool execution" >&2

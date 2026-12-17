@@ -71,15 +71,24 @@ class GuardScannerFailClosed(unittest.TestCase):
             return subprocess.CompletedProcess(proc.args, proc.returncode, out.read(), err.read())
 
     def assert_no_strays(self):
-        # The watchdog must not leave its sleeper (or a killed step) behind.
+        # The watchdogs must not leave a sleeper or a killed step behind. The
+        # guard runs its body in a separate process group, so look by session
+        # (the test started one per run); ps cannot show sessions on macOS.
         for _ in range(5):  # a killed process is gone within ms; a sleeper lasts seconds
-            ps = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,comm="],
+            ps = subprocess.run(["ps", "-A", "-o", "pid=,comm="],
                                 capture_output=True, text=True, check=True).stdout
-            left = [l for l in ps.splitlines() if l.split()[0] == str(self.last_pgid)]
+            left = []
+            for line in ps.splitlines():
+                pid = int(line.split()[0])
+                try:
+                    if os.getsid(pid) == self.last_pgid:
+                        left.append(line.strip())
+                except OSError:
+                    pass
             if not left:
                 return
             time.sleep(0.05)
-        self.fail(f"processes left in the guard's group: {left}")
+        self.fail(f"processes left in the guard's session: {left}")
 
     def assert_allowed(self, command, cwd=None):
         r = self.run_guard(command, cwd)
@@ -159,6 +168,36 @@ exec "{BASH}" "$@"''')
                 self.assertLess(time.monotonic() - start, 4.5)
                 self.assert_no_strays()
 
+    def test_pattern_grep_hang(self):
+        # guard_match's grep -qE has no step deadline; the overall one catches it.
+        real_grep = shutil.which("grep")
+        write_exe(self.shim / "grep", f'case "$1" in -qE) exec sleep 30 ;; esac\nexec "{real_grep}" "$@"')
+        start = time.monotonic()
+        r = self.run_guard("ls")
+        self.assertEqual(r.returncode, 2, (r.stdout[-200:], r.stderr[-200:]))
+        self.assertIn("run timed out", r.stderr)
+        self.assertNotIn("Killed", r.stderr)
+        self.assertLess(time.monotonic() - start, 4.8)
+        self.assert_no_strays()
+
+    def test_any_helper_hang(self):
+        # Every external tool the guard runs; any of them hanging must refuse
+        # before the 5s hook kill and leave nothing behind.
+        # date only runs in hook_log, which only runs when a rule matches.
+        denied = "cat ." + "env"
+        for tool in ("dirname", "head", "wc", "jq", "perl", "sed", "grep", "date"):
+            if not shutil.which(tool):
+                continue
+            with self.subTest(tool=tool):
+                write_exe(self.shim / tool, "exec sleep 30")
+                start = time.monotonic()
+                r = self.run_guard(denied if tool == "date" else "ls")
+                self.assertEqual(r.returncode, 2, (tool, r.stdout[-200:], r.stderr[-200:]))
+                self.assertIn("refusing tool execution", r.stderr)
+                self.assertLess(time.monotonic() - start, 4.8)
+                self.assert_no_strays()
+                (self.shim / tool).unlink()
+
     def test_watchdog_leaves_nothing_running(self):
         # Fast steps (the common case) must take their sleeper down too.
         for command in ("ls", "pgrep -f worker_a", "cat <<'EOF'\nhi\nEOF"):
@@ -171,7 +210,10 @@ exec "{BASH}" "$@"''')
         write_exe(self.shim / "sleep", "exit 127")
         for command in ("ls", "pgrep -f worker_a"):
             with self.subTest(command=command):
-                self.assert_refused(command, "watchdog setup")
+                # The overall watchdog's sleep fails first; either refusal is correct.
+                r = self.run_guard(command)
+                self.assertEqual(r.returncode, 2, (r.stdout[-200:], r.stderr[-200:]))
+                self.assertIn("refusing tool execution", r.stderr)
                 self.assert_no_strays()
 
     def test_scanners_share_one_deadline(self):
@@ -187,7 +229,9 @@ printf '%s\\n' "$script" | exec "$REAL" "$@"''')
         start = time.monotonic()
         r = self.run_guard("ls")
         self.assertEqual(r.returncode, 2, (r.stdout[-300:], r.stderr[-300:]))
-        self.assertIn("scan failed; refusing tool execution", r.stderr)
+        # A step that outlives its kill (the shim's own sleep) is caught by the
+        # overall deadline instead; either refusal is correct.
+        self.assertIn("refusing tool execution", r.stderr)
         self.assertLess(time.monotonic() - start, 4.5)
         self.assert_no_strays()
 
