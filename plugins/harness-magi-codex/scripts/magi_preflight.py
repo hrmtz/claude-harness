@@ -140,6 +140,9 @@ def review_prompt(
         raise UnsafeInput(f"unknown reviewer persona: {persona}")
     identity = identity or brief_identity(brief)
     identity_json = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    # Reviewers cited one past the last line when counting the raw text themselves (the
+    # opening delimiter or a trailing blank line), so every line carries its number.
+    numbered = brief.raw.splitlines(keepends=True)
     prefix = (
         f"REVIEWER: {persona}\n"
         f"LANE: {LANES[persona]}\n"
@@ -153,12 +156,20 @@ def review_prompt(
         "For each evidence item, select exact supporting brief line ranges. The trusted runner "
         "replaces the supplied 64-hex sha256 placeholder with the exact line-slice digest; "
         "do not treat BRIEF_SHA256 as a line-slice digest.\n"
-        "Sibling staged files are hidden by a private mount/PID namespace. "
+        "Sibling staged files are hidden by a per-reviewer sandbox. "
         "Read-only; do not read credential files.\n"
         f"BRIEF_IDENTITY_JSON: {identity_json}\n"
-        "BRIEF:\n---\n"
+        f"BRIEF ({len(numbered)} lines; each line is shown as 'N| text'. Cite brief line "
+        f"ranges with those numbers, 1-{len(numbered)}; the 'N| ' prefix and the --- "
+        "delimiters are not brief content):\n---\n"
     ).encode("utf-8")
-    return prefix + brief.raw + b"\n---\n"
+    body = b"".join(
+        f"{number}| ".encode("utf-8") + line
+        for number, line in enumerate(numbered, start=1)
+    )
+    if not body.endswith(b"\n"):
+        body += b"\n"
+    return prefix + body + b"---\n"
 
 
 def assert_unchanged(stable: StableFile) -> None:

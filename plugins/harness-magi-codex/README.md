@@ -97,11 +97,14 @@ used it, run `uninstall-codex-skills.sh` after installing the native plugin. It
 removes only symlinks into this plugin and copies carrying the harness ownership
 marker, and refuses any foreign skill path.
 
-Requires `codex`, `flock`, `bubblewrap`, Python 3 with `jsonschema`, and the
-selected reviewer CLI (`claude` or `grok`). Magi pre-flight uses a private
-mount/PID namespace per reviewer to hide sibling staging artifacts (Codex's
-state directory remains available to the CLI) and fails closed if `bubblewrap`
-is absent.
+Requires `codex`, `flock`, Python 3 with `jsonschema`, the selected reviewer
+CLI (`claude` or `grok`), and a reviewer isolation backend for Magi pre-flight:
+`bubblewrap` on Linux, or the built-in `sandbox-exec` (Seatbelt) on macOS. Each
+reviewer runs in its own sandbox that hides sibling staging artifacts, keeps the
+filesystem read-only apart from Codex's state directory and its private runtime,
+and cannot inspect or signal processes outside its sandbox (Linux: private
+mount/PID namespace; macOS: `scripts/magi_preflight_reviewer.sb`). Pre-flight
+fails closed if the backend is absent or the platform has none.
 A missing selected CLI fails closed (exit `2`). There is no automatic provider
 fallback: the caller must explicitly choose Grok so provenance and routing
 remain auditable.

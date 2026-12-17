@@ -45,10 +45,33 @@ command -v flock >/dev/null 2>&1 || {
     echo "preflight: flock utility not found" >&2
     exit 1
 }
-command -v bwrap >/dev/null 2>&1 || {
-    echo "preflight: bubblewrap is required for reviewer isolation" >&2
-    exit 1
-}
+# Reviewer isolation backend. Never run reviewers unisolated: an unsupported platform or a
+# missing backend fails closed before any model spend.
+SEATBELT_PROFILE="$SELF_DIR/magi_preflight_reviewer.sb"
+case "$(uname -s)" in
+    Linux)
+        command -v bwrap >/dev/null 2>&1 || {
+            echo "preflight: bubblewrap is required for reviewer isolation" >&2
+            exit 1
+        }
+        ISOLATION=bwrap
+        ;;
+    Darwin)
+        command -v sandbox-exec >/dev/null 2>&1 || {
+            echo "preflight: sandbox-exec (Seatbelt) is required for reviewer isolation on macOS" >&2
+            exit 1
+        }
+        [ -f "$SEATBELT_PROFILE" ] || {
+            echo "preflight: Seatbelt profile missing: $SEATBELT_PROFILE" >&2
+            exit 1
+        }
+        ISOLATION=seatbelt
+        ;;
+    *)
+        echo "preflight: no reviewer isolation backend for $(uname -s) (need Linux bubblewrap or macOS Seatbelt)" >&2
+        exit 1
+        ;;
+esac
 TIMEOUT_S="${MAGI_PREFLIGHT_TIMEOUT_S:-900}"
 case "$TIMEOUT_S" in
     ''|*[!0-9]*) echo "preflight: MAGI_PREFLIGHT_TIMEOUT_S must be an integer" >&2; exit 64 ;;
@@ -83,8 +106,11 @@ flock -n 9 || { echo "preflight: another run owns $OUT_DIR" >&2; exit 3; }
 STAGE="$(mktemp -d "$OUT_DIR/.preflight-stage.XXXXXX")"
 SNAPSHOT="$STAGE/brief.snapshot"
 
-mapfile -t BRIEF_FIELDS < <(
-    PYTHONDONTWRITEBYTECODE=1 python3 - "$SELF_DIR" "$BRIEF" "$SNAPSHOT" <<'PY'
+# Bash 3.2 (macOS /bin/bash) has no mapfile and mis-parses heredocs inside process
+# substitutions, so the identity fields go through a staged file.
+BRIEF_FIELDS_FILE="$STAGE/brief.fields"
+PYTHONDONTWRITEBYTECODE=1 python3 - "$SELF_DIR" "$BRIEF" "$SNAPSHOT" > "$BRIEF_FIELDS_FILE" <<'PY' \
+    || { rm -rf -- "$STAGE"; echo "preflight: unsafe or invalid brief" >&2; exit 2; }
 import json
 import os
 import pathlib
@@ -111,7 +137,11 @@ print(identity["artifact_id"])
 print(identity["sha256"])
 print(json.dumps(identity, sort_keys=True, separators=(",", ":")))
 PY
-) || { rm -rf -- "$STAGE"; echo "preflight: unsafe or invalid brief" >&2; exit 2; }
+BRIEF_FIELDS=()
+while IFS= read -r field_line || [ -n "$field_line" ]; do
+    BRIEF_FIELDS+=("$field_line")
+done < "$BRIEF_FIELDS_FILE"
+rm -f -- "$BRIEF_FIELDS_FILE"
 [ "${#BRIEF_FIELDS[@]}" -eq 4 ] || { echo "preflight: brief identity failed" >&2; exit 2; }
 BRIEF="${BRIEF_FIELDS[0]}"
 BRIEF_ID="${BRIEF_FIELDS[1]}"
@@ -119,6 +149,8 @@ BRIEF_SHA="${BRIEF_FIELDS[2]}"
 BRIEF_JSON="${BRIEF_FIELDS[3]}"
 
 PERSONAS=(MELCHIOR BALTHASAR CASPAR)
+# Lowercase stems: Bash 3.2 has no case-conversion expansion.
+PERSONA_STEMS=(melchior balthasar caspar)
 FINAL_MANIFEST="$OUT_DIR/preflight-run.json"
 FAILURE_DIAGNOSTIC="$OUT_DIR/preflight-failure.json"
 FINAL_OUTPUTS=(
@@ -163,10 +195,10 @@ trap 'exit 143' TERM
 # Construct every prompt and FIFO before any provider starts.
 for index in 0 1 2; do
     persona="${PERSONAS[$index]}"
-    prompt="$STAGE/${persona,,}.prompt"
-    fifo="$STAGE/${persona,,}.raw.fifo"
-    safe="$STAGE/${persona,,}.json"
-    runtime="$STAGE/${persona,,}.runtime"
+    prompt="$STAGE/${PERSONA_STEMS[$index]}.prompt"
+    fifo="$STAGE/${PERSONA_STEMS[$index]}.raw.fifo"
+    safe="$STAGE/${PERSONA_STEMS[$index]}.json"
+    runtime="$STAGE/${PERSONA_STEMS[$index]}.runtime"
     PROMPTS+=("$prompt")
     SAFE_OUTPUTS+=("$safe")
     RUNTIMES+=("$runtime")
@@ -188,9 +220,11 @@ done
 
 # Keep each FIFO open in the parent. Providers can start without a reader and cannot deadlock
 # before all three isolated processes exist.
+# Fixed descriptors 20-22: Bash 3.2 has no automatic {fd} allocation.
 for index in 0 1 2; do
-    fifo="$STAGE/${PERSONAS[$index],,}.raw.fifo"
-    exec {fd}<>"$fifo"
+    fifo="$STAGE/${PERSONA_STEMS[$index]}.raw.fifo"
+    fd=$((20 + index))
+    eval "exec ${fd}<>\"\$fifo\""
     FIFO_FDS+=("$fd")
 done
 
@@ -199,31 +233,41 @@ done
 # shared staging directory is hidden and only its own immutable prompt and FIFO are rebound.
 for index in 0 1 2; do
     prompt="${PROMPTS[$index]}"
-    fifo="$STAGE/${PERSONAS[$index],,}.raw.fifo"
+    fifo="$STAGE/${PERSONA_STEMS[$index]}.raw.fifo"
     runtime="${RUNTIMES[$index]}"
     (
         exec 9>&-
         for inherited_fd in "${FIFO_FDS[@]}"; do eval "exec ${inherited_fd}>&-"; done
-        exec bwrap --die-with-parent --unshare-pid --ro-bind / / \
-            --proc /proc --dev-bind /dev /dev --bind "$CODEX_STATE" "$CODEX_STATE" \
-            --tmpfs "$STAGE" \
-            --bind "$runtime" "$runtime" \
-            --ro-bind "$prompt" "$prompt" --bind "$fifo" "$fifo" \
-            -- timeout --signal=TERM --kill-after=2s "$TIMEOUT_S" \
-            env -u TMUX_PANE TMPDIR="$runtime/tmp" \
-            codex exec --ignore-user-config --ignore-rules \
-            --skip-git-repo-check -s read-only --ephemeral \
-            -m "$CODEX_MODEL" \
-            -c "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\"" \
-            -C "$TARGET_ROOT" --output-schema "$SCHEMA" -o "$fifo" - < "$prompt" \
-            >/dev/null 2>&1
+        provider=(
+            timeout --signal=TERM --kill-after=2s "$TIMEOUT_S"
+            env -u TMUX_PANE TMPDIR="$runtime/tmp"
+            codex exec --ignore-user-config --ignore-rules
+            --skip-git-repo-check -s read-only --ephemeral
+            -m "$CODEX_MODEL"
+            -c "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\""
+            -C "$TARGET_ROOT" --output-schema "$SCHEMA" -o "$fifo" -
+        )
+        if [ "$ISOLATION" = bwrap ]; then
+            exec bwrap --die-with-parent --unshare-pid --ro-bind / / \
+                --proc /proc --dev-bind /dev /dev --bind "$CODEX_STATE" "$CODEX_STATE" \
+                --tmpfs "$STAGE" \
+                --bind "$runtime" "$runtime" \
+                --ro-bind "$prompt" "$prompt" --bind "$fifo" "$fifo" \
+                -- "${provider[@]}" < "$prompt" >/dev/null 2>&1
+        fi
+        # macOS: one Seatbelt instance per reviewer (magi_preflight_reviewer.sb). There is no
+        # --die-with-parent; the EXIT trap and the provider timeout bound orphans.
+        exec sandbox-exec -f "$SEATBELT_PROFILE" \
+            -D STAGE="$STAGE" -D CODEX_STATE="$CODEX_STATE" -D RUNTIME="$runtime" \
+            -D PROMPT="$prompt" -D FIFO="$fifo" \
+            "${provider[@]}" < "$prompt" >/dev/null 2>&1
     ) &
     PIDS+=("$!")
 done
 
 # Only after all three providers have started do scrubbers collect their isolated outputs.
 for index in 0 1 2; do
-    fifo="$STAGE/${PERSONAS[$index],,}.raw.fifo"
+    fifo="$STAGE/${PERSONA_STEMS[$index]}.raw.fifo"
     safe="${SAFE_OUTPUTS[$index]}"
     (
         exec 9>&-
