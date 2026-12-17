@@ -5,6 +5,7 @@
 # may use \1 back-references and must keep a <REDACTED...> marker.
 # Missing a credential leaks a secret (hard fail). Matching ordinary text is a
 # false positive (scored). Shorter catalogs score slightly better.
+# PATTERNS is read with ast.literal_eval: string literals only, no code.
 # EVOLVE-BLOCK-START
 PATTERNS = [
     'sk-ant-[a-zA-Z0-9_-]{20,}|sk-ant-<REDACTED>',

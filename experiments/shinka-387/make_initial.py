@@ -15,6 +15,7 @@ HEADER = '''# Credential-shape catalog for transcript redaction (claude-harness 
 # may use \\1 back-references and must keep a <REDACTED...> marker.
 # Missing a credential leaks a secret (hard fail). Matching ordinary text is a
 # false positive (scored). Shorter catalogs score slightly better.
+# PATTERNS is read with ast.literal_eval: string literals only, no code.
 '''
 
 

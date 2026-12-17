@@ -27,6 +27,9 @@ from AI-agent transcripts and to refuse plaintext backups. Each entry is
 'ERE|replacement'. The ERE runs under POSIX `grep -E` / `sed -E` on both GNU and
 BSD/macOS, so do not use \\w \\s \\d \\b or lookarounds; use bracket expressions
 and [[:space:]]. Never use '~'. Keep a <REDACTED...> marker in every replacement.
+PATTERNS must stay a plain list of string literals: the evaluator reads it with
+ast.literal_eval and never runs code, so no variables, f-strings, concatenation,
+comprehensions or *unpacking (any of these scores 0).
 
 Objective, in strict order:
 1. Zero false negatives: every known credential shape must still be detected and
