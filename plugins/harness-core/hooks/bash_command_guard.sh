@@ -14,19 +14,24 @@
 # guard as a child in its own process group under a bash-only watchdog: if it
 # has not finished within 4s, kill the whole group and refuse. The per-step
 # deadlines below (guard_timeout) stay as the finer bound.
+# Timers call /bin/sleep by absolute path: a broken or hanging `sleep` on PATH
+# must not disarm them. Out of scope: an attacker who can replace /bin or the
+# bash binary already owns the host.
+# The watcher gets its own process group too, so killing the hook (the outer
+# group) cannot take the watcher down and leave a hung body running.
 if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     set -m
     BASH_COMMAND_GUARD_INNER=$$ "$BASH" "$0" "$@" <&0 &
     _guard_run=$!
-    set +m
     (
         trap 'kill -KILL "$_guard_sleeper" 2>/dev/null; exit 0' TERM
-        sleep 4 &
+        /bin/sleep 4 &
         _guard_sleeper=$!
         wait "$_guard_sleeper"
         kill -KILL -- "-$_guard_run" "$_guard_run"
     ) >/dev/null 2>&1 &
     _guard_watcher=$!
+    set +m
     wait "$_guard_run" 2>/dev/null   # no "Killed" job notice on stderr
     _guard_rc=$?
     # A watcher already gone either fired or never started its timer.
@@ -76,7 +81,7 @@ guard_timeout() {
     step=$!
     (
         trap 'kill -KILL "$sleeper" 2>/dev/null; exit 0' TERM
-        sleep "$left" &
+        /bin/sleep "$left" &
         sleeper=$!
         wait "$sleeper"
         kill -KILL "$step"
@@ -93,7 +98,7 @@ guard_timeout() {
     return "$rc"
 }
 # A watcher whose sleep fails could lose the race to a fast step; check once.
-sleep 0 >/dev/null 2>&1 || guard_scan_failed "watchdog setup"
+/bin/sleep 0 >/dev/null 2>&1 || guard_scan_failed "watchdog setup"
 # Embedded scanners print this as their last stdout line when they ran to the end.
 GUARD_SCAN_OK=__bash_command_guard_scan_ok__
 GUARD_SCAN_TAIL=$'\n'"$GUARD_SCAN_OK"

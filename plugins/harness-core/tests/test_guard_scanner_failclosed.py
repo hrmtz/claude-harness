@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -69,6 +70,18 @@ class GuardScannerFailClosed(unittest.TestCase):
             out.seek(0)
             err.seek(0)
             return subprocess.CompletedProcess(proc.args, proc.returncode, out.read(), err.read())
+
+    @staticmethod
+    def session_pids(sid):
+        ps = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True, check=True).stdout
+        found = []
+        for line in ps.split():
+            try:
+                if os.getsid(int(line)) == sid:
+                    found.append(int(line))
+            except OSError:
+                pass
+        return found
 
     def assert_no_strays(self):
         # The watchdogs must not leave a sleeper or a killed step behind. The
@@ -214,16 +227,47 @@ exec "{BASH}" "$@"''')
                 self.assert_allowed(command)
                 self.assert_no_strays()
 
-    def test_watchdog_without_sleep_refuses(self):
-        # The watcher cannot time anything: fail closed, not unbounded.
-        write_exe(self.shim / "sleep", "exit 127")
-        for command in ("ls", "pgrep -f worker_a"):
-            with self.subTest(command=command):
-                # The overall watchdog's sleep fails first; either refusal is correct.
-                r = self.run_guard(command)
-                self.assertEqual(r.returncode, 2, (r.stdout[-200:], r.stderr[-200:]))
-                self.assertIn("refusing tool execution", r.stderr)
+    def test_path_sleep_cannot_disarm_the_timers(self):
+        # Timers use /bin/sleep: a failing or hanging sleep on PATH changes
+        # nothing. (Replacing /bin itself is out of scope.)
+        marker, (scanner, command) = next(iter(PY_SCANNERS.items()))
+        for body in ("exit 127", "exec /bin/sleep 30"):
+            with self.subTest(sleep=body):
+                write_exe(self.shim / "sleep", body)
+                start = time.monotonic()
+                self.assert_allowed(command)
+                self.assertLess(time.monotonic() - start, 2)
                 self.assert_no_strays()
+                self.break_python(marker, "hang")
+                start = time.monotonic()
+                self.assert_refused(command, scanner)
+                self.assertLess(time.monotonic() - start, 4.5)
+                self.assert_no_strays()
+                (self.shim / "python3").unlink()
+
+    def test_killed_hook_leaves_no_body(self):
+        # The hook runner kills the outer group; the body runs in another
+        # group and must still be gone by the deadline.
+        real_grep = shutil.which("grep")
+        write_exe(self.shim / "grep", f'case "$1" in -qE) exec sleep 30 ;; esac\nexec "{real_grep}" "$@"')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
+        env["PATH"] = f"{self.shim}:{env['PATH']}"
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+        with tempfile.TemporaryFile() as out:
+            proc = subprocess.Popen([BASH, str(GUARD)], stdin=subprocess.PIPE, stdout=out,
+                                    stderr=out, env=env, cwd=self.tmp, start_new_session=True)
+            proc.stdin.write(payload.encode())
+            proc.stdin.close()
+            time.sleep(1)
+            others = [pid for pid in self.session_pids(proc.pid) if os.getpgid(pid) != proc.pid]
+            self.assertTrue(others, "body should run in its own process group")
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        self.last_pgid = proc.pid
+        deadline = time.monotonic() + 5
+        while self.session_pids(proc.pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assert_no_strays()
 
     def test_scanners_share_one_deadline(self):
         # Each scanner stays under its own 2s cap; together they would pass the
