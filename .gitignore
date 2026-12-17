@@ -17,3 +17,7 @@ docs/**/.dual-magi/
 
 # Formation runtime artifacts (briefings may contain operator PII) — keep local only
 formation/briefings/
+
+# #387 ShinkaEvolve PoC
+experiments/shinka-387/.venv/
+experiments/shinka-387/runs/

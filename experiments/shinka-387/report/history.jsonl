@@ -1,0 +1,4 @@
+{"event": "start", "champion": "baseline", "holdout_axes": {"known_fn": 0, "new_fn": 56, "fp": 4}}
+{"event": "reject", "candidate": "bd82482b-e537-4b79-8578-7504602d05d2", "generation": 12, "evolution_score": 987.7276961141027, "candidate_axes": {"known_fn": 5, "new_fn": 56, "fp": 4}, "champion_axes": {"known_fn": 0, "new_fn": 56, "fp": 4}, "against": "baseline"}
+{"event": "reject", "candidate": "8de935a3-a735-4f44-83dc-00d1d225c244", "generation": 11, "evolution_score": 975.8102414519527, "candidate_axes": {"known_fn": 5, "new_fn": 56, "fp": 4}, "champion_axes": {"known_fn": 0, "new_fn": 56, "fp": 4}, "against": "baseline"}
+{"event": "reject", "candidate": "0dc08ff1-e4cd-4f0c-9af3-b1604ff3b3ce", "generation": 1, "evolution_score": 969.7893905904641, "candidate_axes": {"known_fn": 0, "new_fn": 56, "fp": 4}, "champion_axes": {"known_fn": 0, "new_fn": 56, "fp": 4}, "against": "baseline"}
