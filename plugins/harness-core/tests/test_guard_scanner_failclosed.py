@@ -137,6 +137,28 @@ exec "{BASH}" "$@"''')
         self.assert_refused(command, scanner)
         self.assertLess(time.monotonic() - start, 4.5)
 
+    def test_scanners_share_one_deadline(self):
+        # Each scanner stays under its own 2s cap; together they would pass the
+        # 5s hook kill. The shared deadline refuses first.
+        write_exe(self.shim / "python3", f'''REAL="{sys.executable}"
+script=$(cat)
+case "$script" in
+*"UPLOAD_FILE_OPTS = "*|*"NAME = re.compile"*) sleep 1.5 ;;
+esac
+printf '%s\\n' "$script" | exec "$REAL" "$@"''')
+        start = time.monotonic()
+        self.assert_refused("ls", "symlink target scan")
+        self.assertLess(time.monotonic() - start, 4.5)
+
+    def test_body_file_read_hang(self):
+        body = self.tmp / "body.md"
+        body.write_text("notes\n")
+        real_grep = shutil.which("grep")
+        write_exe(self.shim / "grep", f'case "$1" in -Iq) exec sleep 30 ;; esac\nexec "{real_grep}" "$@"')
+        start = time.monotonic()
+        self.assert_refused(f"gh issue create --title t --body-file {body}", "body-file read")
+        self.assertLess(time.monotonic() - start, 4.5)
+
     def test_body_file_reader(self):
         # Value-shaped body: denied with real tools. A reader that fails or
         # reads nothing must refuse, not skip the file.
