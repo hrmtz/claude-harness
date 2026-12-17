@@ -23,8 +23,8 @@ LOCAL_OPENAI_API_KEY=local .venv/bin/python run_evo.py runs/<name> local/<model>
 ```
 
 Scoring (FN gate > FP > size): a positive is caught only if `grep -E` flags it
-(after the hook's allowlist) and the `sed -E` output no longer contains the
-secret. A negative is a false positive if `grep -E` flags it or `sed -E` changes
+(after the hook's allowlist) and no 8-character run of the secret survives the
+`sed -E` output (a partial redaction that leaves the tail visible is an FN). A negative is a false positive if `grep -E` flags it or `sed -E` changes
 it. `combined_score = 0` on any FN or invalid catalog, else
 `1000 - FP - chars/(chars+10000)`.
 

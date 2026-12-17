@@ -7,7 +7,8 @@ uses `sed -E "s~ERE~replacement~g"` (credential_redact_text). Patterns are passe
 to the tools as data; nothing from a candidate is executed by Python or a shell.
 
   positive caught  <=> some entry's grep -E match survives the allowlist
-                       AND the all-entry sed -E output no longer contains `secret`
+                       AND no 8-char run of `secret` (LEAK_WINDOW) survives the
+                       all-entry sed -E output
   negative FP      <=> some entry's grep -E match survives the allowlist
                        OR the all-entry sed -E output differs from the input
 """
