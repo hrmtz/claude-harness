@@ -157,6 +157,7 @@ python3 - <<'PY'
 import json, os
 rows = [{"seq": n, "from": "worker-burst", "to": "tester",
          "body": "[ASK] ASK-42" if n == 14 else "[DONE] finished" if n == 15
+                 else "[VERDICT request_id=r1 verdict=BLOCK] VERDICT-BODY" if n == 16
                  else "BURST-BODY-MUST-NOT-LEAK"} for n in range(14, 114)]
 with open(os.environ["FORMATION_MAILBOX"], "a") as log:
     log.write("".join(json.dumps(row) + "\n" for row in rows))
@@ -179,6 +180,30 @@ if [[ "$CURSOR_BEFORE" == "$(cksum "$CURSOR")" ]] &&
 else
   bad "burst changed durable inbox state"
 fi
+if grep -q 'batch=100 through_seq=113 kinds=ASK,DONE,MSG,VERDICT verdicts=BLOCK ' "$OUT2" &&
+   ! grep -q 'VERDICT-BODY' "$OUT2"; then
+  ok "batch doorbell carries kinds/verdicts tokens, never bodies (#390)"
+else
+  bad "batch kind tokens missing or body leaked [$(cat "$OUT2")]"
+fi
+
+# #390: a worker filtering the stream on verdict/kind words must still wake.
+printf '%s\n' \
+  '{"seq":114,"ts":"2026-08-12T09:07:00Z","from":"rev","to":"tester","body":"[VERDICT request_id=r2 verdict=PASS] reviewer=rev SECRET-SUMMARY"}' \
+  >>"$FORMATION_MAILBOX"
+for i in $(seq 1 100); do
+  grep -q 'mailbox seq=114 ' "$OUT2" 2>/dev/null && break
+  sleep 0.1
+done
+LINE114="$(grep 'mailbox seq=114 ' "$OUT2")"
+if [[ "$LINE114" == *" kind=VERDICT verdict=PASS "* && "$LINE114" != *SECRET-SUMMARY* ]] &&
+   grep -E 'mailbox seq=13 from=worker-f ts=[^ ]+ kind=MSG ' "$OUT2" >/dev/null &&
+   printf '%s\n' "$LINE114" | grep -qE 'PASS|BLOCK|REVISE|RESOLVE'; then
+  ok "single doorbell carries kind/verdict so the #390 filter would have matched"
+else
+  bad "single-row kind tokens wrong [$LINE114]"
+fi
+
 kill "$FOLLOW_PID" 2>/dev/null
 wait "$FOLLOW_PID" 2>/dev/null
 FOLLOW_PID=""
