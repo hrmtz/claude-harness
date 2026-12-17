@@ -65,6 +65,15 @@ def _run(cmd: list[str], data: str, timeout: float) -> subprocess.CompletedProce
     return subprocess.run(cmd, input=data.encode(), capture_output=True, timeout=timeout, env=ENV)
 
 
+def sed_rule(pat: str, rep: str) -> str:
+    """The only builder of a sed script from a candidate. A '~' (the delimiter),
+    newline or NUL lets candidate text close the s command and append others
+    (GNU sed's `e` runs a shell), so refuse before any tool sees it."""
+    if any(c in pat or c in rep for c in "~\n\0"):
+        raise ValueError("candidate contains '~', newline or NUL")
+    return f"s~{pat}~{rep}~g"
+
+
 def validate(entries: list[str]) -> list[str]:
     """Static + engine validity. Returns a list of problems (empty = valid)."""
     problems = []
@@ -77,6 +86,7 @@ def validate(entries: list[str]) -> list[str]:
         pat, rep = split_entry(entry)
         if "~" in entry or "\n" in entry or "\0" in entry:
             problems.append(f"entry {i}: contains '~', newline or NUL (sed delimiter is '~')")
+            continue
         if "<REDACTED" not in rep:
             problems.append(f"entry {i}: replacement must keep a <REDACTED...> marker")
         if GNU_ONLY.search(pat):
@@ -87,7 +97,7 @@ def validate(entries: list[str]) -> list[str]:
         g = _run(["grep", "-cE", "-e", pat], "probe\n", 5)
         if g.returncode == 2:
             problems.append(f"entry {i}: grep -E rejects ERE")
-        s = _run(["sed", "-E", f"s~{pat}~{rep}~g"], "probe\n", 5)
+        s = _run(["sed", "-E", sed_rule(pat, rep)], "probe\n", 5)
         if s.returncode != 0:
             problems.append(f"entry {i}: sed -E rejects rule")
     return problems
@@ -98,7 +108,7 @@ def stress(entries: list[str]) -> list[str]:
     slow = []
     for i, entry in enumerate(entries):
         pat, rep = split_entry(entry)
-        for cmd in (["grep", "-cE", "-e", pat], ["sed", "-E", f"s~{pat}~{rep}~g"]):
+        for cmd in (["grep", "-cE", "-e", pat], ["sed", "-E", sed_rule(pat, rep)]):
             t0 = time.perf_counter()
             try:
                 _run(cmd, data, STRESS_LIMIT_S)
@@ -130,7 +140,7 @@ def redact(entries: list[str], texts: list[str]) -> list[str]:
     rules = []
     for entry in entries:
         pat, rep = split_entry(entry)
-        rules += ["-e", f"s~{pat}~{rep}~g"]
+        rules += ["-e", sed_rule(pat, rep)]
     with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as fh:
         fh.write("\n".join(texts) + "\n")
     try:
