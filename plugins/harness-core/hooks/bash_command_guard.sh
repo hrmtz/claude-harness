@@ -23,6 +23,9 @@ guard_scan_failed() {
     printf '%s\n' "bash command guard $1 failed; refusing tool execution" >&2
     exit 2
 }
+# The hook is killed at 5s and a killed hook lets the tool run, so a hung
+# scanner is cut off here (exit 124) and refuses instead.
+GUARD_SCAN_SECONDS=2
 # Embedded scanners print this as their last stdout line when they ran to the end.
 GUARD_SCAN_OK=__bash_command_guard_scan_ok__
 GUARD_SCAN_TAIL=$'\n'"$GUARD_SCAN_OK"
@@ -141,7 +144,7 @@ fi
 classify_execution_output_risks() {
     [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* || "$CMD" == *'<<'* ]] \
         || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
-    python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+    timeout "$GUARD_SCAN_SECONDS" python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import os
 import re
 import shlex
@@ -595,7 +598,7 @@ classify_sops_exec_env_targets() {
         printf '%s\n' "$GUARD_SCAN_OK"
         return 0
     fi
-    python3 -B - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+    timeout "$GUARD_SCAN_SECONDS" python3 -B - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import os
 import re
 import shlex
@@ -1145,7 +1148,7 @@ done
     || guard_scan_failed "credential catalog load"
 # Bash 3.2 expands Python sets as shell braces inside <(...). Keep both heredocs outside it.
 body_file_paths() {
-    python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+    timeout "$GUARD_SCAN_SECONDS" python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import re, shlex, sys
 # Per command segment, so `git status && grep -F p f` does not read f. The lexer
 # keeps quoted text whole, so `-m 'a; b'` is one token, not a segment boundary.
@@ -1238,9 +1241,16 @@ RAW_SCAN="$CMD"
 while IFS= read -r _bf; do
     _bf="${_bf/#\~/$HOME}"
     [ -f "$_bf" ] || continue
-    head -c 1048576 -- "$_bf" 2>/dev/null | grep -Iq . || continue   # skip binary/empty
+    grep -Iq . -- "$_bf" 2>/dev/null
+    case $? in
+        0) ;;
+        1) continue ;;   # binary or empty
+        *) guard_scan_failed "body-file read" ;;
+    esac
+    _bf_body=$(head -c 1048576 -- "$_bf" 2>/dev/null) || guard_scan_failed "body-file read"
+    [ -n "$_bf_body" ] || guard_scan_failed "body-file read"
     RAW_SCAN="$RAW_SCAN
-$(head -c 1048576 -- "$_bf" 2>/dev/null)"
+$_bf_body"
 done <<< "$BODY_FILE_PATHS"
 VALUE_HITS=$(printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%|*}"))
 VALUE_RC=$?
@@ -1264,7 +1274,7 @@ fi
 # creating one needs `ln <credential-name>`, which the basename rules already deny.
 # ----------------------------------------
 credential_symlink_targets() {
-    python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+    timeout "$GUARD_SCAN_SECONDS" python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import os, re, shlex, sys
 NAME = re.compile(r"(^|/)(\.env(\.|$)|credentials\.|rclone\.conf$|\.netrc$)|\.aws/credentials$|\.cloudflared/[^/]*\.json$|\.(pem|key|p12|pfx)$")
 seen = set()
@@ -1329,7 +1339,7 @@ while IFS= read -r _target; do
     [ -n "$_target" ] || continue
     # ls/stat/test on the link itself read no content (same META_ALLOW as above)
     [ "$META_ALLOW" -eq 1 ] && break
-    bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1
+    timeout "$GUARD_SCAN_SECONDS" bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1
     _class=$?
     # 0 credential, 10 not one, 11 template; anything else is a classifier failure.
     [ "$_class" -eq 10 ] || [ "$_class" -eq 11 ] || [ "$_class" -eq 0 ] \

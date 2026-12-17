@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
@@ -35,6 +36,7 @@ PY_MODES = {
     "silent": "exit 0",
     "code3": "exit 3",
     "missing": "exit 127",
+    "hang": "exec sleep 30",  # the 5s hook kill would let the tool run
 }
 
 
@@ -127,6 +129,34 @@ exec "{BASH}" "$@"''')
                     write_exe(self.shim / tool, body)
                     self.assert_refused(command, scanner)
             (self.shim / tool).unlink()
+
+    def test_scanner_hang_refuses_before_hook_timeout(self):
+        marker, (scanner, command) = next(iter(PY_SCANNERS.items()))
+        self.break_python(marker, "hang")
+        start = time.monotonic()
+        self.assert_refused(command, scanner)
+        self.assertLess(time.monotonic() - start, 4.5)
+
+    def test_body_file_reader(self):
+        # Value-shaped body: denied with real tools. A reader that fails or
+        # reads nothing must refuse, not skip the file.
+        body = self.tmp / "body.md"
+        body.write_text("notes\npostgresql://admin" + ":" + "Zq8xLm2Pv9Tr" + "@db.internal/x\n")
+        command = f"gh issue create --title t --body-file {body}"
+        r = self.run_guard(command)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('"deny"', r.stdout)
+        real_head, real_grep = shutil.which("head"), shutil.which("grep")
+        cases = [
+            ("head", f'case "$*" in *"{body}"*) exit 2 ;; esac\nexec "{real_head}" "$@"'),
+            ("head", f'case "$*" in *"{body}"*) exit 0 ;; esac\nexec "{real_head}" "$@"'),
+            ("grep", f'case "$1" in -Iq) exit 2 ;; esac\nexec "{real_grep}" "$@"'),
+        ]
+        for tool, script in cases:
+            with self.subTest(tool=tool, script=script.split(";")[0]):
+                write_exe(self.shim / tool, script)
+                self.assert_refused(command, "body-file read")
+                (self.shim / tool).unlink()
 
     def test_value_scan_grep_error(self):
         # grep -o (value scan) errors while grep -q (pattern rules) works.
