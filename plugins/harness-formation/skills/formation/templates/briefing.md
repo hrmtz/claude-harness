@@ -65,6 +65,11 @@ discipline. Override only with a written reason below.
   At every turn boundary, run `formation inbox` (or inspect
   `tail -5 ~/.formation/mailbox/log.jsonl`) — a badge cannot wake an idle agent,
   and a stalled relay or missed `to` field can hide a parent ack.
+- Claude worker idle wake: arm `Monitor` with exactly
+  `formation inbox --follow`, with no `grep`, `awk` or other filter. Every line
+  is already a doorbell carrying only metadata (`seq= from= ts= kind=`), never
+  the body, so a filter on verdict or body words can match nothing and the
+  verdict or ASK resolution never wakes you.
 - Unless this worker was spawned with `--exclusive-input`, parent messages
   never type into the prompt. Even for an exclusive worker, an explicit
   `--inject` sends only a short pull nudge; the body is read through this inbox.

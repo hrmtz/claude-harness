@@ -490,6 +490,16 @@ Monitor({
 })
 ```
 
+**Arm it unfiltered, workers included.** Never pipe `--follow` through
+`grep`/`awk`: every line is already a doorbell, and the body (where PASS/BLOCK,
+ASK text and so on live) is never in the stream, so a body-word filter can
+match nothing and the wake silently dies (#390: a worker missed a PASS verdict
+this way, twice in one session). Each single-row line carries
+`kind=<ASK|VERDICT|RESOLVE|DONE|REVIEW|...|MSG>` and, for verdicts,
+`verdict=<PASS|BLOCK>`; batch lines carry `kinds=` / `verdicts=`. They come
+only from the CLI's leading `[KIND ...]` marker, bounded to `[A-Z-]`, so they
+are routing hints, not trusted content.
+
 Rows already pending at arm time collapse into one `pending=N` startup event,
 so arming late cannot silently skip mail. On wake, pull with
 `formation inbox` as usual — the event line is only a doorbell. Stop it with

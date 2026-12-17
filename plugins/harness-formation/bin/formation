@@ -623,7 +623,8 @@ Parent (lead) commands:
   formation inbox --history               Also show the last 50 addressed mailbox rows
   formation inbox --follow                Stream one metadata line per NEW addressed batch
                                           (for a Claude Monitor wake rail; never prints
-                                          bodies, never touches cursor or badge)
+                                          bodies, never touches cursor or badge; arm it
+                                          UNFILTERED, lines carry kind=/verdict= only)
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
@@ -2023,17 +2024,29 @@ cmd_inbox() {
       out="$(jq -Rnrc --arg self "$f_self" --arg pane "$f_pane_alias" \
                --argjson last "$f_last" '
         def ch: tostring | gsub("[\\x{00}-\\x{1f}\\x{7f}]"; "") | .[0:120];
+        # Stable doorbell tokens (#390) so a filter on kind/verdict still
+        # matches. Derived only from the leading CLI marker ([ASK ...],
+        # [VERDICT ... verdict=PASS], [DONE], ...) and bounded to [A-Z-]:
+        # never body text. A spoofed marker can only mislabel the doorbell.
+        def kind: ((.body // "") | tostring
+          | capture("^\\[(?<k>[A-Z][A-Z-]{0,15})[] ]") | .k) // "MSG";
+        def verdict: ((.body // "") | tostring
+          | capture("^\\[VERDICT(-COPY)? [^]]* verdict=(?<v>[A-Z]{1,10})\\]") | .v) // "";
+        def tags: " kind=\(kind)" + (if verdict != "" then " verdict=\(verdict)" else "" end);
         [inputs | fromjson?
          | select(((.seq? // null) | type) == "number" and .seq > $last)
          | select(.seq == (.seq | floor))
          | select(.to == $self or ($pane != "" and .to == $pane))] as $rows
         | if ($rows | length) == 0 then empty
           elif ($rows | length) == 1 then $rows[0]
-            | "\(.seq)\t📬 mailbox seq=\(.seq) from=\((.from // "?") | ch) ts=\((.ts // "?") | ch)"
+            | "\(.seq)\t📬 mailbox seq=\(.seq) from=\((.from // "?") | ch) ts=\((.ts // "?") | ch)" + tags
               + (if (((.subject // "") | ch) != "") then " subject:\(.subject | ch)" else "" end)
               + " — pull with formation inbox"
           else ($rows | map(.seq) | max) as $max
             | "\($max)\t📬 mailbox batch=\($rows | length) through_seq=\($max)"
+              + " kinds=\($rows | map(kind) | unique | .[0:8] | join(","))"
+              + ($rows | map(verdict | select(. != "")) | unique | .[0:4]
+                 | if length > 0 then " verdicts=\(join(","))" else "" end)
               + " — pull with formation inbox (all messages, including ASK/DONE, remain unread)"
           end
       ' "$MAILBOX_LOG" 2>/dev/null || true)"
