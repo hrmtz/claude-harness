@@ -161,7 +161,7 @@ class SecretDeliveryTest(unittest.TestCase):
                 "-oPasswordAuthentication=no",
                 "-oKbdInteractiveAuthentication=no",
                 "--",
-                str(self.source),
+                str(self.source.resolve(strict=True)),
                 "deploy@taketsuru:/srv/secrets/credentials.txt",
             ],
         )

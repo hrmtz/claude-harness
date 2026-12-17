@@ -17,7 +17,7 @@
 #
 # Pane options written by a claim:
 #   @harness_chassis            claude | codex | kimi | grok
-#   @harness_owner_key          <pid>:<start-token> of the owning CLI process
+#   @harness_owner_key          <pid>:<start-token>:<boot-id> of the owning CLI process
 #   @formation_identity_locked  routing id (unchanged semantics)
 #   @formation_id               compatibility alias (unchanged)
 #
@@ -90,7 +90,7 @@ _hi_proc_key() {
     local pid="$1" token
     token=$(_hi_proc_start_token "$pid" 2>/dev/null) || return 1
     [ -n "$token" ] || return 1
-    printf '%s:%s:%s\n' "$pid" "$token" "$(_hi_boot_id)"
+    printf '%s:%s:%s\n' "$pid" "${token//:/-}" "$(_hi_boot_id)"
 }
 
 _hi_key_alive() {
@@ -100,6 +100,12 @@ _hi_key_alive() {
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     kill -0 "$pid" 2>/dev/null || return 1
     current=$(_hi_proc_key "$pid" 2>/dev/null) || return 1
+    # Live macOS panes from before #384 still have ps's HH:MM:SS in the start token.
+    if [[ "$key" == *_??:??:??_* ]]; then
+        local token="${key#*:}"
+        token="${token%:*}"
+        key="$pid:${token//:/-}:${key##*:}"
+    fi
     [ "$current" = "$key" ]
 }
 

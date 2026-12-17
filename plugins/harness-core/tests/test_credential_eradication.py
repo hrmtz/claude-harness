@@ -40,7 +40,9 @@ class CredentialEradicationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             value = "ghp_" + ("Z" * 30)
-            leaked = root / f"session-{value}.jsonl"
+            # Candidate names must stay NUL-delimited through grep and read.
+            leaked = root / "archived\nlogs" / f"session-{value}.jsonl"
+            leaked.parent.mkdir()
             leaked.write_text(value, encoding="utf-8")
 
             result = self.run_verify(root)
