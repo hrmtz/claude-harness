@@ -1095,14 +1095,9 @@ done
 # Placeholders and regex source text are exempted by the catalog's allowlist.
 # ----------------------------------------
 source "$GUARD_HOOKS/credential_patterns.sh"
-RAW_SCAN="$CMD"
-while IFS= read -r _bf; do
-    _bf="${_bf/#\~/$HOME}"
-    [ -f "$_bf" ] || continue
-    head -c 1048576 -- "$_bf" 2>/dev/null | grep -Iq . || continue   # skip binary/empty
-    RAW_SCAN="$RAW_SCAN
-$(head -c 1048576 -- "$_bf" 2>/dev/null)"
-done < <(python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+# Bash 3.2 expands Python sets as shell braces inside <(...). Keep both heredocs outside it.
+body_file_paths() {
+    python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import re, shlex, sys
 # Per command segment, so `git status && grep -F p f` does not read f. The lexer
 # keeps quoted text whole, so `-m 'a; b'` is one token, not a segment boundary.
@@ -1186,7 +1181,15 @@ for toks in segments:
             if opt.startswith("--") and t.startswith(opt + "="):
                 print(t.split("=", 1)[1])
 PY
-)
+}
+RAW_SCAN="$CMD"
+while IFS= read -r _bf; do
+    _bf="${_bf/#\~/$HOME}"
+    [ -f "$_bf" ] || continue
+    head -c 1048576 -- "$_bf" 2>/dev/null | grep -Iq . || continue   # skip binary/empty
+    RAW_SCAN="$RAW_SCAN
+$(head -c 1048576 -- "$_bf" 2>/dev/null)"
+done < <(body_file_paths)
 if printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%|*}") | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"; then
     VIOLATION_FOUND=1
     VIOLATION_MSGS="${VIOLATION_MSGS}- credential 値の形をした文字列が command 引数か本文ファイルに入っている。本文は伏字 (<REDACTED>) にし、値は sops exec-env で env 経由に\n"
@@ -1199,18 +1202,8 @@ fi
 # the Read guard's classifier on the target. Hardlinks are not covered here:
 # creating one needs `ln <credential-name>`, which the basename rules already deny.
 # ----------------------------------------
-_CLASSIFIER="$GUARD_HOOKS/credential_file_read_guard.sh"
-while IFS= read -r _target; do
-    [ -n "$_target" ] || continue
-    # ls/stat/test on the link itself read no content (same META_ALLOW as above)
-    [ "$META_ALLOW" -eq 1 ] && break
-    if bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1; then
-        VIOLATION_FOUND=1
-        VIOLATION_MSGS="${VIOLATION_MSGS}- symlink の先が credential file。リンク経由でも中身は読まない。key 名だけ要るなら件数か key 名一覧で確認\n"
-        hook_log "bash_command_guard" "symlink token resolves to credential file (#363)"
-        break
-    fi
-done < <(python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+credential_symlink_targets() {
+    python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import os, re, shlex, sys
 NAME = re.compile(r"(^|/)(\.env(\.|$)|credentials\.|rclone\.conf$|\.netrc$)|\.aws/credentials$|\.cloudflared/[^/]*\.json$|\.(pem|key|p12|pfx)$")
 seen = set()
@@ -1265,7 +1258,19 @@ for i, tok in enumerate(toks):
 for r in sorted(seen):
     print(r)
 PY
-)
+}
+_CLASSIFIER="$GUARD_HOOKS/credential_file_read_guard.sh"
+while IFS= read -r _target; do
+    [ -n "$_target" ] || continue
+    # ls/stat/test on the link itself read no content (same META_ALLOW as above)
+    [ "$META_ALLOW" -eq 1 ] && break
+    if bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1; then
+        VIOLATION_FOUND=1
+        VIOLATION_MSGS="${VIOLATION_MSGS}- symlink の先が credential file。リンク経由でも中身は読まない。key 名だけ要るなら件数か key 名一覧で確認\n"
+        hook_log "bash_command_guard" "symlink token resolves to credential file (#363)"
+        break
+    fi
+done < <(credential_symlink_targets)
 
 if [ "$VIOLATION_FOUND" -eq 1 ]; then
     # Redirect via deny: action-only bullet list + retreat-counter close.

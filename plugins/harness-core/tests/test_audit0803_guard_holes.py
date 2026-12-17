@@ -55,6 +55,18 @@ def bash(command):
 
 
 class BodyValueScan(unittest.TestCase):
+    def test_same_body_file_before_and_after_content_change(self):
+        # A broken path scanner silently allowed both commands on macOS Bash 3.2.
+        with tempfile.TemporaryDirectory() as tmp:
+            body = Path(tmp) / "issue body.md"
+            for prefix in ("", "cat <<'DOC'\nDon't skip the next file\nDOC\n"):
+                with self.subTest(prefix=prefix):
+                    command = f'{prefix}gh issue create --title t --body-file "{body}"'
+                    body.write_text("ordinary notes")
+                    self.assertEqual(bash(command), "allow")
+                    body.write_text(FAKE_DSN)
+                    self.assertEqual(bash(command), "deny")
+
     def test_value_inside_body_is_denied(self):
         self.assertEqual(bash(f'gh issue create --title t --body "{FAKE_DSN}"'), "deny")
         self.assertEqual(bash(f"git commit -m '{FAKE_DSN}'"), "deny")
