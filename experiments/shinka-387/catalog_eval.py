@@ -13,6 +13,7 @@ to the tools as data; nothing from a candidate is executed by Python or a shell.
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import re
@@ -169,11 +170,22 @@ def score(entries: list[str], allowlist: str, fixtures: list[dict]) -> dict:
                 fn.append(f["id"])
         elif i in detected or red[i] != f["text"]:
             fp.append(f["id"])
-    per_entry = [{"tp": sum(1 for i in d if fixtures[i]["kind"] == "pos"),
+    # Per-entry FN attribution:
+    #   fn   = positives this entry flags that still leak after redaction
+    #          (the entry matched but did not remove the value);
+    #   sole = caught positives no other entry flags (become FN if it is removed);
+    #   FNs no entry flags are reported as `fn_unmatched` (attributable to none).
+    fn_idx = {i for i, f in enumerate(fixtures) if f["id"] in set(fn)}
+    counts = collections.Counter(i for d in det for i in d)
+    per_entry = [{"tp": sum(1 for i in d if fixtures[i]["kind"] == "pos" and i not in fn_idx),
+                  "fn": sum(1 for i in d if i in fn_idx),
+                  "sole": sum(1 for i in d if fixtures[i]["kind"] == "pos" and counts[i] == 1
+                              and i not in fn_idx),
                   "fp": sum(1 for i in d if fixtures[i]["kind"] == "neg")} for d in det]
     size = sum(len(split_entry(e)[0]) for e in entries)
     return {"valid": True, "fn": fn, "fp": fp, "size": size, "entries": len(entries),
-            "per_entry": per_entry}
+            "per_entry": per_entry,
+            "fn_unmatched": [fixtures[i]["id"] for i in sorted(fn_idx) if i not in detected]}
 
 
 def combined(result: dict) -> float:

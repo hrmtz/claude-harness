@@ -44,24 +44,33 @@ negatives and false positives by family, with one example each, and per-entry
 true/false positive counts."""
 
 
-def stop_watcher(db: Path, pid: int):
+def stall_state(db: Path) -> tuple[int, int]:
+    """(generation of the first best correct score, last attempted generation).
+
+    A generation counts as attempted when it left a program row (correct or not)
+    or a failed-proposal row in attempt_log: a proposal that never produced an
+    evaluable program writes no programs row (r2 gens 4/6/13/19/20)."""
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as c:
+        rows = c.execute("select generation, combined_score from programs "
+                         "where correct = 1 order by generation").fetchall()
+        last = c.execute("select max(g) from (select max(generation) g from programs "
+                         "union all select max(generation) from attempt_log)").fetchone()[0] or 0
     best, best_gen = None, 0
+    for gen, score in rows:
+        if best is None or score > best:
+            best, best_gen = score, gen
+    return best_gen, last
+
+
+def stop_watcher(db: Path, pid: int):
     while True:
         time.sleep(30)
         if not db.exists():
             continue
         try:
-            with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as c:
-                rows = c.execute("select generation, combined_score from programs "
-                                 "where correct = 1 order by generation").fetchall()
-                # Count every evaluated generation, not only correct ones (r2 bug:
-                # all-incorrect generations never advanced the stall counter).
-                last = c.execute("select coalesce(max(generation), 0) from programs").fetchone()[0]
+            best_gen, last = stall_state(db)
         except sqlite3.Error:
             continue
-        for gen, score in rows:
-            if best is None or score > best:
-                best, best_gen = score, gen
         if last - best_gen >= STALL:
             print(f"[stop rule] no new best since gen {best_gen} (now gen {last}); stopping", flush=True)
             os.kill(pid, signal.SIGINT)

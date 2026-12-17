@@ -37,11 +37,19 @@ def fam(ids):
 
 
 def per_entry_table(entries, r_evo, r_hold):
-    rows = ["| # | evo TP | evo FP | holdout TP | holdout FP | ERE (first 60 chars) |", "|---|---|---|---|---|---|"]
+    if not (r_evo["valid"] and r_hold["valid"]):
+        return "(invalid catalog: " + "; ".join(r_evo.get("problems", []) + r_hold.get("problems", [])) + ")"
+    rows = ["FN = flagged by this entry but the value still leaks after redaction; "
+            "sole = caught only by this entry (FN if it is removed).\n",
+            "| # | evo TP | evo FN | evo sole | evo FP | holdout TP | holdout FN | holdout sole | holdout FP "
+            "| ERE (first 60 chars) |", "|---|---|---|---|---|---|---|---|---|---|"]
     for i, e in enumerate(entries):
         a, b = r_evo["per_entry"][i], r_hold["per_entry"][i]
         pat = ce.split_entry(e)[0][:60].replace("|", "\\|")
-        rows.append(f"| {i} | {a['tp']} | {a['fp']} | {b['tp']} | {b['fp']} | `{pat}` |")
+        rows.append(f"| {i} | {a['tp']} | {a['fn']} | {a['sole']} | {a['fp']} | {b['tp']} | {b['fn']} "
+                    f"| {b['sole']} | {b['fp']} | `{pat}` |")
+    rows.append(f"| none | | {len(r_evo['fn_unmatched'])} | | | | {len(r_hold['fn_unmatched'])} | | "
+                f"| FN no entry flags: evo {fam(r_evo['fn_unmatched'])}, holdout {fam(r_hold['fn_unmatched'])} |")
     return "\n".join(rows)
 
 
