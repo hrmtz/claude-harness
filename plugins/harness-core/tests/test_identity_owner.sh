@@ -328,6 +328,19 @@ esac
 KEY_FIELDS=$(printf '%s' "$KEY" | awk -F: '{ print NF }')
 check "three fields, so a reboot cannot resurrect a claim" "3" "$KEY_FIELDS"
 
+if (
+    . "$LIB"
+    _hi_proc_start_token() { echo Thu_Dec_17_11:21:35_2026; }
+    _hi_boot_id() { echo boot; }
+    legacy="$$:Thu_Dec_17_11:21:35_2026"
+    [ "$(_hi_proc_key $$)" = "$$:Thu_Dec_17_11-21-35_2026:boot" ] &&
+        _hi_key_alive "$legacy:boot" && ! _hi_key_alive "$legacy:other"
+); then
+    ok "macOS start time fits one field and live legacy keys still require the same boot"
+else
+    bad "macOS owner key compatibility"
+fi
+
 # ── serialization ────────────────────────────────────────────────────────────
 echo
 echo "concurrent claims"

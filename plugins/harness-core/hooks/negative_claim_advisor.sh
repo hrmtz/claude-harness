@@ -68,7 +68,9 @@ fi
 is_patch=0
 [ "$tool" = "apply_patch" ] && is_patch=1
 
-findings=$(CONTENT="$content" IS_PATCH="$is_patch" python3 - <<'PY' 2>/dev/null || true
+# Bash 3.2 parses the Markdown backticks inside a $(...) heredoc as shell syntax.
+find_negative_claims() {
+    CONTENT="$content" IS_PATCH="$is_patch" python3 - <<'PY' 2>/dev/null || true
 import os, re
 
 src = os.environ.get("CONTENT", "")
@@ -154,7 +156,8 @@ flush(para, start)
 
 print("\n".join(out))
 PY
-)
+}
+findings=$(find_negative_claims)
 
 [ -n "${findings// }" ] || exit 0
 

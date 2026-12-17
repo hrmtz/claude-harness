@@ -44,8 +44,9 @@ checked=0
 for root in "${ROOTS[@]}"; do
     [ -e "$root" ] || continue
     : >"$CANDIDATE_FILE"
+    # BSD grep uses -Z for decompression. Both BSD and GNU spell NUL output --null.
     timeout "$SCAN_TIMEOUT" \
-        grep -IlrZE -f "$PATTERN_FILE" -- "$root" >"$CANDIDATE_FILE" 2>/dev/null
+        grep -IlrE --null -f "$PATTERN_FILE" -- "$root" >"$CANDIDATE_FILE" 2>/dev/null
     scan_rc=$?
     case "$scan_rc" in
         0|1) ;;

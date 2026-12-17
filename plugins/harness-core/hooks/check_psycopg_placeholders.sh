@@ -59,7 +59,9 @@ fi
 # Cheap prefilter: no execute( with a comma-separated params arg → nothing to judge.
 echo "$content" | grep -qE 'execute(many)?\(' || exit 0
 
-findings=$(CONTENT="$content" python3 - <<'PY' 2>/dev/null || true
+# Bash 3.2 tries to parse Python quotes inside a $(...) heredoc as shell syntax.
+find_placeholder_misuse() {
+  CONTENT="$content" python3 - <<'PY' 2>/dev/null || true
 import os, re, sys
 
 src = os.environ.get("CONTENT", "")
@@ -112,7 +114,8 @@ for m in CALL.finditer(src):
 
 print("\n".join(out))
 PY
-)
+}
+findings=$(find_placeholder_misuse)
 
 if [[ -n "${findings// }" ]]; then
   echo "🛑 psycopg placeholder misuse — this raises at execute() time, so the check around it"
