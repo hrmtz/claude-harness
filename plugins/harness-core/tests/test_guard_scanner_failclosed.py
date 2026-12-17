@@ -56,10 +56,30 @@ class GuardScannerFailClosed(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
         env["PATH"] = f"{self.shim}:{env['PATH']}"
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        return subprocess.run(
-            [BASH, str(GUARD)], input=payload, capture_output=True, text=True,
-            timeout=60, env=env, cwd=cwd or self.tmp,
-        )
+        # Own process group, so anything the guard leaves running can be found.
+        # Output goes to files: a leftover holding a pipe would make the run
+        # wait for it, and it would be gone by the time ps looks.
+        with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+            proc = subprocess.Popen(
+                [BASH, str(GUARD)], stdin=subprocess.PIPE, stdout=out, stderr=err,
+                text=True, env=env, cwd=cwd or self.tmp, start_new_session=True,
+            )
+            proc.communicate(payload, timeout=60)
+            self.last_pgid = proc.pid
+            out.seek(0)
+            err.seek(0)
+            return subprocess.CompletedProcess(proc.args, proc.returncode, out.read(), err.read())
+
+    def assert_no_strays(self):
+        # The watchdog must not leave its sleeper (or a killed step) behind.
+        for _ in range(5):  # a killed process is gone within ms; a sleeper lasts seconds
+            ps = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,comm="],
+                                capture_output=True, text=True, check=True).stdout
+            left = [l for l in ps.splitlines() if l.split()[0] == str(self.last_pgid)]
+            if not left:
+                return
+            time.sleep(0.05)
+        self.fail(f"processes left in the guard's group: {left}")
 
     def assert_allowed(self, command, cwd=None):
         r = self.run_guard(command, cwd)
@@ -131,11 +151,25 @@ exec "{BASH}" "$@"''')
             (self.shim / tool).unlink()
 
     def test_scanner_hang_refuses_before_hook_timeout(self):
-        marker, (scanner, command) = next(iter(PY_SCANNERS.items()))
-        self.break_python(marker, "hang")
-        start = time.monotonic()
-        self.assert_refused(command, scanner)
-        self.assertLess(time.monotonic() - start, 4.5)
+        for marker, (scanner, command) in PY_SCANNERS.items():
+            with self.subTest(scanner=scanner):
+                self.break_python(marker, "hang")
+                start = time.monotonic()
+                self.assert_refused(command, scanner)
+                self.assertLess(time.monotonic() - start, 4.5)
+                self.assert_no_strays()
+
+    def test_watchdog_leaves_nothing_running(self):
+        # Fast steps (the common case) must take their sleeper down too.
+        for command in ("ls", "pgrep -f worker_a", "cat <<'EOF'\nhi\nEOF"):
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+                self.assert_no_strays()
+
+    def test_watchdog_without_sleep_refuses(self):
+        # The watcher cannot time anything: fail closed, not unbounded.
+        write_exe(self.shim / "sleep", "exit 127")
+        self.assert_refused("ls", "body-file path scan")
 
     def test_scanners_share_one_deadline(self):
         # Each scanner stays under its own 2s cap; together they would pass the
@@ -158,6 +192,7 @@ printf '%s\\n' "$script" | exec "$REAL" "$@"''')
         start = time.monotonic()
         self.assert_refused(f"gh issue create --title t --body-file {body}", "body-file read")
         self.assertLess(time.monotonic() - start, 4.5)
+        self.assert_no_strays()
 
     def test_body_file_reader(self):
         # Value-shaped body: denied with real tools. A reader that fails or

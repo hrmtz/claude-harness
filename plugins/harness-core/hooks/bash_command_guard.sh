@@ -28,11 +28,29 @@ guard_scan_failed() {
 # step that runs out of time exits 124 and refuses instead.
 GUARD_SCAN_SECONDS=2
 GUARD_DEADLINE=3
+# Bash-only on purpose: h_timeout runs python3, the very thing that may hang.
+# The watcher kills the step when time runs out; if its sleep cannot run, it
+# kills the step at once (refuse). Its TERM trap takes the sleeper down with it,
+# so nothing is left running once the step returns.
 guard_timeout() {
-    local left=$((GUARD_DEADLINE - SECONDS))
+    local left=$((GUARD_DEADLINE - SECONDS)) step watcher rc
     [ "$left" -gt 0 ] || return 124
     [ "$left" -le "$GUARD_SCAN_SECONDS" ] || left=$GUARD_SCAN_SECONDS
-    timeout "$left" "$@"
+    "$@" <&0 &
+    step=$!
+    (
+        trap 'kill -KILL "$sleeper" 2>/dev/null; exit 0' TERM
+        sleep "$left" &
+        sleeper=$!
+        wait "$sleeper"
+        kill -KILL "$step"
+    ) >/dev/null 2>&1 &
+    watcher=$!
+    wait "$step"
+    rc=$?
+    kill -TERM "$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+    return "$rc"
 }
 # Embedded scanners print this as their last stdout line when they ran to the end.
 GUARD_SCAN_OK=__bash_command_guard_scan_ok__
