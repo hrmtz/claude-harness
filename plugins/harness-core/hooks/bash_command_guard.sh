@@ -11,7 +11,45 @@
 #                   reason now states the alternative action only.
 
 GUARD_HOOKS="$(dirname "$0")"
-source "$GUARD_HOOKS/lib.sh"
+if ! source "$GUARD_HOOKS/lib.sh"; then
+    printf '%s\n' "bash command guard helper load failed; refusing tool execution" >&2
+    exit 2
+fi
+
+# #386: every scanner whose result decides allow/deny fails closed. A scanner
+# that crashes, cannot start, or exits 0 without finishing must not read as
+# "nothing found". Same shape as the input/parse refusals below.
+guard_scan_failed() {
+    printf '%s\n' "bash command guard $1 failed; refusing tool execution" >&2
+    exit 2
+}
+# Embedded scanners print this as their last stdout line when they ran to the end.
+GUARD_SCAN_OK=__bash_command_guard_scan_ok__
+GUARD_SCAN_TAIL=$'\n'"$GUARD_SCAN_OK"
+# Sets SCAN_RC and SCAN_OUT (sentinel removed). rc 0 without the sentinel
+# (a stand-in python3 that exits 0 silently) becomes SCAN_RC=70.
+run_guard_scanner() {
+    SCAN_OUT=$("$@")
+    SCAN_RC=$?
+    [ "$SCAN_RC" -eq 0 ] || return 0
+    if [ "$SCAN_OUT" = "$GUARD_SCAN_OK" ]; then
+        SCAN_OUT=""
+    elif [ "${SCAN_OUT%"$GUARD_SCAN_TAIL"}" != "$SCAN_OUT" ]; then
+        SCAN_OUT="${SCAN_OUT%"$GUARD_SCAN_TAIL"}"
+    else
+        SCAN_RC=70
+    fi
+}
+# grep -qE on the same echo input as before; a grep error (rc >= 2) refuses
+# instead of reading as "no match".
+guard_match() {
+    echo "$1" | grep -qE -- "$2"
+    case $? in
+        0) return 0 ;;
+        1) return 1 ;;
+        *) guard_scan_failed "pattern match" ;;
+    esac
+}
 
 # Cross-CLI: parse_tool_command handles Claude/Codex `.tool_input.command` AND
 # Grok `.toolInput.command`. HOOK_INPUT is set so the helper doesn't re-read stdin.
@@ -48,9 +86,9 @@ if command -v perl >/dev/null 2>&1; then
     SCRUBBED=$(perl -0777 -pe '
         s/(--?(?:m|message|b|body|title))\s+"(?:[^"\\]|\\.)*"/${1} _MSG_REDACTED_/g;
         s/(--?(?:m|message|b|body|title))\s+'\''(?:[^'\''\\]|\\.)*'\''/${1} _MSG_REDACTED_/g;
-    ' <<< "$CMD")
+    ' <<< "$CMD") || guard_scan_failed "message scrub"
 else
-    SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g')
+    SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub"
 fi
 
 # ----------------------------------------
@@ -78,7 +116,7 @@ DEOBF=$(echo "$SCRUBBED" | sed -E '
     s/\$'\''//g;
     s/\$"//g;
     s/['\''"]//g;
-')
+') || guard_scan_failed "de-obfuscation pass"
 
 # ----------------------------------------
 # Refuse literal `pkill/pgrep -f` patterns that reappear elsewhere in the same
@@ -101,7 +139,8 @@ if [[ "$CMD" == *'<<'* ]]; then
 fi
 
 classify_execution_output_risks() {
-    [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* || "$CMD" == *'<<'* ]] || return 0
+    [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* || "$CMD" == *'<<'* ]] \
+        || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
     python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import os
 import re
@@ -515,12 +554,13 @@ try:
     matched = inspect(command)
 except (ValueError, IndexError):
     sys.exit(11)
+print("__bash_command_guard_scan_ok__")
 sys.exit(10 if matched else 0)
 PY
 }
 
-classify_execution_output_risks
-OUTPUT_RISK=$?
+run_guard_scanner classify_execution_output_risks
+OUTPUT_RISK=$SCAN_RC
 if [ "$OUTPUT_RISK" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
 elif [ "$OUTPUT_RISK" -eq 10 ]; then
@@ -545,12 +585,14 @@ fi
 #   10 at least one inspected file contains a nested mapping/list
 #   11 target/path/YAML could not be inspected safely (fail closed)
 classify_sops_exec_env_targets() {
-    [[ "$CMD" == *'<<'* || "$DEOBF" == *sops* || "$DEOBF" == *exec-env* ]] || return 0
+    [[ "$CMD" == *'<<'* || "$DEOBF" == *sops* || "$DEOBF" == *exec-env* ]] \
+        || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
     # `sops edit` never decrypts into the process environment and needs no
     # structure classification. Keep that remediation usable if PyYAML is
     # unavailable. Any command that also contains exec-env takes the slow path.
     if [[ "$CMD" != *'<<'* && "$DEOBF" != *exec-env* ]] \
        && [[ "$DEOBF" =~ (^|[[:space:]])([^[:space:]]*/)?sops[[:space:]]+edit([[:space:]]|$) ]]; then
+        printf '%s\n' "$GUARD_SCAN_OK"
         return 0
     fi
     python3 -B - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
@@ -858,19 +900,23 @@ if nested:
     sys.exit(10)
 if unsupported:
     sys.exit(11)
+print("__bash_command_guard_scan_ok__")
 sys.exit(0)
 PY
 }
 
-classify_sops_exec_env_targets
-SOPS_TARGET_CLASS=$?
+run_guard_scanner classify_sops_exec_env_targets
+SOPS_TARGET_CLASS=$SCAN_RC
 case "$SOPS_TARGET_CLASS" in
     0) ;;
     10)
         emit_deny "- nested/complex value を含む SOPS file は sops exec-env で処理せず、sops edit で flat mapping に再構成しよう。\n次これで行こう。"
         ;;
-    *)
+    11)
         emit_deny "- sops exec-env の対象 file を安全に検査できない。absolute literal path の flat mapping にするか、sops edit で構造を確認・再構成しよう。\n次これで行こう。"
+        ;;
+    *)
+        guard_scan_failed "sops exec-env target classification"
         ;;
 esac
 
@@ -1026,8 +1072,8 @@ VIOLATION_MSGS=""
 # ので安全 (`echo $(cat .env)` は $( 除外で依然 block)。 read verb (cat/grep/
 # python -c ...) や chained read (`ls .env && cat .env`) は依然 block (= 安全側)。
 META_ALLOW=0
-if echo "$DEOBF" | grep -qE '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)' \
-   && ! echo "$DEOBF" | grep -qE '[|;&`]|\$\(|-exec'; then
+if guard_match "$DEOBF" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)' \
+   && ! guard_match "$DEOBF" '[|;&`]|\$\(|-exec'; then
     META_ALLOW=1
 fi
 
@@ -1047,9 +1093,10 @@ _CRED_BASENAME_RE='(^|[[:space:]/"(=;|&<'\''])(\.env(\.[A-Za-z0-9_-]+)*|credenti
 # are NOT pure templates (real secrets possible) and must still block. `/` stays a
 # terminator so `.env.example/.env` strips to `ENVTMPL/.env` whose inner real `.env`
 # the re-test still catches.
-if echo "$DEOBF" | grep -qE '\.env\.(example|sample|template|dist|test|local-example)([[:space:]/")><;|&'\'']|$)'; then
-    _STRIPPED=$(echo "$DEOBF" | sed -E 's#\.env\.(example|sample|template|dist|test|local-example)([[:space:]/")><;|&'\'']|$)#ENVTMPL\2#g')
-    if ! echo "$_STRIPPED" | grep -qE "$_CRED_BASENAME_RE"; then
+if guard_match "$DEOBF" '\.env\.(example|sample|template|dist|test|local-example)([[:space:]/")><;|&'\'']|$)'; then
+    _STRIPPED=$(echo "$DEOBF" | sed -E 's#\.env\.(example|sample|template|dist|test|local-example)([[:space:]/")><;|&'\'']|$)#ENVTMPL\2#g') \
+        || guard_scan_failed "template-name strip"
+    if ! guard_match "$_STRIPPED" "$_CRED_BASENAME_RE"; then
         TEMPLATE_ALLOW=1
     fi
 fi
@@ -1063,7 +1110,7 @@ for entry in "${PATTERNS_REASONS[@]}"; do
     # Match against SCRUBBED (literal form) OR DEOBF (de-obfuscated form) so the
     # common token-construction bypasses surface without losing quote-dependent
     # patterns that only match the literal form.
-    if echo "$SCRUBBED" | grep -qE "$pattern" || echo "$DEOBF" | grep -qE "$pattern"; then
+    if guard_match "$SCRUBBED" "$pattern" || guard_match "$DEOBF" "$pattern"; then
         if [ "$META_ALLOW" -eq 1 ] && [[ ",$flags," == *",meta,"* ]]; then
             hook_log "bash_command_guard" "ALLOW pure-metadata verb (meta flag) for cred-file pattern"
             continue
@@ -1094,7 +1141,8 @@ done
 # ponytail: generic SECRET=<value> in a body still relies on the HMAC scrub.
 # Placeholders and regex source text are exempted by the catalog's allowlist.
 # ----------------------------------------
-source "$GUARD_HOOKS/credential_patterns.sh"
+{ source "$GUARD_HOOKS/credential_patterns.sh" && [ "${#PATTERNS[@]}" -gt 0 ]; } \
+    || guard_scan_failed "credential catalog load"
 # Bash 3.2 expands Python sets as shell braces inside <(...). Keep both heredocs outside it.
 body_file_paths() {
     python3 -IBS - "$CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
@@ -1180,8 +1228,12 @@ for toks in segments:
         for opt in UPLOAD_FILE_OPTS:
             if opt.startswith("--") and t.startswith(opt + "="):
                 print(t.split("=", 1)[1])
+print("__bash_command_guard_scan_ok__")
 PY
 }
+run_guard_scanner body_file_paths
+[ "$SCAN_RC" -eq 0 ] || guard_scan_failed "body-file path scan"
+BODY_FILE_PATHS="$SCAN_OUT"
 RAW_SCAN="$CMD"
 while IFS= read -r _bf; do
     _bf="${_bf/#\~/$HOME}"
@@ -1189,8 +1241,17 @@ while IFS= read -r _bf; do
     head -c 1048576 -- "$_bf" 2>/dev/null | grep -Iq . || continue   # skip binary/empty
     RAW_SCAN="$RAW_SCAN
 $(head -c 1048576 -- "$_bf" 2>/dev/null)"
-done < <(body_file_paths)
-if printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%|*}") | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"; then
+done <<< "$BODY_FILE_PATHS"
+VALUE_HITS=$(printf '%s' "$RAW_SCAN" | grep -oE -f <(printf '%s\n' "${PATTERNS[@]%|*}"))
+VALUE_RC=$?
+[ "$VALUE_RC" -le 1 ] || guard_scan_failed "credential value scan"
+VALUE_LEAK=1
+if [ "$VALUE_RC" -eq 0 ]; then
+    printf '%s\n' "$VALUE_HITS" | grep -qvE "$ALLOWLIST_REGEX|://user:pass(word)?@"
+    VALUE_LEAK=$?
+    [ "$VALUE_LEAK" -le 1 ] || guard_scan_failed "credential value allowlist"
+fi
+if [ "$VALUE_LEAK" -eq 0 ]; then
     VIOLATION_FOUND=1
     VIOLATION_MSGS="${VIOLATION_MSGS}- credential 値の形をした文字列が command 引数か本文ファイルに入っている。本文は伏字 (<REDACTED>) にし、値は sops exec-env で env 経由に\n"
     hook_log "bash_command_guard" "matched credential value shape in raw command or body file (#361)"
@@ -1257,20 +1318,29 @@ for i, tok in enumerate(toks):
                 seen.add(r)
 for r in sorted(seen):
     print(r)
+print("__bash_command_guard_scan_ok__")
 PY
 }
+run_guard_scanner credential_symlink_targets
+[ "$SCAN_RC" -eq 0 ] || guard_scan_failed "symlink target scan"
+SYMLINK_TARGETS="$SCAN_OUT"
 _CLASSIFIER="$GUARD_HOOKS/credential_file_read_guard.sh"
 while IFS= read -r _target; do
     [ -n "$_target" ] || continue
     # ls/stat/test on the link itself read no content (same META_ALLOW as above)
     [ "$META_ALLOW" -eq 1 ] && break
-    if bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1; then
+    bash "$_CLASSIFIER" --classify-path "$_target" >/dev/null 2>&1
+    _class=$?
+    # 0 credential, 10 not one, 11 template; anything else is a classifier failure.
+    [ "$_class" -eq 10 ] || [ "$_class" -eq 11 ] || [ "$_class" -eq 0 ] \
+        || guard_scan_failed "symlink target classification"
+    if [ "$_class" -eq 0 ]; then
         VIOLATION_FOUND=1
         VIOLATION_MSGS="${VIOLATION_MSGS}- symlink の先が credential file。リンク経由でも中身は読まない。key 名だけ要るなら件数か key 名一覧で確認\n"
         hook_log "bash_command_guard" "symlink token resolves to credential file (#363)"
         break
     fi
-done < <(credential_symlink_targets)
+done <<< "$SYMLINK_TARGETS"
 
 if [ "$VIOLATION_FOUND" -eq 1 ]; then
     # Redirect via deny: action-only bullet list + retreat-counter close.

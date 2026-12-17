@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""#386: every scanner inside bash_command_guard.sh fails closed.
+
+Each scanner is broken on its own (a stand-in tool first on PATH that fails only
+for that scanner and runs the real tool otherwise) and the guard must refuse
+(rc 2, "<scanner> failed; refusing tool execution"). The positive control runs
+the same command with the real tools and must allow it, so a test that denies
+everything cannot pass. Commands are classified, never executed.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+GUARD = HOOKS / "bash_command_guard.sh"
+BASH = shutil.which("bash")
+
+# Python scanners: unique text in the heredoc -> (scanner name in the refusal,
+# a command that reaches the scanner and is allowed when it works).
+PY_SCANNERS = {
+    "def inspect_systemctl": ("execution-output classification", "pgrep -f worker_a"),
+    "import yaml": ("sops exec-env target classification", "ls sops-notes"),
+    "UPLOAD_FILE_OPTS = ": ("body-file path scan", "ls"),
+    "NAME = re.compile": ("symlink target scan", "ls"),
+}
+# Ways a scanner fails: crash on a syntax error, exit 0 with no output,
+# an exit code the guard does not assign, interpreter missing.
+PY_MODES = {
+    "syntax": 'printf "%s\\n)\\n" "$script" | "$REAL" "$@"; exit $?',
+    "silent": "exit 0",
+    "code3": "exit 3",
+    "missing": "exit 127",
+}
+
+
+def write_exe(path, body):
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o755)
+
+
+class GuardScannerFailClosed(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.shim = self.tmp / "shim"
+        self.shim.mkdir()
+
+    def run_guard(self, command, cwd=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
+        env["PATH"] = f"{self.shim}:{env['PATH']}"
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        return subprocess.run(
+            [BASH, str(GUARD)], input=payload, capture_output=True, text=True,
+            timeout=60, env=env, cwd=cwd or self.tmp,
+        )
+
+    def assert_allowed(self, command, cwd=None):
+        r = self.run_guard(command, cwd)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, ""), r.stderr[-300:])
+
+    def assert_refused(self, command, scanner, cwd=None):
+        r = self.run_guard(command, cwd)
+        self.assertEqual(r.returncode, 2, (r.stdout[-300:], r.stderr[-300:]))
+        self.assertIn(f"{scanner} failed; refusing tool execution", r.stderr)
+
+    def break_python(self, marker, mode):
+        # Fails only when the piped script is the target scanner.
+        write_exe(self.shim / "python3", f'''REAL="{sys.executable}"
+script=$(cat)
+case "$script" in
+*"{marker}"*) {PY_MODES[mode]} ;;
+esac
+printf '%s\\n' "$script" | exec "$REAL" "$@"''')
+
+    def test_python_scanners(self):
+        for marker, (scanner, command) in PY_SCANNERS.items():
+            self.assert_allowed(command)  # positive control, real python
+            for mode in PY_MODES:
+                with self.subTest(scanner=scanner, mode=mode):
+                    self.break_python(marker, mode)
+                    self.assert_refused(command, scanner)
+            (self.shim / "python3").unlink()
+
+    def test_heredoc_reaches_every_python_scanner(self):
+        command = "cat <<'EOF'\nhi\nEOF"
+        self.assert_allowed(command)
+        for marker, (scanner, _) in PY_SCANNERS.items():
+            with self.subTest(scanner=scanner):
+                self.break_python(marker, "silent")
+                self.assert_refused(command, scanner)
+
+    def test_symlink_classifier(self):
+        # A template target passes the scanner's name filter and is allowed by
+        # the classifier (rc 11); a broken classifier must not read as allowed.
+        (self.tmp / "a").mkdir()
+        (self.tmp / "a" / ".env.example").write_text("KEY=\n")
+        (self.tmp / "notes").symlink_to(self.tmp / "a" / ".env.example")
+        command = "wc -l notes"
+        self.assert_allowed(command)
+        for code in ("1", "2", "127"):
+            with self.subTest(code=code):
+                write_exe(self.shim / "bash", f'''case "$1" in
+*credential_file_read_guard.sh) exit {code} ;;
+esac
+exec "{BASH}" "$@"''')
+                self.assert_refused(command, "symlink target classification")
+
+    def test_text_tools(self):
+        # perl/sed/grep feed or decide the pattern rules; any of them failing refuses.
+        cases = [
+            ("perl", "message scrub", "git commit -m 'notes'"),
+            ("sed", "de-obfuscation pass", "ls"),
+            ("grep", "pattern match", "ls"),
+        ]
+        for tool, scanner, command in cases:
+            real = shutil.which(tool)
+            if not real:
+                continue
+            self.assert_allowed(command)
+            for body in ("exit 2", "exit 127"):
+                with self.subTest(tool=tool, body=body):
+                    write_exe(self.shim / tool, body)
+                    self.assert_refused(command, scanner)
+            (self.shim / tool).unlink()
+
+    def test_value_scan_grep_error(self):
+        # grep -o (value scan) errors while grep -q (pattern rules) works.
+        command = "ls"
+        write_exe(self.shim / "grep", f'''case "$1" in
+-oE) exit 2 ;;
+esac
+exec "{shutil.which("grep")}" "$@"''')
+        self.assert_refused(command, "credential value scan")
+
+    def test_ordinary_commands_still_allowed(self):
+        for command in ("ls -la", "git status", "echo hello", "python3 -V",
+                        "gh issue view 386", "systemctl is-active cron"):
+            with self.subTest(command=command):
+                self.assert_allowed(command)
+
+
+if __name__ == "__main__":
+    unittest.main()
