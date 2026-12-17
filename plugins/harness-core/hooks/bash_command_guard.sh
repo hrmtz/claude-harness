@@ -37,7 +37,13 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
         exit 2
     fi
     wait "$_guard_watcher" 2>/dev/null
-    exit "$_guard_rc"
+    # Only 0 (allow, or deny JSON already printed) and 2 (refuse) are verdicts;
+    # any other status would read as a non-blocking hook error and allow.
+    case "$_guard_rc" in
+        0|2) exit "$_guard_rc" ;;
+    esac
+    printf '%s\n' "bash command guard run failed (status $_guard_rc); refusing tool execution" >&2
+    exit 2
 fi
 
 GUARD_HOOKS="$(dirname "$0")"

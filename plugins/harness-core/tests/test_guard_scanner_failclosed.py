@@ -198,6 +198,15 @@ exec "{BASH}" "$@"''')
                 self.assert_no_strays()
                 (self.shim / tool).unlink()
 
+    def test_inner_run_status_is_normalised(self):
+        # The guard body dying with a status other than 0/2 (killed here, 137)
+        # must refuse, not read as a non-blocking hook error.
+        write_exe(self.shim / "dirname", "kill -KILL $PPID")
+        r = self.run_guard("ls")
+        self.assertEqual(r.returncode, 2, (r.stdout[-200:], r.stderr[-200:]))
+        self.assertIn("refusing tool execution", r.stderr)
+        self.assert_no_strays()
+
     def test_watchdog_leaves_nothing_running(self):
         # Fast steps (the common case) must take their sleeper down too.
         for command in ("ls", "pgrep -f worker_a", "cat <<'EOF'\nhi\nEOF"):
