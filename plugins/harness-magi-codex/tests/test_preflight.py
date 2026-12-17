@@ -40,7 +40,9 @@ PERSONAS = ("MELCHIOR", "BALTHASAR", "CASPAR")
 class PreflightTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
+        # macOS: the default temp dir sits under the /var -> /private/var symlink, which the
+        # symlink-refusing stable_read() would reject before any assertion runs.
+        self.root = Path(self.temp.name).resolve()
         self.brief = self.root / "brief.md"
         self.brief.write_text("change\nrisk boundary\nrollback path\n", encoding="utf-8")
         self.paths = {
@@ -155,6 +157,24 @@ class PreflightTest(unittest.TestCase):
         prompt = preflight.review_prompt(stable, "MELCHIOR").decode("utf-8")
         self.assertIn("trusted runner", prompt)
         self.assertIn("64-hex sha256 placeholder", prompt)
+
+    def test_review_prompt_numbers_every_brief_line(self) -> None:
+        # Reviewers counted the opening delimiter / trailing blank line and cited one past the
+        # last line, which validate_review() rejects; numbered lines leave nothing to count.
+        for raw, expected_body in (
+            (b"change\nrisk boundary\nrollback path\n",
+             "---\n1| change\n2| risk boundary\n3| rollback path\n---\n"),
+            (b"change\nno trailing newline",
+             "---\n1| change\n2| no trailing newline\n---\n"),
+        ):
+            with self.subTest(raw=raw):
+                self.brief.write_bytes(raw)
+                stable = preflight.stable_read(
+                    self.brief, limit=preflight.MAX_BRIEF_BYTES
+                )
+                prompt = preflight.review_prompt(stable, "MELCHIOR").decode("utf-8")
+                self.assertTrue(prompt.endswith(expected_body), prompt[-120:])
+                self.assertIn("BRIEF (2 lines;" if raw.count(b"\n") == 1 else "BRIEF (3 lines;", prompt)
 
     def test_provider_evidence_digest_is_bound_to_exact_brief_lines(self) -> None:
         finding = self.finding(
@@ -486,8 +506,17 @@ def field(name):
 persona = field("REVIEWER")
 siblings = {"MELCHIOR", "BALTHASAR", "CASPAR"} - {persona}
 stage = output.parent
-if any((stage / f"{sibling.lower()}.prompt").exists() for sibling in siblings):
+def readable(path):
+    # bubblewrap hides siblings behind a tmpfs (ENOENT); Seatbelt denies them (EPERM).
+    try:
+        path.read_bytes()
+    except (FileNotFoundError, PermissionError):
+        return False
+    return True
+if any(readable(stage / f"{sibling.lower()}.prompt") for sibling in siblings):
     raise SystemExit(8)
+if readable(stage / "brief.snapshot"):
+    raise SystemExit(7)
 runtime_probe = pathlib.Path(os.environ["TMPDIR"]) / "codex-runtime-probe"
 runtime_probe.write_text("writable")
 payload = {

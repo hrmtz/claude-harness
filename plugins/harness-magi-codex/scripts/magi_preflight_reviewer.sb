@@ -1,0 +1,43 @@
+(version 1)
+; macOS reviewer isolation for magi_preflight_codex.sh: the Seatbelt counterpart of the
+; Linux bubblewrap invocation. One instance per reviewer, launched with
+;   sandbox-exec -f this-file -D STAGE=... -D CODEX_STATE=... -D RUNTIME=... \
+;                -D PROMPT=... -D FIFO=... <provider>
+; All parameters must be canonical (realpath) paths: Seatbelt matches resolved paths.
+; Later rules take precedence over earlier ones.
+
+(allow default)
+
+; bwrap --ro-bind / / : the filesystem is read-only except the provider's own state,
+; its private runtime directory, its own output FIFO and devices.
+(deny file-write*)
+(allow file-write*
+    (subpath (param "CODEX_STATE"))
+    (subpath "/dev"))
+
+; macOS /bin/bash 3.2 ignores TMPDIR for here-documents and here-strings: it checks that
+; /tmp is writable, then creates and immediately unlinks /tmp/sh-thd*. Bash-based codex
+; launchers (e.g. harness-core's codex-cache-safe) need this. Only that name is writable;
+; the rest of /tmp stays read-only.
+(allow file-write*
+    (literal "/private/tmp")
+    (regex #"^/private/tmp/sh-thd[^/]*$"))
+
+; bwrap --tmpfs STAGE : the shared staging directory (sibling prompts, FIFOs, runtimes,
+; the brief snapshot) is invisible ...
+(deny file-read* file-write* (subpath (param "STAGE")))
+
+; ... except this reviewer's own immutable prompt, its FIFO and its runtime directory
+; (bwrap --ro-bind PROMPT / --bind FIFO / --bind RUNTIME).
+(allow file-read* (literal (param "PROMPT")))
+(allow file-read* file-write*
+    (literal (param "FIFO"))
+    (subpath (param "RUNTIME")))
+
+; bwrap --unshare-pid : processes outside this sandbox instance (sibling reviewers, the
+; runner, the user's other processes) can be neither inspected nor signalled. Separate
+; sandbox-exec instances are distinct sandboxes, so siblings are excluded.
+(deny process-info*)
+(allow process-info* (target same-sandbox))
+(deny signal)
+(allow signal (target same-sandbox))

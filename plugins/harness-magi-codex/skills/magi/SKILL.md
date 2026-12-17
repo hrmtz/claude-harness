@@ -32,7 +32,8 @@ It preserves the existing mutation authority, review budget, and one-shot prefli
    ```
 
    The runner starts all three providers before collecting output. It uses
-   `bubblewrap` to hide sibling staged files in a private mount/PID namespace,
+   a per-reviewer sandbox (`bubblewrap` mount/PID namespace on Linux, Seatbelt
+   `sandbox-exec` on macOS) to hide sibling staged files,
    publishes three scrubbed artifacts, commits `preflight-run.json` last, and
    invokes the deterministic evaluator, which reconstructs each prompt digest.
 5. Follow the emitted `PROCEED`, `PIVOT`, or `ABORT`. Preserve every

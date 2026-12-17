@@ -248,18 +248,20 @@ fi
 
 # --- 5. Codex pre-flight ---------------------------------------------------------------------
 # The pre-flight reviewers are sandboxed with a read-only root, so the assertion is made where
-# the grounding is chosen: the -C the runner hands `codex exec`. A bwrap shim records it and
-# then execs the real bubblewrap, leaving reviewer isolation intact.
-REAL_BWRAP="$(command -v bwrap)"
-cat > "$TMP/bin/bwrap" <<STUB
+# the grounding is chosen: the -C the runner hands `codex exec`. A shim of the platform's
+# isolation backend (bubblewrap on Linux, Seatbelt sandbox-exec on macOS) records it and then
+# execs the real backend, leaving reviewer isolation intact.
+if [ "$(uname -s)" = Darwin ]; then ISOLATOR=sandbox-exec; else ISOLATOR=bwrap; fi
+REAL_ISOLATOR="$(command -v "$ISOLATOR")"
+cat > "$TMP/bin/$ISOLATOR" <<STUB
 #!/usr/bin/env bash
 for arg in "\$@"; do
   if [ "\${prev:-}" = "-C" ]; then printf '%s\n' "\$arg" >> "\$STUB_CWD_LOG"; fi
   prev="\$arg"
 done
-exec "$REAL_BWRAP" "\$@"
+exec "$REAL_ISOLATOR" "\$@"
 STUB
-chmod +x "$TMP/bin/bwrap"
+chmod +x "$TMP/bin/$ISOLATOR"
 cat > "$TMP/bin/codex" <<'STUB'
 #!/usr/bin/env python3
 import json, pathlib, re, sys
