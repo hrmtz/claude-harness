@@ -206,7 +206,7 @@ Proposed change: `proposed.diff` (expanded Python form; translate to the bash ar
 
 ## Run notes (r2)
 
-- Backend: supernova `qwen3.8-flash-next` (local llama-server, `ssh -L`), $0, gpu-lock held 13:26-14:2x JST and released.
+- Backend: supernova `qwen3.8-flash-next` (local llama-server, `ssh -L`), $0, gpu-lock taken 13:26 JST, released after the run.
 - Budget: 30 proposals; stop rule 10 generations without a new best. Stopped at generation 22 (best at gen 12).
 - Per generation (run-time evaluator): gen 0/1 correct at baseline level; gens 2-10, 14-22 failed the FN gate or did not parse (gens 4, 6, 13, 19, 20 produced no evaluable program); gen 11 975.81, gen 12 987.73.
 - r1 was stopped after gen 1: the model wrote `*[...]` unpacking, which the literal-only parser rejects. The task prompt now says "string literals only" (05e9602); r2 used the same budget.
