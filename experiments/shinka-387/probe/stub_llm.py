@@ -47,4 +47,6 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
 
 
+if len(sys.argv) > 2:  # optional canned reply file
+    REPLY = open(sys.argv[2]).read()
 HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

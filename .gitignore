@@ -20,5 +20,4 @@ formation/briefings/
 
 # #387 ShinkaEvolve PoC
 experiments/shinka-387/.venv/
-experiments/shinka-387/runs/*
-!experiments/shinka-387/runs/REPORT.md
+experiments/shinka-387/runs/
