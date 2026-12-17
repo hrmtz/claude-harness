@@ -256,7 +256,7 @@ def derive_seam(location: str, changed: set[int], spans) -> bool | None:
 
 def extract_campaign(d: Path, files, min_mtime):
     rounds = defaultdict(lambda: {"reviewers": 0, "findings": [], "verdicts": [], "shas": set(), "t": 0.0})
-    jsons = []
+    jsons, json_mt = [], []
     for name, (n, suffix, b, mt) in files.items():
         try:
             j = json.loads(b)
@@ -265,6 +265,7 @@ def extract_campaign(d: Path, files, min_mtime):
         if not isinstance(j, dict):
             continue
         jsons.append(j)
+        json_mt.append((j, mt))
         if NOT_REVIEW.search(suffix) or str(j.get("reviewer", "")).upper() == "SYNTHESIS":
             continue
         r = rounds[n]
@@ -293,7 +294,15 @@ def extract_campaign(d: Path, files, min_mtime):
             changed = spans = None
         rec = Counter()
         seam_rows = []
+        seen = set()
         for f in r["findings"]:
+            # the same finding copied into two files of one round (e.g. round_N_xfamily.json and
+            # round_N_codex.json) is one finding
+            fkey = (str(f.get("finding_id") or f.get("id") or ""), str(f.get("title", "")).strip())
+            if fkey != ("", "") and fkey in seen:
+                rec["dup_within_round"] += 1
+                continue
+            seen.add(fkey)
             sev = norm_sev(f.get("severity") or f.get("sev"))
             flag = str(f.get("dup_flag")).strip().lower() if "dup_flag" in f else None
             is_new = is_new_flag(flag) if flag is not None else None
@@ -326,7 +335,7 @@ def extract_campaign(d: Path, files, min_mtime):
                 seam_rows.append({"tag": tag, "prose": prose, "derived": der, "sev": sev,
                                   "id": f.get("finding_id") or f.get("id"), "title": str(f.get("title", ""))[:140]})
         out_rounds.append({
-            "round": n, "kind": r.get("kind", "fanout"), "reviewers": r["reviewers"],
+            "round": n, "kind": r.get("kind", "fanout"), "reviewers": r["reviewers"], "mtime": r["t"],
             "verdicts": r["verdicts"], "artifact_sha": sha,
             "doc_lines": len(text.splitlines()) if text is not None else None,
             "doc_lines_approx": next((ln for ct, ln in reversed(timeline) if ct <= r["t"] + 60), None),
@@ -337,35 +346,51 @@ def extract_campaign(d: Path, files, min_mtime):
     artifact_ids = {j.get("artifact_id") for j in jsons if j.get("artifact_id")}
     return {
         "dir": str(d), "min_mtime": min_mtime, "artifact_ids": sorted(artifact_ids),
-        "rounds": out_rounds, "outcome": classify(d, jsons, out_rounds, artifact_ids),
+        "rounds": out_rounds, **classify(d, json_mt, out_rounds, artifact_ids),
     }
 
 
-def classify(d: Path, jsons, rounds, artifact_ids):
-    shas = {r["artifact_sha"][:16] for r in rounds if r["artifact_sha"]}
+def classify(d: Path, json_mt, rounds, artifact_ids):
+    """Outcome label. A plateau marker/declaration counts only if it covers the campaign's LAST
+    reviewed revision: a campaign that kept reviewing after a marker (kimi-143 review of #393:
+    PRS-LLM-dev 389, ISSUE_108 slice1-design) is labeled by what happened after it."""
+    last_t = max(r["mtime"] for r in rounds)
+    last_sha = next((r["artifact_sha"][:16] for r in reversed(rounds) if r["artifact_sha"]), None)
+    stale = 0
+
+    def current(marker_sha, mt):
+        if marker_sha and last_sha:
+            return marker_sha == last_sha
+        return mt >= last_t - 60
+
     for q in [d, d.parent]:
         for f in q.glob("PLATEAU*"):
             parts = f.name.split(".")
-            if q == d and len(parts) == 1:
-                return "PLATEAU"
-            if len(parts) >= 2 and parts[1] in artifact_ids and (len(parts) < 3 or parts[2] in shas or q == d):
-                return "PLATEAU"
-            if q == d and len(parts) == 2 and parts[1] not in artifact_ids and parts[1] != "md":
-                return "PLATEAU"
-    for j in jsons:
+            if parts[-1] == "md":
+                continue
+            mine = q == d or (len(parts) >= 2 and parts[1] in artifact_ids)
+            if not mine:
+                continue
+            sha = parts[2] if len(parts) >= 3 else None
+            if current(sha, f.stat().st_mtime):
+                return {"outcome": "PLATEAU", "stale_plateau": stale}
+            stale += 1
+    for j, mt in json_mt:
         p = j.get("plateau")
         if p is True or (isinstance(p, dict) and p.get("declared") is True) or \
                 (isinstance(p, str) and "CONFIRM" in p.upper() and "NOT" not in p.upper()):
-            return "PLATEAU"
+            if current(None, mt):
+                return {"outcome": "PLATEAU", "stale_plateau": stale}
+            stale += 1
     weighted = sum(r["reviewers"] for r in rounds)
     last = rounds[-1]
     if last["kind"] == "xfamily" and last["counts"].get("CRITICAL", 0) + last["counts"].get("HIGH", 0) == 0 \
             and last["verdicts"] and all(v in PLATEAU_OK for v in last["verdicts"]):
-        return "PLATEAU_INFERRED"
+        return {"outcome": "PLATEAU_INFERRED", "stale_plateau": stale}
     if last["round"] >= HARD_STOP_ROUND or weighted >= HARD_STOP_WEIGHTED:
-        return "HARD_STOP"
-    age_days = (datetime.now(timezone.utc).timestamp() - max(Path(d, f).stat().st_mtime for f in os.listdir(d))) / 86400
-    return "ABANDONED" if age_days > 14 else "UNKNOWN"
+        return {"outcome": "HARD_STOP", "stale_plateau": stale}
+    age_days = (datetime.now(timezone.utc).timestamp() - last_t) / 86400
+    return {"outcome": "ABANDONED" if age_days > 14 else "UNKNOWN", "stale_plateau": stale}
 
 
 SIBLING = re.compile(r"^(.*?)(?:-r(\d+))?$")
@@ -572,6 +597,68 @@ def synthetic(counts, outcome="HARD_STOP", seam=None):
     return {"dir": "synthetic", "rounds": rs, "outcome": outcome}
 
 
+def predict(c, rule, k_min):
+    """Held-out prediction: True = 'will not converge'. A rule that cannot be computed predicts converge."""
+    return isinstance(first_fire(to_units(c, "cycle"), rule, k_min), int)
+
+
+def score(camps, rule, k_min):
+    e = Counter()
+    for c in camps:
+        pos, fire = c["outcome"] == "HARD_STOP", predict(c, rule, k_min)
+        e[("tp" if pos else "fp") if fire else ("fn" if pos else "tn")] += 1
+    p = e["tp"] / (e["tp"] + e["fp"]) if e["tp"] + e["fp"] else 0.0
+    r = e["tp"] / (e["tp"] + e["fn"]) if e["tp"] + e["fn"] else 0.0
+    e["f1"] = 2 * p * r / (p + r) if p + r else 0.0
+    e["precision"], e["recall"] = p, r
+    return e
+
+
+CANDIDATES = [(rule, k) for rule in RULES for k in (2, 3, 4)]
+
+
+def select_rule(train):
+    """Pick the candidate with the best F1 on train; ties -> higher precision, then fewer firings."""
+    def key(rk):
+        e = score(train, *rk)
+        return (e["f1"], e["precision"], -(e["tp"] + e["fp"]))
+    return max(CANDIDATES, key=key)
+
+
+def held_out(labeled):
+    print("\n## Held-out validation (rule chosen on training campaigns, scored on unseen ones)\n")
+    print("Selection: best F1 over every rule x k_min in {2,3,4} cycles; a rule that cannot be computed "
+          "for a campaign predicts 'converges'.\n")
+    e, picks = Counter(), Counter()
+    for i, c in enumerate(labeled):
+        rk = select_rule(labeled[:i] + labeled[i + 1:])
+        picks[f"{rk[0]}@{rk[1]}"] += 1
+        pos, fire = c["outcome"] == "HARD_STOP", predict(c, *rk)
+        e[("tp" if pos else "fp") if fire else ("fn" if pos else "tn")] += 1
+    p = e["tp"] / max(1, e["tp"] + e["fp"])
+    r = e["tp"] / max(1, e["tp"] + e["fn"])
+    print(f"- leave-one-out (n={len(labeled)}): TP={e['tp']} FP={e['fp']} FN={e['fn']} TN={e['tn']} "
+          f"precision={p:.2f} recall={r:.2f}; rules selected: "
+          + ", ".join(f"{k} x{v}" for k, v in picks.most_common()))
+    order = sorted(labeled, key=lambda c: c["min_mtime"])
+    half = len(order) // 2
+    for name, train, test in (("earlier half -> later half", order[:half], order[half:]),
+                              ("later half -> earlier half", order[half:], order[:half])):
+        rk = select_rule(train)
+        tr, te = score(train, *rk), score(test, *rk)
+        print(f"- time split, {name}: selected {rk[0]}@{rk[1]} (train F1 {tr['f1']:.2f}); "
+              f"test n={len(test)} HS={sum(c['outcome'] == 'HARD_STOP' for c in test)}: TP={te['tp']} FP={te['fp']} "
+              f"FN={te['fn']} TN={te['tn']} precision={te['precision']:.2f} recall={te['recall']:.2f}")
+    print("\nIn-sample score of fixed candidates with the same 'not computable -> converges' convention:\n")
+    print("| rule@k | TP | FP | FN | TN | precision | recall | F1 |\n|---|---:|---:|---:|---:|---:|---:|---:|")
+    for rk in (("ratio>=1.0", 2), ("ratio>=0.5", 2), ("new_ch>=3", 2), ("new_ch>=4", 3), ("nondecay3", 2),
+               ("still_ch_2&ratio>=0.5", 2), ("seam_tag>=0.5", 2)):
+        x = score(labeled, *rk)
+        print(f"| {rk[0]}@{rk[1]} | {x['tp']} | {x['fp']} | {x['fn']} | {x['tn']} | {x['precision']:.2f} | "
+              f"{x['recall']:.2f} | {x['f1']:.2f} |")
+
+
+
 def fmt(x):
     return "n/a" if x is None or (isinstance(x, float) and x != x) else (f"{x:.2f}" if isinstance(x, float) else str(x))
 
@@ -597,6 +684,11 @@ def cmd_analyze(args):
     print("\n## Coverage\n")
     print(f"- findings: {allf}; without dup_flag (never counted as new): {nod} ({nod / max(1, allf):.1%}); "
           f"campaigns failing the 80% dup_flag coverage bar: {sum(not covered(c) for c in camps)}")
+    print(f"- campaigns with a stale plateau marker/declaration (review continued after it; labeled by what followed): "
+          f"{sum(1 for c in camps if c.get('stale_plateau'))}: "
+          + ", ".join(f"{rel(c)} -> {c['outcome']}" for c in camps if c.get("stale_plateau") and len(c["rounds"]) >= 2))
+    print(f"- identical findings repeated in two files of one round, counted once: "
+          f"{sum(r['counts'].get('dup_within_round', 0) for c in camps for r in c['rounds'])}")
     print(f"- reviewer self-failure entries excluded from findings: "
           f"{sum(r['counts'].get('self_fail', 0) for c in camps for r in c['rounds'])}")
     print(f"- new C/H findings: {len(rows)}; schema seam tag (relation_to_prior or dup_flag=regression) present: "
@@ -686,6 +778,8 @@ def cmd_analyze(args):
             for x in xs:
                 print(f"  - {x}")
 
+    held_out(labeled)
+
     print("\n## Controls (cycle units, k_min=2)\n")
     flat = synthetic([5] * 8)
     flat_seam = synthetic([5] * 8, seam=[0, 0.2, 0.4, 0.6, 0.8, 0.8, 0.8, 0.8])
@@ -746,6 +840,10 @@ def cmd_selftest(_):
     assert [u["round"] for u in to_units(c, "cycle")] == [1, 3]
     e, _ = evaluate([flat, decay], "still_ch_2", 2, "cycle")
     assert (e["tp"], e["fp"], e["tn"]) == (1, 1, 0), e
+    pool = [synthetic([5] * 6), synthetic([6] * 6), synthetic([8, 4, 2, 1, 0, 0], outcome="PLATEAU"),
+            synthetic([7, 3, 1, 0, 0, 0], outcome="PLATEAU")]
+    rk = select_rule(pool)
+    assert score(pool, *rk)["f1"] == 1.0, rk
     print("selftest ok")
 
 

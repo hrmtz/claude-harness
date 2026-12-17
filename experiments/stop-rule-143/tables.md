@@ -6,31 +6,35 @@ state-dir campaigns kept=433, content-duplicate dirs dropped=148, sibling -rN di
 
 | outcome | all | >=2 rounds | >=2 rounds and dup_flag-covered |
 |---|---:|---:|---:|
-| ABANDONED | 372 | 159 | 142 |
-| HARD_STOP | 19 | 19 | 15 |
-| PLATEAU | 27 | 25 | 17 |
+| ABANDONED | 373 | 160 | 142 |
+| HARD_STOP | 21 | 21 | 17 |
+| PLATEAU | 24 | 22 | 14 |
 | PLATEAU_INFERRED | 12 | 8 | 5 |
 | UNKNOWN | 3 | 2 | 2 |
 
 ## Coverage
 
-- findings: 9710; without dup_flag (never counted as new): 820 (8.4%); campaigns failing the 80% dup_flag coverage bar: 52
+- findings: 8538; without dup_flag (never counted as new): 795 (9.3%); campaigns failing the 80% dup_flag coverage bar: 53
+- campaigns with a stale plateau marker/declaration (review continued after it; labeled by what followed): 7: PRS-LLM-dev/docs/designs/.dual-magi/389 -> HARD_STOP, claude-harness/docs/designs/ISSUE_108/.dual-magi/slice1-design -> HARD_STOP, claude-harness/docs/designs/.dual-magi -> PLATEAU_INFERRED, shinfutsu/docs/designs/.dual-magi -> ABANDONED, zetith-vps-forensics/docs/designs/.dual-magi -> ABANDONED, hippocampus-mcp/docs/designs/.dual-magi -> ABANDONED
+- identical findings repeated in two files of one round, counted once: 1172
 - reviewer self-failure entries excluded from findings: 20
-- new C/H findings: 3157; schema seam tag (relation_to_prior or dup_flag=regression) present: 2926; prose seam phrase matched: 14; seam derivable from an exact revision diff: 0
+- new C/H findings: 2660; schema seam tag (relation_to_prior or dup_flag=regression) present: 2442; prose seam phrase matched: 12; seam derivable from an exact revision diff: 0
 - rounds: 901; with artifact_sha: 639; exact reviewed revision recovered: 80; approximate size from commit timeline: 45
 - state dirs holding round_*.md prose records (not parsed): 29, of which with no round JSON at all: 4 (duplicates across clones not removed)
 - exact-diff seam vs schema tag: n=0 (TT=0 TF=0 FT=0 FF=0)
-- prose phrase vs schema tag (rows with a tag): n=2926 tag&prose=7 tag&!prose=126 !tag&prose=5 !tag&!prose=2788
+- prose phrase vs schema tag (rows with a tag): n=2442 tag&prose=7 tag&!prose=126 !tag&prose=3 !tag&!prose=2306
 
 ## Per-campaign trajectories (labeled population, cycles = fan-out + following cross-family round)
 
 | campaign | outcome | new C/H per cycle | schema seam share per cycle | any-seam share per cycle | size per cycle |
 |---|---|---|---|---|---|
-| PRS-LLM-dev/docs/designs/.dual-magi/ACCOUNT_LIFECYCLE_ORG_20260925 | HARD_STOP | 30 32 10 1 0 0 | 0.00 0.00 0.00 0.00 n/a n/a | 0.00 0.00 0.00 0.00 n/a n/a | n/a n/a n/a n/a n/a n/a |
-| PRS-LLM-dev/docs/designs/.dual-magi/AWS_TOKYO_ROLE_SPLIT | HARD_STOP | 50 38 32 | 0.00 0.00 0.00 | 0.00 0.00 0.00 | n/a n/a n/a |
-| claude-harness/docs/designs/.dual-magi/REVIEW_FLOW_PORT | HARD_STOP | 46 15 17 | 0.00 0.00 0.00 | 0.00 0.00 0.00 | n/a n/a n/a |
+| PRS-LLM-dev/docs/designs/.dual-magi/389 | HARD_STOP | 11 10 0 0 4 1 2 | 0.00 0.00 n/a n/a 0.00 0.00 0.00 | 0.00 0.00 n/a n/a 0.00 0.00 0.00 | n/a n/a n/a n/a n/a n/a n/a |
+| PRS-LLM-dev/docs/designs/.dual-magi/ACCOUNT_LIFECYCLE_ORG_20260925 | HARD_STOP | 5 16 6 1 0 0 | 0.00 0.00 0.00 0.00 n/a n/a | 0.00 0.00 0.00 0.00 n/a n/a | n/a n/a n/a n/a n/a n/a |
+| PRS-LLM-dev/docs/designs/.dual-magi/AWS_TOKYO_ROLE_SPLIT | HARD_STOP | 25 19 16 | 0.00 0.00 0.00 | 0.00 0.00 0.00 | n/a n/a n/a |
+| claude-harness/docs/designs/.dual-magi/REVIEW_FLOW_PORT | HARD_STOP | 23 15 17 | 0.00 0.00 0.00 | 0.00 0.00 0.00 | n/a n/a n/a |
 | claude-harness/docs/designs/.dual-magi/deja-review-slice0-implementation/reviews | HARD_STOP | 9 9 7 5 | 0.11 0.33 0.71 0.40 | 0.11 0.33 0.71 0.40 | n/a n/a n/a n/a |
 | claude-harness/docs/designs/.dual-magi/pre-provider-accounting-r5 | HARD_STOP | 8 6 4 4 6 | 0.00 0.00 0.00 0.00 0.00 | 0.00 0.00 0.00 0.00 0.00 | n/a n/a n/a n/a 1263 |
+| claude-harness/docs/designs/ISSUE_108/.dual-magi/slice1-design | HARD_STOP | 5 0 4 | 0.00 n/a 0.50 | 0.00 n/a 0.50 | n/a n/a n/a |
 | hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 | HARD_STOP | 8 2 4 5 11 3 6 2 6 4 4 2 | 0.00 n/a 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 n/a n/a | 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 | n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a |
 | hippocampus-mcp/docs/designs/.dual-magi/arxiv-grinder-implementation | HARD_STOP | 8 3 2 1 | 0.12 0.33 0.00 0.00 | 0.12 0.33 0.00 0.00 | n/a n/a n/a n/a |
 | hippocampus-mcp/docs/designs/.dual-magi/arxiv-grinder-ultramagi-r2 | HARD_STOP | 8 1 1 | 0.00 0.00 0.00 | 0.00 0.00 0.00 | 2978 2978 2978 |
@@ -41,19 +45,16 @@ state-dir campaigns kept=433, content-duplicate dirs dropped=148, sibling -rN di
 | shinfutsu/docs/designs/.dual-magi/PRE_VISIT_PUBLIC_ENTRY | HARD_STOP | 13 5 5 | 0.00 0.00 0.00 | 0.00 0.00 0.00 | n/a n/a n/a |
 | zetith-lp/docs/designs/.dual-magi/rev2 | HARD_STOP | 6 4 4 | 0.00 0.50 0.25 | 0.00 0.50 0.25 | n/a n/a n/a |
 | zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5 | HARD_STOP | 3 4 3 5 3 | 0.00 0.00 0.00 0.20 0.00 | 0.00 0.00 0.00 0.20 0.00 | n/a n/a n/a n/a 413 |
-| PRS-LLM-dev/docs/designs/.dual-magi/389 | PLATEAU | 11 10 0 0 4 1 2 | 0.00 0.00 n/a n/a 0.00 0.00 0.00 | 0.00 0.00 n/a n/a 0.00 0.00 0.00 | n/a n/a n/a n/a n/a n/a n/a |
 | ZN6/ecu-re/docs/designs/telemetry-map-ab/.dual-magi | PLATEAU | 0 | n/a | n/a | 204 |
 | ZN6/ecu-re/docs/designs/telemetry-map-ab/.dual-magi-rev9 | PLATEAU | 0 | n/a | n/a | n/a |
-| ZN6/ecu-re/docs/re/.dual-magi/TELEMETRY_PLUGIN_PROMOTION_DESIGN | PLATEAU | 10 0 0 0 0 0 | 0.00 n/a n/a n/a n/a n/a | 0.00 n/a n/a n/a n/a n/a | 617 617 617 617 617 617 |
 | claude-harness/docs/designs/.dual-magi/deja-review-slice0-foundation | PLATEAU | 7 0 2 2 | 0.00 n/a 0.00 0.50 | 0.00 n/a 0.00 0.50 | n/a n/a n/a n/a |
 | claude-harness/docs/designs/.dual-magi/magi-convergence-final | PLATEAU | 7 | 0.00 | 0.00 | 321 |
-| claude-harness/docs/designs/ISSUE_108/.dual-magi/slice1-design | PLATEAU | 5 0 4 | 0.00 n/a 0.50 | 0.00 n/a 0.50 | n/a n/a n/a |
-| hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus | PLATEAU | 12 18 11 5 4 3 3 1 2 0 0 1 1 1 0 0 1 1 2 1 0 0 1 0 0 1 3 1 1 2 1 1 3 3 2 0 0 0 0 | n/a n/a 0.00 0.00 0.00 n/a 0.00 0.00 0.00 n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a | 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 n/a n/a 0.00 0.00 0.00 n/a n/a 0.00 1.00 0.00 0.00 n/a n/a 0.00 n/a n/a 0.00 0.00 0.00 0.00 0.00 1.00 0.00 0.00 0.00 0.00 n/a n/a n/a n/a | n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a |
+| hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus | PLATEAU | 6 11 7 5 2 3 3 1 2 0 0 1 1 1 0 0 1 1 2 1 0 0 1 0 0 1 3 1 1 2 1 1 3 3 2 0 0 0 0 | n/a n/a 0.00 0.00 0.00 n/a 0.00 0.00 0.00 n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a | 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 0.00 n/a n/a 0.00 0.00 0.00 n/a n/a 0.00 1.00 0.00 0.00 n/a n/a 0.00 n/a n/a 0.00 0.00 0.00 0.00 0.00 1.00 0.00 0.00 0.00 0.00 n/a n/a n/a n/a | n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a n/a |
 | hippocampus-mcp/docs/designs/.dual-magi-local-embed-low-memory/slice0-bughunt | PLATEAU | 0 0 | n/a n/a | n/a n/a | n/a n/a |
 | hippocampus-mcp/docs/designs/.dual-magi-rhythm | PLATEAU | 7 5 2 8 | n/a 0.00 0.00 0.00 | 0.00 0.00 0.00 0.00 | n/a n/a n/a n/a |
 | hippocampus-mcp/docs/designs/.dual-magi/progressive-implementation | PLATEAU | 3 1 1 0 | 0.00 1.00 0.00 n/a | 0.00 1.00 0.00 n/a | 160 160 160 160 |
 | hippocampus-mcp/docs/designs/.dual-magi/progressive-retrieval | PLATEAU | 9 2 3 | 0.11 0.50 0.67 | 0.11 0.50 0.67 | 513 513 513 |
-| shinfutsu/docs/designs/.dual-magi/PRE_VISIT_INTAKE_LINK | PLATEAU | 16 16 12 0 0 | 0.00 0.00 0.00 n/a n/a | 0.00 0.00 0.00 n/a n/a | n/a n/a n/a n/a n/a |
+| shinfutsu/docs/designs/.dual-magi/PRE_VISIT_INTAKE_LINK | PLATEAU | 8 8 6 0 0 | 0.00 0.00 0.00 n/a n/a | 0.00 0.00 0.00 n/a n/a | n/a n/a n/a n/a n/a |
 | surgery-log-app/docs/designs/.dual-magi | PLATEAU | 6 1 2 1 1 | 0.00 0.00 0.50 1.00 0.00 | 0.00 0.00 0.50 1.00 0.00 | n/a n/a n/a n/a 920 |
 | zetith-marketing/docs/.dual-magi | PLATEAU | 6 | 0.00 | 0.00 | 986 |
 | zetith-site/docs/designs/.dual-magi/clinic-menu-structured-export | PLATEAU | 9 2 2 | 0.11 0.00 0.00 | 0.11 0.00 0.00 | n/a 2010 2170 |
@@ -70,192 +71,180 @@ AUC = P(signal of a HARD_STOP campaign > signal of a converged one); 0.5 = no se
 
 | signal | k | n HS | n conv | median HS | median conv | AUC |
 |---|---:|---:|---:|---:|---:|---:|
-| new_ch | 1 | 15 | 18 | 8 | 6.50 | 0.62 |
-| new_ch | 2 | 15 | 14 | 5 | 2.00 | 0.71 |
-| new_ch | 3 | 10 | 11 | 4.00 | 2 | 0.75 |
-| new_ch | 4 | 6 | 7 | 4.50 | 0 | 0.87 |
-| new_ch | 5 | 2 | 5 | 5.50 | 1 | 0.60 |
-| win2 | 2 | 15 | 14 | 11 | 9.50 | 0.66 |
-| win2 | 3 | 10 | 11 | 8.50 | 4 | 0.70 |
-| win2 | 4 | 6 | 7 | 8.50 | 3 | 0.71 |
-| win2 | 5 | 2 | 5 | 8.50 | 1 | 0.70 |
-| ratio_last2_first2 | 4 | 6 | 7 | 0.80 | 0.38 | 0.88 |
-| ratio_last2_first2 | 5 | 2 | 5 | 0.81 | 0.19 | 0.60 |
-| slope3 | 3 | 10 | 11 | -1.25 | -2.00 | 0.61 |
-| slope3 | 4 | 6 | 7 | 0.00 | -1.00 | 0.70 |
-| slope3 | 5 | 2 | 5 | -0.75 | 0.00 | 0.50 |
-| seam_tag_share | 1 | 15 | 13 | 0.00 | 0.00 | 0.53 |
-| seam_tag_share | 2 | 15 | 13 | 0.00 | 0.00 | 0.50 |
-| seam_tag_share | 3 | 10 | 10 | 0.00 | 0.00 | 0.45 |
+| new_ch | 1 | 17 | 15 | 8 | 6 | 0.66 |
+| new_ch | 2 | 17 | 11 | 5 | 2 | 0.69 |
+| new_ch | 3 | 11 | 9 | 4 | 2 | 0.68 |
+| new_ch | 4 | 7 | 5 | 4 | 1 | 0.73 |
+| new_ch | 5 | 3 | 3 | 4 | 1 | 0.72 |
+| win2 | 2 | 17 | 11 | 11 | 9 | 0.69 |
+| win2 | 3 | 11 | 9 | 10 | 4 | 0.73 |
+| win2 | 4 | 7 | 5 | 8 | 5 | 0.70 |
+| win2 | 5 | 3 | 3 | 4 | 1 | 0.67 |
+| ratio_last2_first2 | 4 | 7 | 5 | 0.70 | 0.43 | 0.67 |
+| ratio_last2_first2 | 5 | 3 | 3 | 0.19 | 0.41 | 0.44 |
+| slope3 | 3 | 11 | 9 | -1.00 | -1.00 | 0.53 |
+| slope3 | 4 | 7 | 5 | 0.00 | -1.00 | 0.61 |
+| slope3 | 5 | 3 | 3 | 2.00 | -2.00 | 0.67 |
+| seam_tag_share | 1 | 17 | 10 | 0.00 | 0.00 | 0.50 |
+| seam_tag_share | 2 | 17 | 10 | 0.00 | 0.00 | 0.44 |
+| seam_tag_share | 3 | 11 | 9 | 0.00 | 0.00 | 0.42 |
 | seam_tag_share | 4 | 6 | 4 | 0.00 | 0.00 | 0.44 |
-| seam_tag_share | 5 | 2 | 3 | 0.00 | 0.00 | 0.50 |
-| seam_any_share | 1 | 15 | 16 | 0.00 | 0.00 | 0.55 |
-| seam_any_share | 2 | 15 | 14 | 0.00 | 0.00 | 0.51 |
-| seam_any_share | 3 | 10 | 10 | 0.00 | 0.00 | 0.45 |
+| seam_tag_share | 5 | 3 | 2 | 0.00 | 0.00 | 0.50 |
+| seam_any_share | 1 | 17 | 13 | 0.00 | 0.00 | 0.52 |
+| seam_any_share | 2 | 17 | 11 | 0.00 | 0.00 | 0.45 |
+| seam_any_share | 3 | 11 | 9 | 0.00 | 0.00 | 0.42 |
 | seam_any_share | 4 | 6 | 4 | 0.00 | 0.00 | 0.44 |
-| seam_any_share | 5 | 2 | 4 | 0.00 | 0.00 | 0.50 |
-| growth | 2 | 2 | 3 | 1.00 | 1.00 | 0.50 |
-| growth | 3 | 1 | 2 | 1.00 | 1.00 | 0.50 |
-| growth | 4 | 0 | 1 | n/a | 1.00 | n/a |
-| growth | 5 | 0 | 1 | n/a | 1.00 | n/a |
+| seam_any_share | 5 | 3 | 3 | 0.00 | 0.00 | 0.50 |
+| growth | 2 | 2 | 2 | 1.00 | 1.00 | 0.50 |
+| growth | 3 | 1 | 1 | 1.00 | 1.00 | 0.50 |
 
-## Rule sweep by cycle (n=37, HARD_STOP=15)
+## Rule sweep by cycle (n=36, HARD_STOP=17)
 
 saved = launches after the stop in HARD_STOP campaigns; cut = launches after a wrong stop in a converged campaign; missed C = new CRITICALs found after the stop point.
 
 | rule | k_min | TP | FP | FN | TN | not evaluable | precision | recall | saved | cut | missed C (HS) | missed C (conv) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| nondecay3 | 2 | 2 | 3 | 8 | 8 | 16 | 0.40 | 0.20 | 39 | 53 | 15 | 4 |
-| nondecay3 | 3 | 2 | 3 | 8 | 8 | 16 | 0.40 | 0.20 | 39 | 53 | 15 | 4 |
-| nondecay3 | 4 | 2 | 3 | 4 | 4 | 24 | 0.40 | 0.33 | 36 | 53 | 15 | 4 |
-| still_ch_2 | 2 | 15 | 10 | 0 | 4 | 8 | 0.60 | 1.00 | 137 | 149 | 45 | 23 |
-| still_ch_2 | 3 | 10 | 7 | 0 | 4 | 16 | 0.59 | 1.00 | 81 | 104 | 30 | 10 |
-| still_ch_2 | 4 | 6 | 4 | 0 | 3 | 24 | 0.60 | 1.00 | 47 | 85 | 20 | 7 |
-| win2>=3 | 2 | 15 | 13 | 0 | 1 | 8 | 0.54 | 1.00 | 137 | 165 | 45 | 26 |
-| win2>=3 | 3 | 10 | 7 | 0 | 4 | 16 | 0.59 | 1.00 | 81 | 108 | 30 | 13 |
-| win2>=3 | 4 | 6 | 5 | 0 | 2 | 24 | 0.55 | 1.00 | 47 | 89 | 20 | 8 |
-| new_ch>=3 | 2 | 13 | 6 | 2 | 8 | 8 | 0.68 | 0.87 | 120 | 123 | 44 | 17 |
-| new_ch>=3 | 3 | 8 | 4 | 2 | 7 | 16 | 0.67 | 0.80 | 73 | 92 | 30 | 8 |
-| new_ch>=3 | 4 | 5 | 2 | 1 | 5 | 24 | 0.71 | 0.83 | 45 | 73 | 20 | 6 |
-| new_ch>=4 | 2 | 12 | 6 | 3 | 8 | 8 | 0.67 | 0.80 | 109 | 119 | 43 | 17 |
-| new_ch>=4 | 3 | 8 | 4 | 2 | 7 | 16 | 0.67 | 0.80 | 69 | 92 | 30 | 8 |
-| new_ch>=4 | 4 | 4 | 2 | 2 | 5 | 24 | 0.67 | 0.67 | 42 | 73 | 17 | 6 |
-| ratio>=0.5 | 2 | 5 | 3 | 1 | 4 | 24 | 0.62 | 0.83 | 45 | 85 | 20 | 6 |
-| ratio>=0.5 | 3 | 5 | 3 | 1 | 4 | 24 | 0.62 | 0.83 | 45 | 85 | 20 | 6 |
-| ratio>=0.5 | 4 | 5 | 3 | 1 | 4 | 24 | 0.62 | 0.83 | 45 | 85 | 20 | 6 |
-| ratio>=1.0 | 2 | 3 | 1 | 3 | 6 | 24 | 0.75 | 0.50 | 34 | 7 | 12 | 0 |
-| ratio>=1.0 | 3 | 3 | 1 | 3 | 6 | 24 | 0.75 | 0.50 | 34 | 7 | 12 | 0 |
-| ratio>=1.0 | 4 | 3 | 1 | 3 | 6 | 24 | 0.75 | 0.50 | 34 | 7 | 12 | 0 |
-| slope3>=0 | 2 | 4 | 5 | 6 | 6 | 16 | 0.44 | 0.40 | 49 | 62 | 19 | 5 |
-| slope3>=0 | 3 | 4 | 5 | 6 | 6 | 16 | 0.44 | 0.40 | 49 | 62 | 19 | 5 |
-| slope3>=0 | 4 | 4 | 5 | 2 | 2 | 24 | 0.44 | 0.67 | 42 | 62 | 19 | 5 |
-| seam_tag>=0.5 | 2 | 1 | 2 | 14 | 12 | 8 | 0.33 | 0.07 | 4 | 8 | 3 | 1 |
-| seam_tag>=0.5 | 3 | 1 | 2 | 9 | 8 | 17 | 0.33 | 0.10 | 4 | 8 | 3 | 1 |
-| seam_tag>=0.5 | 4 | 0 | 1 | 6 | 5 | 25 | 0.00 | 0.00 | 0 | 4 | 0 | 1 |
-| seam_any>=0.5 | 2 | 1 | 3 | 14 | 11 | 8 | 0.25 | 0.07 | 4 | 42 | 3 | 4 |
-| seam_any>=0.5 | 3 | 1 | 3 | 9 | 7 | 17 | 0.25 | 0.10 | 4 | 42 | 3 | 4 |
-| seam_any>=0.5 | 4 | 0 | 2 | 6 | 4 | 25 | 0.00 | 0.00 | 0 | 38 | 0 | 4 |
-| growth>=1.5 | 2 | 0 | 0 | 2 | 3 | 32 | n/a | 0.00 | 0 | 0 | 0 | 0 |
-| growth>=1.5 | 3 | 0 | 0 | 1 | 2 | 34 | n/a | 0.00 | 0 | 0 | 0 | 0 |
-| growth>=1.5 | 4 | 0 | 0 | 0 | 1 | 36 | n/a | n/a | 0 | 0 | 0 | 0 |
-| still_ch_2&ratio>=0.5 | 2 | 5 | 2 | 1 | 5 | 24 | 0.71 | 0.83 | 45 | 78 | 20 | 6 |
-| still_ch_2&ratio>=0.5 | 3 | 5 | 2 | 1 | 5 | 24 | 0.71 | 0.83 | 45 | 78 | 20 | 6 |
-| still_ch_2&ratio>=0.5 | 4 | 5 | 2 | 1 | 5 | 24 | 0.71 | 0.83 | 45 | 78 | 20 | 6 |
+| nondecay3 | 2 | 3 | 2 | 8 | 7 | 16 | 0.60 | 0.27 | 45 | 63 | 16 | 3 |
+| nondecay3 | 3 | 3 | 2 | 8 | 7 | 16 | 0.60 | 0.27 | 45 | 63 | 16 | 3 |
+| nondecay3 | 4 | 3 | 2 | 4 | 3 | 24 | 0.60 | 0.43 | 42 | 63 | 16 | 3 |
+| still_ch_2 | 2 | 16 | 9 | 1 | 2 | 8 | 0.64 | 0.94 | 148 | 138 | 47 | 17 |
+| still_ch_2 | 3 | 11 | 6 | 0 | 3 | 16 | 0.65 | 1.00 | 84 | 101 | 30 | 10 |
+| still_ch_2 | 4 | 7 | 3 | 0 | 2 | 24 | 0.70 | 1.00 | 50 | 82 | 20 | 7 |
+| win2>=3 | 2 | 17 | 10 | 0 | 1 | 8 | 0.63 | 1.00 | 152 | 146 | 49 | 18 |
+| win2>=3 | 3 | 11 | 6 | 0 | 3 | 16 | 0.65 | 1.00 | 91 | 98 | 33 | 10 |
+| win2>=3 | 4 | 7 | 4 | 0 | 1 | 24 | 0.64 | 1.00 | 53 | 83 | 21 | 7 |
+| new_ch>=3 | 2 | 14 | 5 | 3 | 6 | 8 | 0.74 | 0.82 | 131 | 112 | 46 | 11 |
+| new_ch>=3 | 3 | 9 | 3 | 2 | 6 | 16 | 0.75 | 0.82 | 79 | 86 | 31 | 7 |
+| new_ch>=3 | 4 | 6 | 1 | 1 | 4 | 24 | 0.86 | 0.86 | 51 | 67 | 21 | 5 |
+| new_ch>=4 | 2 | 13 | 5 | 4 | 6 | 8 | 0.72 | 0.76 | 120 | 108 | 45 | 11 |
+| new_ch>=4 | 3 | 9 | 3 | 2 | 6 | 16 | 0.75 | 0.82 | 75 | 86 | 31 | 7 |
+| new_ch>=4 | 4 | 5 | 1 | 2 | 4 | 24 | 0.83 | 0.71 | 48 | 67 | 18 | 5 |
+| ratio>=0.5 | 2 | 5 | 3 | 2 | 2 | 24 | 0.62 | 0.71 | 45 | 85 | 20 | 6 |
+| ratio>=0.5 | 3 | 5 | 3 | 2 | 2 | 24 | 0.62 | 0.71 | 45 | 85 | 20 | 6 |
+| ratio>=0.5 | 4 | 5 | 3 | 2 | 2 | 24 | 0.62 | 0.71 | 45 | 85 | 20 | 6 |
+| ratio>=1.0 | 2 | 3 | 1 | 4 | 4 | 24 | 0.75 | 0.43 | 34 | 7 | 12 | 0 |
+| ratio>=1.0 | 3 | 3 | 1 | 4 | 4 | 24 | 0.75 | 0.43 | 34 | 7 | 12 | 0 |
+| ratio>=1.0 | 4 | 3 | 1 | 4 | 4 | 24 | 0.75 | 0.43 | 34 | 7 | 12 | 0 |
+| slope3>=0 | 2 | 6 | 4 | 5 | 5 | 16 | 0.60 | 0.55 | 58 | 87 | 21 | 7 |
+| slope3>=0 | 3 | 6 | 4 | 5 | 5 | 16 | 0.60 | 0.55 | 58 | 87 | 21 | 7 |
+| slope3>=0 | 4 | 5 | 4 | 2 | 1 | 24 | 0.56 | 0.71 | 48 | 72 | 20 | 4 |
+| seam_tag>=0.5 | 2 | 1 | 2 | 16 | 9 | 8 | 0.33 | 0.06 | 4 | 8 | 3 | 1 |
+| seam_tag>=0.5 | 3 | 1 | 2 | 10 | 7 | 16 | 0.33 | 0.09 | 4 | 8 | 3 | 1 |
+| seam_tag>=0.5 | 4 | 0 | 1 | 7 | 4 | 24 | 0.00 | 0.00 | 0 | 4 | 0 | 1 |
+| seam_any>=0.5 | 2 | 1 | 3 | 16 | 8 | 8 | 0.25 | 0.06 | 4 | 42 | 3 | 4 |
+| seam_any>=0.5 | 3 | 1 | 3 | 10 | 6 | 16 | 0.25 | 0.09 | 4 | 42 | 3 | 4 |
+| seam_any>=0.5 | 4 | 0 | 2 | 7 | 3 | 24 | 0.00 | 0.00 | 0 | 38 | 0 | 4 |
+| growth>=1.5 | 2 | 0 | 0 | 2 | 2 | 32 | n/a | 0.00 | 0 | 0 | 0 | 0 |
+| growth>=1.5 | 3 | 0 | 0 | 1 | 1 | 34 | n/a | 0.00 | 0 | 0 | 0 | 0 |
+| growth>=1.5 | 4 | 0 | 0 | 0 | 0 | 36 | n/a | n/a | 0 | 0 | 0 | 0 |
+| still_ch_2&ratio>=0.5 | 2 | 5 | 2 | 2 | 3 | 24 | 0.71 | 0.71 | 45 | 78 | 20 | 6 |
+| still_ch_2&ratio>=0.5 | 3 | 5 | 2 | 2 | 3 | 24 | 0.71 | 0.71 | 45 | 78 | 20 | 6 |
+| still_ch_2&ratio>=0.5 | 4 | 5 | 2 | 2 | 3 | 24 | 0.71 | 0.71 | 45 | 78 | 20 | 6 |
 
-## Rule sweep by round (n=37, HARD_STOP=15)
+## Rule sweep by round (n=36, HARD_STOP=17)
 
 saved = launches after the stop in HARD_STOP campaigns; cut = launches after a wrong stop in a converged campaign; missed C = new CRITICALs found after the stop point.
 
 | rule | k_min | TP | FP | FN | TN | not evaluable | precision | recall | saved | cut | missed C (HS) | missed C (conv) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| nondecay3 | 3 | 5 | 8 | 8 | 8 | 8 | 0.38 | 0.38 | 46 | 81 | 12 | 7 |
-| nondecay3 | 4 | 5 | 8 | 7 | 6 | 11 | 0.38 | 0.42 | 43 | 81 | 12 | 7 |
-| nondecay3 | 5 | 4 | 8 | 5 | 5 | 15 | 0.33 | 0.44 | 31 | 77 | 9 | 7 |
-| nondecay3 | 6 | 2 | 3 | 4 | 6 | 22 | 0.40 | 0.33 | 24 | 50 | 6 | 4 |
-| still_ch_2 | 3 | 12 | 8 | 1 | 8 | 8 | 0.60 | 0.92 | 119 | 120 | 39 | 15 |
-| still_ch_2 | 4 | 10 | 6 | 2 | 8 | 11 | 0.62 | 0.83 | 82 | 98 | 29 | 8 |
-| still_ch_2 | 5 | 7 | 5 | 2 | 8 | 15 | 0.58 | 0.78 | 59 | 81 | 22 | 6 |
-| still_ch_2 | 6 | 5 | 3 | 1 | 6 | 22 | 0.62 | 0.83 | 51 | 73 | 20 | 4 |
-| win2>=3 | 3 | 11 | 10 | 2 | 6 | 8 | 0.52 | 0.85 | 110 | 136 | 44 | 22 |
-| win2>=3 | 4 | 10 | 10 | 2 | 4 | 11 | 0.50 | 0.83 | 83 | 111 | 30 | 16 |
-| win2>=3 | 5 | 6 | 8 | 3 | 5 | 15 | 0.43 | 0.67 | 55 | 89 | 22 | 8 |
-| win2>=3 | 6 | 4 | 5 | 2 | 4 | 22 | 0.44 | 0.67 | 47 | 79 | 20 | 5 |
-| new_ch>=3 | 3 | 11 | 8 | 2 | 8 | 8 | 0.58 | 0.85 | 101 | 112 | 42 | 16 |
-| new_ch>=3 | 4 | 9 | 7 | 3 | 7 | 11 | 0.56 | 0.75 | 69 | 92 | 29 | 8 |
-| new_ch>=3 | 5 | 4 | 7 | 5 | 6 | 15 | 0.36 | 0.44 | 49 | 88 | 20 | 8 |
-| new_ch>=3 | 6 | 2 | 3 | 4 | 6 | 22 | 0.40 | 0.33 | 35 | 66 | 14 | 4 |
-| new_ch>=4 | 3 | 8 | 5 | 5 | 11 | 8 | 0.62 | 0.62 | 74 | 108 | 35 | 15 |
-| new_ch>=4 | 4 | 6 | 5 | 6 | 9 | 11 | 0.55 | 0.50 | 51 | 90 | 20 | 7 |
-| new_ch>=4 | 5 | 3 | 5 | 6 | 8 | 15 | 0.38 | 0.33 | 38 | 86 | 15 | 7 |
-| new_ch>=4 | 6 | 2 | 2 | 4 | 7 | 22 | 0.50 | 0.33 | 30 | 7 | 10 | 1 |
-| ratio>=0.5 | 3 | 10 | 7 | 2 | 7 | 11 | 0.59 | 0.83 | 82 | 106 | 29 | 14 |
-| ratio>=0.5 | 4 | 10 | 7 | 2 | 7 | 11 | 0.59 | 0.83 | 82 | 106 | 29 | 14 |
-| ratio>=0.5 | 5 | 6 | 5 | 3 | 8 | 15 | 0.55 | 0.67 | 56 | 25 | 21 | 2 |
-| ratio>=0.5 | 6 | 4 | 4 | 2 | 5 | 22 | 0.50 | 0.67 | 49 | 20 | 20 | 1 |
-| ratio>=1.0 | 3 | 5 | 4 | 7 | 10 | 11 | 0.56 | 0.42 | 48 | 33 | 19 | 8 |
-| ratio>=1.0 | 4 | 5 | 4 | 7 | 10 | 11 | 0.56 | 0.42 | 48 | 33 | 19 | 8 |
-| ratio>=1.0 | 5 | 3 | 3 | 6 | 10 | 15 | 0.50 | 0.33 | 38 | 21 | 15 | 1 |
-| ratio>=1.0 | 6 | 1 | 3 | 5 | 6 | 22 | 0.25 | 0.17 | 29 | 18 | 10 | 1 |
-| slope3>=0 | 3 | 10 | 12 | 3 | 4 | 8 | 0.45 | 0.77 | 89 | 100 | 30 | 15 |
-| slope3>=0 | 4 | 9 | 11 | 3 | 3 | 11 | 0.45 | 0.75 | 77 | 92 | 27 | 9 |
-| slope3>=0 | 5 | 6 | 10 | 3 | 3 | 15 | 0.38 | 0.67 | 55 | 79 | 20 | 7 |
-| slope3>=0 | 6 | 2 | 6 | 4 | 3 | 22 | 0.25 | 0.33 | 42 | 57 | 15 | 4 |
-| seam_tag>=0.5 | 3 | 3 | 5 | 10 | 9 | 10 | 0.38 | 0.23 | 18 | 20 | 3 | 5 |
-| seam_tag>=0.5 | 4 | 3 | 5 | 9 | 8 | 12 | 0.38 | 0.25 | 10 | 18 | 3 | 5 |
-| seam_tag>=0.5 | 5 | 2 | 4 | 7 | 8 | 16 | 0.33 | 0.22 | 6 | 4 | 3 | 1 |
-| seam_tag>=0.5 | 6 | 2 | 1 | 4 | 7 | 23 | 0.67 | 0.33 | 5 | 1 | 3 | 0 |
-| seam_any>=0.5 | 3 | 3 | 6 | 10 | 8 | 10 | 0.33 | 0.23 | 18 | 54 | 3 | 8 |
-| seam_any>=0.5 | 4 | 3 | 6 | 9 | 7 | 12 | 0.33 | 0.25 | 10 | 52 | 3 | 8 |
-| seam_any>=0.5 | 5 | 2 | 5 | 7 | 7 | 16 | 0.29 | 0.22 | 6 | 38 | 3 | 4 |
-| seam_any>=0.5 | 6 | 2 | 2 | 4 | 6 | 23 | 0.50 | 0.33 | 5 | 35 | 3 | 3 |
-| growth>=1.5 | 3 | 0 | 0 | 2 | 4 | 31 | n/a | 0.00 | 0 | 0 | 0 | 0 |
-| growth>=1.5 | 4 | 0 | 0 | 2 | 4 | 31 | n/a | 0.00 | 0 | 0 | 0 | 0 |
-| growth>=1.5 | 5 | 0 | 0 | 2 | 4 | 31 | n/a | 0.00 | 0 | 0 | 0 | 0 |
-| growth>=1.5 | 6 | 0 | 0 | 1 | 2 | 34 | n/a | 0.00 | 0 | 0 | 0 | 0 |
-| still_ch_2&ratio>=0.5 | 3 | 10 | 3 | 2 | 11 | 11 | 0.77 | 0.83 | 82 | 90 | 29 | 7 |
-| still_ch_2&ratio>=0.5 | 4 | 10 | 3 | 2 | 11 | 11 | 0.77 | 0.83 | 82 | 90 | 29 | 7 |
-| still_ch_2&ratio>=0.5 | 5 | 6 | 1 | 3 | 12 | 15 | 0.86 | 0.67 | 56 | 13 | 21 | 1 |
-| still_ch_2&ratio>=0.5 | 6 | 4 | 1 | 2 | 8 | 22 | 0.80 | 0.67 | 49 | 11 | 20 | 1 |
+| nondecay3 | 3 | 8 | 6 | 7 | 7 | 8 | 0.57 | 0.53 | 59 | 90 | 16 | 5 |
+| nondecay3 | 4 | 7 | 6 | 7 | 5 | 11 | 0.54 | 0.50 | 50 | 90 | 14 | 5 |
+| nondecay3 | 5 | 6 | 6 | 5 | 4 | 15 | 0.50 | 0.55 | 38 | 86 | 11 | 5 |
+| nondecay3 | 6 | 3 | 2 | 4 | 5 | 22 | 0.60 | 0.43 | 30 | 60 | 7 | 3 |
+| still_ch_2 | 3 | 13 | 7 | 2 | 6 | 8 | 0.65 | 0.87 | 130 | 109 | 41 | 12 |
+| still_ch_2 | 4 | 11 | 5 | 3 | 6 | 11 | 0.69 | 0.79 | 85 | 95 | 29 | 8 |
+| still_ch_2 | 5 | 8 | 4 | 3 | 6 | 15 | 0.67 | 0.73 | 62 | 78 | 22 | 6 |
+| still_ch_2 | 6 | 6 | 2 | 1 | 5 | 22 | 0.75 | 0.86 | 54 | 70 | 20 | 4 |
+| win2>=3 | 3 | 13 | 8 | 2 | 5 | 8 | 0.62 | 0.87 | 122 | 124 | 47 | 15 |
+| win2>=3 | 4 | 12 | 8 | 2 | 3 | 11 | 0.60 | 0.86 | 90 | 104 | 32 | 11 |
+| win2>=3 | 5 | 8 | 6 | 3 | 4 | 15 | 0.57 | 0.73 | 62 | 82 | 24 | 6 |
+| win2>=3 | 6 | 5 | 4 | 2 | 3 | 22 | 0.56 | 0.71 | 53 | 73 | 21 | 4 |
+| new_ch>=3 | 3 | 13 | 6 | 2 | 7 | 8 | 0.68 | 0.87 | 108 | 105 | 43 | 11 |
+| new_ch>=3 | 4 | 11 | 5 | 3 | 6 | 11 | 0.69 | 0.79 | 76 | 85 | 31 | 6 |
+| new_ch>=3 | 5 | 6 | 5 | 5 | 5 | 15 | 0.55 | 0.55 | 56 | 77 | 22 | 4 |
+| new_ch>=3 | 6 | 3 | 2 | 4 | 5 | 22 | 0.60 | 0.43 | 41 | 60 | 15 | 3 |
+| new_ch>=4 | 3 | 9 | 4 | 6 | 9 | 8 | 0.69 | 0.60 | 80 | 102 | 35 | 11 |
+| new_ch>=4 | 4 | 7 | 4 | 7 | 7 | 11 | 0.64 | 0.50 | 57 | 84 | 21 | 6 |
+| new_ch>=4 | 5 | 4 | 3 | 7 | 7 | 15 | 0.57 | 0.36 | 44 | 17 | 16 | 1 |
+| new_ch>=4 | 6 | 3 | 1 | 4 | 6 | 22 | 0.75 | 0.43 | 36 | 1 | 11 | 0 |
+| ratio>=0.5 | 3 | 11 | 6 | 3 | 5 | 11 | 0.65 | 0.79 | 83 | 105 | 30 | 10 |
+| ratio>=0.5 | 4 | 11 | 6 | 3 | 5 | 11 | 0.65 | 0.79 | 83 | 105 | 30 | 10 |
+| ratio>=0.5 | 5 | 8 | 4 | 3 | 6 | 15 | 0.67 | 0.73 | 60 | 24 | 23 | 1 |
+| ratio>=0.5 | 6 | 5 | 4 | 2 | 3 | 22 | 0.56 | 0.71 | 51 | 20 | 20 | 1 |
+| ratio>=1.0 | 3 | 5 | 4 | 9 | 7 | 11 | 0.56 | 0.36 | 48 | 33 | 19 | 5 |
+| ratio>=1.0 | 4 | 5 | 4 | 9 | 7 | 11 | 0.56 | 0.36 | 48 | 33 | 19 | 5 |
+| ratio>=1.0 | 5 | 4 | 3 | 7 | 7 | 15 | 0.57 | 0.36 | 41 | 21 | 16 | 1 |
+| ratio>=1.0 | 6 | 1 | 3 | 6 | 4 | 22 | 0.25 | 0.14 | 29 | 18 | 10 | 1 |
+| slope3>=0 | 3 | 12 | 10 | 3 | 3 | 8 | 0.55 | 0.80 | 96 | 124 | 31 | 13 |
+| slope3>=0 | 4 | 10 | 9 | 4 | 2 | 11 | 0.53 | 0.71 | 80 | 101 | 28 | 7 |
+| slope3>=0 | 5 | 8 | 8 | 3 | 2 | 15 | 0.50 | 0.73 | 62 | 88 | 22 | 5 |
+| slope3>=0 | 6 | 3 | 5 | 4 | 2 | 22 | 0.38 | 0.43 | 48 | 67 | 16 | 3 |
+| seam_tag>=0.5 | 3 | 4 | 4 | 11 | 8 | 9 | 0.50 | 0.27 | 19 | 19 | 4 | 4 |
+| seam_tag>=0.5 | 4 | 4 | 4 | 10 | 7 | 11 | 0.50 | 0.29 | 11 | 17 | 4 | 4 |
+| seam_tag>=0.5 | 5 | 3 | 3 | 8 | 7 | 15 | 0.50 | 0.27 | 7 | 3 | 4 | 0 |
+| seam_tag>=0.5 | 6 | 2 | 1 | 5 | 6 | 22 | 0.67 | 0.29 | 5 | 1 | 3 | 0 |
+| seam_any>=0.5 | 3 | 4 | 5 | 11 | 7 | 9 | 0.44 | 0.27 | 19 | 53 | 4 | 7 |
+| seam_any>=0.5 | 4 | 4 | 5 | 10 | 6 | 11 | 0.44 | 0.29 | 11 | 51 | 4 | 7 |
+| seam_any>=0.5 | 5 | 3 | 4 | 8 | 6 | 15 | 0.43 | 0.27 | 7 | 37 | 4 | 3 |
+| seam_any>=0.5 | 6 | 2 | 2 | 5 | 5 | 22 | 0.50 | 0.29 | 5 | 35 | 3 | 3 |
+| growth>=1.5 | 3 | 0 | 0 | 2 | 3 | 31 | n/a | 0.00 | 0 | 0 | 0 | 0 |
+| growth>=1.5 | 4 | 0 | 0 | 2 | 3 | 31 | n/a | 0.00 | 0 | 0 | 0 | 0 |
+| growth>=1.5 | 5 | 0 | 0 | 2 | 3 | 31 | n/a | 0.00 | 0 | 0 | 0 | 0 |
+| growth>=1.5 | 6 | 0 | 0 | 1 | 1 | 34 | n/a | 0.00 | 0 | 0 | 0 | 0 |
+| still_ch_2&ratio>=0.5 | 3 | 10 | 3 | 4 | 8 | 11 | 0.77 | 0.71 | 82 | 90 | 29 | 7 |
+| still_ch_2&ratio>=0.5 | 4 | 10 | 3 | 4 | 8 | 11 | 0.77 | 0.71 | 82 | 90 | 29 | 7 |
+| still_ch_2&ratio>=0.5 | 5 | 7 | 1 | 4 | 9 | 15 | 0.88 | 0.64 | 59 | 13 | 22 | 1 |
+| still_ch_2&ratio>=0.5 | 6 | 5 | 1 | 2 | 6 | 22 | 0.83 | 0.71 | 51 | 11 | 20 | 1 |
 
-## Sensitivity: cycle sweep, marker/declared PLATEAU only (n=32)
+## Sensitivity: cycle sweep, marker/declared PLATEAU only (n=31)
 
 | rule | k_min | TP | FP | FN | TN | precision | recall | saved | cut |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| nondecay3 | 2 | 2 | 2 | 8 | 6 | 0.50 | 0.20 | 39 | 46 |
-| nondecay3 | 3 | 2 | 2 | 8 | 6 | 0.50 | 0.20 | 39 | 46 |
-| still_ch_2 | 2 | 15 | 8 | 0 | 3 | 0.65 | 1.00 | 137 | 130 |
-| still_ch_2 | 3 | 10 | 6 | 0 | 2 | 0.62 | 1.00 | 81 | 91 |
-| win2>=3 | 2 | 15 | 11 | 0 | 0 | 0.58 | 1.00 | 137 | 146 |
-| win2>=3 | 3 | 10 | 5 | 0 | 3 | 0.67 | 1.00 | 81 | 94 |
-| new_ch>=3 | 2 | 13 | 4 | 2 | 7 | 0.76 | 0.87 | 120 | 104 |
-| new_ch>=3 | 3 | 8 | 3 | 2 | 5 | 0.73 | 0.80 | 73 | 79 |
-| new_ch>=4 | 2 | 12 | 4 | 3 | 7 | 0.75 | 0.80 | 109 | 104 |
-| new_ch>=4 | 3 | 8 | 3 | 2 | 5 | 0.73 | 0.80 | 69 | 79 |
-| ratio>=0.5 | 2 | 5 | 1 | 1 | 4 | 0.83 | 0.83 | 45 | 67 |
-| ratio>=0.5 | 3 | 5 | 1 | 1 | 4 | 0.83 | 0.83 | 45 | 67 |
-| ratio>=1.0 | 2 | 3 | 0 | 3 | 5 | 1.00 | 0.50 | 34 | 0 |
-| ratio>=1.0 | 3 | 3 | 0 | 3 | 5 | 1.00 | 0.50 | 34 | 0 |
-| slope3>=0 | 2 | 4 | 3 | 6 | 5 | 0.57 | 0.40 | 49 | 50 |
-| slope3>=0 | 3 | 4 | 3 | 6 | 5 | 0.57 | 0.40 | 49 | 50 |
-| seam_tag>=0.5 | 2 | 1 | 2 | 14 | 9 | 0.33 | 0.07 | 4 | 8 |
-| seam_tag>=0.5 | 3 | 1 | 2 | 9 | 5 | 0.33 | 0.10 | 4 | 8 |
-| seam_any>=0.5 | 2 | 1 | 3 | 14 | 8 | 0.25 | 0.07 | 4 | 42 |
-| seam_any>=0.5 | 3 | 1 | 3 | 9 | 4 | 0.25 | 0.10 | 4 | 42 |
-| growth>=1.5 | 2 | 0 | 0 | 2 | 3 | n/a | 0.00 | 0 | 0 |
-| growth>=1.5 | 3 | 0 | 0 | 1 | 2 | n/a | 0.00 | 0 | 0 |
-| still_ch_2&ratio>=0.5 | 2 | 5 | 1 | 1 | 4 | 0.83 | 0.83 | 45 | 67 |
-| still_ch_2&ratio>=0.5 | 3 | 5 | 1 | 1 | 4 | 0.83 | 0.83 | 45 | 67 |
+| nondecay3 | 2 | 3 | 1 | 8 | 5 | 0.75 | 0.27 | 45 | 56 |
+| nondecay3 | 3 | 3 | 1 | 8 | 5 | 0.75 | 0.27 | 45 | 56 |
+| still_ch_2 | 2 | 16 | 7 | 1 | 1 | 0.70 | 0.94 | 148 | 119 |
+| still_ch_2 | 3 | 11 | 5 | 0 | 1 | 0.69 | 1.00 | 84 | 88 |
+| win2>=3 | 2 | 17 | 8 | 0 | 0 | 0.68 | 1.00 | 152 | 127 |
+| win2>=3 | 3 | 11 | 4 | 0 | 2 | 0.73 | 1.00 | 91 | 84 |
+| new_ch>=3 | 2 | 14 | 3 | 3 | 5 | 0.82 | 0.82 | 131 | 93 |
+| new_ch>=3 | 3 | 9 | 2 | 2 | 4 | 0.82 | 0.82 | 79 | 73 |
+| new_ch>=4 | 2 | 13 | 3 | 4 | 5 | 0.81 | 0.76 | 120 | 93 |
+| new_ch>=4 | 3 | 9 | 2 | 2 | 4 | 0.82 | 0.82 | 75 | 73 |
+| ratio>=0.5 | 2 | 5 | 1 | 2 | 2 | 0.83 | 0.71 | 45 | 67 |
+| ratio>=0.5 | 3 | 5 | 1 | 2 | 2 | 0.83 | 0.71 | 45 | 67 |
+| ratio>=1.0 | 2 | 3 | 0 | 4 | 3 | 1.00 | 0.43 | 34 | 0 |
+| ratio>=1.0 | 3 | 3 | 0 | 4 | 3 | 1.00 | 0.43 | 34 | 0 |
+| slope3>=0 | 2 | 6 | 2 | 5 | 4 | 0.75 | 0.55 | 58 | 75 |
+| slope3>=0 | 3 | 6 | 2 | 5 | 4 | 0.75 | 0.55 | 58 | 75 |
+| seam_tag>=0.5 | 2 | 1 | 2 | 16 | 6 | 0.33 | 0.06 | 4 | 8 |
+| seam_tag>=0.5 | 3 | 1 | 2 | 10 | 4 | 0.33 | 0.09 | 4 | 8 |
+| seam_any>=0.5 | 2 | 1 | 3 | 16 | 5 | 0.25 | 0.06 | 4 | 42 |
+| seam_any>=0.5 | 3 | 1 | 3 | 10 | 3 | 0.25 | 0.09 | 4 | 42 |
+| growth>=1.5 | 2 | 0 | 0 | 2 | 2 | n/a | 0.00 | 0 | 0 |
+| growth>=1.5 | 3 | 0 | 0 | 1 | 1 | n/a | 0.00 | 0 | 0 |
+| still_ch_2&ratio>=0.5 | 2 | 5 | 1 | 2 | 2 | 0.83 | 0.71 | 45 | 67 |
+| still_ch_2&ratio>=0.5 | 3 | 5 | 1 | 2 | 2 | 0.83 | 0.71 | 45 | 67 |
 
-## Missed CRITICALs after the stop: ratio>=1.0, k_min=2 cycles
+## Missed CRITICALs after the stop: new_ch>=3, k_min=2 cycles
 
-- fired on HARD_STOP: hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 @cycle 5/12; zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5 @cycle 4/5; hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5 @cycle 4/5
-- fired on PLATEAU_INFERRED: claude-harness/docs/designs/.dual-magi/codex_magi_claude_final @cycle 5/12
-- **hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2** (HARD_STOP, 10)
-  - R11 BALTHASAR-R11-001: Per-run monitoring contract still routes implementers to the rejected singleton file
-  - R11 CAS-R11-001: Pre-plateau inventory has drifted from repository reality
-  - R13 BALTHASAR-R13-001: Slice authorization table still describes the implemented two-document classifier as single-document
-  - R13 MEL-R13-001: The design still describes the implemented two-document classifier as single-document
-  - R15 MEL-R15-002: Global mutation sequence can be reused after a torn append
-  - R17 CAS-R17-001: FAMILY_ROUTING handoff describes a nonexistent routing record and obsolete final revisions
-  - R17 MEL-R17-001: Epoch flip is not serialized with ticket admission
-  - R17 MEL-R17-003: Implemented wrapper contradicts the design’s durable validation-directory claim
-  - R21 MEL-R21-001: Epoch flip and source detach are not one boundary, so new-epoch records can be stranded in the previous generation’s source
-  - R23 MEL-R23-001: Pre-reservation timeouts recreate the population-selection bias the receipt protocol was built to prevent
-- **hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5** (HARD_STOP, 1)
-  - R5 CAS-R1-001: The commercial preflight and family gate are retroactive: implementation was already merged before this exact funding plan existed
-- **zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5** (HARD_STOP, 1)
-  - R6 CASPAR-1: A0 does not test the commercial risk it claims to de-risk
-
-## Missed CRITICALs after the stop: new_ch>=4, k_min=3 cycles
-
-- fired on HARD_STOP: hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 @cycle 3/12; claude-harness/docs/designs/.dual-magi/deja-review-slice0-implementation/reviews @cycle 3/4; PRS-LLM-dev/docs/designs/.dual-magi/ACCOUNT_LIFECYCLE_ORG_20260925 @cycle 3/6; zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5 @cycle 4/5; nakamura-can-dash/docs/designs/NCD/.dual-magi/orbis-apk-nudge-r4 @cycle 3/4; claude-harness/docs/designs/.dual-magi/pre-provider-accounting-r5 @cycle 3/5; hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5 @cycle 3/5; hippocampus-mcp/docs/designs/.dual-magi/superseded/diary-reflection-import-20260725/diary-reflection-import-r5 @cycle 3/5
-- fired on PLATEAU: hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus @cycle 3/39; PRS-LLM-dev/docs/designs/.dual-magi/389 @cycle 5/7; shinfutsu/docs/designs/.dual-magi/PRE_VISIT_INTAKE_LINK @cycle 3/5
-- fired on PLATEAU_INFERRED: hippocampus-mcp/docs/designs/.dual-magi-local-embed-low-memory @cycle 3/8
-- **PRS-LLM-dev/docs/designs/.dual-magi/389** (PLATEAU, 1)
+- fired on HARD_STOP: hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 @cycle 3/12; claude-harness/docs/designs/.dual-magi/deja-review-slice0-implementation/reviews @cycle 2/4; hippocampus-mcp/docs/designs/.dual-magi/arxiv-grinder-implementation @cycle 2/4; PRS-LLM-dev/docs/designs/.dual-magi/389 @cycle 2/7; zetith-lp/docs/designs/.dual-magi/rev2 @cycle 2/3; PRS-LLM-dev/docs/designs/.dual-magi/ACCOUNT_LIFECYCLE_ORG_20260925 @cycle 2/6; claude-harness/docs/designs/.dual-magi/REVIEW_FLOW_PORT @cycle 2/3; PRS-LLM-dev/docs/designs/.dual-magi/AWS_TOKYO_ROLE_SPLIT @cycle 2/3; shinfutsu/docs/designs/.dual-magi/PRE_VISIT_PUBLIC_ENTRY @cycle 2/3; zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5 @cycle 2/5; nakamura-can-dash/docs/designs/NCD/.dual-magi/orbis-apk-nudge-r4 @cycle 2/4; claude-harness/docs/designs/.dual-magi/pre-provider-accounting-r5 @cycle 2/5; hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5 @cycle 2/5; hippocampus-mcp/docs/designs/.dual-magi/superseded/diary-reflection-import-20260725/diary-reflection-import-r5 @cycle 2/5
+- fired on PLATEAU: hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus @cycle 2/39; hippocampus-mcp/docs/designs/.dual-magi-rhythm @cycle 2/4; shinfutsu/docs/designs/.dual-magi/PRE_VISIT_INTAKE_LINK @cycle 2/5
+- fired on PLATEAU_INFERRED: hippocampus-mcp/docs/designs/.dual-magi-local-embed-low-memory @cycle 2/8; claude-harness/docs/designs/.dual-magi @cycle 2/4
+- **PRS-LLM-dev/docs/designs/.dual-magi/389** (HARD_STOP, 3)
+  - R6 GNAT-R6-001: FAMILY_ROUTING says implementation is blocked, but the implementation already exists in the dirty worktree
+  - R6 FINDING-1: The claimed exclusive deploy gate does not serialize legacy deploys or check #388
   - R7 GNAT-7-1: Single-author lines are appended to otherwise valid article titles
-- **PRS-LLM-dev/docs/designs/.dual-magi/ACCOUNT_LIFECYCLE_ORG_20260925** (HARD_STOP, 1)
+- **PRS-LLM-dev/docs/designs/.dual-magi/ACCOUNT_LIFECYCLE_ORG_20260925** (HARD_STOP, 2)
+  - R4 r4-codex-1: V2 forks an existing identity/isolation design without reconciling it
   - R6 r6-codex-1: D2 case semantics contradict the baseline and each other
-- **claude-harness/docs/designs/.dual-magi/deja-review-slice0-implementation/reviews** (HARD_STOP, 3)
+- **claude-harness/docs/designs/.dual-magi/REVIEW_FLOW_PORT** (HARD_STOP, 4)
+  - R4 r4-adversarial-1: The whole justification for moving babysit-pr out of harness-core is void: marketplace.json publishes harness-formation on the same public m
+  - R4 r4-adversarial-2: The 'third-party installs are a no-op (fail-closed)' claim is inverted by the design's own receipt writer, which is placed in the public har
+  - R4 r4-ops-1: §3.1 の『各 dir 直下のみ (-maxdepth 1)』列挙が corpus の半分 (4,432 file / 15,275 findings) を無警報で捨てる — 落ちるのは per-doc subdir layout、つまり本 campaign 自身の置き場
+  - R4 r4-ops-2: doc_slug を NOT NULL かつ recurrence の唯一の分母にしながら導出規則が doc に無い — 実測で 723 json は導出不能、かつ §3.1 が採る direct-only basis では recurring が 0 件に落ちる
+- **claude-harness/docs/designs/.dual-magi/deja-review-slice0-implementation/reviews** (HARD_STOP, 5)
+  - R5 GNAT-R5-001: Validate never cross-checks normalized record source references against the source manifest
+  - R5 WASP-R5-001: Watchdog stop still silently returns when its worker survives the join timeout
   - R7 GNAT-R7-001: Stale-owner recovery coerces malformed PID types instead of failing closed
   - R7 GNAT-R7-002: Progress reason_code remains open-ended despite the closed-runtime-schema disposition
   - R7 HORNET-R7-001: Heartbeat child timeout falls through to an unbounded reap while retaining the authoritative campaign lock
@@ -287,7 +276,13 @@ saved = launches after the stop in HARD_STOP campaigns; cut = launches after a w
   - R23 MEL-R23-001: Pre-reservation timeouts recreate the population-selection bias the receipt protocol was built to prevent
 - **hippocampus-mcp/docs/designs/.dual-magi-local-embed-low-memory** (PLATEAU_INFERRED, 1)
   - R8 xf-r8-001: Doc claims bge-http token is 'generated by hippocampus init' — code prompts for it (drift)
-- **hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5** (HARD_STOP, 1)
+- **hippocampus-mcp/docs/designs/.dual-magi-rhythm** (PLATEAU, 1)
+  - R6 CASPAR-R6-01: The 12-hour estimate excludes the largest engineering investment
+- **hippocampus-mcp/docs/designs/.dual-magi/arxiv-grinder-implementation** (HARD_STOP, 1)
+  - R5 WASP-R5-001: Unchecked short writes can publish corrupt formal evidence or acknowledge a lost label
+- **hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5** (HARD_STOP, 3)
+  - R3 MEL-R1-001: Required maximum-shape rehearsal artifact cannot pass the compiler's 16 KiB output contract
+  - R3 MEL-R1-002: Row-set digest is assigned to an impossible compiler-output equality layer
   - R5 CAS-R1-001: The commercial preflight and family gate are retroactive: implementation was already merged before this exact funding plan existed
 - **hippocampus-mcp/docs/designs/.dual-magi/superseded/diary-reflection-import-20260725/diary-reflection-import-r5** (HARD_STOP, 5)
   - R4 CAS-R1-001: The commercial case dismisses the cheaper retrieval-first experiment using claims contradicted by the repository
@@ -298,15 +293,43 @@ saved = launches after the stop in HARD_STOP campaigns; cut = launches after a w
 - **nakamura-can-dash/docs/designs/NCD/.dual-magi/orbis-apk-nudge-r4** (HARD_STOP, 2)
   - R7 BALT-R1-001: Recovery path lacks a restorable baseline for the already-untracked extractor
   - R7 M-01: 「既存 closed conversion」を維持するという前提が実装と一致しない
+- **shinfutsu/docs/designs/.dual-magi/PRE_VISIT_INTAKE_LINK** (PLATEAU, 3)
+  - R5 r5-adversarial-1: §2.3's cited 'deterministic transcript→prose' source (karte-flow:1040-1058) is the wrong code
+  - R5 r5-adversarial-2: §2.4 (unchanged) still specifies location.replace('/pre/done'), contradicting §2.3's new in-place fix
+  - R5 r5-adversarial-3: _purge's 24h window still keys off created_at, so promote silently purges freshly-queued patients
+- **shinfutsu/docs/designs/.dual-magi/PRE_VISIT_PUBLIC_ENTRY** (HARD_STOP, 1)
+  - R3 r3-clinical-ops-1: Worker drops every new patient-facing field: receipt number, retention_h, demo, label/arrival_note never reach /pre/
+- **zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5** (HARD_STOP, 3)
+  - R3 B-1: A committed source repository violates the mandatory non-shallow invariant
+  - R3 MEL-R1-001: The fixed ten-repository population cannot satisfy the non-shallow precondition
+  - R6 CASPAR-1: A0 does not test the commercial risk it claims to de-risk
+
+## Missed CRITICALs after the stop: ratio>=1.0, k_min=2 cycles
+
+- fired on HARD_STOP: hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 @cycle 5/12; zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5 @cycle 4/5; hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5 @cycle 4/5
+- fired on PLATEAU_INFERRED: claude-harness/docs/designs/.dual-magi/codex_magi_claude_final @cycle 5/12
+- **hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2** (HARD_STOP, 10)
+  - R11 BALTHASAR-R11-001: Per-run monitoring contract still routes implementers to the rejected singleton file
+  - R11 CAS-R11-001: Pre-plateau inventory has drifted from repository reality
+  - R13 BALTHASAR-R13-001: Slice authorization table still describes the implemented two-document classifier as single-document
+  - R13 MEL-R13-001: The design still describes the implemented two-document classifier as single-document
+  - R15 MEL-R15-002: Global mutation sequence can be reused after a torn append
+  - R17 CAS-R17-001: FAMILY_ROUTING handoff describes a nonexistent routing record and obsolete final revisions
+  - R17 MEL-R17-001: Epoch flip is not serialized with ticket admission
+  - R17 MEL-R17-003: Implemented wrapper contradicts the design’s durable validation-directory claim
+  - R21 MEL-R21-001: Epoch flip and source detach are not one boundary, so new-epoch records can be stranded in the previous generation’s source
+  - R23 MEL-R23-001: Pre-reservation timeouts recreate the population-selection bias the receipt protocol was built to prevent
+- **hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5** (HARD_STOP, 1)
+  - R5 CAS-R1-001: The commercial preflight and family gate are retroactive: implementation was already merged before this exact funding plan existed
 - **zetith-vps-forensics/docs/designs/.dual-magi/issue1b-r5** (HARD_STOP, 1)
   - R6 CASPAR-1: A0 does not test the commercial risk it claims to de-risk
 
 ## Missed CRITICALs after the stop: nondecay3, k_min=2 cycles
 
-- fired on HARD_STOP: hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 @cycle 4/12; hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5 @cycle 3/5
-- fired on PLATEAU: hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus @cycle 12/39; PRS-LLM-dev/docs/designs/.dual-magi/389 @cycle 5/7
+- fired on HARD_STOP: hippocampus-mcp/docs/designs/.dual-magi-deja-code-phase2 @cycle 4/12; PRS-LLM-dev/docs/designs/.dual-magi/389 @cycle 5/7; hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5 @cycle 3/5
+- fired on PLATEAU: hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus @cycle 7/39
 - fired on PLATEAU_INFERRED: claude-harness/docs/designs/.dual-magi/codex_magi_claude_final @cycle 5/12
-- **PRS-LLM-dev/docs/designs/.dual-magi/389** (PLATEAU, 1)
+- **PRS-LLM-dev/docs/designs/.dual-magi/389** (HARD_STOP, 1)
   - R7 GNAT-7-1: Single-author lines are appended to otherwise valid article titles
 - **hippocampus-mcp/docs/designs/.dual-magi-company-shared-hippocampus** (PLATEAU, 3)
   - R28 F29-001: ANN contract SQL uses <=> (cosine) but every deployed HNSW index is halfvec_ip_ops and production code uses <#> with ::halfvec casts
@@ -330,22 +353,42 @@ saved = launches after the stop in HARD_STOP campaigns; cut = launches after a w
 - **hippocampus-mcp/docs/designs/.dual-magi/diary-reflection-import-corrections-r5** (HARD_STOP, 1)
   - R5 CAS-R1-001: The commercial preflight and family gate are retroactive: implementation was already merged before this exact funding plan existed
 
+## Held-out validation (rule chosen on training campaigns, scored on unseen ones)
+
+Selection: best F1 over every rule x k_min in {2,3,4} cycles; a rule that cannot be computed for a campaign predicts 'converges'.
+
+- leave-one-out (n=36): TP=14 FP=10 FN=3 TN=9 precision=0.58 recall=0.82; rules selected: new_ch>=3@2 x31, win2>=3@2 x5
+- time split, earlier half -> later half: selected new_ch>=3@2 (train F1 0.67); test n=18 HS=11: TP=9 FP=1 FN=2 TN=6 precision=0.90 recall=0.82
+- time split, later half -> earlier half: selected still_ch_2@2 (train F1 0.88); test n=18 HS=6: TP=5 FP=6 FN=1 TN=6 precision=0.45 recall=0.83
+
+In-sample score of fixed candidates with the same 'not computable -> converges' convention:
+
+| rule@k | TP | FP | FN | TN | precision | recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ratio>=1.0@2 | 3 | 1 | 14 | 18 | 0.75 | 0.18 | 0.29 |
+| ratio>=0.5@2 | 5 | 3 | 12 | 16 | 0.62 | 0.29 | 0.40 |
+| new_ch>=3@2 | 14 | 5 | 3 | 14 | 0.74 | 0.82 | 0.78 |
+| new_ch>=4@3 | 9 | 3 | 8 | 16 | 0.75 | 0.53 | 0.62 |
+| nondecay3@2 | 3 | 2 | 14 | 17 | 0.60 | 0.18 | 0.27 |
+| still_ch_2&ratio>=0.5@2 | 5 | 2 | 12 | 17 | 0.71 | 0.29 | 0.42 |
+| seam_tag>=0.5@2 | 1 | 2 | 16 | 17 | 0.33 | 0.06 | 0.10 |
+
 ## Controls (cycle units, k_min=2)
 
 | rule | flat 5x8 | flat 5x8 + rising seam | decay 8,5,3,2,1,0.. | shuffled HARD_STOP fire rate | shuffled converged fire rate | unshuffled HARD_STOP / converged |
 |---|---|---|---|---|---|---|
-| nondecay3 | cycle 3 | cycle 3 | never | 0.44 | 0.49 | 0.20 / 0.27 |
-| still_ch_2 | cycle 2 | cycle 2 | cycle 2 | 0.99 | 0.70 | 1.00 / 0.71 |
-| win2>=3 | cycle 2 | cycle 2 | cycle 2 | 0.97 | 0.88 | 1.00 / 0.93 |
-| new_ch>=3 | cycle 2 | cycle 2 | cycle 2 | 0.91 | 0.67 | 0.87 / 0.43 |
-| new_ch>=4 | cycle 2 | cycle 2 | cycle 2 | 0.84 | 0.63 | 0.80 / 0.43 |
-| ratio>=0.5 | cycle 4 | cycle 4 | never | 0.98 | 0.78 | 0.83 / 0.43 |
-| ratio>=1.0 | cycle 4 | cycle 4 | never | 0.56 | 0.73 | 0.50 / 0.14 |
-| slope3>=0 | cycle 3 | cycle 3 | never | 0.82 | 0.75 | 0.40 / 0.45 |
-| seam_tag>=0.5 | never | cycle 4 | never | 0.06 | 0.16 | 0.07 / 0.14 |
-| seam_any>=0.5 | never | cycle 4 | never | 0.06 | 0.23 | 0.07 / 0.21 |
+| nondecay3 | cycle 3 | cycle 3 | never | 0.47 | 0.56 | 0.27 / 0.22 |
+| still_ch_2 | cycle 2 | cycle 2 | cycle 2 | 0.97 | 0.75 | 0.94 / 0.82 |
+| win2>=3 | cycle 2 | cycle 2 | cycle 2 | 0.97 | 0.86 | 1.00 / 0.91 |
+| new_ch>=3 | cycle 2 | cycle 2 | cycle 2 | 0.89 | 0.66 | 0.82 / 0.45 |
+| new_ch>=4 | cycle 2 | cycle 2 | cycle 2 | 0.84 | 0.58 | 0.76 / 0.45 |
+| ratio>=0.5 | cycle 4 | cycle 4 | never | 0.97 | 0.88 | 0.71 / 0.60 |
+| ratio>=1.0 | cycle 4 | cycle 4 | never | 0.66 | 0.75 | 0.43 / 0.20 |
+| slope3>=0 | cycle 3 | cycle 3 | never | 0.77 | 0.79 | 0.55 / 0.44 |
+| seam_tag>=0.5 | never | cycle 4 | never | 0.07 | 0.15 | 0.06 / 0.18 |
+| seam_any>=0.5 | never | cycle 4 | never | 0.06 | 0.28 | 0.06 / 0.27 |
 | growth>=1.5 | n/a | n/a | n/a | 0.00 | 0.00 | 0.00 / 0.00 |
-| still_ch_2&ratio>=0.5 | cycle 4 | cycle 4 | never | 0.93 | 0.50 | 0.83 / 0.29 |
+| still_ch_2&ratio>=0.5 | cycle 4 | cycle 4 | never | 0.94 | 0.59 | 0.71 / 0.40 |
 
 ### Positive control: July subset (min mtime across copies <= 2026-07-27)
 
