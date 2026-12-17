@@ -56,6 +56,8 @@ guard_timeout() {
     wait "$watcher" 2>/dev/null
     return "$rc"
 }
+# A watcher whose sleep fails could lose the race to a fast step; check once.
+sleep 0 >/dev/null 2>&1 || guard_scan_failed "watchdog setup"
 # Embedded scanners print this as their last stdout line when they ran to the end.
 GUARD_SCAN_OK=__bash_command_guard_scan_ok__
 GUARD_SCAN_TAIL=$'\n'"$GUARD_SCAN_OK"

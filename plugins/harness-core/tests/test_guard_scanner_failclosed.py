@@ -168,13 +168,10 @@ exec "{BASH}" "$@"''')
 
     def test_watchdog_without_sleep_refuses(self):
         # The watcher cannot time anything: fail closed, not unbounded.
-        # Which step notices first is a race; any refusal is correct.
         write_exe(self.shim / "sleep", "exit 127")
         for command in ("ls", "pgrep -f worker_a"):
             with self.subTest(command=command):
-                r = self.run_guard(command)
-                self.assertEqual(r.returncode, 2, (r.stdout[-300:], r.stderr[-300:]))
-                self.assertIn("failed; refusing tool execution", r.stderr)
+                self.assert_refused(command, "watchdog setup")
                 self.assert_no_strays()
 
     def test_scanners_share_one_deadline(self):
@@ -183,12 +180,16 @@ exec "{BASH}" "$@"''')
         write_exe(self.shim / "python3", f'''REAL="{sys.executable}"
 script=$(cat)
 case "$script" in
-*"UPLOAD_FILE_OPTS = "*|*"NAME = re.compile"*) sleep 1.5 ;;
+*"UPLOAD_FILE_OPTS = "*|*"NAME = re.compile"*) sleep 1.9 ;;
 esac
 printf '%s\\n' "$script" | exec "$REAL" "$@"''')
+        # SECONDS is whole seconds, so which step hits the deadline varies.
         start = time.monotonic()
-        self.assert_refused("ls", "symlink target scan")
+        r = self.run_guard("ls")
+        self.assertEqual(r.returncode, 2, (r.stdout[-300:], r.stderr[-300:]))
+        self.assertIn("scan failed; refusing tool execution", r.stderr)
         self.assertLess(time.monotonic() - start, 4.5)
+        self.assert_no_strays()
 
     def test_body_file_read_hang(self):
         body = self.tmp / "body.md"
