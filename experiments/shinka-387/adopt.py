@@ -95,6 +95,14 @@ def main():
                                         make_initial.render(champ["entries"]).splitlines(True),
                                         "baseline (expanded PATTERNS)", "champion (expanded PATTERNS)"))
     (run / "proposed.diff").write_text(diff)
+    best = None
+    if candidates:  # best evolution candidate, promoted or not, for the reader
+        pid, gen, score, entries = candidates[0]
+        best = {"id": pid, "generation": gen, "entries": entries,
+                "evo": ce.score(entries, allowlist, evo_fx), "hold": ce.score(entries, allowlist, hold_fx)}
+        (run / "best_candidate.diff").write_text("".join(difflib.unified_diff(
+            make_initial.render(base).splitlines(True), make_initial.render(entries).splitlines(True),
+            "baseline (expanded PATTERNS)", f"best evolution candidate {pid} gen {gen}")))
 
     lines = [f"# #387 ShinkaEvolve PoC report\n",
              f"Run: `{run.name}`, generations reached: {last_gen}, correct candidates: {len(rows)}, "
@@ -102,12 +110,15 @@ def main():
              f"Champion: **{champ['id']}** (generation {champ['generation']}).\n",
              "| catalog | evo FN | evo FP | evo score | entries | regex chars | holdout known FN | holdout new FN | holdout FP |",
              "|---|---|---|---|---|---|---|---|---|"]
-    for name, rec in (("baseline", base_rec), ("champion", champ)):
+    shown = [("baseline", base_rec), ("champion", champ)]
+    if best and best["id"] != champ["id"]:
+        shown.append(("best evolution candidate (not promoted)", best))
+    for name, rec in shown:
         ax = axes(rec["hold"])
         lines.append(f"| {name} | {len(rec['evo']['fn'])} | {len(rec['evo']['fp'])} | "
                      f"{ce.combined(rec['evo']):.4f} | {rec['evo']['entries']} | {rec['evo']['size']} | "
                      f"{ax['known_fn']} | {ax['new_fn']} | {ax['fp']} |")
-    for name, rec in (("baseline", base_rec), ("champion", champ)):
+    for name, rec in shown:
         lines += [f"\n## {name}: failures by family\n",
                   f"- evolution FN: {fam(rec['evo']['fn'])}", f"- evolution FP: {fam(rec['evo']['fp'])}",
                   f"- holdout FN: {fam(rec['hold']['fn'])}", f"- holdout FP: {fam(rec['hold']['fp'])}",

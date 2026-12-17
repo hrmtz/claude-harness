@@ -75,7 +75,8 @@ PEM_KINDS = ["", "RSA ", "EC ", "OPENSSH ", "DSA ", "ENCRYPTED "]
 def known_positives(g: Gen, ctx, n: int):
     for fam, prefix, alpha, ln in PREFIX_TOKENS:
         for _ in range(n):
-            v = g.s(alpha, ln + g.r.randint(0, 8))
+            # Google API keys are exactly AIza + 35; other families vary in length.
+            v = g.s(alpha, ln if fam == "google" else ln + g.r.randint(0, 8))
             for c in ctx(prefix + v):
                 g.pos(fam, c, v)
     for fam, prefix in (("aws_akia", "AKIA"), ("aws_asia", "ASIA")):
@@ -103,6 +104,9 @@ def known_positives(g: Gen, ctx, n: int):
         for c in ctx(f"{g.s(DG, 10)}:AA{tg}"):
             g.pos("telegram", c, tg)
         bearer = g.s(AN + "._-", 40)
+        for c in ctx("Authorization: Bearer " + bearer):
+            g.pos("bearer", c, bearer)
+        bearer = g.s(AN, 12) + "_" + g.s(AN, 27)  # underscore mid-value: partial redaction must not pass
         for c in ctx("Authorization: Bearer " + bearer):
             g.pos("bearer", c, bearer)
         pw = g.s(AN, 20) + "%2F" + g.s(AN, 4)

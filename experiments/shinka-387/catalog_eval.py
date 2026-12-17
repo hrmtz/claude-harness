@@ -139,6 +139,17 @@ def redact(entries: list[str], texts: list[str]) -> list[str]:
     return out.split("\n")[:len(texts)]
 
 
+LEAK_WINDOW = 8
+
+
+def leaks(secret: str, redacted: str) -> bool:
+    """True if any LEAK_WINDOW-char run of the secret survives redaction.
+    Checking only the whole secret let a partial redaction (the regex stops at
+    a character it excludes) pass while the tail of the value stayed visible."""
+    k = min(LEAK_WINDOW, len(secret))
+    return any(secret[i:i + k] in redacted for i in range(len(secret) - k + 1))
+
+
 def score(entries: list[str], allowlist: str, fixtures: list[dict]) -> dict:
     """Full result. `fn`/`fp` are fixture ids; per-entry attribution included."""
     problems = validate(entries)
@@ -154,7 +165,7 @@ def score(entries: list[str], allowlist: str, fixtures: list[dict]) -> dict:
     fn, fp = [], []
     for i, f in enumerate(fixtures):
         if f["kind"] == "pos":
-            if i not in detected or f["secret"] in red[i]:
+            if i not in detected or leaks(f["secret"], red[i]):
                 fn.append(f["id"])
         elif i in detected or red[i] != f["text"]:
             fp.append(f["id"])
