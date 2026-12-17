@@ -54,12 +54,14 @@ def stop_watcher(db: Path, pid: int):
             with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as c:
                 rows = c.execute("select generation, combined_score from programs "
                                  "where correct = 1 order by generation").fetchall()
+                # Count every evaluated generation, not only correct ones (r2 bug:
+                # all-incorrect generations never advanced the stall counter).
+                last = c.execute("select coalesce(max(generation), 0) from programs").fetchone()[0]
         except sqlite3.Error:
             continue
         for gen, score in rows:
             if best is None or score > best:
                 best, best_gen = score, gen
-        last = max((g for g, _ in rows), default=0)
         if last - best_gen >= STALL:
             print(f"[stop rule] no new best since gen {best_gen} (now gen {last}); stopping", flush=True)
             os.kill(pid, signal.SIGINT)
