@@ -237,7 +237,7 @@ and diary-reflection-import superseded (5). The full list by campaign is in
 - 142 covered multi-round campaigns are ABANDONED (no current plateau marker,
   below budget). Some are older campaigns that converged before the plateau
   gate existed. They are excluded, not assigned to a class.
-- 820 findings (8.4%) lack `dup_flag`, and 52 campaigns fail the 80% coverage
+- 795 of 8,538 findings (9.3%) lack `dup_flag`, and 53 campaigns fail the 80% coverage
   bar. They are excluded from labeled evaluation.
 - July-subset membership and marker freshness without a sha use file mtime, not
   git history.
