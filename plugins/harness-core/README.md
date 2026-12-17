@@ -216,13 +216,38 @@ cp plugins/harness-core/lib/portable.sh ~/.claude/hooks/portable.sh
 
 ## Dependencies
 
-- `bash` (5+)
+- `bash` (3.2+; macOS `/bin/bash` 3.2 is supported)
 - `jq` — for parsing hook stdin and emitting `hookSpecificOutput` JSON
 - `sed` — for regular expression substitutions
-- `python3` — for append-safe JSONL updates and detached follow-up processes
+- `python3` (**3.10+**) — for append-safe JSONL updates and detached follow-up
+  processes. Several hooks use `X | None` annotations. macOS
+  `/usr/bin/python3` is 3.9, so put a newer `python3` (e.g. Homebrew's) first
+  on `PATH`
+- `rg` (ripgrep) — the Grep tool guard runs it directly to list the files a
+  search would touch (`brew install ripgrep` on macOS)
+- **PyYAML** for that `python3` (`import yaml`) — required. The bash guard
+  parses a SOPS file to confirm it is a flat mapping before it allows
+  `sops exec-env`; without PyYAML it cannot check and denies **every**
+  `sops exec-env`. The credential scrubber imports it when it loads its
+  manifests.
 - `grep` — POSIX ERE (`grep -E`)
 
-All standard on Linux / macOS. Windows users should use WSL2.
+Most Linux distributions package PyYAML (Debian/Ubuntu: `python3-yaml`); macOS does not ship it.
+Check with the `python3` that is first on the hooks' `PATH`:
+
+```bash
+python3 -c 'import yaml' && echo ok
+```
+
+On macOS, install it for that interpreter. Homebrew has no PyYAML formula and
+its `python3` refuses a plain `pip install` (PEP 668), so install it into your
+user site:
+
+```bash
+python3 -m pip install --user --break-system-packages pyyaml
+```
+
+Windows users should use WSL2.
 
 ## State / logging
 

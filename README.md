@@ -30,6 +30,11 @@ More plugins are planned (CLAUDE.md persona templates, repo-init skeleton). See 
 
 After install, Claude Code auto-wires the hooks via `${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json`. No manual `~/.claude/settings.json` edit needed.
 
+The hooks need `bash` 3.2+, `jq`, `rg` and `python3` 3.10+ **with PyYAML**.
+macOS ships neither PyYAML nor a new enough `python3`; without PyYAML the
+guard denies every `sops exec-env`. See
+[harness-core Dependencies](./plugins/harness-core/README.md#dependencies).
+
 Codex uses the native repository marketplace in `.agents/plugins/`. See
 [`docs/codex_plugins.md`](./docs/codex_plugins.md) for install, trust, legacy
 hook migration, update, enable/disable, and uninstall instructions.
