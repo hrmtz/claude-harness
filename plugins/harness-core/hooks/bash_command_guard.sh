@@ -48,7 +48,11 @@ guard_timeout() {
     watcher=$!
     wait "$step"
     rc=$?
-    kill -TERM "$watcher" 2>/dev/null
+    # A watcher already gone either fired or never started its timer: refuse.
+    if ! kill -TERM "$watcher" 2>/dev/null; then
+        wait "$watcher" 2>/dev/null
+        return 124
+    fi
     wait "$watcher" 2>/dev/null
     return "$rc"
 }
