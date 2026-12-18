@@ -63,6 +63,7 @@ class TmuxIsolation(unittest.TestCase):
             'unset TMUX | cat; TMUX_TMPDIR=/a tmux kill-pane',
             '(unset TMUX); TMUX_TMPDIR=/a tmux kill-server',
             'unset TMUX; TMUX="$operator" TMUX_TMPDIR=/a tmux kill-server',
+            'unset TMUX; TMUX+="$operator" TMUX_TMPDIR=/a tmux kill-server',
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decision(command))
@@ -99,6 +100,94 @@ class TmuxIsolation(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
 
+    def test_literal_mentions_require_isolation(self):
+        for command in (
+            'TMUX_TMPDIR+=/a tmux killp',
+            'export TMUX_TMPDIR+=/a; tmux kill-pane',
+            'declare -x TMUX_TMPDIR+=/a; tmux kill-pane',
+            'typeset -x TMUX_TMPDIR+=/a; tmux kill-pane',
+            'run() { local -x TMUX_TMPDIR+=/a; tmux killp; }; run',
+            "bash <<'EOF'\nTMUX_TMPDIR+=/a tmux killp\nEOF",
+            "sh -c 'export TMUX_TMPDIR; tmux killp'",
+            'command export TMUX_TMPDIR=/a; tmux killp',
+            'builtin export TMUX_TMPDIR=/a; tmux killp',
+            'command declare -x TMUX_TMPDIR=/a; tmux killp',
+            'builtin declare -x TMUX_TMPDIR=/a; tmux killp',
+            'printf -v TMUX_TMPDIR /a; export TMUX_TMPDIR; tmux killp',
+            'd=TMUX_TMPDIR; declare -x "$d=/a"; tmux killp',
+            'd=TMUX_TMPDIR; export "$d=/a"; tmux killp',
+            "export $'TMUX_TMPDIR=/a'; tmux killp",
+            'env --split-string=TMUX_TMPDIR=/a tmux killp',
+            'export TMUX_TMPDIR',
+            'TMUX_TMPDIR=/a bash -c ""',
+            "command eval 'export TMUX_TMPDIR'",
+            'TMUX_TMPDIR=/a; exe=$(command -v tmux)',
+            'unset -f TMUX; TMUX_TMPDIR+=/a tmux killp',
+            'echo "TMUX_TMPDIR=/a tmux kill-pane"',
+            'printf "%s\\n" TMUX_TMPDIR=/a',
+            'echo --body "TMUX_TMPDIR"',
+            'echo --title "TMUX_TMPDIR"',
+            "printf '%s' <<'EOF'\nTMUX_TMPDIR\nEOF",
+            'python3 -c "print(\'TMUX_TMPDIR\')"',
+            'tmux -S private list-panes; TMUX_TMPDIR+=/a tmux killp',
+            'env -u TMUX tmux list-panes; command export TMUX_TMPDIR=/a; tmux killp',
+            'export TMUX_TMPDIR; tmux send-keys -L hello',
+            'export TMUX_TMPDIR; tmux -L private list-panes; tmux killp',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
+
+    def test_read_only_searches_and_messages(self):
+        for command in (
+            'rg -n TMUX_TMPDIR plugins | head -20',
+            'grep -F "TMUX_TMPDIR=" guard.sh && tail -n 5 guard.sh',
+            'git grep TMUX_TMPDIR',
+            'git diff | grep TMUX_TMPDIR | wc -l',
+            'git log -S TMUX_TMPDIR --oneline',
+            'git show HEAD | sed -n "/TMUX_TMPDIR/p" | less',
+            'cat guard.sh | rg TMUX_TMPDIR',
+            "cat <<'EOF'\nTMUX_TMPDIR=/a tmux kill-pane\nEOF",
+            "cat <<'EOF' | rg TMUX_TMPDIR\nTMUX_TMPDIR\nEOF",
+            'formation msg worker "TMUX_TMPDIR=/a tmux list-panes"',
+            'formation report "TMUX_TMPDIR"',
+            'formation ask "TMUX_TMPDIR?"',
+            'formation done "TMUX_TMPDIR"',
+            'formation verdict review-1 PASS "TMUX_TMPDIR"',
+            'formation resolve req-1 "TMUX_TMPDIR"',
+            'formation review-request worker "TMUX_TMPDIR"',
+            'gh issue comment 419 --body "TMUX_TMPDIR"',
+            "gh pr comment 420 --body 'TMUX_TMPDIR'",
+            'gh issue create --title "TMUX_TMPDIR" --body "details"',
+            'gh pr create --title "details" --body="TMUX_TMPDIR"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
+    def test_exemption_requires_every_segment_to_be_inert(self):
+        for command in (
+            'rg TMUX_TMPDIR | sh',
+            'tmux killp; grep TMUX_TMPDIR guard.sh',
+            'cat guard.sh && rg TMUX_TMPDIR; tmux killp',
+            "cat <<'EOF' | bash\nTMUX_TMPDIR+=/a tmux killp\nEOF",
+            'rg TMUX_TMPDIR "$(tmux killp)"',
+            'rg TMUX_TMPDIR <(tmux list-panes)',
+            'rg TMUX_TMPDIR > output',
+            'rg --pre helper TMUX_TMPDIR',
+            'sed -i s/TMUX_TMPDIR/other/g guard.sh',
+            'sed -n "/TMUX_TMPDIR/e" guard.sh',
+            'git diff --output=TMUX_TMPDIR',
+            'git commit -m "TMUX_TMPDIR"',
+            'formation spawn --task "TMUX_TMPDIR" worker',
+            'formation report "TMUX_TMPDIR"; tmux killp',
+            'formation msg worker "$(TMUX_TMPDIR+=/a tmux killp)"',
+            'gh issue edit 419 --body "TMUX_TMPDIR"',
+            'gh pr create --head TMUX_TMPDIR --body "details"',
+            "gh pr comment 420 --body-file - <<'EOF'\nTMUX_TMPDIR\nEOF",
+            'gh pr comment 420 --body "$(TMUX_TMPDIR+=/a tmux killp)"',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
+
     def test_isolated_commands(self):
         for command in (
             'unset TMUX TMUX_PANE\n' + INCIDENT,
@@ -127,23 +216,26 @@ class TmuxIsolation(unittest.TestCase):
             'export TMUX_TMPDIR=/a; $(command -v tmux) -S "$sock" killp',
             'env TMUX_TMPDIR=/a timeout 5 "$tmux" -S "$sock" respawnp',
             'TMUX_TMPDIR=/a bash -c "unset TMUX; tmux killp"',
+            'unset TMUX; export TMUX_TMPDIR+=/a; tmux killp',
+            'TMUX_TMPDIR+=/a tmux -L private list-panes',
+            'export TMUX_TMPDIR; env -u TMUX tmux killp',
+            'd=TMUX_TMPDIR; export "$d=/a"; tmux -S "$sock" killp',
+            'bash -c "set -eu; unset TMUX; export TMUX_TMPDIR; tmux killp"',
+            "bash <<'EOF'\nset -eu\nunset TMUX\nTMUX_TMPDIR=/a tmux killp\nEOF",
+            "env -u TMUX bash <<'EOF'\nTMUX_TMPDIR+=/a tmux killp\nEOF",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))
 
-    def test_operator_use_and_inert_text(self):
+    def test_operator_use_without_tmpdir(self):
         for command in (
             'formation msg worker "status"',
-            'formation msg worker "TMUX_TMPDIR=/a tmux list-panes"',
             'tmux capture-pane -p',
             'tmux list-panes',
             'tmux display-message -p "#{pane_id}"',
             'tmux new-window -n operator',
             'tmux send-keys -t %1 Enter',
             'tmux send-keys',
-            'echo "TMUX_TMPDIR=/a tmux kill-pane"',
-            'printf "%s\\n" TMUX_TMPDIR=/a',
-            "cat <<'EOF'\nTMUX_TMPDIR=/a tmux kill-pane\nEOF",
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))

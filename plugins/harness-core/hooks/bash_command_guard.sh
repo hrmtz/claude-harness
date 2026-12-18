@@ -213,9 +213,10 @@ fi
 
 classify_execution_output_risks() {
     [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* \
-        || "$DEOBF" == *TMUX_TMPDIR=* || "$CMD" == *'<<'* ]] \
+        || "$CMD" == *TMUX_TMPDIR* || "$CMD" == *'<<'* ]] \
         || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
-    guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
+    # #419 needs the original message text without duplicating it in argv.
+    guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 3<<<"$CMD" 2>/dev/null <<'PY'
 import os
 import re
 import shlex
@@ -234,7 +235,8 @@ reserved_prefixes = {
     "coproc",
 }
 simple_wrappers = {"command", "exec", "nohup", "setsid"}
-assign = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+# Both shell prefix operators precede argv[0], including on an isolated invocation.
+assign = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=.*$")
 dynamic = "$`"
 
 
@@ -578,27 +580,63 @@ def tmux_mutates_default(args):
                for i in range(cursor, len(args)))
 
 
-def tmux_env(words, tmpdir, cleared):
+def tmux_inert_segment(words):
+    tool, *args = words
+    if tool in {"grep", "cat", "head", "tail", "wc"}:
+        return True
+    if tool == "rg":
+        return not any(arg.partition("=")[0] == "--pre" for arg in args)
+    if tool == "git" and args and args[0] in {"grep", "diff", "log", "show"}:
+        return not any(arg.startswith(("--output", "--ext-diff", "--textconv",
+                                       "--open-files-in-pager", "-O")) for arg in args)
+    if tool == "sed" and args[:1] == ["-n"]:
+        # Only print scripts. Even with -n, sed can execute commands or write files.
+        return (len(args) >= 2 and re.fullmatch(r"(?:/[^/]+/|[\d,$+]+)?p", args[1])
+                and not any(arg.startswith("-") for arg in args[2:]))
+    if tool == "less":
+        return not any(arg.startswith(("+", "-o", "-O", "--log")) for arg in args)
+    if tool == "formation" and args:
+        return args[0] in {"msg", "report", "ask", "done", "verdict", "resolve", "review-request"}
+    if tool == "gh" and len(args) >= 2 and args[0] in {"pr", "issue"} and args[1] in {"comment", "create"}:
+        mentions = [i for i, arg in enumerate(args) if "TMUX_TMPDIR" in arg]
+        return bool(mentions) and all(
+            args[i - 1] in {"--body", "--title"} or args[i].startswith(("--body=", "--title="))
+            for i in mentions
+        )
+    return False
+
+
+def tmux_inert(tokens):
+    if any(word in {"(", ")", "{", "}", ">", ">>", ">&", "&>"} for word in tokens):
+        return False
+    start = 0
+    while start < len(tokens):
+        end = segment_end(tokens, start)
+        if end > start and not tmux_inert_segment(tokens[start:end]):
+            return False
+        start = end + 1
+    return True
+
+
+def tmux_cleared(words, cleared):
     env = False
     for i, word in enumerate(words):
-        if word.startswith("TMUX_TMPDIR="):
-            tmpdir = True
-        elif word.startswith("TMUX="):
+        if word.startswith(("TMUX=", "TMUX+=")):
             cleared = word == "TMUX="
         elif os.path.basename(word) == "env":
             env = True
         elif env and word in {"-i", "--ignore-environment"}:
-            tmpdir, cleared = False, True
+            cleared = True
         elif env and (word in {"-uTMUX", "--unset=TMUX"} or
                       (word == "TMUX" and words[i - 1] in {"-u", "--unset"})):
             cleared = True
-    return tmpdir, cleared
+    return cleared
 
 
-def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
+def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
     if depth > MAX_DEPTH:
         raise ValueError("shell nesting exceeds classifier depth")
-    executable, _, programs = without_heredoc_data(source, mark_programs=True)
+    executable, data, programs = without_heredoc_data(source, mark_programs=True)
     executable = executable.replace("\\\n", "")
     # Leave each substitution in its original shell scope and assignment.
     # A NUL cannot occur in a Bash command argument.
@@ -611,9 +649,15 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
     executable = re.sub(r"\$\{(\w+)\}", r"$\1", "".join(parts))
     # An escaped semicolon separates tmux subcommands in the same invocation.
     tokens = tokenize(re.sub(r"""\\;|(['"]);\1""", "'\0;'", executable))
+    # Only inert readers may treat stdin as data. Unbound programs expand in the sender.
+    marked = executable.count("\0stdin")
+    if not depth and not bodies and marked == len(programs) and tmux_inert(tokens):
+        return False
     stack = []
     stdin_env = {}
-    pending = False
+    # Marked bodies are checked below in the receiver's environment.
+    pending = active or (not marked and any("TMUX_TMPDIR" in text for text in data))
+    active |= pending
     start = 0
     while start < len(tokens):
         end = segment_end(tokens, start)
@@ -632,32 +676,34 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
         while words and words[0] in reserved_prefixes:
             words.pop(0)
         for key in inputs:
-            stdin_env[key] = tmpdir, cleared
+            stdin_env[key] = active, cleared
         for i, word in enumerate(words):
             for key in re.findall(r"\0(\d+)\0", word):
                 body = bodies[int(key)]
-                if inspect_tmux(body, depth + 1, tmpdir, cleared):
-                    return True
-                pending = False
+                # Looking up the executable is not itself an isolated invocation.
+                if body.strip() not in {"command -v tmux", "command -V tmux"}:
+                    if inspect_tmux(body, depth + 1, active, cleared):
+                        return True
+                    pending = False
                 # Fixtures bind TMUX to the socket selected by this lookup.
                 words[i] = words[i].replace(f"\0{key}\0", "$value")
                 if word == f"TMUX=\0{key}\0" and re.fullmatch(
                     r"(?:command )?tmux -[SL] \S+ display-message -p [^;&|]*#\{socket_path\}[^;&|]*", body
                 ):
                     words[i] = "TMUX="
-        # Only shell state persists across commands. env -i on new-session
-        # cannot protect a later respawn-pane in the same script.
+        # A literal mention arms the check regardless of how the shell uses it.
+        # Only shell state persists. Socket flags and env apply to one invocation.
+        inherited = active
+        mentions = {i for i, word in enumerate(words) if "TMUX_TMPDIR" in word}
+        pending |= bool(mentions)
+        active |= pending
         if not local and words and words[0] == "unset":
-            if "TMUX" in words:
+            if "TMUX" in words and all(not w.startswith("-") or w in {"-v", "--"} for w in words):
                 cleared = True
-            if "TMUX_TMPDIR" in words:
-                tmpdir = False
         elif not local and words and (words[0] in {"export", "declare", "typeset", "local"}
                                       or all(map(assign.match, words))):
-            tmpdir, cleared = tmux_env(words, tmpdir, cleared)
-            # A following invocation may still select its own socket.
-            pending |= any(word.startswith("TMUX_TMPDIR=") for word in words)
-        elif words and words[:2] not in (["command", "-v"], ["command", "-V"]):
+            cleared = tmux_cleared(words, cleared)
+        elif words:
             pending = False
             wrapper = 0
             for index, word in enumerate(words):
@@ -673,14 +719,16 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
                 if (base not in shells and base not in {"tmux", "$MUX", "$mux", "$TMUX_BIN", "eval"}
                         and command_position(words[wrapper:], index - wrapper + 1)):
                     continue
-                active, safe = tmux_env(words[:index], tmpdir, cleared)
+                safe = tmux_cleared(words[:index], cleared)
                 args = words[index + 1:]
                 if base in shells:
                     for key in inputs:
                         stdin_env[key] = active, safe
                     for i, option in enumerate(args[:-1]):
                         if option == "--command" or re.match(r"^-[^-]*c", option):
-                            if inspect_tmux(args[i + 1], depth + 1, active, safe):
+                            # A mention inside -c belongs to that shell, at its own position.
+                            outer = inherited or bool(mentions - {index + i + 2})
+                            if inspect_tmux(args[i + 1], depth + 1, outer, safe):
                                 return True
                             break
                     else:
@@ -688,13 +736,13 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
                             return True
                 elif base == "eval":
                     # eval runs in this shell, so its declarations survive the call.
-                    state = []
+                    state = [] if not local and index == 0 else None
                     if args[:1] == ["--"]:
                         args = args[1:]
                     if inspect_tmux(" ".join(args), depth + 1, active, safe, state):
                         return True
-                    if not local and index == 0:
-                        tmpdir, cleared, pending = state
+                    if state is not None:
+                        active, cleared, pending = state
                 elif active and not safe and tmux_mutates_default(args):
                     return True
                 elif active and not safe:
@@ -703,22 +751,24 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
                         return True
                 break
             else:
-                active, safe = tmux_env(words, tmpdir, cleared)
-                if active and not safe:
+                if active and not tmux_cleared(words, cleared):
                     return True
         if separator in {"(", "{"}:
             # Function-local declarations end at the closing brace. Plain groups share state.
             scoped = separator == "(" or tokens[end - 2:end] == ["(", ")"] or words[:1] == ["function"]
-            stack.append((tmpdir, cleared) if scoped else None)
+            stack.append((active, cleared) if scoped else None)
         elif separator in {")", "}"} and stack:
             scope = stack.pop()
             if scope:
-                tmpdir, cleared = scope
+                if pending and not cleared:
+                    return True
+                active, cleared = scope
+                pending = False
     if eval_state is not None:
-        eval_state[:] = tmpdir, cleared, pending
-    elif pending and tmpdir and not cleared:
+        eval_state[:] = active, cleared, pending
+    elif pending and not cleared:
         return True
-    return any(inspect_tmux(program, depth + 1, *stdin_env.get(i, (tmpdir, cleared)))
+    return any(inspect_tmux(program, depth + 1, *stdin_env.get(i, (active, cleared)))
                for i, program in enumerate(programs))
 
 
@@ -801,7 +851,9 @@ try:
     literal_command = command.replace("'", "").replace('"', "").replace("\\", "")
     if "systemctl" in literal_command and inspect_systemctl(command):
         sys.exit(12)
-    if "TMUX_TMPDIR=" in literal_command and inspect_tmux(command):
+    with os.fdopen(3) as stream:
+        original = stream.read()[:-1]  # Remove the here-string's final newline.
+    if "TMUX_TMPDIR" in original and inspect_tmux(original):
         sys.exit(13)
     matched = inspect(command)
 except (ValueError, IndexError):
