@@ -40,18 +40,22 @@ _request_snapshot_unlocked() {
 request_snapshot() {
   request_init
   (
-    flock -s 204
+    if [[ -n "${1:-}" ]]; then
+      flock -s -w "$1" 204 || return 1
+    else
+      flock -s 204
+    fi
     _request_snapshot_unlocked
   ) 204<"$FORMATION_REQUEST_LOCK"
 }
 
 request_current_all() {
-  request_snapshot | jq -c '.[]'
+  request_snapshot "${1:-}" | jq -c '.[]'
 }
 
 request_current_one() {
   local request_id="$1"
-  request_current_all | jq -c --arg id "$request_id" 'select(.request_id == $id)' | tail -n1
+  request_current_all "${2:-}" | jq -c --arg id "$request_id" 'select(.request_id == $id)' | tail -n1
 }
 
 request_unresolved() {
@@ -65,21 +69,40 @@ request_unresolved() {
 
 request_create() {
   local worker_id="$1" parent_id="$2" question="$3" next_state="${4:-RUNNING}"
-  request_init
+  local msg_id="${5:-}"
+  if [[ -n "$msg_id" ]]; then
+    [[ ! -e "$FORMATION_REQUEST_LOG" || -f "$FORMATION_REQUEST_LOG" ]] || return 1
+    request_init || return 1
+  else
+    request_init
+  fi
   (
-    flock -x 202
     local existing request_id ts event
-    # An exact, still-unresolved retry is idempotent. Once the prior request is
-    # closed, the same wording may legitimately create a new request.
-    existing="$(_request_snapshot_unlocked | jq -c \
-      --arg worker "$worker_id" --arg parent "$parent_id" \
-      --arg question "$question" --arg next "$next_state" '
-      map(select(.worker_id == $worker and .parent_id == $parent
-                 and .question == $question
-                 and .next_state == $next
-                 and .closed != true and .state == "WAITING_PARENT"))
-      | last // empty
-    ')"
+    if [[ -n "$msg_id" ]]; then
+      # Only a successful empty lookup authorizes creation, even after ACK.
+      set -o pipefail
+      flock -x -w 10 202 || return 1
+      existing="$(_request_snapshot_unlocked | jq -cse --arg worker "$worker_id" --arg mid "$msg_id" '
+        if length == 1 and (.[0] | type == "array") then .[0] else error("invalid request snapshot") end
+        | map(select(.worker_id == $worker and .msg_id == $mid))
+        | if length == 0 then {} elif length == 1 then .[0]
+          else error("duplicate request message id") end
+      ')" || return 1
+      [[ -n "$existing" ]] || return 1
+      [[ "$existing" != '{}' ]] || existing=''
+    else
+      flock -x 202
+      # Local retries deduplicate only while the same question is open.
+      existing="$(_request_snapshot_unlocked | jq -c \
+        --arg worker "$worker_id" --arg parent "$parent_id" \
+        --arg question "$question" --arg next "$next_state" '
+        map(select(.worker_id == $worker and .parent_id == $parent
+                   and .question == $question
+                   and .next_state == $next
+                   and .closed != true and .state == "WAITING_PARENT"))
+        | last // empty
+      ')"
+    fi
     if [[ -n "$existing" ]]; then
       printf '%s\n' "$existing" | jq -c '{request_id,created:false}'
       return 0
@@ -90,11 +113,16 @@ request_create() {
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     event="$(jq -cn --arg id "$request_id" --arg ts "$ts" \
       --arg worker "$worker_id" --arg parent "$parent_id" \
-      --arg question "$question" --arg next "$next_state" \
+      --arg question "$question" --arg next "$next_state" --arg mid "$msg_id" \
       '{request_id:$id,event:"ask",state:"WAITING_PARENT",closed:false,
         worker_id:$worker,parent_id:$parent,question:$question,
-        next_state:$next,created_at:$ts,updated_at:$ts}')"
-    printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
+        next_state:$next,created_at:$ts,updated_at:$ts}
+       + (if $mid == "" then {} else {msg_id:$mid} end)')"
+    if [[ -n "$msg_id" ]]; then
+      [[ -n "$event" ]] && printf '%s\n' "$event" >>"$FORMATION_REQUEST_LOG" || return 1
+    else
+      printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
+    fi
     jq -cn --arg id "$request_id" '{request_id:$id,created:true}'
   ) 202>"$FORMATION_REQUEST_LOCK"
 }

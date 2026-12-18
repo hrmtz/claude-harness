@@ -13,15 +13,19 @@ target="${FORMATION_REMOTE_TARGET:-}"
 ingest="${FORMATION_REMOTE_INGEST_CMD:-}"
 transport="${FORMATION_REMOTE_SSH:-ssh}"
 watch="${FORMATION_REMOTE_WATCHDOG_S:-30}"
-if [[ $# != 2 || ! "$1" =~ ^(report|done)$ || ${#2} -lt 1 || ${#2} -gt 65536 ]]; then
-  echo 'usage: formation-remote.sh report|done "<text>"' >&2
+verb="${1:-}"
+if [[ "$verb" == inbox && $# == 1 && -n "$dir" ]]; then
+  : # The proven spawn supplies the cursor below.
+elif [[ $# != 2 || ! "$verb" =~ ^(report|done|ask)$ || ${#2} -lt 1 || ${#2} -gt 65536 ||
+        ( "$verb" == ask && -z "$dir" ) ]]; then
+  echo 'usage: formation-remote.sh report|done|ask "<text>" | inbox' >&2
   exit 2
 fi
 # Follow the same session rule as mailbox_prove_caller_pane on host 1.
 prove_pane() {
   local mux="${FORMATION_REMOTE_TMUX:-}" pid="$$" panes candidate root dead
   local n sid sessions='' other='' number='^[[:space:]]*([1-9][0-9]*)[[:space:]]*$'
-  local server spawn state rc=0
+  local server rc=0
   [[ "$mux" == /* && "$dir" == /* ]] || return 1
   panes="$("$mux" list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}')" || return 1
   for ((n=0; n<64; n++)); do
@@ -87,13 +91,67 @@ fi
 # SSH joins remote arguments for a login shell. Keep the path a single word.
 printf -v ingest '%q' "$ingest"
 
+# Reads see either side of an atomic rename. Merge only under the same Perl
+# lock as open/close, after checking that this UUID still owns the claim.
+cursor() {
+  perl '-MFcntl=:flock,:DEFAULT' -e '
+    my ($dir, $id, $spawn, $through) = @ARGV;
+    my $file = "$dir/s/$spawn/cursor";
+    local $/;
+    my $lock;
+    if (defined $through) {
+      open $lock, ">>", "$dir/lock" or exit 1;
+      alarm 20;
+      flock($lock, LOCK_EX) or exit 1;
+      alarm 0;
+      open my $claim, "<", "$dir/w/$id" or exit 1;
+      exit 1 unless <$claim> eq "$spawn\n";
+    }
+    my $after = 0;
+    if (-e $file || -l $file) {
+      exit 1 unless -f $file && !-l $file;
+      open my $in, "<", $file or exit 1;
+      <$in> =~ /\A(0|[1-9][0-9]{0,17})\n?\z/ or exit 1;
+      $after = $1;
+    }
+    if (!defined $through) { print $after; exit 0 }
+    exit 0 if $through <= $after;
+    my $tmp = "$file.$$";
+    sysopen my $out, $tmp, O_WRONLY | O_CREAT | O_EXCL, 0600 or exit 1;
+    (print {$out} "$through\n") && close($out) && rename($tmp, $file)
+      or do { unlink $tmp; exit 1 };
+  ' "$dir" "$worker" "$spawn" "$@"
+}
+
+if [[ "$verb" == inbox ]]; then
+  after="$(cursor)" || { echo 'formation-remote: unreadable cursor' >&2; exit 2; }
+  set -- inbox "after=$after"
+fi
+
+# MIME::Base64 decodes permissively. Require a canonical round trip before
+# writing any bytes, and distinguish invalid input from a failed stdout.
+print_page() {
+  printf '%s' "$4" | perl -MMIME::Base64 -e '
+    my ($through, $more, $bytes, $after) = @ARGV;
+    local $/;
+    my $data = <STDIN> // "";
+    exit 2 if length($data) % 4 or $through < $after;
+    my $text = decode_base64($data);
+    exit 2 unless length($text) == $bytes && encode_base64($text, "") eq $data;
+    exit 2 if $bytes ? $through == $after : $more;
+    print($bytes ? $text : "(empty)\n") or exit 1;
+    print "(more unread: run inbox again)\n" or exit 1 if $more;
+    close(STDOUT) or exit 1;
+  ' "$1" "$2" "$3" "$after"
+}
+
 stop_child() {
   [[ -n "$1" ]] || return 0
   kill -KILL "$1" 2>/dev/null || :
   wait "$1" 2>/dev/null || :
 }
 
-# shellcheck disable=SC2317 # Invoked by the EXIT trap.
+# shellcheck disable=SC2317,SC2329 # Invoked by the EXIT trap.
 cleanup() {
   stop_child "$timer"
   stop_child "$sender"
@@ -123,7 +181,12 @@ fi
 send=("$transport" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5
   -o ServerAliveCountMax=2 "$target" "$ingest" remote-ingest)
 reply_line='^.*(ok seq=.*|refused=.*)$'
+if [[ "$verb" == inbox || "$verb" == ask ]]; then
+  reply_line="^.*(ok verb=$verb .*|refused=.*)$"
+fi
 ok='^ok seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)$'
+ask_ok='^ok verb=ask request_id=(req-[a-z0-9-]+) seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)$'
+inbox_ok='^ok verb=inbox through=(0|[1-9][0-9]{0,17}) more=([01]) bytes=(0|[1-9][0-9]{0,17}) data=([A-Za-z0-9+/]*={0,2})$'
 refusal='^refused=([238])( reason=[a-z_]{1,24})?$'
 for attempt in 1 2 3; do
   if [[ -n "$dir" ]]; then
@@ -144,11 +207,30 @@ for attempt in 1 2 3; do
   timer=
 
   reply=
+  # Bash read can silently discard NULs in the middle of a receipt.
+  if [[ "$verb" == inbox || "$verb" == ask ]] && IFS= read -r -d '' line <"$work/reply"; then
+    continue
+  fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     # A login shell may print a terminal title without a trailing newline.
     if [[ "$line" =~ $reply_line ]]; then reply="${BASH_REMATCH[1]}"; fi
   done <"$work/reply"
-  if [[ "$reply" =~ $ok && ( "$rc" == 0 || "$rc" == 4 ) ]]; then
+  if [[ "$verb" == inbox ]]; then
+    if [[ "$rc" == 0 && "$reply" =~ $inbox_ok ]]; then
+      through="${BASH_REMATCH[1]}"
+      if print_page "$through" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; then
+        cursor "$through" || { echo 'formation-remote: cursor update failed' >&2; exit 1; }
+        exit 0
+      else
+        [[ $? == 2 ]] || exit 1
+      fi
+    fi
+  elif [[ "$verb" == ask ]]; then
+    if [[ ( "$rc" == 0 || "$rc" == 4 ) && "$reply" =~ $ask_ok ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      exit "$rc"
+    fi
+  elif [[ "$reply" =~ $ok && ( "$rc" == 0 || "$rc" == 4 ) ]]; then
     printf '%s\n' "$reply"
     exit "$rc"
   fi
@@ -159,5 +241,9 @@ for attempt in 1 2 3; do
     exit "$rc"
   fi
 done
+if [[ "$verb" == inbox ]]; then
+  echo 'formation-remote: nothing was marked read; retry is safe' >&2
+  exit 75
+fi
 printf 'msg_id=%s outcome unknown, do not resend; parent can check inbox\n' "$msg_id" >&2
 exit 75
