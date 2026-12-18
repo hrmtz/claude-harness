@@ -176,8 +176,19 @@ branch policy invariant (see § Prerequisites).
 - root cause: same-family bias で integration / production-shape verify を skip、 doc internal coherence のみ確認
 - structural fix: v0.5.0 schema-grounding mandate と同 pattern で、 cross-family round を skill default に baked-in
 
-**Invocation behavior** (= v0.6.0):
-1. `--external` 未指定 → **`codex-exec` adapter で自動 final round 走らせる**
+**Invocation behavior**
+1. For a Claude-authored document with no explicit adapter, run
+   `formation pick-reviewer --author claude` before the default `codex-exec` round.
+   - If the pick is `codex`, run `codex-exec` as usual. If Formation itself
+     is unavailable, record that and keep the `codex-exec` default.
+   - For `kimi` or `grok`, point the briefing at the same document revision,
+     prior findings and review requirements. Run
+     `formation spawn --cli <pick> <briefing.md> <reviewer-id>` followed by
+     `formation review-request <reviewer-id> "<document, revision and round>"`.
+     Keep the review id and wait for the matching `formation verdict` and findings.
+   - Record the family that actually reviewed the revision (OpenAI, Moonshot
+     or xAI) and its verdict in the round notes. A quota warning or a pending
+     request never satisfies the cross-family requirement.
 2. `--no-cross-family <reason>` 指定 → log + warn、 「plateau CONFIRM」 を report に書けない
 3. cross-family round で REJECT / 重大 CRITICAL → final verdict は cross-family verdict 優先 (= Claude 3 round CONFIRM があっても overrule)
 
@@ -230,14 +241,13 @@ Single message with 3 `Task` tool calls (= parallel execution):
   memory `feedback_ultramagi_children_opus_max`)。**理由: 省略すると親 model を継承する。親が
   fable (Mythos-class) のとき子に fable がこぼれ、review 品質に寄与しないまま fable クォータを
   無駄食いする（fable は親 orchestrator のみ、子に使うのは禁止）。opus 明示は親が opus/fable/sonnet の
-  いずれでも安全側。** review 品質は multi-perspective + cross-family(codex) で担保、子 tier ではない。
-- **Headroom-aware tier (capacity-oracle、任意・fail-open)**: Claude は実運用で唯一 subscription 枠を
-  焼き切る family。Claude×3 の同一 family reviewer を spawn する前に `capacity-oracle substitute -q '.keep'`
+  いずれでも安全側。** review 品質は multi-perspective + cross-family round で担保。
+- **Headroom-aware tier (capacity-oracle、任意・fail-open)**: Claude×3 の同一 family reviewer を
+  spawn する前に `capacity-oracle substitute -q '.keep'`
   で Claude の live headroom を確認 (CLI 不在なら fail-open で opus)。`false` (= Claude が offload floor
-  未満 = 熱い) のときは同一 family reviewer を `model:"sonnet"` に格下げして残枠を伸ばす — 上のとおり
-  review 品質は child tier でなく multi-perspective + **必須 codex cross-family round** が担保するので安全側
-  (sonnet も明示 tier、fable 継承 leak ではない)。**cross-family(codex) round は絶対に薄めない** (Codex は
-  枯渇しない、Claude が熱いときこそ full weight)。cf. capacity-oracle-mcp#92 / docs/WIRING.md §3。
+  未満) のときは同一 family reviewer に `model:"sonnet"` を明示して残枠を伸ばす。
+  **必須の cross-family round は常に同じ範囲で実行する**。
+  cf. capacity-oracle-mcp#92 / docs/WIRING.md §3。
 - Each receives full doc as context
 - Each receives one perspective brief
 - Each must use structured finding schema (see § Finding schema)
@@ -489,7 +499,9 @@ digest なしで join しない。曖昧な campaign/reviewer tuple は書かな
 後に適用する。撤去判定を今すぐ引く必要がある場合だけ、project の credential-safe な既存手順で
 harvester を手動実行する。skill は harvester の script 名や DB credential を仮定しない。
 
-### Step 5 (optional): External reviewer round
+### Step 5: External reviewer round
+
+Follow § Cross-family mandate for the default route before declaring plateau.
 
 If `--external <adapter>` set:
 - Invoke adapter (see § Adapters)

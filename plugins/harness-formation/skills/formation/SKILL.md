@@ -127,20 +127,19 @@ named pane and registry before retrying.
 
 #### Choosing the CLI (subscription quotas are the constraint)
 
-Claude, Codex and Kimi are separate paid quotas that refill on separate clocks.
-Spending them evenly is not a preference — a session that runs everything on
-Claude exhausts one plan while two others sit idle. Measured on 2026-07-26 after
-a single day of Claude-led work: **claude 30% of the weekly window consumed,
-codex 7%, kimi 7%.**
+Claude, Codex, Kimi and Grok have separate weekly caps and reset times.
+On 2026-12-18, Codex reached 100% and started spending paid credits.
+Kimi had hit its weekly cap while the gauge still showed 8% used.
 
-Default assignment, unless the task argues otherwise:
+Use this table as a role guide and fallback. Before spawning any reviewer,
+run `formation pick-reviewer --author <cli>` with the CLI that wrote the change.
 
 | Work | CLI | Why |
 |---|---|---|
 | Long-running **implementation** worker, and the orchestrator of an implementation campaign | **codex** | See below — this is the load-bearing assignment. |
 | **Coordination across repos, design, and questioning a premise** | claude | See below. |
-| **Large-diff / whole-document review**, full-path traces | kimi | 1M context takes a whole doc or a wide diff in one pass. Note its window is ~5h rolling, not weekly — good for bounded review bursts, poor for a multi-hour trunk. |
-| Cheap **independent verdict** | grok | Use `formation spawn --cli grok` for interactive review or `--no-subagents --max-turns 20` for headless review. Grok usage is outside capacity-oracle tracking. |
+| **Large-diff / whole-document review**, full-path traces | kimi | 1M context takes a whole doc or a wide diff in one pass. |
+| Cheap **independent verdict** | grok | Use `formation spawn --cli grok` for interactive review or `--no-subagents --max-turns 20` for headless review. |
 
 #### What the record shows about Claude vs Codex
 
@@ -181,13 +180,8 @@ runtime behaviour (a shell assignment prefix scopes to one simple command, so a
 chassis stamp never reached the compound commands it was meant for) after it had
 already passed same-family review, an independent coordinator check, and CI.
 
-The short form: **Codex is stronger on what the code will actually do; Claude is
-stronger on whether it should be shaped that way at all.** Route accordingly, and
-keep both on anything that matters.
-
-Cross-family review stays mandatory regardless of who implements: at least one
-reviewer from a different family than the author. That rule is about correctness,
-not quota — a same-family panel shares the author's blind spots.
+**Cross-family review stays mandatory.** A same-family panel can share the
+author's blind spots. Quota determines which other family reviews the work.
 
 For an explicitly requested `jev-verdict` check, the synthesizer may verify each
 finding after the cross-family reviewer responds. Follow the
@@ -198,16 +192,27 @@ personal information and unpublished patient data. Flag `UNSUPPORTED` as
 **要再確認**, keep `UNKNOWN` for ordinary review and retain every finding.
 Jev cannot replace the reviewer, issue `formation verdict` or close a request.
 
-Check live headroom before a large fan-out, and prefer the provider with room:
+For a Claude-authored change, choose the reviewer by live quota and pass the
+result to `spawn`. Address the review request to the new worker's **id**.
 
 ```bash
-capacity-oracle headroom      # per-provider used_percent / headroom
-capacity-oracle recommend     # ranked assignment
+pick="$(formation pick-reviewer --author claude)" &&
+  formation spawn --cli "$pick" review.md design-reviewer &&
+  formation review-request design-reviewer "Review the design revision in review.md"
 ```
 
-Note that `capacity-oracle substitute` only diverts once the preferred provider
-drops below its floor (default 0.30) — it is a pressure valve, not a balancer.
-Do not rely on it to spread load; choose by the table above from the start.
+The picker uses Python 3 and calls `capacity-oracle reviewer`. Omit `--author`
+only when you wrote the change and your CLI is registered.
+`--count N` requests up to N reviewers, one CLI per line. `--json` preserves
+successful oracle output and reports the actual choice in `pick` on fallback.
+If no reviewer clears the quota floor, Formation warns with `used_percent`
+and chooses the other family with the most measured headroom. If measurements
+are unavailable or the oracle times out after 10 seconds, it warns and picks
+Codex for Claude authors, Claude for Codex, Kimi or Grok authors.
+
+Before a large fan-out, check `capacity-oracle headroom` and
+`capacity-oracle recommend`. `capacity-oracle substitute` diverts work only
+when the preferred provider drops below its floor.
 
 - **Claude and Codex default to full permission/sandbox bypass** so an
   autonomous peer has the authority needed to finish its briefing. Safety is
@@ -405,6 +410,7 @@ formation msg <id> "<x>"  # send instruction to worker
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
+formation pick-reviewer [--author <cli>] [--count N] [--json]
 formation review-request <reviewer-id> "<subject>"
 formation verdict <review-id> <PASS|BLOCK> "<summary>"
 formation reviews --stale-minutes <N>
@@ -556,7 +562,9 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   Use `formation status`, whose sticky ASK row remains caller-independent and
   shows both `request=` and the stored `parent=` id. Do not treat `lead` as a
   wildcard.
-- When assigning a review, use
+- Before spawning a reviewer, run `formation pick-reviewer --author <cli>`
+  for the author and use the returned CLI with `formation spawn --cli`.
+  Send the assignment to the worker id with
   `formation review-request <reviewer-id> "<subject>"`. The reviewer must
   answer with `formation verdict <review-id> <PASS|BLOCK> "<summary>"`.
   Formation copies the verdict to both requester and manager. A free-form
