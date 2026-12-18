@@ -1,7 +1,8 @@
 #!/bin/bash
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
-# The pane proof asks the tmux server that $TMUX names; here that is this file's tmux stub.
-export TMUX="${TMUX:-/nonexistent/formation-test-stub-tmux,1,0}"
+# A live caller's socket or worker route would override the fixture's operator identity.
+export TMUX="/nonexistent/formation-test-stub-tmux,1,0"
+unset FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_SESSION_ID FORMATION_MAILBOX
 # Regression tests for the formation security-hardening layer (PR #43).
 # Covers the codex REVISE findings:
 #   - HIGH #38/#67 and #370: defaults and explicit sandbox handling.
