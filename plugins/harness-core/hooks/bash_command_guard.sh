@@ -212,7 +212,8 @@ if [[ "$CMD" == *'<<'* ]]; then
 fi
 
 classify_execution_output_risks() {
-    [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* || "$CMD" == *'<<'* ]] \
+    [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* \
+        || "$DEOBF" == *TMUX_TMPDIR=* || "$CMD" == *'<<'* ]] \
         || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
     guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 2>/dev/null <<'PY'
 import os
@@ -221,7 +222,8 @@ import shlex
 import sys
 
 sys.path.insert(0, sys.argv[2])
-from guard_heredocs import MAX_DEPTH, command_substitutions, program_inputs, without_heredoc_data
+from guard_heredocs import (MAX_DEPTH, command_substitutions, program_inputs,
+                            substitution_spans, without_heredoc_data)
 
 command = sys.argv[1]
 shells = {"bash", "sh", "dash", "zsh", "ksh"}
@@ -545,6 +547,136 @@ def inspect_systemctl(source, depth=0):
     return any(inspect_systemctl(program, depth + 1) for program in program_inputs(programs))
 
 
+# #419: an inherited $TMUX takes precedence over TMUX_TMPDIR. Only a global
+# socket option selects a server; e.g. send-keys -L is already too late.
+tmux_mutations = {
+    "respawn-pane", "respawn-window", "kill-pane", "kill-window",
+    "kill-session", "kill-server", "send-keys",
+}
+
+
+def tmux_mutates_default(args):
+    cursor = 0
+    while cursor < len(args):
+        word = args[cursor]
+        if word == "--":
+            cursor += 1
+            break
+        if not word.startswith("-"):
+            break
+        if re.match(r"^-[2CDlNuVv]*[LS]", word):
+            return False
+        cursor += 2 if re.fullmatch(r"-[2CDlNuVv]*[cfT]", word) else 1
+    return any(args[i] in tmux_mutations and (i == cursor or args[i - 1] == "\0;")
+               for i in range(cursor, len(args)))
+
+
+def tmux_env(words, tmpdir, cleared):
+    env = False
+    for i, word in enumerate(words):
+        if word.startswith("TMUX_TMPDIR="):
+            tmpdir = True
+        elif word.startswith("TMUX="):
+            cleared = word == "TMUX="
+        elif os.path.basename(word) == "env":
+            env = True
+        elif env and word in {"-i", "--ignore-environment"}:
+            tmpdir, cleared = False, True
+        elif env and (word in {"-uTMUX", "--unset=TMUX"} or
+                      (word == "TMUX" and words[i - 1] in {"-u", "--unset"})):
+            cleared = True
+    return tmpdir, cleared
+
+
+def inspect_tmux(source, depth=0, tmpdir=False, cleared=False):
+    if depth > MAX_DEPTH:
+        raise ValueError("shell nesting exceeds classifier depth")
+    executable, _, programs = without_heredoc_data(source, mark_programs=True)
+    executable = executable.replace("\\\n", "")
+    # Leave each substitution in its original shell scope and assignment.
+    # A NUL cannot occur in a Bash command argument.
+    parts, bodies, pos = [], [], 0
+    for begin, end, body in substitution_spans(executable):
+        parts.extend((executable[pos:begin], f"\0{len(bodies)}\0"))
+        bodies.append(body)
+        pos = end
+    parts.append(executable[pos:])
+    executable = re.sub(r"\$\{(\w+)\}", r"$\1", "".join(parts))
+    # An escaped semicolon separates tmux subcommands in the same invocation.
+    tokens = tokenize(re.sub(r"""\\;|(['"]);\1""", "'\0;'", executable))
+    stack = []
+    stdin_env = {}
+    start = 0
+    while start < len(tokens):
+        end = segment_end(tokens, start)
+        words = []
+        inputs = []
+        for token in tokens[start:end]:
+            marker = re.fullmatch(r"\0stdin(\d+)\0", token)
+            if marker:
+                inputs.append(int(marker[1]))
+            else:
+                words.append(token)
+        separator = tokens[end] if end < len(tokens) else ""
+        local = (separator in {"|", "|&", "&"} or
+                 (start > 0 and tokens[start - 1] in {"|", "|&"}))
+        start = end + 1
+        while words and words[0] in reserved_prefixes:
+            words.pop(0)
+        for key in inputs:
+            stdin_env[key] = tmpdir, cleared
+        for i, word in enumerate(words):
+            for key in re.findall(r"\0(\d+)\0", word):
+                body = bodies[int(key)]
+                if inspect_tmux(body, depth + 1, tmpdir, cleared):
+                    return True
+                # Fixtures bind TMUX to the socket selected by this lookup.
+                words[i] = words[i].replace(f"\0{key}\0", "$value")
+                if word == f"TMUX=\0{key}\0" and re.fullmatch(
+                    r"(?:command )?tmux -[SL] \S+ display-message -p [^;&|]*#\{socket_path\}[^;&|]*", body
+                ):
+                    words[i] = "TMUX="
+        # Only shell state persists across commands. env -i on new-session
+        # cannot protect a later respawn-pane in the same script.
+        if not local and words and words[0] == "unset":
+            if "TMUX" in words:
+                cleared = True
+            if "TMUX_TMPDIR" in words:
+                tmpdir = False
+        elif not local and words and (words[0] == "export" or all(map(assign.match, words))):
+            tmpdir, cleared = tmux_env(words, tmpdir, cleared)
+        else:
+            wrapper = 0
+            for index, word in enumerate(words):
+                base = os.path.basename(word)
+                if base not in shells and base not in {"tmux", "$MUX", "$mux", "$TMUX_BIN", "timeout", "env"}:
+                    continue
+                if not command_position(words[wrapper:], index - wrapper):
+                    continue
+                if base in {"timeout", "env"}:
+                    wrapper = index
+                    continue
+                active, safe = tmux_env(words[:index], tmpdir, cleared)
+                args = words[index + 1:]
+                if base in shells:
+                    for key in inputs:
+                        stdin_env[key] = active, safe
+                    for i, option in enumerate(args[:-1]):
+                        if option == "--command" or re.match(r"^-[^-]*c", option):
+                            if inspect_tmux(args[i + 1], depth + 1, active, safe):
+                                return True
+                            break
+                elif active and not safe and tmux_mutates_default(args):
+                    return True
+                break
+        if separator == "(":
+            stack.append((tmpdir, cleared))
+        elif separator == ")" and stack:
+            tmpdir, cleared = stack.pop()
+    return any(inspect_tmux(program, depth + 1, *stdin_env.get(i, (tmpdir, cleared)))
+               for i, program in enumerate(programs))
+
+
 def inspect(source, depth=0, inherited=()):
     if depth > MAX_DEPTH:
         raise ValueError("shell nesting exceeds classifier depth")
@@ -624,6 +756,8 @@ try:
     literal_command = command.replace("'", "").replace('"', "").replace("\\", "")
     if "systemctl" in literal_command and inspect_systemctl(command):
         sys.exit(12)
+    if "TMUX_TMPDIR=" in literal_command and inspect_tmux(command):
+        sys.exit(13)
     matched = inspect(command)
 except (ValueError, IndexError):
     sys.exit(11)
@@ -634,7 +768,9 @@ PY
 
 run_guard_scanner classify_execution_output_risks
 OUTPUT_RISK=$SCAN_RC
-if [ "$OUTPUT_RISK" -eq 12 ]; then
+if [ "$OUTPUT_RISK" -eq 13 ]; then
+    emit_deny '$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …'
+elif [ "$OUTPUT_RISK" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
 elif [ "$OUTPUT_RISK" -eq 10 ]; then
     emit_deny "- pkill/pgrep -f の literal pattern が同じ実行 command に再出現する。myscrip[t].py の bracket 形か PID file を使おう。\n次これで行こう。"

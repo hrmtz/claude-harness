@@ -18,7 +18,7 @@ VERIFY: run bash -n on edited .sh, python3 -m py_compile on .py, and any repo te
 RE-REVIEW (cross-family, mandatory for these security fixes):
   git diff origin/dev...HEAD -- <changed files> > ${SC}/revise_<pr>.diff   (redirect, do not cat)
   Write a codex prompt to ${SC}/revise_<pr>_prompt.md: a header telling codex it is an INDEPENDENT cross-family reviewer re-checking whether the listed REVISE findings are resolved without new regressions, ending "VERDICT: APPROVED / REVISE / REJECT", then append the diff file to it via 'cat ... >>'.
-  timeout 420 codex exec --skip-git-repo-check - < ${SC}/revise_<pr>_prompt.md > ${SC}/revise_<pr>_codexout.txt 2>/dev/null ; echo exit=$?
+  harness-cross-cli --isolate-tmux -- timeout 420 codex exec --skip-git-repo-check - < ${SC}/revise_<pr>_prompt.md > ${SC}/revise_<pr>_codexout.txt 2>/dev/null ; echo exit=$?
   Read the codex out file with the Read tool.
   If codex still returns REVISE/REJECT on a HIGH, apply one more fix round and re-run codex once more.
 

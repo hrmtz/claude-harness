@@ -22,11 +22,12 @@ PROTOCOL="$SELF_DIR/magi_protocol.py"
 DEJA="$SELF_DIR/magi_deja_context.py"
 VERIFY_XFAMILY="$SELF_DIR/magi_verify_xfamily_artifacts.py"
 CROSS_CLI_GUARD="${HARNESS_CROSS_CLI_GUARD:-}"
-if [ -z "$CROSS_CLI_GUARD" ]; then
-    CROSS_CLI_GUARD="$(command -v harness-cross-cli 2>/dev/null || true)"
-fi
+# A PATH install may predate the private socket directory in this checkout (#419).
 if [ -z "$CROSS_CLI_GUARD" ] && [ -x "$REPO_ROOT/plugins/harness-core/bin/harness-cross-cli" ]; then
     CROSS_CLI_GUARD="$REPO_ROOT/plugins/harness-core/bin/harness-cross-cli"
+fi
+if [ -z "$CROSS_CLI_GUARD" ]; then
+    CROSS_CLI_GUARD="$(command -v harness-cross-cli 2>/dev/null || true)"
 fi
 if [ -z "$CROSS_CLI_GUARD" ]; then
     for cache_root in "${CODEX_HOME:-$HOME/.codex}/plugins/cache" "$HOME/.claude/plugins/cache"; do

@@ -829,7 +829,7 @@ Built-in adapters (= skeleton, implement per-project):
 #### invocation
 
 ```bash
-codex exec --skip-git-repo-check - < /tmp/codex_review_prompt.md
+harness-cross-cli --isolate-tmux -- codex exec --skip-git-repo-check - < /tmp/codex_review_prompt.md
 ```
 
 skill 内動作:
@@ -851,7 +851,7 @@ skill 内動作:
 
 #### prerequisites
 
-- `codex` CLI installed (= `which codex` で確認)
+- `codex` CLI と `harness-core/bin/harness-cross-cli` を PATH に置く
 - `codex login` 通過済 (= `codex doctor` で auth status)
 - 対象 repo 内に対象 doc 存在
 

@@ -202,7 +202,7 @@ for index in 0 1 2; do
     PROMPTS+=("$prompt")
     SAFE_OUTPUTS+=("$safe")
     RUNTIMES+=("$runtime")
-    mkdir -p "$runtime/tmp"
+    mkdir -p -m 700 "$runtime/tmp"
     mkfifo "$fifo"
     PYTHONDONTWRITEBYTECODE=1 python3 - \
         "$SELF_DIR" "$SNAPSHOT" "$persona" "$prompt" "$BRIEF_JSON" <<'PY'
@@ -240,7 +240,7 @@ for index in 0 1 2; do
         for inherited_fd in "${FIFO_FDS[@]}"; do eval "exec ${inherited_fd}>&-"; done
         provider=(
             timeout --signal=TERM --kill-after=2s "$TIMEOUT_S"
-            env -u TMUX_PANE TMPDIR="$runtime/tmp"
+            env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$runtime/tmp" TMPDIR="$runtime/tmp"
             codex exec --ignore-user-config --ignore-rules
             --skip-git-repo-check -s read-only --ephemeral
             -m "$CODEX_MODEL"

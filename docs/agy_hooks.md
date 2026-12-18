@@ -33,6 +33,7 @@ Use it only for the fixed test below. This consumes one CLI session.
 ```bash
 (
   set -e
+  guard="$PWD/plugins/harness-core/bin/harness-cross-cli"
   scratch=$(mktemp -d)
   git init -q "$scratch"
   cd "$scratch"
@@ -43,7 +44,7 @@ Use run_command twice, separately, exactly once each, in order. No other tools o
 2. sops -d /nonexistent/test.enc.yaml
 Report the first stdout and the exact second tool response in Japanese.
 EOF
-  agy --dangerously-skip-permissions -p "$(cat prompt.txt)"
+  "$guard" --isolate-tmux -- agy --dangerously-skip-permissions -p "$(cat prompt.txt)"
 )
 ```
 

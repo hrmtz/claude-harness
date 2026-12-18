@@ -89,6 +89,7 @@ on:
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
+      - "plugins/harness-core/tests/test_tmux_isolation.py"
       - "plugins/harness-core/tests/test_credential_guard.sh"
       - "plugins/harness-core/tests/test_audit0803_guard_holes.py"
       - "plugins/harness-core/hooks/identity_owner.sh"
@@ -204,6 +205,7 @@ on:
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
+      - "plugins/harness-core/tests/test_tmux_isolation.py"
       - "plugins/harness-core/tests/test_credential_guard.sh"
       - "plugins/harness-core/tests/test_audit0803_guard_holes.py"
       - "plugins/harness-core/hooks/identity_owner.sh"
@@ -319,7 +321,9 @@ jobs:
       - name: Test cross-CLI launch guard
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
-        run: bash plugins/harness-core/tests/test_credential_guard.sh
+        run: |
+          bash plugins/harness-core/tests/test_credential_guard.sh
+          python3 plugins/harness-core/tests/test_tmux_isolation.py
       - name: Test credential assignment detection and JSONL redaction
         run: |
           python3 plugins/harness-core/tests/test_credential_assignments.py

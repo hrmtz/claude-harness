@@ -44,6 +44,8 @@
 - Worker MUST ask via `formation ask "<question>"` for: {{list}}
 
 ## Guardrails
+- For tmux tests, use `unset TMUX` (or `env -i`) plus `tmux -S <private-socket>`.
+  `TMUX_TMPDIR` alone does not isolate a client while `$TMUX` is set.
 - Forbidden actions: {{destructive ops outside project tree, pushes to main,
    package removal, anything in D001-D010 of CLAUDE.md}}
 - Memory MCP: shared with lead. Write findings under a namespace prefix
