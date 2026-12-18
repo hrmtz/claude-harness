@@ -37,7 +37,7 @@ function agentPrompt(p) {
    Then: cat ${diff} >> ${prompt}   (this appends to a file, nothing to stdout)
 
 3. Run codex, output to a file (never stdout):
-   timeout 420 codex exec --skip-git-repo-check - < ${prompt} > ${out} 2>/dev/null ; echo "codex_exit=$?"
+   harness-cross-cli --isolate-tmux -- timeout 420 codex exec --skip-git-repo-check - < ${prompt} > ${out} 2>/dev/null ; echo "codex_exit=$?"
    Then read ${out} with the Read tool (NOT cat) to get codex's findings.
 
 4. Post the review as a PR comment (write the body via the Write tool to ${SC}/pr_${p.n}_comment.md first — prefix it with "🔬 **Cross-family (codex) review** — automated per red-team discipline #3 (gh #27 Phase 2). Not a merge gate; for the human reviewer." then the codex findings verbatim), then:

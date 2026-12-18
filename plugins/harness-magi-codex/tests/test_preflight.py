@@ -518,6 +518,10 @@ if any(readable(stage / f"{sibling.lower()}.prompt") for sibling in siblings):
 if readable(stage / "brief.snapshot"):
     raise SystemExit(7)
 runtime_probe = pathlib.Path(os.environ["TMPDIR"]) / "codex-runtime-probe"
+if "TMUX" in os.environ or "TMUX_PANE" in os.environ:
+    raise SystemExit(15)
+if os.environ.get("TMUX_TMPDIR") != str(runtime_probe.parent):
+    raise SystemExit(16)
 runtime_probe.write_text("writable")
 payload = {
     "schema": "magi-preflight-review/v1",
@@ -537,7 +541,10 @@ output.write_text(json.dumps(payload) + "\\n")
         )
         codex.chmod(0o755)
         output = self.root / "runner-output"
+        state = self.root / "codex-state"
+        state.mkdir()
         env = os.environ.copy()
+        env.update(CODEX_HOME=str(state), TMUX="parent", TMUX_PANE="%7", TMUX_TMPDIR=str(self.root))
         env["PATH"] = f"{fake_bin}:{env['PATH']}"
         result = subprocess.run(
             ["bash", str(RUNNER), str(self.brief.resolve()), str(output)],
@@ -570,6 +577,7 @@ output.write_text(json.dumps(payload) + "\\n")
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             result = subprocess.run(
                 ["bash", str(RUNNER), str(self.brief.resolve()), str(output)],
+                env=dict(os.environ, CODEX_HOME=str(self.root)),
                 text=True,
                 capture_output=True,
                 check=False,

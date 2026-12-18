@@ -29,111 +29,66 @@ while [ "$#" -gt 0 ]; do
 done
 [ "$#" -gt 0 ] || usage
 
-run_child() {
+child_env=(env)
+if [ "$isolate_tmux" -eq 1 ]; then
+    child_env+=(-u TMUX -u TMUX_PANE)
+fi
+if [ "$disable_self_name" -eq 0 ]; then
+    child_env+=(-u HARNESS_TMUX_SELF_NAME_DISABLE -u HIPPOCAMPUS_TMUX_NAME_DISABLE
+        -u KIMI_TMUX_NAME_DISABLE -u CODEX_TMUX_NAME_DISABLE
+        -u CLAUDE_TMUX_NAME_DISABLE -u GROK_TMUX_NAME_DISABLE)
+else
+    child_env+=(HARNESS_TMUX_SELF_NAME_DISABLE=1 HIPPOCAMPUS_TMUX_NAME_DISABLE=1
+        KIMI_TMUX_NAME_DISABLE=1 CODEX_TMUX_NAME_DISABLE=1
+        CLAUDE_TMUX_NAME_DISABLE=1 GROK_TMUX_NAME_DISABLE=1)
+fi
+
+# Outside tmux, only an isolated child needs supervision for directory cleanup.
+if [ -z "${TMUX:-}" ] && [ "$isolate_tmux" -eq 0 ]; then
+    exec "${child_env[@]}" "$@"
+fi
+
+child_pid=""
+signal_rc=0
+forward_signal() {
+    local sig="$1" rc="$2"
+    signal_rc="$rc"
+    [ -n "$child_pid" ] && kill "-$sig" "$child_pid" 2>/dev/null || true
+}
+
+supervise() {
+    local child_rc=0 private_dir
+    trap 'forward_signal INT 130' INT
+    trap 'forward_signal TERM 143' TERM
     if [ "$isolate_tmux" -eq 1 ]; then
-        if [ "$disable_self_name" -eq 0 ]; then
-            exec env -u TMUX -u TMUX_PANE \
-                -u HARNESS_TMUX_SELF_NAME_DISABLE \
-                -u HIPPOCAMPUS_TMUX_NAME_DISABLE \
-                -u KIMI_TMUX_NAME_DISABLE \
-                -u CODEX_TMUX_NAME_DISABLE \
-                -u CLAUDE_TMUX_NAME_DISABLE \
-                -u GROK_TMUX_NAME_DISABLE \
-                python3 -c "$signal_reset" "$@"
-        fi
-        exec env -u TMUX -u TMUX_PANE \
-            HARNESS_TMUX_SELF_NAME_DISABLE=1 \
-            HIPPOCAMPUS_TMUX_NAME_DISABLE=1 \
-            KIMI_TMUX_NAME_DISABLE=1 \
-            CODEX_TMUX_NAME_DISABLE=1 \
-            CLAUDE_TMUX_NAME_DISABLE=1 \
-            GROK_TMUX_NAME_DISABLE=1 \
-            python3 -c "$signal_reset" "$@"
-    else
-        if [ "$disable_self_name" -eq 0 ]; then
-            exec env -u HARNESS_TMUX_SELF_NAME_DISABLE \
-                -u HIPPOCAMPUS_TMUX_NAME_DISABLE \
-                -u KIMI_TMUX_NAME_DISABLE \
-                -u CODEX_TMUX_NAME_DISABLE \
-                -u CLAUDE_TMUX_NAME_DISABLE \
-                -u GROK_TMUX_NAME_DISABLE \
-                python3 -c "$signal_reset" "$@"
-        fi
-        exec env HARNESS_TMUX_SELF_NAME_DISABLE=1 \
-            HIPPOCAMPUS_TMUX_NAME_DISABLE=1 \
-            KIMI_TMUX_NAME_DISABLE=1 \
-            CODEX_TMUX_NAME_DISABLE=1 \
-            CLAUDE_TMUX_NAME_DISABLE=1 \
-            GROK_TMUX_NAME_DISABLE=1 \
-            python3 -c "$signal_reset" "$@"
+        # Without a private default socket even an unset TMUX reaches the
+        # operator's default server. Keep the parent's environment intact.
+        private_dir="$(mktemp -d /tmp/harness-tmux.XXXXXXXXXX)" || exit 70
+        [[ "$private_dir" == /tmp/harness-tmux.?????????? && -d "$private_dir" ]] || exit 70
+        child_env+=("TMUX_TMPDIR=$private_dir")
     fi
+    # Redirect explicitly so a background reviewer still receives its prompt.
+    "${child_env[@]}" python3 -c "$signal_reset" "$@" <&0 &
+    child_pid=$!
+    wait "$child_pid" || child_rc=$?
+    if [ "$signal_rc" -ne 0 ]; then
+        wait "$child_pid" 2>/dev/null || true
+    fi
+    child_pid=""
+    if [ "$isolate_tmux" -eq 1 ]; then
+        rm -rf -- "$private_dir"
+    fi
+    [ "$signal_rc" -eq 0 ] || exit "$signal_rc"
+    exit "$child_rc"
 }
 
 # Headless isolation does not need a parent identity snapshot when inherited
-# tmux state is incomplete or stale. Strip it and launch instead of failing a
-# safe reviewer/cron process during tmux preflight.
+# tmux state is incomplete or stale.
 if [ "$isolate_tmux" -eq 1 ] \
    && { [ -z "${TMUX:-}" ] || [ -z "$target_pane" ] \
         || ! command -v tmux >/dev/null 2>&1 \
         || ! tmux display-message -p -t "$target_pane" '#{pane_id}' >/dev/null 2>&1; }; then
-    if [ "$disable_self_name" -eq 0 ]; then
-        exec env -u TMUX -u TMUX_PANE \
-            -u HARNESS_TMUX_SELF_NAME_DISABLE \
-            -u HIPPOCAMPUS_TMUX_NAME_DISABLE \
-            -u KIMI_TMUX_NAME_DISABLE \
-            -u CODEX_TMUX_NAME_DISABLE \
-            -u CLAUDE_TMUX_NAME_DISABLE \
-            -u GROK_TMUX_NAME_DISABLE \
-            "$@"
-    fi
-    exec env -u TMUX -u TMUX_PANE \
-        HARNESS_TMUX_SELF_NAME_DISABLE=1 \
-        HIPPOCAMPUS_TMUX_NAME_DISABLE=1 \
-        KIMI_TMUX_NAME_DISABLE=1 \
-        CODEX_TMUX_NAME_DISABLE=1 \
-        CLAUDE_TMUX_NAME_DISABLE=1 \
-        GROK_TMUX_NAME_DISABLE=1 \
-        "$@"
-fi
-
-# Outside tmux there is no identity surface to protect.
-if [ -z "${TMUX:-}" ]; then
-    if [ "$isolate_tmux" -eq 1 ]; then
-        if [ "$disable_self_name" -eq 0 ]; then
-            exec env -u TMUX -u TMUX_PANE \
-                -u HARNESS_TMUX_SELF_NAME_DISABLE \
-                -u HIPPOCAMPUS_TMUX_NAME_DISABLE \
-                -u KIMI_TMUX_NAME_DISABLE \
-                -u CODEX_TMUX_NAME_DISABLE \
-                -u CLAUDE_TMUX_NAME_DISABLE \
-                -u GROK_TMUX_NAME_DISABLE \
-                "$@"
-        fi
-        exec env -u TMUX -u TMUX_PANE \
-            HARNESS_TMUX_SELF_NAME_DISABLE=1 \
-            HIPPOCAMPUS_TMUX_NAME_DISABLE=1 \
-            KIMI_TMUX_NAME_DISABLE=1 \
-            CODEX_TMUX_NAME_DISABLE=1 \
-            CLAUDE_TMUX_NAME_DISABLE=1 \
-            GROK_TMUX_NAME_DISABLE=1 \
-            "$@"
-    fi
-    if [ "$disable_self_name" -eq 0 ]; then
-        exec env -u HARNESS_TMUX_SELF_NAME_DISABLE \
-            -u HIPPOCAMPUS_TMUX_NAME_DISABLE \
-            -u KIMI_TMUX_NAME_DISABLE \
-            -u CODEX_TMUX_NAME_DISABLE \
-            -u CLAUDE_TMUX_NAME_DISABLE \
-            -u GROK_TMUX_NAME_DISABLE \
-            "$@"
-    fi
-    exec env HARNESS_TMUX_SELF_NAME_DISABLE=1 \
-        HIPPOCAMPUS_TMUX_NAME_DISABLE=1 \
-        KIMI_TMUX_NAME_DISABLE=1 \
-        CODEX_TMUX_NAME_DISABLE=1 \
-        CLAUDE_TMUX_NAME_DISABLE=1 \
-        GROK_TMUX_NAME_DISABLE=1 \
-        "$@"
+    supervise "$@"
 fi
 
 command -v tmux >/dev/null 2>&1 || {
@@ -189,16 +144,6 @@ if [ -n "$expected_window" ] && [ "$window_name" != "$expected_window" ]; then
     window_name="$expected_window"
 fi
 
-child_pid=""
-signal_rc=0
-forward_signal() {
-    local sig="$1" rc="$2"
-    signal_rc="$rc"
-    [ -n "$child_pid" ] && kill "-$sig" "$child_pid" 2>/dev/null || true
-}
-trap 'forward_signal INT 130' INT
-trap 'forward_signal TERM 143' TERM
-
 restore_identity() {
     local current_pane current_window current_name current_title restored=false
     current_pane="$(tmux display-message -p -t "$pane_id" '#{pane_id}' 2>/dev/null)" || {
@@ -241,16 +186,4 @@ restore_identity() {
 }
 trap 'restore_identity' EXIT
 
-# An asynchronous command gets /dev/null as stdin when job control is off
-# unless stdin is explicitly redirected. Preserve the caller's stdin for
-# interactive TUIs and commands such as `codex exec -`.
-run_child "$@" <&0 &
-child_pid=$!
-child_rc=0
-wait "$child_pid" || child_rc=$?
-if [ "$signal_rc" -ne 0 ]; then
-    wait "$child_pid" 2>/dev/null || true
-fi
-child_pid=""
-[ "$signal_rc" -eq 0 ] || exit "$signal_rc"
-exit "$child_rc"
+supervise "$@"

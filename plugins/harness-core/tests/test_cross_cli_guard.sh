@@ -51,10 +51,18 @@ case "${1:-}" in
     exit "${2:-0}"
     ;;
   env)
-    [ "${HARNESS_TMUX_SELF_NAME_DISABLE:-}" = 1 ]
-    [ -z "${TMUX_PANE:-}" ]
+    [ "${HARNESS_TMUX_SELF_NAME_DISABLE:-}" = 1 ] &&
+      [ -z "${TMUX+x}${TMUX_PANE+x}" ]
+    ;;
+  isolated)
+    [ -z "${TMUX+x}${TMUX_PANE+x}" ] && [ -d "${TMUX_TMPDIR:-}" ] &&
+      [ "$TMUX_TMPDIR" != "$TEST_PARENT_DIR" ] || exit 1
+    python3 -c 'import os, stat; assert stat.S_IMODE(os.stat(os.environ["TMUX_TMPDIR"]).st_mode) == 0o700' || exit 1
+    printf '%s\n' "$TMUX_TMPDIR"
+    exit "${2:-0}"
     ;;
   self-name)
+    [ "$TMUX" = fake ] && [ "$TMUX_TMPDIR" = "$TEST_PARENT_DIR" ] || exit 1
     [ -z "${HARNESS_TMUX_SELF_NAME_DISABLE:-}" ]
     [ -z "${HIPPOCAMPUS_TMUX_NAME_DISABLE:-}" ]
     [ -z "${KIMI_TMUX_NAME_DISABLE:-}" ]
@@ -84,7 +92,7 @@ chmod +x "$TMP/bin/child"
 
 run_guard() {
   PATH="$TMP/bin:$PATH" TEST_TMUX_STATE="$STATE" TEST_TMUX_LOG="$LOG" \
-    TMUX="fake" TMUX_PANE="%7" "$GUARD" "$@"
+    TMUX="fake" TMUX_PANE="%7" TMUX_TMPDIR="$TMP" TEST_PARENT_DIR="$TMP" "$GUARD" "$@"
 }
 
 pass=0 fail=0
@@ -166,6 +174,37 @@ if run_guard --isolate-tmux -- child env >/dev/null 2>&1; then
   ok "passes the shared kill switch and removes tmux identity from headless child"
 else
   bad "headless child environment was not isolated"
+fi
+
+if first="$(run_guard --isolate-tmux -- child isolated)" &&
+   second="$(run_guard --isolate-tmux --allow-self-name -- child isolated)" &&
+   [ -n "$first" ] && [ -n "$second" ] && [ "$first" != "$second" ] &&
+   [ ! -e "$first" ] && [ ! -e "$second" ]; then
+  ok "each isolated reviewer has its own private, temporary socket directory"
+else
+  bad "reviewer socket directories were inherited, shared or leaked"
+fi
+
+for parent in stale ""; do
+  rc=0
+  dir="$(PATH="$TMP/bin:$PATH" TMUX="$parent" TMUX_PANE="" TMUX_TMPDIR="$TMP" \
+     TEST_PARENT_DIR="$TMP" "$GUARD" --isolate-tmux -- child isolated 23)" || rc=$?
+  if [ "$rc" -eq 23 ] && [ -n "$dir" ] && [ ! -e "$dir" ]; then
+    ok "isolates and cleans up on nonzero exit with TMUX='$parent'"
+  else
+    bad "missing or stale parent broke isolation or child status"
+  fi
+done
+
+mkdir "$TMP/broken"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/broken/mktemp"
+chmod +x "$TMP/broken/mktemp"
+rc=0
+PATH="$TMP/broken:$PATH" run_guard --isolate-tmux -- touch "$TMP/started" || rc=$?
+if [ "$rc" -eq 70 ] && [ ! -e "$TMP/started" ]; then
+  ok "failed directory creation refuses launch"
+else
+  bad "reviewer could run without its private socket directory"
 fi
 
 if PATH="$TMP/bin:$PATH" TEST_TMUX_STATE="$STATE" TEST_TMUX_LOG="$LOG" \

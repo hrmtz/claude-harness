@@ -19,7 +19,7 @@ if [ "$#" -gt 0 ]; then
     XFAMILY_ONLY=1
 fi
 export MAGI_TEST_ALLOW_NEW_CAMPAIGN=1
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE TMUX_TMPDIR HARNESS_CROSS_CLI_GUARD
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ADAPTER="$HERE/../scripts/magi_xfamily.sh"
@@ -39,6 +39,7 @@ bad() { echo "  FAIL - $1"; fail=$((fail+1)); }
 mkdir -p "$TMP/bin" "$TMP/home" "$TMP/codex-state" "$TMP/repoA" "$TMP/repoB/docs" \
     "$TMP/repoB/state" "$TMP/repoB/state2" "$TMP/repoB/state3" "$TMP/deja"
 export DEJA_REVIEW_STATE_ROOT="$TMP/deja"
+ln -s /bin/false "$TMP/bin/harness-cross-cli"
 git init -q "$TMP/repoA"
 git init -q "$TMP/repoB"
 printf 'a design owned by repo B\n' > "$TMP/repoB/docs/design.md"
@@ -50,6 +51,7 @@ SID="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 # --- stub claude: record cwd + repo-B visibility, then emit a valid round-2 envelope ---------
 cat > "$TMP/bin/claude" <<STUB
 #!/usr/bin/env bash
+[[ -z "\${TMUX+x}\${TMUX_PANE+x}" && -d "\${TMUX_TMPDIR:-}" ]] || exit 70
 printf '%s\n' "\$PWD" >> "\$STUB_CWD_LOG"
 if [ -f docs/supporting.md ]; then
   printf 'visible\n' >> "\$STUB_VIS_LOG"
@@ -88,6 +90,7 @@ chmod +x "$TMP/bin/claude"
 # --- stub grok: record the --cwd it was handed, then emit a valid round-2 envelope -----------
 cat > "$TMP/bin/grok" <<STUB
 #!/usr/bin/env bash
+[[ -z "\${TMUX+x}\${TMUX_PANE+x}" && -d "\${TMUX_TMPDIR:-}" ]] || exit 70
 prompt_file=""
 while [ \$# -gt 0 ]; do
   case "\$1" in

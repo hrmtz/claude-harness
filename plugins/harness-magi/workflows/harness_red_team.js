@@ -145,7 +145,7 @@ ${codexPromptText}
 CODEX_PROMPT
 
 2. Run, with a generous timeout (codex reads many files):
-   timeout 540 codex exec --skip-git-repo-check - < /tmp/harness_red_team_codex_prompt.md
+   ./plugins/harness-core/bin/harness-cross-cli --isolate-tmux -- timeout 540 codex exec --skip-git-repo-check - < /tmp/harness_red_team_codex_prompt.md
 3. codex prints log lines then its answer. Extract the LAST complete JSON object from stdout (the findings object). If codex emitted valid findings, return them parsed into the required schema. If codex failed/timed out/produced no JSON, return {"findings":[],"verify_commands_executed":["codex exec FAILED — see stdout"],"overall":"CLEAN"} and note the failure in overall-adjacent reasoning.
 
 Do not add your own findings — only relay codex's. Return the structured object.`

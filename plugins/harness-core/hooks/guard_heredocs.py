@@ -79,7 +79,7 @@ def heredoc_end(source, cursor, word, tabs):
 
 
 @lru_cache(maxsize=MAX_DEPTH)
-def without_heredoc_data(source):
+def without_heredoc_data(source, *, mark_programs=False):
     if "<<" not in source:
         return source, (), ()
     result, data, bodies, programs = [], [], [], []
@@ -123,7 +123,7 @@ def without_heredoc_data(source):
                 word = heredoc_word.match(source, cursor + (3 if tabs else 2))
                 if not word:
                     raise ValueError("unsupported heredoc delimiter")
-                pending.append((word[1], tabs))
+                pending.append((word[1], tabs, len(result) + 1))
                 # Remove the redirection too so recursive inspection of $()
                 # sees a complete command, including any suffix on this line.
                 result.extend((source[start:cursor], " "))
@@ -132,11 +132,11 @@ def without_heredoc_data(source):
             elif char == "\n" and pending:
                 cursor += 1
                 result.append(source[start:cursor])
-                for word, tabs in pending:
+                for word, tabs, position in pending:
                     body = cursor
                     end, cursor = heredoc_end(source, cursor, word, tabs)
                     data.append(source[body:cursor])
-                    bodies.append(source[body:end])
+                    bodies.append((position, source[body:end]))
                     # The sending shell also expands unquoted input, even when
                     # the receiving shell would treat a substitution as quoted.
                     if word[0] not in "'\"\\":
@@ -154,11 +154,23 @@ def without_heredoc_data(source):
     if bodies and (
         "\\\n" in shell or process_substitution or not all(map(data_only, (shell, *programs)))
     ):
-        programs.extend(bodies)
+        for position, body in bodies:
+            if mark_programs:
+                # Keep the receiving command's environment attached to its input.
+                result[position] = f" \0stdin{len(programs)}\0 "
+            programs.append(body)
+        if mark_programs:
+            shell = "".join(result)
     return shell, tuple(data), tuple(programs)
 
 
 def command_substitutions(source, heredoc=False):
+    for _, _, body in substitution_spans(source, heredoc):
+        yield body
+
+
+def substitution_spans(source, heredoc=False):
+    """Yield the entire expansion's start, exclusive end and inner command."""
     # Quoted $() still executes inside double quotes, but single-quoted prose
     # and escaped dollar/backtick characters stay inert.
     quote = None
@@ -198,7 +210,7 @@ def command_substitutions(source, heredoc=False):
                             break
                 end += 1
             if balance == 0:
-                yield source[start:end]
+                yield cursor, end + 1, source[start:end]
                 cursor = end
             elif heredoc:
                 raise ValueError("unterminated heredoc substitution")
@@ -212,7 +224,7 @@ def command_substitutions(source, heredoc=False):
                     break
                 end += 1
             if end < len(source):
-                yield source[cursor + 1:end]
+                yield cursor, end + 1, source[cursor + 1:end]
                 cursor = end
             elif heredoc:
                 raise ValueError("unterminated heredoc backtick")

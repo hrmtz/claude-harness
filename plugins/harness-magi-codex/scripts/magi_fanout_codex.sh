@@ -38,11 +38,12 @@ PROTOCOL="$SELF_DIR/magi_protocol.py"
 DEJA="$SELF_DIR/magi_deja_context.py"
 CANON="${MAGI_CANONICAL_SKILLS_DIR:-$REPO_ROOT/plugins/harness-magi/skills}"
 CROSS_CLI_GUARD="${HARNESS_CROSS_CLI_GUARD:-}"
-if [ -z "$CROSS_CLI_GUARD" ]; then
-    CROSS_CLI_GUARD="$(command -v harness-cross-cli 2>/dev/null || true)"
-fi
+# A PATH install may predate the private socket directory in this checkout (#419).
 if [ -z "$CROSS_CLI_GUARD" ] && [ -x "$REPO_ROOT/plugins/harness-core/bin/harness-cross-cli" ]; then
     CROSS_CLI_GUARD="$REPO_ROOT/plugins/harness-core/bin/harness-cross-cli"
+fi
+if [ -z "$CROSS_CLI_GUARD" ]; then
+    CROSS_CLI_GUARD="$(command -v harness-cross-cli 2>/dev/null || true)"
 fi
 if [ -z "$CROSS_CLI_GUARD" ]; then
     for cache_root in "${CODEX_HOME:-$HOME/.codex}/plugins/cache" "$HOME/.claude/plugins/cache"; do
@@ -459,6 +460,7 @@ for p in "${PERSONAS[@]}"; do
         printf 'verify_commands_executed. Doc-vs-reality drift is a CRITICAL finding. If you ran\n'
         printf 'no verification commands you MUST self-report schema_grounding_verdict "FAIL".\n'
         printf 'Your working directory is TARGET REPO ROOT (below); run verification there.\n'
+        printf 'For tmux tests, use unset TMUX (or env -i) plus tmux -S <private-socket>. TMUX_TMPDIR alone cannot isolate a client while $TMUX is set.\n'
         printf 'Read-only. Never read, print, or decrypt a credential file, *.enc.yaml, or auth.json.\n\n'
         printf 'FAMILY ROUTING REVIEW (mandatory for design docs that lead to implementation):\n'
         printf 'Preferred route is Claude design/planning plateau -> Codex implementation ->\n'

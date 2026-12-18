@@ -6,8 +6,11 @@ set -uo pipefail
 unset TMUX
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FANOUT="$HERE/../scripts/magi_fanout_codex.sh"
+unset HARNESS_CROSS_CLI_GUARD
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/out" "$TMP/deja"
+# A stale guard on PATH must not override the current checkout.
+ln -s /bin/false "$TMP/bin/harness-cross-cli"
 export DEJA_REVIEW_STATE_ROOT="$TMP/deja"
 DOC="$TMP/design.md"; printf '%s\n' 'a test design' > "$DOC"
 
@@ -18,8 +21,8 @@ if [ "${1:-}" = "exec" ] && [ "${2:-}" = "--help" ]; then
   exit 0
 fi
 if [ -n "${STUB_TMUX_LOG:-}" ]; then
-  if [ -z "${TMUX_PANE+x}" ]; then printf 'unset\n' >> "$STUB_TMUX_LOG"
-  else printf 'inherited:%s\n' "$TMUX_PANE" >> "$STUB_TMUX_LOG"; fi
+  [ -z "${TMUX+x}${TMUX_PANE+x}" ] && [ -d "${TMUX_TMPDIR:-}" ] || exit 70
+  printf '%s\n' "$TMUX_TMPDIR" >> "$STUB_TMUX_LOG"
 fi
 out=""
 schema=""
@@ -169,10 +172,10 @@ then
 else
   bad "fan-out claim did not record adapter ownership"
 fi
-if [ "$(sort -u "$TMP/tmux-env")" = "unset" ] && [ "$(wc -l < "$TMP/tmux-env")" -eq 3 ]; then
-  ok "non-interactive reviewers do not inherit the parent TMUX_PANE"
+if [ "$(sort -u "$TMP/tmux-env" | wc -l)" -eq 3 ]; then
+  ok "three reviewers run without tmux identity in distinct socket directories"
 else
-  bad "non-interactive reviewers inherited the parent TMUX_PANE"
+  bad "reviewers did not get independent tmux environments"
 fi
 
 json_count="$(find "$TMP/out" -maxdepth 1 -name 'round_1_*.json' -type f | wc -l)"
@@ -508,7 +511,7 @@ if [ -n "${MAGI_TEST_LIVE:-}" ]; then
   mkfifo "$LIVE_FIFO"; exec 9<>"$LIVE_FIFO"
   ( exec 9>&-; python3 "$HERE/../scripts/magi_scrub.py" < "$LIVE_FIFO" > "$LIVE_SAFE" ) & live_scrub_pid=$!
   printf '%s\n' 'Return a GO verdict, reviewer LIVE, round 1, grounding FAIL, no operations, no findings.' \
-    | timeout 180 env -u TMUX_PANE codex exec --skip-git-repo-check -s read-only --ephemeral \
+    | "$HERE/../../harness-core/bin/harness-cross-cli" --isolate-tmux -- timeout 180 codex exec --skip-git-repo-check -s read-only --ephemeral \
         -C "$HERE/../../.." --output-schema "$HERE/../schemas/finding.codex.schema.json" \
         -o "$LIVE_FIFO" - >/dev/null 2>&1
   live_rc=$?; exec 9>&-; wait "$live_scrub_pid" || live_rc=1
