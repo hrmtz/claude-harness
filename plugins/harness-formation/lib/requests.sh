@@ -20,7 +20,6 @@ request_init() {
 # request. All readers and transitions go through this single schema gate so a
 # future field change cannot make ASK creation and ACK authorization disagree.
 _request_snapshot_unlocked() {
-  request_init
   jq -Rrcs '
     def valid_request_event:
       ((.request_id? | type) == "string")
@@ -38,7 +37,12 @@ _request_snapshot_unlocked() {
 }
 
 request_snapshot() {
-  request_init
+  if [[ "${1:-}" == --existing ]]; then
+    [[ -f "$FORMATION_REQUEST_LOG" && -f "$FORMATION_REQUEST_LOCK" ]] || return 0
+    set -- 10
+  else
+    request_init
+  fi
   (
     if [[ -n "${1:-}" ]]; then
       flock -s -w "$1" 204 || return 1
@@ -119,11 +123,16 @@ request_create() {
         next_state:$next,created_at:$ts,updated_at:$ts}
        + (if $mid == "" then {} else {msg_id:$mid} end)')"
     if [[ -n "$msg_id" ]]; then
-      [[ -n "$event" ]] && printf '%s\n' "$event" >>"$FORMATION_REQUEST_LOG" || return 1
+      [[ -n "$event" ]] && formation_jsonl_end_line "$FORMATION_REQUEST_LOG" &&
+        printf '%s\n' "$event" >>"$FORMATION_REQUEST_LOG" || return 1
     else
       printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
     fi
-    jq -cn --arg id "$request_id" '{request_id:$id,created:true}'
+    jq -cn --arg id "$request_id" '{request_id:$id,created:true}' || {
+      local rc=$?
+      [[ -z "$msg_id" ]] || return 75  # The remote event is already durable.
+      return "$rc"
+    }
   ) 202>"$FORMATION_REQUEST_LOCK"
 }
 

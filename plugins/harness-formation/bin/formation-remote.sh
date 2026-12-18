@@ -180,14 +180,12 @@ fi
 
 send=("$transport" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5
   -o ServerAliveCountMax=2 "$target" "$ingest" remote-ingest)
-reply_line='^.*(ok seq=.*|refused=.*)$'
-if [[ "$verb" == inbox || "$verb" == ask ]]; then
-  reply_line="^.*(ok verb=$verb .*|refused=.*)$"
-fi
-ok='^ok seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)$'
-ask_ok='^ok verb=ask request_id=(req-[a-z0-9-]+) seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)$'
-inbox_ok='^ok verb=inbox through=(0|[1-9][0-9]{0,17}) more=([01]) bytes=(0|[1-9][0-9]{0,17}) data=([A-Za-z0-9+/]*={0,2})$'
-refusal='^refused=([238])( reason=[a-z_]{1,24})?$'
+delivery='seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)'
+case "$verb" in
+  inbox) ok='ok verb=inbox through=(0|[1-9][0-9]{0,17}) more=([01]) bytes=(0|[1-9][0-9]{0,17}) data=([A-Za-z0-9+/]*={0,2})' ;;
+  ask) ok="ok verb=ask request_id=(req-[a-z0-9-]+) $delivery" ;;
+  *) ok="ok $delivery" ;;
+esac
 for attempt in 1 2 3; do
   if [[ -n "$dir" ]]; then
     "${send[@]}" < <(frame "$@") >"$work/reply" &
@@ -206,38 +204,44 @@ for attempt in 1 2 3; do
   stop_child "$timer"
   timer=
 
-  reply=
-  # Bash read can silently discard NULs in the middle of a receipt.
-  if [[ "$verb" == inbox || "$verb" == ask ]] && IFS= read -r -d '' line <"$work/reply"; then
-    continue
-  fi
+  case "$rc" in
+    0|4) pattern="$ok" ;;
+    2|3|8) pattern="refused=$rc reason=[a-z_]{1,24}" ;;
+    *) continue ;;
+  esac
+  # A terminal title may end in BEL without a newline. Preserve NUL as a
+  # control byte so Bash cannot silently join pieces of a damaged receipt.
+  pattern="(^|[[:space:][:cntrl:]])($pattern)$"
+  reply=()
   while IFS= read -r line || [[ -n "$line" ]]; do
-    # A login shell may print a terminal title without a trailing newline.
-    if [[ "$line" =~ $reply_line ]]; then reply="${BASH_REMATCH[1]}"; fi
-  done <"$work/reply"
-  if [[ "$verb" == inbox ]]; then
-    if [[ "$rc" == 0 && "$reply" =~ $inbox_ok ]]; then
-      through="${BASH_REMATCH[1]}"
-      if print_page "$through" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}" "${BASH_REMATCH[4]}"; then
-        cursor "$through" || { echo 'formation-remote: cursor update failed' >&2; exit 1; }
-        exit 0
-      else
-        [[ $? == 2 ]] || exit 1
-      fi
+    [[ "$line" =~ $pattern ]] || continue
+    # A later page must also pass the byte count and base64 checks before
+    # it can replace a previous candidate.
+    if [[ "$verb" == inbox && "$rc" == 0 && -n "${reply[2]:-}" ]]; then
+      print_page "${BASH_REMATCH[@]:3}" >/dev/null || continue
     fi
-  elif [[ "$verb" == ask ]]; then
-    if [[ ( "$rc" == 0 || "$rc" == 4 ) && "$reply" =~ $ask_ok ]]; then
-      printf '%s\n' "${BASH_REMATCH[1]}"
-      exit "$rc"
-    fi
-  elif [[ "$reply" =~ $ok && ( "$rc" == 0 || "$rc" == 4 ) ]]; then
-    printf '%s\n' "$reply"
-    exit "$rc"
-  fi
-  if [[ "$reply" =~ $refusal && "$rc" == "${BASH_REMATCH[1]}" ]]; then
+    reply=("${BASH_REMATCH[@]}")
+  done < <(tr '\000' '\001' <"$work/reply")
+  [[ -n "${reply[2]:-}" ]] || continue
+  if [[ "$rc" != 0 && "$rc" != 4 ]]; then
     # Closing an id between attempts cannot disprove an earlier commit.
     [[ "$attempt" == 1 ]] || break
-    printf '%s\n' "$reply"
+    printf '%s\n' "${reply[2]}"
+    exit "$rc"
+  fi
+  if [[ "$verb" == inbox ]]; then
+    [[ "$rc" == 0 ]] || continue
+    if print_page "${reply[@]:3}"; then
+      cursor "${reply[3]}" || { echo 'formation-remote: cursor update failed' >&2; exit 1; }
+      exit 0
+    else
+      [[ $? == 2 ]] || exit 1
+    fi
+  elif [[ "$verb" == ask ]]; then
+    printf '%s\n' "${reply[3]}"
+    exit "$rc"
+  else
+    printf '%s\n' "${reply[2]}"
     exit "$rc"
   fi
 done

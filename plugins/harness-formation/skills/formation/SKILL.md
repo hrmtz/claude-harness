@@ -666,17 +666,18 @@ Drop these patterns into the briefing so the worker knows its own protocol:
 From a named parent pane on host 1, run
 `formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>`.
 Host 1 owns the registry and mailbox. The parent needs a verified locked or
-legacy pane identity and the canonical mailbox and request store. The id is
-required, starts with a letter or digit and contains at most 64 ASCII letters,
+legacy pane identity and the canonical mailbox, request and review stores.
+The id is required, starts with a letter or digit and contains at most 64 ASCII letters,
 digits, hyphens or underscores. Closed ids stay reserved.
 
 Both remote spawn and manual registration refuse an id with an open ASK,
 an open review in any role (requester, manager or reviewer), a live mailbox
-relay, or children in the local or active remote registry. Resolve the old work
-first. Keep the mailbox at `$FORMATION_HOME/mailbox/log.jsonl` and requests at
-`$FORMATION_HOME/requests/events.jsonl`. A parent with a different mailbox
-or request store gets exit 8. Registration checks and the final spawn check
-share a 30-second lock deadline, with at most ten seconds per wait.
+relay (starting or ready), or children in the local or active remote registry.
+Resolve the old work first. Keep the mailbox at `$FORMATION_HOME/mailbox/log.jsonl`,
+requests at `$FORMATION_HOME/requests/events.jsonl` and reviews at
+`$FORMATION_HOME/reviews/events.jsonl`. Overriding these stores with other
+paths gives exit 8. Registration and the final spawn check allow up to ten
+seconds per lock wait and 30 seconds of lock waits in total. SSH time is separate.
 
 Configure both SSH directions for non-interactive login. On host 1, put one
 entry per label in `$FORMATION_HOME/formation/remote_hosts.json`. Replace the
@@ -750,9 +751,10 @@ write or concurrent read can show a row twice.
 
 `ask` accepts a UTF-8 question of 1–65536 bytes and prints the request id.
 Credential-like questions are refused with exit 3. Wait for an `[ACK …]` or
-`[RESOLVE …]` row with that id. Automatic retries keep the same id even if the
-parent already answered. A new invocation creates a new request. For a send that
-exits 4 or 75, follow the delivery guidance below and avoid resending.
+`[RESOLVE …]` row with that id. Automatic retries keep the same id and repair
+a missing ASK row even if the parent already answered. A new invocation creates
+a new request. If a send exits 4 or 75, follow the delivery guidance below
+and avoid resending.
 Host 2 has no badge, `msg`, `inbox --follow`, `inbox --count`, `ask --next-state`
 or remote status.
 

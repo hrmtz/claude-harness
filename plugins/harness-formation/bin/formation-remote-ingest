@@ -174,15 +174,28 @@ if [[ "$body" == *"${fields[token]}"* ]] || (set +o pipefail; is_credential_like
 fi
 reply=ok
 if [[ "$verb" == "done" ]]; then body="[DONE] $body"; fi
+# Only a conflicting replay can still be refused after request_create.
+# Otherwise retrying this msg_id must be allowed to repair a missing ASK row.
+ask_failed() {
+  if [[ "${1:-}" == 2 ]] && jq -e '.created == false' <<<"$created" >/dev/null; then
+    refuse 2 msg_id
+  fi
+  echo "formation: ASK delivery unconfirmed" >&2
+  exit 1
+}
 if [[ "$verb" == ask ]]; then
-  created="$(request_create "$worker" "$parent" "$body" RUNNING "${fields[msg_id]}")" || refuse 2 request
+  created="$(request_create "$worker" "$parent" "$body" RUNNING "${fields[msg_id]}")" || {
+    [[ $? == 1 ]] && refuse 2 request
+    ask_failed
+  }
   request_id="$(jq -er '.request_id | strings | select(test("^req-[a-z0-9-]+\\z"))' <<<"$created")" ||
-    refuse 2 request
-  current="$(request_current_one "$request_id" 10)" || refuse 2 request
-  [[ -n "$current" ]] || refuse 2 request
-  jq -e --arg worker "$worker" --arg parent "$parent" --arg q "$body" --arg mid "${fields[msg_id]}" '
+    ask_failed
+  current="$(request_current_one "$request_id" 10)" || ask_failed
+  [[ -n "$current" ]] || ask_failed
+  match="$(jq -r --arg worker "$worker" --arg parent "$parent" --arg q "$body" --arg mid "${fields[msg_id]}" '
     .worker_id == $worker and .parent_id == $parent and .question == $q and .msg_id == $mid
-  ' <<<"$current" >/dev/null || refuse 2 msg_id
+  ' <<<"$current")" || ask_failed
+  [[ "$match" == true ]] || ask_failed 2
   body="[ASK request_id=$request_id] $body"
   reply="ok verb=ask request_id=$request_id"
 fi
@@ -197,7 +210,9 @@ if result="$(
 )"; then
   read -r seq dup <<<"$result"
 else
-  case $? in
+  rc=$?
+  [[ "$verb" != ask ]] || ask_failed "$rc"
+  case "$rc" in
     1) refuse 2 mailbox ;;
     2) refuse 2 msg_id ;;
     3) refuse 3 body ;;

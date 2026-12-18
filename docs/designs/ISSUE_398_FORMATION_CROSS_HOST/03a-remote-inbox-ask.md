@@ -94,8 +94,8 @@ rows addressed to that worker.
   stored **in the request event** (r3, codex C05): `request_create` gains an optional 5th argument
   `msg_id`; with it, under the request lock (bounded), it first looks for any request of that worker
   with that `msg_id` in **any** state and returns it, else creates one carrying `msg_id`. Without
-  the argument it is unchanged (I4). After the call the ingest re-reads the request by id and refuses
-  `2 reason=request` if it is absent (write failures are not reported by `request_create`, OPS2-2).
+  the argument it is unchanged (I4). The ingest re-reads the request by id. If that read fails
+  or the new event is missing, the outcome is ambiguous. The client retries with the same key (§5 B1).
   Then, under the transport lock, if no mailbox row `from == worker and .msg_id == msg_id` exists,
   append `[ASK request_id=…] <question>` with `mailbox_append … <session> 0 <msg_id>` (S1 checked
   path, 24 h retention). Signal the parent as `report` does on a fresh row, and on a duplicate only
@@ -177,6 +177,13 @@ the gate in place of the missing design plateau.
 | F1 | R3-SEC-1 | spawn (and manual `remote-register`) also refuse an id that appears in any unresolved review, in any role (requester, manager, reviewer). | test: open review naming the old holder as requester → spawn refused |
 | F2 | OPS3-1 | Inside the registry section the request snapshot uses its own fd (`flock -s -w` on fd 204), never fd 202. | test: registry.lock still held (a second spawn of the id is blocked) while the request check runs |
 | F3 | codex H12 | `request_create`'s 5-argument path propagates a snapshot/lookup failure (no create on error) and creates only on a successful "not found". The ingest's existing-row check requires the row's request id, `to` and body to match, else `refused=2 reason=msg_id`. | tests: one injected snapshot failure on retry → no second request; mismatched existing row → refused |
-| F4 | codex H13 | spawn_remote uses one lock deadline (30 s) shared by every registry/request/mailbox wait (`flock -w <remaining>`); I8 is restated as ≤ 3·(T+2) s of ssh plus ≤ 30 s of lock waits in total. | test: registry, request and mailbox locks each held 9 s in sequence → spawn gives up within ~30 s |
+| F4 | codex H13 | All registry, request, review and mailbox lock waits in `spawn_remote` share a 30 s budget. Each wait is capped at 10 s. | Three consecutive 9 s waits leave about 3 s for the final registry lock. |
 | F5 | codex H03 | spawn refuses an id whose `<id>.relay_pid` names a live relay (`mailbox_relay_alive`). | test: live fixture relay for the id → spawn refused |
 | F6 | codex C03 residual, R3-SEC-2 | Accepted and documented: a sender that resolved the old local holder **before** its reap and appends **after** the new spawn row reaches the new holder (needs reap + respawn during one `msg`). §2 check 9 asserts only that nothing appended before the row is readable. | §2 check 9 (as reworded by this row) |
+| B1 | ASK event without transport | If delivery fails after creating an event, exit 1 without a receipt. A retry can append the missing row. A conflicting replay still returns `refused=2 reason=msg_id`. | Break the mailbox sequence file, restore it before the retry and verify one event and one ASK row. |
+| B2 | Slow SSH | Charge only elapsed lock waits against F4. S2's SSH timeouts (I8 and the §5 F3 launch allowance) apply separately. | Open and launch take over 30 s without contention. Spawn succeeds with the full 10 s final wait available. |
+| B3 | Split review store | Validate the canonical review directory and log before initializing stores for either registration path. | Override each path with an open review in the canonical store. Exit 8 leaves no new files. |
+| B4 | Concurrent registry write | Read remote recipients under a bounded shared registry lock. Name a damaged registry on stderr and exit 2. | A local live-pane delivery waits for a writer. A torn row is diagnosed on `msg`, `ack` and `resolve`. |
+| B5 | Relay startup | Check the starting pid before the ready pid so F5 also covers promotion. | Both registration paths refuse a live relay before and after it publishes readiness. |
+| B6 | SSH banners and logout text | Use the last valid receipt at a token boundary. A refusal needs a reason and matching exit code. | Noisy `inbox`, `ask` and `report` replies, NUL padding and misleading refusal suffixes. |
+| B7 | Request store override | Verify stores before looking up the request. An existing local request can still be read without initializing an alternate store. | Missing overrides stay absent after `ack` and `resolve`. A separate local ASK still closes. |

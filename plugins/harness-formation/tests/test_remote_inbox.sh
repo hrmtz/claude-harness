@@ -10,6 +10,8 @@ source "$(dirname "$0")/remote_fixture.sh"
 # shellcheck source=/dev/null
 source "$bin/../lib/mailbox.sh"
 # shellcheck source=/dev/null
+source "$bin/../lib/mailbox_delivery.sh"
+# shellcheck source=/dev/null
 source "$bin/../lib/requests.sh"
 # shellcheck source=/dev/null
 source "$bin/../lib/reviews.sh"
@@ -41,14 +43,30 @@ if [[ -e "$HOME/$SLOT.fake" ]]; then
   cat >/dev/null
   echo ready >>"$HOME/$SLOT.sent"
   cat "$HOME/$SLOT.fake"
-elif [[ "$SLOT" == lost ]]; then
-  "$HOME/bin/ssh" "$@" >"$HOME/lost.reply" || exit $?
-  if [[ ! -e "$HOME/dropped" ]]; then
-    echo ready >"$HOME/dropped"
-    while [[ ! -e "$HOME/retry" ]]; do sleep 0.025; done
-    exit 255
+elif [[ "$SLOT" == noisy ]]; then
+  printf 'login\0banner\nok seq=2 dup=1 signal=sent\nok verb=ask request_id=req-old seq=2 dup=1 signal=sent\n'
+  printf 'ok verb=inbox through=999999 more=0 bytes=0 data=\n\033]0;title\007'
+  rc=0
+  "$HOME/bin/ssh" "$@" || rc=$?
+  printf 'logout: packets_refused=0\nrefused=2 reason=motd\nok verb=inbox broken\nok verb=ask broken\nok seq=none\n'
+  printf 'notok verb=inbox through=999999 more=0 bytes=0 data=\nnotok verb=ask request_id=req-bad seq=1 dup=0 signal=sent\nnotok seq=1 dup=1 signal=failed\n'
+  printf 'ok verb=inbox through=999999 more=0 bytes=1 data=QR==\n'
+  exit "$rc"
+elif [[ "$SLOT" == motd ]]; then
+  cat >/dev/null
+  echo ready >>"$HOME/$SLOT.sent"
+  printf 'banner: last_auth_refused=2\nbanner: refused=2\npackets_refused=2 reason=motd\nrefused=8 reason=motd\n'
+  exit 2
+elif [[ "$SLOT" == lost || "$SLOT" == repair ]]; then
+  rc=0
+  "$HOME/bin/ssh" "$@" >"$HOME/$SLOT.reply" || rc=$?
+  if [[ ! -e "$HOME/$SLOT.first" ]]; then
+    echo "$rc" >"$HOME/$SLOT.first"
+    while [[ ! -e "$HOME/$SLOT.retry" ]]; do sleep 0.025; done
+    if [[ "$SLOT" == lost ]]; then exit 255; fi
   fi
-  cat "$HOME/lost.reply"
+  cat "$HOME/$SLOT.reply"
+  exit "$rc"
 else
   exec "$HOME/bin/ssh" "$@"
 fi
@@ -81,7 +99,9 @@ raw() {
       FORMATION_HOME="$FORMATION_HOME" FORMATION_TEST_OPERATOR=1 FORMATION_REQUEST_DIR="$a/wrong" \
       FORMATION_REQUEST_LOG="$a/wrong/events" "$cli" remote-ingest >"$a/raw" 2>"$a/raw.err" || rc=$?
   [[ "$rc" == "$code" ]] || fail "$section ingest ${BASH_LINENO[*]} expected $code, got $rc"
-  if [[ "$code" != 0 ]]; then
+  if [[ "$code" == 1 ]]; then
+    [[ ! -s "$a/raw" ]] || fail "$section ambiguous failure returned a receipt"
+  elif [[ "$code" != 0 ]]; then
     [[ "$(<"$a/raw")" =~ ^refused=$code\ reason=[a-z_]+$ ]] || fail "$section leaked data on refusal"
   fi
 }
@@ -290,6 +310,48 @@ cat "$a/good-row" >>"$registry"
 no_delivery
 echo '3 PASS I12/I13/I16 read-only host 1, strict routes, two mails, manual and old spawn refused'
 
+section=noisy-ssh
+expect 0 "$cli" msg primary noisy-mail
+before="$(wc -l <"$b/transport")"
+for verb in inbox ask report; do
+  args=("$verb")
+  if [[ "$verb" != inbox ]]; then args+=("noisy-$verb"); fi
+  start_client noisy "${args[@]}"
+  finish_client noisy 0
+  case "$verb" in
+    inbox) grep -Fxq '  | noisy-mail' "$b/noisy.out" ;;
+    ask) jq -e --arg id "$(<"$b/noisy.out")" 'select(.question == "noisy-ask") | .request_id == $id' "$events" >/dev/null ;;
+    report) grep -Eq '^ok seq=[1-9][0-9]* dup=0 signal=sent$' "$b/noisy.out" ;;
+  esac
+  start_client motd "${args[@]}"
+  finish_client motd 75
+  [[ ! -s "$b/motd.out" && "$(wc -l <"$b/motd.sent")" == 3 ]]
+done
+[[ "$(wc -l <"$b/transport")" == "$((before + 3))" ]]
+echo '3b PASS noisy inbox, ask and report receipts, NUL banner, logout and misleading refusal'
+
+section=I15-repair
+# Pause after the first real ingest has committed the event but failed its
+# mailbox pre-check. Repair the store before the client gets that response.
+mv "$MAILBOX_SEQ_STATE" "$a/seq"
+mkdir "$MAILBOX_SEQ_STATE"
+before="$(wc -l <"$b/transport")"
+start_client repair ask repair
+wait_file "$b/repair.first"
+[[ "$(<"$b/repair.first")" == 1 && -z "$(<"$b/repair.reply")" ]]
+req="$(jq -er 'select(.question == "repair" and .state == "WAITING_PARENT") | .request_id' "$events")"
+! grep -Fq "$req" "$mailbox" || fail 'unexpected ASK before repair'
+rmdir "$MAILBOX_SEQ_STATE"
+mv "$a/seq" "$MAILBOX_SEQ_STATE"
+touch "$b/repair.retry"
+finish_client repair 0
+[[ "$(<"$b/repair.out")" == "$req" && "$(wc -l <"$b/transport")" == "$((before + 2))" ]]
+mid="$(jq -ser 'map(select(.question == "repair")) | select(length == 1) | .[0].msg_id' "$events")"
+jq -Rne --arg mid "$mid" --arg id "$req" '
+  [inputs | fromjson? | objects | select(.msg_id == $mid)] | length == 1 and
+    .[0].body == ("[ASK request_id=" + $id + "] repair")' "$mailbox" >/dev/null
+echo '3c PASS post-commit mailbox failure retried with one request and one ASK'
+
 section=I15-I16
 for receipt in 'ok seq=1 dup=0 signal=sent' 'ok verb=ask request_id=req-a seq=0 dup=0 signal=sent' \
     'ok verb=ask request_id=bad seq=1 dup=0 signal=sent'; do
@@ -301,12 +363,16 @@ done
 # A dropped reply is retried by the client with its original msg_id, even
 # if the parent has already acted on the durable event.
 start_client lost ask 'lost question'
-wait_file "$b/dropped"
+wait_file "$b/lost.first"
+[[ "$(<"$b/lost.first")" == 0 ]]
 req="$(jq -r 'select(.question == "lost question") | .request_id' "$events")"
 [[ "$req" == req-* ]]
 grep -Eq "^ok verb=ask request_id=$req seq=[0-9]+ dup=0 signal=sent$" "$b/lost.reply"
-cp "$events" "$a/overridden"
 expect 8 env FORMATION_REQUEST_LOG="$a/overridden" "$cli" ack "$req"
+expect 8 env FORMATION_REQUEST_DIR="$a/other-requests" "$cli" resolve "$req" forbidden
+[[ ! -e "$a/overridden" && ! -e "$a/overridden.lock" && ! -e "$a/other-requests" ]]
+expect 8 env FORMATION_REQUEST_DIR="$a/other-requests" FORMATION_REQUEST_LOG="$events" "$cli" ack "$req"
+[[ ! -e "$a/other-requests" ]]
 expect 8 env FORMATION_MAILBOX="$a/wrong/log" "$cli" resolve "$req" forbidden
 # An early grep -q match must survive SIGPIPE on a long multiline send.
 printf 'password=fixture\n%100000s' x >"$a/message"
@@ -314,13 +380,12 @@ printf 'password=fixture\n%100000s' x >"$a/message"
 expect 3 /bin/bash -c '"$FORMATION_BIN" resolve "$1" "$(<"$HOME/message")"' _ "$req"
 # shellcheck disable=SC2016
 expect 3 /bin/bash -c '"$FORMATION_BIN" msg primary "$(<"$HOME/message")"'
-cmp "$events" "$a/overridden"
 request_current_one "$req" | jq -e '.closed == false' >/dev/null
 expect 0 "$cli" ack "$req"
 grep -q signal=unavailable "$out"
 no_delivery
 tmux set-option -pu -t "$parent" @formation_mail_pending
-touch "$b/retry"
+touch "$b/lost.retry"
 finish_client lost 0
 [[ "$(<"$b/lost.out")" == "$req" ]]
 grep -Eq "^ok verb=ask request_id=$req seq=[0-9]+ dup=1 signal=unavailable$" "$b/lost.reply"
@@ -370,6 +435,8 @@ cat >"$a/faults/jq" <<'SH'
 fault="$(cat "$HOME/fault" 2>/dev/null)"
 log="$FORMATION_HOME/requests/events.jsonl"
 case "$fault:$*" in
+  relay:*)
+    while [[ -e "$HOME/fault" ]]; do sleep 0.025; done ;;
   malformed:*valid_request_event*)
     rm "$HOME/fault"
     echo '{}'
@@ -389,6 +456,9 @@ case "$fault:$*" in
     rm "$HOME/fault"
     mv "$log" "$HOME/saved"
     ln -s /dev/full "$log" ;;
+  receipt:*'created:true'*)
+    rm "$HOME/fault"
+    exit 1 ;;
   missing:*'created:true'*|transition:*'_transitioned:true'*)
     rm "$HOME/fault"
     mv "$log" "$HOME/saved"
@@ -425,13 +495,26 @@ for edit in '.to="other"' '.body="[ASK request_id=req-wrong] same"' '.body+="!"'
   cmp "$events" "$a/same"
 done
 cp "$a/good-log" "$mailbox"
-for fault in full missing; do
+for fault in full missing receipt; do
   echo "$fault" >"$a/fault"
-  raw 2 ask fail "message-id-fault-$fault"
-  [[ ! -e "$a/fault" && "$(<"$a/raw")" == 'refused=2 reason=request' ]]
-  mv -f "$a/saved" "$events"
+  if [[ "$fault" == full ]]; then
+    raw 2 ask fail "message-id-fault-$fault"
+    grep -Fxq 'refused=2 reason=request' "$a/raw"
+  else
+    raw 1 ask fail "message-id-fault-$fault"
+  fi
+  [[ ! -e "$a/fault" ]]
+  if [[ "$fault" != receipt ]]; then mv -f "$a/saved" "$events"; fi
+  grep -Fq "message-id-fault-$fault" "$events" || [[ "$fault" == full ]]
   cmp "$a/good-log" "$mailbox"
 done
+mv "$FORMATION_REQUEST_DIR/transport.lock" "$a/transport"
+mkdir "$FORMATION_REQUEST_DIR/transport.lock"
+raw 1 ask locked message-id-transport
+rmdir "$FORMATION_REQUEST_DIR/transport.lock"
+mv "$a/transport" "$FORMATION_REQUEST_DIR/transport.lock"
+[[ "$(grep -Fc message-id-transport "$events")" == 1 ]]
+cmp "$a/good-log" "$mailbox"
 [[ ! -e "$a/wrong/events" ]]
 echo '5 PASS F3 duplicate re-signal, snapshot/lookup failures, mismatched id/route/body, write and readback'
 
@@ -488,6 +571,11 @@ raw 0 ask crash "$mid"
 grep -Eq "^ok verb=ask request_id=$req seq=[0-9]+ dup=1 signal=unavailable$" "$a/raw"
 [[ "$(grep -Fc "$mid" "$events")" == 2 && "$(grep -Fc "$mid" "$mailbox")" == 1 ]]
 echo '6 PASS I15 killed between event and row, ACK, missing transport healed exactly once'
+
+# Appending after an incomplete line must leave the new event readable.
+printf '{}' >>"$events"
+raw 0 ask tail message-after-tail
+[[ "$(grep -Fc message-after-tail "$events")" == 1 ]]
 
 section=paging
 call 0 inbox
@@ -623,6 +711,43 @@ done
 tmux set-option -p -t "$second" @formation_identity_locked second
 echo '9 PASS I16 closed/manual transitions, duplicate local identity gets no status, signal or nudge'
 
+section=local
+# A remote registry must not prevent closing a local ASK in its own store.
+(
+  FORMATION_REQUEST_DIR="$a/local-requests"
+  unset FORMATION_REQUEST_LOG
+  # shellcheck source=/dev/null
+  source "$bin/../lib/requests.sh"
+  req="$(request_create local-only lead local RUNNING | jq -er .request_id)"
+  expect 4 env FORMATION_REQUEST_DIR="$FORMATION_REQUEST_DIR" "$cli" ack "$req"
+  grep -Fq 'no valid pane route' "$err"
+  request_current_one "$req" | jq -e '.closed and .event == "ack"' >/dev/null
+)
+echo '9a PASS I4 local ASK in a separate store alongside remote registrations'
+
+section=registry
+req="$(request_create reaped lead local RUNNING | jq -er .request_id)"
+printf '{"id":' >>"$registry"
+expect 2 "$cli" msg second blocked
+grep -Fq "$registry is damaged" "$err"
+for action in ack resolve; do
+  expect 2 "$cli" "$action" "$req" blocked
+  grep -Fq "$registry is damaged" "$err"
+done
+request_current_one "$req" | jq -e '.closed == false' >/dev/null
+(
+  hold 210
+  rm -f "$a/fd-202"
+  start "$cli" msg second local
+  wait_file "$a/fd-202"
+  [[ "$(<"$a/fd-202")" == '-s '* && ! -e "$a/rc" ]]
+  printf '"unrelated","state":"closed"}\n' >>"$registry"
+  exec 210>&-
+  finish 0
+) 210>>"$lock"
+grep -Fq 'from=lead to=second' "$out"
+echo '9b PASS local live-pane fallback waits for registry writers, torn rows named on msg/ack/resolve'
+
 section=F1-F5
 expect 8 env FORMATION_REQUEST_DIR="$a/wrong" "$cli" spawn --host fixture "$brief" custom
 [[ ! -s "$a/calls" ]]
@@ -640,18 +765,34 @@ tmux set-option -p -t "$former" @formation_identity_locked requester
 jq -cn --arg p "$former" '{id:"requester",pane_id:$p}' >>"$local_registry"
 review_create reviewer requester manager "$former" "$parent" subject >/dev/null
 expect 0 "$cli" reap requester
+snapshot >"$a/pre-override"
+expect 8 env FORMATION_REVIEW_DIR="$a/wrong-reviews" "$cli" spawn --host fixture "$brief" requester
+[[ ! -s "$a/calls" ]]
+expect 8 env FORMATION_REVIEW_DIR="$a/wrong-reviews" FORMATION_REVIEW_LOG="$FORMATION_REVIEW_LOG" \
+  "$cli" spawn --host fixture "$brief" requester
+[[ ! -s "$a/calls" ]]
+expect 8 env FORMATION_REVIEW_LOG="$a/other-reviews" "$cli" remote-register requester --host fixture --pane %1 --cli claude
+[[ ! -e "$a/wrong-reviews" && ! -e "$a/other-reviews" && ! -e "$a/other-reviews.lock" ]]
+snapshot | cmp "$a/pre-override" -
 for role in requester manager reviewer; do refuse_both "$role"; done
 pidfile="$FORMATION_HOME/formation/watched.relay_pid"
-FORMATION_RELAY_FORCE_POLL=1 FORMATION_RELAY_PID_FILE="$pidfile" \
+starting="$FORMATION_HOME/formation/watched.relay_starting_pid"
+echo relay >"$a/fault"
+PATH="$a/faults:$PATH" FORMATION_RELAY_STARTING_PID_FILE="$starting" \
+  FORMATION_RELAY_FORCE_POLL=1 FORMATION_RELAY_PID_FILE="$pidfile" \
   bash "$bin/../lib/mailbox_relay.sh" watched "$second" >"$a/relay.log" 2>&1 &
 sampler=$!
+wait_file "$starting"
+[[ "$(<"$starting")" == "$sampler" && ! -e "$pidfile" ]]
+refuse_both watched
+rm "$a/fault"
 wait_file "$pidfile"
 [[ "$(<"$pidfile")" == "$sampler" ]]
 refuse_both watched
 kill "$sampler"
 wait "$sampler" || :
 sampler=''
-echo '10 PASS F1/F5 both registration paths refuse mismatched stores, open ASK, parents, all review roles and live relay'
+echo '10 PASS F1/F5 both registration paths refuse mismatched stores, open ASK, parents, all review roles and starting or ready relay'
 
 section=F4
 (
@@ -661,6 +802,19 @@ section=F4
   (( SECONDS - begin >= 9 && SECONDS - begin <= 14 ))
   [[ ! -e "$data/w/busy-request" ]]
 ) 210>>"$FORMATION_REQUEST_LOCK"
+# No contention. Open plus the real launch grace exceeds 30 s. Even an
+# uncontended flock -w 0 can succeed, so check the settle wait itself.
+echo pause-open >"$a/mode"
+start env FORMATION_REMOTE_SPAWN_TIMEOUT_S=40 "$cli" spawn --host fixture --cli claude "$brief" slow-ssh
+wait_file "$a/paused"
+sleep 28
+touch "$a/resume"
+finish 0
+[[ "$(<"$a/fd-202")" == '-x 10.000000' ]] || fail "SSH consumed lock budget: $(<"$a/fd-202")"
+rm "$a/paused" "$a/resume"
+: >"$a/mode"
+close_worker slow-ssh
+echo '11a PASS F4 slow SSH leaves the full per-wait allowance at settle'
 # Three waits of nine seconds leave only ~3 s for the final registry
 # acquisition. Pause the transport at launch to contend precisely at settle.
 (
