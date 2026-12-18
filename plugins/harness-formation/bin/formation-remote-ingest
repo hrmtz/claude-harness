@@ -87,6 +87,9 @@ IFS= read -r -d '' normalized < <(printf '%s' "$body" | jq -Rsj '., "\u0000"') |
 for key in worker pane msg_id; do
   [[ "${fields[$key]}" != *"${fields[token]}"* ]] || refuse 2 "$key"
 done
+# sshd has no local pane ancestor. Dropping TMUX inside a pane is insufficient (#400).
+mailbox_prove_caller_pane || refuse 8 identity
+[[ -z "$MAILBOX_CALLER_PANE" ]] || refuse 8 identity
 digest="$(printf '%s' "${fields[token]}" | sha256sum)" || refuse 8 token
 remote_registry="$formation_dir/remote_registry.jsonl"
 [[ -f "$remote_registry" ]] || refuse 8 registry

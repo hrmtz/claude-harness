@@ -439,8 +439,24 @@ printf '%s\n' '#!/bin/bash' 'exit 1' >"$fixture/stubs/pgrep"
 chmod +x "$fixture/stubs/pgrep"
 trim() { PATH="$fixture/stubs:/usr/bin:/bin" "$bin/mailbox-retention" --keep-days 0 --keep-tail 0; }
 frame $'payload\n'
-expect 0 "$fake" <"$raw"
-[[ "$(<"$out")" == 'ok seq=11 dup=0 signal=sent' ]]
+# #400: the same valid frame and clean SSH environment, without the driver exemption.
+receiver=(env -i PATH=/usr/bin:/bin HOME="$HOME" TMUX_TMPDIR="$TMUX_TMPDIR"
+  FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$FORMATION_HOME" SSH_CONNECTION=fixture "${claim[@]}")
+# shellcheck disable=SC2016 # Arguments belong to the child shell.
+expect 8 in_pane "$local_pane" "${receiver[@]}" \
+  bash -c 'exec "$1" remote-ingest <"$2"' _ "$cli" "$raw"
+[[ "$(<"$out")" == 'refused=8 reason=identity' && "$(rows)" == 10 ]]
+# Like sshd, run outside the local tmux process tree even when the suite is in a pane.
+# shellcheck disable=SC2016 # Arguments belong to the child shell.
+h_detach "${receiver[@]}" bash -c '
+  sleep 0.3
+  "$1" remote-ingest <"$2" >"$3" 2>"$4"
+  echo $? >"$5"
+' _ "$cli" "$raw" "$out" "$err" "$fixture/ssh.rc"
+wait_file "$fixture/ssh.rc"
+no_canary "$out" "$err"
+[[ "$(<"$fixture/ssh.rc")" == 0 && "$(<"$out")" == 'ok seq=11 dup=0 signal=sent' ]]
+tail -n1 "$MAILBOX_LOG" | jq -e '.from == "worker" and .to == "parent" and .seq == 11' >/dev/null
 expect 0 trim
 [[ "$(rows)" == 9 ]]
 expect 0 "$fake" <"$raw"

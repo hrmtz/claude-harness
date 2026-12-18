@@ -22,7 +22,8 @@ ingest() {
       FORMATION_REGISTRY="$HOME/bad/registry" FORMATION_REQUEST_DIR="$HOME/bad"
       FORMATION_REQUEST_LOG="$HOME/bad/events" FORMATION_REFUSE_LOG="$HOME/bad/refuse")
   fi
-  env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 FORMATION_TEST_FIXTURE=1 \
+  # This transport runs under the test driver, which may itself be in a pane.
+  env -i PATH=/usr/bin:/bin HOME="$HOME" LANG=C.UTF-8 FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1 \
     FORMATION_HOME="$FORMATION_HOME" TMUX_TMPDIR="$TMUX_TMPDIR" \
     FORMATION_REMOTE_READ_TIMEOUT_S="${FORMATION_REMOTE_READ_TIMEOUT_S:-10}" \
     "${extra[@]}" "$FORMATION_REMOTE_INGEST_CMD" remote-ingest

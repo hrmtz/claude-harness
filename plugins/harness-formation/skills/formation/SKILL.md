@@ -637,8 +637,12 @@ bin/formation-remote.sh done "<summary>"
 ```
 
 The client calls `formation remote-ingest` over SSH with one framed UTF-8
-message on stdin (1–65536 bytes, no NUL). It deletes its private 0600 frame
-on exit. It can retry the same `msg_id` up to three attempts, each bounded
+message on stdin (1–65536 bytes, no NUL). On host 1, sshd runs the receiver
+outside tmux. A direct call from a local pane is refused with exit 8 even
+with `TMUX` unset and a valid registration (#400).
+
+The client deletes its private 0600 frame on exit. It can retry the same
+`msg_id` up to three attempts, each bounded
 by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
 whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).
 `FORMATION_REMOTE_SSH` selects a substitute transport for tests.
@@ -649,7 +653,7 @@ pull with `formation inbox`.
 - Exit 0 or 4 means the row is in the mailbox. Exit 4 means signaling failed.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
 - A first-attempt refusal returns 2 for invalid input or a message conflict,
-  3 for credential-like text, or 8 for a registration mismatch.
+  3 for credential-like text, or 8 for a local pane or a registration mismatch.
 - Exit 75 means the outcome is unknown, including a refusal after a lost
   reply. Do not resend. The parent can check `formation inbox` and match
   `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.

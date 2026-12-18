@@ -42,8 +42,8 @@ is recorded and compared, but it is a claim, not a proof, until S2.
 ### 1.1 `formation remote-ingest` — dispatched before any state initialization
 
 `bin/formation` dispatches `remote-ingest` at the top, next to `integration-audit`
-(`bin/formation:24-29`), by `exec`ing a new script `bin/formation-remote-ingest`. This keeps the
-local gate, `registry_init` and every env-derived path out of the remote branch (r1 F01/F02).
+by `exec`ing a new script `bin/formation-remote-ingest`. This keeps local worker lookup,
+`registry_init` and every env-derived path out of the remote branch (r1 F01/F02).
 
 The script:
 
@@ -54,13 +54,16 @@ The script:
    (`FORMATION_TEST_FIXTURE=1`) is honored as it is there. Sets `LC_ALL=C`.
 2. Reads the frame (§1.2) under one total deadline (`FORMATION_REMOTE_READ_TIMEOUT_S`, default
    10). Any framing error → reply `refused=2 reason=<key name>` (never a value), exit 2.
-3. Token gate against `remote_registry.jsonl` (§1.4): latest row for `worker` must be a JSON object
+3. Host 2 sends directly over SSH. On host 1, sshd starts the receiver outside tmux.
+   Reuse `mailbox_prove_caller_pane` (#400) to refuse a local pane or a failed proof with exit 8
+   before checking the registration. The absence of a local pane grants no sender identity.
+   Token gate against `remote_registry.jsonl` (§1.4): latest row for `worker` must be a JSON object
    with string `id/host/pane_id/parent_id/token_sha256`, `state == "active"`, and match host and
    pane; `sha256(token)` (token fed to `sha256sum` on stdin) must equal `token_sha256`. Else exit 8.
 4. Credential check on the body (existing `is_credential_like`/`refuse_credential`, metadata only),
    plus refusal of a body that contains the presented token. → exit 3.
 5. Calls `mailbox_append <from> <parent_id> <text> <session> 0 <msg_id>` (§1.3) — **not**
-   `cmd_report/cmd_done`, so no local gate, no `self_id`, no `update_own_status`. `done` prefixes
+   `cmd_report/cmd_done`, so no `self_id` or `update_own_status`. `done` prefixes
    `[DONE] ` exactly as `cmd_done` does (`bin/formation:2285`).
 6. On a fresh append: signal the parent via `mailbox_signal_durable_row` only if the registered
    `parent_pane` currently resolves to `parent_id` (`mailbox_resolve_formation_pane_identity`);
@@ -182,7 +185,9 @@ socket, fake transport run with `env -i` and a minimal PATH (the sshd condition)
 4. Negative controls (I3): wrong token; right token with other pane; other host label; worker A's
    token claiming worker B; closed row; row with missing `state` → exit 8, zero rows.
 5. I4: local `report` with `MAILBOX_CALLER_CONTEXT=remote_worker` and `FORMATION_SELF=<remote id>`
-   exported, from a local pane and from outside tmux → exit 8, zero rows. Existing suite passes.
+   exported, from an unregistered pane and from outside tmux → exit 8, zero rows. A registered
+   local worker invoking ingest with `TMUX` stripped and a valid frame also gets exit 8, zero
+   rows. The same frame from a receiver with no local tmux ancestor appends once.
 6. Id reservation: `register` / spawn of a remote id and `remote-register` of a local id → refused;
    two racing registrations of one id → exactly one wins.
 7. A hanging client does not hold the mailbox lock: a concurrent local append completes.
