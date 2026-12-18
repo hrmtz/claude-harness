@@ -2,7 +2,7 @@
 name: formation
 version: 0.2.0
 description: |
-  Spawn a Claude Code, Codex, Kimi or Grok worker in a new tmux pane when
+  Spawn a Claude Code, Codex, Kimi, Grok or Antigravity (agy) worker in a new tmux pane when
   a task justifies hours of wall time and needs live observability, mid-flight
   redirection, or human-in-the-loop acks. Use this when an ephemeral subagent is
   insufficient: specifically for work where the user wants to tail the worker's
@@ -19,7 +19,7 @@ allowed-tools:
 
 # formation — peer pane orchestration
 
-A "worker" is a separate Claude Code, Codex, Kimi or Grok CLI running in its own tmux pane,
+A "worker" is a separate Claude Code, Codex, Kimi, Grok or Antigravity CLI running in its own tmux pane,
 seeded with a briefing file. Workers are for tasks that earn the cost of a fresh
 agent process: **minutes-to-hours of wall time, multi-turn, observable**.
 
@@ -73,8 +73,8 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 ### 2. Spawn
 
 ```bash
-formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok] \
-  [--model <model>] [--orchestrator] [--exclusive-input] [--task <label>] \
+formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy] \
+  [--model <model>] [--effort <level>] [--orchestrator] [--exclusive-input] [--task <label>] \
   [--memory-mib <MiB>] <path/to/briefing.md> [worker_name]
 ```
 
@@ -84,7 +84,7 @@ On hosts with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
 whole worker process tree. Otherwise each process inherits a hard virtual
 address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
-These limits apply to Claude, Codex, Kimi and Grok, including split panes. Existing
+These limits apply to all CLIs, including split panes. Existing
 or manually registered panes keep their original limits.
 
 #### Registering a pre-existing pane
@@ -93,7 +93,7 @@ When the current tmux pane was not spawned by Formation, or survived an
 approved registry reset, register it from inside that pane:
 
 ```bash
-formation register --cli claude|codex|kimi|grok \
+formation register --cli claude|codex|kimi|grok|agy \
   [--task <label>] [--goal <text>] <id>
 ```
 
@@ -140,6 +140,7 @@ run `formation pick-reviewer --author <cli>` with the CLI that wrote the change.
 | **Coordination across repos, design, and questioning a premise** | claude | See below. |
 | **Large-diff / whole-document review**, full-path traces | kimi | 1M context takes a whole doc or a wide diff in one pass. |
 | Cheap **independent verdict** | grok | Use `formation spawn --cli grok` for interactive review or `--no-subagents --max-turns 20` for headless review. |
+| **Gemini review** | agy | `formation spawn --cli agy` pins `gemini-4-neon-high` for the `google` family. |
 
 #### What the record shows about Claude vs Codex
 
@@ -208,7 +209,7 @@ successful oracle output and reports the actual choice in `pick` on fallback.
 If no reviewer clears the quota floor, Formation warns with `used_percent`
 and chooses the other family with the most measured headroom. If measurements
 are unavailable or the oracle times out after 10 seconds, it warns and picks
-Codex for Claude authors, Claude for Codex, Kimi or Grok authors.
+Codex for Claude or agy authors, Claude for Codex, Kimi or Grok authors.
 
 Before a large fan-out, check `capacity-oracle headroom` and
 `capacity-oracle recommend`. `capacity-oracle substitute` diverts work only
@@ -240,9 +241,24 @@ when the preferred provider drops below its floor.
   `formation whoami` and blocks writes to `~/.formation`. Formation refuses
   `--sandbox` with exit 2 before creating a pane or registry entry, even
   alongside `--bypass-sandbox` (#378). If isolation is required, stop there.
-- `--model` is omitted by default, so the worker inherits the global default
-  model; set it explicitly when a worker needs a different tier than the
-  session default.
+- **Antigravity (`--cli agy`)** launches `agy --no-server --dangerously-skip-permissions`
+  with a single `-i` bootstrap after registration. The embedded server keeps
+  `run_command` under the worker pane so `formation whoami` can prove its identity.
+  The worker starts in the caller's directory with the spawning Formation on
+  PATH. Install and verify the [agy hooks](../../../../docs/agy_hooks.md) first.
+  Use trusted briefings only. Tool requests run without permission prompts.
+  On first use, check the pane for agy's folder trust dialog. Verify the
+  directory before confirming. The relay can be ready while agy awaits trust.
+  Formation refuses `--sandbox` with exit 2 before creating a pane or registry
+  entry, even with `--bypass-sandbox`. Access to tmux and the mailbox is
+  unverified in that mode.
+  - The default is `--model gemini-4-neon-high`. An explicit `--model` overrides
+    it. A non-Gemini model triggers a warning on stderr because `pick-reviewer`
+    treats `agy` as `google`. Do not count Claude via agy as a Google reviewer.
+  - Optional `--effort` accepts `none`, `low`, `medium`, `high`, `xhigh` or `max`.
+    Without it, agy uses its own effort setting.
+- Other CLIs inherit their default model unless you pass `--model` or select
+  a Claude orchestrator tier below.
 - `--orchestrator` (claude workers, no explicit `--model`): asks `capacity-oracle
   orchestrator-model --weight-class heavy` for an authoritative admission
   decision and Claude tier. It launches only when the oracle exits zero with
@@ -254,7 +270,7 @@ when the preferred provider drops below its floor.
 - **Placement defaults to a new tmux window** (isolates the worker's SessionStart
   window-rename from the parent — the ember-tanuki incident); pass `--split` for
   the old split-pane behavior. Claude and Kimi receive a pasted bootstrap.
-  Codex and Grok receive it as a positional prompt.
+  Codex and Grok receive it as a positional prompt. agy uses `-i`.
 - Registers the worker in `~/.formation/formation/registry.jsonl`.
 - `--exclusive-input` is an explicit promise that no human or other sender
   will type into this worker's prompt concurrently. It records
@@ -379,7 +395,7 @@ when the preferred provider drops below its floor.
     fixture that points at live state reaches it.
 - **Pane visibility (#93)**: the worker window gets a `pane-border-status`
   strip showing `<locked-id> · <task> — <live-status>` — blue for claude,
-  orange for codex, magenta for kimi and green (colour48) for grok, plus a
+  orange for codex, magenta for kimi, green for grok and cyan for agy, plus a
   `🔒sandbox` marker on the rare non-bypass workers (bypass is the de facto
   universal mode, so marking it would carry no signal) — and
   `formation report/done` update the strip's status suffix live. The task label is `--task` if given, else the briefing
@@ -672,7 +688,7 @@ For a Claude worker, from phone / web / another machine:
 Attaches the remote client to the worker's session. The user can type
 directly at the worker's prompt — no separate injection mechanism.
 
-For Codex, Kimi or Grok, use `formation msg <worker_id> "..."` or attach to the tmux
+For Codex, Kimi, Grok or agy, use `formation msg <worker_id> "..."` or attach to the tmux
 pane. `formation msg` is mailbox-first: it appends the durable body and lets the
 relay set a non-destructive badge with zero keystrokes into the prompt. An idle
 agent is not proof that its draft is empty. **Never hand-roll a raw
