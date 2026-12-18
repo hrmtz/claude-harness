@@ -8,8 +8,10 @@
 
 - **Your only task** — {{one Epic checkbox or standalone task}}. Stop after
   `formation done`.
-- **Task size** — {{small / medium / large}}. The lead can set `--compact-window`
-  in tokens for local Claude, Codex, Grok and agy workers. See SKILL.md for limits.
+- **Task size** — {{small / medium / large}}. For local Claude, Codex, Grok and
+  agy workers, the lead can try `--compact-window` with `200000` (small),
+  `250000` (medium) or `400000` (large). Omit the flag unless the expected
+  peak fits with headroom. See “Choosing a compact window” in Formation’s `SKILL.md`.
 - **Design workers only** — {{design doc or N/A}}. At plateau, open or update
   the Epic from the design's slices if required. Send the lead the Epic number
   (or the local path if unnumbered) via `formation done` and stop before
