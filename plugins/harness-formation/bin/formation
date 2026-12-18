@@ -650,7 +650,7 @@ Put -- immediately before the body to send option-like text literally.
 Env:
   FORMATION_HOME   default ~/.formation
   FORMATION_SELF   caller id claim. Applies only in a pane without an
-                   identity lock or outside tmux ('formation whoami' shows
+                   identity lock or with no tmux ancestor ('formation whoami' shows
                    context=lead|operator). In a locked pane the lock (and a
                    worker's registry row) wins; the claim is overridden with
                    a warning.

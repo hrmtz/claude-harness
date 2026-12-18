@@ -425,9 +425,49 @@ run_in_pane "$pane_b" orphan
 for _ in {1..200}; do [[ -s "$FIXTURE/orphan.inner.rc" ]] && break; sleep 0.05; done
 [[ "$(cat "$FIXTURE/orphan.inner.rc")" == 8 ]]
 [[ "$(rows)" == "$before" ]]
-# A real operator, in no pane at all and with TMUX unset, keeps the override.
-env -u TMUX FORMATION_SELF=lead-x bash "$SEND" "$pane_a" 'operator outside tmux' --no-nudge >/dev/null
+# A real operator, with no tmux server among its ancestors and TMUX unset,
+# keeps the override. setsid -f reparents the job to init, so this holds even
+# when the suite itself runs inside a tmux pane (and is the #400 residual: a
+# detached job whose parent died lands as an operator).
+rm -f "$FIXTURE/op.rc"
+env -u TMUX FORMATION_SELF=lead-x setsid -f bash -c \
+  "sleep 0.3; bash '$SEND' '$pane_a' 'operator outside tmux' --no-nudge >/dev/null 2>'$FIXTURE/op.err'; echo \$? >'$FIXTURE/op.rc'"
+for _ in {1..200}; do [[ -s "$FIXTURE/op.rc" ]] && break; sleep 0.05; done
+[[ "$(cat "$FIXTURE/op.rc")" == 0 ]] || { cat "$FIXTURE/op.err" >&2; exit 1; }
 last_row | jq -e '.from == "lead-x" and .body == "operator outside tmux"' >/dev/null
+
+# --- 5b. #400: dropping TMUX inside a pane does not make an operator ----------
+# A grok worker ran 'env -i PATH=.. HOME=.. FORMATION_SELF=<parent> formation
+# msg ..' and was served as an operator. env -i keeps only the fixture
+# pointers here (the gate must still read this test's registry).
+envi="env -i PATH=\"\$PATH\" HOME=\"\$HOME\" FORMATION_TEST_FIXTURE=1 FORMATION_HOME='$FORMATION_HOME' FORMATION_MAILBOX='$FORMATION_MAILBOX' FORMATION_REQUEST_DIR='$FORMATION_REQUEST_DIR' FORMATION_REQUEST_LOG='$FORMATION_REQUEST_LOG' FORMATION_SELF=lead-x"
+# whoami: a worker pane stays the worker, a locked lead pane stays its lock,
+# an unlocked pane is a lead whose claim applies.
+for spec in "$pane_b|worker-b|worker" "$pane_lead|lead-now|pane" "$pane_plain|lead-x|lead"; do
+  IFS='|' read -r p want ctx <<<"$spec"
+  # setsid -w: the grok tool shell shape (its own session under the CLI).
+  for strip in "$envi" "setsid -w $envi" "env -u TMUX FORMATION_SELF=lead-x"; do
+    printf '%s\n' "$strip bash '$CLI' whoami" >"$FIXTURE/i400_who.sh"
+    run_in_pane "$p" i400_who
+    [[ "$(rc_of i400_who)" == 0 ]] && grep -Fxq "$want pane=$p context=$ctx" "$FIXTURE/i400_who.out" || {
+      echo "FAIL: #400 whoami in $p ($strip): $(cat "$FIXTURE/i400_who.out" "$FIXTURE/i400_who.err")" >&2; exit 1; }
+  done
+done
+# msg from a worker pane: overridden to the worker and tagged.
+printf '%s\n' "$envi bash '$CLI' msg lead-now 'i400 worker claim'" >"$FIXTURE/i400_msg.sh"
+run_in_pane "$pane_b" i400_msg
+[[ "$(rc_of i400_msg)" == 0 ]]
+last_row | jq -e '.from == "worker-b" and .body == "i400 worker claim"
+  and .identity_note == "env-claimed:lead-x"' >/dev/null
+# mailbox-send --from another id from a worker pane: refused, nothing sent.
+refused_in "$pane_b" i400_from "$envi bash '$SEND' '$pane_a' 'i400 from' --from lead-x --no-nudge"
+# The regression row's exact shape: a child naming its parent.
+refused_in "$pane_b" i400_from_parent "$envi bash '$SEND' '$pane_lead' 'i400 parent' --from lead-y --no-nudge"
+# An unlocked lead pane still sends as the claimed id, untagged.
+printf '%s\n' "$envi bash '$CLI' msg worker-a 'i400 lead claim'" >"$FIXTURE/i400_lead.sh"
+run_in_pane "$pane_plain" i400_lead
+[[ "$(rc_of i400_lead)" == 0 ]] || { cat "$FIXTURE/i400_lead.err" >&2; exit 1; }
+last_row | jq -e '.from == "lead-x" and .body == "i400 lead claim" and (has("identity_note") | not)' >/dev/null
 # With TMUX set and no pane (and no test-driver declaration) it is refused.
 if FORMATION_SELF=lead-x bash "$SEND" "$pane_a" 'tmux set, no pane' --no-nudge >/dev/null 2>&1; then
   echo "FAIL: caller with TMUX set and no pane was served" >&2; exit 1
