@@ -16,8 +16,10 @@
 # hook kill, so a loaded machine still refuses in time). The per-step
 # deadlines below (guard_timeout) stay as the finer bound.
 # Timers call /bin/sleep by absolute path: a broken or hanging `sleep` on PATH
-# must not disarm them. Out of scope: an attacker who can replace /bin or the
-# bash binary already owns the host.
+# must not disarm them. Out of scope: code running as the user that deliberately
+# attacks the guard's processes or files (it can edit the hook or settings
+# directly; a tool that kills the watchdog keeps running), and replacing /bin
+# or the bash binary.
 # The watcher gets its own process group too, so killing the hook (the outer
 # group) cannot take the watcher down and leave a hung body running.
 if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
