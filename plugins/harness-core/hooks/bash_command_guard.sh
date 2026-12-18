@@ -685,24 +685,18 @@ def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
                     if inspect_tmux(body, depth + 1, active, cleared):
                         return True
                     pending = False
-                # Fixtures bind TMUX to the socket selected by this lookup.
                 words[i] = words[i].replace(f"\0{key}\0", "$value")
-                if word == f"TMUX=\0{key}\0" and re.fullmatch(
-                    r"(?:command )?tmux -[SL] \S+ display-message -p [^;&|]*#\{socket_path\}[^;&|]*", body
-                ):
-                    words[i] = "TMUX="
         # A literal mention arms the check regardless of how the shell uses it.
         # Only shell state persists. Socket flags and env apply to one invocation.
         inherited = active
         mentions = {i for i, word in enumerate(words) if "TMUX_TMPDIR" in word}
         pending |= bool(mentions)
         active |= pending
-        if not local and words and words[0] == "unset":
-            if "TMUX" in words and all(not w.startswith("-") or w in {"-v", "--"} for w in words):
-                cleared = True
-        elif not local and words and (words[0] in {"export", "declare", "typeset", "local"}
-                                      or all(map(assign.match, words))):
-            cleared = tmux_cleared(words, cleared)
+        if not local and words and (words[0] in {"unset", "export", "declare", "typeset", "local"}
+                                    or all(map(assign.match, words))):
+            # Standalone statements may never run. They can only revoke inherited isolation.
+            if any(w.startswith(("TMUX=", "TMUX+=")) and w != "TMUX=" for w in words):
+                cleared = False
         elif words:
             pending = False
             wrapper = 0

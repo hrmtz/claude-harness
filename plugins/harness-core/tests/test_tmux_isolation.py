@@ -64,6 +64,8 @@ class TmuxIsolation(unittest.TestCase):
             '(unset TMUX); TMUX_TMPDIR=/a tmux kill-server',
             'unset TMUX; TMUX="$operator" TMUX_TMPDIR=/a tmux kill-server',
             'unset TMUX; TMUX+="$operator" TMUX_TMPDIR=/a tmux kill-server',
+            'TMUX="$(tmux -S "$sock" display-message -p \'#{socket_path},#{pid},0\')" '
+            'TMUX_TMPDIR=/a tmux kill-pane',
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decision(command))
@@ -188,13 +190,47 @@ class TmuxIsolation(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
 
-    def test_isolated_commands(self):
+    def test_standalone_statements_cannot_prove_isolation(self):
+        for statement in (
+            "false && unset TMUX",
+            "true || unset TMUX",
+            "if false; then unset TMUX; fi",
+            "while false; do unset TMUX; done",
+            "unset # TMUX",
+            "coproc unset TMUX",
+            "local TMUX=",
+            "local -x TMUX=",
+            "declare TMUX=",
+            "declare -x TMUX=",
+            "typeset -x TMUX=",
+            "export TMUX=",
+            "TMUX=",
+        ):
+            with self.subTest(statement=statement):
+                reason = self.decision(f"{statement}\nTMUX_TMPDIR=/a tmux kill-pane")
+                self.assertIn("env -u TMUX", reason or "")
+                self.assertIn("tmux -S", reason)
         for command in (
             'unset TMUX TMUX_PANE\n' + INCIDENT,
             'unset TMUX; export TMUX_TMPDIR=/a; tmux kill-pane',
             'unset TMUX; echo "$(TMUX_TMPDIR=/a tmux kill-session)"',
             'unset TMUX; export TMUX_TMPDIR=/a; '
             'export TMUX="$(tmux -S "$sock" display-message -p \'#{socket_path},#{pid},0\')"; tmux kill-pane',
+            'unset TMUX; declare -x TMUX_TMPDIR=/a; tmux killp',
+            'TMUX_TMPDIR=/a bash -c "unset TMUX; tmux killp"',
+            'unset TMUX; export TMUX_TMPDIR+=/a; tmux killp',
+            'bash -c "set -eu; unset TMUX; export TMUX_TMPDIR; tmux killp"',
+            "bash <<'EOF'\nset -eu\nunset TMUX\nTMUX_TMPDIR=/a tmux killp\nEOF",
+            "env -u TMUX bash -c 'export TMUX=operator; TMUX_TMPDIR=/a tmux killp'",
+        ):
+            with self.subTest(command=command):
+                self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
+
+    def test_isolated_commands(self):
+        for command in (
+            'unset TMUX; export TMUX_TMPDIR=/a; env -u TMUX tmux kill-pane',
+            'export TMUX_TMPDIR=/a; unset TMUX; TMUX= tmux kill-pane',
+            'export TMUX=; TMUX_TMPDIR=/a tmux -S "$sock" kill-pane',
             'env -i bash <<EOF\nTMUX_TMPDIR=/a tmux kill-pane\nEOF',
             r'TMUX_TMPDIR=/a tmux -S "$sock" list-panes \; kill-server',
             'env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server',
@@ -204,7 +240,6 @@ class TmuxIsolation(unittest.TestCase):
             'TMUX_TMPDIR=/a tmux -f /dev/null -S "$sock" kill-server',
             'TMUX_TMPDIR=/a tmux -L private kill-window',
             'TMUX_TMPDIR=/a tmux -S"$sock" send-keys -t %1 ok',
-            'unset TMUX; declare -x TMUX_TMPDIR=/a; tmux killp',
             'typeset -x TMUX_TMPDIR=/a; env -u TMUX "$tmux" respawnp',
             'run() { local -x TMUX_TMPDIR=/a; TMUX= tmux killw; }; run',
             'eval "TMUX_TMPDIR=/a TMUX= tmux kill-sess"',
@@ -215,13 +250,9 @@ class TmuxIsolation(unittest.TestCase):
             'TMUX_TMPDIR=/a $(command -v tmux) -L private kill-serv',
             'export TMUX_TMPDIR=/a; $(command -v tmux) -S "$sock" killp',
             'env TMUX_TMPDIR=/a timeout 5 "$tmux" -S "$sock" respawnp',
-            'TMUX_TMPDIR=/a bash -c "unset TMUX; tmux killp"',
-            'unset TMUX; export TMUX_TMPDIR+=/a; tmux killp',
             'TMUX_TMPDIR+=/a tmux -L private list-panes',
             'export TMUX_TMPDIR; env -u TMUX tmux killp',
             'd=TMUX_TMPDIR; export "$d=/a"; tmux -S "$sock" killp',
-            'bash -c "set -eu; unset TMUX; export TMUX_TMPDIR; tmux killp"',
-            "bash <<'EOF'\nset -eu\nunset TMUX\nTMUX_TMPDIR=/a tmux killp\nEOF",
             "env -u TMUX bash <<'EOF'\nTMUX_TMPDIR+=/a tmux killp\nEOF",
         ):
             with self.subTest(command=command):
