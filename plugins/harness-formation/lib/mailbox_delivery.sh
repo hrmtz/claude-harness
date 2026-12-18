@@ -104,6 +104,7 @@ mailbox_resolve_recipient() {
       MAILBOX_RECIPIENT_LABEL="$canonical"
       MAILBOX_RECIPIENT_PANE="$(printf '%s' "$row" | jq -r '.pane_id // empty')"
       if [[ "$(printf '%s' "$row" | jq -r '.exclusive_input // false')" == "true" ]]; then
+        # shellcheck disable=SC2034 # Consumed by formation and mailbox-send.
         MAILBOX_RECIPIENT_EXCLUSIVE=1
       fi
     fi
@@ -201,11 +202,11 @@ _mailbox_canonical_home() {
 
 mailbox_identity_registry() {
   local canonical
-  canonical="$(_mailbox_canonical_home)"
   if [[ "${FORMATION_TEST_FIXTURE:-}" == "1" && -n "${FORMATION_HOME:-}" ]]; then
     printf '%s\n' "${FORMATION_REGISTRY:-$FORMATION_HOME/formation/registry.jsonl}"
     return 0
   fi
+  canonical="$(_mailbox_canonical_home)"
   [[ -z "${FORMATION_HOME:-}" || "$(realpath -m "$FORMATION_HOME")" == "$canonical" ]] || return 1
   [[ -z "${FORMATION_REGISTRY:-}" ||
      "$(realpath -m "$FORMATION_REGISTRY")" == "$canonical/formation/registry.jsonl" ]] || return 1
@@ -452,6 +453,7 @@ mailbox_guard_identity() {
       _mailbox_refuse_identity "a Codex subagent cannot act as the worker in pane $pane. Return results only to the parent worker"
       return 8
     fi
+    # shellcheck disable=SC2034 # Output for the local command gate.
     MAILBOX_CALLER_CONTEXT="worker"
   fi
 
@@ -459,6 +461,7 @@ mailbox_guard_identity() {
     _mailbox_refuse_identity "pane $pane carries an invalid identity lock"
     return 8
   }
+  # shellcheck disable=SC2034 # Output for mailbox-send's --from check.
   MAILBOX_CALLER_WORKER="$locked"
   if [[ -n "$claimed" && "$claimed" != "$locked" ]]; then
     echo "formation: warning: environment claims FORMATION_SELF=$claimed but this shell runs in pane $pane, locked to $locked; acting as $locked. To act as another id (operator recovery), run the command from a plain shell pane without an identity lock, or from a terminal outside tmux (dropping \$TMUX inside a pane does not count)." >&2

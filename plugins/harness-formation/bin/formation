@@ -21,11 +21,14 @@ while [[ -L "$SELF" ]]; do SELF="$(readlink -f "$SELF")"; done
 SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 LIB_DIR="$SCRIPT_DIR/../lib"
 
-# The integration audit must not even initialize/touch Formation runtime state.
-# Dispatch it before mailbox helpers create directories or registry files.
+# Neither entry point may initialize local state from the caller's environment.
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "integration-audit" ]]; then
   shift
   exec "$SCRIPT_DIR/formation-integration-audit" "$@"
+fi
+if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "remote-ingest" ]]; then
+  shift
+  exec "$SCRIPT_DIR/formation-remote-ingest" "$@"
 fi
 
 message_usage() {
@@ -53,6 +56,7 @@ fi
 FORMATION_HOME="${FORMATION_HOME:-$HOME/.formation}"
 FORMATION_DIR="$FORMATION_HOME/formation"
 REGISTRY="$FORMATION_DIR/registry.jsonl"
+REMOTE_REGISTRY="$FORMATION_DIR/remote_registry.jsonl"
 REGISTRY_LOCK="$FORMATION_DIR/registry.lock"
 
 # shellcheck source=/dev/null
@@ -125,6 +129,41 @@ registry_row_json() {
       relay_log: null, relay_updated: $ts}'
 }
 
+# Call under registry.lock. Only a missing remote registry means no reservations.
+registry_check_remote_id() {
+  local reserved
+  [[ -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ]] || return 0
+  if [[ ! -f "$REMOTE_REGISTRY" || ! -r "$REMOTE_REGISTRY" ]] ||
+     ! reserved="$(jq -sr --arg id "$1" '
+       if all(.[]; type == "object" and (.id | type) == "string")
+       then any(.[]; .id == $id) else error("invalid registry") end' "$REMOTE_REGISTRY" 2>/dev/null)"; then
+    echo "formation: refusing registration: unreadable or invalid $REMOTE_REGISTRY" >&2
+    return 2
+  fi
+  if [[ "$reserved" == true ]]; then
+    echo "formation: refusing registration: remote id reserved: $1" >&2
+    return 2
+  fi
+}
+
+# A remote pane number has no meaning on the local tmux server.
+registry_check_available() {
+  local conflicts
+  registry_check_remote_id "$1" || return 2
+  if [[ ! -f "$REGISTRY" || ! -r "$REGISTRY" ]] ||
+     ! conflicts="$(jq -rc --arg id "$1" --arg pane "${2:-}" '
+        if type != "object" or (.id | type) != "string" then error("invalid registry")
+        else select(.id == $id or ($pane != "" and .pane_id == $pane))
+         | "id=\(.id // "?") pane=\(.pane_id // "?")" end' "$REGISTRY" 2>/dev/null)"; then
+    echo "formation: refusing registration: registry is unreadable" >&2
+    return 2
+  fi
+  if [[ -n "$conflicts" ]]; then
+    echo "formation: refusing registration: id or pane already registered ($conflicts); inspect/reap it, or use an approved registry reset for stale rows from a dead tmux server" >&2
+    return 2
+  fi
+}
+
 registry_add() {
   local row
   if ! row="$(registry_row_json "$@")" || [[ -z "$row" ]]; then
@@ -132,7 +171,8 @@ registry_add() {
     return 2
   fi
   (
-    flock -x 202
+    flock -x 202 || exit 2
+    registry_check_remote_id "$1" || exit 2
     printf '%s\n' "$row" >> "$REGISTRY"
   ) 202>"$REGISTRY_LOCK"
 }
@@ -148,12 +188,8 @@ registry_add_unique() {
     return 2
   fi
   (
-    flock -x 202
-    if jq -c --arg id "$1" --arg pane "$2" 'select(.id == $id or .pane_id == $pane)' \
-         "$REGISTRY" 2>/dev/null | grep -q .; then
-      echo "formation: REFUSED: id '$1' or pane $2 was registered while this spawn was starting; no row added." >&2
-      exit 2
-    fi
+    flock -x 202 || exit 2
+    registry_check_available "$1" "$2" || exit 2
     printf '%s\n' "$row" >> "$REGISTRY"
   ) 202>"$REGISTRY_LOCK"
 }
@@ -639,6 +675,10 @@ Parent (lead) commands:
   formation reviews [--stale-minutes <N>] [--json]
                                           List unresolved review requests
   formation remote-check                  Detect the installed Codex remote-control capability
+  formation remote-register <id> --host <label> --pane %N --cli <cli>
+                                          Bind a remote worker to this parent pane.
+  formation remote-close <id>             Close this parent's remote registration.
+  formation remote-ingest                 Receive one report/done frame on stdin.
   formation reap [--force] <worker_id>    Refuse unresolved ASK/review by default; then kill/drop
 
 Worker-side commands (invoked by the worker agent via Bash):
@@ -695,6 +735,100 @@ cmd_remote_check() {
   [[ "$help" == *"[experimental]"* ]] && maturity="experimental"
   echo "codex remote-control: $maturity ($version)"
   echo "formation attach: unsupported; use tmux or formation msg for existing Codex workers"
+}
+
+# Set the caller's parent_id and parent_pane from the same proof as spawn.
+# Remote workers require a pane route even for an otherwise valid operator.
+remote_require_parent() {
+  mailbox_require_identity || return $?
+  if ! parent_pane="$(mailbox_resolve_caller_pane)" ||
+     ! parent_id="$(mailbox_resolve_formation_pane_identity "$parent_pane")"; then
+    echo "formation: a verified parent pane with a locked or legacy identity is required" >&2
+    return 8
+  fi
+}
+
+cmd_remote_register() {
+  local parent_id parent_pane id="${1:-}" host="" pane="" cli="" LC_ALL=C
+  local usage="usage: formation remote-register <id> --host <label> --pane %N --cli <cli>"
+  remote_require_parent || return $?
+  if [[ "$MAILBOX_LOG" != "$FORMATION_HOME/mailbox/log.jsonl" ]]; then
+    echo "formation: parent mailbox differs from the remote ingest mailbox" >&2
+    return 8
+  fi
+  [[ $# == 7 ]] || { echo "$usage" >&2; return 2; }
+  shift
+  while (( $# >= 2 )); do
+    case "$1" in
+      --host) host="$2" ;;
+      --pane) pane="$2" ;;
+      --cli)  cli="$2" ;;
+      *) echo "$usage" >&2; return 2 ;;
+    esac
+    shift 2
+  done
+  if [[ ! "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ||
+        "$id" =~ ^(pane-[0-9]+|formation-relay|mail-nudge|unknown)$ ||
+        ! "$host" =~ ^[a-z0-9][a-z0-9-]{0,62}$ || ! "$pane" =~ ^%[0-9]+$ ||
+        ! "$cli" =~ ^(claude|codex|kimi|grok)$ ]]; then
+    echo "$usage" >&2
+    return 2
+  fi
+  (
+    set +x
+    umask 077
+    flock -x 202 || exit 2
+    registry_check_available "$id" || exit 2
+    local live dead locked legacy
+    live="$(tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}')" || exit 2
+    while IFS='|' read -r dead locked legacy; do
+      if [[ "$dead" == 0 && ( "$locked" == "$id" || "$legacy" == "$id" ) ]]; then
+        echo "formation: id already in use by a live pane" >&2
+        exit 2
+      fi
+    done <<<"$live"
+
+    local file="$FORMATION_HOME/remote-tokens/$id.token" token digest row sid
+    mkdir -p "$FORMATION_HOME/remote-tokens" || exit 2
+    [[ ! -e "$file" && ! -L "$file" ]] || { echo "formation: token file already exists" >&2; exit 2; }
+    token="$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')" || exit 2
+    [[ "$token" =~ ^[0-9a-f]{64}$ ]] || exit 2
+    digest="$(printf '%s' "$token" | sha256sum)" || exit 2
+    IFS= read -r sid </proc/sys/kernel/random/uuid || exit 2
+    row="$(jq -cn --arg id "$id" --arg host "$host" --arg pane "$pane" \
+        --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
+        --arg cli "$cli" --arg hash "${digest%% *}" '
+        {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
+         session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}')" || exit 2
+    (set -C; printf '%s\n' "$token" >"$file") || exit 2
+    if ! printf '%s\n' "$row" >>"$REMOTE_REGISTRY"; then
+      rm -f -- "$file"
+      exit 2
+    fi
+    printf 'id=%s token_file=%s\n' "$id" "$file"
+  ) 202>"$REGISTRY_LOCK"
+}
+
+cmd_remote_close() {
+  local parent_id parent_pane
+  remote_require_parent || return $?
+  [[ $# == 1 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] ||
+    { echo "usage: formation remote-close <id>" >&2; return 2; }
+  (
+    flock -x 202 || exit 2
+    local row
+    if [[ ! -f "$REMOTE_REGISTRY" ]] ||
+       ! row="$(jq -sce --arg id "$1" --arg parent "$parent_id" '
+         map(select(.id == $id)) | last
+         | select(.state == "active" and .parent_id == $parent)
+         | .state = "closed"' "$REMOTE_REGISTRY")"; then
+      echo "formation: no active remote registration for this parent" >&2
+      exit 8
+    fi
+    printf '%s\n' "$row" >>"$REMOTE_REGISTRY" || exit 2
+    rm -f -- "$FORMATION_HOME/remote-tokens/$1.token" || exit 2
+    printf 'closed=%s\n' "$1"
+  ) 202>"$REGISTRY_LOCK"
 }
 
 cmd_register() {
@@ -826,18 +960,9 @@ cmd_register() {
   fi
 
   (
-    flock -x 202
-    local conflicts parent_row parent_locked registry_size
-    if ! conflicts="$(jq -rc --arg id "$worker_id" --arg pane "$pane" \
-        'select(.id == $id or .pane_id == $pane)
-         | "id=\(.id // "?") pane=\(.pane_id // "?")"' "$REGISTRY" 2>/dev/null)"; then
-      echo "formation: refusing registration: registry is unreadable" >&2
-      exit 2
-    fi
-    if [[ -n "$conflicts" ]]; then
-      echo "formation: refusing registration: id or pane already registered ($conflicts); inspect/reap it, or use an approved registry reset for stale rows from a dead tmux server" >&2
-      exit 2
-    fi
+    flock -x 202 || exit 2
+    registry_check_available "$worker_id" "$pane" || exit 2
+    local parent_row parent_locked registry_size
 
     if [[ -n "$parent_id" ]]; then
       parent_row="$(jq -c --arg id "$parent_id" 'select(.id == $id)' \
@@ -1273,6 +1398,7 @@ cmd_spawn() {
   if registry_get "$name" | grep -q .; then
     echo "worker already exists: $name" >&2; exit 2
   fi
+  (flock -s 202 && registry_check_remote_id "$name") 202>"$REGISTRY_LOCK" || return 2
 
   local parent_id parent_pane parent_pane_candidate guard_path
   parent_pane_candidate="${TMUX_PANE:-}"
@@ -1332,6 +1458,12 @@ cmd_spawn() {
   # (identity_owner.sh:400) fire instead. harness#280.
   tmux set-option -p -t "$pane_id" @harness_chassis "$cli" >/dev/null
   tmux set-option -p -t "$pane_id" @formation_identity_locked "$name" >/dev/null
+  # remote-register checks live locks. Wait for any registration that checked
+  # this pane before the lock was set, before launching even the first CLI.
+  if ! (flock -s 202 && registry_check_available "$name" "$pane_id") 202>"$REGISTRY_LOCK"; then
+    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    return 2
+  fi
   tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
   tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
   tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
@@ -1402,6 +1534,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # leaving the worker idle with no task. Fall through and submit anyway after
     # the timeout so a glyph change never hangs the spawn.
     local ki
+    # shellcheck disable=SC2034 # Only the retry count matters.
     for ki in $(seq 1 30); do
       sleep 1
       if tmux capture-pane -p -t "$pane_id" | grep -q '│ >'; then
@@ -2399,9 +2532,9 @@ cmd_report() {
 
 cmd_done() {
   local text
-  message_body done text 0 "$@" || return $?
+  message_body "done" text 0 "$@" || return $?
   [[ -n "$text" ]] || return 0
-  require_worker_parent done || return $?
+  require_worker_parent "done" || return $?
   local from; from="$(self_id)"
   local to="$FORMATION_PARENT"
   local msg="[DONE] $text"
@@ -2519,6 +2652,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   case "$cmd" in
     spawn)  cmd_spawn  "$@" ;;
     register) cmd_register "$@" ;;
+    remote-register) cmd_remote_register "$@" ;;
+    remote-close) cmd_remote_close "$@" ;;
     msg)    cmd_msg    "$@" ;;
     status) cmd_status "$@" ;;
     registry-check) cmd_registry_check "$@" ;;

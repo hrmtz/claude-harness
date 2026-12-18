@@ -68,6 +68,9 @@ def main() -> int:
             "treat this as documentation drift."
         )
 
+    # Early execs bypass the case statement to avoid initializing local state.
+    verbs.update(re.findall(r'^\s*exec "\$SCRIPT_DIR/formation-([a-z0-9_-]+)" "\$@"$',
+                            bin_text, re.M))
     undocumented = sorted(v for v in verbs if not is_documented(v, skill_text))
     if undocumented:
         print(f"DRIFT: bin/formation dispatches {sorted(verbs)}; "

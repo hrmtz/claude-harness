@@ -10,8 +10,8 @@ new agent that reads the whole log loads every past cluster's context (the
 2026-07-08 anagram-CVE safeguard-contamination incident), plus a growing leak and
 jq-breakage surface.
 
-Keeps: entries whose ts is within --keep-days, PLUS the last --keep-tail physical
-lines (a margin for active relays and undated fragments). Drops the rest.
+Keeps entries within --keep-days, the last --keep-tail physical lines and
+at least 24 hours of rows with msg_id for remote retries.
 
 SAFETY
 - Relay-gated (conservative): active relays track a sequence high-water and can
@@ -50,13 +50,8 @@ def relay_active() -> bool:
         return True
 
 
-def parse_ts(line: str):
-    try:
-        d = json.loads(line)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    t = d.get("ts") if isinstance(d, dict) else None
-    if not t:
+def parse_ts(t):
+    if not isinstance(t, str):
         return None
     try:
         parsed = dt.datetime.fromisoformat(t.replace("Z", "+00:00"))
@@ -73,15 +68,27 @@ def trim_locked(a: argparse.Namespace) -> int:
     with open(MAILBOX, encoding="utf-8", errors="replace") as fh:
         lines = fh.readlines()
     n = len(lines)
-    cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=a.keep_days)
+    now = dt.datetime.now(dt.timezone.utc)
+    cutoff = now - dt.timedelta(days=a.keep_days)
+    replay_cutoff = now - dt.timedelta(hours=24)
     tail_start = max(0, n - a.keep_tail)
 
+    high_water = 0
     kept, dropped = [], []
     for i, line in enumerate(lines):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            row = {}
+        if not isinstance(row, dict):
+            row = {}
+        seq = row.get("seq")
+        if type(seq) is int or (isinstance(seq, float) and seq.is_integer()):
+            high_water = max(high_water, int(seq))
         keep = i >= tail_start          # tail margin (relays / undated fragments)
         if not keep:
-            ts = parse_ts(line)
-            keep = (ts is not None and ts >= cutoff)
+            ts = parse_ts(row.get("ts"))
+            keep = ts is not None and (ts >= cutoff or ("msg_id" in row and ts >= replay_cutoff))
         (kept if keep else dropped).append(line)
 
     if not dropped:
@@ -105,6 +112,21 @@ def trim_locked(a: argparse.Namespace) -> int:
     except OSError as e:
         print(f"mailbox-retention: snapshot failed ({e}); aborting without trimming")
         return 2
+
+    # A writer may have died after appending but before updating the counter.
+    # Preserve that seq before removing the last evidence of it from the log.
+    state = MAILBOX + ".seq"
+    if os.path.lexists(state):
+        if not os.path.isfile(state):
+            raise OSError("seq state is not a regular file")
+        with open(state, "rb") as fh:
+            value = fh.read().rstrip(b"\n")
+        if not value.isdigit():
+            raise OSError("invalid seq state")
+        high_water = max(high_water, int(value))
+    with open(state + ".tmp", "w", encoding="ascii") as fh:
+        fh.write(f"{high_water}\n")
+    os.replace(state + ".tmp", state)
 
     tmp = MAILBOX + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
