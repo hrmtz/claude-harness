@@ -75,8 +75,8 @@ registry_init() {
   touch "$REGISTRY"
 }
 
-# Spawn must reject unsupported sandbox requests before touching the registry.
-if [[ "${BASH_SOURCE[0]}" != "$0" || "${1:-}" != spawn ]]; then
+# Spawn validates before mutation. Account setup never needs the registry.
+if [[ "${BASH_SOURCE[0]}" != "$0" || ( "${1:-}" != spawn && "${1:-}" != claude-account ) ]]; then
   registry_init
 fi
 
@@ -110,7 +110,7 @@ registry_row_json() {
          --arg task "$task" --arg goal "$goal" --arg exclusive "$exclusive_input" \
          --arg parent_id "$parent_id" --arg parent_pane "$parent_pane" \
          --arg relay_state "$relay_state" --arg relay_reason "$relay_reason" \
-         --arg model_family "${14:-}" \
+         --arg model_family "${14:-}" --arg account "${15:-}" \
     '{id: $id, pane_id: $pane, session_name: $sess,
       briefing: $brief, spawned: $ts,
       session_id: (if $sid == "" then null else $sid end), cli: $cli,
@@ -128,7 +128,8 @@ registry_row_json() {
       relay_state: $relay_state, relay_pid: null,
       relay_reason: (if $relay_reason == "" then null else $relay_reason end),
       relay_log: null, relay_updated: $ts}
-    + (if $model_family == "" then {} else {model_family: $model_family} end)'
+    + (if $model_family == "" then {} else {model_family: $model_family} end)
+    + (if $account == "" then {} else {account: $account} end)'
 }
 
 # Call under registry.lock. Only a missing remote registry means no reservations.
@@ -569,15 +570,20 @@ extract_goal() {
 # Badge is non-destructive: it never touches the TUI prompt buffer.
 FORMATION_BORDER_FORMAT='#{?#{||:#{@formation_identity_locked},#{@formation_id}},#{?#{==:#{@formation_cli},codex},#[fg=colour208],#{?#{==:#{@formation_cli},kimi},#[fg=colour135],#{?#{==:#{@formation_cli},grok},#[fg=colour48],#{?#{==:#{@formation_cli},agy},#[fg=colour51],#[fg=colour39]}}}}#[bold] #{?#{@formation_identity_locked},#{@formation_identity_locked},#{@formation_id}} #[nobold]#{?#{==:#{@formation_bypass},0},#[fg=colour81]🔒sandbox #[fg=default],}#[fg=colour245]· #{@formation_task}#{?#{@formation_status}, — #{@formation_status},}#{?#{@formation_mail_pending}, #[fg=colour220]✉mail#{@formation_mail_pending}#[default],} #[default],#{pane_title}}'
 
-# Install the red-accent theme for bypass claude workers into ~/.claude/themes
+# Install the red-accent theme in the selected Claude config directory
 # (idempotent copy from the plugin). Returns 1 (skip theme injection) when the
 # plugin copy is missing so a broken install degrades to the default accent
 # instead of a claude launch error.
 install_bypass_theme() {
   local src="$SCRIPT_DIR/../themes/formation-bypass.json"
-  local dst_dir="$HOME/.claude/themes"
+  local dst_dir="${1:-$HOME/.claude}/themes"
   [[ -f "$src" ]] || return 1
-  mkdir -p "$dst_dir"
+  # The first bypass launch can create themes after account init.
+  if [[ -n "${1:-}" && ! -e "$dst_dir" ]]; then
+    mkdir -p "$HOME/.claude/themes" || return 1
+    ln -s "$HOME/.claude/themes" "$1/" 2>/dev/null || [[ -d "$dst_dir" ]] || return 1
+  fi
+  mkdir -p "$dst_dir" || return 1
   [[ -f "$dst_dir/formation-bypass.json" ]] || cp "$src" "$dst_dir/formation-bypass.json"
 }
 
@@ -604,7 +610,7 @@ Parent (lead) commands:
                                           checkout divergence, and Formation worker state.
                                           Use --json for stable machine-readable output.
   formation spawn [--cli claude|codex|kimi|grok|agy] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator]
-                  [--exclusive-input] [--memory-mib <MiB>]
+                  [--account <label>] [--exclusive-input] [--memory-mib <MiB>]
                   [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]
                                           Create new window (default; isolates worker SessionStart
                                           rename-window from parent pane) or split current window (--split)
@@ -637,10 +643,15 @@ Parent (lead) commands:
                                           agy refuses --sandbox (exit 2) until tmux and mailbox
                                           access in that mode are verified.
                                           A one-line stderr notice states the chosen mode and why.
-                                          --orchestrator (claude, no explicit --model): capacity-oracle
-                                            picks the tier (opus vs fable) by live headroom — fable only
-                                            for a heavy orchestration with ample quota. Fail-open to the
-                                            default tier if the oracle is absent.
+                                          --account (Claude only) overrides the fixed orchestrator
+                                          or worker role in ~/.config/harness/claude_accounts.json.
+                                          --orchestrator (Claude, no explicit --model) requires
+                                          capacity-oracle admission for opus or fable.
+  formation claude-account init <label> <config_dir> [--role orchestrator|worker]
+                                          Link the shared harness and register a separate Claude login.
+  formation claude-account sync-mcp <label>
+                                          Copy only user-scope mcpServers after manual login.
+  formation claude-account list           Show labels, directories, login markers and roles.
   formation register --cli claude|codex|kimi|grok|agy [--task <label>] [--goal <text>] <id>
                                           Register the current pre-existing tmux pane.
                                           Requires $TMUX_PANE to agree with process
@@ -671,8 +682,9 @@ Parent (lead) commands:
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
-  formation pick-reviewer [--author claude|codex|kimi|grok|agy] [--count N] [--json]
-                                          Pick another family by live quota, one CLI per line.
+  formation pick-reviewer [--author claude|claude@<label>|codex|kimi|grok|agy] [--count N] [--json]
+                                          Pick another family by live quota, one provider per line.
+                                          claude@<label> means --cli claude --account <label>.
                                           Defaults to the caller's registered model family or CLI.
                                           Warns on low quota or static fallback.
   formation review-request <reviewer_id> <subject>
@@ -1314,6 +1326,10 @@ print("|".join((
   return 4
 }
 
+cmd_claude_account() {
+  python3 -I "$LIB_DIR/claude_accounts.py" "$@"
+}
+
 cmd_spawn() {
   # placement default = new-window (= 2026-05-25 ember-tanuki incident: split-window
   # で worker の SessionStart hook が tmux rename-window 走らせると parent pane の
@@ -1322,14 +1338,19 @@ cmd_spawn() {
   # sandboxed request to a full-authority launch (#370, #378).
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
   local memory_mib=8192 sandbox_requested=0 model_family=""
+  local account="" claude_dir="" claude_env=""
   while [[ $# -gt 0 ]]; do
     # A missing value must not consume the user's next flag, especially --sandbox.
-    if [[ "$1" =~ ^--(cli|model|effort|task)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
+    if [[ "$1" =~ ^--(cli|model|effort|task|account)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
       echo "formation: $1 requires a value" >&2
       return 2
     fi
     case "$1" in
       --cli)            cli="$2";   shift 2 ;;
+      --account|--account=*)
+        if [[ "$1" == --account ]]; then shift; account="$1"; else account="${1#*=}"; fi
+        [[ -n "$account" ]] || { echo "formation: --account requires a label" >&2; return 2; }
+        shift ;;
       --model)          model="$2"; shift 2 ;;
       --effort)         effort="$2"; shift 2 ;;
       --task)           task="$2";  shift 2 ;;
@@ -1349,7 +1370,23 @@ cmd_spawn() {
     esac
   done
   [[ "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]] || { echo "unknown --cli: $cli (claude|codex|kimi|grok|agy)" >&2; exit 2; }
-  [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
+  [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
+
+  if [[ "$cli" == claude ]]; then
+    local role=worker selection
+    [[ -z "$orchestrator" ]] || role=orchestrator
+    selection="$(cmd_claude_account --resolve "$role" "$account")" || return 2
+    if [[ -n "$selection" ]]; then
+      account="${selection%%:*}"
+      claude_dir="${selection#*:}"
+      # The tmux server or pane shell may carry another account's directory.
+      claude_env="-u CLAUDE_CONFIG_DIR "
+      [[ -z "$claude_dir" ]] || printf -v claude_env 'CLAUDE_CONFIG_DIR=%q ' "$claude_dir"
+    fi
+  elif [[ -n "$account" ]]; then
+    echo "formation: --account requires --cli claude" >&2
+    return 2
+  fi
 
   if [[ "$cli" == "codex" && "$sandbox_requested" == 1 ]]; then
     echo "formation: --sandbox is unsupported for --cli codex. workspace-write blocks access to the tmux socket needed for pane identity. formation report and done would exit 8. No worker started." >&2
@@ -1608,7 +1645,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     local settings_json goal_prompt
     settings_json="$(jq -cn --arg cmd "$SCRIPT_DIR/formation-statusline" \
       '{statusLine:{type:"command",command:$cmd}}')"
-    if [[ "$bypass" == "1" ]] && install_bypass_theme; then
+    if [[ "$bypass" == "1" ]] && install_bypass_theme "$claude_dir"; then
       settings_json="$(echo "$settings_json" | jq -c '. + {theme:"formation-bypass"}')"
     fi
     goal_prompt="Session goal: $goal — if you notice your work drifting from this goal, stop and realign, or surface the conflict via 'formation ask'."
@@ -1616,7 +1653,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # explicit native environment override remains the user's authority.
     local compact_window="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-1000000}"
     echo "formation: native auto-compact window=$compact_window tokens (subject to model capacity and native auto-compact setting)." >&2
-    tmux send-keys -t "$pane_id" "env CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
+    tmux send-keys -t "$pane_id" "env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
 
     # Wait for claude prompt. Poll up to 30s.
     local i
@@ -1632,7 +1669,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   fi
 
   if ! registry_add_unique "$name" "$pane_id" "$session_name" "$briefing" "$spawn_id" "$cli" \
-       "$task_label" "$goal" "$exclusive_input" "$parent_id" "$parent_pane" STARTING "" "$model_family"; then
+       "$task_label" "$goal" "$exclusive_input" "$parent_id" "$parent_pane" STARTING "" "$model_family" "$account"; then
     # The other spawn owns the name; this pane would be a second worker with
     # the same identity, which the identity gate refuses anyway.
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
@@ -1784,15 +1821,27 @@ cmd_pick_reviewer() {
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 
 families = {"claude": "anthropic", "codex": "openai", "kimi": "moonshot", "grok": "xai", "agy": "google"}
+
+def provider_cli(provider):
+    return "claude" if re.fullmatch(r"claude@[a-z0-9-]{1,32}", provider) else provider
+
+def spawn_hint(provider):
+    if provider.startswith("claude@"):
+        label = provider.split("@")[1]
+        separator = "=" if label.startswith("--") else " "
+        print(f"formation spawn --cli claude --account{separator}{label} <briefing.md> [name]", file=sys.stderr)
+
 registration = json.loads(sys.argv[1] or "{}")
 registered = str(registration.get("cli") or "")
 parser = argparse.ArgumentParser(prog="formation pick-reviewer", allow_abbrev=False)
-parser.add_argument("--author", choices=families, default=registered, required=registered not in families)
+parser.add_argument("--author", type=provider_cli, choices=families, default=registered,
+                    required=registered not in families, metavar="CLI|claude@LABEL")
 parser.add_argument("--count", type=int, metavar="N")
 parser.add_argument("--json", action="store_true")
 args = parser.parse_args(sys.argv[2:])
@@ -1810,6 +1859,7 @@ if args.count is not None:
 
 def warn_and_pick(cli, warning, reason):
     print(f"formation: pick-reviewer: {warning}", file=sys.stderr)
+    spawn_hint(cli)
     if args.json:
         print(json.dumps({"author": author, "author_family": families[author],
                           "pick": [cli], "reason_code": reason}))
@@ -1852,17 +1902,23 @@ if (not isinstance(data, dict) or data.get("author", author) != author or
         not isinstance(data.get("candidates", []), list)):
     fallback("invalid response")
 
-others = {cli for cli, family in families.items() if family != families[author]}
+def cross_family(provider):
+    if not isinstance(provider, str):
+        return False
+    family = families.get(provider_cli(provider))
+    return family is not None and family != families[author] and provider not in mismatched
+
+mismatched = set()
 rows = [row for row in data.get("candidates", []) if isinstance(row, dict)]
 for row in rows:
     cli = row.get("provider")
-    if isinstance(cli, str) and cli in others and row.get("family", families[cli]) != families[cli]:
-        others.remove(cli)
+    if cross_family(cli) and "family" in row and row["family"] != families[provider_cli(cli)]:
+        mismatched.add(cli)
 
 if oracle.returncode == 3:
     # Ignore eligibility here, but never rank missing measurements as spare quota.
-    measured = [row for row in rows if isinstance(row.get("provider"), str)
-                and row["provider"] in others and type(row.get("headroom")) in (int, float)
+    measured = [row for row in rows if cross_family(row.get("provider"))
+                and type(row.get("headroom")) in (int, float)
                 and 0 <= row["headroom"] <= 1]
     if not measured:
         fallback("no measured cross-family candidate")
@@ -1874,8 +1930,10 @@ if oracle.returncode == 3:
 
 pick = data.get("pick")
 if (not isinstance(pick, list) or not 1 <= len(pick) <= (args.count or 1) or
-        not all(isinstance(cli, str) and cli in others for cli in pick) or len(set(pick)) != len(pick)):
+        not all(map(cross_family, pick)) or len(set(pick)) != len(pick)):
     fallback("invalid pick")
+for provider in pick:
+    spawn_hint(provider)
 if args.json:
     sys.stdout.buffer.write(raw)
 else:
@@ -2187,11 +2245,12 @@ cmd_status() {
     echo "(no workers)"; return
   fi
   while IFS= read -r row; do
-    local id pane cli task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
+    local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
     local relay parent_id parent_pane parent_route approval sid
     id="$(echo "$row" | jq -r '.id')"
     pane="$(echo "$row" | jq -r '.pane_id // empty')"
     cli="$(echo "$row" | jq -r '.cli // "claude"')"
+    account="$(echo "$row" | jq -r '.account // empty')"
     task="$(echo "$row" | jq -r '.task // "-"')"
     spawned="$(echo "$row" | jq -r '.spawned // empty')"
     relay="$(relay_effective_state "$id" "$row")"
@@ -2251,7 +2310,7 @@ cmd_status() {
     fi
     last="${last:-(pane closed)}"
     printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s %s\n' \
-      "$id" "$pane" "[$cli]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
+      "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
   done < "$REGISTRY"
 }
 
@@ -2706,6 +2765,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   cmd="${1:-help}"; shift || true
   case "$cmd" in
     spawn)  cmd_spawn  "$@" ;;
+    claude-account) cmd_claude_account "$@" ;;
     register) cmd_register "$@" ;;
     remote-register) cmd_remote_register "$@" ;;
     remote-close) cmd_remote_close "$@" ;;

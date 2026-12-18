@@ -1,0 +1,163 @@
+"""Offline CLI tests. All account data and launch probes live under a temporary HOME."""
+
+import json
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+
+
+BIN = Path(__file__).resolve().parents[1] / "bin/formation"
+
+
+class ClaudeAccounts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.primary = self.home / ".claude"
+        self.primary.mkdir()
+        self.second = self.home / "Claude b"
+        self.config = self.home / ".config/harness/claude_accounts.json"
+        self.env = {"HOME": tmp.name, "PATH": f"{tmp.name}:/usr/bin:/bin", "LANG": "C.UTF-8"}
+        for tool in ("tmux", "capacity-oracle", "codex-cache-safe"):
+            stub = self.home / tool
+            stub.write_text('#!/bin/bash\ntouch "$HOME/attempted"\nexit 99\n')
+            stub.chmod(0o700)
+
+    def cli(self, *args, rc=0):
+        result = subprocess.run([BIN, *args], env=self.env, cwd=self.home,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, rc)
+        if rc:
+            self.assertTrue(result.stderr)
+        return result.stdout, result.stderr
+
+    def setup_account(self, *args):
+        return self.cli("claude-account", "init", "acct-b", self.second, *args)
+
+    def test_init_list_repeat_and_update(self):
+        shared = ("projects", "plugins", "hooks", "skills", "settings.json", "CLAUDE.md", ".other")
+        private = (".credentials.json", ".claude.json", "policy-limits.json.signature.json",
+                   "remote-settings.json.synced-at", "daemon", "daemon.log", "session-env",
+                   "shell-snapshots", "sessions", "backups", "telemetry")
+        for name in shared + private:
+            path = self.primary / name
+            if name in ("projects", "plugins", "hooks", "skills", "daemon", "session-env"):
+                path.mkdir()
+            else:
+                path.touch()
+        out, _ = self.setup_account("--role", "worker")
+        self.assertIn("CLAUDE_CONFIG_DIR=", out)
+        self.assertIn("/login", out)
+        self.assertIn("sync-mcp acct-b", out)
+        self.assertEqual(stat.S_IMODE(self.second.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.assertEqual({p.name for p in self.second.iterdir()}, set(shared))
+        for name in shared:
+            link = self.second / name
+            self.assertTrue(link.is_symlink() and link.samefile(self.primary / name))
+        out, _ = self.cli("claude-account", "list")
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        marker = self.second / ".credentials.json"
+        marker.touch(mode=0)
+        (self.primary / "new").touch()
+        before = self.config.stat()
+        self.setup_account()
+        self.assertEqual(self.config.stat().st_ino, before.st_ino)
+        self.assertTrue((self.second / "new").is_symlink())
+        self.assertFalse(marker.is_symlink())
+        out, _ = self.cli("claude-account", "list")
+        self.assertIn(f"acct-b\t{self.second}\tyes\tworker", out)
+        updated = self.home / "updated"
+        self.cli("claude-account", "init", "acct-b", updated)
+        self.assertEqual(json.loads(self.config.read_text()), {
+            "accounts": [{"label": "acct-b", "config_dir": str(updated)}],
+            "roles": {"worker": "acct-b"},
+        })
+        self.assertTrue(marker.exists())
+
+    def test_init_preflights_before_writing(self):
+        (self.primary / "hooks").mkdir()
+        (self.primary / "settings.json").touch()
+        self.second.mkdir()
+        conflict = self.second / "settings.json"
+        conflict.write_text("keep")
+        alias = self.home / "alias"
+        alias.symlink_to(self.primary)
+        for path in (self.primary, alias, self.primary / "nested", self.home, self.second, "relative"):
+            with self.subTest(path=path):
+                self.cli("claude-account", "init", "acct-b", path, rc=2)
+        self.assertEqual(conflict.read_text(), "keep")
+        self.assertFalse((self.second / "hooks").is_symlink())
+        self.assertFalse(self.config.exists())
+
+    def test_private_state_and_role_preservation(self):
+        self.setup_account("--role", "worker")
+        self.setup_account("--role", "orchestrator")
+        self.cli("claude-account", "init", "acct-a", self.home / "other", "--role", "worker")
+        self.assertEqual(json.loads(self.config.read_text())["roles"],
+                         {"orchestrator": "acct-b", "worker": "acct-a"})
+        (self.second / ".credentials.json").symlink_to(self.primary / ".credentials.json")
+        self.cli("claude-account", "init", "acct-b", self.second, rc=2)
+        self.assertIn("\tno\torchestrator", self.cli("claude-account", "list")[0])
+
+    def test_sync_only_user_servers_and_never_echo_values(self):
+        self.setup_account()
+        source = self.home / ".claude.json"
+        dest = self.second / ".claude.json"
+        servers = {"local": {"command": "true"}}
+        source.write_text(json.dumps({"mcpServers": servers, "projects": {}, "other": 1}))
+        dest.write_text(json.dumps({"mcpServers": {"old": {}}, "other": 2}))
+        for _ in range(2):
+            self.assertEqual(self.cli("claude-account", "sync-mcp", "acct-b"), ("", ""))
+            self.assertTrue(json.loads(dest.read_text()) == {"mcpServers": servers, "other": 2})
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
+        for raw in ("{}", '{"mcpServers":[]}', '{"mcpServers": invalid}'):
+            source.write_text(raw)
+            self.cli("claude-account", "sync-mcp", "acct-b", rc=2)
+            self.assertTrue(json.loads(dest.read_text()) == {"mcpServers": servers, "other": 2})
+        source.write_text('{"mcpServers":{}}')
+        dest.unlink()
+        dest.symlink_to(source)
+        self.cli("claude-account", "sync-mcp", "acct-b", rc=2)
+        self.assertTrue(dest.is_symlink())
+        dest.unlink()
+        dest.write_text("invalid")
+        self.cli("claude-account", "sync-mcp", "acct-b", rc=2)
+        self.assertTrue(dest.read_text() == "invalid")
+
+    def test_spawn_refuses_before_preflight_or_registry(self):
+        def refused(*flags):
+            self.cli("spawn", *flags, "brief.md", "test", rc=2)
+            self.assertFalse((self.home / "attempted").exists())
+            self.assertFalse((self.home / ".formation/formation/registry.jsonl").exists())
+
+        refused("--account", "acct-b")
+        self.setup_account("--role", "orchestrator")
+        refused("--cli", "codex", "--account", "acct-b")
+        refused("--account", "--sandbox")
+        refused("--account", "")
+        refused("--account", "unknown")
+        refused("--account", "invalid.label")
+        refused("--account", "a" * 33)
+        refused("--orchestrator")  # Missing login must precede quota admission.
+        (self.primary / ".credentials.json").touch()
+        (self.second / ".credentials.json").symlink_to(self.primary / ".credentials.json")
+        refused("--account", "acct-b")
+        self.second.rename(self.home / "moved")
+        refused("--account", "acct-b")
+        for raw in ("{", '{"accounts":[],"roles":{"worker":"unknown"}}',
+                    '{"accounts":[{"label":"BAD","config_dir":"/a"}]}',
+                    '{"accounts":[{"label":"acct-a","config_dir":"relative"}]}',
+                    '{"accounts":[],"roles":{},"roles":{}}',
+                    '{"accounts":[{"label":"a","config_dir":"/a"},{"label":"a","config_dir":"/b"}]}'):
+            self.config.write_text(raw)
+            refused()
+            self.cli("claude-account", "init", "acct-b", self.second, rc=2)
+            self.assertFalse(self.second.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

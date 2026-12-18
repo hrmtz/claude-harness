@@ -74,7 +74,8 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 
 ```bash
 formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy] \
-  [--model <model>] [--effort <level>] [--orchestrator] [--exclusive-input] [--task <label>] \
+  [--model <model>] [--effort <level>] [--orchestrator] [--account <label>] \
+  [--exclusive-input] [--task <label>] \
   [--memory-mib <MiB>] <path/to/briefing.md> [worker_name]
 ```
 
@@ -86,6 +87,30 @@ address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
 These limits apply to all CLIs, including split panes. Existing
 or manually registered panes keep their original limits.
+
+#### Fixed Claude accounts
+
+With `~/.config/harness/claude_accounts.json`, Claude uses `--account <label>`
+first, then the `orchestrator` role for `--orchestrator` or `worker` otherwise.
+An unassigned role uses the default `~/.claude`. A missing file preserves
+the usual single-account launch. Quota never switches a pane's account.
+An unknown label, missing directory, missing login marker or `--account`
+on another CLI exits 2 before launch. `formation status` shows the selected
+label as `[claude@acct-b]`.
+
+Register the existing default login in the JSON file first for capacity
+reporting. The [setup guide](../../../../docs/claude_accounts.md) includes
+the initial file and the list of shared and private entries.
+
+```bash
+formation claude-account init acct-b "$HOME/.claude-acct-b" --role worker
+# The owner runs the printed Claude command, uses /login, then exits Claude.
+formation claude-account sync-mcp acct-b
+formation claude-account list
+formation spawn --cli claude --account acct-b brief.md builder
+```
+
+The accounts share projects, transcripts, memory, hooks, settings and plugins.
 
 #### Registering a pre-existing pane
 
@@ -211,7 +236,11 @@ with `--author agy`. Gemini maps to `agy`, Claude to `claude` and GPT to
 `--author` selects that provider. Older and manually registered agy rows
 without this field default to Gemini. For an unrecognized model the picker
 requires an explicit provider, such as `--author claude` for a Claude model.
-`--count N` requests up to N reviewers, one CLI per line. `--json` preserves
+`--author claude@acct-a` uses the Claude family. All Claude accounts are
+Anthropic, including Claude models running under agy. For a pick such as
+`claude@acct-b`, follow the hint on stderr and run
+`formation spawn --cli claude --account acct-b review.md reviewer`.
+`--count N` requests up to N reviewers, one provider per line. `--json` preserves
 successful oracle output and reports the actual choice in `pick` on fallback.
 If no reviewer clears the quota floor, Formation warns with `used_percent`
 and chooses the other family with the most measured headroom. If measurements
@@ -587,8 +616,9 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   Use `formation status`, whose sticky ASK row remains caller-independent and
   shows both `request=` and the stored `parent=` id. Do not treat `lead` as a
   wildcard.
-- Before spawning a reviewer for your own work, run `formation pick-reviewer`
-  and use the returned CLI with `formation spawn --cli`.
+- Before spawning a reviewer for your own work, run `formation pick-reviewer`.
+  Use `--cli claude --account <label>` for `claude@<label>` and
+  `--cli <provider>` for the other results.
   Send the assignment to the worker id with
   `formation review-request <reviewer-id> "<subject>"`. The reviewer must
   answer with `formation verdict <review-id> <PASS|BLOCK> "<summary>"`.

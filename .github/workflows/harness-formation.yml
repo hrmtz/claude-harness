@@ -293,7 +293,9 @@ jobs:
       - name: Test isolated hook installation
         run: bash plugins/harness-formation/tests/test_formation_suggest.sh
       - name: Test Formation hardening
-        run: bash plugins/harness-formation/tests/test_formation_hardening.sh
+        run: |
+          bash plugins/harness-formation/tests/test_formation_hardening.sh
+          python3 plugins/harness-formation/tests/test_claude_accounts.py
       - name: Test bounded Codex preflight and mailbox delivery with local fixtures
         run: |
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
