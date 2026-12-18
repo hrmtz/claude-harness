@@ -78,7 +78,7 @@ REGISTRY="${FORMATION_REGISTRY:-$FORMATION_HOME/formation/registry.jsonl}"
 # tmux. The gate reads the canonical registry, not $REGISTRY.
 mailbox_require_identity || exit $?
 if [[ -n "$MAILBOX_CALLER_WORKER" && -n "$FROM" && "$FROM" != "$MAILBOX_CALLER_WORKER" ]]; then
-  echo "mailbox-send: REFUSED (exit 8): --from $FROM from pane $MAILBOX_CALLER_PANE, which is locked to $MAILBOX_CALLER_WORKER. A locked pane sends as itself; to send as another id run this from a plain shell pane without an identity lock, or outside tmux." >&2
+  echo "mailbox-send: REFUSED (exit 8): --from $FROM from pane $MAILBOX_CALLER_PANE, which is locked to $MAILBOX_CALLER_WORKER. A locked pane sends as itself; to send as another id run this from a plain shell pane without an identity lock, or from a terminal outside tmux (dropping \$TMUX inside a pane does not count)." >&2
   exit 8
 fi
 [[ -n "$MAILBOX_CALLER_PANE" ]] && TMUX_PANE="$MAILBOX_CALLER_PANE"

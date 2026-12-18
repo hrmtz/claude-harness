@@ -6,6 +6,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -r "$work"' EXIT
 export HOME="$work" FORMATION_HOME="$work/form" FORMATION_TEST_FIXTURE=1
+# The driver runs outside any fixture pane (#400: declare it, TMUX unset alone
+# is not an operator when the suite itself runs inside a tmux pane).
+export FORMATION_TEST_OPERATOR=1
 export FORMATION_SELF=fixture-lead TMUX_TMPDIR="$work" PATH="$work:$PATH"
 unset TMUX TMUX_PANE
 source "$HERE/../bin/formation"

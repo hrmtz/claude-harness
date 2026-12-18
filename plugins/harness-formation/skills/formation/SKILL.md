@@ -272,8 +272,18 @@ Do not rely on it to spread load; choose by the table above from the start.
     It is not a boundary against a worker that deliberately evades it; the
     mailbox is a plain file every worker can append to.
   - The gate has four outcomes, shown by `formation whoami` as `context=`:
-    - `operator`: `$TMUX` is unset (cron, a plain terminal). The environment
-      applies.
+    - `operator`: no tmux server is an ancestor of the shell (cron, a plain
+      terminal, a job reparented to init). The environment applies. `$TMUX`
+      unset is not taken at its word (#400): a worker ran
+      `env -i FORMATION_SELF=<parent> formation msg ...` after an exit-8
+      refusal and was served as an operator. With `$TMUX` unset the gate still
+      walks the ancestry; if it reaches a tmux server it recovers the socket
+      (the server's own listening sockets, so `-S` / `-L` servers too, else
+      the per-user socket directory, each checked against the server's pid)
+      and runs the normal pane proof, or refuses with exit 8 if no socket
+      answers. Like the rest of the pane proof (`ps -o sid`, associative
+      arrays) this needs Linux `/proc` and bash 4; the gate does not support
+      macOS.
     - `worker`: the caller's pane is proven and the registry has a row for
       that pane with the pane's lock. Identity, parent, parent pane and session
       id are all taken from that row; the environment's values are discarded
@@ -295,7 +305,9 @@ Do not rely on it to spread load; choose by the table above from the start.
     (`identity_note: "env-claimed:<claimed id>"`), and `mailbox-send --from
     <other>` is refused. Workers never prefix `FORMATION_SELF=` by hand.
     **The `FORMATION_SELF` recovery path works only from a pane without an
-    identity lock or outside tmux.**
+    identity lock or from a real terminal outside tmux.** A shell inside a
+    locked pane that drops `$TMUX` (`env -i`, `env -u TMUX`) is not outside
+    tmux (#400).
   - `pane` and `lead` are findings, never what is left over when a lookup
     fails. They need the registry to parse and to be a list of worker rows, no
     row for this pane and no spawn marker on the pane. In every context one id
@@ -329,10 +341,12 @@ Do not rely on it to spread load; choose by the table above from the start.
     `codex --no-daemon` before `formation register`.
   - **How the pane is proven.** From the process table: a pane counts when its
     own process is an ancestor of the caller. There is no controlling-terminal
-    fallback (#216's was removed). `$TMUX` unset means "not in tmux"; a shell
-    that lost `TMUX` inside a pane, or runs under a tmux server the variable
-    does not name, is not detected (deliberate or exotic, outside the threat
-    model). The proof runs once per command.
+    fallback (#216's was removed). A shell that dropped `$TMUX` inside a pane
+    is proven through the ancestor tmux server (#400). Not detected: a shell
+    under a tmux server the variable does not name, and a detached job whose
+    parent died so it was reparented to init with `$TMUX` dropped (it has no
+    tmux ancestor left and lands as an operator; deliberate, outside the
+    threat model). The proof runs once per command.
   - **What the session count shows, and what it does not.** A CLI that owns the
     pane gives a tool call at most one process session of its own; Codex's
     shared daemon adds its own sessions, so two or more foreign sessions
@@ -534,7 +548,8 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   tmux/server recovery changes the lead's fallback identity, the local
   operator can recover without weakening the gate:
   `FORMATION_SELF=<original-parent-id> formation ack <request-id> <summary>`.
-  Run this from a plain shell pane without an identity lock, or outside tmux.
+  Run this from a plain shell pane without an identity lock, or from a real
+  terminal outside tmux (dropping `$TMUX` inside a pane does not count, #400).
   In a pane with an identity lock (a worker, a registered lead, a hook-named
   lead) the claim is overridden with a warning and the ack is judged as that
   pane's own identity.

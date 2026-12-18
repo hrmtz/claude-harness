@@ -193,10 +193,15 @@ unset _MAILBOX_GATE_PASSED _MAILBOX_PROOF_PID
 # convenience for tests that run from a worker's pane, not isolation and not a
 # security control.
 # Prints the registry path; returns 1 when the environment points elsewhere.
-mailbox_identity_registry() {
-  local home="" canonical
+_mailbox_canonical_home() {
+  local home=""
   home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
-  canonical="$(realpath -m "${home:-$HOME}/.formation")"
+  realpath -m "${home:-$HOME}/.formation"
+}
+
+mailbox_identity_registry() {
+  local canonical
+  canonical="$(_mailbox_canonical_home)"
   if [[ "${FORMATION_TEST_FIXTURE:-}" == "1" && -n "${FORMATION_HOME:-}" ]]; then
     printf '%s\n' "${FORMATION_REGISTRY:-$FORMATION_HOME/formation/registry.jsonl}"
     return 0
@@ -215,9 +220,18 @@ mailbox_identity_registry() {
 # Returns 1, with MAILBOX_CALLER_PROOF_ERROR, when $TMUX is set and no pane
 # could be established (process table or tmux unreadable, no pane ancestor).
 #
-# $TMUX unset means "not in tmux": an operator's terminal or cron. A shell
-# that lost TMUX inside a pane is not detected; no accidental way to lose it
-# while keeping another worker's FORMATION_SELF is known.
+# $TMUX unset is not taken at its word (#400): a worker ran
+# 'env -i FORMATION_SELF=<parent> formation msg ...' after an exit-8 refusal
+# and was classified as an operator. With $TMUX unset the ancestry is still
+# walked; if a tmux server is an ancestor, its socket is recovered (the
+# server's own listening sockets from /proc/net/unix, else the per-user socket
+# directories, each checked against the server's pid) and the normal pane
+# proof runs. Only a
+# shell with no tmux server among its ancestors (cron, a plain terminal, a job
+# reparented to init) is an operator. A fixture's declared driver
+# (FORMATION_TEST_FIXTURE=1 + FORMATION_TEST_OPERATOR=1, with FORMATION_HOME
+# and FORMATION_MAILBOX away from the canonical home) keeps the old meaning so
+# tests can run from a worker's pane.
 # There is no controlling-terminal fallback (#216's was removed): a pane is
 # proven by ancestry or not at all.
 #
@@ -230,8 +244,9 @@ mailbox_identity_registry() {
 # only one session would pass. Formation's own Codex workers are started with
 # --no-daemon, which removes the shared server instead of relying on this.
 mailbox_prove_caller_pane() {
-  local pid="$$" guard=0 next sid line pane pane_pid dead index root_sid out
-  local -a chain_pid=() chain_sid=()
+  local pid="$$" guard=0 next sid comm line pane pane_pid dead index root_sid out
+  local server_pid="" sock
+  local -a chain_pid=() chain_sid=() chain_comm=()
   local -A pane_by_pid=() seen_sid=()
   if [[ -n "${_MAILBOX_PROOF_PID:-}" ]]; then
     [[ -z "$MAILBOX_CALLER_PROOF_ERROR" ]]
@@ -241,20 +256,66 @@ mailbox_prove_caller_pane() {
   MAILBOX_CALLER_SESSIONS=0
   MAILBOX_CALLER_PROOF_ERROR=""
   _MAILBOX_PROOF_PID=1
-  [[ -n "${TMUX:-}" ]] || return 0
 
   while [[ "$guard" -lt 64 && "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
-    read -r next sid < <(ps -o ppid=,sid= -p "$pid" 2>/dev/null) || true
+    read -r next sid comm < <(ps -o ppid=,sid=,comm= -p "$pid" 2>/dev/null) || true
     if [[ ! "${next:-}" =~ ^[0-9]+$ || ! "${sid:-}" =~ ^[0-9]+$ ]]; then
+      # Outside tmux (as far as $TMUX says) an unreadable table keeps the
+      # operator meaning; evading through it means breaking ps on purpose.
+      [[ -n "${TMUX:-}" ]] || return 0
       MAILBOX_CALLER_PROOF_ERROR="the process table could not be read for pid $pid"
       return 1
     fi
     chain_pid+=("$pid")
     chain_sid+=("$sid")
+    chain_comm+=("${comm:-}")
     pid="$next"
-    next="" sid=""
+    next="" sid="" comm=""
     guard=$((guard + 1))
   done
+
+  if [[ -z "${TMUX:-}" ]]; then
+    for index in "${!chain_pid[@]}"; do
+      [[ "${chain_comm[$index]}" =~ ^tmux(:\ server)?$ && "$index" -gt 0 ]] || continue
+      server_pid="${chain_pid[$index]}"
+      break
+    done
+    [[ -n "$server_pid" ]] || return 0
+    # Test-only: a fixture's declared driver, with no live state in reach.
+    if [[ "${FORMATION_TEST_FIXTURE:-}" == "1" && "${FORMATION_TEST_OPERATOR:-}" == "1" &&
+          -n "${FORMATION_HOME:-}" ]]; then
+      local canonical; canonical="$(_mailbox_canonical_home)"
+      if [[ "$(realpath -m "$FORMATION_HOME")" != "$canonical" &&
+            "$(realpath -m "${FORMATION_MAILBOX:-$FORMATION_HOME/mailbox/log.jsonl}")" != "$canonical/mailbox/log.jsonl" ]]; then
+        return 0
+      fi
+    fi
+    # The server's own listening sockets (any -S / -L / TMUX_TMPDIR), else the
+    # default socket dirs. Every candidate must answer with the ancestor
+    # server's pid.
+    local -a socks=()
+    local -A want=()
+    local _num _ref _proto _flags _type _st inode path
+    for sock in /proc/"$server_pid"/fd/*; do
+      sock="$(readlink "$sock" 2>/dev/null)" || continue
+      if [[ "$sock" =~ ^socket:\[([0-9]+)\]$ ]]; then want["${BASH_REMATCH[1]}"]=1; fi
+    done
+    # The last field keeps the rest of the line, spaces in the path included.
+    while read -r _num _ref _proto _flags _type _st inode path; do
+      if [[ -n "$path" && -n "${want[$inode]+x}" ]]; then socks+=("$path"); fi
+    done < <(cat /proc/net/unix 2>/dev/null)  # unreadable: no candidates, not an error
+    for sock in "${socks[@]}" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/* "/tmp/tmux-$(id -u)"/*; do
+      [[ -S "$sock" ]] || continue
+      if [[ "$(tmux -S "$sock" display-message -p '#{pid}' 2>/dev/null)" == "$server_pid" ]]; then
+        export TMUX="$sock,$server_pid,0"
+        break
+      fi
+    done
+    if [[ -z "${TMUX:-}" ]]; then
+      MAILBOX_CALLER_PROOF_ERROR="\$TMUX is unset but this shell descends from tmux server pid $server_pid, whose socket was not found; a shell inside a pane cannot act as an operator by dropping \$TMUX"
+      return 1
+    fi
+  fi
   if ! out="$(tmux list-panes -a -F '#{pane_id}|#{pane_pid}|#{pane_tty}|#{pane_dead}' 2>/dev/null)"; then
     MAILBOX_CALLER_PROOF_ERROR="the tmux server named by \$TMUX did not answer"
     return 1
@@ -288,7 +349,9 @@ _mailbox_refuse_identity() {
 # identity-consuming command, in that command's own shell.
 #
 # Outcomes (MAILBOX_CALLER_CONTEXT):
-#   operator  $TMUX is unset. The environment applies.
+#   operator  no tmux server is an ancestor of the shell (cron, a plain
+#             terminal). The environment applies. Dropping $TMUX inside a
+#             pane does not make an operator (#400).
 #   worker    the proven pane has a registry row with the pane's lock. Self,
 #             parent, parent pane and session id are all set from that row;
 #             the environment's values are discarded together. A
@@ -398,7 +461,7 @@ mailbox_guard_identity() {
   }
   MAILBOX_CALLER_WORKER="$locked"
   if [[ -n "$claimed" && "$claimed" != "$locked" ]]; then
-    echo "formation: warning: environment claims FORMATION_SELF=$claimed but this shell runs in pane $pane, locked to $locked; acting as $locked. To act as another id (operator recovery), run the command from a plain shell pane without an identity lock, or outside tmux." >&2
+    echo "formation: warning: environment claims FORMATION_SELF=$claimed but this shell runs in pane $pane, locked to $locked; acting as $locked. To act as another id (operator recovery), run the command from a plain shell pane without an identity lock, or from a terminal outside tmux (dropping \$TMUX inside a pane does not count)." >&2
     export MAILBOX_IDENTITY_NOTE="env-claimed:$claimed"
   fi
   export FORMATION_SELF="$locked"
