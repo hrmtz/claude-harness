@@ -522,6 +522,17 @@ for key in "" "$$:stale"; do
     check "the judge leaves ownership intact" "$key" "$(pane_get %nested @harness_owner_key)"
 done
 
+# agy has a spawn-time chassis and routing lock but no SessionStart owner key (#408).
+ln -s "$(command -v bash)" "$WORK/bin/agy"
+pane_reset %agy "@harness_chassis=agy" "@formation_identity_locked=fixture-wren" \
+    "window_name=agy-fixture-wren"
+R=$(FORMATION_SELF=fixture-wren "$WORK/bin/agy" -c '"$@"; exit $?' _ \
+    "$WORK/bin/hi-resolve" --apply %agy codex session-start)
+check "a nested Codex hook sees the live agy parent" "legacy-foreign-ancestor" "$(field "$R" 2)"
+check "the agy chassis survives" "agy" "$(pane_get %agy @harness_chassis)"
+check "the agy window survives" "agy-fixture-wren" "$(pane_get %agy window_name)"
+check "the agy routing lock survives" "fixture-wren" "$(pane_get %agy @formation_identity_locked)"
+
 pane_reset %legacy_gone "window_name=codex-old-name" "pane_title=codex-old-name"
 R=$(resolve %legacy_gone claude session-start)
 check "a legacy label whose owner has exited allows sequential reuse" "CLAIM" "$(field "$R" 1)"
@@ -530,6 +541,10 @@ pane_reset %legacy_shared "window_name=codex-old-name" "window_panes=3"
 R=$(resolve_apply %legacy_shared claude session-start)
 check "a legacy foreign label on a shared window is never taken" "REFUSE" "$(field "$R" 1)"
 check "and the window it does not own is untouched" "codex-old-name" "$(pane_get %legacy_shared window_name)"
+
+pane_reset %legacy_agy "window_name=agy-fixture" "window_panes=2"
+R=$(resolve %legacy_agy codex session-start)
+check "a shared agy window keeps its label" "legacy-shared-window" "$(field "$R" 2)"
 
 pane_reset %legacy_same "window_name=claude-old-name" "pane_title=claude-old-name"
 R=$(resolve %legacy_same claude session-start)

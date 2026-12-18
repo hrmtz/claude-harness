@@ -799,7 +799,10 @@ for tool in dirname readlink mkdir touch jq tail python3; do
   ln -s "$(command -v "$tool")" "$PICK_BIN/$tool"
 done
 printf '%s\n' '{"id":"writer","pane_id":"%1","cli":"kimi"}' \
-  '{"id":"gemini-writer","pane_id":"%2","cli":"agy"}' > "$PICK_HOME/formation/registry.jsonl"
+  '{"id":"gemini-writer","pane_id":"%2","cli":"agy"}' \
+  '{"id":"agy-claude","pane_id":"%3","cli":"agy","model_family":"anthropic"}' \
+  '{"id":"agy-gpt","pane_id":"%4","cli":"agy","model_family":"openai"}' \
+  '{"id":"agy-custom","pane_id":"%5","cli":"agy","model_family":"unknown"}' > "$PICK_HOME/formation/registry.jsonl"
 
 run_pick() {
   TMUX="" PATH="$PICK_BIN" FORMATION_HOME="$PICK_HOME" FORMATION_SELF="${PICK_SELF:-unknown}" \
@@ -821,9 +824,15 @@ expect_pick "missing oracle" codex 'formation: pick-reviewer: oracle unavailable
 expect_pick "missing oracle for agy" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author agy
 PICK_SELF=gemini-writer run_pick --json
 if [[ "$PICK_RC" == 0 ]] && jq -e '.author == "agy" and .author_family == "google" and .pick == ["codex"]' "$PICK_HOME/out" >/dev/null; then
-  ok "registered agy author uses Google family on fallback"
+  ok "legacy agy author uses Google family on fallback"
 else
   bad "registered agy author lost family or fallback"
+fi
+PICK_SELF=agy-gpt run_pick --json
+if [[ "$PICK_RC" == 0 ]] && jq -e '.author_family == "openai" and .pick == ["claude"]' "$PICK_HOME/out" >/dev/null; then
+  ok "GPT via agy cannot fall back to Codex"
+else
+  bad "GPT via agy used the wrong fallback family"
 fi
 
 cat > "$PICK_BIN/capacity-oracle" <<'ORACLE'
@@ -843,6 +852,14 @@ for args in '' '--author wrong' '--author' '--author claude --count 0' '--author
   fi
 done
 
+PICK_SELF=agy-custom run_pick
+if [[ "$PICK_RC" == 2 && ! -s "$PICK_HOME/out" && ! -e "$PICK_HOME/invocation" ]] &&
+   grep -q -- '--author' "$PICK_HOME/err"; then
+  ok "unknown agy model needs an explicit provider before querying the oracle"
+else
+  bad "unknown agy model was treated as a known family"
+fi
+
 export REVIEW_EXIT=0
 export REVIEW_JSON='{"author":"kimi", "author_family":"moonshot", "pick":["grok","codex"],
   "candidates":[{"provider":"grok","family":"xai"},{"provider":"codex","family":"openai"}],"reason_code":"REVIEWER_PICKED"}'
@@ -861,6 +878,20 @@ fi
 
 export REVIEW_JSON='{"author":"claude","pick":["grok"]}'
 PICK_SELF=writer expect_pick "explicit author overrides registry" grok '' --author claude
+PICK_SELF=agy-claude expect_pick "Claude via agy queries as Claude" grok '' --author agy
+if [[ "$(cat "$PICK_HOME/invocation")" == 'reviewer --author claude' ]]; then
+  ok "the oracle sees the model provider for an agy author"
+else
+  bad "unexpected agy oracle invocation"
+fi
+PICK_SELF=agy-gpt expect_pick "explicit different author still wins" grok '' --author claude
+PICK_SELF=agy-custom expect_pick "explicit provider resolves an unknown model" grok '' --author claude
+PICK_SELF=agy-claude REVIEW_JSON='{"pick":["claude"]}' \
+  expect_pick "Claude via agy rejects a Claude pick" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex'
+PICK_SELF=agy-gpt REVIEW_JSON='{"pick":["codex"]}' \
+  expect_pick "GPT via agy rejects a Codex pick" claude 'formation: pick-reviewer: oracle unavailable (*); static fallback claude' --author agy
+PICK_SELF=agy-claude REVIEW_EXIT=3 REVIEW_JSON='{"candidates":[{"provider":"claude","headroom":0.09},{"provider":"kimi","headroom":0.02}]}' \
+  expect_pick "low quota excludes the agy author's actual family" kimi 'formation: pick-reviewer: *kimi*'
 REVIEW_JSON='{"author":"agy","author_family":"google","pick":["kimi"]}' \
   expect_pick "agy author uses google" kimi '' --author agy
 REVIEW_JSON='{"author":"claude","pick":["agy","codex","grok"],"candidates":[{"provider":"agy","family":"google"}]}' \
