@@ -523,11 +523,20 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
 # ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
+_RAW_INPUT: str | None = None
+
+
+def raw_hook_input() -> str:
+    if _RAW_INPUT is not None:
+        return _RAW_INPUT
+    return os.environ.get("CREDENTIAL_SCRUB_RAW_INPUT", "")
+
+
 def emit_generic_context(message: str) -> None:
     from hook_compat import is_agy
 
     try:
-        payload = json.loads(os.environ.get("CREDENTIAL_SCRUB_RAW_INPUT", "{}"))
+        payload = json.loads(raw_hook_input() or "{}")
     except ValueError:
         payload = {}
     if is_agy(payload):
@@ -660,11 +669,25 @@ def extract_scan_corpus_from_raw_input(raw_input: str) -> str:
     return "\n".join(leaves)
 
 
+def _read_fd(fd: int) -> str:
+    with os.fdopen(fd, "rb") as stream:
+        return stream.read().decode("utf-8", errors="surrogateescape")
+
+
 def main() -> int:
-    tool_output = (sys.stdin.read() if sys.argv[1:] == ["--stdin"]
-                   else os.environ.get("CREDENTIAL_SCRUB_TOOL_OUTPUT", ""))
+    global _RAW_INPUT
+    if sys.argv[1:] == ["--fds"]:
+        # Hook payloads over the per-variable env limit (128 KiB on Linux) made the
+        # exec fail with E2BIG and the scan fail OPEN. fd 3 = raw hook input,
+        # fd 4 = lib.sh-extracted tool output; both are pipes, never files on disk.
+        _RAW_INPUT = _read_fd(3)
+        tool_output = _read_fd(4)
+    elif sys.argv[1:] == ["--stdin"]:
+        tool_output = sys.stdin.read()
+    else:
+        tool_output = os.environ.get("CREDENTIAL_SCRUB_TOOL_OUTPUT", "")
     transcript = os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT", "")
-    raw_input = os.environ.get("CREDENTIAL_SCRUB_RAW_INPUT", "")
+    raw_input = raw_hook_input()
 
     # H8 (round 2): union of (a) lib.sh's flat extraction (fast path for typical
     # stdout/stderr/output payloads) and (b) recursive text-leaf walk of the raw

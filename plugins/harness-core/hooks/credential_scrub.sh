@@ -61,7 +61,8 @@ fi
 # JSON when content is an array (= multi-part assistant message). Pass the raw
 # HOOK_INPUT to Python so it can do its own deep-text extraction (recursive
 # .content[].text walk) without modifying lib.sh which is shared across hooks.
-export CREDENTIAL_SCRUB_TOOL_OUTPUT="$TOOL_OUTPUT"
-export CREDENTIAL_SCRUB_RAW_INPUT="$HOOK_INPUT"
-
-exec python3 "$HERE/credential_scrub.py"
+# Pass both through pipes, not the environment: one env string is capped at
+# 128 KiB on Linux, and a large Read (image, big file) made exec fail with
+# E2BIG so the scan silently failed open.
+exec python3 "$HERE/credential_scrub.py" --fds \
+    3< <(printf '%s' "$HOOK_INPUT") 4< <(printf '%s' "$TOOL_OUTPUT")
