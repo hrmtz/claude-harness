@@ -132,7 +132,8 @@ On 2026-12-18, Codex reached 100% and started spending paid credits.
 Kimi had hit its weekly cap while the gauge still showed 8% used.
 
 Use this table as a role guide and fallback. Before spawning any reviewer,
-run `formation pick-reviewer --author <cli>` with the CLI that wrote the change.
+run `formation pick-reviewer` as the registered author. When picking on someone
+else's behalf, pass `--author <cli>` for the model that wrote the change.
 
 | Work | CLI | Why |
 |---|---|---|
@@ -204,12 +205,18 @@ pick="$(formation pick-reviewer --author claude)" &&
 
 The picker uses Python 3 and calls `capacity-oracle reviewer`. Unregistered
 leads must pass `--author`. Registered authors can omit it to use their own CLI.
+For a spawned agy author, the picker uses the registered `model_family` even
+with `--author agy`. Gemini maps to `agy`, Claude to `claude` and GPT to
+`codex` for the oracle, JSON author and fallback. A different explicit
+`--author` selects that provider. Older and manually registered agy rows
+without this field default to Gemini. For an unrecognized model the picker
+requires an explicit provider, such as `--author claude` for a Claude model.
 `--count N` requests up to N reviewers, one CLI per line. `--json` preserves
 successful oracle output and reports the actual choice in `pick` on fallback.
 If no reviewer clears the quota floor, Formation warns with `used_percent`
 and chooses the other family with the most measured headroom. If measurements
 are unavailable or the oracle times out after 10 seconds, it warns and picks
-Codex for Claude or agy authors, Claude for Codex, Kimi or Grok authors.
+Codex for Claude or Gemini authors, Claude for Codex, Kimi or Grok authors.
 
 Before a large fan-out, check `capacity-oracle headroom` and
 `capacity-oracle recommend`. `capacity-oracle substitute` diverts work only
@@ -253,8 +260,9 @@ when the preferred provider drops below its floor.
   entry, even with `--bypass-sandbox`. Access to tmux and the mailbox is
   unverified in that mode.
   - The default is `--model gemini-4-neon-high`. An explicit `--model` overrides
-    it. A non-Gemini model triggers a warning on stderr because `pick-reviewer`
-    treats `agy` as `google`. Do not count Claude via agy as a Google reviewer.
+    it. Spawn records the family from the model name (`gemini-*`, `claude-*`
+    or `gpt-*`) and warns on stderr for non-Gemini models. A reviewer pick
+    of `agy` means Gemini. Keep that default for a Google review.
   - Optional `--effort` accepts `none`, `low`, `medium`, `high`, `xhigh` or `max`.
     Without it, agy uses its own effort setting.
 - Other CLIs inherit their default model unless you pass `--model` or select
@@ -579,8 +587,8 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   Use `formation status`, whose sticky ASK row remains caller-independent and
   shows both `request=` and the stored `parent=` id. Do not treat `lead` as a
   wildcard.
-- Before spawning a reviewer, run `formation pick-reviewer --author <cli>`
-  for the author and use the returned CLI with `formation spawn --cli`.
+- Before spawning a reviewer for your own work, run `formation pick-reviewer`
+  and use the returned CLI with `formation spawn --cli`.
   Send the assignment to the worker id with
   `formation review-request <reviewer-id> "<subject>"`. The reviewer must
   answer with `formation verdict <review-id> <PASS|BLOCK> "<summary>"`.

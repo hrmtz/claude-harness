@@ -16,7 +16,7 @@
 # truncation stop mattering.
 #
 # Pane options written by a claim:
-#   @harness_chassis            claude | codex | kimi | grok
+#   @harness_chassis            claude | codex | kimi | grok | agy
 #   @harness_owner_key          <pid>:<start-token>:<boot-id> of the owning CLI process
 #   @formation_identity_locked  routing id (unchanged semantics)
 #   @formation_id               compatibility alias (unchanged)
@@ -460,7 +460,7 @@ harness_identity_resolve() {
         current_window_name=$(_hi_tmux_get '#{window_name}')
         case "$current_window_name" in
             "${HARNESS_IDENTITY_CHASSIS}-"*) : ;;
-            claude-*|codex-*|kimi-*|grok-*)
+            claude-*|codex-*|kimi-*|grok-*|agy-*)
                 # One window name, several panes, and the label is a sibling's.
                 # Taking a routing id here would give this pane an identity that
                 # cannot be displayed and that formation routing would then see
@@ -561,7 +561,7 @@ _hi_legacy_foreign_ancestor() {
         comm=$(ps -o comm= -p "$pid" 2>/dev/null | awk 'NR==1 { print $1 }')
         comm="${comm##*/}"
         case "$comm" in
-            claude|codex|kimi|kimi-code|grok)
+            claude|codex|kimi|kimi-code|grok|agy)
                 [ "$comm" = "$HARNESS_IDENTITY_CHASSIS" ] || return 0 ;;
         esac
     done <<EOF

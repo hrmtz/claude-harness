@@ -110,6 +110,7 @@ registry_row_json() {
          --arg task "$task" --arg goal "$goal" --arg exclusive "$exclusive_input" \
          --arg parent_id "$parent_id" --arg parent_pane "$parent_pane" \
          --arg relay_state "$relay_state" --arg relay_reason "$relay_reason" \
+         --arg model_family "${14:-}" \
     '{id: $id, pane_id: $pane, session_name: $sess,
       briefing: $brief, spawned: $ts,
       session_id: (if $sid == "" then null else $sid end), cli: $cli,
@@ -126,7 +127,8 @@ registry_row_json() {
          else "missing-parent-route" end),
       relay_state: $relay_state, relay_pid: null,
       relay_reason: (if $relay_reason == "" then null else $relay_reason end),
-      relay_log: null, relay_updated: $ts}'
+      relay_log: null, relay_updated: $ts}
+    + (if $model_family == "" then {} else {model_family: $model_family} end)'
 }
 
 # Call under registry.lock. Only a missing remote registry means no reservations.
@@ -671,7 +673,7 @@ Parent (lead) commands:
                                           Resolve an ASK into its declared next state
   formation pick-reviewer [--author claude|codex|kimi|grok|agy] [--count N] [--json]
                                           Pick another family by live quota, one CLI per line.
-                                          Defaults to the caller's registered CLI as author.
+                                          Defaults to the caller's registered model family or CLI.
                                           Warns on low quota or static fallback.
   formation review-request <reviewer_id> <subject>
                                           Create durable review id; copy request to manager
@@ -1319,7 +1321,7 @@ cmd_spawn() {
   # Track --sandbox separately so a later override cannot silently promote a
   # sandboxed request to a full-authority launch (#370, #378).
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
-  local memory_mib=8192 sandbox_requested=0
+  local memory_mib=8192 sandbox_requested=0 model_family=""
   while [[ $# -gt 0 ]]; do
     # A missing value must not consume the user's next flag, especially --sandbox.
     if [[ "$1" =~ ^--(cli|model|effort|task)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
@@ -1391,7 +1393,13 @@ cmd_spawn() {
       return 2
     fi
     model="${model:-gemini-4-neon-high}"
-    if [[ "$model" != gemini-* ]]; then
+    case "${model,,}" in
+      gemini|gemini-*) model_family=google ;;
+      claude|claude-*) model_family=anthropic ;;
+      gpt|gpt-*) model_family=openai ;;
+      *) model_family=unknown ;;
+    esac
+    if [[ "$model_family" != google ]]; then
       echo "formation: WARNING: non-Gemini --model. This agy worker is not family google. Do not count it as a Google reviewer." >&2
     fi
   fi
@@ -1623,7 +1631,8 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     tmux_send_submit "$pane_id" "$seed"
   fi
 
-  if ! registry_add_unique "$name" "$pane_id" "$session_name" "$briefing" "$spawn_id" "$cli" "$task_label" "$goal" "$exclusive_input" "$parent_id" "$parent_pane"; then
+  if ! registry_add_unique "$name" "$pane_id" "$session_name" "$briefing" "$spawn_id" "$cli" \
+       "$task_label" "$goal" "$exclusive_input" "$parent_id" "$parent_pane" STARTING "" "$model_family"; then
     # The other spawn owns the name; this pane would be a second worker with
     # the same identity, which the identity gate refuses anyway.
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
@@ -1765,13 +1774,13 @@ signal_review_recipient() {
 
 cmd_pick_reviewer() {
   mailbox_require_identity || return $?
-  local registered=""
+  local registration=""
   if [[ -n "${FORMATION_SELF:-}" ]]; then
-    registered="$(registry_get "$FORMATION_SELF" | jq -r '.cli // empty')" || registered=""
+    registration="$(registry_get "$FORMATION_SELF" | jq -c '{cli, model_family}')" || registration=""
   fi
 
   # Keep the original bytes for --json, but validate the whole pick before printing anything.
-  python3 -I - "$registered" "$@" <<'PY'
+  python3 -I - "$registration" "$@" <<'PY'
 import argparse
 import json
 import os
@@ -1780,13 +1789,19 @@ import subprocess
 import sys
 
 families = {"claude": "anthropic", "codex": "openai", "kimi": "moonshot", "grok": "xai", "agy": "google"}
-registered = sys.argv[1]
+registration = json.loads(sys.argv[1] or "{}")
+registered = str(registration.get("cli") or "")
 parser = argparse.ArgumentParser(prog="formation pick-reviewer", allow_abbrev=False)
 parser.add_argument("--author", choices=families, default=registered, required=registered not in families)
 parser.add_argument("--count", type=int, metavar="N")
 parser.add_argument("--json", action="store_true")
 args = parser.parse_args(sys.argv[2:])
 author = args.author
+# The oracle takes a provider CLI, while agy can run another provider's model.
+if author == registered == "agy" and registration.get("model_family") is not None:
+    author = next((cli for cli, family in families.items() if family == registration["model_family"]), None)
+    if author is None:
+        parser.error("unknown agy model family. Specify the model provider with --author claude or --author codex")
 command = ["capacity-oracle", "reviewer", "--author", author]
 if args.count is not None:
     if args.count < 1:

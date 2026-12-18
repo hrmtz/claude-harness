@@ -102,12 +102,17 @@ for mode in default explicit; do
   registry_remove fixture
 done
 # agy must keep run_command in the pane and pass exactly one interactive prompt.
-for mode in default gemini other; do
+for mode in default gemini claude gpt unknown; do
   options=()
   model=gemini-4-neon-high
+  expected_family=google
   if [[ "$mode" != default ]]; then
-    model=gemini-4-carbon-low
-    if [[ "$mode" == other ]]; then model='claude-sonnet-5-5-low; false'; fi
+    case "$mode" in
+      gemini) model=gemini-4-carbon-low ;;
+      claude) model='claude-sonnet-5-5-low; false'; expected_family=anthropic ;;
+      gpt) model=gpt-oss-120b; expected_family=openai ;;
+      unknown) model=custom; expected_family=unknown ;;
+    esac
     options=(--split --exclusive-input --model "$model" --effort low)
   fi
   cmd_spawn --cli agy "${options[@]}" "$work/brief.md" fixture 2>"$work/err"
@@ -122,13 +127,13 @@ for mode in default gemini other; do
   else
     [[ ${#argv[@]} == 9 && "${argv[*]:5:2}" == '--effort low' ]]
   fi
-  if [[ "$mode" == other ]]; then
+  if [[ "$expected_family" != google ]]; then
     grep -q 'WARNING.*not family google' "$work/err"
   else
     [[ "$(<"$work/err")" != *'not family google'* ]]
   fi
-  registry_get fixture | jq -e --arg mode "$mode" '
-    .cli == "agy" and .session_name == "agy-fixture" and .pane_id == "%99"
+  registry_get fixture | jq -e --arg mode "$mode" --arg family "$expected_family" '
+    .cli == "agy" and .model_family == $family and .session_name == "agy-fixture" and .pane_id == "%99"
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode != "default")' >/dev/null
   registry_remove fixture
 done
