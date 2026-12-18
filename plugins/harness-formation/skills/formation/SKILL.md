@@ -201,8 +201,8 @@ pick="$(formation pick-reviewer --author claude)" &&
   formation review-request design-reviewer "Review the design revision in review.md"
 ```
 
-The picker uses Python 3 and calls `capacity-oracle reviewer`. Omit `--author`
-only when you wrote the change and your CLI is registered.
+The picker uses Python 3 and calls `capacity-oracle reviewer`. Unregistered
+leads must pass `--author`. Registered authors can omit it to use their own CLI.
 `--count N` requests up to N reviewers, one CLI per line. `--json` preserves
 successful oracle output and reports the actual choice in `pick` on fallback.
 If no reviewer clears the quota floor, Formation warns with `used_percent`
