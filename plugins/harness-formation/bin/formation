@@ -610,7 +610,7 @@ Parent (lead) commands:
                                           checkout divergence, and Formation worker state.
                                           Use --json for stable machine-readable output.
   formation spawn [--cli claude|codex|kimi|grok|agy] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator]
-                  [--account <label>] [--exclusive-input] [--memory-mib <MiB>]
+                  [--account <label>] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>]
                   [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]
                                           Create new window (default; isolates worker SessionStart
                                           rename-window from parent pane) or split current window (--split)
@@ -647,6 +647,10 @@ Parent (lead) commands:
                                           or worker role in ~/.config/harness/claude_accounts.json.
                                           --orchestrator (Claude, no explicit --model) requires
                                           capacity-oracle admission for opus or fable.
+                                          --compact-window sets 100000-1000000 tokens for a local
+                                          Claude worker only (no --host or --orchestrator).
+                                          It overrides CLAUDE_CODE_AUTO_COMPACT_WINDOW, which defaults
+                                          to 120000 for lean workers and 1000000 otherwise.
                                           FORMATION_CLAUDE_LEAN=1 opts a local Claude worker into lean launch.
                                           FORMATION_CLAUDE_MCP_CONFIG may point to a trusted absolute MCP allowlist.
                                           With no allowlist, lean launch starts without ambient MCP servers.
@@ -1595,7 +1599,7 @@ cmd_spawn() {
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
   local memory_mib=8192 sandbox_requested=0 model_family=""
   local memory_mib_given=0 host='' host_given=0 task_given=0 split_given=0
-  local account="" claude_dir="" claude_env=""
+  local account="" claude_dir="" claude_env="" compact_window_arg=""
   while [[ $# -gt 0 ]]; do
     # A missing value must not consume the user's next flag, especially --sandbox.
     if [[ "$1" =~ ^--(cli|model|effort|task|account|host)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
@@ -1618,6 +1622,12 @@ cmd_spawn() {
           return 2
         fi
         memory_mib="$2"; memory_mib_given=1; shift 2 ;;
+      --compact-window)
+        if [[ ! ${2:-} =~ ^([1-9][0-9]{5}|1000000)$ ]]; then
+          echo "formation: --compact-window requires an integer (100000-1000000 tokens)" >&2
+          return 2
+        fi
+        compact_window_arg="$2"; shift 2 ;;
       --new-window)     placement="new-window"; shift ;;
       --split)          placement="split-window"; split_given=1; shift ;;
       --bypass-sandbox) bypass=1; shift ;;
@@ -1628,7 +1638,11 @@ cmd_spawn() {
     esac
   done
   [[ "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]] || { echo "unknown --cli: $cli (claude|codex|kimi|grok|agy)" >&2; exit 2; }
-  [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
+  [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
+  if [[ -n "$compact_window_arg" && ( "$cli" != claude || "$host_given" == 1 || -n "$orchestrator" ) ]]; then
+    echo "formation: --compact-window requires a local Claude worker (no --host or --orchestrator)." >&2
+    return 2
+  fi
 
   # Host-1 account roles never apply on host 2; an explicit --account is refused below.
   if [[ "$cli" == claude && "$host_given" != 1 ]]; then
@@ -1941,12 +1955,19 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       }' <<<"$settings_json")" || return 2
     fi
     goal_prompt="Session goal: $goal — if you notice your work drifting from this goal, stop and realign, or surface the conflict via 'formation ask'."
-    # Native compaction keeps the pane, draft, jobs and routing intact. An
-    # explicit native environment override remains the user's authority.
-    local compact_default=1000000
-    [[ "$lean_claude" != 1 ]] || compact_default=120000
-    local compact_window="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-$compact_default}"
-    echo "formation: native auto-compact window=$compact_window tokens (subject to model capacity and native auto-compact setting)." >&2
+    # Native compaction keeps the pane, draft, jobs and routing intact.
+    local compact_window=1000000 compact_source=standard
+    if [[ -n "$compact_window_arg" ]]; then
+      compact_window="$compact_window_arg"
+      compact_source=--compact-window
+    elif [[ -n "${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" ]]; then
+      compact_window="$CLAUDE_CODE_AUTO_COMPACT_WINDOW"
+      compact_source=CLAUDE_CODE_AUTO_COMPACT_WINDOW
+    elif [[ "$lean_claude" == 1 ]]; then
+      compact_window=120000
+      compact_source=lean
+    fi
+    echo "formation: native auto-compact window=$compact_window tokens (source=$compact_source). Subject to model capacity and native auto-compact setting." >&2
     tmux send-keys -t "$pane_id" "env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
 
     # Wait for claude prompt. Poll up to 30s.

@@ -16,8 +16,9 @@ claimed. Ultramagi remains required if an irreversible rotation is later added.
 
 ## Implementation
 
-- Formation launches set `CLAUDE_CODE_AUTO_COMPACT_WINDOW=1000000` unless the
-  caller explicitly supplied that native environment variable. Claude caps the
+- For local Claude workers, Formation sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  from `--compact-window` (#415), then the caller's nonempty environment value,
+  then the lean (120k) or standard (1M) default. Claude caps the
   window at model capacity; native disable/override settings remain authoritative.
   Issue #308 replaces the initial 100k default with 1M: the user prioritizes
   retaining useful reasoning over aggressive context reduction. No comparison

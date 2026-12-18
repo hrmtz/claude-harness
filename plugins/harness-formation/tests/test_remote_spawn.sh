@@ -963,6 +963,7 @@ for flag in --split --orchestrator --exclusive-input; do reject "$flag" --host f
 reject --host fixture --split --new-window "$brief" invalid
 reject --host fixture --cli codex --sandbox "$brief" invalid
 reject --host fixture --memory-mib 8192 "$brief" invalid
+reject --host fixture --compact-window 250000 "$brief" invalid
 reject --host fixture --task label "$brief" invalid
 reject --host fixture --task '' "$brief" invalid
 reject --host
