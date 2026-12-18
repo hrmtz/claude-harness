@@ -32,36 +32,48 @@ def test_preview_apply_backup_and_idempotence(tmp_path, monkeypatch):
     assert json.loads(settings.read_text()) == dict(original, autoCompactWindow=1000000)
 
 
-def test_spawn_uses_native_default_without_replacing_explicit_override():
+def test_spawn_native_window_precedence():
     # This checks the actual generated launch command, without starting tmux or
     # a paid model. Native behavior is covered by test_native_autocompact.py.
     import os
+    import shlex
     import subprocess
     source = (Path(__file__).parents[2] / "plugins/harness-formation/bin/formation").read_text()
-    begin = source.index('    local compact_default=')
+    begin = source.index('    local compact_window=')
     end = source.index('\n\n', begin)
     fragment = source[begin:end].replace("    local compact_", "    compact_")
     prefix = '''
-tmux() { printf '%s\\n' "$@"; }
+tmux() { printf '%s\\n' "$4"; }
 pane_id=%test
 guard_command=guard
 session_name=test
 claude_perm_flag=--permission-mode\\ default
 claude_model_flag=''
+claude_env=''
+lean_mcp_args=''
 settings_json='{}'
 goal_prompt='test goal'
+lean_claude=$1
+compact_window_arg=$2
 '''
-    for lean, explicit, expected in [
-        ("0", None, "1000000"),
-        ("1", None, "120000"),
-        ("1", "200000", "200000"),
-        ("0", "200000", "200000"),
+    for lean, env_window, flag, expected in [
+        ("0", None, "", "1000000"),
+        ("1", None, "", "120000"),
+        ("1", "", "", "120000"),
+        ("1", "200000", "", "200000"),
+        ("0", "200000", "", "200000"),
+        ("0", "90000", "", "90000"),
+        ("1", "200000", "400000", "400000"),
+        ("0", "200000", "400000", "400000"),
     ]:
         environment = dict(os.environ)
         environment.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
-        if explicit:
-            environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = explicit
-        result = subprocess.run(["bash", "-c", prefix + f"\nlean_claude={lean}\n" + fragment], env=environment,
-                                text=True, capture_output=True, check=True)
-        assert f"env CLAUDE_CODE_AUTO_COMPACT_WINDOW={expected} guard claude" in result.stdout
-        assert "--permission-mode default" in result.stdout
+        if env_window is not None:
+            environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = env_window
+        result = subprocess.run(["bash", "-c", prefix + fragment, "_", lean, flag],
+                                env=environment, text=True, capture_output=True, check=True)
+        assert shlex.split(result.stdout) == [
+            "env", f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={expected}", "guard", "claude",
+            "--name", "test", "--permission-mode", "default", "--settings", "{}",
+            "--append-system-prompt", "test goal",
+        ]

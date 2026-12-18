@@ -8,6 +8,8 @@
 
 - **Your only task** — {{one Epic checkbox or standalone task}}. Stop after
   `formation done`.
+- **Task size** — {{small / medium / large}}. For local Claude workers, the
+  lead sets `--compact-window` by size. Values by size are TBD pending #415.
 - **Design workers only** — {{design doc or N/A}}. At plateau, open or update
   the Epic from the design's slices if required. Send the lead the Epic number
   (or the local path if unnumbered) via `formation done` and stop before
@@ -113,8 +115,8 @@ discipline. Override only with a written reason below.
   parent decides whether to promote them. Do not promote yourself.
 
 ### Token discipline (claude-harness#218)
-- Claude workers use a native **1M auto-compact window** by default;
-  explicit `CLAUDE_CODE_AUTO_COMPACT_WINDOW` overrides remain effective.
+- Local Claude workers use `--compact-window` first, then a nonempty
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, then the lean (120k) or standard (1M) default.
   Native compaction preserves the running CLI; it is not a fresh session.
 - At each task boundary, save the short handoff JSON at the path supplied by
   the context lifecycle hook. It reminds you after **50 API responses** per

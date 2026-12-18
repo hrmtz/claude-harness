@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Doc-vs-code contract test: every formation subcommand the bin dispatches must be
-documented in SKILL.md.
+"""Every dispatched Formation subcommand and spawn option must be in SKILL.md.
 
 This is the deterministic half of the anti-doc-drift design (docs/designs/
 ANTI_DOC_DRIFT.md) — it checks a PUBLIC CONTRACT (the CLI dispatch table), not
@@ -76,8 +75,18 @@ def main() -> int:
         print(f"DRIFT: bin/formation dispatches {sorted(verbs)}; "
               f"SKILL.md does not document {undocumented}")
         return 1
+    spawn = bin_text.split("\ncmd_spawn() {", 1)[1].split("\n}", 1)[0]
+    options = set(re.findall(r"^\s*(--[a-z0-9-]+)[|)]", spawn, re.M))
+    if not options:
+        raise RuntimeError("no spawn options found in cmd_spawn — check the parser")
+    help_text = bin_text.split("cat <<'USAGE'", 1)[1].split("\nUSAGE", 1)[0]
+    for name, doc in (("formation help", help_text), ("SKILL.md", skill_text)):
+        missing = sorted(options - set(re.findall(r"--[a-z0-9-]+", doc)))
+        if missing:
+            print(f"DRIFT: {name} does not document spawn options {missing}")
+            return 1
     print(f"OK: all {len(verbs)} dispatched verbs documented in SKILL.md "
-          f"({', '.join(sorted(verbs))})")
+          f"({', '.join(sorted(verbs))}), {len(options)} spawn options in help and SKILL.md")
     return 0
 
 

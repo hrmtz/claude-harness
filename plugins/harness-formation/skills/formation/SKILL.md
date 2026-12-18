@@ -95,9 +95,16 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 ```bash
 formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy] \
   [--model <model>] [--effort <level>] [--orchestrator] [--account <label>] \
-  [--exclusive-input] [--task <label>] \
-  [--memory-mib <MiB>] <path/to/briefing.md> [worker_name]
+  [--exclusive-input] [--task <label>] [--new-window|--split] \
+  [--memory-mib <MiB>] [--compact-window <tokens>] <path/to/briefing.md> [worker_name]
 ```
+
+For a local Claude worker, the lead can set `--compact-window` to an integer
+from 100000 to 1000000 tokens without leading zeros. The flag overrides a nonempty
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`. If neither is set, the window is 120000
+with `FORMATION_CLAUDE_LEAN=1` and 1000000 otherwise. Formation reports the
+chosen value and source on stderr. Other CLIs, `--host` and `--orchestrator`
+reject the flag with exit 2.
 
 Each new worker CLI and its test processes get an 8192 MiB limit by default.
 For a larger build, use `formation spawn --memory-mib 12288 brief.md builder`.
@@ -729,8 +736,9 @@ a waiting pane in `formation-<id>`. Host 1 registers it before releasing the
 launcher. No prompt keystrokes are sent. Both CLIs default to permission
 bypass. Claude accepts `--sandbox` for normal approvals. Codex runs with
 `--no-daemon` and refuses `--sandbox`. Use `--model` for either and `--effort`
-for Codex. Remote workers have no memory limit. `--memory-mib`, `--split`,
-`--orchestrator`, `--exclusive-input` and `--task` are refused.
+for Codex. Remote workers have no memory limit. `--memory-mib`,
+`--compact-window`, `--split`, `--orchestrator`, `--exclusive-input` and
+`--task` are refused.
 
 Host 2 stores one mode-0600 token under `~/.formation-remote/s/<uuid>/`
 and the briefing under `~/.formation-remote/b/`. A nonempty

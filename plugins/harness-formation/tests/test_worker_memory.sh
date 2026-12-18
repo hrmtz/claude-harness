@@ -10,7 +10,7 @@ export HOME="$work" FORMATION_HOME="$work/form" FORMATION_TEST_FIXTURE=1
 # is not an operator when the suite itself runs inside a tmux pane).
 export FORMATION_TEST_OPERATOR=1
 export FORMATION_SELF=fixture-lead TMUX_TMPDIR="$work" PATH="$work:$PATH"
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE CLAUDE_CODE_AUTO_COMPACT_WINDOW FORMATION_CLAUDE_LEAN FORMATION_CLAUDE_MCP_CONFIG
 source "$HERE/../bin/formation"
 printf 'input\n' | /bin/bash "$LIB_DIR/worker_memory.sh" 256 /bin/bash -c \
   'read -r marker && [[ "$marker" == input && "$1" == "\$HOME" ]]' _ '$HOME'
@@ -22,6 +22,7 @@ while [[ "$1" != -- ]]; do shift; done
 printf '%s\0' "${@:2}" >"$HOME/argv"
 printf '%s\n' "$PWD" "$(command -v formation)" >"$HOME/context"
 printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" >"$HOME/config-dir"
+printf '%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" >"$HOME/compact-window"
 exec python3 -I - <<'PY'
 import mmap, os, resource, subprocess, sys
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -81,6 +82,32 @@ for cli in codex kimi claude; do
   [[ "$(<"$work/launch")" != *CLAUDE_CONFIG_DIR* ]]
   registry_get fixture | jq -e 'has("account") | not' >/dev/null
   registry_remove fixture
+done
+
+# Exercise the actual pane command with a stale pane environment. The window
+# only changes the environment, so Claude's NUL-delimited argv must match.
+check_compact_window() {
+  local window="$1" source="$2"
+  shift 2
+  cmd_spawn --sandbox "$@" "$work/brief.md" fixture 2>"$work/err"
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW=999999 EXPECTED_MIB=8192 bash "$work/launch"
+  [[ "$(<"$work/compact-window")" == "$window" ]]
+  grep -Fq "window=$window tokens (source=$source)" "$work/err"
+  registry_remove fixture
+}
+check_compact_window 1000000 standard
+cp "$work/argv" "$work/standard.argv"
+check_compact_window 100000 --compact-window --compact-window 100000
+cmp "$work/standard.argv" "$work/argv"
+FORMATION_CLAUDE_LEAN=1 check_compact_window 120000 lean
+cp "$work/argv" "$work/lean.argv"
+FORMATION_CLAUDE_LEAN=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=250000 \
+  check_compact_window 250000 CLAUDE_CODE_AUTO_COMPACT_WINDOW
+cmp "$work/lean.argv" "$work/argv"
+for window in 400000 1000000; do
+  FORMATION_CLAUDE_LEAN=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=250000 \
+    check_compact_window "$window" --compact-window --cli claude --compact-window "$window"
+  cmp "$work/lean.argv" "$work/argv"
 done
 
 # Lean settings are per worker launch and do not replace hook settings.
@@ -250,6 +277,21 @@ for bad in '' 0 -1 1.5 01 10G '1+2' '5;true' 99999999999999999999999; do
   [[ "$rc" == 2 && ! -e "$work/preflight" && ! -e "$work/launch" ]]
   grep -q -- '--memory-mib' "$work/err"
 done
+reject_compact_window() {
+  local rc=0
+  (cmd_spawn "$@") 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/preflight" && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
+  grep -q -- '--compact-window' "$work/err"
+}
+reject_compact_window --compact-window
+for bad in '' 0 -1 99999 1000001 0100000 1.5 250k '1+2' '100000;true' 99999999999999999999999 --sandbox; do
+  reject_compact_window --compact-window "$bad" "$work/brief.md" invalid
+done
+for cli in codex kimi grok agy; do
+  reject_compact_window --compact-window 250000 --cli "$cli" "$work/brief.md" invalid
+done
+reject_compact_window --orchestrator --compact-window 250000 "$work/brief.md" invalid
+
 # A manager accepting the request without applying it must leave a real limit.
 cat >"$work/systemd-run" <<'SH'
 #!/bin/bash
