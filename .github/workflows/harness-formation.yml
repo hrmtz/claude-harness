@@ -111,6 +111,8 @@ on:
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
       - "plugins/harness-kimi/tests/test_kimi_agents_load.py"
       - "plugins/harness-core/hooks/credential_scrub.py"
+      - "plugins/harness-core/hooks/credential_scrub.sh"
+      - "plugins/harness-core/tests/test_credential_scrub_large_payload.py"
       - "plugins/harness-kimi/kimi_session_scrub.py"
       - "plugins/harness-kimi/tests/test_kimi_scrub.py"
       - ".github/workflows/harness-formation.yml"
@@ -224,6 +226,8 @@ on:
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
       - "plugins/harness-kimi/tests/test_kimi_agents_load.py"
       - "plugins/harness-core/hooks/credential_scrub.py"
+      - "plugins/harness-core/hooks/credential_scrub.sh"
+      - "plugins/harness-core/tests/test_credential_scrub_large_payload.py"
       - "plugins/harness-kimi/kimi_session_scrub.py"
       - "plugins/harness-kimi/tests/test_kimi_scrub.py"
       - ".github/workflows/harness-formation.yml"
@@ -322,6 +326,8 @@ jobs:
           python3 plugins/harness-core/tests/test_value_scrub_catalog.py
       - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
+      - name: Test hash scrub on payloads over the env-string limit
+        run: python3 plugins/harness-core/tests/test_credential_scrub_large_payload.py
       - name: Test concurrent JSONL appends and detached leak handling
         run: |
           python3 plugins/harness-core/tests/test_value_scrub_append.py
