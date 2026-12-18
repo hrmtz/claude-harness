@@ -278,8 +278,8 @@ Do not rely on it to spread load; choose by the table above from the start.
       `env -i FORMATION_SELF=<parent> formation msg ...` after an exit-8
       refusal and was served as an operator. With `$TMUX` unset the gate still
       walks the ancestry; if it reaches a tmux server it recovers the socket
-      (from the pane process's environment, else the per-user socket
-      directory, each checked against the server's pid) and runs the normal
+      (the server's own listening sockets, so `-S` / `-L` servers too, else
+      the per-user socket directory, each checked against the server's pid) and runs the normal
       pane proof, or refuses with exit 8 if no socket answers.
     - `worker`: the caller's pane is proven and the registry has a row for
       that pane with the pane's lock. Identity, parent, parent pane and session

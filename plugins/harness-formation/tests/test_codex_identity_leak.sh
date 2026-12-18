@@ -468,6 +468,32 @@ printf '%s\n' "$envi bash '$CLI' msg worker-a 'i400 lead claim'" >"$FIXTURE/i400
 run_in_pane "$pane_plain" i400_lead
 [[ "$(rc_of i400_lead)" == 0 ]] || { cat "$FIXTURE/i400_lead.err" >&2; exit 1; }
 last_row | jq -e '.from == "lead-x" and .body == "i400 lead claim" and (has("identity_note") | not)' >/dev/null
+# A legitimate pane started with a minimal environment under a server on its
+# own -S socket (this fixture's): the pane process itself has no $TMUX, so the
+# socket must come from the server, not from the pane's environment.
+run_bare_in_pane() { # pane label self  (argv exec'd directly, no shell)
+  local pane="$1" label="$2" self="$3"
+  rm -f "$FIXTURE/$label.rc"
+  tmux respawn-pane -k -t "$pane" env -i PATH="$PATH" HOME="$HOME" \
+    FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$FORMATION_HOME" FORMATION_MAILBOX="$FORMATION_MAILBOX" \
+    FORMATION_REQUEST_DIR="$FORMATION_REQUEST_DIR" FORMATION_REQUEST_LOG="$FORMATION_REQUEST_LOG" \
+    FORMATION_SELF="$self" bash "$FIXTURE/$label.sh"
+  for _ in {1..400}; do [[ -s "$FIXTURE/$label.rc" ]] && return 0; sleep 0.05; done
+  echo "timeout waiting for $label" >&2; return 1
+}
+for spec in "$pane_plain|lead-x|lead" "$pane_lead|lead-now|pane"; do
+  IFS='|' read -r p want ctx <<<"$spec"
+  cat >"$FIXTURE/i400_bare.sh" <<SH
+{ bash '$CLI' whoami && bash '$SEND' '$pane_a' 'i400 bare $want' --no-nudge; } >'$FIXTURE/i400_bare.out' 2>'$FIXTURE/i400_bare.err'
+echo \$? >'$FIXTURE/i400_bare.rc'; sleep 300
+SH
+  before="$(rows)"
+  run_bare_in_pane "$p" i400_bare "$want"
+  [[ "$(cat "$FIXTURE/i400_bare.rc")" == 0 ]] && grep -Fxq "$want pane=$p context=$ctx" "$FIXTURE/i400_bare.out" || {
+    echo "FAIL: #400 bare pane $p: $(cat "$FIXTURE/i400_bare.out" "$FIXTURE/i400_bare.err")" >&2; exit 1; }
+  [[ "$(rows)" == $((before + 1)) ]]
+  last_row | jq -e --arg w "$want" '.from == $w and .body == ("i400 bare " + $w)' >/dev/null
+done
 # With TMUX set and no pane (and no test-driver declaration) it is refused.
 if FORMATION_SELF=lead-x bash "$SEND" "$pane_a" 'tmux set, no pane' --no-nudge >/dev/null 2>&1; then
   echo "FAIL: caller with TMUX set and no pane was served" >&2; exit 1

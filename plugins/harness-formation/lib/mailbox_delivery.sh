@@ -223,9 +223,10 @@ mailbox_identity_registry() {
 # $TMUX unset is not taken at its word (#400): a worker ran
 # 'env -i FORMATION_SELF=<parent> formation msg ...' after an exit-8 refusal
 # and was classified as an operator. With $TMUX unset the ancestry is still
-# walked; if a tmux server is an ancestor, its socket is recovered (from the
-# pane process's own environment, else the per-user socket directories, each
-# checked against the server's pid) and the normal pane proof runs. Only a
+# walked; if a tmux server is an ancestor, its socket is recovered (the
+# server's own listening sockets from /proc/net/unix, else the per-user socket
+# directories, each checked against the server's pid) and the normal pane
+# proof runs. Only a
 # shell with no tmux server among its ancestors (cron, a plain terminal, a job
 # reparented to init) is an operator. A fixture's declared driver
 # (FORMATION_TEST_FIXTURE=1 + FORMATION_TEST_OPERATOR=1, with FORMATION_HOME
@@ -244,7 +245,7 @@ mailbox_identity_registry() {
 # --no-daemon, which removes the shared server instead of relying on this.
 mailbox_prove_caller_pane() {
   local pid="$$" guard=0 next sid comm line pane pane_pid dead index root_sid out
-  local server_pid="" root_pid="" sock
+  local server_pid="" sock
   local -a chain_pid=() chain_sid=() chain_comm=()
   local -A pane_by_pid=() seen_sid=()
   if [[ -n "${_MAILBOX_PROOF_PID:-}" ]]; then
@@ -277,7 +278,6 @@ mailbox_prove_caller_pane() {
     for index in "${!chain_pid[@]}"; do
       [[ "${chain_comm[$index]}" =~ ^tmux(:\ server)?$ && "$index" -gt 0 ]] || continue
       server_pid="${chain_pid[$index]}"
-      root_pid="${chain_pid[$((index - 1))]}"
       break
     done
     [[ -n "$server_pid" ]] || return 0
@@ -290,11 +290,17 @@ mailbox_prove_caller_pane() {
         return 0
       fi
     fi
-    # The pane's own process got $TMUX from the server; else the socket dirs.
-    # Every candidate must answer with the ancestor server's pid.
-    sock="$(tr '\0' '\n' <"/proc/$root_pid/environ" 2>/dev/null |
-            sed -n 's/^TMUX=\(.*\),[0-9]*,[0-9]*$/\1/p' | head -n1)"
-    for sock in "$sock" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/* "/tmp/tmux-$(id -u)"/*; do
+    # The server's own listening sockets (any -S / -L / TMUX_TMPDIR), else the
+    # default socket dirs. Every candidate must answer with the ancestor
+    # server's pid.
+    local -a socks=()
+    mapfile -t socks < <(
+      for sock in /proc/"$server_pid"/fd/*; do
+        sock="$(readlink "$sock" 2>/dev/null)" || continue
+        [[ "$sock" =~ ^socket:\[([0-9]+)\]$ ]] && printf '%s\n' "${BASH_REMATCH[1]}"
+      done | awk 'NR == FNR { want[$1] = 1; next } ($7 in want) && $8 != "" { print $8 }' \
+               - /proc/net/unix 2>/dev/null)
+    for sock in "${socks[@]}" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/* "/tmp/tmux-$(id -u)"/*; do
       [[ -S "$sock" ]] || continue
       if [[ "$(tmux -S "$sock" display-message -p '#{pid}' 2>/dev/null)" == "$server_pid" ]]; then
         export TMUX="$sock,$server_pid,0"
