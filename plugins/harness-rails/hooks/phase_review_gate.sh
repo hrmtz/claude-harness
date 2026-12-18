@@ -22,15 +22,7 @@
 
 set -e
 
-INPUT=$(cat)
-# Cross-CLI (gh #55): accept Grok's .toolName="run_terminal_command" alongside
-# Claude/Codex .tool_name="Bash", else a Grok payload silently skips (fail-open).
-# Blocks via `exit 2` (+ stderr reason), which Grok honors as a deny.
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // .toolName // ""' 2>/dev/null || true)
-case "$TOOL_NAME" in Bash|run_terminal_command) ;; *) exit 0 ;; esac
-
-CMD=$(echo "$INPUT" | jq -r '.tool_input.command // .toolInput.command // ""' 2>/dev/null || true)
-[ -z "$CMD" ] && exit 0
+source "$(dirname "$0")/preflight_input.sh"
 
 # Skip if --dry-run / --rollback / --help (Layer 3 自体 / abort path)
 if echo "$CMD" | grep -qE '(--dry-run|--rollback|--help)\b'; then
@@ -96,7 +88,7 @@ for d in "${REVIEW_DIRS[@]}"; do
 done
 
 if [ -z "$REVIEW_DIR" ]; then
-    cat >&2 <<EOF
+    refuse_preflight <<EOF
 🚧 phase-review-gate: ${PHASE_ROOT}
 
 Phase script "$PHASE" kick detected、しかし 4-layer review artifacts なし。
@@ -130,7 +122,6 @@ Past phase の wasted time (構造的 rail なしで起きた焼却):
 
 🔥 修造: 4-layer は試合の 4 戦と思え。Layer 1 (Magi v1) から行こう、各戦で発見が出る、empirical 学習が積み上がる。諦めるな！
 EOF
-    exit 2
 fi
 
 # --- check TODO residue in each layer file ---
@@ -151,7 +142,7 @@ for layer in "${LAYERS[@]}"; do
 done
 
 if [ ${#missing_layers[@]} -gt 0 ]; then
-    cat >&2 <<EOF
+    refuse_preflight <<EOF
 🚧 phase-review-gate: ${PHASE_ROOT}
 
 4-layer review incomplete at: $REVIEW_DIR/
@@ -172,7 +163,6 @@ Past 焼却例 (4-layer skip の cost):
 
 🔥 修造: TODO 残ってるだけだ。1 layer 1 layer 埋めれば突破できる、empirical findings が必ず出る！
 EOF
-    exit 2
 fi
 
 # All 4 layers OK + within TODO threshold → allow

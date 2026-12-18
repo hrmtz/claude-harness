@@ -18,6 +18,8 @@ import shlex
 import sys
 from typing import Iterable
 
+from hook_compat import is_agy, normalize, permission
+
 
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 CONTROL = {";", "&&", "||", "|", "|&", "&", "\n"}
@@ -170,25 +172,25 @@ def _command(payload: object) -> str:
 
 
 def main() -> int:
-    raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-    if len(raw) > MAX_INPUT_BYTES:
-        raise ValueError("hook input exceeds size limit")
-    payload = json.loads(raw)
-    command = _command(payload)
+    payload = None
+    try:
+        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+        if len(raw) > MAX_INPUT_BYTES:
+            raise ValueError("hook input exceeds size limit")
+        payload = json.loads(raw)
+        command = _command(normalize(payload))
+        if is_agy(payload) and not command:
+            raise ValueError("missing CommandLine")
+    except (ValueError, TypeError, RecursionError) as error:
+        if is_agy(payload):
+            print(permission(payload, "deny", "Invalid subaruEdit hex codec guard input."))
+            return 0
+        print(f"subaruEdit hex codec guard input invalid: {error}; refusing tool execution", file=sys.stderr)
+        return 2
     if command and command_is_denied(command):
-        print(json.dumps({
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": DENY_REASON,
-            }
-        }, ensure_ascii=False))
+        print(permission(payload, "deny", DENY_REASON))
     return 0
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except (ValueError, json.JSONDecodeError) as error:
-        print(f"subaruEdit hex codec guard input invalid: {error}; refusing tool execution", file=sys.stderr)
-        raise SystemExit(2)
+    raise SystemExit(main())

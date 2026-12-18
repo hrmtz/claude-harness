@@ -27,7 +27,6 @@ set -uo pipefail
 source "$(dirname "$0")/../../harness-core/hooks/lib.sh"
 
 HOOK_INPUT=$(head -c 131072 || true)
-export HOOK_INPUT
 tool=$(parse_tool_name)
 file_path=$(parse_tool_file_path)
 
@@ -93,12 +92,5 @@ msg="$msg  4. Bypass after review: add \`# canonical-pattern-reviewed: <ref>\` c
 msg="$msg\nRefs: feedback_ssh_fanout_existing_pattern_grep_mandatory, feedback_gpu_rental_r2_only, feedback_defense_in_depth_not_scattered_shields"
 
 # Emit as additionalContext (= warning、 not blocking)
-cat <<EOF
-{
-  "hookSpecificOutput": {
-    "hookEventName": "PreToolUse",
-    "additionalContext": $(printf '%s' "$msg" | jq -Rs .)
-  }
-}
-EOF
+emit_context "PreToolUse" "$msg"
 exit 0

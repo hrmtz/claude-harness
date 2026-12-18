@@ -257,6 +257,8 @@ def codex_session() -> bool:
     else treat PLUGIN_ROOT (set by the Codex plugin host, never by Claude or
     the harness-hook dispatcher) as the Codex signal.
     """
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return False  # agy sets PLUGIN_ROOT too
     chassis = os.environ.get("HARNESS_CHASSIS", "")
     if chassis:
         return chassis == "codex"

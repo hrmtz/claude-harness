@@ -23,6 +23,17 @@
 # The watcher gets its own process group too, so killing the hook (the outer
 # group) cannot take the watcher down and leave a hung body running.
 if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
+    # The watchdog may outlive a broken guard, lib.sh or jq. agy requires
+    # a successful JSON denial even on this path.
+    if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+        agy_guard_exit() {
+            if [ "$?" -ne 0 ]; then
+                printf '%s\n' '{"decision":"deny","reason":"Bash guard failed or timed out."}'
+                exit 0
+            fi
+        }
+        trap agy_guard_exit EXIT
+    fi
     set -m
     BASH_COMMAND_GUARD_INNER=$$ "$BASH" "$0" "$@" <&0 &
     _guard_run=$!
@@ -64,8 +75,7 @@ fi
 # that crashes, cannot start, or exits 0 without finishing must not read as
 # "nothing found". Same shape as the input/parse refusals below.
 guard_scan_failed() {
-    printf '%s\n' "bash command guard $1 failed; refusing tool execution" >&2
-    exit 2
+    refuse_tool "bash command guard $1 failed; refusing tool execution"
 }
 # The hook is killed at 5s and a killed hook lets the tool run, so every
 # scanner and file read shares one deadline (SECONDS since hook start) and a
@@ -130,26 +140,10 @@ guard_match() {
     esac
 }
 
-# Cross-CLI: parse_tool_command handles Claude/Codex `.tool_input.command` AND
-# Grok `.toolInput.command`. HOOK_INPUT is set so the helper doesn't re-read stdin.
-MAX_HOOK_INPUT_BYTES=4194304
-if ! HOOK_INPUT=$(head -c $((MAX_HOOK_INPUT_BYTES + 1))); then
-    printf '%s\n' "bash command guard input acquisition failed; refusing tool execution" >&2
-    exit 2
-fi
-HOOK_INPUT_BYTES=$(LC_ALL=C printf '%s' "$HOOK_INPUT" | wc -c)
-if [ "$HOOK_INPUT_BYTES" -gt "$MAX_HOOK_INPUT_BYTES" ]; then
-    printf '%s\n' "bash command guard input exceeds size limit; refusing tool execution" >&2
-    exit 2
-fi
-if [ -z "$HOOK_INPUT" ] || ! printf '%s' "$HOOK_INPUT" \
-    | jq -e -s 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
-    printf '%s\n' "bash command guard input validation failed; refusing tool execution" >&2
-    exit 2
-fi
-if ! CMD=$(parse_tool_command_strict); then
-    printf '%s\n' "bash command guard command parsing failed; refusing tool execution" >&2
-    exit 2
+# Keep one bounded copy for all parsers and the CLI-specific deny response.
+read_guard_input "bash command guard"
+if ! CMD=$(parse_tool_command_strict) || { [ -z "$CMD" ] && is_agy_hook; }; then
+    refuse_tool "bash command guard command parsing failed; refusing tool execution"
 fi
 
 [ -z "$CMD" ] && exit 0
@@ -645,8 +639,7 @@ if [ "$OUTPUT_RISK" -eq 12 ]; then
 elif [ "$OUTPUT_RISK" -eq 10 ]; then
     emit_deny "- pkill/pgrep -f の literal pattern が同じ実行 command に再出現する。myscrip[t].py の bracket 形か PID file を使おう。\n次これで行こう。"
 elif [ "$OUTPUT_RISK" -ne 0 ]; then
-    printf '%s\n' "bash command guard execution-output classification failed; refusing tool execution" >&2
-    exit 2
+    refuse_tool "bash command guard execution-output classification failed; refusing tool execution"
 fi
 
 # ----------------------------------------
@@ -1310,6 +1303,13 @@ for toks in segments:
 print("__bash_command_guard_scan_ok__")
 PY
 }
+# agy starts hooks inside the plugin. Switch only after resolving the trusted
+# helper directory and loading the scanner that imports third-party modules.
+if is_agy_hook; then
+    GUARD_HOOKS=$(cd "$GUARD_HOOKS" && pwd) || guard_scan_failed "hook root"
+    parse_tool_cwd || guard_scan_failed "working directory"
+    if [ -n "$CWD" ]; then cd -- "$CWD" || guard_scan_failed "working directory"; fi
+fi
 run_guard_scanner body_file_paths
 [ "$SCAN_RC" -eq 0 ] || guard_scan_failed "body-file path scan"
 BODY_FILE_PATHS="$SCAN_OUT"

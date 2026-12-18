@@ -524,13 +524,23 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
 # Main
 # ----------------------------------------------------------------------------
 def emit_generic_context(message: str) -> None:
-    out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
+    from hook_compat import is_agy
+
+    try:
+        payload = json.loads(os.environ.get("CREDENTIAL_SCRUB_RAW_INPUT", "{}"))
+    except ValueError:
+        payload = {}
+    if is_agy(payload):
+        out = {"overwriteResult": message}
+    else:
+        out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
     sys.stdout.write(json.dumps(out))
 
 
 def session_id_from_raw(raw_input: str) -> str:
     try:
-        return str(json.loads(raw_input).get("session_id") or "unknown")
+        payload = json.loads(raw_input)
+        return str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     except Exception:
         return "unknown"
 
@@ -651,7 +661,8 @@ def extract_scan_corpus_from_raw_input(raw_input: str) -> str:
 
 
 def main() -> int:
-    tool_output = os.environ.get("CREDENTIAL_SCRUB_TOOL_OUTPUT", "")
+    tool_output = (sys.stdin.read() if sys.argv[1:] == ["--stdin"]
+                   else os.environ.get("CREDENTIAL_SCRUB_TOOL_OUTPUT", ""))
     transcript = os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT", "")
     raw_input = os.environ.get("CREDENTIAL_SCRUB_RAW_INPUT", "")
 

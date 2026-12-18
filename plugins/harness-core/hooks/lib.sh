@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared utilities for harness hooks (Claude Code + Codex + Grok).
+# Shared utilities for Claude Code, Codex, Kimi, Grok and Antigravity CLI.
 #
 # Codex compat: set HOOK_INPUT="$(cat)" at the top of each hook script before
 # calling any lib function. lib functions prefer HOOK_INPUT over stdin so that
@@ -29,7 +29,9 @@
 # harness-grok port closes.
 
 _h_hooks_dir=$(dirname "${BASH_SOURCE[0]}")
-if [[ -f "$_h_hooks_dir/../lib/portable.sh" ]]; then
+if declare -F h_date_parse >/dev/null; then
+    : # temporal_anchor.sh already loaded its portable helpers
+elif [[ -f "$_h_hooks_dir/../lib/portable.sh" ]]; then
     source "$_h_hooks_dir/../lib/portable.sh"
 elif [[ -f "$_h_hooks_dir/portable.sh" ]]; then
     source "$_h_hooks_dir/portable.sh"
@@ -50,6 +52,19 @@ STATE_DIR="$CLAUDE_HOME/state"
 LOG_DIR="$CLAUDE_HOME/state/hook_logs"
 mkdir -p "$STATE_DIR" "$LOG_DIR"
 
+# agy runs hooks from the installed plugin directory. Grok also uses
+# hookEventName, so that key alone is not an agy discriminator.
+is_agy_hook() {
+    [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] && return 0
+    case "${HOOK_INPUT:-}" in
+        *'"toolCall"'*|*'"hookEventName"'*)
+            printf '%s' "$HOOK_INPUT" | jq -e '
+                has("toolCall") or (has("conversationId") and has("hookEventName"))
+            ' >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
 # ----------------------------------------
 # Active session jsonl path resolver
 # ----------------------------------------
@@ -67,6 +82,8 @@ active_jsonl() {
             return 0
         fi
     fi
+    # A missing agy transcript must never redirect a scrub to a Claude session.
+    is_agy_hook && return 0
     # Kimi: transcript lives at $KIMI_CODE_HOME/sessions/<wd>/<session_id>/
     # agents/main/wire.jsonl. The payload's .session_id is the session directory
     # name (verified 2026-07-21), so we glob it across workspace dirs rather than
@@ -97,25 +114,49 @@ active_jsonl() {
 }
 
 # ----------------------------------------
-# Tool-input field parsers (cross-CLI: Claude/Codex snake_case + Grok camelCase)
+# Tool-input field parsers (snake_case, Grok camelCase, agy toolCall.args)
 # ----------------------------------------
-# Read HOOK_INPUT (preferred) or stdin, once. Each parser accepts BOTH the
-# Claude/Codex `.tool_input.*` shape and the Grok `.toolInput.*` shape so the
-# calling hook never has to know which CLI invoked it. A Grok payload that these
-# did NOT cover would return empty and the guard would silently pass — so the
-# camelCase alternates are the load-bearing part of the harness-grok fix.
+# Read HOOK_INPUT (preferred) or stdin, once. Never export a whole file write
+# as an environment variable: it can exceed the system's per-argument limit.
 _hook_input() {
     if [ -n "${HOOK_INPUT:-}" ]; then printf '%s' "$HOOK_INPUT"; else cat; fi
 }
 
-# Bash command string: `.tool_input.command` (Claude/Codex) // `.toolInput.command` (Grok).
+read_guard_input() {
+    local label="$1" limit=4194304 bytes
+    if ! HOOK_INPUT=$(head -c $((limit + 1))); then
+        refuse_tool "$label input acquisition failed; refusing tool execution"
+    fi
+    bytes=$(LC_ALL=C printf '%s' "$HOOK_INPUT" | wc -c)
+    if [ "$bytes" -gt "$limit" ]; then
+        refuse_tool "$label input exceeds size limit; refusing tool execution"
+    fi
+    if [ -z "$HOOK_INPUT" ] || ! printf '%s' "$HOOK_INPUT" \
+        | jq -e -s 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
+        refuse_tool "$label input validation failed; refusing tool execution"
+    fi
+}
+
+# A run_command can specify Cwd separately from the conversation's cwd.
+# A sentinel preserves trailing newlines in a directory name.
+parse_tool_cwd() {
+    local value
+    value=$(_hook_input | jq -j '
+        (.cwd // "") as $base | (.toolCall.args.Cwd // "") as $dir |
+        (if $dir == "" then $base
+         elif ($dir | startswith("/")) or $base == "" then $dir
+         else $base + "/" + $dir end) + "x"
+    ' 2>/dev/null) || return 1
+    CWD="${value%x}"
+}
+
 parse_tool_command() {
-    _hook_input | jq -r '.tool_input.command // .toolInput.command // empty' 2>/dev/null
+    _hook_input | jq -r '.tool_input.command // .toolInput.command // .toolCall.args.CommandLine // empty' 2>/dev/null
 }
 
 parse_tool_command_strict() {
     _hook_input | jq -r '
-        [.tool_input.command, .toolInput.command] as $values
+        [.tool_input.command, .toolInput.command, .toolCall.args.CommandLine] as $values
         | if any($values[]; . != null and type != "string")
           then error("command alias has a non-string value")
           else
@@ -124,43 +165,48 @@ parse_tool_command_strict() {
              | unique) as $commands
             | if ($commands | length) > 1
               then error("conflicting non-empty command aliases")
+              elif has("toolCall") and (.toolCall.args.CommandLine == null or ($commands | length) == 0)
+              then error("missing agy command")
               else $commands[0] // empty
               end
           end' 2>/dev/null
 }
 
 parse_tool_name() {
-    _hook_input | jq -r '.tool_use_name // .tool_name // .toolName // .payload.name // empty' 2>/dev/null
+    _hook_input | jq -r '
+        .tool_use_name // .tool_name // .toolName // .payload.name //
+        (.toolCall.name | strings | {
+            run_command:"Bash", view_file:"Read", read_file:"Read", grep_search:"Grep",
+            write_to_file:"Write", write_file:"Write", replace_file_content:"Edit", edit_file:"Edit"
+        }[.] // .) // empty' 2>/dev/null
 }
 
 # Read/Write/Edit target path. Grok's read_file uses `.path`; search_replace and
-# Claude Read/Write use `file_path`. Covers all three (Phase 1.5 Read/Write guards).
+# Claude Read/Write use `file_path`. agy 1.6 uses Path and also converts legacy matchers.
 parse_tool_file_path() {
-    _hook_input | jq -r '
-        [
-            .tool_input.file_path, .tool_input.path, .tool_input.file, .tool_input.uri,
-            .toolInput.file_path, .toolInput.path, .toolInput.file, .toolInput.uri,
-            .path, .file_path, .file, .uri
-        ]
-        | map(select(type == "string" and test("[^[:space:]]")))
-        | first // empty' 2>/dev/null
+    _parse_tool_file_path false
 }
 
 parse_tool_file_path_strict() {
-    _hook_input | jq -r '
+    _parse_tool_file_path true
+}
+
+_parse_tool_file_path() {
+    _hook_input | jq -r --argjson strict "$1" '
         [
             .tool_input.file_path, .tool_input.path, .tool_input.file, .tool_input.uri,
             .toolInput.file_path, .toolInput.path, .toolInput.file, .toolInput.uri,
-            .path, .file_path, .file, .uri
+            .path, .file_path, .file, .uri,
+            .toolCall.args.Path, .toolCall.args.AbsolutePath, .toolCall.args.TargetFile, .toolCall.args.SearchPath
         ] as $values
-        | if any($values[]; . != null and type != "string")
+        | if $strict and any($values[]; . != null and type != "string")
           then error("path alias has a non-string value")
           else
-            ($values
-             | map(select(type == "string" and test("[^[:space:]]")))
-             | unique) as $paths
-            | if ($paths | length) > 1
+            ($values | map(select(type == "string" and test("[^[:space:]]")))) as $paths
+            | if $strict and ($paths | unique | length) > 1
               then error("conflicting non-empty path aliases")
+              elif $strict and has("toolCall") and .toolCall.name != "grep_search" and ($paths | length) == 0
+              then error("missing agy path")
               else $paths[0] // empty
               end
           end' 2>/dev/null
@@ -169,14 +215,39 @@ parse_tool_file_path_strict() {
 # Write/Edit content or replacement text: `.content` (Write) or `.new_string`
 # (Edit/search_replace), in either snake_case or camelCase.
 parse_tool_content() {
-    _hook_input | jq -r '.tool_input.content // .toolInput.content // .tool_input.new_string // .toolInput.new_string // .tool_input.patch // .toolInput.patch // .tool_input.input // .toolInput.input // .payload.input // .input // empty' 2>/dev/null
+    _hook_input | jq -r '
+        if .toolCall.name == "edit_file" or .toolCall.name == "replace_file_content" then
+            (.toolCall.args.Replacement // .toolCall.args.ReplacementContent) |
+                if type == "string" then . else error("invalid agy replacement") end
+        elif .toolCall.name == "write_file" or .toolCall.name == "write_to_file" then
+            (.toolCall.args.Content // .toolCall.args.CodeContent) |
+                if type == "string" then . else error("invalid agy content") end
+        else
+            .tool_input.content // .toolInput.content // .tool_input.new_string // .toolInput.new_string //
+            .tool_input.patch // .toolInput.patch // .tool_input.input // .toolInput.input // .payload.input // .input // empty
+        end' 2>/dev/null
+}
+
+# The agy envelope carries lastUserInput as well as the complete file.
+read_write_guard_input() {
+    if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+        read_guard_input "file write guard"
+    else
+        HOOK_INPUT=$(head -c "$1" || true)
+    fi
+    if is_agy_hook; then
+        if ! tool=$(parse_tool_name) || ! file_path=$(parse_tool_file_path_strict) ||
+           ! content=$(parse_tool_content) || [[ "$tool" != Write && "$tool" != Edit ]]; then
+            emit_deny "Invalid file write guard input."
+        fi
+    fi
 }
 
 # ----------------------------------------
 # PreToolUse deny — CLI-aware output shape
 # ----------------------------------------
 # Claude Code + Codex read `hookSpecificOutput.permissionDecision == "deny"`.
-# Grok reads a top-level `{"decision":"deny","reason":...}` and ignores
+# Grok and agy read a top-level `{"decision":"deny","reason":...}` and ignore
 # hookSpecificOutput. We DETECT Grok via its runner-injected env (GROK_SESSION_ID /
 # GROK_HOOK_EVENT are set on EVERY Grok hook process, including Claude-compat ones)
 # and emit exactly the one shape that CLI honors — so Claude/Codex output stays
@@ -188,7 +259,12 @@ parse_tool_content() {
 # end of a hook's logic, so callers need no separate exit.
 emit_deny() {
     local msg="$1" payload
-    if [ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" ]; then
+    if is_agy_hook; then
+        # User hooks in agy fail open on exit 2, including serializer failures.
+        if ! payload=$(jq -cn --arg r "$msg" '{decision:"deny",reason:$r}') || [ -z "$payload" ]; then
+            payload='{"decision":"deny","reason":"Harness could not serialize the guard decision."}'
+        fi
+    elif [ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" ]; then
         payload=$(jq -n --arg r "$msg" '{"decision":"deny","reason":$r}') || {
             printf '%s\n' "harness hook deny serialization failed; refusing tool execution" >&2
             exit 2
@@ -213,6 +289,13 @@ emit_deny() {
     exit 0
 }
 
+# Preserve the existing stderr + status 2 contract on other hosts.
+refuse_tool() {
+    if is_agy_hook; then emit_deny "$1"; fi
+    printf '%s\n' "$1" >&2
+    exit 2
+}
+
 # ----------------------------------------
 # Parse user prompt from hook stdin (UserPromptSubmit, SessionStart, etc.)
 # ----------------------------------------
@@ -223,7 +306,7 @@ parse_prompt() {
     else
         input=$(cat)
     fi
-    printf '%s' "$input" | jq -r '.prompt // .userPrompt // .user_prompt // .input // .content // .message // empty' 2>/dev/null \
+    printf '%s' "$input" | jq -r '.prompt // .userPrompt // .user_prompt // .input // .content // .message // .lastUserInput // empty' 2>/dev/null \
         | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
@@ -267,7 +350,8 @@ parse_tool_output() {
         (.toolResponse.output? // empty),
         (.toolResponse.content? // empty),
         (.toolResponse | select(. != null) | tostring),
-        (.toolOutput? // empty)
+        (.toolOutput? // empty),
+        (select(has("toolCall") and .hookEventName == "PostToolUse") | .error? | strings)
     ' 2>/dev/null
 }
 
@@ -276,6 +360,19 @@ parse_tool_output() {
 # ----------------------------------------
 emit_context() {
     local event="$1" content="$2"
+    if is_agy_hook; then
+        case "$event" in
+            SessionStart|PreInvocation|PostInvocation)
+                jq -cn --arg ctx "$content" '{injectSteps:[{systemMessage:{systemMessage:$ctx}}]}' ;;
+            PreToolUse)
+                # Advisory only. Never grant permission or overwrite tool arguments.
+                jq -cn --arg ctx "$content" '{reason:$ctx}' ;;
+            PostToolUse)
+                # Only the scrubber calls this on a detected leak.
+                jq -cn --arg ctx "$content" '{overwriteResult:$ctx}' ;;
+        esac
+        return
+    fi
     jq -n --arg ctx "$content" --arg ev "$event" '{
         "hookSpecificOutput": {
             "hookEventName": $ev,

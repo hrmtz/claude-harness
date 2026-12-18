@@ -4,6 +4,9 @@
 set -uo pipefail
 
 HOOK_INPUT=$(cat 2>/dev/null || true)
+# agy sets PLUGIN_ROOT too. It has no Claude or Codex pane identity.
+source "$(dirname "$0")/lib.sh"
+is_agy_hook && exit 0
 SESSION_ID=$(echo "$HOOK_INPUT" | jq -r '.session_id // empty' 2>/dev/null || true)
 
 # hooks.json is shared with the native Codex plugin, so this one entry has to
@@ -67,10 +70,5 @@ CORE="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude}/hooks/tmux_self_name_core.sh"
 ctx=$("$CORE" --chassis claude --session-id "$SESSION_ID" 2>/dev/null || true)
 
 if [ -n "$ctx" ]; then
-    jq -n --arg ctx "$ctx" '{
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
-        additionalContext: $ctx
-      }
-    }'
+    emit_context "SessionStart" "$ctx"
 fi

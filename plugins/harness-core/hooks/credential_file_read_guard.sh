@@ -74,25 +74,10 @@ fi
 GUARD_START=$SECONDS
 source "$(dirname "$0")/lib.sh"
 
-MAX_HOOK_INPUT_BYTES=4194304
-if ! HOOK_INPUT=$(head -c $((MAX_HOOK_INPUT_BYTES + 1))); then
-  printf '%s\n' "credential read guard input acquisition failed; refusing tool execution" >&2
-  exit 2
-fi
-HOOK_INPUT_BYTES=$(LC_ALL=C printf '%s' "$HOOK_INPUT" | wc -c)
-if [ "$HOOK_INPUT_BYTES" -gt "$MAX_HOOK_INPUT_BYTES" ]; then
-  printf '%s\n' "credential read guard input exceeds size limit; refusing tool execution" >&2
-  exit 2
-fi
-if [ -z "$HOOK_INPUT" ] || ! printf '%s' "$HOOK_INPUT" \
-    | jq -e -s 'length == 1 and (.[0] | type == "object")' >/dev/null 2>&1; then
-  printf '%s\n' "credential read guard input validation failed; refusing tool execution" >&2
-  exit 2
-fi
-
-if ! TOOL_NAME=$(parse_tool_name) || ! FILE_PATH=$(parse_tool_file_path_strict); then
-  printf '%s\n' "credential read guard path parsing failed; refusing tool execution" >&2
-  exit 2
+read_guard_input "credential read guard"
+if ! TOOL_NAME=$(parse_tool_name) || ! FILE_PATH=$(parse_tool_file_path_strict) ||
+   { [ -z "$FILE_PATH" ] && [ "$TOOL_NAME" != Grep ] && is_agy_hook; }; then
+  refuse_tool "credential read guard path parsing failed; refusing tool execution"
 fi
 # Grep may omit path (searches cwd); keep going so its glob is still checked.
 [ -z "$FILE_PATH" ] && FILE_PATH="."
@@ -119,15 +104,13 @@ else:
     print("LOCAL:" + decoded)
 PY
   ); then
-    printf '%s\n' "credential read guard URI decoding failed; refusing tool execution" >&2
-    exit 2
+    refuse_tool "credential read guard URI decoding failed; refusing tool execution"
   fi
   case "$URI_RESULT" in
     LOCAL:*) FILE_PATH="${URI_RESULT#LOCAL:}" ;;
     REMOTE) [ "$TOOL_NAME" = Grep ] || exit 0 ;;
     *)
-      printf '%s\n' "credential read guard URI classification failed; refusing tool execution" >&2
-      exit 2
+      refuse_tool "credential read guard URI classification failed; refusing tool execution"
       ;;
   esac
 fi
@@ -139,7 +122,12 @@ CLASSIFICATION=$?
 # resolved target too, so `notes.txt -> .env` (or a symlinked parent directory)
 # is refused like the direct path. The resolved path is never printed.
 if [ "$CLASSIFICATION" -eq 10 ] || [ "$CLASSIFICATION" -eq 11 ]; then
-  RESOLVED=$(python3 -c 'import os,sys; p=os.path.expanduser(sys.argv[1]); print(os.path.realpath(p) if os.path.lexists(p) else "")' "$FILE_PATH" 2>/dev/null)
+  RESOLVE_PATH="$FILE_PATH"
+  if is_agy_hook && [[ "$FILE_PATH" != /* && "$FILE_PATH" != "~"* ]]; then
+    parse_tool_cwd || refuse_tool "credential read guard working directory parsing failed"
+    [ -z "$CWD" ] || RESOLVE_PATH="$CWD/$FILE_PATH"
+  fi
+  RESOLVED=$(python3 -c 'import os,sys; p=os.path.expanduser(sys.argv[1]); print(os.path.realpath(p) if os.path.lexists(p) else "")' "$RESOLVE_PATH" 2>/dev/null)
   if [ -n "$RESOLVED" ] && [ "$RESOLVED" != "$FILE_PATH" ]; then
     classify_credential_path "$RESOLVED"
     RC=$?
@@ -159,7 +147,10 @@ fi
 if [ "$CLASSIFICATION" -ne 0 ]; then
   GLOB_HIT=1
   GREP_GLOB=$(_hook_input | jq -r '
-    (.tool_input.glob // .toolInput.glob // "") |
+    (.tool_input.glob // .toolInput.glob // (.toolCall.args.Includes |
+      if type == "array" and all(.[]; type == "string") then
+        if length > 1 then "{" + join(",") + "}" else .[0] end
+      else . end) // "") |
     if type == "string" and utf8bytelength <= 4096 then . else error("invalid glob") end
   ' 2>/dev/null) || GLOB_HIT=0
   if [ -n "$GREP_GLOB" ]; then
@@ -376,8 +367,7 @@ case "$CLASSIFICATION" in
   0) ;;
   10|11) exit 0 ;;
   *)
-    printf '%s\n' "credential read guard classification failed; refusing tool execution" >&2
-    exit 2
+    refuse_tool "credential read guard classification failed; refusing tool execution"
     ;;
 esac
 

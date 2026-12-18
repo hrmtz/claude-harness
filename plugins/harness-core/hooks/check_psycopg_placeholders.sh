@@ -37,9 +37,17 @@
 
 set -uo pipefail
 
-payload=$(head -c 262144 || true)
-tool=$(echo "$payload" | jq -r '.tool_use_name // .tool_name // ""' 2>/dev/null || echo "")
-file_path=$(echo "$payload" | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
+source "$(dirname "$0")/lib.sh"
+read_write_guard_input 262144
+if ! is_agy_hook; then
+  tool=$(_hook_input | jq -r '.tool_use_name // .tool_name // ""' 2>/dev/null || echo "")
+  file_path=$(_hook_input | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
+  if [[ "$tool" == "Write" ]]; then
+    content=$(_hook_input | jq -r '.tool_input.content // ""' 2>/dev/null)
+  else
+    content=$(_hook_input | jq -r '.tool_input.new_string // ""' 2>/dev/null)
+  fi
+fi
 
 [[ "$tool" == "Write" || "$tool" == "Edit" ]] || exit 0
 
@@ -49,22 +57,27 @@ if [[ -n "$file_path" ]]; then
   [[ "$file_path" =~ \.(py|sh|bash)$ ]] || exit 0
 fi
 
-if [[ "$tool" == "Write" ]]; then
-  content=$(echo "$payload" | jq -r '.tool_input.content // ""' 2>/dev/null)
-else
-  content=$(echo "$payload" | jq -r '.tool_input.new_string // ""' 2>/dev/null)
-fi
 [[ -n "$content" ]] || exit 0
 
-# Cheap prefilter: no execute( with a comma-separated params arg → nothing to judge.
-echo "$content" | grep -qE 'execute(many)?\(' || exit 0
+# agy can send a full file larger than the per-argument environment limit.
+if is_agy_hook; then
+  grep -qE 'execute(many)?\(' <<<"$content" || exit 0
+  scan_source() { python3 - --fd 3<<<"$content"; }
+else
+  echo "$content" | grep -qE 'execute(many)?\(' || exit 0
+  scan_source() { CONTENT="$content" python3 -; }
+fi
 
 # Bash 3.2 tries to parse Python quotes inside a $(...) heredoc as shell syntax.
 find_placeholder_misuse() {
-  CONTENT="$content" python3 - <<'PY' 2>/dev/null || true
+  scan_source <<'PY' 2>/dev/null
 import os, re, sys
 
-src = os.environ.get("CONTENT", "")
+if sys.argv[1:]:
+    with os.fdopen(3) as stream:
+        src = stream.read()[:-1]  # strip the newline added by the here-string
+else:
+    src = os.environ.get("CONTENT", "")
 UTILITY = re.compile(r"^\s*(SET|SHOW|RESET|BEGIN|COMMIT|ROLLBACK|VACUUM|ANALYZE|DISCARD)\b", re.I)
 PSYCOPG_PARAM = re.compile(r"%(?:s|b|t|\([^)]+\)s)")
 
@@ -115,9 +128,15 @@ for m in CALL.finditer(src):
 print("\n".join(out))
 PY
 }
-findings=$(find_placeholder_misuse)
+if ! findings=$(find_placeholder_misuse); then
+  if is_agy_hook; then emit_deny "psycopg placeholder check failed."; fi
+  exit 0
+fi
 
 if [[ -n "${findings// }" ]]; then
+  if is_agy_hook; then
+    emit_deny "psycopg placeholder misuse. Check utility statements for bind parameters and double literal percent signs in queries with parameters."
+  fi
   echo "🛑 psycopg placeholder misuse — this raises at execute() time, so the check around it"
   echo "   never runs. A gate that never runs green reads as a gate but is not one."
   echo ""

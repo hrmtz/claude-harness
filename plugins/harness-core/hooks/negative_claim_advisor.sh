@@ -40,7 +40,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib.sh" 2>/dev/null || exit 0
 
 HOOK_INPUT="$(head -c 262144 || true)"
-export HOOK_INPUT
 [ -n "$HOOK_INPUT" ] || exit 0
 
 tool=$(parse_tool_name)
@@ -170,7 +169,7 @@ done <<< "$findings"
 
 # Cooldown: one advisory per file per session — repeated edits to the same doc
 # must not train the operator to ignore the advisory (or disable the hook).
-session=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // ""' 2>/dev/null || echo "")
+session=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // ""' 2>/dev/null || echo "")
 [ -n "$session" ] || session="ppid-$PPID"
 state_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-negclaim-advisor"
 state_file="$state_dir/${session//[^a-zA-Z0-9_-]/_}"
@@ -186,9 +185,4 @@ ${matched}
 実例 nakamura-fdr#46: 解析ツールが access の 49.7% (44,092 件) を黙って捨て、その R=0 を根拠に doc へ「読み手ゼロ・使用禁止」と書かれ worker 4 人が同意した。実際は 3 write / 6 read。
 同じ段落に母数 (解決 N / 捨て M、n=、件中、N/M 等) を併記すれば発火しない。(advisory only、このまま書いても良い)"
 
-jq -n --arg msg "$msg" '{
-  hookSpecificOutput: {
-    hookEventName: "PreToolUse",
-    additionalContext: $msg
-  }
-}' 2>/dev/null || exit 0
+emit_context "PreToolUse" "$msg" 2>/dev/null || exit 0

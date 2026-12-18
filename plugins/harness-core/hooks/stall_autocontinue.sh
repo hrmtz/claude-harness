@@ -29,6 +29,7 @@
 #      but surface a `systemMessage` so the dropped call isn't silently lost.
 
 set -u
+source "$(dirname "$0")/lib.sh"
 MAX_RETRIES=5
 DECAY_SECS=180          # reset the budget after this long with no stall
 STATE_DIR="$HOME/.claude/state/stall_autocontinue"
@@ -39,25 +40,37 @@ allow() { exit 0; }     # allow the stop (default / fail-open)
 # Surface a message to the user but DO NOT block (no `decision` field → stop
 # proceeds). Fail-open if jq can't render the JSON.
 notify_allow() {
+    if is_agy_hook; then printf '%s\n' "$1" >&2; allow; fi
     jq -n --arg m "$1" '{systemMessage: $m}' 2>/dev/null || true
     exit 0
 }
 
 INPUT=$(cat 2>/dev/null) || allow
+HOOK_INPUT="$INPUT"
 command -v jq >/dev/null 2>&1 || allow
 
 # harness's own loop guard: we're already inside a hook-driven continuation → stop.
-STOP_ACTIVE=$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false' 2>/dev/null)
+STOP_ACTIVE=$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // .continuationActive // false' 2>/dev/null)
 [ "$STOP_ACTIVE" = "true" ] && allow
 
-SID=$(printf '%s' "$INPUT" | jq -r '.session_id // "unknown"' 2>/dev/null)
+SID=$(printf '%s' "$INPUT" | jq -r '.session_id // .conversationId // "unknown"' 2>/dev/null)
+if is_agy_hook && [[ ! "$SID" =~ ^[A-Za-z0-9_-]+$ ]]; then allow; fi
 CNT_FILE="$STATE_DIR/$SID"
 
 # --- Signals in that turn -------------------------------------------------
 # Codex provides the stable last_assistant_message field. Its rollout JSONL is
 # explicitly not a stable hook interface, so do not parse it here. Claude does
 # not provide that field and keeps the existing transcript parser.
-if printf '%s' "$INPUT" | jq -e 'has("turn_id") and has("last_assistant_message")' >/dev/null 2>&1; then
+decision=block
+if is_agy_hook; then
+    decision=continue
+    _hook_input | jq -e '(.terminationReason // "NO_TOOL_CALL") == "NO_TOOL_CALL"' >/dev/null || allow
+    TP=$(_hook_input | jq -r '.transcriptPath // empty')
+    [ -f "$TP" ] || allow
+    LAST=$(reverse_lines "$TP" | jq -c 'select(.type == "PLANNER_RESPONSE" or .type == "USER_INPUT")' 2>/dev/null | head -1)
+    TXT=$(printf '%s' "$LAST" | jq -r 'select(.source == "MODEL" and .status == "DONE") | .content // empty')
+    HAS_TOOLUSE=$(printf '%s' "$LAST" | jq -r '(.tool_calls | length) > 0')
+elif printf '%s' "$INPUT" | jq -e 'has("turn_id") and has("last_assistant_message")' >/dev/null 2>&1; then
     TXT=$(printf '%s' "$INPUT" | jq -r '.last_assistant_message // empty' 2>/dev/null)
     HAS_TOOLUSE=false
 else
@@ -121,8 +134,8 @@ echo "$((CNT + 1)) $NOW" > "$CNT_FILE" 2>/dev/null
     >> "$STATE_DIR/telemetry.log"; } 2>/dev/null || true
 
 # Block the stop and tell the model what went wrong.
-jq -n '{
-  decision: "block",
+jq -n --arg decision "$decision" '{
+  decision: $decision,
   reason: "あなたの直前のターンは tool 呼び出しの構文が壊れて parse されず、何も実行されないまま終了しました（stall）。正しい tool-call 構文で直前の呼び出しを再発行し、作業を続行してください。本当に作業が完了している場合のみ、tool を使わず完了報告で終えてください。"
 }' 2>/dev/null || allow
 exit 0

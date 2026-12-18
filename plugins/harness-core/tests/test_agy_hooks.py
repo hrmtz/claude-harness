@@ -1,0 +1,162 @@
+"""Synthetic Antigravity CLI 1.6 hook / transcript contracts. No model calls."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+CORE = Path(__file__).resolve().parents[1]
+HOOKS = CORE / "hooks"
+
+
+class AntigravityHooks(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.transcript = self.root / "transcript.jsonl"
+        self.env = dict(os.environ, HOME=scratch.name, PLUGIN_ROOT=str(CORE),
+                        FABRICATED_USER_TURN_GUARD_STATE_DIR=str(self.root / "quarantine"))
+        for key in ("ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID", "GROK_HOOK_EVENT",
+                    "TMUX", "TMUX_PANE", "HARNESS_CHASSIS"):
+            self.env.pop(key, None)
+        self.base = dict(conversationId="agy-session", workspacePaths=[scratch.name], cwd=scratch.name,
+                         transcriptPath=str(self.transcript), lastUserInput="hook test", modelName="auto")
+
+    def event(self, command):
+        return dict(self.base, hookEventName="PreToolUse", stepIdx=3, toolCall={
+            "id": "call", "name": "run_command",
+            "args": {"CommandLine": command, "toolSummary": "test", "WaitMsBeforeAsync": 5000},
+        })
+
+    def run_hook(self, name, payload, *args):
+        cmd = ["bash" if name.endswith(".sh") else sys.executable, str(HOOKS / name), *args]
+        result = subprocess.run(cmd, input=json.dumps(payload), text=True, capture_output=True,
+                                cwd=CORE, env=self.env, timeout=10, check=True)
+        return json.loads(result.stdout) if result.stdout else None
+
+    def test_python_command_decision(self):
+        hook = "subaruedit_hex_codec_guard.py"
+        self.assertIsNone(self.run_hook(hook, self.event("echo ok")))
+        blocked = self.event("python3 epifan_roundtrip.py encrypt")
+        out = self.run_hook(hook, blocked)
+        self.assertEqual(set(out), {"decision", "reason"})
+        self.assertEqual(out["decision"], "deny")
+        self.assertIn("subaruedit_cal.py pack", out["reason"])
+        self.assertEqual(self.run_hook(hook, self.event(123))["decision"], "deny")
+        self.assertEqual(self.run_hook(hook, dict(blocked, tool_input={"command": "echo ok"}))["decision"], "deny")
+        self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
+        self.assertEqual(self.run_hook(hook, [])["decision"], "deny")
+        self.assertEqual(self.run_hook(hook, {})["decision"], "deny")
+
+    def test_converted_commands_use_the_installed_copy_even_with_a_dispatcher(self):
+        self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
+        dispatcher = self.root / ".local/bin/harness-hook"
+        dispatcher.parent.mkdir(parents=True)
+        dispatcher.write_text("#!/bin/sh\n# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1\necho stale\nexit 42\n")
+        dispatcher.chmod(0o700)
+        for plugin in (CORE, CORE.parent / "harness-rails"):
+            manifest = json.loads((plugin / "hooks/hooks.json").read_text())
+            for event in ("SessionStart", "PreToolUse", "PostToolUse", "Stop"):
+                for block in manifest["hooks"].get(event, []):
+                    matcher = block.get("matcher", "")
+                    if matcher.startswith("mcp__"):
+                        continue  # not imported by the converter
+                    for hook in block["hooks"]:
+                        if "harness-hook" not in hook["command"]:
+                            continue
+                        with self.subTest(event=event, hook=hook["command"].split("/")[-1]):
+                            # Exercise the converter's relative path substitution without requiring agy.
+                            command = hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", ".")
+                            payload = dict(self.event("echo ok"), hookEventName=event)
+                            if event in ("Stop", "SessionStart"):
+                                del payload["toolCall"]
+                            elif matcher.startswith("Read"):
+                                payload["toolCall"].update(name="read_file", args={"Path": "notes.txt"})
+                            elif matcher.startswith("Write"):
+                                payload["toolCall"].update(name="write_file", args={"Path": "notes.txt", "Content": "ok"})
+                            result = subprocess.run(["sh", "-c", command], cwd=plugin, env=self.env,
+                                                    input=json.dumps(payload), text=True,
+                                                    capture_output=True, timeout=10, check=True)
+                            self.assertEqual(result.stdout, "")
+
+    def test_large_file_write_and_malformed_input(self):
+        self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
+        payload = self.event("echo ok")
+        payload["lastUserInput"] = "test\n" * 30000
+        for hook, path, line in [
+            ("check_zsh_reserved_vars.sh", "test.zsh", "status=1"),
+            ("check_psycopg_placeholders.sh", "test.py", 'cur.execute("SET x = %s", (n,))'),
+        ]:
+            with self.subTest(hook=hook):
+                args = {"Path": path, "Content": line + "\n" + "# comment\n" * 15000}
+                payload["toolCall"].update(name="write_file", args=args)
+                self.assertEqual(self.run_hook(hook, payload)["decision"], "deny")
+                args["Content"] = "# ok"
+                self.assertIsNone(self.run_hook(hook, payload))
+                del args["Content"]
+                self.assertEqual(self.run_hook(hook, payload)["decision"], "deny")
+
+    def test_large_post_tool_error_reaches_scrubber(self):
+        self.transcript.touch()
+        payload = dict(self.event("echo ok"), hookEventName="PostToolUse",
+                       lastUserInput="x" * 150000, error="exit status 1\n" * 12000)
+        self.assertIsNone(self.run_hook("credential_scrub.sh", payload))
+
+    def test_broken_serializer_still_refuses(self):
+        self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
+        self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
+        jq = self.root / "jq"
+        jq.write_text("#!/bin/sh\nexit 1\n")
+        jq.chmod(0o700)
+        for hook in ("bash_command_guard.sh", "credential_file_read_guard.sh"):
+            self.assertEqual(self.run_hook(hook, self.event("echo ok"))["decision"], "deny")
+
+    def response(self, text, **fields):
+        return dict(type="PLANNER_RESPONSE", source="MODEL", status="DONE", content=text, **fields)
+
+    def stop(self, name, rows, *args):
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        event = dict(self.base, hookEventName="Stop", terminationReason="NO_TOOL_CALL")
+        out = self.run_hook(name, event, *args)
+        self.assertEqual(set(out), {"decision", "reason"})
+        self.assertEqual(out["decision"], "continue")
+        self.assertIsNone(self.run_hook(name, dict(event, continuationActive=True), *args))
+        self.assertIsNone(self.run_hook(name, dict(event, terminationReason="USER_CANCELED"), *args))
+        return out["reason"]
+
+    def test_stop_language_and_stall(self):
+        english = "Please check the result of this change."
+        self.stop("japanese_reply_gate.py", [self.response(english)])
+        self.stop("stall_autocontinue.sh", [self.response('<invoke name="example">')])
+        rows = [self.response(english), self.response("結果を確認した。全件合格。", thinking=english),
+                {"type": "GENERIC", "source": "MODEL", "content": english}]
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertIsNone(self.run_hook("japanese_reply_gate.py", dict(self.base, hookEventName="Stop")))
+
+    def test_stop_review_depth(self):
+        prompt = dict(type="USER_INPUT", source="USER_EXPLICIT",
+                      content="Review this change for security.\nChanged files:\n- demo.py\n\n")
+        verdict = self.response("no_findings")
+        self.stop("sr_depth_gate.py", [prompt, verdict], "--hook")
+        read = self.response("", tool_calls=[{"name": "read_file", "args": {"Path": "/src/demo.py"}}])
+        self.transcript.write_text("".join(json.dumps(row) + "\n" for row in [prompt, read, verdict]))
+        self.assertIsNone(self.run_hook("sr_depth_gate.py", dict(self.base, hookEventName="Stop"), "--hook"))
+
+    def test_quarantine_uses_same_conversation_across_events(self):
+        hook = "fabricated_user_turn_guard.py"
+        call = self.event("echo ok")
+        self.assertIsNone(self.run_hook(hook, call))
+        self.stop("fabricated_user_turn_advisor.py", [self.response("user 頼んだ")])
+        ask = self.run_hook(hook, call)
+        self.assertEqual(set(ask), {"decision", "reason"})
+        self.assertEqual(ask["decision"], "ask")
+        self.assertIsNone(self.run_hook(hook, dict(call, hookEventName="PostToolUse")))
+        self.assertIsNone(self.run_hook(hook, dict(call, conversationId="other")))
+
+
+if __name__ == "__main__":
+    unittest.main()

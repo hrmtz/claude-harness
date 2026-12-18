@@ -15,12 +15,12 @@
 
 set -uo pipefail
 
-payload=$(head -c 65536 || true)
-# Cross-CLI: Claude/Codex .tool_input.command // Grok .toolInput.command.
-cmd=$(echo "$payload" | jq -r '.tool_input.command // .toolInput.command // ""' 2>/dev/null || echo "")
+source "$(dirname "$0")/lib.sh"
+HOOK_INPUT=$(head -c 65536 || true)
+cmd=$(parse_tool_command || true)
 [[ -z "$cmd" ]] && exit 0
 
-session=$(echo "$payload" | jq -r '.session_id // ""' 2>/dev/null || echo "")
+session=$(_hook_input | jq -r '.session_id // .conversationId // ""' 2>/dev/null || echo "")
 [[ -z "$session" ]] && session="ppid-$PPID"
 state_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-fat-advisor"
 state_file="$state_dir/${session//[^a-zA-Z0-9_-]/_}"
@@ -58,9 +58,4 @@ mkdir -p "$state_dir" 2>/dev/null || exit 0
 grep -qxF "$pattern" "$state_file" 2>/dev/null && exit 0
 echo "$pattern" >> "$state_file" 2>/dev/null || true
 
-jq -n --arg msg "📏 fat-output advisory: $advice (advisory only、このまま実行しても良い。#218 token 削減)" '{
-  hookSpecificOutput: {
-    hookEventName: "PreToolUse",
-    additionalContext: $msg
-  }
-}' 2>/dev/null || exit 0
+emit_context "PreToolUse" "📏 fat-output advisory: $advice (advisory only、このまま実行しても良い。#218 token 削減)" 2>/dev/null || exit 0

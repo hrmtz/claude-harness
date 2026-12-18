@@ -23,17 +23,7 @@
 
 set -e
 
-# Read PreToolUse JSON envelope from stdin.
-# Cross-CLI (gh #55): Claude/Codex send .tool_name="Bash"; Grok sends
-# .toolName="run_terminal_command". Accept both — otherwise a Grok payload has an
-# empty TOOL_NAME, fails the != "Bash" test, and the gate silently skips (fail-open).
-# This gate blocks via `exit 2` (+ stderr reason), which Grok honors as a deny.
-INPUT=$(cat)
-TOOL_NAME=$(echo "$INPUT" | jq -r '.tool_name // .toolName // ""' 2>/dev/null || true)
-case "$TOOL_NAME" in Bash|run_terminal_command) ;; *) exit 0 ;; esac
-
-CMD=$(echo "$INPUT" | jq -r '.tool_input.command // .toolInput.command // ""' 2>/dev/null || true)
-[ -z "$CMD" ] && exit 0
+source "$(dirname "$0")/preflight_input.sh"
 
 # Whitelist commands whose -m/--body args often quote patterns described
 # in prose (commit messages, gh issue/PR bodies, gh release notes etc).
@@ -147,7 +137,7 @@ fi
 # 修造 default (各 trigger で override 済の場合はそれ使う)
 shuzo="${shuzo:-諦めるな、smoke 1 unit やれば見える。}"
 
-cat >&2 <<EOF
+refuse_preflight <<EOF
 🚧 pipeline-preflight-gate: $trigger
 
 Detected pattern: $trigger
@@ -177,4 +167,3 @@ References:
 
 🔥 修造: $shuzo
 EOF
-exit 2

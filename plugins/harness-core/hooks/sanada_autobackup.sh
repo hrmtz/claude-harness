@@ -27,11 +27,10 @@ source "$(dirname "$0")/credential_patterns.sh"
 
 # Cross-CLI: parse_tool_command reads Claude/Codex `.tool_input.command` AND Grok
 # `.toolInput.command` — else the backup insurance silently no-ops under Grok.
-INPUT=$(cat); HOOK_INPUT="$INPUT"; export HOOK_INPUT
+HOOK_INPUT=$(cat)
 CMD=$(parse_tool_command)
 [ -z "$CMD" ] && exit 0
-# A sentinel keeps a trailing newline of the directory name ($(...) drops it).
-CWD=$(printf '%s' "$INPUT" | jq -j '(.cwd // "") + "x"' 2>/dev/null); CWD="${CWD%x}"
+parse_tool_cwd || CWD=""
 [ -n "$CWD" ] && cd "$CWD" 2>/dev/null
 
 BK_ROOT="$HOME/sanada_backup_persistent"

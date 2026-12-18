@@ -21,10 +21,14 @@ source "$(dirname "$0")/lib.sh"
 # Cross-CLI: parse_tool_command + emit_deny (lib.sh) absorb the Claude/Codex vs
 # Grok payload + deny-shape differences. The local emit_deny that used to live
 # here (Claude-only shape) is retired in favor of the shared CLI-aware one.
-HOOK_INPUT=$(cat); export HOOK_INPUT
+HOOK_INPUT=$(cat)
 CMD=$(parse_tool_command)
 
 [ -z "$CMD" ] && exit 0
+if is_agy_hook; then
+    parse_tool_cwd || refuse_tool "branch guard working directory parsing failed"
+    if [ -n "$CWD" ]; then cd -- "$CWD" || refuse_tool "branch guard working directory unavailable"; fi
+fi
 
 # cwd 抽出 (= `cd <dir> && git ...` 対応、 default は PWD)
 extract_cwd() {
