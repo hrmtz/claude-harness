@@ -11,12 +11,12 @@ MAILBOX_CURSOR_DIR="$MAILBOX_DIR/cursor"
 MAILBOX_LOCK="${MAILBOX_LOG}.lock"
 MAILBOX_SEQ_STATE="${MAILBOX_LOG}.seq"
 
-# shellcheck source=redact.sh
 _mailbox_redact_lib="$(dirname "${BASH_SOURCE[0]}")/redact.sh"
+# shellcheck source=/dev/null
 [[ -f "$_mailbox_redact_lib" ]] && source "$_mailbox_redact_lib"
 
 mailbox_init() {
-  mkdir -p "$MAILBOX_DIR" "$MAILBOX_CURSOR_DIR"
+  mkdir -p "$MAILBOX_DIR" "$MAILBOX_CURSOR_DIR" || return 1
   touch "$MAILBOX_LOG"
 }
 
@@ -25,8 +25,8 @@ mailbox_append() {
   # session_id: 4th arg > env FORMATION_SESSION_ID > empty.
   # Lets readers distinguish same-codename agents across sessions.
   local session_id="${4:-${FORMATION_SESSION_ID:-}}"
-  local force="${5:-0}"
-  mailbox_init
+  local force="${5:-0}" msg_id="${6:-}"
+  mailbox_init || return 1
   if [[ "$force" != "1" ]] &&
      declare -f is_credential_like >/dev/null &&
      is_credential_like "$body"; then
@@ -39,30 +39,58 @@ mailbox_append() {
     return 3
   fi
   local ts seq line
-  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   (
-    flock -x 200
+    flock -x 200 || exit 1
+    local log_max state_max=0 state_tmp write_error=1
+    if [[ -e "$MAILBOX_SEQ_STATE" || -L "$MAILBOX_SEQ_STATE" ]]; then
+      [[ -f "$MAILBOX_SEQ_STATE" && -r "$MAILBOX_SEQ_STATE" ]] || exit 1
+      # Bash otherwise drops NULs with a warning and can turn corrupt data into digits.
+      state_max="$(LC_ALL=C tr '\000' '?' <"$MAILBOX_SEQ_STATE")" || exit 1
+      if [[ ! "$state_max" =~ ^[0-9]+$ ]]; then
+        echo "mailbox: warning: invalid seq state $MAILBOX_SEQ_STATE, using log maximum" >&2
+        state_max=0
+      fi
+    fi
+    if [[ -n "$msg_id" ]]; then
+      local newline hit
+      write_error=75  # Once the row write starts, ingest cannot promise a refusal.
+      set -o pipefail
+      if [[ -s "$MAILBOX_LOG" ]]; then
+        newline="$(tail -c 1 "$MAILBOX_LOG" | wc -l)" || exit 1
+        [[ "$newline" -eq 1 ]] || printf '\n' >>"$MAILBOX_LOG" || exit 1
+      fi
+      # Compare the JSON strings here. A shell substitution drops trailing LFs.
+      hit="$(jq -Rne --arg f "$from" --arg m "$msg_id" --arg to "$to" --arg body "$body" '
+        [inputs | fromjson? | objects | select(.from? == $f and .msg_id? == $m)]
+        | if length == 0 then 0
+          elif length == 1 and (.[0] | .to == $to and .body == $body
+                 and (.seq | type == "number" and . > 0 and . == floor))
+          then .[0].seq
+          else error("conflicting or invalid mailbox message id") end' "$MAILBOX_LOG")" || exit 2
+      if [[ "$hit" != 0 ]]; then
+        [[ "$hit" =~ ^[1-9][0-9]*$ ]] || exit 2
+        printf '%s 1\n' "$hit" || exit 75
+        exit
+      fi
+    fi
     # Ignore malformed historical rows and derive seq from the largest valid
     # numeric value rather than line count.
-    local log_max state_max=0 state_tmp
-    log_max="$(jq -Rsc '[split("\n")[] | fromjson? | .seq? | numbers] | max // 0' "$MAILBOX_LOG")"
-    if [[ -f "$MAILBOX_SEQ_STATE" ]]; then
-      state_max="$(cat "$MAILBOX_SEQ_STATE" 2>/dev/null || echo 0)"
-      [[ "$state_max" =~ ^[0-9]+$ ]] || state_max=0
-    fi
+    log_max="$(jq -Rsc '[split("\n")[] | fromjson? | .seq? | numbers] | max // 0' "$MAILBOX_LOG")" || exit 1
     if [[ "$state_max" -gt "$log_max" ]]; then seq="$state_max"; else seq="$log_max"; fi
     seq=$((seq + 1))
     line=$(jq -cn --arg seq "$seq" --arg ts "$ts" --arg from "$from" \
                  --arg to "$to" --arg body "$body" --arg sid "$session_id" \
-                 --arg note "${MAILBOX_IDENTITY_NOTE:-}" \
+                 --arg note "${MAILBOX_IDENTITY_NOTE:-}" --arg msg_id "$msg_id" \
                  '{seq: ($seq|tonumber), ts: $ts, from: $from, to: $to, body: $body,
                    session_id: (if $sid == "" then null else $sid end)}
-                  + (if $note == "" then {} else {identity_note: $note} end)')
-    echo "$line" >> "$MAILBOX_LOG"
+                  + (if $note == "" then {} else {identity_note: $note} end)
+                  + (if $msg_id == "" then {} else {msg_id: $msg_id} end)') || exit 1
+    printf '%s\n' "$line" >> "$MAILBOX_LOG" || exit "$write_error"
     state_tmp="${MAILBOX_SEQ_STATE}.$$"
-    printf '%s\n' "$seq" > "$state_tmp"
-    mv "$state_tmp" "$MAILBOX_SEQ_STATE"
-    printf '%s\n' "$seq"
+    printf '%s\n' "$seq" > "$state_tmp" || exit "$write_error"
+    mv "$state_tmp" "$MAILBOX_SEQ_STATE" || exit "$write_error"
+    if [[ -n "$msg_id" ]]; then printf '%s 0\n' "$seq" || exit 75; else printf '%s\n' "$seq"; fi
   ) 200>"$MAILBOX_LOCK"
 }
 

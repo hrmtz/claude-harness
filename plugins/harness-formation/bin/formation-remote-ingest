@@ -1,0 +1,139 @@
+#!/bin/bash
+# Receive one byte-counted frame. Only a verified registration supplies the route.
+set +x
+set -euo pipefail
+export LC_ALL=C
+unset FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_SESSION_ID \
+  MAILBOX_IDENTITY_NOTE TMUX TMUX_PANE FORMATION_MAILBOX FORMATION_REGISTRY \
+  FORMATION_REFUSE_LOG FORMATION_REMOTE_TOKEN "${!MAILBOX_CALLER_@}" "${!FORMATION_REQUEST_@}"
+[[ "${FORMATION_TEST_FIXTURE:-}" == 1 ]] || unset FORMATION_HOME
+
+refuse() {
+  printf 'refused=%s reason=%s\n' "$1" "$2"
+  exit "$1"
+}
+
+(( $# == 0 )) || refuse 2 header
+lib="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib"
+# shellcheck source=/dev/null
+source "$lib/mailbox_delivery.sh"
+registry="$(mailbox_identity_registry)" || refuse 8 registry
+FORMATION_HOME="${registry%/formation/registry.jsonl}"
+formation_dir="$FORMATION_HOME/formation"
+# mailbox.sh fixes the log, lock and cursor paths at source time.
+# shellcheck source=/dev/null
+source "$lib/mailbox.sh"
+
+# One deadline covers even a trickled header and the final EOF check.
+budget="${FORMATION_REMOTE_READ_TIMEOUT_S:-10}"
+[[ "$budget" =~ ^([0-9]{1,5})([.]([0-9]{1,6}))?$ ]] || refuse 2 timeout
+fraction="${BASH_REMATCH[3]:-}000000"
+deadline=$(( ${EPOCHREALTIME/./} + 10#${BASH_REMATCH[1]} * 1000000 + 10#${fraction:0:6} ))
+read_bytes() {
+  local left seconds
+  left=$((deadline - ${EPOCHREALTIME/./}))
+  (( left > 0 )) || refuse 2 timeout
+  printf -v seconds '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
+  IFS= read -r -d '' -n "$1" -t "$seconds" "$2"
+}
+
+declare -A fields=()
+line="" lines=0
+for ((i=0; i<4096; i++)); do
+  read_bytes 1 byte || refuse 2 header
+  [[ -n "$byte" ]] || refuse 2 header
+  if [[ "$byte" != $'\n' ]]; then
+    line+="$byte"
+    continue
+  fi
+  (( ++lines <= 12 )) || refuse 2 header
+  if (( lines == 1 )); then
+    [[ "$line" == 'FORMATION-REMOTE 1' ]] || refuse 2 version
+  elif [[ -z "$line" ]]; then
+    break
+  else
+    key="${line%%=*}"
+    case "$key" in
+      verb|worker|host|pane|msg_id|token|len) ;;
+      *) refuse 2 header ;;
+    esac
+    [[ "$line" == *=* && ! -v fields[$key] ]] || refuse 2 "$key"
+    fields[$key]="${line#*=}"
+  fi
+  line=""
+done
+(( i < 4096 )) || refuse 2 header
+[[ "${fields[verb]:-}" =~ ^(report|done)$ ]] || refuse 2 verb
+worker="${fields[worker]:-}"
+[[ "$worker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && ! "$worker" =~ ^pane-[0-9]+$ ]] || refuse 2 worker
+[[ "${fields[host]:-}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || refuse 2 host
+[[ "${fields[pane]:-}" =~ ^%[0-9]+$ ]] || refuse 2 pane
+[[ "${fields[msg_id]:-}" =~ ^[A-Za-z0-9._-]{16,64}$ ]] || refuse 2 msg_id
+[[ "${fields[token]:-}" =~ ^[0-9a-f]{64}$ ]] || refuse 2 token
+[[ "${fields[len]:-}" =~ ^0*([1-9][0-9]{0,4})$ ]] || refuse 2 len
+len="${BASH_REMATCH[1]}"
+(( len <= 65536 )) || refuse 2 len
+read_bytes "$len" body || refuse 2 body
+[[ "${#body}" == "$len" ]] || refuse 2 body
+if read_bytes 1 byte; then
+  refuse 2 trailing
+else
+  [[ $? == 1 ]] || refuse 2 timeout
+fi
+# jq replaces invalid UTF-8. Never accept a body whose bytes it would change.
+IFS= read -r -d '' normalized < <(printf '%s' "$body" | jq -Rsj '., "\u0000"') || refuse 2 body
+[[ "$normalized" == "$body" ]] || refuse 2 body
+
+for key in worker pane msg_id; do
+  [[ "${fields[$key]}" != *"${fields[token]}"* ]] || refuse 2 "$key"
+done
+# sshd has no local pane ancestor. Dropping TMUX inside a pane is insufficient (#400).
+mailbox_prove_caller_pane || refuse 8 identity
+[[ -z "$MAILBOX_CALLER_PANE" ]] || refuse 8 identity
+digest="$(printf '%s' "${fields[token]}" | sha256sum)" || refuse 8 token
+remote_registry="$formation_dir/remote_registry.jsonl"
+[[ -f "$remote_registry" ]] || refuse 8 registry
+# Release the shared lock before touching the mailbox. Close may race a frame
+# that already passed this gate, but cannot expose a half-written registry row.
+route="$(
+  exec 202>>"$formation_dir/registry.lock" || exit 1
+  flock -s 202 || exit 1
+  # Same parser as remote-close and the reservation check: one bad row refuses
+  # everyone rather than reviving an earlier active row.
+  jq -Rner --arg id "$worker" --arg host "${fields[host]}" --arg pane "${fields[pane]}" \
+    --arg hash "${digest%% *}" "$FORMATION_REMOTE_ROWS_JQ"'
+      | map(select(.id == $id)) | last
+      | select(.state == "active" and .host == $host and .pane_id == $pane
+               and .token_sha256 == $hash and (.parent_id | type == "string"
+               and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z")))
+      | [.parent_id, ((.parent_pane | strings | select(test("^%[0-9]+\\z"))) // ""),
+         (.session_id // "")] | join("|")' "$remote_registry"
+)" || refuse 8 identity
+IFS='|' read -r parent parent_pane session <<<"$route"
+if [[ "$body" == *"${fields[token]}"* ]] || (set +o pipefail; is_credential_like "$body"); then
+  refuse_credential remote-ingest "$worker" "to=$parent" >&2
+  refuse 3 body
+fi
+if [[ "${fields[verb]}" == "done" ]]; then body="[DONE] $body"; fi
+if result="$(mailbox_append "$worker" "$parent" "$body" "$session" 0 "${fields[msg_id]}")"; then
+  read -r seq dup <<<"$result"
+else
+  case $? in
+    1) refuse 2 mailbox ;;
+    2) refuse 2 msg_id ;;
+    3) refuse 3 body ;;
+    # An IO failure can follow the append. No refusal receipt is safe then.
+    *) echo "formation: mailbox write unconfirmed" >&2; exit 1 ;;
+  esac
+fi
+
+signal=unavailable rc=0
+if [[ "$dup" == 0 && "$(mailbox_resolve_formation_pane_identity "$parent_pane")" == "$parent" ]]; then
+  if mailbox_signal_durable_row "$parent" "$parent_pane" "$seq" "$worker" "$formation_dir" >&2; then
+    signal=sent
+  else
+    signal=failed rc=4
+  fi
+fi
+printf 'ok seq=%s dup=%s signal=%s\n' "$seq" "$dup" "$signal"
+exit "$rc"

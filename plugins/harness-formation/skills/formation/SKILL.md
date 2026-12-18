@@ -270,7 +270,7 @@ when the preferred provider drops below its floor.
   `TMUX_PANE`. `formation spawn --cli codex` therefore starts Codex with
   `--no-daemon` (one in-process server per worker), and everything that acts as
   the caller runs an identity gate first, in its own shell: every `formation`
-  verb except `help`, `status` and `remote-check`, `mailbox-send`, the goal
+  local identity-consuming verb, `mailbox-send`, the goal
   statusline, the PR receipt hook and `formation-window-status --task`.
   - **Threat model.** The gate stops accidental wrong identity: an environment
     inherited from the shared daemon, a lost registry row, a stale variable.
@@ -402,6 +402,7 @@ when the preferred provider drops below its floor.
 
 ```bash
 formation status          # all workers: task, age, last mailbox report (or last pane line)
+formation integration-audit --repo OWNER/REPO  # read-only reconciliation of work, PRs and issues
 formation registry-check  # read-only: each registry row vs live panes (ok | stale_dead_pane | stale_pane_reused)
 formation registry-prune --stale [--apply]   # remove only stale rows; dry run without --apply
 formation inbox           # reports addressed to you
@@ -605,6 +606,62 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   duplicates); the recipient will still pull the row with `formation inbox`.
   A missing or unverified pane route degrades to pull-only exit `0` with
   `signal=unavailable`.
+
+### Reporting from host 2
+
+Host 1 owns the only mailbox. From a named parent pane on host 1, run
+`formation remote-register <id> --host <label> --pane %N --cli <cli>` with
+the worker's pane number on host 2. The parent needs a proven pane with a
+locked or legacy Formation identity and the canonical mailbox. Use a unique
+worker id and a lowercase label of 1–63 letters, digits or hyphens starting
+with a letter or digit. Local ids, live pane identities, `pane-N`, `unknown`,
+`formation-relay` and `mail-nudge` are reserved.
+Registration prints the id and a path under `$FORMATION_HOME/remote-tokens/`.
+The file has mode 0600. The remote registry stores only the token hash.
+
+Transfer the bearer token privately to the worker's environment as
+`FORMATION_REMOTE_TOKEN`. Remove the staging file after transfer. Keep the
+token out of commands, prompts, reports and logs. Anyone with it can claim
+that registration. The pane number is checked against the registration but
+does not prove which pane sent the frame. SSH still grants ordinary login
+access in this slice.
+
+On host 2, set `FORMATION_REMOTE_TARGET` to the SSH destination for host 1
+and `FORMATION_REMOTE_INGEST_CMD` to the absolute path of its `formation`
+executable. Set `FORMATION_SELF` and `FORMATION_HOST_LABEL` to the registered
+id and label. Run these commands in the registered `TMUX_PANE`.
+
+```bash
+bin/formation-remote.sh report "<text>"
+bin/formation-remote.sh done "<summary>"
+```
+
+The client calls `formation remote-ingest` over SSH with one framed UTF-8
+message on stdin (1–65536 bytes, no NUL). On host 1, sshd runs the receiver
+outside tmux. A direct call from a local pane is refused with exit 8 even
+with `TMUX` unset and a valid registration (#400).
+
+The client deletes its private 0600 frame on exit. It can retry the same
+`msg_id` up to three attempts, each bounded
+by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
+whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).
+`FORMATION_REMOTE_SSH` selects a substitute transport for tests.
+The ingest signals the parent through host 1's default tmux server, so a
+parent on a custom `-L` or `-S` socket gets `signal=unavailable` and must
+pull with `formation inbox`.
+
+- Exit 0 or 4 means the row is in the mailbox. Exit 4 means signaling failed.
+  `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
+- A first-attempt refusal returns 2 for invalid input or a message conflict,
+  3 for credential-like text, or 8 for a local pane or a registration mismatch.
+- Exit 75 means the outcome is unknown, including a refusal after a lost
+  reply. Do not resend. The parent can check `formation inbox` and match
+  `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.
+  Retention keeps these rows for at least 24 hours.
+
+Only the registered parent can run `formation remote-close <id>` on host 1.
+The id stays reserved. Frames already admitted can still finish. Remote
+workers can send reports and completion messages only.
 
 ### 5. Remote intervention path
 
