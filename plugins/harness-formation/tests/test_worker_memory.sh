@@ -42,6 +42,7 @@ SH
 printf '#!/bin/bash\nexit 99\n' >"$work/grok"
 chmod +x "$work/guard" "$work/systemd-run" "$work/grok"
 cp "$work/grok" "$work/agy"
+resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 start_mailbox_relay() { :; }
@@ -79,6 +80,36 @@ for cli in codex kimi claude; do
   [[ "${argv[0]}" == "$cli" ]]
   [[ "$(<"$work/launch")" != *CLAUDE_CONFIG_DIR* ]]
   registry_get fixture | jq -e 'has("account") | not' >/dev/null
+  registry_remove fixture
+done
+
+# Lean settings are per worker launch and do not replace hook settings.
+mcp_file="$work/worker MCP; fixture.json"
+printf '{"mcpServers":{}}\n' >"$mcp_file"
+for mode in worker orchestrator; do
+  options=()
+  [[ "$mode" != orchestrator ]] || options=(--orchestrator)
+  FORMATION_CLAUDE_LEAN=1 FORMATION_CLAUDE_MCP_CONFIG="$mcp_file" \
+    cmd_spawn --cli claude "${options[@]}" "$work/brief.md" fixture
+  EXPECTED_MIB=8192 bash "$work/launch"
+  mapfile -d '' -t argv <"$work/argv"
+  if [[ "$mode" == worker ]]; then
+    [[ " ${argv[*]} " == *' --strict-mcp-config '* ]]
+    config_seen=0 settings_seen=0
+    for ((i=0; i<${#argv[@]}; i++)); do
+      case "${argv[i]}" in
+        --mcp-config) [[ "${argv[i+1]}" == "$mcp_file" ]]; config_seen=1 ;;
+        --settings)
+          jq -e '.statusLine and (.enabledPlugins | length == 3)
+            and .skillOverrides.calendar == "name-only" and (has("hooks") | not)' \
+            <<<"${argv[i+1]}" >/dev/null
+          settings_seen=1 ;;
+      esac
+    done
+    [[ "$config_seen" == 1 && "$settings_seen" == 1 ]]
+  else
+    [[ " ${argv[*]} " != *' --strict-mcp-config '* ]]
+  fi
   registry_remove fixture
 done
 
