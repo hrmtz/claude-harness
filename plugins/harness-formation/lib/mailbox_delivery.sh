@@ -298,7 +298,8 @@ mailbox_prove_caller_pane() {
       for sock in /proc/"$server_pid"/fd/*; do
         sock="$(readlink "$sock" 2>/dev/null)" || continue
         [[ "$sock" =~ ^socket:\[([0-9]+)\]$ ]] && printf '%s\n' "${BASH_REMATCH[1]}"
-      done | awk 'NR == FNR { want[$1] = 1; next } ($7 in want) && $8 != "" { print $8 }' \
+      done | awk 'NR == FNR { want[$1] = 1; next }
+                  ($7 in want) && NF >= 8 { sub(/^ *([^ ]+ +){7}/, ""); print }' \
                - /proc/net/unix 2>/dev/null)
     for sock in "${socks[@]}" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/* "/tmp/tmux-$(id -u)"/*; do
       [[ -S "$sock" ]] || continue

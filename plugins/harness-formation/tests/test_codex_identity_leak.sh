@@ -494,6 +494,33 @@ SH
   [[ "$(rows)" == $((before + 1)) ]]
   last_row | jq -e --arg w "$want" '.from == $w and .body == ("i400 bare " + $w)' >/dev/null
 done
+# Round 2: a second server on a -S socket whose path has a space. Its pane
+# ids must not collide with this fixture's registry rows.
+SOCK2="$FIXTURE/lead private"
+command tmux -S "$SOCK2" -f /dev/null new-session -d -s priv 'sleep 300'
+pane_priv="$(command tmux -S "$SOCK2" list-panes -t priv -F '#{pane_id}')"
+while jq -e --arg p "$pane_priv" 'select(.pane_id == $p)' "$REGISTRY" >/dev/null 2>&1; do
+  pane_priv="$(command tmux -S "$SOCK2" new-window -d -P -F '#{pane_id}' -t priv 'sleep 300')"
+done
+for spec in "|lead-x|lead" "lead-priv|lead-priv|pane"; do
+  IFS='|' read -r lock want ctx <<<"$spec"
+  [[ -z "$lock" ]] || command tmux -S "$SOCK2" set-option -p -t "$pane_priv" @formation_identity_locked "$lock"
+  cat >"$FIXTURE/i400_sp.sh" <<SH
+{ bash '$CLI' whoami && bash '$SEND' '$pane_a' 'i400 space $want' --no-nudge; } >'$FIXTURE/i400_sp.out' 2>'$FIXTURE/i400_sp.err'
+echo \$? >'$FIXTURE/i400_sp.rc'; sleep 300
+SH
+  rm -f "$FIXTURE/i400_sp.rc"
+  before="$(rows)"
+  command tmux -S "$SOCK2" respawn-pane -k -t "$pane_priv" env -i PATH="$PATH" HOME="$HOME" \
+    FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$FORMATION_HOME" FORMATION_MAILBOX="$FORMATION_MAILBOX" \
+    FORMATION_SELF="$want" bash "$FIXTURE/i400_sp.sh"
+  for _ in {1..400}; do [[ -s "$FIXTURE/i400_sp.rc" ]] && break; sleep 0.05; done
+  [[ "$(cat "$FIXTURE/i400_sp.rc")" == 0 ]] && grep -Fxq "$want pane=$pane_priv context=$ctx" "$FIXTURE/i400_sp.out" || {
+    echo "FAIL: #400 space socket ($ctx): $(cat "$FIXTURE/i400_sp.out" "$FIXTURE/i400_sp.err")" >&2; exit 1; }
+  [[ "$(rows)" == $((before + 1)) ]]
+  last_row | jq -e --arg w "$want" '.from == $w and .body == ("i400 space " + $w)' >/dev/null
+done
+command tmux -S "$SOCK2" kill-server >/dev/null 2>&1 || true
 # With TMUX set and no pane (and no test-driver declaration) it is refused.
 if FORMATION_SELF=lead-x bash "$SEND" "$pane_a" 'tmux set, no pane' --no-nudge >/dev/null 2>&1; then
   echo "FAIL: caller with TMUX set and no pane was served" >&2; exit 1

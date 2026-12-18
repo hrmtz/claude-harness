@@ -279,8 +279,11 @@ Do not rely on it to spread load; choose by the table above from the start.
       refusal and was served as an operator. With `$TMUX` unset the gate still
       walks the ancestry; if it reaches a tmux server it recovers the socket
       (the server's own listening sockets, so `-S` / `-L` servers too, else
-      the per-user socket directory, each checked against the server's pid) and runs the normal
-      pane proof, or refuses with exit 8 if no socket answers.
+      the per-user socket directory, each checked against the server's pid)
+      and runs the normal pane proof, or refuses with exit 8 if no socket
+      answers. Like the rest of the pane proof (`ps -o sid`, associative
+      arrays) this needs Linux `/proc` and bash 4; the gate does not support
+      macOS.
     - `worker`: the caller's pane is proven and the registry has a row for
       that pane with the pane's lock. Identity, parent, parent pane and session
       id are all taken from that row; the environment's values are discarded
