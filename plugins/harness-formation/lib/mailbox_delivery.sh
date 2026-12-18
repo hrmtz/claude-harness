@@ -190,7 +190,7 @@ FORMATION_REMOTE_ROWS_JQ='[inputs | fromjson
   | if type == "object" and (.id | type) == "string" then .
     else error("invalid remote registry row") end]'
 
-# Call under registry.lock before appending a row to a JSONL file.
+# Call under the file's writer lock before appending a JSONL row.
 formation_jsonl_end_line() {
   [[ -s "$1" ]] || return 0
   local last

@@ -1,0 +1,317 @@
+#!/bin/bash
+# Shared S2/S3 fixture. Source from a test with errexit, nounset and pipefail.
+umask 077
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+root="$(cd "$here/../../.." && pwd)"
+bin="$root/plugins/harness-formation/bin"
+cli="$bin/formation"
+helper="$bin/formation-remote-pane.sh"
+client="$bin/formation-remote.sh"
+# shellcheck source=/dev/null
+source "$bin/../lib/portable.sh"
+mux="$(command -v tmux)"
+login_shell="$(command -v zsh || :)"
+if [[ -z "$login_shell" ]]; then
+  if [[ "${FORMATION_TEST_ALLOW_NO_ZSH:-}" != 1 ]]; then
+    echo 'FAIL: test_remote_spawn requires zsh for the SSH login shell' >&2
+    exit 1
+  fi
+  echo 'WARNING: using bash for the SSH login shell (FORMATION_TEST_ALLOW_NO_ZSH=1)' >&2
+  login_shell=/bin/bash
+fi
+
+fixture="$(mktemp -d /tmp/formation-spawn.XXXXXXXX)"
+a="$fixture/a" b="$fixture/b"
+data="$b/.formation-remote"
+unset TMUX TMUX_PANE FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE \
+  FORMATION_TEST_OPERATOR FORMATION_MAILBOX FORMATION_REGISTRY FORMATION_SESSION_ID \
+  FORMATION_REFUSE_LOG FORMATION_REMOTE_TOKEN FORMATION_REMOTE_DIR FORMATION_REMOTE_SSH \
+  FORMATION_REMOTE_SPAWN_TIMEOUT_S MAILBOX_IDENTITY_NOTE "${!FORMATION_REQUEST_@}" "${!FORMATION_REVIEW_@}"
+export HOME="$a" FORMATION_HOME="$a/state" TMUX_TMPDIR="$a" FORMATION_TEST_FIXTURE=1 TMPDIR="$a/tmp" LC_ALL=C
+registry="$FORMATION_HOME/formation/remote_registry.jsonl"
+# shellcheck disable=SC2034 # Used by the tests that source this fixture.
+lock="$FORMATION_HOME/formation/registry.lock"
+hosts="$FORMATION_HOME/formation/remote_hosts.json"
+mailbox="$FORMATION_HOME/mailbox/log.jsonl"
+brief="$a/brief.md"
+out="$a/out" err="$a/err"
+relay='' sampler='' stopped=''
+cleanup() {
+  [[ -z "$stopped" ]] || kill -CONT "$stopped" 2>/dev/null || :
+  for child in "$relay" "$sampler"; do
+    [[ -z "$child" ]] || kill "$child" 2>/dev/null || :
+  done
+  for socket in "$a/tmux-$UID/default" "$b/tmux-$UID/default" "$b/tmux-$UID/second"; do
+    "$mux" -S "$socket" kill-server >/dev/null 2>&1 || :
+  done
+  rm -r -- "$fixture"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $1" >&2; exit 1; }
+wait_file() {
+  local end=$((SECONDS + 35))
+  while [[ ! -s "$1" ]]; do
+    (( SECONDS < end )) || fail "waiting for ${1##*/}"
+    sleep 0.025
+  done
+}
+uuid() { cat /proc/sys/kernel/random/uuid; }
+other_mux() { TMUX_TMPDIR="$b" PATH="$b/bin" "$mux" "$@"; }
+latest() { jq -sce --arg id "$1" 'map(select(.id == $id)) | last' "$registry"; }
+no_worker() {
+  [[ ! -e "$data/w/$1" && ! -e "$data/s/$2" && ! -e "$data/b/$2.md" ]] || fail "state left for $1"
+}
+canary=''
+no_canary() {
+  local rc=0
+  grep -aFq -f "$canary" -- "$@" || rc=$?
+  [[ "$rc" == 1 ]] || fail 'token present or canary check failed'
+}
+mkdir -p "$a/bin" "$TMPDIR" "$FORMATION_HOME/formation" "$b"/{bin,tmp,work,bad}
+echo 'setopt ERR_EXIT EXTENDED_GLOB MAGIC_EQUAL_SUBST' >"$b/.zshenv"
+cat >"$b/.zprofile" <<'SH'
+export PATH="$HOME/login:$HOME/bin"
+if [[ "$FORMATION_SELF" == slow-profile ]]; then sleep 12; fi
+SH
+cp "$b/.zprofile" "$b/.bash_profile"
+printf '作業内容\n改行も保持\n\n' >"$brief"
+printf '%s\n' "$login_shell" >"$a/login"
+for tool in cat date mkdir mkfifo mktemp mv od perl ps rm rmdir sh sleep touch tr wc setsid; do
+  ln -s "$(command -v "$tool")" "$b/bin/$tool"
+done
+[[ ! -e "$b/bin/tmux" ]]
+# Use an absolute path even for the fault-injecting tmux wrapper.
+printf '%s\n' "$mux" >"$b/real-mux"
+cat >"$b/mux" <<'SH'
+#!/bin/bash
+if [[ "$1" == list-panes && "${DEAD_PANE:-}" == 1 ]]; then
+  exec "$(<"$HOME/real-mux")" list-panes -a -F '#{pane_id} #{pane_pid} 1'
+fi
+if [[ -f "$HOME/hang-$1" ]]; then exec sleep 60; fi
+if [[ -f "$HOME/noise" ]]; then echo 'fixture tmux diagnostic' >&2; fi
+if [[ -f "$HOME/fail-option" && "$1" == set-option && "$*" == *'@formation_spawn_id '* ]]; then exit 1; fi
+if [[ -f "$HOME/fail-kill" && "$1" == kill-pane ]]; then exit 1; fi
+exec "$(<"$HOME/real-mux")" "$@"
+SH
+cat >"$b/bad/ps" <<'SH'
+#!/bin/bash
+if [[ "$2" == sid= ]]; then echo 0; else exec /bin/ps "$@"; fi
+SH
+cat >"$a/bin/od" <<'SH'
+#!/bin/bash
+if [[ -f "$HOME/fixed" && "$*" == '-An -v -N32 -tx1 /dev/urandom' ]]; then
+  printf '%064d\n' 7
+else
+  exec /usr/bin/od "$@"
+fi
+SH
+cat >"$a/bin/tmux" <<'SH'
+#!/bin/bash
+if [[ "$*" == *'#{pane_dead}|#{@formation_identity_locked}'* ]]; then
+  if [[ -e "$HOME/slow-scan" ]]; then trap '' TERM; exec sleep 60; fi
+  if [[ -e "$HOME/opened" && "$(<"$HOME/mode")" == pause-register ]]; then
+    echo ready >"$HOME/paused"
+    while [[ ! -e "$HOME/resume" ]]; do sleep 0.025; done
+    exit 1
+  fi
+fi
+exec "$(<"${HOME%/a}/b/real-mux")" "$@"
+SH
+
+# Host 1 -> host 2. Reparse the remote words exactly once with a login shell.
+cat >"$a/ssh" <<'SH'
+#!/bin/bash
+set +x +a
+set -eu
+[[ "$FORMATION_TEST_FIXTURE" == 1 && "$FORMATION_HOME" == "$HOME/state" && "$TMUX_TMPDIR" == "$HOME" ]]
+[[ "${*:1:15}" == '-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -o ControlMaster=no -o ControlPath=none -- fixture' ]]
+shift 15
+[[ "$1" == /bin/bash && $# -ge 5 ]]
+b="${HOME%/a}/b"
+verb="$5"
+echo "$verb" >>"$HOME/calls"
+echo "$4" >>"$HOME/waits"
+if [[ "$verb" != close ]]; then [[ -p /dev/stdin ]]; fi
+fault="$(<"$HOME/mode")"
+case "$fault/$verb" in
+  slow-open/open|slow-launch/launch) exec sleep 60 ;;
+  offline/close) exit 255 ;;
+  mismatch/launch) echo 'refused=2 verb=launch reason=motd'; exit 1 ;;
+  wrong/launch) echo 'refused=2 verb=open reason=exists'; exit 2 ;;
+  refuse/launch) echo 'refused=2 verb=launch reason=test'; exit 2 ;;
+  parent/launch) "$FORMATION_BIN" remote-close "$6" >"$HOME/parent-close" ;;
+  pause/launch|pause-cleanup/close)
+    echo ready >"$HOME/paused"
+    while [[ ! -e "$HOME/resume" ]]; do sleep 0.025; done
+    echo 'refused=2 verb=launch reason=test'; exit 2 ;;
+  noisy/*) printf 'login\nrefused=2 verb=open reason=motd\n\033]0;title\007' ;;
+esac
+rc=0
+result="$(env -i HOME="$b" TMUX_TMPDIR="$b" TMPDIR="$b/tmp" PATH="$b/bin" SHELL=/bin/bash LANG=C.UTF-8 \
+  FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$b/state" SHELLOPTS=allexport token= \
+  "$(<"$HOME/login")" -fc "$*")" || rc=$?
+if [[ "$verb" == open && "$rc" == 0 ]]; then
+  printf '%s\n' "$result" >"$HOME/opened"
+  case "$fault" in
+    race) "$FORMATION_BIN" remote-register race --host fixture --pane %90 --cli codex >"$HOME/raced" ;;
+    occupied)
+      pane="${result#* pane=}"
+      "$FORMATION_BIN" remote-register occupied --host fixture --pane "${pane%% *}" --cli codex >"$HOME/raced" ;;
+    lose-open|pause-cleanup) echo 'refused=2 verb=open reason=motd'; exit 1 ;;
+    pause-open)
+      echo ready >"$HOME/paused"
+      while [[ ! -e "$HOME/resume" ]]; do sleep 0.025; done ;;
+    noisy) printf 'diagnostic\n' >&2; printf 'hidden %064d\n' 7 >&2 ;;
+  esac
+fi
+printf '%s\n' "$result"
+if [[ "$fault" == noisy ]]; then echo 'logout'; fi
+exit "$rc"
+SH
+
+# Host 2 -> host 1. Only a pipe carries the frame. An independent receiver
+# outside the worker process tree runs the real token gate and mailbox append.
+mkfifo "$b/in" "$b/reply" "$b/probe"
+cat >"$b/bin/ssh" <<'SH'
+#!/bin/bash
+set +x +a
+set -eu
+[[ "$FORMATION_TEST_FIXTURE" == 1 && -p /dev/stdin && -z "${FORMATION_REMOTE_TOKEN+x}" ]]
+[[ "$*" == "-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 fixture $FORMATION_REMOTE_INGEST_CMD remote-ingest" ]]
+echo sent >>"$HOME/transport"
+sleep 0.08
+cat >"$HOME/in"
+{
+  read -r rc
+  if [[ -e "$HOME/drop" ]]; then
+    rm "$HOME/drop"
+    cat >/dev/null
+    exit 255
+  fi
+  cat
+} <"$HOME/reply"
+exit "$rc"
+SH
+relay_loop() {
+  local canonical rc reply
+  canonical="$(getent passwd "$UID" | cut -d: -f6)/.formation"
+  [[ "$FORMATION_HOME" == "$fixture/a/state" && "$FORMATION_HOME" != "$canonical" && -z "${TMUX:-}" ]]
+  while :; do
+    exec 8<"$b/in"
+    rc=0
+    reply="$(env -i HOME="$a" PATH=/usr/bin:/bin TMUX_TMPDIR="$a" FORMATION_TEST_FIXTURE=1 \
+      FORMATION_TEST_OPERATOR=1 FORMATION_HOME="$FORMATION_HOME" \
+      "$cli" remote-ingest <&8 8<&- 2>>"$a/ingest.err")" || rc=$?
+    exec 8<&-
+    printf '%s\n%s\n' "$rc" "$reply" >"$b/reply"
+  done
+}
+relay_loop &
+relay=$!
+
+cat >"$b/bin/claude" <<'SH'
+#!/bin/bash
+set +x +a
+set -u
+id="$FORMATION_SELF"
+[[ "$FORMATION_TEST_FIXTURE" == 1 && "$HOME" == "$TMUX_TMPDIR" && -z "$FORMATION_REMOTE_TOKEN" ]] || exit 99
+[[ "$PATH" == "$HOME/login:$HOME/bin" ]] || exit 99
+if command -v tmux >/dev/null; then exit 99; fi
+printf '%s\0' "$@" >"$HOME/$id.args"
+printf '%s %s\n' "${LANG-unset}" "${LC_ALL-unset}" >"$HOME/$id.locale"
+pwd >"$HOME/$id.cwd"
+case "$id" in
+  early) exit 1 ;;
+  slow-profile) sleep 1; exit 1 ;;
+  killed) exec sleep 600 ;;
+esac
+export SHELLOPTS token=''
+set -a
+"$FORMATION_REMOTE_CLIENT" report ack >"$HOME/$id.report" 2>"$HOME/$id.err"
+echo "$?" >"$HOME/$id.ack"
+set +a
+[[ "$id" == primary ]] || exec sleep 600
+session="$(command -v setsid)"
+while read -r mode <"$HOME/probe"; do
+  case "$mode" in
+    one) (unset FORMATION_SELF; TMUX_PANE=%999 "$session" -w "$FORMATION_REMOTE_CLIENT" done '完了') ;;
+    two) "$session" -w "$session" -w "$FORMATION_REMOTE_CLIENT" report bad ;;
+    zero) PATH="$HOME/bad:$PATH" "$FORMATION_REMOTE_CLIENT" report bad ;;
+    wrong) FORMATION_SELF=other "$FORMATION_REMOTE_CLIENT" report bad ;;
+    lock) (unset FORMATION_SELF; "$FORMATION_REMOTE_CLIENT" report bad) ;;
+    dead) DEAD_PANE=1 "$FORMATION_REMOTE_CLIENT" report bad ;;
+    *) "$FORMATION_REMOTE_CLIENT" report bad ;;
+  esac >"$HOME/probe.out" 2>"$HOME/probe.err"
+  echo "$?" >"$HOME/probe.rc"
+done
+SH
+ln -s claude "$b/bin/codex"
+chmod +x "$a/ssh" "$a/bin/"* "$b/mux" "$b/bin/ssh" "$b/bin/claude" "$b/bad/ps"
+
+jq -cn --arg helper "$helper" --arg client "$client" --arg tmux "$b/mux" --arg cli "$cli" --arg cwd "$b/work" \
+  '{fixture:{ssh:"fixture",back:"fixture",helper:$helper,client:$client,tmux:$tmux,ingest:$cli,cwd:$cwd}}' >"$a/config"
+cp "$a/config" "$hosts"
+: >"$a/mode"
+env -i HOME="$a" PATH="$a/bin:/usr/bin:/bin" TMUX_TMPDIR="$a" TMPDIR="$TMPDIR" SHELL=/bin/bash \
+  FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$FORMATION_HOME" FORMATION_REMOTE_SSH="$a/ssh" \
+  FORMATION_BIN="$cli" "$mux" -f /dev/null new-session -d -s fixture 'sleep 900'
+[[ "$(tmux display-message -p '#{socket_path}')" == "$a/"* ]]
+parent="$(tmux display-message -p '#{pane_id}')"
+tmux set-option -p -t "$parent" @formation_identity_locked lead
+cat >"$a/driver" <<'SH'
+export PATH="$HOME/bin:/usr/bin:/bin"
+env SHELLOPTS=allexport token= "$@" >"$HOME/out" 2>"$HOME/err"
+echo "$?" >"$HOME/rc"
+exec sleep 900
+SH
+opened_id() {
+  local ok verb spawn rest
+  read -r ok verb spawn rest <"$a/opened"
+  [[ "$ok" == ok && "$verb" == verb=open && -n "$rest" ]]
+  printf '%s\n' "${spawn#spawn=}"
+}
+start() {
+  rm -f "$a/rc" "$a/opened"
+  : >"$a/calls"
+  : >"$a/waits"
+  tmux respawn-pane -k -t "$parent" /bin/bash "$a/driver" "$@"
+}
+finish() {
+  wait_file "$a/rc"
+  [[ "$(<"$a/rc")" == "$1" ]] || fail "lines ${BASH_LINENO[*]} expected $1, got $(<"$a/rc")"
+  if [[ "$1" != 0 && "$(<"$a/calls")" == open* ]]; then
+    grep -Eq '(^| )spawn=[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' "$err" || fail 'missing spawn UUID'
+    if [[ -s "$a/opened" ]]; then grep -Fq "spawn=$(opened_id)" "$err"; fi
+  fi
+}
+expect() {
+  local expected="$1"
+  shift
+  start "$@"
+  finish "$expected"
+}
+spawn() {
+  local code="$1" id="$2"
+  shift 2
+  expect "$code" "$cli" spawn --host fixture "$@" "$brief" "$id"
+}
+close_worker() { expect 0 "$cli" remote-close "$1"; }
+check_active() {
+  local id="$1" family="$2" sid pane
+  sid="$(<"$data/w/$id")"
+  read -r _ pane <"$data/s/$sid/pane"
+  [[ "$(<"$out")" == "spawned remote worker '$id' host=fixture pane=$pane session=formation-$id" ]]
+  jq -se --arg id "$id" --arg cli "$family" --arg sid "$sid" --arg parent "$parent" --arg pane "$pane" '
+    map(select(.id == $id)) | length == 1 and (.[0] | .host == "fixture" and .origin == "spawn"
+      and .session_id == $sid and .pane_id == $pane and .state == "active" and .cli == $cli
+      and .parent_id == "lead" and .parent_pane == $parent)' "$registry" >/dev/null
+  [[ "$(other_mux show-options -pqv -t "$pane" @harness_chassis)" == "$family" ]]
+  [[ "$(other_mux show-options -pqv -t "$pane" @formation_spawn_id)" == "$sid" ]]
+  [[ "$(<"$b/$id.cwd")" == "$b/work" ]]
+  [[ "$(<"$b/$id.locale")" == 'C.UTF-8 unset' ]] || fail 'helper locale reached CLI'
+  cmp "$brief" "$data/b/$sid.md"
+  wait_file "$b/$id.ack"
+  [[ "$(<"$b/$id.ack")" == 0 ]]
+  jq -se --arg id "$id" --arg sid "$sid" 'map(select(.from == $id)) | length == 1 and
+    (.[0] | .to == "lead" and .session_id == $sid and .body == "ack")' "$mailbox" >/dev/null
+}

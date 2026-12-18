@@ -693,9 +693,18 @@ Drop these patterns into the briefing so the worker knows its own protocol:
 From a named parent pane on host 1, run
 `formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>`.
 Host 1 owns the registry and mailbox. The parent needs a verified locked or
-legacy pane identity and the canonical mailbox. The id is required, starts
-with a letter or digit and contains at most 64 ASCII letters, digits, hyphens
-or underscores. Closed ids stay reserved.
+legacy pane identity and the canonical mailbox, request and review stores.
+The id is required, starts with a letter or digit and contains at most 64 ASCII letters,
+digits, hyphens or underscores. Closed ids stay reserved.
+
+Both remote spawn and manual registration refuse an id with an open ASK,
+an open review in any role (requester, manager or reviewer), a live mailbox
+relay (starting or ready), or children in the local or active remote registry.
+Resolve the old work first. Keep the mailbox at `$FORMATION_HOME/mailbox/log.jsonl`,
+requests at `$FORMATION_HOME/requests/events.jsonl` and reviews at
+`$FORMATION_HOME/reviews/events.jsonl`. Overriding these stores with other
+paths gives exit 8. Registration and the final spawn check allow up to ten
+seconds per lock wait and 30 seconds of lock waits in total. SSH time is separate.
 
 Configure both SSH directions for non-interactive login. On host 1, put one
 entry per label in `$FORMATION_HOME/formation/remote_hosts.json`. Replace the
@@ -748,8 +757,50 @@ the pane's locked id and spawn UUID, the tmux server pid and the matching
 claim before reading the token. Proof failure exits 8 before SSH. In the
 worker pane, use `"$FORMATION_REMOTE_CLIENT" report "<text>"` or
 `"$FORMATION_REMOTE_CLIENT" done "<summary>"`. Each attempt streams the
-same frame through a pipe. Inbox, ask, msg, relay and remote status are
-unavailable on host 2.
+same frame through a pipe.
+
+#### Read mail and ask the parent
+
+Run the configured client inside the spawned pane on host 2. Both commands
+require proof mode. A manual client exits 2 before sending a frame.
+
+```bash
+"$FORMATION_REMOTE_CLIENT" inbox
+"$FORMATION_REMOTE_CLIENT" ask "<question>"
+```
+
+Run `inbox` after each report and while waiting. One call prints one page
+of up to 50 rows, normally at most 32 KiB. A first body over 24 KiB is
+truncated with its original byte count and sequence number. Run `inbox`
+again on `(more unread: run inbox again)`. `(empty)` means no new mail.
+The cursor lives on host 2 under `s/<uuid>/cursor` and advances only after
+successful output. An ambiguous read exits 75 and is safe to retry. A failed
+write or concurrent read can show a row twice.
+
+`ask` accepts a UTF-8 question of 1–65536 bytes and prints the request id.
+Credential-like questions are refused with exit 3. Wait for an `[ACK …]` or
+`[RESOLVE …]` row with that id. Automatic retries keep the same id and repair
+a missing ASK row even if the parent already answered. A new invocation creates
+a new request. If a send exits 4 or 75, follow the delivery guidance below
+and avoid resending.
+Host 2 has no badge, `msg`, `inbox --follow`, `inbox --count`, `ask --next-state`
+or remote status.
+
+On host 1 use `formation msg <id> "<text>"`, `formation ack <request-id>` or
+`formation resolve <request-id> "<summary>"`. Successful delivery to a remote
+id exits 0 with `signal=unavailable`. The row stays in the mailbox for the
+worker to pull. No pane gets keystrokes or a local badge. `msg --inject`
+exits 2 before writing. Only active spawned registrations with an integer
+`mail_floor` support `msg`, `inbox` and `ask`. Manual and older registrations
+retain `report` and `done`. A closed id refuses `msg`. The recorded parent
+can still close an ASK for a closed or manual registration.
+
+Workers see only their own id's rows appended after registration. If a send
+to the old local holder is already in progress during reap and reuse, its
+append can land after registration and reach the new holder. Let outstanding
+sends finish before reusing an id.
+
+#### Spawn timeouts and cleanup
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
 seconds, default 20). Launch gets 15 additional seconds. Host 1 sets the
@@ -776,7 +827,7 @@ is unconfirmed, inspect the claim and pane on host 2 using that UUID.
 Host 1 owns the only mailbox. From a named parent pane on host 1, run
 `formation remote-register <id> --host <label> --pane %N --cli <cli>` with
 the worker's pane number on host 2. The parent needs a proven pane with a
-locked or legacy Formation identity and the canonical mailbox. Use a unique
+locked or legacy Formation identity and the canonical stores above. Use a unique
 worker id and a lowercase label of 1–63 letters, digits or hyphens starting
 with a letter or digit. Local ids, live pane identities, `pane-N`, `unknown`,
 `formation-relay` and `mail-nudge` are reserved.
@@ -825,8 +876,8 @@ pull with `formation inbox`.
   Retention keeps these rows for at least 24 hours.
 
 Only the registered parent can run `formation remote-close <id>` on host 1.
-The id stays reserved. Frames already admitted can still finish. Remote
-workers can send reports and completion messages only.
+The id stays reserved. Frames already admitted can still finish. Manually
+registered workers can send reports and completion messages only.
 
 ### 5. Remote intervention path
 
