@@ -12,7 +12,8 @@
 
 # #386: the hook is killed at 5s and a killed hook lets the tool run. Run the
 # guard as a child in its own process group under a bash-only watchdog: if it
-# has not finished within 4s, kill the whole group and refuse. The per-step
+# has not finished within 3s, kill the whole group and refuse (2s short of the
+# hook kill, so a loaded machine still refuses in time). The per-step
 # deadlines below (guard_timeout) stay as the finer bound.
 # Timers call /bin/sleep by absolute path: a broken or hanging `sleep` on PATH
 # must not disarm them. Out of scope: an attacker who can replace /bin or the
@@ -25,7 +26,7 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     _guard_run=$!
     (
         trap 'kill -KILL "$_guard_sleeper" 2>/dev/null; exit 0' TERM
-        /bin/sleep 4 &
+        /bin/sleep 3 &
         _guard_sleeper=$!
         wait "$_guard_sleeper"
         kill -KILL -- "-$_guard_run" "$_guard_run"
