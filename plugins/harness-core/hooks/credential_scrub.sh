@@ -34,6 +34,11 @@ else
     exit 0  # fail-safe: lib.sh absent → can't operate
 fi
 
+# Payload-sized variables must never be exported: an inherited export attribute
+# (or set -a) would put them back into every child env and hit E2BIG.
+set +a
+export -n HOOK_INPUT TOOL_OUTPUT input 2>/dev/null || true
+
 # Read stdin once into HOOK_INPUT (lib.sh helpers prefer this over re-reading stdin)
 HOOK_INPUT=$(cat)
 
