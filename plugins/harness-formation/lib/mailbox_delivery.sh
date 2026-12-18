@@ -183,6 +183,22 @@ mailbox_resolve_formation_pane_identity() {
 # loaded in; both are plain shell variables, set by the functions below.
 unset _MAILBOX_GATE_PASSED _MAILBOX_PROOF_PID
 
+# Every reader of remote_registry.jsonl parses it the same way: one JSON object
+# with a string id per line. Any other line is damage and fails closed.
+# shellcheck disable=SC2034 # Used by bin/formation and formation-remote-ingest.
+FORMATION_REMOTE_ROWS_JQ='[inputs | fromjson
+  | if type == "object" and (.id | type) == "string" then .
+    else error("invalid remote registry row") end]'
+
+# Call under registry.lock before appending a row to a JSONL file.
+formation_jsonl_end_line() {
+  [[ -s "$1" ]] || return 0
+  local last
+  # $(...) strips a final newline, so an empty result means the line is complete.
+  last="$(tail -c 1 -- "$1")" || return 1
+  [[ -z "$last" ]] || printf '\n' >>"$1"
+}
+
 # The registry the identity gate reads: the one under the home directory from
 # the account database, whatever $HOME or $FORMATION_HOME say. A caller in a
 # pane that points FORMATION_HOME / FORMATION_REGISTRY elsewhere (a stale

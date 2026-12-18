@@ -95,9 +95,11 @@ remote_registry="$formation_dir/remote_registry.jsonl"
 route="$(
   exec 202>>"$formation_dir/registry.lock" || exit 1
   flock -s 202 || exit 1
+  # Same parser as remote-close and the reservation check: one bad row refuses
+  # everyone rather than reviving an earlier active row.
   jq -Rner --arg id "$worker" --arg host "${fields[host]}" --arg pane "${fields[pane]}" \
-    --arg hash "${digest%% *}" '
-      [inputs | fromjson? | objects | select(.id == $id)] | last
+    --arg hash "${digest%% *}" "$FORMATION_REMOTE_ROWS_JQ"'
+      | map(select(.id == $id)) | last
       | select(.state == "active" and .host == $host and .pane_id == $pane
                and .token_sha256 == $hash and (.parent_id | type == "string"
                and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z")))

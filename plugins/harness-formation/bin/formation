@@ -134,9 +134,8 @@ registry_check_remote_id() {
   local reserved
   [[ -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ]] || return 0
   if [[ ! -f "$REMOTE_REGISTRY" || ! -r "$REMOTE_REGISTRY" ]] ||
-     ! reserved="$(jq -sr --arg id "$1" '
-       if all(.[]; type == "object" and (.id | type) == "string")
-       then any(.[]; .id == $id) else error("invalid registry") end' "$REMOTE_REGISTRY" 2>/dev/null)"; then
+     ! reserved="$(jq -Rnr --arg id "$1" "$FORMATION_REMOTE_ROWS_JQ"' | any(.[]; .id == $id)' \
+         "$REMOTE_REGISTRY" 2>/dev/null)"; then
     echo "formation: refusing registration: unreadable or invalid $REMOTE_REGISTRY" >&2
     return 2
   fi
@@ -801,7 +800,8 @@ cmd_remote_register() {
         {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
          session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}')" || exit 2
     (set -C; printf '%s\n' "$token" >"$file") || exit 2
-    if ! printf '%s\n' "$row" >>"$REMOTE_REGISTRY"; then
+    if ! formation_jsonl_end_line "$REMOTE_REGISTRY" ||
+       ! printf '%s\n' "$row" >>"$REMOTE_REGISTRY"; then
       rm -f -- "$file"
       exit 2
     fi
@@ -817,14 +817,20 @@ cmd_remote_close() {
   (
     flock -x 202 || exit 2
     local row
+    if [[ -f "$REMOTE_REGISTRY" ]] &&
+       ! jq -Rne "$FORMATION_REMOTE_ROWS_JQ"' | true' "$REMOTE_REGISTRY" >/dev/null 2>&1; then
+      echo "formation: $REMOTE_REGISTRY is damaged; no remote frame is admitted until it is repaired" >&2
+      exit 2
+    fi
     if [[ ! -f "$REMOTE_REGISTRY" ]] ||
-       ! row="$(jq -sce --arg id "$1" --arg parent "$parent_id" '
-         map(select(.id == $id)) | last
+       ! row="$(jq -Rnce --arg id "$1" --arg parent "$parent_id" "$FORMATION_REMOTE_ROWS_JQ"'
+         | map(select(.id == $id)) | last
          | select(.state == "active" and .parent_id == $parent)
          | .state = "closed"' "$REMOTE_REGISTRY")"; then
       echo "formation: no active remote registration for this parent" >&2
       exit 8
     fi
+    formation_jsonl_end_line "$REMOTE_REGISTRY" || exit 2
     printf '%s\n' "$row" >>"$REMOTE_REGISTRY" || exit 2
     rm -f -- "$FORMATION_HOME/remote-tokens/$1.token" || exit 2
     printf 'closed=%s\n' "$1"

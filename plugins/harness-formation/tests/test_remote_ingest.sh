@@ -157,8 +157,20 @@ no_canary "$out" "$err"
 [[ -z "$(badge "$parent")" && "$(<"$out")" == 'ok seq=5 dup=1 signal=unavailable' ]]
 mv "$remote" "$fixture/valid"
 { printf '{"id":\n'; cat "$fixture/valid"; } >"$remote"
-expect 0 "$fake" <"$raw"
-[[ "$(<"$out")" == 'ok seq=5 dup=1 signal=unavailable' ]]
+# A damaged registry fails closed for ingest, as it does for remote-close.
+expect 8 "$fake" <"$raw"
+[[ "$(<"$out")" == 'refused=8 reason=identity' ]]
+cat "$fixture/valid" >"$remote"
+{ printf '{"id":\n'; } >>"$remote"
+expect 8 "$fake" <"$raw"
+# A non-object row, and a closed row whose id is not a string, are damage too:
+# skipping them would revive the earlier active row.
+{ cat "$fixture/valid"; printf '"stray"\n'; } >"$remote"
+expect 8 "$fake" <"$raw"
+{ cat "$fixture/valid"; tail -n1 "$fixture/valid" | jq -c '.state = "closed" | del(.id)'; } >"$remote"
+expect 8 "$fake" <"$raw"
+expect 2 in_pane "$parent" "$cli" remote-close worker
+grep -Fq "$remote is damaged" "$err"
 mv "$fixture/valid" "$remote"
 echo '2 PASS lost reply, one row, no repeated badge'
 
@@ -226,7 +238,10 @@ WORKER=second TOKEN_FILE="$tokens/second.token" expect 8 send report missing-sta
 [[ "$(rows)" == 7 && "$(wc -l <"$HOME/attempts")" == 5 ]]
 rm "$HOME/attempts" "$HOME/senders" "$HOME/committed"
 
+# A valid last row without its newline is completed before the next append.
+head -c -1 "$remote" >"$fixture/no-eol" && cat "$fixture/no-eol" >"$remote"
 expect 0 register closing
+jq -Rne '[inputs | fromjson | objects] | length > 1' "$remote" >/dev/null
 cp "$tokens/closing.token" "$fixture/closing.token"
 closing_send() { WORKER=closing TOKEN_FILE="$fixture/closing.token" send report closing; }
 FAULT=drop-close closing_send >"$fixture/lost.out" 2>"$fixture/lost.err" &
