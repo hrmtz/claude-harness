@@ -788,6 +788,97 @@ expect_admission_refusal malformed "malformed oracle output" \
 expect_admission_refusal nonofficial "non-official positive output" \
   'invalid capacity-oracle admission response'
 
+# Group 7: reviewer selection is advisory, but must stay cross-family.
+echo "== pick-reviewer =="
+PICK_HOME="$TMPDIR_T/pick"
+PICK_BIN="$PICK_HOME/bin"
+mkdir -p "$PICK_BIN" "$PICK_HOME/formation"
+# Keep even a locally installed capacity-oracle out of the missing-command test.
+for tool in dirname readlink mkdir touch jq tail python3; do
+  ln -s "$(command -v "$tool")" "$PICK_BIN/$tool"
+done
+printf '%s\n' '{"id":"writer","pane_id":"%1","cli":"kimi"}' > "$PICK_HOME/formation/registry.jsonl"
+
+run_pick() {
+  TMUX="" PATH="$PICK_BIN" FORMATION_HOME="$PICK_HOME" FORMATION_SELF="${PICK_SELF:-unknown}" \
+    /bin/bash "$BIN" pick-reviewer "$@" >"$PICK_HOME/out" 2>"$PICK_HOME/err"
+  PICK_RC=$?
+}
+expect_pick() { # label, output, stderr pattern, CLI args
+  local label="$1" expected="$2" warning="$3"
+  shift 3
+  run_pick "$@"
+  if [[ "$PICK_RC" == 0 && "$(cat "$PICK_HOME/out")" == "$expected" &&
+        "$(cat "$PICK_HOME/err")" == $warning && "$(wc -l < "$PICK_HOME/err")" -le 1 ]]; then
+    ok "$label"
+  else
+    bad "$label (exit=$PICK_RC, out=$(cat "$PICK_HOME/out"), err=$(cat "$PICK_HOME/err"))"
+  fi
+}
+expect_pick "missing oracle" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author claude
+
+cat > "$PICK_BIN/capacity-oracle" <<'ORACLE'
+#!/bin/bash
+printf '%s\n' "$*" > "$FORMATION_HOME/invocation"
+printf '%s' "$REVIEW_JSON"
+printf 'oracle diagnostics\n' >&2
+exit "${REVIEW_EXIT:-0}"
+ORACLE
+chmod +x "$PICK_BIN/capacity-oracle"
+for args in '' '--author wrong' '--author' '--author claude --count 0' '--author kimi --count bad'; do
+  run_pick $args
+  if [[ "$PICK_RC" == 2 && ! -s "$PICK_HOME/out" && ! -e "$PICK_HOME/invocation" ]]; then
+    ok "invalid or missing arguments rejected before oracle ($args)"
+  else
+    bad "invalid arguments accepted or reached oracle ($args)"
+  fi
+done
+
+export REVIEW_EXIT=0
+export REVIEW_JSON='{"author":"kimi", "author_family":"moonshot", "pick":["grok","codex"],
+  "candidates":[{"provider":"grok","family":"xai"},{"provider":"codex","family":"openai"}],"reason_code":"REVIEWER_PICKED"}'
+PICK_SELF=writer expect_pick "registered author and ordered picks" $'grok\ncodex' '' --count 2
+if [[ "$(cat "$PICK_HOME/invocation")" == 'reviewer --author kimi --count 2' ]]; then
+  ok "forwards reviewer, author and count"
+else
+  bad "unexpected oracle invocation"
+fi
+run_pick --author kimi --count 2 --json
+if [[ "$PICK_RC" == 0 && ! -s "$PICK_HOME/err" ]] && printf '%s' "$REVIEW_JSON" | cmp -s - "$PICK_HOME/out"; then
+  ok "--json preserves oracle bytes"
+else
+  bad "--json changed oracle output"
+fi
+
+export REVIEW_JSON='{"author":"claude","pick":["grok"]}'
+PICK_SELF=writer expect_pick "explicit author overrides registry" grok '' --author claude
+REVIEW_EXIT=2 expect_pick "oracle error" claude 'formation: pick-reviewer: oracle unavailable (exit 2); static fallback claude' --author codex
+for response in 'not json' '{"pick":[]}' '{"pick":"kimi"}' '{"pick":["grok","claude"]}' \
+                '{"pick":["grok","unknown"]}' '{"pick":[{}]}' \
+                '{"pick":["claude"],"pick":["kimi"]}' '{"pick":["grok"],"used_percent":NaN}' \
+                '{"pick":["grok"],"candidates":[{"provider":"grok","family":"anthropic"}]}'; do
+  REVIEW_JSON="$response" expect_pick "invalid or same-family pick rejected as a whole ($response)" \
+    codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author claude --count 2
+done
+
+export REVIEW_EXIT=3
+export REVIEW_JSON='{"author":"claude","pick":[],"reason_code":"NO_ELIGIBLE_REVIEWER","candidates":[
+  {"provider":"claude","headroom":1},{"provider":"other","headroom":1},
+  {"provider":"codex","headroom":0.01,"used_percent":99,"eligible":false},
+  {"provider":"kimi","headroom":0.08,"used_percent":92,"eligible":false},
+  {"provider":"grok","headroom":null,"used_percent":null,"eligible":false}]}'
+expect_pick "low quota picks highest measured headroom across families" kimi \
+  'formation: pick-reviewer: *kimi*used_percent=92*' --author claude
+run_pick --author claude --json
+if [[ "$PICK_RC" == 0 && -s "$PICK_HOME/err" ]] && jq -e '.pick == ["kimi"]' "$PICK_HOME/out" >/dev/null; then
+  ok "low quota JSON includes the chosen reviewer"
+else
+  bad "low quota JSON missing the chosen reviewer"
+fi
+REVIEW_JSON='{"pick":[],"candidates":[]}' expect_pick "no candidates" \
+  claude 'formation: pick-reviewer: oracle unavailable (*); static fallback claude' --author grok
+unset REVIEW_EXIT REVIEW_JSON
+
 # ----------------------------------------------------------------------------
 echo
 printf 'RESULT: %d passed, %d failed\n' "$PASS" "$FAIL"

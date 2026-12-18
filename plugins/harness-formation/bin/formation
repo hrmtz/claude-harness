@@ -628,6 +628,10 @@ Parent (lead) commands:
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
+  formation pick-reviewer [--author claude|codex|kimi|grok] [--count N] [--json]
+                                          Pick another family by live quota, one CLI per line.
+                                          Defaults to the caller's registered CLI as author.
+                                          Warns on low quota or static fallback.
   formation review-request <reviewer_id> <subject>
                                           Create durable review id; copy request to manager
   formation verdict <review_id> <PASS|BLOCK> <summary>
@@ -1586,6 +1590,111 @@ signal_review_recipient() {
     "$FORMATION_DIR"
 }
 
+cmd_pick_reviewer() {
+  mailbox_require_identity || return $?
+  local registered=""
+  if [[ -n "${FORMATION_SELF:-}" ]]; then
+    registered="$(registry_get "$FORMATION_SELF" | jq -r '.cli // empty')" || registered=""
+  fi
+
+  # Keep the original bytes for --json, but validate the whole pick before printing anything.
+  python3 -I - "$registered" "$@" <<'PY'
+import argparse
+import json
+import os
+import signal
+import subprocess
+import sys
+
+families = {"claude": "anthropic", "codex": "openai", "kimi": "moonshot", "grok": "xai"}
+registered = sys.argv[1]
+parser = argparse.ArgumentParser(prog="formation pick-reviewer", allow_abbrev=False)
+parser.add_argument("--author", choices=families, default=registered, required=registered not in families)
+parser.add_argument("--count", type=int, metavar="N")
+parser.add_argument("--json", action="store_true")
+args = parser.parse_args(sys.argv[2:])
+author = args.author
+command = ["capacity-oracle", "reviewer", "--author", author]
+if args.count is not None:
+    if args.count < 1:
+        parser.error("--count must be positive")
+    command += ["--count", str(args.count)]
+
+def warn_and_pick(cli, warning, reason):
+    print(f"formation: pick-reviewer: {warning}", file=sys.stderr)
+    if args.json:
+        print(json.dumps({"author": author, "author_family": families[author],
+                          "pick": [cli], "reason_code": reason}))
+    else:
+        print(cli)
+    sys.exit(0)
+
+def fallback(why):
+    cli = "codex" if author == "claude" else "claude"
+    warn_and_pick(cli, f"oracle unavailable ({why}); static fallback {cli}", "STATIC_FALLBACK")
+
+try:
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as oracle:
+        try:
+            raw, _ = oracle.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(oracle.pid, signal.SIGKILL)
+            fallback("timeout")
+except FileNotFoundError:
+    fallback("missing capacity-oracle")
+except OSError:
+    fallback("cannot run capacity-oracle")
+if oracle.returncode not in (0, 3):
+    fallback(f"exit {oracle.returncode}")
+
+def unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("ambiguous JSON")
+    return obj
+
+try:
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys,
+                      parse_constant=lambda _: fallback("malformed JSON"))
+except (ValueError, RecursionError):
+    fallback("malformed JSON")
+if (not isinstance(data, dict) or data.get("author", author) != author or
+        data.get("author_family", families[author]) != families[author] or
+        not isinstance(data.get("candidates", []), list)):
+    fallback("invalid response")
+
+others = {cli for cli, family in families.items() if family != families[author]}
+rows = [row for row in data.get("candidates", []) if isinstance(row, dict)]
+for row in rows:
+    cli = row.get("provider")
+    if isinstance(cli, str) and cli in others and row.get("family", families[cli]) != families[cli]:
+        others.remove(cli)
+
+if oracle.returncode == 3:
+    # Ignore eligibility here, but never rank missing measurements as spare quota.
+    measured = [row for row in rows if isinstance(row.get("provider"), str)
+                and row["provider"] in others and type(row.get("headroom")) in (int, float)
+                and 0 <= row["headroom"] <= 1]
+    if not measured:
+        fallback("no measured cross-family candidate")
+    best = max(measured, key=lambda row: row["headroom"])
+    cli, used = best["provider"], best.get("used_percent")
+    if type(used) not in (int, float) or not 0 <= used <= 100:
+        used = "unknown"
+    warn_and_pick(cli, f"no eligible reviewer; using {cli} (used_percent={used})", "NO_ELIGIBLE_REVIEWER")
+
+pick = data.get("pick")
+if (not isinstance(pick, list) or not 1 <= len(pick) <= (args.count or 1) or
+        not all(isinstance(cli, str) and cli in others for cli in pick) or len(set(pick)) != len(pick)):
+    fallback("invalid pick")
+if args.json:
+    sys.stdout.buffer.write(raw)
+else:
+    print(*pick, sep="\n")
+PY
+}
+
 cmd_review_request() {
   local subject
   message_body review-request subject 1 "$@" || return $?
@@ -2424,6 +2533,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     ask)    cmd_ask    "$@" ;;
     ack)    cmd_ack    "$@" ;;
     resolve) cmd_resolve "$@" ;;
+    pick-reviewer) cmd_pick_reviewer "$@" ;;
     review-request) cmd_review_request "$@" ;;
     verdict) cmd_verdict "$@" ;;
     reviews) cmd_reviews "$@" ;;
