@@ -14,6 +14,9 @@ checkout and start a new conversation. The Claude plugin converter copies
 the hooks into agy's plugin directories. The hooks use those copies even
 when a separate `harness-hook` dispatcher is installed for another CLI.
 
+For a tmux worker, see the [Formation CLI guide](../plugins/harness-formation/skills/formation/SKILL.md#choosing-the-cli-subscription-quotas-are-the-constraint).
+`formation spawn --cli agy` defaults to Gemini and skips tool approval prompts.
+
 ## Verify
 
 Run the local checks without using model quota.

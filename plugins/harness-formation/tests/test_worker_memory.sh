@@ -20,6 +20,7 @@ cat >"$work/guard" <<'SH'
 #!/bin/bash
 while [[ "$1" != -- ]]; do shift; done
 printf '%s\0' "${@:2}" >"$HOME/argv"
+printf '%s\n' "$PWD" "$(command -v formation)" >"$HOME/context"
 exec python3 -I - <<'PY'
 import mmap, os, resource, subprocess, sys
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -39,6 +40,7 @@ PY
 SH
 printf '#!/bin/bash\nexit 99\n' >"$work/grok"
 chmod +x "$work/guard" "$work/systemd-run" "$work/grok"
+cp "$work/grok" "$work/agy"
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 start_mailbox_relay() { :; }
@@ -49,13 +51,13 @@ tmux() {
   case "$1" in
     new-window|split-window) echo '%99' ;;
     send-keys)
-      if [[ "$4" == *' --no-leader '* ]]; then
-        registry_get fixture | jq -e '.cli == "grok"' >/dev/null || return 1
+      if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* ]]; then
+        registry_get fixture | jq -e --arg cli "$cli" '.cli == $cli' >/dev/null || return 1
         case "${failed_launch:-}" in
           fail) return 1 ;;
           replaced)
             registry_remove fixture
-            registry_add fixture %100 replacement "$work/brief.md" new-session grok
+            registry_add fixture %100 replacement "$work/brief.md" new-session "$cli"
             return 1 ;;
         esac
       fi
@@ -99,21 +101,62 @@ for mode in default explicit; do
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode == "explicit")' >/dev/null
   registry_remove fixture
 done
+# agy must keep run_command in the pane and pass exactly one interactive prompt.
+for mode in default gemini other; do
+  options=()
+  model=gemini-4-neon-high
+  if [[ "$mode" != default ]]; then
+    model=gemini-4-carbon-low
+    if [[ "$mode" == other ]]; then model='claude-sonnet-5-5-low; false'; fi
+    options=(--split --exclusive-input --model "$model" --effort low)
+  fi
+  cmd_spawn --cli agy "${options[@]}" "$work/brief.md" fixture 2>"$work/err"
+  (cd "$work" && PATH="$work/with spaces:$work:/usr/bin:/bin" EXPECTED_MIB=8192 bash "$work/launch")
+  [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
+  mapfile -d '' -t argv <"$work/argv"
+  [[ "${argv[0]}" == "$work/agy" && "${argv[*]:1:3}" == '--no-server --dangerously-skip-permissions --model' ]]
+  [[ "${argv[4]}" == "$model" && "${argv[-2]}" == -i ]]
+  [[ "${argv[-1]}" == "Formation bootstrap."*"identity is 'fixture'"*"Briefing: $work/brief.md"*"formation report"* ]]
+  if [[ "$mode" == default ]]; then
+    [[ ${#argv[@]} == 7 ]]
+  else
+    [[ ${#argv[@]} == 9 && "${argv[*]:5:2}" == '--effort low' ]]
+  fi
+  if [[ "$mode" == other ]]; then
+    grep -q 'WARNING.*not family google' "$work/err"
+  else
+    [[ "$(<"$work/err")" != *'not family google'* ]]
+  fi
+  registry_get fixture | jq -e --arg mode "$mode" '
+    .cli == "agy" and .session_name == "agy-fixture" and .pane_id == "%99"
+    and .parent_id == "fixture-lead" and .exclusive_input == ($mode != "default")' >/dev/null
+  registry_remove fixture
+done
 [[ "$(ulimit -Sv) $(ulimit -Hv)" == "$before" ]]
 # An inherited lower soft limit must survive as a hard ceiling too.
 (ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
 rm "$work/preflight" "$work/launch"
-for failed_launch in fail replaced; do
-  rc=0
-  (cmd_spawn --cli grok "$work/brief.md" fixture) 2>"$work/err" || rc=$?
-  [[ "$rc" == 1 && "$(<"$work/killed")" == %99 && ! -e "$work/launch" ]]
-  if [[ "$failed_launch" == replaced ]]; then
-    registry_get fixture | jq -e '.session_id == "new-session"' >/dev/null
-    registry_remove fixture
-  fi
-  [[ ! -s "$REGISTRY" ]]
+for cli in grok agy; do
+  for failed_launch in fail replaced; do
+    rc=0
+    (cmd_spawn --cli "$cli" "$work/brief.md" fixture) 2>"$work/err" || rc=$?
+    [[ "$rc" == 1 && "$(<"$work/killed")" == %99 && ! -e "$work/launch" ]]
+    if [[ "$failed_launch" == replaced ]]; then
+      registry_get fixture | jq -e '.session_id == "new-session"' >/dev/null
+      registry_remove fixture
+    fi
+    [[ ! -s "$REGISTRY" ]]
+  done
 done
 unset failed_launch
+rc=0
+(cmd_spawn --cli agy --effort bogus "$work/brief.md" fixture) 2>"$work/err" || rc=$?
+[[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
+grep -q -- '--effort' "$work/err"
+rc=0
+(PATH="$work/missing" cmd_spawn --cli agy "$work/brief.md" fixture) 2>"$work/err" || rc=$?
+[[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
+grep -q 'agy executable required' "$work/err"
 # Malformed options must not silently turn a sandbox request into full access.
 for flag in --model --task --effort; do
   rc=0

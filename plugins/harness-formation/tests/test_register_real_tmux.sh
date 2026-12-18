@@ -251,4 +251,10 @@ grep -Fq 'pane-option update failed; rolled back' "$FIXTURE/rollback.err"
   @formation_exclusive_input)" == "1" ]]
 [[ "$(wc -l < "$registry" | tr -d ' ')" == "2" ]]
 
+rc="$(run_register "$rollback_pane" agy "" "--cli agy agy-reviewer")"
+[[ "$rc" == "0" ]]
+jq -se --arg pane "$rollback_pane" \
+  'any(.[]; .id == "agy-reviewer" and .cli == "agy" and .pane_id == $pane)' "$registry" >/dev/null
+[[ "$(tmux -L "$SOCKET" show-options -p -q -v -t "$rollback_pane" @formation_cli)" == agy ]]
+
 echo "test_register_real_tmux: PASS"

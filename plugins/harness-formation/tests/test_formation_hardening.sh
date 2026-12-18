@@ -77,6 +77,7 @@ expect_bypass() { # cli bypass-arg expected label
 }
 # Defaults (empty = pick per-cli)
 expect_bypass codex  "" 1 "codex default = full bypass"
+expect_bypass agy    "" 1 "agy default = full bypass"
 expect_bypass claude "" 1 "claude default = BYPASS (unattended worker)"
 expect_bypass claude 1 1 "claude + --bypass-sandbox forces bypass"
 expect_bypass codex  1 1 "codex + --bypass-sandbox stays bypass"
@@ -741,10 +742,9 @@ expect_sandbox_refusal() {
     bad "expected early sandbox refusal for $* (exit=$rc)"
   fi
 }
-for cli in codex grok; do
+for cli in codex grok agy; do
   reason='workspace-write.*tmux'
-  # Grok's workspace sandbox hides the tmux socket and denies mailbox writes.
-  if [[ "$cli" == grok ]]; then reason='tmux.*~/[.]formation'; fi
+  if [[ "$cli" != codex ]]; then reason='tmux.*~/[.]formation'; fi
   expect_sandbox_refusal "$cli" "$reason" --sandbox --cli "$cli"
   expect_sandbox_refusal "$cli" "$reason" --cli "$cli" --split --sandbox
   expect_sandbox_refusal "$cli" "$reason" --cli "$cli" --sandbox --bypass-sandbox
@@ -798,7 +798,8 @@ mkdir -p "$PICK_BIN" "$PICK_HOME/formation"
 for tool in dirname readlink mkdir touch jq tail python3; do
   ln -s "$(command -v "$tool")" "$PICK_BIN/$tool"
 done
-printf '%s\n' '{"id":"writer","pane_id":"%1","cli":"kimi"}' > "$PICK_HOME/formation/registry.jsonl"
+printf '%s\n' '{"id":"writer","pane_id":"%1","cli":"kimi"}' \
+  '{"id":"gemini-writer","pane_id":"%2","cli":"agy"}' > "$PICK_HOME/formation/registry.jsonl"
 
 run_pick() {
   TMUX="" PATH="$PICK_BIN" FORMATION_HOME="$PICK_HOME" FORMATION_SELF="${PICK_SELF:-unknown}" \
@@ -817,6 +818,13 @@ expect_pick() { # label, output, stderr pattern, CLI args
   fi
 }
 expect_pick "missing oracle" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author claude
+expect_pick "missing oracle for agy" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author agy
+PICK_SELF=gemini-writer run_pick --json
+if [[ "$PICK_RC" == 0 ]] && jq -e '.author == "agy" and .author_family == "google" and .pick == ["codex"]' "$PICK_HOME/out" >/dev/null; then
+  ok "registered agy author uses Google family on fallback"
+else
+  bad "registered agy author lost family or fallback"
+fi
 
 cat > "$PICK_BIN/capacity-oracle" <<'ORACLE'
 #!/bin/bash
@@ -853,11 +861,18 @@ fi
 
 export REVIEW_JSON='{"author":"claude","pick":["grok"]}'
 PICK_SELF=writer expect_pick "explicit author overrides registry" grok '' --author claude
+REVIEW_JSON='{"author":"agy","author_family":"google","pick":["kimi"]}' \
+  expect_pick "agy author uses google" kimi '' --author agy
+REVIEW_JSON='{"author":"claude","pick":["agy","codex","grok"],"candidates":[{"provider":"agy","family":"google"}]}' \
+  expect_pick "agy among three ordered reviewers" $'agy\ncodex\ngrok' '' --author claude --count 3
+REVIEW_JSON='{"author":"agy","pick":["agy"]}' \
+  expect_pick "agy cannot review its own family" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author agy
 REVIEW_EXIT=2 expect_pick "oracle error" claude 'formation: pick-reviewer: oracle unavailable (exit 2); static fallback claude' --author codex
 for response in 'not json' '{"pick":[]}' '{"pick":"kimi"}' '{"pick":["grok","claude"]}' \
                 '{"pick":["grok","unknown"]}' '{"pick":[{}]}' \
                 '{"pick":["claude"],"pick":["kimi"]}' '{"pick":["grok"],"used_percent":NaN}' \
-                '{"pick":["grok"],"candidates":[{"provider":"grok","family":"anthropic"}]}'; do
+                '{"pick":["grok"],"candidates":[{"provider":"grok","family":"anthropic"}]}' \
+                '{"pick":["agy"],"candidates":[{"provider":"agy","family":"anthropic"}]}'; do
   REVIEW_JSON="$response" expect_pick "invalid or same-family pick rejected as a whole ($response)" \
     codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author claude --count 2
 done
