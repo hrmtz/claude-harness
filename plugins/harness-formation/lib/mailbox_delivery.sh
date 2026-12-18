@@ -294,13 +294,16 @@ mailbox_prove_caller_pane() {
     # default socket dirs. Every candidate must answer with the ancestor
     # server's pid.
     local -a socks=()
-    mapfile -t socks < <(
-      for sock in /proc/"$server_pid"/fd/*; do
-        sock="$(readlink "$sock" 2>/dev/null)" || continue
-        [[ "$sock" =~ ^socket:\[([0-9]+)\]$ ]] && printf '%s\n' "${BASH_REMATCH[1]}"
-      done | awk 'NR == FNR { want[$1] = 1; next }
-                  ($7 in want) && NF >= 8 { sub(/^ *([^ ]+ +){7}/, ""); print }' \
-               - /proc/net/unix 2>/dev/null)
+    local -A want=()
+    local _num _ref _proto _flags _type _st inode path
+    for sock in /proc/"$server_pid"/fd/*; do
+      sock="$(readlink "$sock" 2>/dev/null)" || continue
+      if [[ "$sock" =~ ^socket:\[([0-9]+)\]$ ]]; then want["${BASH_REMATCH[1]}"]=1; fi
+    done
+    # The last field keeps the rest of the line, spaces in the path included.
+    while read -r _num _ref _proto _flags _type _st inode path; do
+      if [[ -n "$path" && -n "${want[$inode]+x}" ]]; then socks+=("$path"); fi
+    done < <(cat /proc/net/unix 2>/dev/null)  # unreadable: no candidates, not an error
     for sock in "${socks[@]}" "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/* "/tmp/tmux-$(id -u)"/*; do
       [[ -S "$sock" ]] || continue
       if [[ "$(tmux -S "$sock" display-message -p '#{pid}' 2>/dev/null)" == "$server_pid" ]]; then

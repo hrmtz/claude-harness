@@ -28,6 +28,7 @@ cleanup() {
     kill "$relay_pid" 2>/dev/null || true
   fi
   command tmux -S "$SOCK" kill-server >/dev/null 2>&1 || true
+  command tmux -S "$FIXTURE/lead  private" kill-server >/dev/null 2>&1 || true
   rm -r "$FIXTURE"
 }
 trap cleanup EXIT
@@ -496,7 +497,7 @@ SH
 done
 # Round 2: a second server on a -S socket whose path has a space. Its pane
 # ids must not collide with this fixture's registry rows.
-SOCK2="$FIXTURE/lead private"
+SOCK2="$FIXTURE/lead  private"
 command tmux -S "$SOCK2" -f /dev/null new-session -d -s priv 'sleep 300'
 pane_priv="$(command tmux -S "$SOCK2" list-panes -t priv -F '#{pane_id}')"
 while jq -e --arg p "$pane_priv" 'select(.pane_id == $p)' "$REGISTRY" >/dev/null 2>&1; do
