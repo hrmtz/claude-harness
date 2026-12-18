@@ -497,6 +497,12 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
         new_obj, n = walk_and_redact(obj, literals)
         if n > 0:
             new_line = json.dumps(new_obj, ensure_ascii=False, separators=(",", ":"))
+            try:
+                new_line.encode("utf-8", errors="surrogateescape")
+            except UnicodeEncodeError:
+                # A lone surrogate (JSON \udXXX escape) cannot be written as UTF-8;
+                # keep it escaped so the rewrite does not abort the whole redaction.
+                new_line = json.dumps(new_obj, ensure_ascii=True, separators=(",", ":"))
             out_lines.append(new_line + "\n")
             total_replaced += n
         else:
@@ -708,7 +714,12 @@ def main() -> int:
     # I5 (#39): NO hard skip on size. Always scan; the candidate-run prefilter and
     # the MAX_SCAN_WINDOWS budget keep cost finite, so a large output no longer
     # fails OPEN (warn-but-don't-redact).
-    output_bytes = tool_output.encode("utf-8", errors="surrogateescape")
+    try:
+        output_bytes = tool_output.encode("utf-8", errors="surrogateescape")
+    except UnicodeEncodeError:
+        # A lone surrogate from a JSON \udXXX escape outside the surrogateescape
+        # range must not abort the scan (the top-level handler would exit 0 unscanned).
+        output_bytes = tool_output.encode("utf-8", errors="surrogatepass")
 
     salt = load_salt()
     if salt is None:

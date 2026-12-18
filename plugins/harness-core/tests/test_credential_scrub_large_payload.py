@@ -25,7 +25,7 @@ def scrub_module():
 
 
 class LargePayloadScrubTest(unittest.TestCase):
-    def run_hook(self, filler_bytes):
+    def run_hook(self, filler_bytes, extra_env=None, tail=""):
         mod = scrub_module()
         home = Path(tempfile.mkdtemp())
         state = home / ".claude" / "state" / "credential_scrub"
@@ -37,7 +37,7 @@ class LargePayloadScrubTest(unittest.TestCase):
             "format_version": mod.SUPPORTED_FORMAT_VERSION, "algorithm": "sha256-hmac",
             "entries": [{"key": "TEST_KEY", "byte_length": len(SECRET), "hmac": digest}],
         }))
-        output = "x" * filler_bytes + "\n" + SECRET + "\n" + "y" * 64
+        output = "x" * filler_bytes + "\n" + SECRET + "\n" + "y" * 64 + tail
         tdir = home / ".claude" / "projects" / "p"
         tdir.mkdir(parents=True)
         transcript = tdir / "sess.jsonl"
@@ -45,8 +45,9 @@ class LargePayloadScrubTest(unittest.TestCase):
         payload = json.dumps({"session_id": "t", "transcript_path": str(transcript),
                               "tool_name": "Bash", "tool_input": {"command": "cat big"},
                               "tool_response": {"stdout": output}})
+        env = dict(os.environ, HOME=str(home), **(extra_env or {}))
         proc = subprocess.run(["bash", str(HOOK)], input=payload, capture_output=True,
-                              text=True, env=dict(os.environ, HOME=str(home)), timeout=120)
+                              text=True, env=env, timeout=120)
         return proc, transcript.read_text()
 
     def test_small_payload_redacted(self):
@@ -56,6 +57,16 @@ class LargePayloadScrubTest(unittest.TestCase):
     def test_payload_over_env_limit_redacted(self):
         proc, text = self.run_hook(300 * 1024)
         self.assertNotIn("Argument list too long", proc.stderr)
+        self.assertNotIn(SECRET, text, proc.stderr[-500:])
+
+    def test_inherited_export_does_not_reintroduce_e2big(self):
+        # The parent env already exports the payload-sized names.
+        proc, text = self.run_hook(300 * 1024, {"HOOK_INPUT": "", "TOOL_OUTPUT": "", "input": ""})
+        self.assertNotIn("Argument list too long", proc.stderr)
+        self.assertNotIn(SECRET, text, proc.stderr[-500:])
+
+    def test_lone_surrogate_does_not_skip_scan(self):
+        proc, text = self.run_hook(1024, tail="\udc00")
         self.assertNotIn(SECRET, text, proc.stderr[-500:])
 
 
