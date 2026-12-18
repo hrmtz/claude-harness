@@ -246,6 +246,11 @@ edit lines within the block; do not promote a step to a heading or split the blo
 [6] NEXT       update the epic with gate/test evidence; pick the next unblocked slice; back to [0].
 ```
 
+**Formation design handoff.** When [2] reaches plateau, the design worker updates the
+parent Epic from the design's slices or opens one if the [Epic admission gate](#epic-admission-gate-before-0)
+requires it. The worker sends the lead the Epic number or local document path via
+`formation done` and stops before [3].
+
 When requested, apply [`jev-verdict` finding verification](../dual-magi-review/SKILL.md#finding-verification)
 at [2] and [4] for every reviewer, including cross-family. At [2b] preserve
 blinding and follow the judge's procedure. Only public, scrubbed excerpts may

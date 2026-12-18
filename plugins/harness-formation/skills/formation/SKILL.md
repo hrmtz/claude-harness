@@ -53,6 +53,26 @@ Reach for this skill when the user says things like:
    The relay daemon falls back to 10s polling if `inotifywait` is missing,
    but inotify is strongly recommended for sub-second mailbox delivery.
 
+## Epic → task → worker
+
+1. The lead owns **one Epic per multi-task project** in the repository's
+   native tracker, with a checkbox for each task.
+2. **Delegate each task.** The lead reads only workers' `formation done`
+   summaries and PR conclusions to decide acceptance, merge order and
+   production cutovers.
+3. **One task per worker** means one PR or one verification run. After
+   `formation done`, the lead reaps the worker and gives the next task
+   to a fresh worker with a short briefing and handoff.
+4. **At design plateau**, the design worker (Fable or Opus) follows the
+   [Epic admission gate](../../../harness-magi/skills/ultramagi/SKILL.md#epic-admission-gate-before-0)
+   to open or update the Epic with the design's invariants, non-goals,
+   rollback steps and one checkbox per slice. The worker sends the
+   Epic number (or the local path if unnumbered) via `formation done` and
+   stops so the lead can assign implementation to a different worker.
+5. **On long runs**, the worker writes `HANDOFF.md` at an agreed task boundary
+   and stops after `formation done`. The lead splits the remaining work into
+   new tasks.
+
 ## Invocation flow
 
 ### 1. Clarify the briefing with the user

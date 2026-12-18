@@ -184,6 +184,11 @@ as next-step scope; do not fix it opportunistically while the current job runs.
 [6] NEXT       update the epic with gate/test evidence; pick the next unblocked slice; back to [0].
 ```
 
+**Formation design handoff.** When [2] reaches plateau, the design worker updates the
+parent Epic from the design's slices or opens one if the [Epic admission gate](#epic-admission-gate-before-0)
+requires it. The worker sends the lead the Epic number or local document path via
+`formation done` and stops before [3].
+
 When explicitly requested, use [`jev-verdict` finding verification](../dual-magi-review/SKILL.md#finding-verification)
 at [2] and [4] for each reviewer, including cross-family. Send only public,
 scrubbed excerpts to TypeSafe. Mark `UNSUPPORTED` **要再確認** for the

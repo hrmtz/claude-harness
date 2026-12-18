@@ -567,6 +567,11 @@ If mutation flag set:
 If mutation flag NOT set (= default review-only):
 - Output: 「No mutation applied. Run with --apply-local to integrate findings.」
 
+**Formation design handoff.** At plateau, reviewers return the verdict to the design worker.
+That worker [opens or updates the Epic](../ultramagi/SKILL.md#epic-admission-gate-before-0)
+as needed, returns the Epic number or local document path via `formation done` and stops
+before implementation.
+
 ## Operational procedure: freerange retirement
 
 これは ordinary review invocation の Step ではない。DB credential を要求せず review-only を

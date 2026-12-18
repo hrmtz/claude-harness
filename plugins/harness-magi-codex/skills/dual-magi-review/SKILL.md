@@ -199,6 +199,11 @@ A round that surfaces new HIGH-or-worse findings â€” even at `GO-WITH-REVISE` â€
 Conversely, refusing to ever converge is its own failure mode: when discovery has stopped and the
 doc is honest about its limits, ship it.
 
+**Formation design handoff.** At plateau, reviewers return the verdict to the design worker.
+That worker [opens or updates the Epic](../ultramagi/SKILL.md#epic-admission-gate-before-0)
+as needed, returns the Epic number or local document path via `formation done` and stops
+before implementation.
+
 ## Campaign convergence guard
 
 After each successful fan-out or cross-family phase, run the report-only design

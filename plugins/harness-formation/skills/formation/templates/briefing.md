@@ -6,6 +6,13 @@
 ## Mission
 {{one-sentence statement of what "done" looks like}}
 
+- **Your only task** — {{one Epic checkbox or standalone task}}. Stop after
+  `formation done`.
+- **Design workers only** — {{design doc or N/A}}. At plateau, open or update
+  the Epic from the design's slices if required. Send the lead the Epic number
+  (or the local path if unnumbered) via `formation done` and stop before
+  implementation.
+
 ## Scope
 - IN:  {{what this worker owns}}
 - OUT: {{what this worker must not touch}}
