@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every dispatched Formation subcommand and spawn option must be in SKILL.md.
+"""Check Formation subcommands, spawn options and native compaction settings.
 
 This is the deterministic half of the anti-doc-drift design (docs/designs/
 ANTI_DOC_DRIFT.md) — it checks a PUBLIC CONTRACT (the CLI dispatch table), not
@@ -79,11 +79,15 @@ def main() -> int:
     options = set(re.findall(r"^\s*(--[a-z0-9-]+)[|)]", spawn, re.M))
     if not options:
         raise RuntimeError("no spawn options found in cmd_spawn — check the parser")
+    settings = set(re.findall(r"\b(\w+_(?:COMPACT|compact)_\w+)=", spawn))
+    defaults = set(re.findall(r"\bcompact_window=(\d+)\b", spawn))
+    if len(settings) < 4 or len(defaults) != 2:
+        raise RuntimeError("cannot find native compaction settings and defaults in cmd_spawn")
     help_text = bin_text.split("cat <<'USAGE'", 1)[1].split("\nUSAGE", 1)[0]
     for name, doc in (("formation help", help_text), ("SKILL.md", skill_text)):
-        missing = sorted(options - set(re.findall(r"--[a-z0-9-]+", doc)))
+        missing = sorted((options | settings | defaults) - set(re.findall(r"--[a-z0-9-]+|\w+", doc)))
         if missing:
-            print(f"DRIFT: {name} does not document spawn options {missing}")
+            print(f"DRIFT: {name} does not document spawn options or settings {missing}")
             return 1
     print(f"OK: all {len(verbs)} dispatched verbs documented in SKILL.md "
           f"({', '.join(sorted(verbs))}), {len(options)} spawn options in help and SKILL.md")

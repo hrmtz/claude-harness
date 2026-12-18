@@ -655,6 +655,7 @@ reject --host fixture --split --new-window "$brief" invalid
 reject --host fixture --cli codex --sandbox "$brief" invalid
 reject --host fixture --memory-mib 8192 "$brief" invalid
 reject --host fixture --compact-window 250000 "$brief" invalid
+reject --cli codex --compact-window 250000 --host fixture "$brief" invalid
 reject --host fixture --task label "$brief" invalid
 reject --host fixture --task '' "$brief" invalid
 reject --host

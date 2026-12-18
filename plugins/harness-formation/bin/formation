@@ -647,10 +647,14 @@ Parent (lead) commands:
                                           or worker role in ~/.config/harness/claude_accounts.json.
                                           --orchestrator (Claude, no explicit --model) requires
                                           capacity-oracle admission for opus or fable.
-                                          --compact-window sets 100000-1000000 tokens for a local
-                                          Claude worker only (no --host or --orchestrator).
-                                          It overrides CLAUDE_CODE_AUTO_COMPACT_WINDOW, which defaults
-                                          to 120000 for lean workers and 1000000 otherwise.
+                                          --compact-window sets 100000-1000000 tokens for local workers
+                                          (no --host or --orchestrator). Claude uses the flag before
+                                          CLAUDE_CODE_AUTO_COMPACT_WINDOW, then 400000 for lean workers
+                                          or 1000000 otherwise. Codex clamps model_auto_compact_token_limit
+                                          to 90% of the model window. Grok rounds down to a whole percent
+                                          (GROK_AUTO_COMPACT_THRESHOLD_PERCENT), refusing unknown windows.
+                                          agy passes tokens via AGY_CLI_AUTO_COMPACT_OVERRIDE.
+                                          Kimi refuses the flag to preserve login and hooks.
                                           FORMATION_CLAUDE_LEAN=1 opts a local Claude worker into lean launch.
                                           FORMATION_CLAUDE_MCP_CONFIG may point to a trusted absolute MCP allowlist.
                                           With no allowlist, lean launch starts without ambient MCP servers.
@@ -1736,8 +1740,12 @@ cmd_spawn() {
   done
   [[ "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]] || { echo "unknown --cli: $cli (claude|codex|kimi|grok|agy)" >&2; exit 2; }
   [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
-  if [[ -n "$compact_window_arg" && ( "$cli" != claude || "$host_given" == 1 || -n "$orchestrator" ) ]]; then
-    echo "formation: --compact-window requires a local Claude worker (no --host or --orchestrator)." >&2
+  if [[ -n "$compact_window_arg" && ( "$host_given" == 1 || -n "$orchestrator" ) ]]; then
+    echo "formation: --compact-window requires a local worker (no --host or --orchestrator)." >&2
+    return 2
+  fi
+  if [[ -n "$compact_window_arg" && "$cli" == kimi ]]; then
+    echo "formation: --compact-window refused for Kimi. A private KIMI_CODE_HOME cannot safely preserve login and hooks. Omit the flag." >&2
     return 2
   fi
 
@@ -1802,7 +1810,7 @@ cmd_spawn() {
   # Delegate to the same cache guard used by direct launches. This happens
   # before pane/registry mutation and avoids a second, recursively acquired
   # generation lock inside Formation.
-  local grok_bin agy_bin
+  local grok_bin agy_bin grok_home grok_compact
   if [[ "$cli" == "codex" ]]; then
     codex_cache_preflight || return $?
   elif [[ "$cli" == "grok" ]]; then
@@ -1812,6 +1820,12 @@ cmd_spawn() {
       echo "formation: grok executable required on PATH or at ~/.grok/bin/grok. No worker started." >&2
       return 2
     }
+    if [[ -n "$compact_window_arg" ]]; then
+      # Bind the conversion to the same model and home even in a stale tmux environment.
+      grok_home="${GROK_HOME:-$HOME/.grok}"
+      grok_compact="$(python3 -I "$LIB_DIR/grok_compact.py" "$grok_home" "$model" "$compact_window_arg")" || return 2
+      model="${grok_compact#* }"
+    fi
   elif [[ "$cli" == "agy" ]]; then
     agy_bin="$(type -P agy || printf '%s' "$HOME/.local/bin/agy")"
     [[ -f "$agy_bin" && -x "$agy_bin" ]] || {
@@ -1962,20 +1976,24 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   if [[ "$cli" == "codex" ]]; then
     # Codex: pass seed as initial prompt argument.
     session_name="codex-$name"
-    local codex_model_flag="" codex_effort_flag=""
+    local codex_model_flag="" codex_config_flags=""
     local codex_sandbox_flag="--dangerously-bypass-approvals-and-sandbox"
     [[ -n "$model" ]] && codex_model_flag="-m $model"
     # Reasoning effort is a config key, not a flag: codex reads
     # model_reasoning_effort from ~/.codex/config.toml. Overriding it per-worker
     # with -c keeps concurrent workers on their own tiers instead of forcing a
     # global edit that would retune every running pane. harness#281.
-    [[ -n "$effort" ]] && codex_effort_flag="-c model_reasoning_effort=$effort"
+    [[ -n "$effort" ]] && codex_config_flags="-c model_reasoning_effort=$effort"
+    if [[ -n "$compact_window_arg" ]]; then
+      codex_config_flags+=" -c model_auto_compact_token_limit=$compact_window_arg"
+      echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Codex clamps to 90% of the resolved model window." >&2
+    fi
     # A new pane inherits the tmux server environment, not the calling shell.
     if [[ -n "${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" ]]; then
       guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
     fi
     echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
-    tmux send-keys -t "$pane_id" "$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_effort_flag $(printf '%q' "$seed")" Enter
+    tmux send-keys -t "$pane_id" "$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$seed")" Enter
     sleep 2
   elif [[ "$cli" == "grok" || "$cli" == "agy" ]]; then
     # Both prompts can start tools immediately. Launch after registration.
@@ -2061,7 +2079,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       compact_window="$CLAUDE_CODE_AUTO_COMPACT_WINDOW"
       compact_source=CLAUDE_CODE_AUTO_COMPACT_WINDOW
     elif [[ "$lean_claude" == 1 ]]; then
-      compact_window=120000
+      compact_window=400000
       compact_source=lean
     fi
     echo "formation: native auto-compact window=$compact_window tokens (source=$compact_source). Subject to model capacity and native auto-compact setting." >&2
@@ -2095,12 +2113,20 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     local launch_command
     if [[ "$cli" == "agy" ]]; then
       # tmux may start in another checkout with a different Formation on PATH.
+      if [[ -n "$compact_window_arg" ]]; then
+        guard_command="AGY_CLI_AUTO_COMPACT_OVERRIDE=$compact_window_arg $guard_command"
+        echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Subject to agy model support and capacity." >&2
+      fi
       printf -v guard_command 'cd -- %q && env PATH=%q:"$PATH" %s' "$PWD" "$SCRIPT_DIR" "$guard_command"
       launch_args=("$agy_bin" --no-server --dangerously-skip-permissions --model "$model")
       [[ -z "$effort" ]] || launch_args+=(--effort "$effort")
       launch_args+=(-i)
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
     else
+      if [[ -n "$compact_window_arg" ]]; then
+        printf -v guard_command 'env GROK_AUTO_COMPACT_THRESHOLD_PERCENT=%s GROK_HOME=%q %s' \
+          "${grok_compact%% *}" "$grok_home" "$guard_command"
+      fi
       launch_args=("$grok_bin" --no-leader --always-approve --sandbox disabled)
       [[ -z "$model" ]] || launch_args+=(-m "$model")
       echo "formation: spawning grok worker '$name' with --always-approve --sandbox disabled. The worker has unrestricted local authority." >&2

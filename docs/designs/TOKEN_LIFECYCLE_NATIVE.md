@@ -18,13 +18,17 @@ claimed. Ultramagi remains required if an irreversible rotation is later added.
 
 - For local Claude workers, Formation sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   from `--compact-window` (#415), then the caller's nonempty environment value,
-  then the lean (120k) or standard (1M) default. Claude caps the
+  then the lean (400k) or standard (1M) default. Claude caps the
   window at model capacity; native disable/override settings remain authoritative.
   Issue #308 replaces the initial 100k default with 1M: the user prioritizes
   retaining useful reasoning over aggressive context reduction. No comparison
   established 100k as a quality/cost optimum. Coordination batching and bounded
   review inputs remain the primary token controls; compaction is left near the
   model's capacity. The configurator uses the same 1M default.
+- Local Codex, Grok and agy workers receive a native threshold only when
+  the lead passes `--compact-window`. Kimi rejects the override because a
+  separate home would also relocate login and hooks. See the
+  [Formation launch rules](../../plugins/harness-formation/skills/formation/SKILL.md#choosing-a-compact-window).
 - `scripts/configure_token_lifecycle.py` previews by default; `--apply` atomically
   sets the native `autoCompactWindow` user setting after persistent backup. It
   preserves every other setting and does not restart existing sessions.

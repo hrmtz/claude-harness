@@ -11,6 +11,8 @@ export HOME="$work" FORMATION_HOME="$work/form" FORMATION_TEST_FIXTURE=1
 export FORMATION_TEST_OPERATOR=1
 export FORMATION_SELF=fixture-lead TMUX_TMPDIR="$work" PATH="$work:$PATH"
 unset TMUX TMUX_PANE CLAUDE_CODE_AUTO_COMPACT_WINDOW FORMATION_CLAUDE_LEAN FORMATION_CLAUDE_MCP_CONFIG
+unset GROK_HOME GROK_CONFIG GROK_CONFIG_PATH GROK_DEFAULT_MODEL GROK_AUTO_COMPACT_THRESHOLD_PERCENT
+unset KIMI_CODE_HOME AGY_CLI_AUTO_COMPACT_OVERRIDE
 source "$HERE/../bin/formation"
 printf 'input\n' | /bin/bash "$LIB_DIR/worker_memory.sh" 256 /bin/bash -c \
   'read -r marker && [[ "$marker" == input && "$1" == "\$HOME" ]]' _ '$HOME'
@@ -23,6 +25,9 @@ printf '%s\0' "${@:2}" >"$HOME/argv"
 printf '%s\n' "$PWD" "$(command -v formation)" >"$HOME/context"
 printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" >"$HOME/config-dir"
 printf '%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" >"$HOME/compact-window"
+printf '%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-unset}" "${AGY_CLI_AUTO_COMPACT_OVERRIDE-unset}" \
+  "${KIMI_CODE_HOME-unset}" >"$HOME/other-windows"
+printf '%s\n' "${GROK_HOME-unset}" >"$HOME/grok-home"
 exec python3 -I - <<'PY'
 import mmap, os, resource, subprocess, sys
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -52,7 +57,7 @@ tmux_send_kimi_bootstrap() { :; }
 sleep() { :; }
 tmux() {
   case "$1" in
-    new-window|split-window) echo '%99' ;;
+    new-window|split-window) touch "$work/pane-created"; echo '%99' ;;
     send-keys)
       if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* ]]; then
         registry_get fixture | jq -e --arg cli "$cli" '.cli == $cli' >/dev/null || return 1
@@ -79,6 +84,14 @@ for cli in codex kimi claude; do
   EXPECTED_MIB="$expected" bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$cli" ]]
+  [[ "$(<"$work/other-windows")" == $'unset\nunset\nunset' ]]
+  case "$cli" in
+    codex)
+      [[ ${#argv[@]} == 4 && "${argv[*]:1:2}" == '--no-daemon --dangerously-bypass-approvals-and-sandbox' ]]
+      [[ "${argv[3]}" == "Formation bootstrap."*"formation report"* ]]
+      cp "$work/argv" "$work/codex.argv" ;;
+    kimi) [[ ${#argv[@]} == 2 && "${argv[1]}" == -y ]] ;;
+  esac
   [[ "$(<"$work/launch")" != *CLAUDE_CONFIG_DIR* ]]
   registry_get fixture | jq -e 'has("account") | not' >/dev/null
   registry_remove fixture
@@ -99,7 +112,7 @@ check_compact_window 1000000 standard
 cp "$work/argv" "$work/standard.argv"
 check_compact_window 100000 --compact-window --compact-window 100000
 cmp "$work/standard.argv" "$work/argv"
-FORMATION_CLAUDE_LEAN=1 check_compact_window 120000 lean
+FORMATION_CLAUDE_LEAN=1 check_compact_window 400000 lean
 cp "$work/argv" "$work/lean.argv"
 FORMATION_CLAUDE_LEAN=1 CLAUDE_CODE_AUTO_COMPACT_WINDOW=250000 \
   check_compact_window 250000 CLAUDE_CODE_AUTO_COMPACT_WINDOW
@@ -121,7 +134,7 @@ for mode in worker orchestrator; do
   EXPECTED_MIB=8192 bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   if [[ "$mode" == worker ]]; then
-    [[ "$(<"$work/launch")" == *"CLAUDE_CODE_AUTO_COMPACT_WINDOW=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-120000} "* ]]
+    [[ "$(<"$work/launch")" == *"CLAUDE_CODE_AUTO_COMPACT_WINDOW=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-400000} "* ]]
     [[ " ${argv[*]} " == *' --strict-mcp-config '* ]]
     config_seen=0 settings_seen=0
     for ((i=0; i<${#argv[@]}; i++)); do
@@ -176,6 +189,17 @@ cmd_claude_account init acct-b "$second" --role orchestrator >/dev/null
 check_account acct-b "$second" --orchestrator --model opus
 check_account acct-a unset --orchestrator --model opus --account acct-a
 
+# Codex resolves the model window itself. Keep both -c options before the bootstrap.
+mapfile -d '' -t base <"$work/codex.argv"
+cmd_spawn --cli codex --model test-model --effort high --compact-window 1000000 \
+  "$work/brief.md" fixture 2>"$work/err"
+EXPECTED_MIB=8192 bash "$work/launch"
+printf '%s\0' "${base[@]:0:3}" -m test-model -c model_reasoning_effort=high \
+  -c model_auto_compact_token_limit=1000000 "${base[3]}" | cmp - "$work/argv"
+grep -Fq 'window=1000000 tokens (source=--compact-window)' "$work/err"
+grep -Fq '90%' "$work/err"
+registry_remove fixture
+
 # Grok takes one positional bootstrap. Exercise actual shell quoting (#378).
 for mode in default explicit; do
   options=()
@@ -187,8 +211,11 @@ for mode in default explicit; do
   EXPECTED_MIB=8192 bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$work/grok" && "${argv[*]:1:4}" == '--no-leader --always-approve --sandbox disabled' ]]
+  [[ "$(<"$work/other-windows")" == $'unset\nunset\nunset' ]]
+  [[ "$(<"$work/grok-home")" == unset ]]
   if [[ "$mode" == explicit ]]; then
     [[ ${#argv[@]} == 8 && "${argv[5]}" == -m && "${argv[6]}" == "$model" ]]
+    cp "$work/argv" "$work/grok.argv"
   else
     [[ ${#argv[@]} == 6 ]]
   fi
@@ -198,6 +225,33 @@ for mode in default explicit; do
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode == "explicit")' >/dev/null
   registry_remove fixture
 done
+
+# The selected context_window drives conversion, not the largest offered size.
+mkdir "$work/.grok"
+printf '{"models":{"grok trial; false":{"info":{"context_window":256000,"context_windows":[256000,500000]}}}}\n' \
+  >"$work/.grok/models_cache.json"
+check_grok_window() {
+  local tokens="$1" capacity="$2" percent="$3"
+  shift 3
+  cmd_spawn --compact-window "$tokens" --cli grok "$@" "$work/brief.md" fixture 2>"$work/err"
+  GROK_HOME="$work/stale" GROK_AUTO_COMPACT_THRESHOLD_PERCENT=99 EXPECTED_MIB=8192 bash "$work/launch"
+  cmp "$work/grok.argv" "$work/argv"
+  [[ "$(<"$work/grok-home")" == "${GROK_HOME:-$HOME/.grok}" ]]
+  [[ "$(<"$work/other-windows")" == "$percent"$'\nunset\nunset' ]]
+  grep -Fq "window=$tokens tokens (source=--compact-window)" "$work/err"
+  grep -Fq "$percent% of $capacity" "$work/err"
+  registry_remove fixture
+}
+GROK_DEFAULT_MODEL=unknown check_grok_window 100000 256000 39 --model "$model"
+other_grok="$work/other user's Grok; false"
+mkdir "$other_grok"
+cp "$work/.grok/models_cache.json" "$other_grok/"
+GROK_HOME="$other_grok" GROK_DEFAULT_MODEL="$model" check_grok_window 128000 256000 50
+printf '[models]\ndefault = "%s"\n[model."%s"]\ncontext_window = 200000\n' "$model" "$model" \
+  >"$work/.grok/config.toml"
+check_grok_window 100000 200000 50
+check_grok_window 200000 200000 100 --model "$model"
+
 # agy must keep run_command in the pane and pass exactly one interactive prompt.
 for mode in default gemini claude gpt unknown; do
   options=()
@@ -217,6 +271,7 @@ for mode in default gemini claude gpt unknown; do
   [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$work/agy" && "${argv[*]:1:3}" == '--no-server --dangerously-skip-permissions --model' ]]
+  [[ "$(<"$work/other-windows")" == $'unset\nunset\nunset' ]]
   [[ "${argv[4]}" == "$model" && "${argv[-2]}" == -i ]]
   [[ "${argv[-1]}" == "Formation bootstrap."*"identity is 'fixture'"*"Briefing: $work/brief.md"*"formation report"* ]]
   if [[ "$mode" == default ]]; then
@@ -233,6 +288,16 @@ for mode in default gemini claude gpt unknown; do
     .cli == "agy" and .model_family == $family and .session_name == "agy-fixture" and .pane_id == "%99"
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode != "default")' >/dev/null
   registry_remove fixture
+  if [[ "$mode" == gemini ]]; then
+    cp "$work/argv" "$work/agy.argv"
+    cmd_spawn --cli agy "${options[@]}" --compact-window 400000 "$work/brief.md" fixture 2>"$work/err"
+    (cd "$work" && AGY_CLI_AUTO_COMPACT_OVERRIDE=999999 EXPECTED_MIB=8192 bash "$work/launch")
+    cmp "$work/agy.argv" "$work/argv"
+    [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
+    [[ "$(<"$work/other-windows")" == $'unset\n400000\nunset' ]]
+    grep -Fq 'window=400000 tokens (source=--compact-window)' "$work/err"
+    registry_remove fixture
+  fi
 done
 [[ "$(ulimit -Sv) $(ulimit -Hv)" == "$before" ]]
 # An inherited lower soft limit must survive as a hard ceiling too.
@@ -277,20 +342,35 @@ for bad in '' 0 -1 1.5 01 10G '1+2' '5;true' 99999999999999999999999; do
   [[ "$rc" == 2 && ! -e "$work/preflight" && ! -e "$work/launch" ]]
   grep -q -- '--memory-mib' "$work/err"
 done
+rm "$work/pane-created"
 reject_compact_window() {
   local rc=0
   (cmd_spawn "$@") 2>"$work/err" || rc=$?
-  [[ "$rc" == 2 && ! -e "$work/preflight" && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
+  [[ "$rc" == 2 && ! -e "$work/preflight" && ! -e "$work/pane-created" && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
   grep -q -- '--compact-window' "$work/err"
 }
 reject_compact_window --compact-window
 for bad in '' 0 -1 99999 1000001 0100000 1.5 250k '1+2' '100000;true' 99999999999999999999999 --sandbox; do
   reject_compact_window --compact-window "$bad" "$work/brief.md" invalid
 done
-for cli in codex kimi grok agy; do
-  reject_compact_window --compact-window 250000 --cli "$cli" "$work/brief.md" invalid
+for cli in claude codex kimi grok agy; do
+  reject_compact_window --compact-window 250000 --cli "$cli" --host fixture "$work/brief.md" invalid
+  reject_compact_window --cli "$cli" --orchestrator --compact-window 250000 "$work/brief.md" invalid
+  reject_compact_window --cli "$cli" --compact-window 99999 "$work/brief.md" invalid
 done
-reject_compact_window --orchestrator --compact-window 250000 "$work/brief.md" invalid
+reject_compact_window --cli kimi --compact-window 250000 "$work/brief.md" invalid
+grep -Fq KIMI_CODE_HOME "$work/err"
+[[ ! -e "$work/.kimi-code" ]]
+reject_compact_window --cli grok --model unknown --compact-window 100000 "$work/brief.md" invalid
+reject_compact_window --cli grok --compact-window 200001 "$work/brief.md" invalid
+GROK_HOME="$work/empty" reject_compact_window --cli grok --compact-window 100000 "$work/brief.md" invalid
+GROK_CONFIG='{}' reject_compact_window --cli grok --compact-window 100000 "$work/brief.md" invalid
+for bad in 0 true '"200000"' 20000000 'malformed-value'; do
+  printf '[model."grok trial; false"]\ncontext_window = %s\n' "$bad" >"$other_grok/config.toml"
+  GROK_HOME="$other_grok" reject_compact_window --cli grok --model 'grok trial; false' \
+    --compact-window 100000 "$work/brief.md" invalid
+  [[ "$(<"$work/err")" != *'malformed-value'* ]]
+done
 
 # A manager accepting the request without applying it must leave a real limit.
 cat >"$work/systemd-run" <<'SH'
