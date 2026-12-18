@@ -21,6 +21,7 @@ cat >"$work/guard" <<'SH'
 while [[ "$1" != -- ]]; do shift; done
 printf '%s\0' "${@:2}" >"$HOME/argv"
 printf '%s\n' "$PWD" "$(command -v formation)" >"$HOME/context"
+printf '%s\n' "${CLAUDE_CONFIG_DIR-unset}" >"$HOME/config-dir"
 exec python3 -I - <<'PY'
 import mmap, os, resource, subprocess, sys
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
@@ -76,8 +77,37 @@ for cli in codex kimi claude; do
   EXPECTED_MIB="$expected" bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$cli" ]]
+  [[ "$(<"$work/launch")" != *CLAUDE_CONFIG_DIR* ]]
+  registry_get fixture | jq -e 'has("account") | not' >/dev/null
   registry_remove fixture
 done
+
+# Exercise the pane shell, including its inherited directory and real quoting.
+primary="$work/.claude"
+second="$work/Claude b: user's dir; false"
+mkdir -p "$primary" "$work/.config/harness"
+touch "$primary/.credentials.json"
+jq -n --arg dir "$primary" '{accounts:[{label:"acct-a",config_dir:$dir}]}' \
+  >"$work/.config/harness/claude_accounts.json"
+cmd_claude_account init acct-b "$second" --role worker >/dev/null
+touch "$second/.credentials.json"
+check_account() {
+  local expected_label="$1" expected_dir="$2"
+  shift 2
+  cmd_spawn --cli claude "$@" "$work/brief.md" fixture
+  CLAUDE_CONFIG_DIR="$work/stale" EXPECTED_MIB=8192 bash "$work/launch"
+  [[ "$(<"$work/config-dir")" == "$expected_dir" ]]
+  registry_get fixture | jq -e --arg label "$expected_label" \
+    '.cli == "claude" and (.account // "") == $label' >/dev/null
+  [[ "$(cmd_status)" == *"[claude${expected_label:+@$expected_label}]"* ]]
+  registry_remove fixture
+}
+check_account "" unset --orchestrator --model opus
+check_account acct-b "$second" --split
+check_account acct-a unset --account acct-a
+cmd_claude_account init acct-b "$second" --role orchestrator >/dev/null
+check_account acct-b "$second" --orchestrator --model opus
+check_account acct-a unset --orchestrator --model opus --account acct-a
 
 # Grok takes one positional bootstrap. Exercise actual shell quoting (#378).
 for mode in default explicit; do

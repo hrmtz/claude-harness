@@ -47,7 +47,7 @@ for entry in "$HERE/../bin/mailbox-send" "$HERE/../lib/mailbox.sh" \
     if grep -q 'njslyr7' "$entry"; then bad "$(basename "$entry") still references njslyr7"; else ok "$(basename "$entry") free of legacy path"; fi
 done
 
-export FORMATION_HOME="$TMPDIR_T/formation"
+export HOME="$NEW_HOME" FORMATION_HOME="$TMPDIR_T/formation"
 
 # Source the script (dispatch is guarded behind BASH_SOURCE==$0, so this only
 # defines functions). FORMATION_SELF avoids tmux lookups in self_id.
@@ -843,7 +843,8 @@ printf 'oracle diagnostics\n' >&2
 exit "${REVIEW_EXIT:-0}"
 ORACLE
 chmod +x "$PICK_BIN/capacity-oracle"
-for args in '' '--author wrong' '--author' '--author claude --count 0' '--author kimi --count bad'; do
+for args in '' '--author wrong' '--author' '--author claude --count 0' '--author kimi --count bad' \
+            '--author claude@' '--author claude@BAD' '--author kimi@acct-b'; do
   run_pick $args
   if [[ "$PICK_RC" == 2 && ! -s "$PICK_HOME/out" && ! -e "$PICK_HOME/invocation" ]]; then
     ok "invalid or missing arguments rejected before oracle ($args)"
@@ -898,6 +899,35 @@ REVIEW_JSON='{"author":"claude","pick":["agy","codex","grok"],"candidates":[{"pr
   expect_pick "agy among three ordered reviewers" $'agy\ncodex\ngrok' '' --author claude --count 3
 REVIEW_JSON='{"author":"agy","pick":["agy"]}' \
   expect_pick "agy cannot review its own family" codex 'formation: pick-reviewer: oracle unavailable (*); static fallback codex' --author agy
+export REVIEW_JSON='{"author":"codex","pick":["claude@acct-b","agy"],"candidates":[{"provider":"claude@acct-b","family":"anthropic"}]}'
+expect_pick "Claude account gets an explicit spawn hint" $'claude@acct-b\nagy' \
+  '*--cli claude --account acct-b*' --author codex --count 2
+run_pick --author codex --count 2 --json
+if [[ "$PICK_RC" == 0 ]] && printf '%s' "$REVIEW_JSON" | cmp -s - "$PICK_HOME/out"; then
+  ok "account picks preserve oracle JSON"
+else
+  bad "account picks changed oracle JSON"
+fi
+REVIEW_JSON='{"author":"claude","pick":["kimi"]}' \
+  expect_pick "labelled author queries as Claude" kimi '' --author claude@acct-a
+REVIEW_JSON='{"pick":["claude@acct-b"]}' \
+  expect_pick "two Claude accounts are one family" codex '*static fallback codex' --author claude@acct-a
+PICK_SELF=agy-claude REVIEW_JSON='{"pick":["claude@acct-a"]}' \
+  expect_pick "Claude via agy cannot review a Claude account" codex '*static fallback codex'
+for response in '{"pick":["claude@acct-b"],"candidates":[{"provider":"claude@acct-b","family":"google"}]}' \
+                '{"pick":["claude@bad label"]}' '{"pick":["claude@"]}' '{"pick":["claude@acct-b;false"]}'; do
+  REVIEW_JSON="$response" expect_pick "invalid account pick rejected" claude '*static fallback claude' --author codex
+done
+REVIEW_EXIT=3 REVIEW_JSON='{"candidates":[{"provider":"claude@acct-b","family":"anthropic","headroom":0.09,"used_percent":91}]}' \
+  run_pick --author codex
+if [[ "$PICK_RC" == 0 && "$(<"$PICK_HOME/out")" == claude@acct-b &&
+      "$(<"$PICK_HOME/err")" == *'used_percent=91'*'--account acct-b'* ]]; then
+  ok "low quota retains the account and spawn hint"
+else
+  bad "low quota lost account or hint"
+fi
+REVIEW_EXIT=3 REVIEW_JSON='{"candidates":[{"provider":"claude@acct-b","headroom":0.09},{"provider":"kimi","headroom":0.01}]}' \
+  expect_pick "labelled author excludes all Claude accounts on low quota" kimi '*kimi*' --author claude@acct-a
 REVIEW_EXIT=2 expect_pick "oracle error" claude 'formation: pick-reviewer: oracle unavailable (exit 2); static fallback claude' --author codex
 for response in 'not json' '{"pick":[]}' '{"pick":"kimi"}' '{"pick":["grok","claude"]}' \
                 '{"pick":["grok","unknown"]}' '{"pick":[{}]}' \

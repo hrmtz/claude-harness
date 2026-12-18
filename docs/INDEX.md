@@ -15,6 +15,7 @@ moment. Re-measure anything they claim about live machine state.
 
 | Doc | Topic |
 |---|---|
+| [`claude_accounts.md`](claude_accounts.md) | Set up fixed Claude logins for Formation roles and sync user-scope MCP servers |
 | [`../plugins/harness-core/README.md`](../plugins/harness-core/README.md) | Three defense-in-depth hooks (credential scrub, bash guard, admission reminder) |
 | [`../plugins/harness-magi/README.md`](../plugins/harness-magi/README.md) | Three-perspective preflight review skill (MELCHIOR/BALTHASAR/CASPAR) |
 | [`../plugins/harness-rails/README.md`](../plugins/harness-rails/README.md) | Operational safety rails for long-running operations |
