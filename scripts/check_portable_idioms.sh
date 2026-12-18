@@ -23,7 +23,8 @@ raw = re.compile(r"""(?<![\w.-])(?:
   | find\s+[^|;&\n]*?(?<!\S)-printf\b
 )""", re.VERBOSE)
 
-files = subprocess.check_output(["git", "ls-files", "-z", "--", "*.sh"])
+files = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others",
+                                 "--exclude-standard", "--", "*.sh"])
 failed = False
 for name in os.fsdecode(files).split("\0"):
     if not name or name in helpers or name in allowed or name == "scripts/check_portable_idioms.sh":

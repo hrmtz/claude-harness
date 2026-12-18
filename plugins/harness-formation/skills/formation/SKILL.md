@@ -661,7 +661,77 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   A missing or unverified pane route degrades to pull-only exit `0` with
   `signal=unavailable`.
 
-### Reporting from host 2
+### Spawn a worker on host 2
+
+From a named parent pane on host 1, run
+`formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>`.
+Host 1 owns the registry and mailbox. The parent needs a verified locked or
+legacy pane identity and the canonical mailbox. The id is required, starts
+with a letter or digit and contains at most 64 ASCII letters, digits, hyphens
+or underscores. Closed ids stay reserved.
+
+Configure both SSH directions for non-interactive login. On host 1, put one
+entry per label in `$FORMATION_HOME/formation/remote_hosts.json`. Replace the
+placeholders with SSH destinations and absolute paths. Keep secrets out of
+this file.
+
+```json
+{
+  "<label>": {
+    "ssh": "<destination for host 2>",
+    "back": "<destination for host 1>",
+    "helper": "/absolute/path/to/formation-remote-pane.sh",
+    "client": "/absolute/path/to/formation-remote.sh",
+    "tmux": "/absolute/path/to/tmux",
+    "ingest": "/absolute/path/to/formation",
+    "cwd": "/absolute/path/to/work"
+  }
+}
+```
+
+`ingest` is host 1's executable. The other paths are on host 2. Only `cwd`
+is optional. Labels match `[a-z0-9][a-z0-9-]{0,62}`. SSH destinations start
+with an ASCII letter or digit and can also contain `._@-` (253 characters
+maximum). Paths start with `/` and use ASCII letters, digits and `._/@+-`
+(1024 characters maximum).
+
+On host 2, place both scripts from `bin/` at the configured paths and make
+the client executable. Use Bash 3.2 or later, stock Perl and tmux >= 3.2 at
+an absolute path. Start the tmux server from a GUI session so the CLI can
+access its login credentials. Log in to the CLI, pre-trust the working
+directory and verify the CLI is on the login shell's PATH before spawning.
+The launcher uses `/bin/zsh -l`, falling back to `/bin/bash -l`.
+
+The helper copies the checked briefing (1–262144 bytes, no NUL) and opens
+a waiting pane in `formation-<id>`. Host 1 registers it before releasing the
+launcher. No prompt keystrokes are sent. Both CLIs default to permission
+bypass. Claude accepts `--sandbox` for normal approvals. Codex runs with
+`--no-daemon` and refuses `--sandbox`. Use `--model` for either and `--effort`
+for Codex. Remote workers have no memory limit. `--memory-mib`, `--split`,
+`--orchestrator`, `--exclusive-input` and `--task` are refused.
+
+Host 2 stores one mode-0600 token under `~/.formation-remote/s/<uuid>/`
+and the briefing under `~/.formation-remote/b/`. A nonempty
+`FORMATION_REMOTE_DIR` puts `formation-remote.sh` in proof mode. It ignores
+`FORMATION_REMOTE_TOKEN` and verifies process ancestry, process sessions,
+the pane's locked id and spawn UUID, the tmux server pid and the matching
+claim before reading the token. Proof failure exits 8 before SSH. In the
+worker pane, use `"$FORMATION_REMOTE_CLIENT" report "<text>"` or
+`"$FORMATION_REMOTE_CLIENT" done "<summary>"`. Each attempt streams the
+same frame through a pipe. Inbox, ask, msg, relay and remote status are
+unavailable on host 2.
+
+`FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
+seconds, default 20). Launch gets 15 additional seconds. The waiting pane
+expires after 120 seconds. Exit 0 confirms registration and survival of the
+three-second launch grace. Check the parent inbox for the worker's ACK.
+Exit 75 means the outcome is unknown. Check the worker before retrying.
+`formation remote-close <id>` closes the row and attempts to remove only
+that spawn's pane and files. If it prints `host_cleanup=pending`, rerun it
+after connectivity returns. If open failed before registration, inspect
+host 2 for the indicated UUID and leftover pane. There is no automatic sweep.
+
+### Manual registration and reporting from host 2
 
 Host 1 owns the only mailbox. From a named parent pane on host 1, run
 `formation remote-register <id> --host <label> --pane %N --cli <cli>` with
@@ -680,7 +750,8 @@ that registration. The pane number is checked against the registration but
 does not prove which pane sent the frame. SSH still grants ordinary login
 access in this slice.
 
-On host 2, set `FORMATION_REMOTE_TARGET` to the SSH destination for host 1
+For manual registration leave `FORMATION_REMOTE_DIR` unset. On host 2, set
+`FORMATION_REMOTE_TARGET` to the SSH destination for host 1
 and `FORMATION_REMOTE_INGEST_CMD` to the absolute path of its `formation`
 executable. Set `FORMATION_SELF` and `FORMATION_HOST_LABEL` to the registered
 id and label. Run these commands in the registered `TMUX_PANE`.
@@ -695,7 +766,7 @@ message on stdin (1–65536 bytes, no NUL). On host 1, sshd runs the receiver
 outside tmux. A direct call from a local pane is refused with exit 8 even
 with `TMUX` unset and a valid registration (#400).
 
-The client deletes its private 0600 frame on exit. It can retry the same
+The manual client deletes its private 0600 frame on exit. Both modes retry the same
 `msg_id` up to three attempts, each bounded
 by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
 whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).

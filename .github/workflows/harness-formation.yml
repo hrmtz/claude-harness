@@ -246,7 +246,8 @@ jobs:
           bash plugins/harness-magi-codex/tests/test_grok_provider.sh
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The remote spawn tests wait out transport and registry lock deadlines.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Test Discord argument validation with stubbed SOPS
@@ -341,15 +342,20 @@ jobs:
       # unit suite because they call the core directly and skip the wrapper and
       # dispatcher that were broken. Requiring tmux here is what stops this gate
       # from degrading into a silent skip, which is the same failure shape.
-      - name: Install tmux for the real-pane suite
+      - name: Install tmux and zsh for the real-pane suite
         run: |
-          command -v tmux >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq tmux; }
+          if ! command -v tmux >/dev/null || ! command -v zsh >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq tmux zsh
+          fi
           tmux -f /dev/null new-session -d -s ci-bootstrap
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
       - name: Test remote mailbox ingest (private tmux, fake SSH)
         run: bash plugins/harness-formation/tests/test_remote_ingest.sh
+      - name: Test remote spawn (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_spawn.sh
       - name: Test worker approval alerts (private tmux)
         run: bash plugins/harness-formation/tests/test_worker_approval.sh
       - name: Test mailbox without registration (real tmux)
