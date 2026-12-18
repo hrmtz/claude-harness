@@ -1625,7 +1625,8 @@ cmd_spawn() {
   [[ "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]] || { echo "unknown --cli: $cli (claude|codex|kimi|grok|agy)" >&2; exit 2; }
   [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
 
-  if [[ "$cli" == claude ]]; then
+  # Host-1 account roles never apply on host 2; an explicit --account is refused below.
+  if [[ "$cli" == claude && "$host_given" != 1 ]]; then
     local role=worker selection
     [[ -z "$orchestrator" ]] || role=orchestrator
     selection="$(cmd_claude_account --resolve "$role" "$account")" || return 2

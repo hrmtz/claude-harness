@@ -492,7 +492,12 @@ no_worker primary "$sid"
 # A1/A2. A pre-existing UTF-8 server must not inherit the helper's byte locale.
 "${base[@]}" "$mux" -f /dev/null new-session -d -s warm 'sleep 600'
 touch "$b/drop"
+# A host-1 worker role must not pin a host-1 account onto a remote Claude spawn.
+mkdir -p "$a/.config/harness" "$a/acct-w1"
+printf '{"accounts":[{"label":"w1","config_dir":"%s"}],"roles":{"worker":"w1"}}\n' "$a/acct-w1" \
+  >"$a/.config/harness/claude_accounts.json"
 spawn 0 secondary --cli claude --sandbox --model '=sh'
+rm -f -- "$a/.config/harness/claude_accounts.json"
 [[ "$(<"$a/waits")" == $'17\n17' ]]
 check_active secondary claude
 grep -q ' dup=1 ' "$b/secondary.report"
