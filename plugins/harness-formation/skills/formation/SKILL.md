@@ -110,6 +110,22 @@ or manually registered panes keep their original limits.
 
 #### Choosing a compact window
 
+Leave headroom above the expected peak context, including tool output, because
+early compaction can force re-reads that erase the savings. The small and
+medium starting points are untested on real tasks of those sizes.
+
+| Task size | Typical work | Starting point for `--compact-window` (tokens) |
+|---|---|---|
+| Small | One file or a small PR with short reads | `120000` |
+| Medium | A change across a few files with focused tests | `250000` |
+| Large | Design, long runs or many files | `400000` if the peak fits comfortably |
+| Any size | Uncertain peak or too little headroom | Leave unset (safe default of 1M for standard Claude without an environment override) |
+
+In a 20-file audit, lean Claude workers [stalled at 120k](../../../../experiments/lean-415/REPORT.md)
+(0/3 completed) and finished 3/3 runs at both [250k and 400k](../../../../experiments/lean-415/REPORT_250k.md).
+Compared with standard 1M, median weighted session usage fell just 2.50% at
+250k (median peak ≈205k) and 1.35% at 400k (median peak ≈367k).
+
 For a local worker, pass `--compact-window` an integer from 100000 to 1000000
 tokens without leading zeros. Formation reports the choice and source on
 stderr. `--host` and `--orchestrator` reject the flag with exit 2. Without the
@@ -117,8 +133,7 @@ flag, only Claude receives a window from Formation.
 
 - **Claude** uses the flag, then a nonempty `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
   then 400000 tokens for an opt-in lean worker (`FORMATION_CLAUDE_LEAN=1`)
-  or 1000000 for a standard worker. At 400000, all three lean workers completed
-  the [full audit](../../../../experiments/lean-415/REPORT_250k.md).
+  or 1000000 for a standard worker.
 - **Codex** receives `-c model_auto_compact_token_limit=N`. Codex clamps
   the threshold to 90% of its resolved model window when known. This leaves
   model capacity unchanged.
@@ -133,7 +148,9 @@ flag, only Claude receives a window from Formation.
   It pins that model and home (default `~/.grok`) for the launch. An unknown
   model or window, a target above capacity, or a result below 1% exits 2
   before pane creation. A later model switch or catalog update can change the
-  number of tokens represented by that percentage.
+  number of tokens represented by that percentage. Formation ignores window
+  overrides in `managed_config.toml` and `requirements.toml`
+  ([#429](https://github.com/hrmtz/claude-harness/issues/429)).
 - **Antigravity (agy)** receives the token count in `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   Model eligibility and capacity still apply. Check `/context` for the active value.
 - **Kimi** refuses the flag with exit 2. In Kimi Code 2.10.1 the ratio needs
