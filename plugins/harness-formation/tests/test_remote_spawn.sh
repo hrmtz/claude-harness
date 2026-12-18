@@ -952,7 +952,8 @@ reject() {
   expect 2 "$cli" spawn "$@"
   [[ ! -s "$a/calls" ]] || fail "unexpected SSH at line ${BASH_LINENO[0]}"
 }
-for family in kimi grok; do reject --host fixture --cli "$family" "$brief" invalid; done
+for family in kimi grok agy; do reject --host fixture --cli "$family" "$brief" invalid; done
+reject --host fixture --account worker "$brief" invalid
 for flag in --split --orchestrator --exclusive-input; do reject "$flag" --host fixture "$brief" invalid; done
 reject --host fixture --split --new-window "$brief" invalid
 reject --host fixture --cli codex --sandbox "$brief" invalid
