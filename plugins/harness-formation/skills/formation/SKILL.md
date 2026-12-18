@@ -116,7 +116,7 @@ medium starting points are untested on real tasks of those sizes.
 
 | Task size | Typical work | Starting point for `--compact-window` (tokens) |
 |---|---|---|
-| Small | One file or a small PR with short reads | `120000` |
+| Small | One file or a small PR with short reads | `200000` |
 | Medium | A change across a few files with focused tests | `250000` |
 | Large | Design, long runs or many files | `400000` if the peak fits comfortably |
 | Any size | Uncertain peak or too little headroom | Leave unset (safe default of 1M for standard Claude without an environment override) |

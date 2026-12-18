@@ -9,7 +9,7 @@
 - **Your only task** — {{one Epic checkbox or standalone task}}. Stop after
   `formation done`.
 - **Task size** — {{small / medium / large}}. For local Claude, Codex, Grok and
-  agy workers, the lead can try `--compact-window` with `120000` (small),
+  agy workers, the lead can try `--compact-window` with `200000` (small),
   `250000` (medium) or `400000` (large). Omit the flag unless the expected
   peak fits with headroom. See “Choosing a compact window” in Formation’s `SKILL.md`.
 - **Design workers only** — {{design doc or N/A}}. At plateau, open or update
