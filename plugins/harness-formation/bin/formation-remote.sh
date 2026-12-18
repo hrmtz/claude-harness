@@ -1,11 +1,13 @@
 #!/bin/bash
 # Host 2, including Bash 3.2. One invocation owns one immutable retry frame.
-set +x
+set +x +a
 set -euo pipefail
 export LC_ALL=C
 umask 077
 unset token
-token="${FORMATION_REMOTE_TOKEN:-}"
+declare +x token
+dir="${FORMATION_REMOTE_DIR:-}"
+if [[ -z "$dir" ]]; then token="${FORMATION_REMOTE_TOKEN:-}"; fi
 unset FORMATION_REMOTE_TOKEN
 target="${FORMATION_REMOTE_TARGET:-}"
 ingest="${FORMATION_REMOTE_INGEST_CMD:-}"
@@ -15,11 +17,70 @@ if [[ $# != 2 || ! "$1" =~ ^(report|done)$ || ${#2} -lt 1 || ${#2} -gt 65536 ]];
   echo 'usage: formation-remote.sh report|done "<text>"' >&2
   exit 2
 fi
+# Follow the same session rule as mailbox_prove_caller_pane on host 1.
+prove_pane() {
+  local mux="${FORMATION_REMOTE_TMUX:-}" pid="$$" panes candidate root dead
+  local n sid sessions='' other='' number='^[[:space:]]*([1-9][0-9]*)[[:space:]]*$'
+  local server spawn state rc=0
+  [[ "$mux" == /* && "$dir" == /* ]] || return 1
+  panes="$("$mux" list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}')" || return 1
+  for ((n=0; n<64; n++)); do
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
+    if [[ "$OSTYPE" == darwin* ]]; then
+      sid="$(perl -e 'print syscall(310, 0+$ARGV[0])' "$pid")" || return 1
+    else
+      sid="$(ps -o sid= -p "$pid")" || return 1
+    fi
+    [[ "$sid" =~ $number ]] || return 1
+    sid="${BASH_REMATCH[1]}"
+    while read -r candidate root dead; do
+      if [[ "$candidate" =~ ^%[0-9]+$ && "$root" == "$pid" && "$dead" == 0 ]]; then
+        pane="$candidate"
+        break 2
+      fi
+    done <<<"$panes"
+    sessions="$sessions $sid"
+    pid="$(ps -o ppid= -p "$pid")" || return 1
+    [[ "$pid" =~ $number ]] || return 1
+    pid="${BASH_REMATCH[1]}"
+  done
+  [[ -n "$pane" ]] || return 1
+  for candidate in $sessions; do
+    [[ "$candidate" != "$sid" ]] || continue
+    [[ -z "$other" || "$other" == "$candidate" ]] || return 1
+    other="$candidate"
+  done
+
+  worker="$("$mux" show-options -p -q -v -t "$pane" @formation_identity_locked)" || return 1
+  spawn="$("$mux" show-options -p -q -v -t "$pane" @formation_spawn_id)" || return 1
+  server="$("$mux" display-message -p -t "$pane" '#{pid}')" || return 1
+  [[ "$worker" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ && "${FORMATION_SELF-$worker}" == "$worker" &&
+     "$spawn" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$server" =~ ^[1-9][0-9]*$ ]] || return 1
+  state="$dir/s/$spawn"
+  [[ -f "$dir/w/$worker" && "$(<"$dir/w/$worker")" == "$spawn" &&
+     -f "$state/pane" && "$(<"$state/pane")" == "$server $pane" &&
+     -f "$state/token" && ! -L "$state/token" ]] || return 1
+  IFS= read -r -d '' -n 66 token <"$state/token" || rc=$?
+  token="${token%$'\n'}"
+  [[ "$rc" == 1 && "$token" =~ ^[0-9a-f]{64}$ ]]
+}
+
+if [[ -n "$dir" ]]; then
+  pane=''
+  if ! prove_pane 2>/dev/null; then
+    echo 'formation-remote: cannot prove the spawned pane and registration' >&2
+    exit 8
+  fi
+else
+  worker="${FORMATION_SELF:-}"
+  pane="${TMUX_PANE:-}"
+fi
 if [[ -z "$target" || "$target" == -* || "$ingest" != /* ||
       ! "$token" =~ ^[0-9a-f]{64}$ || ! "$watch" =~ ^[1-9][0-9]{0,2}$ ||
-      ! "${FORMATION_SELF:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ||
+      ! "$worker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ||
       ! "${FORMATION_HOST_LABEL:-}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ||
-      ! "${TMUX_PANE:-}" =~ ^%[0-9]+$ ]]; then
+      ! "$pane" =~ ^%[0-9]+$ ]]; then
   echo 'formation-remote: missing or invalid transport, registration or pane' >&2
   exit 2
 fi
@@ -50,16 +111,26 @@ mkfifo "$work/watch"
 nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"
 [[ "${#nonce}" == 32 ]] || exit 2
 msg_id="$(date +%s)-$$-$nonce"
-printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\nlen=%s\n\n%s' \
-  "$1" "$FORMATION_SELF" "$FORMATION_HOST_LABEL" "$TMUX_PANE" "$msg_id" "$token" "${#2}" "$2" >"$work/frame"
-unset token
+frame() {
+  printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\nlen=%s\n\n%s' \
+    "$1" "$worker" "$FORMATION_HOST_LABEL" "$pane" "$msg_id" "$token" "${#2}" "$2"
+}
+if [[ -z "$dir" ]]; then
+  frame "$@" >"$work/frame"
+  unset token
+fi
 
+send=("$transport" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5
+  -o ServerAliveCountMax=2 "$target" "$ingest" remote-ingest)
 reply_line='^.*(ok seq=.*|refused=.*)$'
 ok='^ok seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)$'
 refusal='^refused=([238])( reason=[a-z_]{1,24})?$'
 for attempt in 1 2 3; do
-  "$transport" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 \
-    -o ServerAliveCountMax=2 "$target" "$ingest" remote-ingest <"$work/frame" >"$work/reply" &
+  if [[ -n "$dir" ]]; then
+    "${send[@]}" < <(frame "$@") >"$work/reply" &
+  else
+    "${send[@]}" <"$work/frame" >"$work/reply" &
+  fi
   sender=$!
   # A timed builtin on a private FIFO leaves no sleeping grandchild to reap.
   (

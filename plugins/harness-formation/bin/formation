@@ -647,6 +647,9 @@ Parent (lead) commands:
                                           or worker role in ~/.config/harness/claude_accounts.json.
                                           --orchestrator (Claude, no explicit --model) requires
                                           capacity-oracle admission for opus or fable.
+  formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>
+                                          Start a remote pane using remote_hosts.json.
+                                          Exit 75 means outcome unknown. Use remote-close.
   formation claude-account init <label> <config_dir> [--role orchestrator|worker]
                                           Link the shared harness and register a separate Claude login.
   formation claude-account sync-mcp <label>
@@ -765,16 +768,70 @@ remote_require_parent() {
     echo "formation: a verified parent pane with a locked or legacy identity is required" >&2
     return 8
   fi
+  if [[ "${1:-}" == register && "$MAILBOX_LOG" != "$FORMATION_HOME/mailbox/log.jsonl" ]]; then
+    echo "formation: parent mailbox differs from the remote ingest mailbox" >&2
+    return 8
+  fi
+}
+
+remote_id_valid() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
+     ! "$1" =~ ^(pane-[0-9]+|formation-relay|mail-nudge|unknown)$ ]]
+}
+
+# Both registration paths call this under registry.lock.
+remote_id_available() (
+  local live dead locked legacy
+  registry_check_available "$1" || exit 2
+  # A stopped server can retain the client's stdout pipe past timeout and wedge registry.lock.
+  live="$(mktemp "$FORMATION_DIR/panes.XXXXXXXX")" || exit 2
+  trap 'rm -f -- "$live"' EXIT
+  timeout -k 1 5 tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}' >"$live" || exit 2
+  while IFS='|' read -r dead locked legacy; do
+    if [[ "$dead" == 0 && ( "$locked" == "$1" || "$legacy" == "$1" ) ]]; then
+      echo "formation: id already in use by a live pane" >&2
+      exit 2
+    fi
+  done <"$live"
+)
+
+remote_mint() {
+  IFS= read -r sid </proc/sys/kernel/random/uuid || return 2
+  token="$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')" || return 2
+  [[ "$token" =~ ^[0-9a-f]{64}$ ]] || return 2
+  digest="$(printf '%s' "$token" | sha256sum)" || return 2
+}
+
+remote_active_row() {
+  jq -cn --arg id "$id" --arg host "$host" --arg pane "$pane" \
+    --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
+    --arg cli "$cli" --arg hash "${digest%% *}" --arg origin "${1:-}" '
+    {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
+     session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}
+    + (if $origin == "spawn" then {origin:$origin} else {} end)'
+}
+
+remote_append_row() {
+  formation_jsonl_end_line "$REMOTE_REGISTRY" && printf '%s\n' "$1" >>"$REMOTE_REGISTRY"
+}
+
+# A valid file without this id yields null. An unreadable file is an error.
+remote_latest() {
+  [[ -f "$REMOTE_REGISTRY" ]] || return 1
+  jq -Rnc --arg id "$1" "$FORMATION_REMOTE_ROWS_JQ"' | map(select(.id == $id)) | last' \
+    "$REMOTE_REGISTRY" 2>/dev/null
+}
+
+remote_append_closed() {
+  local closed
+  closed="$(jq -ce '.state = "closed"' <<<"$1")" || return 1
+  remote_append_row "$closed"
 }
 
 cmd_remote_register() {
   local parent_id parent_pane id="${1:-}" host="" pane="" cli="" LC_ALL=C
   local usage="usage: formation remote-register <id> --host <label> --pane %N --cli <cli>"
-  remote_require_parent || return $?
-  if [[ "$MAILBOX_LOG" != "$FORMATION_HOME/mailbox/log.jsonl" ]]; then
-    echo "formation: parent mailbox differs from the remote ingest mailbox" >&2
-    return 8
-  fi
+  remote_require_parent register || return $?
   [[ $# == 7 ]] || { echo "$usage" >&2; return 2; }
   shift
   while (( $# >= 2 )); do
@@ -786,42 +843,26 @@ cmd_remote_register() {
     esac
     shift 2
   done
-  if [[ ! "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ||
-        "$id" =~ ^(pane-[0-9]+|formation-relay|mail-nudge|unknown)$ ||
-        ! "$host" =~ ^[a-z0-9][a-z0-9-]{0,62}$ || ! "$pane" =~ ^%[0-9]+$ ||
+  if ! remote_id_valid "$id" ||
+     [[ ! "$host" =~ ^[a-z0-9][a-z0-9-]{0,62}$ || ! "$pane" =~ ^%[0-9]+$ ||
         ! "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]]; then
     echo "$usage" >&2
     return 2
   fi
   (
-    set +x
+    set +x +a
     umask 077
     flock -x 202 || exit 2
-    registry_check_available "$id" || exit 2
-    local live dead locked legacy
-    live="$(tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}')" || exit 2
-    while IFS='|' read -r dead locked legacy; do
-      if [[ "$dead" == 0 && ( "$locked" == "$id" || "$legacy" == "$id" ) ]]; then
-        echo "formation: id already in use by a live pane" >&2
-        exit 2
-      fi
-    done <<<"$live"
+    remote_id_available "$id" || exit 2
 
     local file="$FORMATION_HOME/remote-tokens/$id.token" token digest row sid
+    declare +x token
     mkdir -p "$FORMATION_HOME/remote-tokens" || exit 2
     [[ ! -e "$file" && ! -L "$file" ]] || { echo "formation: token file already exists" >&2; exit 2; }
-    token="$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')" || exit 2
-    [[ "$token" =~ ^[0-9a-f]{64}$ ]] || exit 2
-    digest="$(printf '%s' "$token" | sha256sum)" || exit 2
-    IFS= read -r sid </proc/sys/kernel/random/uuid || exit 2
-    row="$(jq -cn --arg id "$id" --arg host "$host" --arg pane "$pane" \
-        --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
-        --arg cli "$cli" --arg hash "${digest%% *}" '
-        {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
-         session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}')" || exit 2
+    remote_mint || exit 2
+    row="$(remote_active_row)" || exit 2
     (set -C; printf '%s\n' "$token" >"$file") || exit 2
-    if ! formation_jsonl_end_line "$REMOTE_REGISTRY" ||
-       ! printf '%s\n' "$row" >>"$REMOTE_REGISTRY"; then
+    if ! remote_append_row "$row"; then
       rm -f -- "$file"
       exit 2
     fi
@@ -829,32 +870,242 @@ cmd_remote_register() {
   ) 202>"$REGISTRY_LOCK"
 }
 
+remote_load_host() {
+  local config="$FORMATION_DIR/remote_hosts.json" entry
+  remote_timeout="${FORMATION_REMOTE_SPAWN_TIMEOUT_S-20}"
+  if [[ ! "$1" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ||
+        ! "$remote_timeout" =~ ^[1-9][0-9]{0,2}$ || "$remote_timeout" -gt 300 ||
+        ! -f "$config" ]] ||
+     ! entry="$(jq -ser --arg name "$1" '
+        def destination: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._@-]{0,252}\\z");
+        def path_ok: type == "string" and test("^/[A-Za-z0-9._/@+-]{1,1023}\\z");
+        select(length == 1) | .[0][$name] | objects
+        | select((.ssh | destination) and (.back | destination)
+                 and all(.helper, .client, .tmux, .ingest; path_ok)
+                 and (has("cwd") == false or (.cwd | path_ok)))
+        | [.ssh, .back, .helper, .client, .tmux, .ingest, (.cwd // "")] | join("|")
+      ' "$config" 2>/dev/null)"; then
+    echo "formation: unknown or invalid remote host configuration or timeout" >&2
+    return 2
+  fi
+  IFS='|' read -r remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd <<<"$entry"
+}
+
+# Keep diagnostics separate from receipts. SSH joins the quoted words for a login shell.
+remote_host_call() {
+  local verb="$1" budget="$remote_timeout" word line output reply='' rc=0
+  local lock_wait=$((remote_timeout - 3))
+  local -a words=()
+  local receipt='^.*(ok verb=.*|refused=2 verb=.*)$'
+  declare +x line output reply
+  if (( lock_wait < 1 )); then lock_wait=1; fi
+  if (( lock_wait > 20 )); then lock_wait=20; fi
+  if [[ "$verb" == launch ]]; then budget=$((budget + 15)); fi
+  for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
+    printf -v word '%q' "$word"
+    words+=("$word")
+  done
+  # Close the extra pipe fd before exec so a detached server cannot hold it open.
+  output="$({
+    timeout -k 2 "$budget" "${FORMATION_REMOTE_SSH:-ssh}" -T -o BatchMode=yes \
+      -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
+      -o ControlMaster=no -o ControlPath=none -- "$remote_ssh" /bin/bash "${words[@]}" \
+      2>&1 >&3 3>&- | while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$verb" == open && "$line" == *"$token"* ]]; then continue; fi
+        printf '%s\n' "$line" >&2
+      done
+    exit "${PIPESTATUS[0]}"
+  } 3>&1)" || rc=$?
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$verb" == open && "$line" == *"$token"* ]]; then continue; fi
+    if [[ "$line" =~ $receipt ]]; then reply="${BASH_REMATCH[1]}"; fi
+  done < <(printf '%s\n' "$output")
+  remote_reply=''
+  if [[ "$rc" == 0 && ( "$reply" == "ok verb=$verb" || "$reply" == "ok verb=$verb "* ) ]] ||
+     [[ "$rc" == 2 && "$reply" =~ ^refused=2\ verb=$verb\ reason=[a-z_]{1,32}$ ]] ||
+     [[ "$rc" == 2 && "$verb" == open && "$reply" == "refused=2 verb=open reason=rollback_pending spawn=$sid" ]]; then
+    remote_reply="$reply"
+  fi
+}
+
+remote_cleanup() {
+  remote_host_call close "$1" "$2" </dev/null
+  [[ "$remote_reply" == 'ok verb=close' ]]
+}
+
 cmd_remote_close() {
-  local parent_id parent_pane
+  local parent_id parent_pane row result host sid origin LC_ALL=C
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
   remote_require_parent || return $?
   [[ $# == 1 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] ||
     { echo "usage: formation remote-close <id>" >&2; return 2; }
-  (
-    flock -x 202 || exit 2
-    local row
-    if [[ -f "$REMOTE_REGISTRY" ]] &&
-       ! jq -Rne "$FORMATION_REMOTE_ROWS_JQ"' | true' "$REMOTE_REGISTRY" >/dev/null 2>&1; then
+  result="$(
+    exec 202>>"$REGISTRY_LOCK" || exit 2
+    flock -w 10 202 || exit 2
+    if [[ -f "$REMOTE_REGISTRY" ]] && ! row="$(remote_latest "$1")"; then
       echo "formation: $REMOTE_REGISTRY is damaged; no remote frame is admitted until it is repaired" >&2
       exit 2
     fi
     if [[ ! -f "$REMOTE_REGISTRY" ]] ||
-       ! row="$(jq -Rnce --arg id "$1" --arg parent "$parent_id" "$FORMATION_REMOTE_ROWS_JQ"'
-         | map(select(.id == $id)) | last
-         | select(.state == "active" and .parent_id == $parent)
-         | .state = "closed"' "$REMOTE_REGISTRY")"; then
+       ! result="$(jq -er --arg parent "$parent_id" '
+          select(.parent_id == $parent and
+            (.state == "active" or (.state == "closed" and .origin == "spawn")))
+          | [.state, .host, .session_id, (.origin // "")] | join("|")' <<<"$row")"; then
       echo "formation: no active remote registration for this parent" >&2
       exit 8
     fi
-    formation_jsonl_end_line "$REMOTE_REGISTRY" || exit 2
-    printf '%s\n' "$row" >>"$REMOTE_REGISTRY" || exit 2
-    rm -f -- "$FORMATION_HOME/remote-tokens/$1.token" || exit 2
-    printf 'closed=%s\n' "$1"
-  ) 202>"$REGISTRY_LOCK"
+    if [[ "${result%%|*}" == active ]]; then
+      remote_append_closed "$row" || exit 2
+    fi
+    if [[ "${result##*|}" != spawn ]]; then
+      rm -f -- "$FORMATION_HOME/remote-tokens/$1.token" || exit 2
+    fi
+    printf '%s\n' "${result#*|}"
+  )" || return $?
+  IFS='|' read -r host sid origin <<<"$result"
+  if [[ "$origin" == spawn ]]; then
+    if ! remote_load_host "$host" || ! remote_cleanup "$1" "$sid"; then
+      printf 'host_cleanup=pending spawn=%s\n' "$sid" >&2
+    fi
+  fi
+  printf 'closed=%s\n' "$1"
+}
+
+# Each lock scope ends before the next SSH call, including rollback.
+remote_register_spawn() (
+  local row present
+  exec 202>>"$REGISTRY_LOCK" || exit 2
+  flock -w 10 202 || exit 2
+  remote_id_available "$id" || exit 2
+  if [[ -f "$REMOTE_REGISTRY" ]] &&
+     ! jq -Rne --arg host "$host" --arg pane "$pane" "$FORMATION_REMOTE_ROWS_JQ"'
+        | group_by(.id) | all(.[]; last | .state != "active" or .host != $host or .pane_id != $pane)
+      ' "$REMOTE_REGISTRY" >/dev/null; then
+    echo 'formation: remote pane unavailable' >&2
+    exit 2
+  fi
+  row="$(remote_active_row spawn)" || exit 2
+  remote_append_row "$row" && exit 0
+
+  # A failed append may have left a complete or a torn row.
+  [[ -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ]] || exit 2
+  present="$(jq -Rnr --arg id "$id" --arg sid "$sid" "$FORMATION_REMOTE_ROWS_JQ"'
+    | any(.[]; .id == $id and .session_id == $sid)' "$REMOTE_REGISTRY" 2>/dev/null)" || exit 75
+  [[ "$present" == false ]] || exit 75
+  exit 2
+)
+
+remote_settle_spawn() (
+  local row ours
+  exec 202>>"$REGISTRY_LOCK" || exit 75
+  flock -w 10 202 || exit 75
+  row="$(remote_latest "$id")" || exit 75
+  ours="$(jq -r --arg sid "$sid" '.state == "active" and .session_id == $sid' <<<"$row")" || exit 75
+  if [[ "$ours" != true ]]; then
+    echo 'formation: closed during spawn' >&2
+    exit 2
+  fi
+  case "$remote_reply" in
+    'ok verb=launch started=1') exit 0 ;;
+    'refused=2 verb=launch '*)
+      echo "$remote_reply" >&2
+      remote_append_closed "$row" || exit 75
+      exit 2 ;;
+    *) exit 75 ;;
+  esac
+)
+
+remote_launch() {
+  local seed command
+  local -a args
+  seed="Formation bootstrap. Your Formation identity is '$id' (routing id and self-reference; introduce yourself as '$id'). Parent routing id is '$parent_id'.
+Host label: $host
+Briefing copy on host 2: $copy
+Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt before starting work. Finish with '$remote_client done \"<summary>\"'. Exit 4 means the row is durable. Exit 75 means outcome unknown. In either case do not resend. formation inbox/ask/msg are not available on host 2. Subagents return results only to you and skip Formation commands. Keep credentials out of messages."
+  if [[ "$cli" == codex ]]; then
+    read -r -a args <<<"codex $(codex_isolation_flags) --dangerously-bypass-approvals-and-sandbox"
+    [[ -z "$model" ]] || args+=(-m "$model")
+    [[ -z "$effort" ]] || args+=(-c "model_reasoning_effort=$effort")
+  else
+    args=(claude --name "formation-$id")
+    [[ "$(resolve_bypass_default "$cli" "$bypass")" == 0 ]] || args+=(--permission-mode bypassPermissions)
+    [[ -z "$model" ]] || args+=(--model "$model")
+  fi
+  printf -v command '%q ' "${args[@]}" "$seed"
+  command="${command% }"
+  remote_host_call launch "$id" "$sid" < <(printf 'FORMATION-LAUNCH 1\nlen=%s\n\n%s' "${#command}" "$command")
+}
+
+remote_unknown() {
+  # A signal or a failed append can land after the row reached disk.
+  if [[ "$registered" == 1 ]] || remote_latest "$id" |
+      jq -e --arg sid "$sid" --arg parent "$parent_id" \
+        '.session_id == $sid and .parent_id == $parent and .origin == "spawn"' >/dev/null; then
+    printf 'formation: spawn outcome unknown. Check the worker or run formation remote-close %s\nspawn=%s\n' "$id" "$sid" >&2
+  else
+    printf 'formation: spawn outcome unknown. Check host 2.\nhost_cleanup=pending spawn=%s\n' "$sid" >&2
+  fi
+}
+
+spawn_remote() {
+  set +x +a
+  local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0 registered=0
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
+  declare +x token content
+  registry_init || return 2
+  remote_require_parent register || return $?
+  if ! briefing="$(realpath -- "$1")" || [[ ! -f "$briefing" || ! -r "$briefing" ]] ||
+     IFS= read -r -d '' -n 262145 content <"$briefing" || [[ -z "$content" ]]; then
+    echo 'formation: expected a readable briefing of 1..262144 bytes without NUL' >&2
+    return 2
+  fi
+  if (set +o pipefail; is_credential_like "$content"); then
+    refuse_credential briefing "$parent_id" "file=$briefing"
+    return 3
+  fi
+  if ! remote_id_valid "$id" || [[ ! "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]]; then
+    echo 'formation: invalid or reserved remote worker id' >&2
+    return 2
+  fi
+  (flock -s -w 10 202 && remote_id_available "$id") 202>>"$REGISTRY_LOCK" || return 2
+  remote_load_host "$host" || return 2
+  remote_mint || return 2
+  trap 'trap "" INT TERM; unset token; remote_unknown; exit 75' INT TERM
+  remote_host_call open < <(printf 'FORMATION-PANE 1\nid=%s\nparent=%s\nhost=%s\ncli=%s\nback=%s\ningest=%s\nclient=%s\ntmux=%s\ncwd=%s\nspawn=%s\ntoken=%s\nblen=%s\n\n%s' \
+    "$id" "$parent_id" "$host" "$cli" "$remote_back" "$remote_ingest" "$remote_client" \
+    "$remote_tmux" "$remote_cwd" "$sid" "$token" "${#content}" "$content")
+  unset token
+  local opened="^ok verb=open spawn=$sid pane=(%[0-9]+) briefing=(/[A-Za-z0-9._/@+-]{1,1023})$" pending=''
+  if [[ "$remote_reply" =~ $opened ]]; then
+    pane="${BASH_REMATCH[1]}" copy="${BASH_REMATCH[2]}"
+    remote_register_spawn || rc=$?
+    if [[ "$rc" == 0 ]]; then
+      registered=1
+      remote_launch
+      remote_settle_spawn || rc=$?
+    fi
+  elif [[ "$remote_reply" == 'refused=2 verb=open '* ]]; then
+    echo "$remote_reply" >&2
+    rc=2
+  else
+    echo 'formation: remote open unconfirmed' >&2
+    rc=2
+  fi
+
+  case "$rc" in
+    0) printf "spawned remote worker '%s' host=%s pane=%s session=formation-%s\n" "$id" "$host" "$pane" "$id" ;;
+    2)
+      # A definite open refusal never authorizes a second host-2 mutation.
+      case "$remote_reply" in
+        'refused=2 verb=open reason=rollback_pending '*) pending='host_cleanup=pending ' ;;
+        'refused=2 verb=open '*) ;;
+        *) remote_cleanup "$id" "$sid" || pending='host_cleanup=pending ' ;;
+      esac
+      printf '%sspawn=%s\n' "$pending" "$sid" >&2 ;;
+    *) remote_unknown; rc=75 ;;
+  esac
+  trap - INT TERM
+  return "$rc"
 }
 
 cmd_register() {
@@ -1338,10 +1589,11 @@ cmd_spawn() {
   # sandboxed request to a full-authority launch (#370, #378).
   local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
   local memory_mib=8192 sandbox_requested=0 model_family=""
+  local memory_mib_given=0 host='' host_given=0 task_given=0 split_given=0
   local account="" claude_dir="" claude_env=""
   while [[ $# -gt 0 ]]; do
     # A missing value must not consume the user's next flag, especially --sandbox.
-    if [[ "$1" =~ ^--(cli|model|effort|task|account)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
+    if [[ "$1" =~ ^--(cli|model|effort|task|account|host)$ && ( $# -lt 2 || "$2" == --* ) ]]; then
       echo "formation: $1 requires a value" >&2
       return 2
     fi
@@ -1353,15 +1605,16 @@ cmd_spawn() {
         shift ;;
       --model)          model="$2"; shift 2 ;;
       --effort)         effort="$2"; shift 2 ;;
-      --task)           task="$2";  shift 2 ;;
+      --task)           task="$2"; task_given=1; shift 2 ;;
+      --host)           host="$2"; host_given=1; shift 2 ;;
       --memory-mib)
         if [[ ! ${2:-} =~ ^[1-9][0-9]{0,8}$ ]]; then
           echo "formation: --memory-mib requires a positive integer (1-999999999)" >&2
           return 2
         fi
-        memory_mib="$2"; shift 2 ;;
+        memory_mib="$2"; memory_mib_given=1; shift 2 ;;
       --new-window)     placement="new-window"; shift ;;
-      --split)          placement="split-window"; shift ;;
+      --split)          placement="split-window"; split_given=1; shift ;;
       --bypass-sandbox) bypass=1; shift ;;
       --sandbox)        bypass=0; sandbox_requested=1; shift ;;
       --orchestrator)   orchestrator=1; shift ;;
@@ -1372,7 +1625,8 @@ cmd_spawn() {
   [[ "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]] || { echo "unknown --cli: $cli (claude|codex|kimi|grok|agy)" >&2; exit 2; }
   [[ $# -ge 1 && $# -le 2 && "${2:-}" != --* ]] || { echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]" >&2; exit 2; }
 
-  if [[ "$cli" == claude ]]; then
+  # Host-1 account roles never apply on host 2; an explicit --account is refused below.
+  if [[ "$cli" == claude && "$host_given" != 1 ]]; then
     local role=worker selection
     [[ -z "$orchestrator" ]] || role=orchestrator
     selection="$(cmd_claude_account --resolve "$role" "$account")" || return 2
@@ -1401,6 +1655,17 @@ cmd_spawn() {
   if [[ "$cli" == "agy" && "$sandbox_requested" == 1 ]]; then
     echo "formation: --sandbox is unsupported for --cli agy. Access to the tmux socket and ~/.formation for formation report and done is unverified in this mode. No worker started." >&2
     return 2
+  fi
+  if [[ "$host_given" == 1 ]]; then
+    # A host-2 CLI uses its own login there; host-1 account pins do not apply.
+    if [[ $# != 2 || ! "$cli" =~ ^(claude|codex)$ || "$split_given" == 1 ||
+          "$memory_mib_given" == 1 || -n "$orchestrator" || "$exclusive_input" == 1 ||
+          "$task_given" == 1 || -n "$account" ]]; then
+      echo "usage: formation spawn --host <label> [--cli claude|codex] [--model <model>] [--effort <level>] [--sandbox|--bypass-sandbox] <briefing.md> <id>" >&2
+      return 2
+    fi
+    spawn_remote "$@"
+    return $?
   fi
   [[ -r "$LIB_DIR/worker_memory.sh" ]] || {
     echo "formation: missing lib/worker_memory.sh, cannot limit worker memory" >&2
