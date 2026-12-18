@@ -38,9 +38,9 @@ def test_spawn_uses_native_default_without_replacing_explicit_override():
     import os
     import subprocess
     source = (Path(__file__).parents[2] / "plugins/harness-formation/bin/formation").read_text()
-    begin = source.index('    local compact_window=')
+    begin = source.index('    local compact_default=')
     end = source.index('\n\n', begin)
-    fragment = source[begin:end].replace("local compact_window=", "compact_window=")
+    fragment = source[begin:end].replace("    local compact_", "    compact_")
     prefix = '''
 tmux() { printf '%s\\n' "$@"; }
 pane_id=%test
@@ -51,12 +51,17 @@ claude_model_flag=''
 settings_json='{}'
 goal_prompt='test goal'
 '''
-    for explicit, expected in [(None, "1000000"), ("200000", "200000")]:
+    for lean, explicit, expected in [
+        ("0", None, "1000000"),
+        ("1", None, "120000"),
+        ("1", "200000", "200000"),
+        ("0", "200000", "200000"),
+    ]:
         environment = dict(os.environ)
         environment.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
         if explicit:
             environment["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = explicit
-        result = subprocess.run(["bash", "-c", prefix + fragment], env=environment,
+        result = subprocess.run(["bash", "-c", prefix + f"\nlean_claude={lean}\n" + fragment], env=environment,
                                 text=True, capture_output=True, check=True)
         assert f"env CLAUDE_CODE_AUTO_COMPACT_WINDOW={expected} guard claude" in result.stdout
         assert "--permission-mode default" in result.stdout
