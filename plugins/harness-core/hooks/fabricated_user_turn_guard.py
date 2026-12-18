@@ -633,15 +633,18 @@ def post_tool_use(payload: dict) -> None:
 
 
 def _hook() -> int:
+    from hook_compat import normalize, permission
+
     try:
-        payload = json.load(sys.stdin)
+        payload = normalize(json.load(sys.stdin))
         if not isinstance(payload, dict):
             raise GuardError("payload is not an object")
         event = payload.get("hook_event_name")
         if event == "PreToolUse":
             output = pre_tool_use(payload)
             if output is not None:
-                print(json.dumps(output, ensure_ascii=False))
+                decision = output["hookSpecificOutput"]
+                print(permission(payload, decision["permissionDecision"], decision["permissionDecisionReason"]))
         elif event in {"PostToolUse", "PostToolUseFailure"}:
             post_tool_use(payload)
     except Exception as exc:

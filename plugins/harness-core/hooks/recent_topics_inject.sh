@@ -44,10 +44,6 @@ ctx=$(echo -n "$HOOK_INPUT" | timeout 5s \
     "$PYTHON $SCRIPT" 2>>"$LOG" || true)
 
 if [ -n "$ctx" ]; then
-    jq -n --arg ctx "$ctx" '{
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
-        additionalContext: $ctx
-      }
-    }'
+    source "$(dirname "$0")/lib.sh"
+    emit_context "SessionStart" "$ctx"
 fi

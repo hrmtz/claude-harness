@@ -36,6 +36,8 @@ import os
 import re
 import sys
 
+from hook_compat import normalize, stop_decision
+
 # /security-review's opening line. Kept loose (wording may drift) but still
 # specific enough not to match ordinary sessions. Format drift beyond this makes
 # the gate fail OPEN (inert), never closed — an acknowledged limitation.
@@ -98,12 +100,12 @@ def _tool_input(value) -> dict:
 
 
 def _read_paths(name: str, inp: dict) -> list[str]:
-    if name in {"Read", "read_file", "mcp__filesystem__read_file"}:
-        path = inp.get("file_path") or inp.get("path")
+    if name in {"Read", "read_file", "view_file", "mcp__filesystem__read_file"}:
+        path = inp.get("file_path") or inp.get("path") or inp.get("Path") or inp.get("AbsolutePath")
         return [path] if isinstance(path, str) and path else []
-    if name not in {"Bash", "exec_command", "functions.exec"}:
+    if name not in {"Bash", "exec_command", "functions.exec", "run_command"}:
         return []
-    command = next((inp.get(key) for key in ("command", "cmd", "code", "_raw")
+    command = next((inp.get(key) for key in ("command", "cmd", "code", "_raw", "CommandLine")
                     if isinstance(inp.get(key), str)), "")
     # Codex has no universal Read tool. Accept explicit file-display commands,
     # then use suffix matching below to decide whether a changed path was read.
@@ -117,8 +119,14 @@ def _read_paths(name: str, inp: dict) -> list[str]:
 
 
 def _record_parts(record: dict) -> tuple[str | None, str, list[tuple[str, dict]]]:
-    """Normalize Claude messages and current Codex rollout records."""
+    """Normalize Claude messages, Codex rollouts and agy transcript steps."""
     typ = record.get("type")
+    if typ == "USER_INPUT" and record.get("source") == "USER_EXPLICIT":
+        return "user", _text(record.get("content")), []
+    if typ == "PLANNER_RESPONSE" and record.get("source") == "MODEL" and record.get("status") == "DONE":
+        tools = [(tc.get("name", ""), _tool_input(tc.get("args")))
+                 for tc in record.get("tool_calls", []) if isinstance(tc, dict)]
+        return "assistant", _text(record.get("content")), tools
     if typ in {"user", "assistant"}:
         msg = record.get("message") if isinstance(record.get("message"), dict) else {}
         content = msg.get("content")
@@ -250,7 +258,7 @@ def _cli(paths: list[str]) -> int:
 def _hook() -> int:
     """Never returns non-zero and never raises: fail-open is the whole contract."""
     try:
-        payload = json.load(sys.stdin)
+        payload = normalize(json.load(sys.stdin))
         if not isinstance(payload, dict):
             return 0
         # re-entry guard: if we already blocked this stop-cycle, let it through.
@@ -272,7 +280,7 @@ def _hook() -> int:
             "[provenance to constant/coercion/allowlist] | [counterfactual: what "
             "input would break it and why it cannot reach here] — before concluding."
         )
-        print(json.dumps({"decision": "block", "reason": reason}))
+        print(json.dumps(stop_decision(payload, reason)))
     except Exception:
         return 0  # any failure => fail open, session is never trapped
     return 0

@@ -20,7 +20,8 @@ JSONL=$(active_jsonl)
 # JSON encoding, but plain-string adapters need it for multiline YAML and PEM.
 if [[ "$OUTPUT" == *$'\n'* ]]; then
     serialized=$(printf '%s' "$HOOK_INPUT" | jq -c '
-        (.tool_response, .tool_output, .toolResponse, .toolOutput)
+        (.tool_response, .tool_output, .toolResponse, .toolOutput,
+         (select(has("toolCall") and .hookEventName == "PostToolUse") | .error))
         | strings | select(contains("\n"))' 2>/dev/null)
     [ -z "$serialized" ] || OUTPUT+=$'\n'"$serialized"
 fi
@@ -135,7 +136,7 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
     fi
 
     # Step 2 (issue) — detach so gh latency never blocks the hook.
-    SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // empty' 2>/dev/null)
+    SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null)
     FOLLOWUP="$(dirname "$0")/credential_leak_followup.sh"
     if [ -f "$FOLLOWUP" ]; then
         LEAK_SOURCE="value_scrub" \

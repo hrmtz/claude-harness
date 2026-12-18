@@ -11,9 +11,9 @@
 
 set -euo pipefail
 
-payload=$(head -c 65536 || true)
-# Cross-CLI: Claude/Codex .tool_input.command // Grok .toolInput.command.
-cmd=$(echo "$payload" | jq -r '.tool_input.command // .toolInput.command // ""' 2>/dev/null || echo "")
+source "$(dirname "$0")/lib.sh"
+HOOK_INPUT=$(head -c 65536 || true)
+cmd=$(parse_tool_command || true)
 
 if [[ -z "$cmd" ]]; then exit 0; fi
 if echo "$cmd" | grep -qE 'long-task\.sh|long_task\.sh'; then exit 0; fi
@@ -27,9 +27,4 @@ fi
 
 MSG="⏱ long-task pattern detected. Prefer a supervised long-task wrapper with dry-run, bounded polling, and anomaly checks. Example: \`~/.claude/bin/long-task.sh --dry-arg --dry --limit-arg --limit -- <cmd> [args]\`. For background work use \`--background\`; emergency bypass only with \`--skip-dry\`."
 
-jq -n --arg msg "$MSG" '{
-  hookSpecificOutput: {
-    hookEventName: "PreToolUse",
-    additionalContext: $msg
-  }
-}'
+emit_context "PreToolUse" "$MSG"

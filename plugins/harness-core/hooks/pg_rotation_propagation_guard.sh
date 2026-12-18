@@ -21,7 +21,7 @@
 source "$(dirname "$0")/lib.sh"
 
 # Cross-CLI: parse_tool_command handles Claude/Codex + Grok payload shapes.
-HOOK_INPUT=$(cat); export HOOK_INPUT
+HOOK_INPUT=$(cat)
 CMD=$(parse_tool_command)
 [ -z "$CMD" ] && exit 0
 

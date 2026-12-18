@@ -26,7 +26,6 @@ set -uo pipefail
 source "$(dirname "$0")/lib.sh"
 
 HOOK_INPUT=$(head -c 131072 || true)
-export HOOK_INPUT
 tool=$(parse_tool_name)
 file_path=$(parse_tool_file_path)
 
@@ -56,6 +55,7 @@ if [[ "$file_path" == *.sh || "$file_path" == *.bash ]]; then
     if echo "$clean" | grep -qE 'while[[:space:]]+.+[[:space:]]do|until[[:space:]]+.+[[:space:]]do|watch[[:space:]]+-n[[:space:]]+[0-9]'; then
         # Check for heartbeat (on non-comment lines only)
         if ! echo "$clean" | grep -qE 'safety-rails-beat|discord_notify|discord-bot|_early_check_timer'; then
+            if is_agy_hook; then emit_context PreToolUse "Add a heartbeat to the polling loop."; exit 0; fi
             echo "⚠️  polling loop in ${file_path:-<new file>} — add safety-rails-beat call inside the loop"
             echo "   Example: safety-rails-beat \"\$LABEL\" \"\$i\" \"\$TOTAL\" 2>/dev/null || true"
             echo "   See: claude-harness/templates/_watcher_template.sh for a complete starting point"
@@ -74,6 +74,7 @@ if [[ "$file_path" == *.py ]]; then
        echo "$clean" | grep -qE 'time\.sleep\([0-9]'; then
         # Check for heartbeat
         if ! echo "$clean" | grep -qE '_early_check_timer|safety-rails-beat'; then
+            if is_agy_hook; then emit_context PreToolUse "Add a heartbeat to the polling loop."; exit 0; fi
             echo "⚠️  Python polling loop in ${file_path:-<new file>} — add _early_check_timer or safety-rails-beat call inside the loop"
             echo "   Example: from _early_check_timer import start_early_check; start_early_check(label)"
         fi

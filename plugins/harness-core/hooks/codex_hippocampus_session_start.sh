@@ -15,6 +15,8 @@ case "${HARNESS_CHASSIS:-}" in
     *)     exit 0 ;;
 esac
 HOOK_INPUT=$(cat 2>/dev/null || true)
+source "$(dirname "$0")/lib.sh"
+is_agy_hook && exit 0
 HIPPOCAMPUS_HOME="${HARNESS_HIPPOCAMPUS_HOME:-${HIPPOCAMPUS_HOME:-$HOME/projects/hippocampus-mcp}}"
 SCRIPT="$HIPPOCAMPUS_HOME/scripts/hooks/codex_session_start.sh"
 

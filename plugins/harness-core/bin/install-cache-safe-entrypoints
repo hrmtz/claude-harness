@@ -3,6 +3,7 @@
 
 set -euo pipefail
 
+[[ -z "${ANTIGRAVITY_CONVERSATION_ID:-}" ]] || exit 0
 [[ -n "${CODEX_THREAD_ID:-}" || "${1:-}" == "--replace" ]] || exit 0
 replace=0
 [[ "${1:-}" == "--replace" ]] && replace=1

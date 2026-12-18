@@ -88,9 +88,5 @@ ${RECENT_MEM}
 EOF
 )
 
-jq -n --arg ctx "$CTX" '{
-  hookSpecificOutput: {
-    hookEventName: "SessionStart",
-    additionalContext: $ctx
-  }
-}'
+source "$here/lib.sh"
+emit_context "SessionStart" "$CTX"

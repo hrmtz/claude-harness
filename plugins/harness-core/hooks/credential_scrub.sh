@@ -36,7 +36,6 @@ fi
 
 # Read stdin once into HOOK_INPUT (lib.sh helpers prefer this over re-reading stdin)
 HOOK_INPUT=$(cat)
-export HOOK_INPUT
 
 # Resolve canonical inputs via lib.sh
 TRANSCRIPT_PATH=$(active_jsonl)
@@ -47,12 +46,22 @@ if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
     exit 0
 fi
 
+export CREDENTIAL_SCRUB_TRANSCRIPT="$TRANSCRIPT_PATH"
+if is_agy_hook; then
+    # Only the error is available. A file write or the error itself can
+    # exceed the per-variable environment limit.
+    [ -n "$TOOL_OUTPUT" ] || exit 0
+    CREDENTIAL_SCRUB_RAW_INPUT=$(_hook_input | jq -c '{conversationId,hookEventName}')
+    export CREDENTIAL_SCRUB_RAW_INPUT
+    printf '%s' "$TOOL_OUTPUT" | python3 "$HERE/credential_scrub.py" --stdin
+    exit $?
+fi
+
 # H8 (round 2): lib.sh's parse_tool_output emits .tool_response.content as raw
 # JSON when content is an array (= multi-part assistant message). Pass the raw
 # HOOK_INPUT to Python so it can do its own deep-text extraction (recursive
 # .content[].text walk) without modifying lib.sh which is shared across hooks.
 export CREDENTIAL_SCRUB_TOOL_OUTPUT="$TOOL_OUTPUT"
-export CREDENTIAL_SCRUB_TRANSCRIPT="$TRANSCRIPT_PATH"
 export CREDENTIAL_SCRUB_RAW_INPUT="$HOOK_INPUT"
 
 exec python3 "$HERE/credential_scrub.py"

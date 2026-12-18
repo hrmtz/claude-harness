@@ -50,6 +50,11 @@ try:
 except ImportError:
     guard = None
 
+try:
+    import hook_compat
+except ImportError:
+    hook_compat = None  # the standalone Claude advisor can be installed on its own
+
 
 TAIL_LINES = 12
 MAX_STOP_TRANSCRIPT_BYTES = 1 << 20
@@ -477,6 +482,8 @@ def has_fabricated_user_turn(text: str) -> bool:
 def _hook() -> int:
     try:
         payload = json.load(sys.stdin)
+        if hook_compat:
+            payload = hook_compat.normalize(payload)
         if not isinstance(payload, dict) or payload.get("stop_hook_active"):
             return 0
         # The direct block is authoritative even when the transcript is stale.
@@ -487,7 +494,10 @@ def _hook() -> int:
             transcript_path = payload.get("transcript_path")
             if not isinstance(transcript_path, str) or not os.path.isfile(transcript_path):
                 return 0
-            text, whole_message = _last_assistant_text(transcript_path)
+            if hook_compat and hook_compat.is_agy(payload):
+                text = whole_message = hook_compat.agy_last_response(transcript_path)
+            else:
+                text, whole_message = _last_assistant_text(transcript_path)
         if not isinstance(text, str):
             return 0
         detection = detect_fabricated_tail(text, whole_message)
@@ -553,12 +563,9 @@ def _hook() -> int:
             "Retract the fabricated text, report that quarantine is active, and end "
             "the turn pending operator review."
         )
-        print(
-            json.dumps(
-                {"systemMessage": message, "decision": "block", "reason": reason},
-                ensure_ascii=False,
-            )
-        )
+        output = (hook_compat.stop_decision(payload, reason, message) if hook_compat else
+                  {"systemMessage": message, "decision": "block", "reason": reason})
+        print(json.dumps(output, ensure_ascii=False))
     except Exception:
         return 0
     return 0

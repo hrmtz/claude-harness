@@ -40,10 +40,6 @@ ctx=$(echo -n "$HOOK_INPUT" | timeout 5s \
 
 # only emit JSON when we have content (= avoid noise for empty inject)
 if [ -n "$ctx" ]; then
-    jq -n --arg ctx "$ctx" '{
-      hookSpecificOutput: {
-        hookEventName: "SessionStart",
-        additionalContext: $ctx
-      }
-    }'
+    source "$(dirname "$0")/lib.sh"
+    emit_context "SessionStart" "$ctx"
 fi

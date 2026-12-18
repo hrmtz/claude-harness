@@ -6,9 +6,13 @@ when kana/kanji make up less than THRESHOLD of them. One retry only: when the
 hook already blocked this stop (stop_hook_active), it lets the reply through.
 Run with --self-test to check the scoring.
 """
+from __future__ import annotations
+
 import json
 import re
 import sys
+
+from hook_compat import agy_last_response, is_agy, normalize, stop_decision
 
 THRESHOLD = 0.3
 MIN_LETTERS = 8  # below this there is nothing to judge
@@ -85,7 +89,7 @@ def last_assistant_text(path: str) -> str | None:
 
 def main() -> int:
     try:
-        payload = json.load(sys.stdin)
+        payload = normalize(json.load(sys.stdin))
     except ValueError:
         return 0
     if not isinstance(payload, dict) or payload.get("stop_hook_active"):
@@ -96,22 +100,20 @@ def main() -> int:
         if not isinstance(path, str):
             return 0
         try:
-            text = last_assistant_text(path)
-        except OSError:
+            text = agy_last_response(path) if is_agy(payload) else last_assistant_text(path)
+        except (OSError, ValueError, AttributeError):
             return 0
     if not text:
         return 0
     ratio, total = ja_ratio(text)
     if total < MIN_LETTERS or ratio >= THRESHOLD:
         return 0
-    print(json.dumps({
-        "decision": "block",
-        "reason": (
-            f"直前の返答が日本語になっていない (日本語比率 {ratio:.0%}、基準 {THRESHOLD:.0%})。"
-            "user への返答は常に日本語 (忍殺語+原始人圧縮)。同じ内容を日本語で書き直して返せ。"
-            "コード・パス・識別子はそのままでよい。"
-        ),
-    }, ensure_ascii=False))
+    reason = (
+        f"直前の返答が日本語になっていない (日本語比率 {ratio:.0%}、基準 {THRESHOLD:.0%})。"
+        "user への返答は常に日本語 (忍殺語+原始人圧縮)。同じ内容を日本語で書き直して返せ。"
+        "コード・パス・識別子はそのままでよい。"
+    )
+    print(json.dumps(stop_decision(payload, reason), ensure_ascii=False))
     return 0
 
 

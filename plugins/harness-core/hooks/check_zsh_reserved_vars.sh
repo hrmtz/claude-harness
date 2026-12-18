@@ -24,10 +24,12 @@ set -uo pipefail
 
 source "$(dirname "$0")/lib.sh"
 
-HOOK_INPUT=$(head -c 131072 || true)
-export HOOK_INPUT
-tool=$(parse_tool_name)
-file_path=$(parse_tool_file_path)
+read_write_guard_input 131072
+if ! is_agy_hook; then
+  tool=$(parse_tool_name)
+  file_path=$(parse_tool_file_path)
+  content=$(parse_tool_content)
+fi
 
 # Scope: Write/Edit or Codex apply_patch only
 [[ "$tool" == "Write" || "$tool" == "Edit" || "$tool" == "apply_patch" ]] || exit 0
@@ -37,7 +39,6 @@ if [[ -n "$file_path" ]]; then
   [[ "$file_path" =~ \.(sh|bash|zsh)$ ]] || exit 0
 fi
 
-content=$(parse_tool_content)
 [[ -n "$content" ]] || exit 0
 
 if [[ "$tool" == "apply_patch" ]]; then
@@ -67,6 +68,12 @@ clean=$(echo "$content" | grep -v '^[[:space:]]*#')
 # Pattern: (start-of-line | whitespace | ; | | | &) followed by varname=
 # This ensures compound names like node_status= or h_status= do NOT match.
 RESERVED='(^|[[:space:]]|;|\||&&|&)(status|LINENO|PPID|HISTCMD)='
+if is_agy_hook; then
+  if grep -qE "$RESERVED" <<<"$clean"; then
+    emit_deny "zsh read-only variable assignment detected. Use exit_code, node_status or lineno instead."
+  fi
+  exit 0
+fi
 if echo "$clean" | grep -qE "$RESERVED"; then
   matched=$(echo "$clean" | grep -E "$RESERVED" | head -5)
   echo "⚠️  zsh read-only variable assignment detected in ${file_path:-<content>}"
