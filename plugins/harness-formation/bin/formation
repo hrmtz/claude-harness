@@ -648,8 +648,9 @@ Parent (lead) commands:
                                           --orchestrator (Claude, no explicit --model) requires
                                           capacity-oracle admission for opus or fable.
                                           FORMATION_CLAUDE_LEAN=1 opts a local Claude worker into lean launch.
-                                          FORMATION_CLAUDE_MCP_CONFIG may point to an absolute MCP allowlist.
+                                          FORMATION_CLAUDE_MCP_CONFIG may point to a trusted absolute MCP allowlist.
                                           With no allowlist, lean launch starts without ambient MCP servers.
+                                          Include the memory server for briefings that require Memory MCP.
                                           Unset FORMATION_CLAUDE_LEAN to return to standard launch.
   formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>
                                           Start a remote pane using remote_hosts.json.

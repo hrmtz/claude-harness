@@ -94,6 +94,7 @@ for mode in worker orchestrator; do
   EXPECTED_MIB=8192 bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   if [[ "$mode" == worker ]]; then
+    [[ "$(<"$work/launch")" == *"CLAUDE_CODE_AUTO_COMPACT_WINDOW=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-120000} "* ]]
     [[ " ${argv[*]} " == *' --strict-mcp-config '* ]]
     config_seen=0 settings_seen=0
     for ((i=0; i<${#argv[@]}; i++)); do
@@ -109,6 +110,14 @@ for mode in worker orchestrator; do
     [[ "$config_seen" == 1 && "$settings_seen" == 1 ]]
   else
     [[ " ${argv[*]} " != *' --strict-mcp-config '* ]]
+    [[ " ${argv[*]} " != *' --mcp-config '* ]]
+    [[ "$(<"$work/launch")" == *"CLAUDE_CODE_AUTO_COMPACT_WINDOW=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-1000000} "* ]]
+    for ((i=0; i<${#argv[@]}; i++)); do
+      if [[ "${argv[i]}" == --settings ]]; then
+        jq -e '(has("enabledPlugins") or has("skillOverrides")) | not' \
+          <<<"${argv[i+1]}" >/dev/null
+      fi
+    done
   fi
   registry_remove fixture
 done
