@@ -700,7 +700,9 @@ the client executable. Use Bash 3.2 or later, stock Perl and tmux >= 3.2 at
 an absolute path. Start the tmux server from a GUI session so the CLI can
 access its login credentials. Log in to the CLI, pre-trust the working
 directory and verify the CLI is on the login shell's PATH before spawning.
-The launcher uses `/bin/zsh -l`, falling back to `/bin/bash -l`.
+The launcher uses `/bin/zsh -l`, falling back to `/bin/bash -l`. It keeps the
+login PATH and resets zsh options before running the CLI so arguments such
+as `--model '=sh'` reach the CLI literally.
 
 The helper copies the checked briefing (1–262144 bytes, no NUL) and opens
 a waiting pane in `formation-<id>`. Host 1 registers it before releasing the
@@ -722,14 +724,24 @@ same frame through a pipe. Inbox, ask, msg, relay and remote status are
 unavailable on host 2.
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
-seconds, default 20). Launch gets 15 additional seconds. The waiting pane
-expires after 120 seconds. Exit 0 confirms registration and survival of the
-three-second launch grace. Check the parent inbox for the worker's ACK.
-Exit 75 means the outcome is unknown. Check the worker before retrying.
-`formation remote-close <id>` closes the row and attempts to remove only
-that spawn's pane and files. If it prints `host_cleanup=pending`, rerun it
-after connectivity returns. If open failed before registration, inspect
-host 2 for the indicated UUID and leftover pane. There is no automatic sweep.
+seconds, default 20). Launch gets 15 additional seconds. Host 1 sets the
+helper's lock wait to the configured timeout minus three seconds, clamped
+to 1–20 seconds. Each tmux call in the helper has a five-second limit.
+A launcher still waiting for a command after 120 seconds removes its token
+before opening a login shell.
+
+Exit 0 confirms registration and survival for three seconds after the
+launcher signaled startup. Check the parent inbox for the worker's ACK.
+Exit 75 means the outcome is unknown, including when the login shell took
+more than ten seconds to signal startup. Check the worker before retrying.
+
+Failures after the open attempt include `spawn=<uuid>`. For a registered
+worker, `formation remote-close <id>` closes the row and attempts to remove
+only that spawn's pane and files. If that command prints
+`host_cleanup=pending`, rerun it after connectivity returns. If spawn reports
+`host_cleanup=pending spawn=<uuid>` without a close command and registration
+is unconfirmed, inspect the claim and pane on host 2 using that UUID.
+`remote-close` needs a matching row on host 1. There is no automatic sweep.
 
 ### Manual registration and reporting from host 2
 

@@ -3,7 +3,6 @@
 set +x +a
 set -uo pipefail
 umask 077
-export LC_ALL=C
 unset token
 
 D="${FORMATION_REMOTE_DIR:-$HOME/.formation-remote}"
@@ -15,6 +14,7 @@ pane_re='^([1-9][0-9]*) (%[0-9]+)$'
 
 # Some regcomp implementations limit repetition counts to 255.
 valid_path() {
+  local LC_ALL=C
   [[ "$1" =~ ^/[A-Za-z0-9._/@+-]+$ && ${#1} -le 1024 ]]
 }
 
@@ -27,7 +27,7 @@ locked() {
   local rc=0
   perl '-MFcntl=:flock' -e '
     open my $fh, ">>", shift or exit 74;
-    my $end = time + 20;
+    my $end = time + shift;
     until (flock($fh, LOCK_EX | LOCK_NB)) {
       exit 75 if time >= $end;
       select undef, undef, undef, 0.05;
@@ -35,7 +35,7 @@ locked() {
     $ENV{FORMATION_PANE_LOCKED} = 1;
     my $rc = system { $ARGV[0] } @ARGV;
     exit(($rc == -1 || ($rc & 127)) ? 1 : $rc >> 8);
-  ' "$D/lock" /bin/bash "$helper" "$mux" _locked "$@" || rc=$?
+  ' "$D/lock" "$lock_wait" /bin/bash "$helper" "$mux" _locked "$@" || rc=$?
   case "$rc" in
     74) refuse io ;;
     75) refuse lock_timeout ;;
@@ -44,6 +44,7 @@ locked() {
 }
 
 paths() {
+  local LC_ALL=C
   [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ && "$spawn" =~ $uuid_re ]] || refuse identity
   claim="$D/w/$id"
   state="$D/s/$spawn"
@@ -65,6 +66,17 @@ read_frame() {
   body="${raw#*$'\n\n'}"
 }
 
+# tmux passes stdout to the server. A stopped server can hold a pipe open past the alarm.
+mux_call() {
+  local output rc=0
+  output="$(mktemp "$D/mux.XXXXXXXX")" || return 127
+  perl -e '$SIG{ALRM} = "DEFAULT"; alarm 5; exec { $ARGV[0] } @ARGV or exit 127' \
+    "$mux" "$@" </dev/null >"$output" || rc=$?
+  if [[ "$rc" == 0 && -s "$output" ]]; then cat "$output" || rc=127; fi
+  rm -f "$output" || return 127
+  return "$rc"
+}
+
 # An open rollback can identify its own new pane even if the first option failed.
 close_pane() {
   local created="${1:-}" stored live pane tag
@@ -76,22 +88,23 @@ close_pane() {
   if [[ -n "$stored" ]]; then
     [[ "$stored" =~ $pane_re ]] || return 1
     pane="${BASH_REMATCH[2]}"
-    if ! live="$("$mux" display-message -p -t "$pane" '#{pid} #{pane_id}')"; then
-      # A failed query cannot establish that a still-running server lost its pane.
-      if kill -0 "${stored%% *}"; then return 1; fi
+    live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id}')" || {
+      # No server on this socket. The old pid may already belong to another process.
+      [[ $? == 1 ]] || return 1
       live=''
-    fi
+    }
     if [[ "$live" == "$stored" ]]; then
       if [[ -z "$created" ]]; then
-        tag="$("$mux" show-options -p -q -v -t "$pane" @formation_spawn_id)" || return 1
+        tag="$(mux_call show-options -p -q -v -t "$pane" @formation_spawn_id)" || return 1
       fi
       if [[ -n "$created" || "$tag" == "$spawn" ]]; then
-        "$mux" kill-pane -t "$pane" || return 1
+        mux_call kill-pane -t "$pane" || return 2
       fi
     fi
   fi
   if [[ -d "$state" ]]; then rm -r "$state" || return 1; fi
-  rm -f "$briefing" && rm -f "$claim"
+  rm -f "$briefing" || return 1
+  rm -f "$claim" || return 1
 }
 
 rollback_pending() {
@@ -100,14 +113,16 @@ rollback_pending() {
 }
 
 rollback() {
+  # SIGALRM (128 + 14) leaves the result of a tmux mutation unknown.
+  [[ $? != 142 ]] || rollback_pending
   close_pane "$created" || rollback_pending
   refuse io
 }
 
-open_pane() {
-  local header body line key seen=' ' count=0 created='' pane
-  local id parent host cli back ingest client tmux cwd spawn token blen
-  declare +x token header line
+# Limit the byte locale to parsing. The tmux server and login shell inherit the caller's locale.
+read_open() {
+  local LC_ALL=C header line key seen=' ' count=0
+  declare +x header line
   read_frame 'FORMATION-PANE 1' 270337
   while [[ -n "$header" ]]; do
     line="${header%%$'\n'*}"
@@ -133,6 +148,13 @@ open_pane() {
   valid_path "$client" || refuse path
   valid_path "$briefing" || refuse path
   [[ -z "$cwd" ]] || valid_path "$cwd" || refuse path
+}
+
+open_pane() {
+  local body created='' pane
+  local id parent host cli back ingest client tmux cwd spawn token blen
+  declare +x token body
+  read_open
   [[ ! -e "$claim" && ! -L "$claim" && ! -e "$state" && ! -L "$state" &&
      ! -e "$briefing" && ! -L "$briefing" ]] || refuse exists
   mkdir -p "$D/w" "$D/s" "$D/b" || refuse io
@@ -146,13 +168,13 @@ open_pane() {
   exec 9>&-
   mkdir "$state" || rollback
   printf '%s\n' "$token" >"$state/token" || rollback
-  unset token line
+  unset token
   printf '%s' "$body" >"$briefing" || rollback
   [[ "$(wc -c <"$briefing")" -eq "$blen" ]] || rollback
 
   set --
   if [[ -n "$cwd" ]]; then set -- -c "$cwd"; fi
-  created="$("$mux" new-session -d -s "formation-$id" -n "$cli-$id" "$@" -P -F '#{pid} #{pane_id}' \
+  created="$(mux_call new-session -d -s "formation-$id" -n "$cli-$id" "$@" -P -F '#{pid} #{pane_id}' \
     -e "FORMATION_SELF=$id" -e "FORMATION_PARENT=$parent" -e "FORMATION_HOST_LABEL=$host" \
     -e "FORMATION_REMOTE_TARGET=$back" -e "FORMATION_REMOTE_INGEST_CMD=$ingest" \
     -e "FORMATION_REMOTE_CLIENT=$client" -e "FORMATION_REMOTE_TMUX=$mux" \
@@ -160,16 +182,16 @@ open_pane() {
     /bin/bash "$helper" "$mux" run "$id" "$spawn")" || rollback
   [[ "$created" =~ $pane_re ]] || rollback
   pane="${BASH_REMATCH[2]}"
-  "$mux" set-option -p -t "$pane" @formation_spawn_id "$spawn" || rollback
+  mux_call set-option -p -t "$pane" @formation_spawn_id "$spawn" || rollback
   printf '%s\n' "$created" >"$state/pane" || rollback
-  "$mux" set-option -p -t "$pane" @formation_identity_locked "$id" || rollback
-  "$mux" set-option -p -t "$pane" @harness_chassis "$cli" || rollback
+  mux_call set-option -p -t "$pane" @formation_identity_locked "$id" || rollback
+  mux_call set-option -p -t "$pane" @harness_chassis "$cli" || rollback
   trap '' PIPE
   printf 'ok verb=open spawn=%s pane=%s briefing=%s\n' "$spawn" "$pane" "$briefing" || rollback
 }
 
 launch_pane() {
-  local header body len
+  local LC_ALL=C header body len
   owns_claim || refuse owner
   [[ ! -e "$state/expired" ]] || refuse expired
   [[ ! -e "$state/go" ]] || refuse launched
@@ -177,9 +199,18 @@ launch_pane() {
   [[ "$header" =~ ^len=([1-9][0-9]{0,4})$ ]] || refuse len
   len="${BASH_REMATCH[1]}"
   [[ "$len" -le 65536 && "${#body}" == "$len" && "$body" != *$'\n'* ]] || refuse command
-  # shellcheck disable=SC2016 # The launcher records the CLI's exit status.
-  printf ': > "%s/started" || exit 1\n%s\necho "$?" > "%s/exited"\nexec "${SHELL:-/bin/zsh}" -l\n' \
-    "$state" "$body" "$state" >"$state/run.tmp" || refuse io
+  # Keep the login PATH but parse bash %q words independently of zsh startup options.
+  # shellcheck disable=SC2016
+  printf 'if [ -n "${ZSH_VERSION-}" ]; then
+  emulate -R zsh
+  setopt no_equals no_aliases
+fi
+set +e
+: > "%s/started" || exit 1
+%s
+echo "$?" > "%s/exited"
+exec "${SHELL:-/bin/zsh}" -l
+' "$state" "$body" "$state" >"$state/run.tmp" || refuse io
   mv "$state/run.tmp" "$state/run.sh" || refuse io
   : >"$state/go" || refuse io
 }
@@ -202,7 +233,7 @@ pane_alive() {
   stored="$(<"$state/pane")"
   [[ "$stored" =~ $pane_re ]] || return 1
   pane="${BASH_REMATCH[2]}"
-  live="$("$mux" display-message -p -t "$pane" '#{pid} #{pane_id} #{pane_dead} #{pane_pid}')" || return 1
+  live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{pane_dead} #{pane_pid}')" || return 1
   pid="${live##* }"
   [[ "$live" == "$stored 0 $pid" && "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid"
 }
@@ -210,6 +241,10 @@ pane_alive() {
 wait_started() {
   local end=$((SECONDS + 10))
   while [[ ! -e "$state/started" && "$SECONDS" -lt "$end" ]]; do sleep 0.1; done
+  if [[ ! -e "$state/started" ]]; then
+    echo 'ok verb=launch started=unknown'
+    return
+  fi
   sleep 3 || exit 1
   [[ ! -e "$state/exited" ]] || refuse cli_exited
   if [[ -e "$state/started" ]] && pane_alive; then
@@ -220,6 +255,8 @@ wait_started() {
 }
 
 shift || exit 2
+lock_wait=20
+if [[ "${1:-}" =~ ^[0-9]+$ ]]; then lock_wait="$1"; shift; fi
 inside=0
 if [[ "${1:-}" == _locked && "${FORMATION_PANE_LOCKED:-}" == 1 ]]; then inside=1; shift; fi
 unset FORMATION_PANE_LOCKED
@@ -236,6 +273,7 @@ case "$verb" in
     paths ;;
   *) verb=unknown; refuse arguments ;;
 esac
+[[ "$lock_wait" =~ ^([1-9]|1[0-9]|20)$ ]] || refuse arguments
 valid_path "$mux" || refuse path
 [[ -x "$mux" ]] || refuse path
 valid_path "$D" || refuse path
@@ -255,8 +293,11 @@ else
       owns_claim || exit 2
       [[ ! -e "$state/go" ]] || exit 0
       touch "$state/expired" || exit 2
+      rm -f "$state/token" || exit 2
       exit 3 ;;
-    close) close_pane || refuse busy; echo 'ok verb=close' ;;
+    close)
+      close_pane || { [[ $? == 2 ]] && refuse busy; refuse io; }
+      echo 'ok verb=close' ;;
     *) refuse arguments ;;
   esac
 fi

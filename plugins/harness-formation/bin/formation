@@ -780,17 +780,20 @@ remote_id_valid() {
 }
 
 # Both registration paths call this under registry.lock.
-remote_id_available() {
+remote_id_available() (
   local live dead locked legacy
-  registry_check_available "$1" || return 2
-  live="$(timeout 5 tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}')" || return 2
+  registry_check_available "$1" || exit 2
+  # A stopped server can retain the client's stdout pipe past timeout and wedge registry.lock.
+  live="$(mktemp "$FORMATION_DIR/panes.XXXXXXXX")" || exit 2
+  trap 'rm -f -- "$live"' EXIT
+  timeout -k 1 5 tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}' >"$live" || exit 2
   while IFS='|' read -r dead locked legacy; do
     if [[ "$dead" == 0 && ( "$locked" == "$1" || "$legacy" == "$1" ) ]]; then
       echo "formation: id already in use by a live pane" >&2
-      return 2
+      exit 2
     fi
-  done <<<"$live"
-}
+  done <"$live"
+)
 
 remote_mint() {
   IFS= read -r sid </proc/sys/kernel/random/uuid || return 2
@@ -891,11 +894,14 @@ remote_load_host() {
 # Keep diagnostics separate from receipts. SSH joins the quoted words for a login shell.
 remote_host_call() {
   local verb="$1" budget="$remote_timeout" word line output reply='' rc=0
+  local lock_wait=$((remote_timeout - 3))
   local -a words=()
   local receipt='^.*(ok verb=.*|refused=2 verb=.*)$'
   declare +x line output reply
+  if (( lock_wait < 1 )); then lock_wait=1; fi
+  if (( lock_wait > 20 )); then lock_wait=20; fi
   if [[ "$verb" == launch ]]; then budget=$((budget + 15)); fi
-  for word in "$remote_helper" "$remote_tmux" "$@"; do
+  for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
     printf -v word '%q' "$word"
     words+=("$word")
   done
@@ -924,9 +930,7 @@ remote_host_call() {
 
 remote_cleanup() {
   remote_host_call close "$1" "$2" </dev/null
-  if [[ "$remote_reply" != 'ok verb=close' ]]; then
-    printf 'host_cleanup=pending spawn=%s\n' "$2" >&2
-  fi
+  [[ "$remote_reply" == 'ok verb=close' ]]
 }
 
 cmd_remote_close() {
@@ -960,10 +964,8 @@ cmd_remote_close() {
   )" || return $?
   IFS='|' read -r host sid origin <<<"$result"
   if [[ "$origin" == spawn ]]; then
-    if remote_load_host "$host"; then
-      remote_cleanup "$1" "$sid"
-    else
-      echo 'host_cleanup=pending' >&2
+    if ! remote_load_host "$host" || ! remote_cleanup "$1" "$sid"; then
+      printf 'host_cleanup=pending spawn=%s\n' "$sid" >&2
     fi
   fi
   printf 'closed=%s\n' "$1"
@@ -1035,12 +1037,19 @@ Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt be
 }
 
 remote_unknown() {
-  printf 'formation: spawn outcome unknown. Check the worker or run formation remote-close %s\n' "$1" >&2
+  # A signal or a failed append can land after the row reached disk.
+  if [[ "$registered" == 1 ]] || remote_latest "$id" |
+      jq -e --arg sid "$sid" --arg parent "$parent_id" \
+        '.session_id == $sid and .parent_id == $parent and .origin == "spawn"' >/dev/null; then
+    printf 'formation: spawn outcome unknown. Check the worker or run formation remote-close %s\nspawn=%s\n' "$id" "$sid" >&2
+  else
+    printf 'formation: spawn outcome unknown. Check host 2.\nhost_cleanup=pending spawn=%s\n' "$sid" >&2
+  fi
 }
 
 spawn_remote() {
   set +x +a
-  local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0
+  local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0 registered=0
   local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
   declare +x token content
   registry_init || return 2
@@ -1061,37 +1070,42 @@ spawn_remote() {
   (flock -s -w 10 202 && remote_id_available "$id") 202>>"$REGISTRY_LOCK" || return 2
   remote_load_host "$host" || return 2
   remote_mint || return 2
+  trap 'trap "" INT TERM; unset token; remote_unknown; exit 75' INT TERM
   remote_host_call open < <(printf 'FORMATION-PANE 1\nid=%s\nparent=%s\nhost=%s\ncli=%s\nback=%s\ningest=%s\nclient=%s\ntmux=%s\ncwd=%s\nspawn=%s\ntoken=%s\nblen=%s\n\n%s' \
     "$id" "$parent_id" "$host" "$cli" "$remote_back" "$remote_ingest" "$remote_client" \
     "$remote_tmux" "$remote_cwd" "$sid" "$token" "${#content}" "$content")
   unset token
-  local opened="^ok verb=open spawn=$sid pane=(%[0-9]+) briefing=(/[A-Za-z0-9._/@+-]{1,1023})$"
+  local opened="^ok verb=open spawn=$sid pane=(%[0-9]+) briefing=(/[A-Za-z0-9._/@+-]{1,1023})$" pending=''
   if [[ "$remote_reply" =~ $opened ]]; then
     pane="${BASH_REMATCH[1]}" copy="${BASH_REMATCH[2]}"
+    remote_register_spawn || rc=$?
+    if [[ "$rc" == 0 ]]; then
+      registered=1
+      remote_launch
+      remote_settle_spawn || rc=$?
+    fi
   elif [[ "$remote_reply" == 'refused=2 verb=open '* ]]; then
     echo "$remote_reply" >&2
-    if [[ "$remote_reply" == *'reason=rollback_pending '* ]]; then
-      printf 'host_cleanup=pending spawn=%s\n' "$sid" >&2
-    fi
-    return 2
+    rc=2
   else
     echo 'formation: remote open unconfirmed' >&2
-    remote_cleanup "$id" "$sid"
-    return 2
+    rc=2
   fi
 
-  trap 'remote_unknown "$id"; exit 75' INT TERM
-  remote_register_spawn || rc=$?
-  if [[ "$rc" == 0 ]]; then
-    remote_launch
-    remote_settle_spawn || rc=$?
-  fi
-  trap - INT TERM
   case "$rc" in
     0) printf "spawned remote worker '%s' host=%s pane=%s session=formation-%s\n" "$id" "$host" "$pane" "$id" ;;
-    2) remote_cleanup "$id" "$sid"; return 2 ;;
-    *) remote_unknown "$id"; return 75 ;;
+    2)
+      # A definite open refusal never authorizes a second host-2 mutation.
+      case "$remote_reply" in
+        'refused=2 verb=open reason=rollback_pending '*) pending='host_cleanup=pending ' ;;
+        'refused=2 verb=open '*) ;;
+        *) remote_cleanup "$id" "$sid" || pending='host_cleanup=pending ' ;;
+      esac
+      printf '%sspawn=%s\n' "$pending" "$sid" >&2 ;;
+    *) remote_unknown; rc=75 ;;
   esac
+  trap - INT TERM
+  return "$rc"
 }
 
 cmd_register() {
