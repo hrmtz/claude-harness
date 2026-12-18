@@ -67,7 +67,39 @@ class TmuxIsolation(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decision(command))
 
-    def test_isolated_read_only_and_operator_use(self):
+    def test_tmpdir_requires_isolation_regardless_of_command_spelling(self):
+        for verb in ("killp", "respawnp", "killw", "respawnw", "kill-serv", "kill-sess"):
+            for prefix in ("TMUX_TMPDIR=/a", "export TMUX_TMPDIR=/a;"):
+                with self.subTest(verb=verb, prefix=prefix):
+                    self.assertIn("TMUX_TMPDIR", self.decision(f"{prefix} tmux {verb}") or "")
+        for command in (
+            'TMUX_TMPDIR=/a',
+            'export TMUX_TMPDIR=/a',
+            'env TMUX_TMPDIR=/a',
+            'TMUX_TMPDIR=/work/tmux "$runner" arbitrary-command',
+            'declare -x TMUX_TMPDIR=/a; tmux kill-pane',
+            'typeset -x TMUX_TMPDIR=/a; tmux kill-pane',
+            'run() { local -x TMUX_TMPDIR=/a; tmux kill-pane; }; run',
+            'eval "TMUX_TMPDIR=/a tmux kill-pane"',
+            "eval 'export TMUX_TMPDIR=/a'; tmux killp",
+            "eval -- 'TMUX_TMPDIR=/a tmux killp'",
+            'TMUX_TMPDIR=/a $tmux kill-pane',
+            'TMUX_TMPDIR=/a $(command -v tmux) kill-pane',
+            'env TMUX_TMPDIR=/a "$runner" arbitrary-command',
+            'TMUX_TMPDIR=/a tmux display-message -p "kill-server"',
+            'TMUX_TMPDIR=/a tmux list-panes',
+            'TMUX_TMPDIR=/a tmux capture-pane -p',
+            'TMUX_TMPDIR=/a tmux capture-pane -p; tmux send-keys -t %1 Enter',
+            'export TMUX_TMPDIR=/a; tmux -L private list-panes; tmux killp',
+            'TMUX_TMPDIR=/a "$runner" send -L hello',
+            'TMUX_TMPDIR=/a python3 -S helper.py',
+            'TMUX_TMPDIR=/a bash helper.sh',
+            'TMUX_TMPDIR=/a bash -c "tmux killp"',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
+
+    def test_isolated_commands(self):
         for command in (
             'unset TMUX TMUX_PANE\n' + INCIDENT,
             'unset TMUX; export TMUX_TMPDIR=/a; tmux kill-pane',
@@ -83,13 +115,34 @@ class TmuxIsolation(unittest.TestCase):
             'TMUX_TMPDIR=/a tmux -f /dev/null -S "$sock" kill-server',
             'TMUX_TMPDIR=/a tmux -L private kill-window',
             'TMUX_TMPDIR=/a tmux -S"$sock" send-keys -t %1 ok',
+            'unset TMUX; declare -x TMUX_TMPDIR=/a; tmux killp',
+            'typeset -x TMUX_TMPDIR=/a; env -u TMUX "$tmux" respawnp',
+            'run() { local -x TMUX_TMPDIR=/a; TMUX= tmux killw; }; run',
+            'eval "TMUX_TMPDIR=/a TMUX= tmux kill-sess"',
+            "eval 'export TMUX_TMPDIR=/a'; tmux -L private killp",
+            'export TMUX_TMPDIR=/a; "$tmux" -S "$sock" respawnw',
+            'export TMUX_TMPDIR=/a; pane="$(tmux -S "$sock" display-message -p id)"',
+            'export TMUX_TMPDIR=/a; (tmux -L private list-panes)',
+            'TMUX_TMPDIR=/a $(command -v tmux) -L private kill-serv',
+            'export TMUX_TMPDIR=/a; $(command -v tmux) -S "$sock" killp',
+            'env TMUX_TMPDIR=/a timeout 5 "$tmux" -S "$sock" respawnp',
+            'TMUX_TMPDIR=/a bash -c "unset TMUX; tmux killp"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
+    def test_operator_use_and_inert_text(self):
+        for command in (
+            'formation msg worker "status"',
+            'formation msg worker "TMUX_TMPDIR=/a tmux list-panes"',
+            'tmux capture-pane -p',
+            'tmux list-panes',
+            'tmux display-message -p "#{pane_id}"',
             'tmux new-window -n operator',
             'tmux send-keys -t %1 Enter',
-            'TMUX_TMPDIR=/a tmux display-message -p "kill-server"',
-            'TMUX_TMPDIR=/a tmux list-panes',
-            'TMUX_TMPDIR=/a tmux capture-pane -p',
-            'TMUX_TMPDIR=/a tmux capture-pane -p; tmux send-keys -t %1 Enter',
+            'tmux send-keys',
             'echo "TMUX_TMPDIR=/a tmux kill-pane"',
+            'printf "%s\\n" TMUX_TMPDIR=/a',
             "cat <<'EOF'\nTMUX_TMPDIR=/a tmux kill-pane\nEOF",
         ):
             with self.subTest(command=command):

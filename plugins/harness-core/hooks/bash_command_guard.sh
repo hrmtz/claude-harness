@@ -555,7 +555,7 @@ tmux_mutations = {
 }
 
 
-def tmux_mutates_default(args):
+def tmux_default_command(args):
     cursor = 0
     while cursor < len(args):
         word = args[cursor]
@@ -565,8 +565,15 @@ def tmux_mutates_default(args):
         if not word.startswith("-"):
             break
         if re.match(r"^-[2CDlNuVv]*[LS]", word):
-            return False
+            return None
         cursor += 2 if re.fullmatch(r"-[2CDlNuVv]*[cfT]", word) else 1
+    return cursor
+
+
+def tmux_mutates_default(args):
+    cursor = tmux_default_command(args)
+    if cursor is None:
+        return False
     return any(args[i] in tmux_mutations and (i == cursor or args[i - 1] == "\0;")
                for i in range(cursor, len(args)))
 
@@ -588,7 +595,7 @@ def tmux_env(words, tmpdir, cleared):
     return tmpdir, cleared
 
 
-def inspect_tmux(source, depth=0, tmpdir=False, cleared=False):
+def inspect_tmux(source, depth=0, tmpdir=False, cleared=False, eval_state=None):
     if depth > MAX_DEPTH:
         raise ValueError("shell nesting exceeds classifier depth")
     executable, _, programs = without_heredoc_data(source, mark_programs=True)
@@ -606,6 +613,7 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False):
     tokens = tokenize(re.sub(r"""\\;|(['"]);\1""", "'\0;'", executable))
     stack = []
     stdin_env = {}
+    pending = False
     start = 0
     while start < len(tokens):
         end = segment_end(tokens, start)
@@ -630,6 +638,7 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False):
                 body = bodies[int(key)]
                 if inspect_tmux(body, depth + 1, tmpdir, cleared):
                     return True
+                pending = False
                 # Fixtures bind TMUX to the socket selected by this lookup.
                 words[i] = words[i].replace(f"\0{key}\0", "$value")
                 if word == f"TMUX=\0{key}\0" and re.fullmatch(
@@ -643,18 +652,26 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False):
                 cleared = True
             if "TMUX_TMPDIR" in words:
                 tmpdir = False
-        elif not local and words and (words[0] == "export" or all(map(assign.match, words))):
+        elif not local and words and (words[0] in {"export", "declare", "typeset", "local"}
+                                      or all(map(assign.match, words))):
             tmpdir, cleared = tmux_env(words, tmpdir, cleared)
-        else:
+            # A following invocation may still select its own socket.
+            pending |= any(word.startswith("TMUX_TMPDIR=") for word in words)
+        elif words and words[:2] not in (["command", "-v"], ["command", "-V"]):
+            pending = False
             wrapper = 0
             for index, word in enumerate(words):
-                base = os.path.basename(word)
-                if base not in shells and base not in {"tmux", "$MUX", "$mux", "$TMUX_BIN", "timeout", "env"}:
+                if assign.match(word):
                     continue
+                base = os.path.basename(word)
                 if not command_position(words[wrapper:], index - wrapper):
                     continue
                 if base in {"timeout", "env"}:
                     wrapper = index
+                    continue
+                # Skip wrapper operands, never an unknown argv[0].
+                if (base not in shells and base not in {"tmux", "$MUX", "$mux", "$TMUX_BIN", "eval"}
+                        and command_position(words[wrapper:], index - wrapper + 1)):
                     continue
                 active, safe = tmux_env(words[:index], tmpdir, cleared)
                 args = words[index + 1:]
@@ -666,13 +683,41 @@ def inspect_tmux(source, depth=0, tmpdir=False, cleared=False):
                             if inspect_tmux(args[i + 1], depth + 1, active, safe):
                                 return True
                             break
+                    else:
+                        if active and not safe and not inputs:
+                            return True
+                elif base == "eval":
+                    # eval runs in this shell, so its declarations survive the call.
+                    state = []
+                    if args[:1] == ["--"]:
+                        args = args[1:]
+                    if inspect_tmux(" ".join(args), depth + 1, active, safe, state):
+                        return True
+                    if not local and index == 0:
+                        tmpdir, cleared, pending = state
                 elif active and not safe and tmux_mutates_default(args):
                     return True
+                elif active and not safe:
+                    # Aliases, abbreviations and computed executables need isolation too.
+                    if (base != "tmux" and "$" not in base) or tmux_default_command(args) is not None:
+                        return True
                 break
-        if separator == "(":
-            stack.append((tmpdir, cleared))
-        elif separator == ")" and stack:
-            tmpdir, cleared = stack.pop()
+            else:
+                active, safe = tmux_env(words, tmpdir, cleared)
+                if active and not safe:
+                    return True
+        if separator in {"(", "{"}:
+            # Function-local declarations end at the closing brace. Plain groups share state.
+            scoped = separator == "(" or tokens[end - 2:end] == ["(", ")"] or words[:1] == ["function"]
+            stack.append((tmpdir, cleared) if scoped else None)
+        elif separator in {")", "}"} and stack:
+            scope = stack.pop()
+            if scope:
+                tmpdir, cleared = scope
+    if eval_state is not None:
+        eval_state[:] = tmpdir, cleared, pending
+    elif pending and tmpdir and not cleared:
+        return True
     return any(inspect_tmux(program, depth + 1, *stdin_env.get(i, (tmpdir, cleared)))
                for i, program in enumerate(programs))
 
