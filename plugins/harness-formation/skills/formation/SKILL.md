@@ -145,12 +145,15 @@ flag, only Claude receives a window from Formation.
   specify the model explicitly if the environment has no default.
   Formation reads `[model."<id>"].context_window` in `$GROK_HOME/config.toml`
   (Python 3.11+), then `models[id].info.context_window` in `models_cache.json`.
-  It pins that model and home (default `~/.grok`) for the launch. An unknown
-  model or window, a target above capacity, or a result below 1% exits 2
-  before pane creation. A later model switch or catalog update can change the
-  number of tokens represented by that percentage. Formation ignores window
-  overrides in `managed_config.toml` and `requirements.toml`
-  ([#429](https://github.com/hrmtz/claude-harness/issues/429)).
+  It pins that model and home (default `~/.grok`) for the launch.
+  Formation checks `managed_config.toml` and `requirements.toml` in both
+  `/etc/grok` and `$GROK_HOME`. If any file sets `context_window` for the
+  selected model, even in a conditional patch, or cannot be read or parsed,
+  Formation exits 2 before pane creation. Omit the flag to let Grok handle
+  those settings.
+  An unknown model or window, a target above capacity, or a result below
+  1% also exits 2. A later model switch or catalog update can change the
+  number of tokens represented by that percentage.
 - **Antigravity (agy)** receives the token count in `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
   Model eligibility and capacity still apply. Check `/context` for the active value.
 - **Kimi** refuses the flag with exit 2. In Kimi Code 2.10.1 the ratio needs

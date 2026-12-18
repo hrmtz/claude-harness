@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 
 
@@ -11,20 +12,56 @@ def refuse(reason):
     raise SystemExit(2)
 
 
+def read_config(path):
+    try:
+        # Check the opened file without blocking on a FIFO.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                refuse(f"{path} must be a regular file.")
+            import tomllib
+            return tomllib.load(stream)
+    except FileNotFoundError:
+        if path.is_symlink():
+            refuse(f"{path} is a dangling symlink.")
+        return {}
+    except ImportError:
+        refuse(f"reading {path} requires Python 3.11+.")
+    except (OSError, ValueError, RecursionError):
+        refuse(f"cannot read or parse {path}.")
+
+
+def model_entry(config, model, path):
+    entries = config.get("model", {})
+    if not isinstance(entries, dict) or any(not isinstance(entry, dict) for entry in entries.values()):
+        refuse(f"invalid model table in {path}.")
+    return entries.get(model, {})
+
+
+def managed_settings(path):
+    config = read_config(path)
+    yield config
+    # Include conditional patches without guessing the active version or cohort.
+    for key in ("version_overrides", "campaigns", "experiments"):
+        patches = config.get(key, [])
+        if key == "experiments" and isinstance(patches, dict):
+            continue  # [experiments] enabled = false
+        if not isinstance(patches, list) or any(not isinstance(p, dict) for p in patches):
+            refuse(f"invalid {key} in {path}.")
+        yield from patches
+        if key == "experiments":
+            for patch in patches:
+                arms = patch.get("arms", {})
+                if not isinstance(arms, dict) or any(not isinstance(arm, dict) for arm in arms.values()):
+                    refuse(f"invalid experiment arms in {path}.")
+                yield from arms.values()
+
+
 def resolve(home, model):
     if not home.is_absolute():
         refuse("GROK_HOME must be an absolute path.")
     config_path = home / "config.toml"
-    config = {}
-    if config_path.exists():
-        if not config_path.is_file():
-            refuse("config.toml must be a regular file.")
-        try:
-            import tomllib
-        except ImportError:
-            refuse("reading config.toml requires Python 3.11+.")
-        with config_path.open("rb") as stream:
-            config = tomllib.load(stream)
+    config = read_config(config_path)
 
     model = model or os.getenv("GROK_DEFAULT_MODEL")
     if not model and not (os.getenv("GROK_CONFIG") or os.getenv("GROK_CONFIG_PATH")):
@@ -32,9 +69,16 @@ def resolve(home, model):
     if not isinstance(model, str) or not model.strip() or not model.isprintable() or model.startswith("-"):
         refuse("cannot determine the model. Pass --model with an exact model ID.")
 
-    entry = config.get("model", {}).get(model, {})
-    if not isinstance(entry, dict):
-        refuse("invalid model table in config.toml.")
+    system = Path("/etc/grok")
+    if os.getenv("FORMATION_TEST_FIXTURE") == "1":
+        system = Path(os.environ["HOME"]) / "etc/grok"
+    for path in (system / "managed_config.toml", home / "managed_config.toml",
+                 home / "requirements.toml", system / "requirements.toml"):
+        for layer in managed_settings(path):
+            if "context_window" in model_entry(layer, model, path):
+                refuse(f"{path} sets context_window for the selected model. Omit --compact-window.")
+
+    entry = model_entry(config, model, config_path)
     if "context_window" in entry:
         return model, entry["context_window"], config_path.name
     cache_path = home / "models_cache.json"

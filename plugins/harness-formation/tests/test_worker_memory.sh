@@ -200,6 +200,9 @@ grep -Fq 'window=1000000 tokens (source=--compact-window)' "$work/err"
 grep -Fq '90%' "$work/err"
 registry_remove fixture
 
+# Without --compact-window even a broken managed layer must not affect launch.
+mkdir -p "$work/etc/grok"
+printf '[broken\n' >"$work/etc/grok/requirements.toml"
 # Grok takes one positional bootstrap. Exercise actual shell quoting (#378).
 for mode in default explicit; do
   options=()
@@ -225,6 +228,8 @@ for mode in default explicit; do
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode == "explicit")' >/dev/null
   registry_remove fixture
 done
+
+rm "$work/etc/grok/requirements.toml"
 
 # The selected context_window drives conversion, not the largest offered size.
 mkdir "$work/.grok"
@@ -365,6 +370,9 @@ reject_compact_window --cli grok --model unknown --compact-window 100000 "$work/
 reject_compact_window --cli grok --compact-window 200001 "$work/brief.md" invalid
 GROK_HOME="$work/empty" reject_compact_window --cli grok --compact-window 100000 "$work/brief.md" invalid
 GROK_CONFIG='{}' reject_compact_window --cli grok --compact-window 100000 "$work/brief.md" invalid
+printf '[model."grok trial; false"]\ncontext_window = 400000\n' >"$work/.grok/managed_config.toml"
+reject_compact_window --cli grok --compact-window 100000 "$work/brief.md" invalid
+grep -Fq 'managed_config.toml' "$work/err"
 for bad in 0 true '"200000"' 20000000 'malformed-value'; do
   printf '[model."grok trial; false"]\ncontext_window = %s\n' "$bad" >"$other_grok/config.toml"
   GROK_HOME="$other_grok" reject_compact_window --cli grok --model 'grok trial; false' \

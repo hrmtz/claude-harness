@@ -652,7 +652,8 @@ Parent (lead) commands:
                                           CLAUDE_CODE_AUTO_COMPACT_WINDOW, then 400000 for lean workers
                                           or 1000000 otherwise. Codex clamps model_auto_compact_token_limit
                                           to 90% of the model window. Grok rounds down to a whole percent
-                                          (GROK_AUTO_COMPACT_THRESHOLD_PERCENT), refusing unknown windows.
+                                          (GROK_AUTO_COMPACT_THRESHOLD_PERCENT), refusing unknown windows
+                                          or a managed context_window for the selected model.
                                           agy passes tokens via AGY_CLI_AUTO_COMPACT_OVERRIDE.
                                           Kimi refuses the flag to preserve login and hooks.
                                           FORMATION_CLAUDE_LEAN=1 opts a local Claude worker into lean launch.
