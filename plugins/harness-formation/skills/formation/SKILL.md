@@ -99,13 +99,6 @@ formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy] 
   [--memory-mib <MiB>] [--compact-window <tokens>] <path/to/briefing.md> [worker_name]
 ```
 
-For a local Claude worker, the lead can set `--compact-window` to an integer
-from 100000 to 1000000 tokens without leading zeros. The flag overrides a nonempty
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW`. If neither is set, the window is 120000
-with `FORMATION_CLAUDE_LEAN=1` and 1000000 otherwise. Formation reports the
-chosen value and source on stderr. Other CLIs, `--host` and `--orchestrator`
-reject the flag with exit 2.
-
 Each new worker CLI and its test processes get an 8192 MiB limit by default.
 For a larger build, use `formation spawn --memory-mib 12288 brief.md builder`.
 On hosts with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
@@ -114,6 +107,39 @@ address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
 These limits apply to all CLIs, including split panes. Existing
 or manually registered panes keep their original limits.
+
+#### Choosing a compact window
+
+For a local worker, pass `--compact-window` an integer from 100000 to 1000000
+tokens without leading zeros. Formation reports the choice and source on
+stderr. `--host` and `--orchestrator` reject the flag with exit 2. Without the
+flag, only Claude receives a window from Formation.
+
+- **Claude** uses the flag, then a nonempty `CLAUDE_CODE_AUTO_COMPACT_WINDOW`,
+  then 400000 tokens for an opt-in lean worker (`FORMATION_CLAUDE_LEAN=1`)
+  or 1000000 for a standard worker. At 400000, all three lean workers completed
+  the [full audit](../../../../experiments/lean-415/REPORT_250k.md).
+- **Codex** receives `-c model_auto_compact_token_limit=N`. Codex clamps
+  the threshold to 90% of its resolved model window when known. This leaves
+  model capacity unchanged.
+- **Grok** uses `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`. Formation rounds
+  `100 × tokens / context_window` down to a whole percent. For example,
+  `--compact-window 100000` with a 256000-token window yields 39% (99840
+  tokens). The model ID comes from `--model`, `GROK_DEFAULT_MODEL` or
+  `[models].default` in `config.toml`, in that order. With a config overlay,
+  specify the model explicitly if the environment has no default.
+  Formation reads `[model."<id>"].context_window` in `$GROK_HOME/config.toml`
+  (Python 3.11+), then `models[id].info.context_window` in `models_cache.json`.
+  It pins that model and home (default `~/.grok`) for the launch. An unknown
+  model or window, a target above capacity, or a result below 1% exits 2
+  before pane creation. A later model switch or catalog update can change the
+  number of tokens represented by that percentage.
+- **Antigravity (agy)** receives the token count in `AGY_CLI_AUTO_COMPACT_OVERRIDE`.
+  Model eligibility and capacity still apply. Check `/context` for the active value.
+- **Kimi** refuses the flag with exit 2. In Kimi Code 2.10.1 the ratio needs
+  a separate `KIMI_CODE_HOME`, which also relocates login, hooks and sessions.
+  Formation leaves the user's profile intact. See the
+  [per-CLI checks](../../../../experiments/compact-knobs-415/REPORT.md).
 
 #### Fixed Claude accounts
 
