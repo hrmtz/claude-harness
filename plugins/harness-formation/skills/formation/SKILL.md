@@ -432,7 +432,7 @@ when the preferred provider drops below its floor.
     fixture that points at live state reaches it.
 - **Pane visibility (#93)**: the worker window gets a `pane-border-status`
   strip showing `<locked-id> · <task> — <live-status>` — blue for claude,
-  orange for codex, magenta for kimi, green for grok and cyan for agy, plus a
+  orange for codex, magenta for kimi, green for grok and red for agy, plus a
   `🔒sandbox` marker on the rare non-bypass workers (bypass is the de facto
   universal mode, so marking it would carry no signal) — and
   `formation report/done` update the strip's status suffix live. The task label is `--task` if given, else the briefing

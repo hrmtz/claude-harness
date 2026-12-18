@@ -561,14 +561,14 @@ extract_goal() {
 }
 
 # Pane-border line for formation panes: immutable identity colored by cli
-# (claude=blue, codex=orange, kimi=magenta, grok=green, agy=cyan), with task/status beside it.
+# (claude=blue, codex=orange, kimi=magenta, grok=green, agy=red), with task/status beside it.
 # Bypass is the de facto universal mode here (user runs ~100% bypass workers),
 # so marking it would be an always-on no-signal badge — the RARE case gets the
 # marker instead: 🔒sandbox on --sandbox workers. Non-formation panes in the
 # same window fall back to their plain pane_title.
 # ✉mail<seq> appears when mailbox-send/relay sets @formation_mail_pending (M0/#166).
 # Badge is non-destructive: it never touches the TUI prompt buffer.
-FORMATION_BORDER_FORMAT='#{?#{||:#{@formation_identity_locked},#{@formation_id}},#{?#{==:#{@formation_cli},codex},#[fg=colour208],#{?#{==:#{@formation_cli},kimi},#[fg=colour135],#{?#{==:#{@formation_cli},grok},#[fg=colour48],#{?#{==:#{@formation_cli},agy},#[fg=colour51],#[fg=colour39]}}}}#[bold] #{?#{@formation_identity_locked},#{@formation_identity_locked},#{@formation_id}} #[nobold]#{?#{==:#{@formation_bypass},0},#[fg=colour81]🔒sandbox #[fg=default],}#[fg=colour245]· #{@formation_task}#{?#{@formation_status}, — #{@formation_status},}#{?#{@formation_mail_pending}, #[fg=colour220]✉mail#{@formation_mail_pending}#[default],} #[default],#{pane_title}}'
+FORMATION_BORDER_FORMAT='#{?#{||:#{@formation_identity_locked},#{@formation_id}},#{?#{==:#{@formation_cli},codex},#[fg=colour208],#{?#{==:#{@formation_cli},kimi},#[fg=colour135],#{?#{==:#{@formation_cli},grok},#[fg=colour48],#{?#{==:#{@formation_cli},agy},#[fg=colour196],#[fg=colour39]}}}}#[bold] #{?#{@formation_identity_locked},#{@formation_identity_locked},#{@formation_id}} #[nobold]#{?#{==:#{@formation_bypass},0},#[fg=colour81]🔒sandbox #[fg=default],}#[fg=colour245]· #{@formation_task}#{?#{@formation_status}, — #{@formation_status},}#{?#{@formation_mail_pending}, #[fg=colour220]✉mail#{@formation_mail_pending}#[default],} #[default],#{pane_title}}'
 
 # Install the red-accent theme in the selected Claude config directory
 # (idempotent copy from the plugin). Returns 1 (skip theme injection) when the
@@ -620,7 +620,7 @@ Parent (lead) commands:
                                           per-process RLIMIT_AS on hosts without a user scope.
                                           Visibility (#93): pane border shows '<id> · <task>' colored
                                           by cli (claude=blue, codex=orange, kimi=magenta,
-                                          grok=green, agy=cyan) + 🔒sandbox
+                                          grok=green, agy=red) + 🔒sandbox
                                           marker on the rare non-bypass workers;
                                           claude workers also pin '🎯 <goal>' in a statusline
                                           (goal = first line under '## Mission' in the briefing,
