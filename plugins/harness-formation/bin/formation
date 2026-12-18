@@ -647,6 +647,11 @@ Parent (lead) commands:
                                           or worker role in ~/.config/harness/claude_accounts.json.
                                           --orchestrator (Claude, no explicit --model) requires
                                           capacity-oracle admission for opus or fable.
+                                          FORMATION_CLAUDE_LEAN=1 opts a local Claude worker into lean launch.
+                                          FORMATION_CLAUDE_MCP_CONFIG may point to a trusted absolute MCP allowlist.
+                                          With no allowlist, lean launch starts without ambient MCP servers.
+                                          Include the memory server for briefings that require Memory MCP.
+                                          Unset FORMATION_CLAUDE_LEAN to return to standard launch.
   formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>
                                           Start a remote pane using remote_hosts.json.
                                           Exit 75 means outcome unknown. Use remote-close.
@@ -1627,6 +1632,18 @@ cmd_spawn() {
 
   # Host-1 account roles never apply on host 2; an explicit --account is refused below.
   if [[ "$cli" == claude && "$host_given" != 1 ]]; then
+    local lean_claude=0 lean_mcp_args=""
+    if [[ -z "$orchestrator" && "${FORMATION_CLAUDE_LEAN:-0}" == 1 ]]; then
+      lean_claude=1
+      lean_mcp_args=" --strict-mcp-config"
+      if [[ -n "${FORMATION_CLAUDE_MCP_CONFIG:-}" ]]; then
+        if [[ "$FORMATION_CLAUDE_MCP_CONFIG" != /* || ! -f "$FORMATION_CLAUDE_MCP_CONFIG" || ! -r "$FORMATION_CLAUDE_MCP_CONFIG" ]]; then
+          echo "formation: FORMATION_CLAUDE_MCP_CONFIG must be an absolute path to a readable file." >&2
+          return 2
+        fi
+        printf -v lean_mcp_args '%s --mcp-config %q' "$lean_mcp_args" "$FORMATION_CLAUDE_MCP_CONFIG"
+      fi
+    fi
     local role=worker selection
     [[ -z "$orchestrator" ]] || role=orchestrator
     selection="$(cmd_claude_account --resolve "$role" "$account")" || return 2
@@ -1913,12 +1930,24 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     if [[ "$bypass" == "1" ]] && install_bypass_theme "$claude_dir"; then
       settings_json="$(echo "$settings_json" | jq -c '. + {theme:"formation-bypass"}')"
     fi
+    if [[ "$lean_claude" == 1 ]]; then
+      settings_json="$(jq -c '. + {
+        enabledPlugins: {
+          "frontend-design@claude-plugins-official": false,
+          "natural-japanese@natural-japanese": false,
+          "ponytail@ponytail": false
+        },
+        skillOverrides: {calendar:"name-only", humanizer:"name-only"}
+      }' <<<"$settings_json")" || return 2
+    fi
     goal_prompt="Session goal: $goal — if you notice your work drifting from this goal, stop and realign, or surface the conflict via 'formation ask'."
     # Native compaction keeps the pane, draft, jobs and routing intact. An
     # explicit native environment override remains the user's authority.
-    local compact_window="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-1000000}"
+    local compact_default=1000000
+    [[ "$lean_claude" != 1 ]] || compact_default=120000
+    local compact_window="${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-$compact_default}"
     echo "formation: native auto-compact window=$compact_window tokens (subject to model capacity and native auto-compact setting)." >&2
-    tmux send-keys -t "$pane_id" "env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
+    tmux send-keys -t "$pane_id" "env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
 
     # Wait for claude prompt. Poll up to 30s.
     local i
