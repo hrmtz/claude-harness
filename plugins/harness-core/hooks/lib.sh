@@ -224,7 +224,8 @@ parse_tool_content() {
                 if type == "string" then . else error("invalid agy content") end
         else
             .tool_input.content // .toolInput.content // .tool_input.new_string // .toolInput.new_string //
-            .tool_input.patch // .toolInput.patch // .tool_input.input // .toolInput.input // .payload.input // .input // empty
+            .tool_input.patch // .toolInput.patch // .tool_input.input // .toolInput.input // .payload.input // .input //
+            (if .tool_name == "apply_patch" then .tool_input.command // empty else empty end)
         end' 2>/dev/null
 }
 

@@ -68,7 +68,7 @@ clean=$(echo "$content" | grep -v '^[[:space:]]*#')
 # Pattern: (start-of-line | whitespace | ; | | | &) followed by varname=
 # This ensures compound names like node_status= or h_status= do NOT match.
 RESERVED='(^|[[:space:]]|;|\||&&|&)(status|LINENO|PPID|HISTCMD)='
-if is_agy_hook; then
+if is_agy_hook || [[ "$tool" == "apply_patch" ]]; then
   if grep -qE "$RESERVED" <<<"$clean"; then
     emit_deny "zsh read-only variable assignment detected. Use exit_code, node_status or lineno instead."
   fi
