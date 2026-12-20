@@ -639,9 +639,10 @@ Parent (lead) commands:
                                           Grok uses --no-leader and a positional bootstrap prompt.
                                           Antigravity (agy) uses --no-server -i, defaults to
                                           gemini-4-neon-high and warns for non-Gemini models.
-                                          Qwen uses formation-qwen on PATH. Its fixed model runs
-                                          behind the adapter. Tools can edit the launch directory
-                                          and run offline tests. Use a dedicated worktree.
+                                          Qwen runs a fixed model via formation-qwen on PATH.
+                                          FORMATION_QWEN_ENDPOINT defaults to 100.69.47.90:8084
+                                          (tailnet or loopback only). Use a dedicated worktree
+                                          for workspace edits and offline tests.
                                           --sandbox selects Claude normal approval or Kimi -y.
                                           Codex refuses --sandbox (exit 2) because workspace-write
                                           blocks tmux identity checks needed by formation report.
@@ -1699,6 +1700,24 @@ cmd_claude_account() {
   python3 -I "$LIB_DIR/claude_accounts.py" "$@"
 }
 
+qwen_endpoint_valid() {
+  python3 -I - "$1" <<'PY'
+import ipaddress, re, sys
+
+host, _, port = sys.argv[1].rpartition(":")
+if not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535:
+    sys.exit(1)
+if host == "[::1]":
+    sys.exit(0)
+try:
+    address = ipaddress.IPv4Address(host)
+except ValueError:
+    sys.exit(1)
+if not (address.is_loopback or address in ipaddress.IPv4Network("100.64.0.0/10")):
+    sys.exit(1)
+PY
+}
+
 cmd_spawn() {
   # placement default = new-window (= 2026-05-25 ember-tanuki incident: split-window
   # で worker の SessionStart hook が tmux rename-window 走らせると parent pane の
@@ -1818,16 +1837,22 @@ cmd_spawn() {
   # Delegate to the same cache guard used by direct launches. This happens
   # before pane/registry mutation and avoids a second, recursively acquired
   # generation lock inside Formation.
-  local grok_bin agy_bin grok_home grok_compact qwen_bin
+  local grok_bin agy_bin grok_home grok_compact
   if [[ "$cli" == qwen ]]; then
     if [[ -n "$model$effort$compact_window_arg$orchestrator" || "$exclusive_input" == 1 || "$bypass" == 1 ]]; then
       echo "formation: --cli qwen has a fixed model and workspace sandbox. Omit --model, --effort, --compact-window, --orchestrator, --exclusive-input and --bypass-sandbox." >&2
       return 2
     fi
+    local qwen_bin qwen_endpoint="${FORMATION_QWEN_ENDPOINT-100.69.47.90:8084}"
     qwen_bin="$(type -P formation-qwen)" || {
       echo "formation: --cli qwen requires the formation-qwen adapter on PATH." >&2
       return 2
     }
+    qwen_endpoint_valid "$qwen_endpoint" || {
+      echo "formation: FORMATION_QWEN_ENDPOINT requires a 100.64.0.0/10 or loopback IP and port 1-65535." >&2
+      return 2
+    }
+    local -a qwen_cmd=("$qwen_bin" --endpoint "$qwen_endpoint")
     model_family=qwen
     bypass=0
   elif [[ "$cli" == "codex" ]]; then
@@ -1905,7 +1930,13 @@ cmd_spawn() {
       return 2
     }
     (flock -s 202 && remote_id_available "$name") 202>"$REGISTRY_LOCK" || return 2
-    "$qwen_bin" --check "$briefing" || return $?
+    # Legacy adapters dial a hard-coded host even for --check. Probe without a briefing first.
+    local resolved_endpoint
+    if ! resolved_endpoint="$("${qwen_cmd[@]}" --print-endpoint)" || [[ "$resolved_endpoint" != "$qwen_endpoint" ]]; then
+      echo "formation: formation-qwen must confirm --endpoint with --print-endpoint before --check." >&2
+      return 2
+    fi
+    "${qwen_cmd[@]}" --check "$briefing" || return $?
   else
     (flock -s 202 && registry_check_remote_id "$name") 202>"$REGISTRY_LOCK" || return 2
   fi
@@ -2140,9 +2171,9 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     local -a launch_args
     local launch_command
     if [[ "$cli" == qwen ]]; then
-      launch_args=("$qwen_bin")
+      launch_args=("${qwen_cmd[@]}")
       seed="$briefing"
-      echo "formation: spawning qwen worker '$name' with workspace edits and offline commands." >&2
+      echo "formation: spawning qwen worker '$name' endpoint=$qwen_endpoint with workspace edits and offline commands." >&2
     elif [[ "$cli" == "agy" ]]; then
       if [[ -n "$compact_window_arg" ]]; then
         guard_command="AGY_CLI_AUTO_COMPACT_OVERRIDE=$compact_window_arg $guard_command"

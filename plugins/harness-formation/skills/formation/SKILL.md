@@ -114,9 +114,14 @@ or manually registered panes keep their original limits.
 When the user asks for local inference or wants to conserve cloud quota, use
 `formation spawn --cli qwen brief.md helper` for bounded file edits, log
 summaries and offline tests. The optional `formation-qwen` adapter on PATH
-must support `--check <absolute-briefing>` and `<absolute-briefing>`. Formation
-checks readiness before creating a pane, then launches it from the caller's
-directory after registering the worker.
+must echo the selected address offline with `--endpoint IP:PORT --print-endpoint`
+and use `--endpoint IP:PORT [--check] <absolute-briefing>`. Formation checks
+readiness before creating a pane, then launches it from the caller's directory
+after registering the worker.
+
+Qwen defaults to supernova:8084 over the tailnet (`100.69.47.90:8084`), separate from the loopback-only red-team LLM.
+Set `FORMATION_QWEN_ENDPOINT` to override it with a literal `100.64.0.0/10`,
+`127.0.0.0/8` or `[::1]` address and a port from 1 to 65535.
 
 Choose a dedicated worktree without secrets. The adapter handles reports,
 completion and follow-ups. Use `formation msg helper "…"`, read
