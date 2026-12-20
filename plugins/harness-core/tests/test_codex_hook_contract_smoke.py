@@ -60,6 +60,21 @@ def main():
         )
         assert decision == "deny", f"PreToolUse: expected deny, got {proc.stdout!r}"
 
+        # Codex 0.179 supplies the patch as tool_input.command for both
+        # the native tool and an intercepted apply_patch shell invocation.
+        payload["tool_name"] = "apply_patch"
+        for line in ("status=1", "exit_code=1"):
+            patch = f"*** Begin Patch\n*** Add File: demo.zsh\n+{line}\n*** End Patch"
+            payload["tool_input"] = {"command": patch}
+            proc = subprocess.run(
+                ["bash", os.path.join(HOOKS, "check_zsh_reserved_vars.sh")],
+                input=json.dumps(payload), capture_output=True, text=True, env=env, check=True,
+            )
+            if line.startswith("status="):
+                assert json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+            else:
+                assert not proc.stdout.strip()
+
         # 2. PostToolUse scrub of the active Codex rollout JSONL.
         payload = base_payload("PostToolUse", rollout)
         payload["tool_input"] = {"command": "env"}

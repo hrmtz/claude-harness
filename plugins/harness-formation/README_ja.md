@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-tmux pane に常駐する Claude Code、Codex、Kimi、Grok の worker を束ねる。`formation` CLI と同名の agent skill として出荷する。
+tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen の worker を束ねる。`formation` CLI と同名の agent skill として出荷する。
 
 ## なぜ作ったか
 
@@ -86,6 +86,9 @@ formation spawn --cli codex --model gpt-4.1-mini ./briefing.md refactor-1
 # spawn — grok worker
 formation spawn --cli grok ./briefing.md reviewer
 
+# Qwen でファイル編集やオフラインテストを行う。専用の作業ディレクトリから起動する。
+formation spawn --cli qwen ./briefing.md helper
+
 # Formation 外で起動済みの現在 pane を登録
 formation register --cli claude --task coordination lead
 
@@ -103,6 +106,10 @@ formation reap refactor-1
 Grok は `--no-leader --always-approve --sandbox disabled` で対話起動し、初回指示を
 位置引数で渡す（#378）。モデルは `--model` で指定できる。全権限で起動する前に
 [Grok hooks](../../docs/grok_hooks.md) を導入する。
+
+Qwen には PATH 上の [`formation-qwen` アダプター](skills/formation/SKILL.md#local-qwen-offload) が必要。
+起動前に接続を確認し、作業中と完了後の追加指示を `formation msg` で受け取る。
+完了報告は `formation inbox` で読み、作業を終えたら `formation reap helper` で閉じる。
 
 Codex（#370）と Grok（#378）は `--sandbox` を指定すると worker 起動前に終了コード 2 で拒否する。
 Codex の `workspace-write` と Grok の Linux workspace sandbox では tmux に接続できず、

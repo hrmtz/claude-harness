@@ -12,7 +12,8 @@ export FORMATION_TEST_OPERATOR=1
 export FORMATION_SELF=fixture-lead TMUX_TMPDIR="$work" PATH="$work:$PATH"
 unset TMUX TMUX_PANE CLAUDE_CODE_AUTO_COMPACT_WINDOW FORMATION_CLAUDE_LEAN FORMATION_CLAUDE_MCP_CONFIG
 unset GROK_HOME GROK_CONFIG GROK_CONFIG_PATH GROK_DEFAULT_MODEL GROK_AUTO_COMPACT_THRESHOLD_PERCENT
-unset KIMI_CODE_HOME AGY_CLI_AUTO_COMPACT_OVERRIDE
+unset KIMI_CODE_HOME AGY_CLI_AUTO_COMPACT_OVERRIDE FORMATION_QWEN_ENDPOINT
+unset QWEN_PROBE_REPLY QWEN_PROBE_RC QWEN_CHECK_RC
 source "$HERE/../bin/formation"
 printf 'input\n' | /bin/bash "$LIB_DIR/worker_memory.sh" 256 /bin/bash -c \
   'read -r marker && [[ "$marker" == input && "$1" == "\$HOME" ]]' _ '$HOME'
@@ -28,7 +29,7 @@ printf '%s\n' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" >"$HOME/compact-window"
 printf '%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-unset}" "${AGY_CLI_AUTO_COMPACT_OVERRIDE-unset}" \
   "${KIMI_CODE_HOME-unset}" >"$HOME/other-windows"
 printf '%s\n' "${GROK_HOME-unset}" >"$HOME/grok-home"
-exec python3 -I - <<'PY'
+exec python3 -I - "${@:2}" <<'PY'
 import mmap, os, resource, subprocess, sys
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)
 expected = int(os.environ["EXPECTED_MIB"]) * 1024**2
@@ -43,11 +44,43 @@ else:
 subprocess.run([sys.executable, "-I", "-c",
     f"import resource; assert resource.getrlimit(resource.RLIMIT_AS) == ({expected}, {expected})"],
     check=True)
+if sys.argv[1] == os.path.join(os.environ["HOME"], "formation-qwen"):
+    os.execv(sys.argv[1], sys.argv[1:])
 PY
 SH
 printf '#!/bin/bash\nexit 99\n' >"$work/grok"
 chmod +x "$work/guard" "$work/systemd-run" "$work/grok"
 cp "$work/grok" "$work/agy"
+cat >"$work/formation-qwen" <<'PY'
+#!/usr/bin/env python3
+import http.client, os, sys
+from pathlib import Path
+from unittest.mock import patch
+
+home = Path.home()
+with (home / "qwen.calls").open("ab") as log:
+    for arg in sys.argv[1:]:
+        log.write(os.fsencode(arg) + b"\0")
+assert sys.argv[1] == "--endpoint"
+endpoint, args = sys.argv[2], sys.argv[3:]
+if args == ["--print-endpoint"]:
+    print(os.getenv("QWEN_PROBE_REPLY", endpoint))
+    sys.exit(int(os.getenv("QWEN_PROBE_RC", "0")))
+assert Path(args[-1]).is_file()
+if args[:-1] == ["--check"]:
+    # Capture the HTTP client's actual dial target without opening a socket.
+    with patch("socket.create_connection") as dial:
+        http.client.HTTPConnection(endpoint).connect()
+    with (home / "qwen.dials").open("a") as log:
+        for call in dial.call_args_list:
+            host, port = call.args[0]
+            print(f"[{host}]:{port}" if ":" in host else f"{host}:{port}", file=log)
+    sys.exit(int(os.getenv("QWEN_CHECK_RC", "0")))
+assert len(args) == 1
+PY
+chmod +x "$work/formation-qwen"
+printf '#!/bin/bash\n[[ "$1" == list-panes ]] || exit 1\necho "0|taken|taken"\n' >"$work/tmux"
+chmod +x "$work/tmux"
 resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
@@ -59,7 +92,7 @@ tmux() {
   case "$1" in
     new-window|split-window) touch "$work/pane-created"; echo '%99' ;;
     send-keys)
-      if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* ]]; then
+      if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* || "$4" == *'/formation-qwen '* ]]; then
         registry_get fixture | jq -e --arg cli "$cli" '.cli == $cli' >/dev/null || return 1
         case "${failed_launch:-}" in
           fail) return 1 ;;
@@ -80,7 +113,8 @@ for cli in codex kimi claude; do
   options=()
   expected=8192
   if [[ "$cli" != codex ]]; then options=(--sandbox --memory-mib 256 --split); expected=256; fi
-  cmd_spawn --cli "$cli" "${options[@]}" "$work/brief.md" fixture
+  FORMATION_QWEN_ENDPOINT=invalid cmd_spawn --cli "$cli" "${options[@]}" "$work/brief.md" fixture
+  [[ "$(<"$work/launch")" != *--endpoint* && ! -e "$work/qwen.calls" ]]
   EXPECTED_MIB="$expected" bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$cli" ]]
@@ -200,6 +234,68 @@ grep -Fq 'window=1000000 tokens (source=--compact-window)' "$work/err"
 grep -Fq '90%' "$work/err"
 registry_remove fixture
 
+# Qwen receives the briefing path in the launch directory, after registration.
+qwen_brief="$work/user's brief; false.md"
+cp "$work/brief.md" "$qwen_brief"
+check_qwen_endpoint() {
+  local expected="$1"
+  cmd_spawn --cli qwen --memory-mib 256 "$qwen_brief" fixture 2>"$work/err"
+  (cd "$work" && FORMATION_QWEN_ENDPOINT=stale EXPECTED_MIB=256 bash "$work/launch")
+  [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
+  printf '%s\0' --endpoint "$expected" --print-endpoint \
+    --endpoint "$expected" --check "$qwen_brief" --endpoint "$expected" "$qwen_brief" | cmp - "$work/qwen.calls"
+  printf '%s\n' "$expected" | cmp - "$work/qwen.dials"
+  grep -Fq "endpoint=$expected " "$work/err"
+  rm "$work/qwen.calls" "$work/qwen.dials"
+}
+mailbox_append previous fixture stale >/dev/null
+check_qwen_endpoint 100.69.47.90:8084
+registry_get fixture | jq -e '.cli == "qwen" and .model_family == "qwen" and
+  .session_name == "qwen-fixture" and .exclusive_input == false' >/dev/null
+[[ -z "$(mailbox_read fixture pane-99)" ]]
+mailbox_append fixture-lead fixture followup >/dev/null
+[[ "$(mailbox_read fixture pane-99 | jq -r .body)" == followup ]]
+registry_remove fixture
+for endpoint in 100.64.0.0:1 100.127.255.255:65535 127.0.0.1:18084 '[::1]:18084'; do
+  FORMATION_QWEN_ENDPOINT="$endpoint" check_qwen_endpoint "$endpoint"
+  registry_remove fixture
+done
+rm "$work/pane-created"
+for bad in '' 100.63.255.255:8084 100.128.0.0:8084 192.168.0.1:8084 127.0.0.256:80 \
+  127.0.0.01:80 localhost:8084 '[::2]:8084' 127.0.0.1 127.0.0.1: 127.0.0.1:http \
+  127.0.0.1:0 127.0.0.1:65536 '127.0.0.1:80;false' $'127.0.0.1:80\n'; do
+  rc=0
+  (FORMATION_QWEN_ENDPOINT="$bad" cmd_spawn --cli qwen "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/qwen.calls" && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+  grep -Fq FORMATION_QWEN_ENDPOINT "$work/err"
+done
+# A failed or mismatched probe must not give the adapter a briefing or run --check.
+for probe in QWEN_PROBE_RC=1 QWEN_PROBE_REPLY=100.69.47.90:8084; do
+  rc=0
+  (export "$probe"; FORMATION_QWEN_ENDPOINT=127.0.0.1:18084 cmd_spawn --cli qwen "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/qwen.dials" && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+  printf '%s\0' --endpoint 127.0.0.1:18084 --print-endpoint | cmp - "$work/qwen.calls"
+  rm "$work/qwen.calls"
+done
+for name in taken pane-99 ../outside; do
+  rc=0
+  (cmd_spawn --cli qwen "$qwen_brief" "$name") 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+done
+for flag in --bypass-sandbox --exclusive-input --orchestrator '--model fake' '--effort low' '--compact-window 250000'; do
+  read -r -a options <<<"$flag"
+  rc=0
+  (cmd_spawn --cli qwen "${options[@]}" "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+done
+rc=0
+(QWEN_CHECK_RC=75 cmd_spawn --cli qwen "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+[[ "$rc" == 75 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+rc=0
+(PATH="$work/missing" cmd_spawn --cli qwen "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+[[ "$rc" == 2 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+grep -q 'formation-qwen adapter' "$work/err"
+
 # Without --compact-window even a broken managed layer must not affect launch.
 mkdir -p "$work/etc/grok"
 printf '[broken\n' >"$work/etc/grok/requirements.toml"
@@ -210,7 +306,7 @@ for mode in default explicit; do
   if [[ "$mode" == explicit ]]; then
     options=(--bypass-sandbox --split --exclusive-input --model "$model")
   fi
-  cmd_spawn --cli grok "${options[@]}" "$work/brief.md" fixture
+  FORMATION_QWEN_ENDPOINT=invalid cmd_spawn --cli grok "${options[@]}" "$work/brief.md" fixture
   EXPECTED_MIB=8192 bash "$work/launch"
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$work/grok" && "${argv[*]:1:4}" == '--no-leader --always-approve --sandbox disabled' ]]
@@ -271,7 +367,7 @@ for mode in default gemini claude gpt unknown; do
     esac
     options=(--split --exclusive-input --model "$model" --effort low)
   fi
-  cmd_spawn --cli agy "${options[@]}" "$work/brief.md" fixture 2>"$work/err"
+  FORMATION_QWEN_ENDPOINT=invalid cmd_spawn --cli agy "${options[@]}" "$work/brief.md" fixture 2>"$work/err"
   (cd "$work" && PATH="$work/with spaces:$work:/usr/bin:/bin" EXPECTED_MIB=8192 bash "$work/launch")
   [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
   mapfile -d '' -t argv <"$work/argv"
@@ -308,7 +404,7 @@ done
 # An inherited lower soft limit must survive as a hard ceiling too.
 (ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
 rm "$work/preflight" "$work/launch"
-for cli in grok agy; do
+for cli in grok agy qwen; do
   for failed_launch in fail replaced; do
     rc=0
     (cmd_spawn --cli "$cli" "$work/brief.md" fixture) 2>"$work/err" || rc=$?
