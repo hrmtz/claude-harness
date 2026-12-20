@@ -1,6 +1,6 @@
 # harness-formation
 
-Spawn Claude Code, Codex, Kimi or Grok workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`. Formation suggests itself when the user's prompt matches worker-spawn intent ("裏のclaude にやらせる", "並行で", etc).
+Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`. Formation suggests itself when the user's prompt matches worker-spawn intent ("裏のclaude にやらせる", "並行で", etc).
 
 > All `formation` CLI + `mailbox_relay` runtime ships inside this plugin.
 
@@ -93,6 +93,11 @@ After install:
 Grok worker with `--no-leader --always-approve --sandbox disabled` (#378).
 The bootstrap is a positional prompt. Use `--model` to select a model.
 Install the [Grok hooks](../../docs/grok_hooks.md) before granting this authority.
+
+`formation spawn --cli qwen ./briefing.md helper` uses an optional
+[`formation-qwen` adapter](skills/formation/SKILL.md#local-qwen-offload) on PATH.
+Use a dedicated worktree for edits and offline tests. The adapter checks
+readiness before pane creation and handles follow-ups via `formation msg`.
 
 Codex (#370) and Grok (#378) both refuse `--sandbox` with exit 2 before
 creating a worker, even alongside `--bypass-sandbox`. Codex's `workspace-write`

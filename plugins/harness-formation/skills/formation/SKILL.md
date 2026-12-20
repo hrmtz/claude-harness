@@ -2,13 +2,13 @@
 name: formation
 version: 0.2.0
 description: |
-  Spawn a Claude Code, Codex, Kimi, Grok or Antigravity (agy) worker in a new tmux pane when
+  Spawn a Claude Code, Codex, Kimi, Grok, Antigravity (agy) or Qwen worker in a new tmux pane when
   a task justifies hours of wall time and needs live observability, mid-flight
   redirection, or human-in-the-loop acks. Use this when an ephemeral subagent is
   insufficient: specifically for work where the user wants to tail the worker's
   pane, send follow-up instructions, or approve decisions through the mailbox.
-  Claude workers can additionally use Claude Code remote control. NOT for quick
-  lookups or single-shot research — use Task for those.
+  Claude workers can additionally use Claude Code remote control. Also use
+  --cli qwen when the user requests local offload of a short task.
 allowed-tools:
   - Bash
   - Read
@@ -19,7 +19,7 @@ allowed-tools:
 
 # formation — peer pane orchestration
 
-A "worker" is a separate Claude Code, Codex, Kimi, Grok or Antigravity CLI running in its own tmux pane,
+A "worker" is a separate Claude Code, Codex, Kimi, Grok, Antigravity or Qwen process running in its own tmux pane,
 seeded with a briefing file. Workers are for tasks that earn the cost of a fresh
 agent process: **minutes-to-hours of wall time, multi-turn, observable**.
 
@@ -33,8 +33,8 @@ Paradigm comparison:
 | Remote decision | no | redirect: `formation msg`; close ASK: `formation ack` / `resolve`; Claude TUI: `/rc formation-<id>` |
 | Nesting | shallow | worker can spawn its own |
 
-**Do not invoke for:** quick greps, single-file reads, one-shot research.
-Those belong to the Task tool.
+Prefer Task for quick greps, single-file reads and one-shot research unless the
+user requests local Qwen offload.
 
 ## When to invoke
 
@@ -42,6 +42,7 @@ Reach for this skill when the user says things like:
 - "別pane起こして並列で{{長時間タスク}}やってもらえ"
 - "worker spawn して {{briefing}} 渡して"
 - "formation で {{task}} 走らせたい"
+- "Spark の Qwen に {{task}} を任せたい"
 - Anywhere the task description implies "hours of work, I want to go do
   something else and check in later / redirect via phone."
 
@@ -93,7 +94,7 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 ### 2. Spawn
 
 ```bash
-formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy] \
+formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy|qwen] \
   [--model <model>] [--effort <level>] [--orchestrator] [--account <label>] \
   [--exclusive-input] [--task <label>] [--new-window|--split] \
   [--memory-mib <MiB>] [--compact-window <tokens>] <path/to/briefing.md> [worker_name]
@@ -107,6 +108,23 @@ address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
 These limits apply to all CLIs, including split panes. Existing
 or manually registered panes keep their original limits.
+
+#### Local Qwen offload
+
+When the user asks for local inference or wants to conserve cloud quota, use
+`formation spawn --cli qwen brief.md helper` for bounded file edits, log
+summaries and offline tests. The optional `formation-qwen` adapter on PATH
+must support `--check <absolute-briefing>` and `<absolute-briefing>`. Formation
+checks readiness before creating a pane, then launches it from the caller's
+directory after registering the worker.
+
+Choose a dedicated worktree without secrets. The adapter handles reports,
+completion and follow-ups. Use `formation msg helper "…"`, read
+`formation inbox` and finish with `formation reap helper`. Check the files
+and rerun acceptance tests before committing. The worker uses its own model
+and workspace sandbox. Omit `--host`, `--account`, `--model`, `--effort`,
+`--compact-window`, `--orchestrator`, `--exclusive-input` and `--bypass-sandbox`.
+It has no direct mailbox, Memory MCP or other agent tools.
 
 #### Choosing a compact window
 
@@ -1142,7 +1160,7 @@ convention holds from the first turn (e.g. "child tasks go to subagents;
 
 ## Anti-patterns
 
-- Spawning a worker for a task that finishes in <10 minutes.
+- Spawning a worker for a task under 10 minutes without a local offload request.
 - Briefings that say "figure it out" — specify the success criteria.
 - Pasting any credential value into a message. See the discipline section.
 - Workers writing to Memory MCP without the `formation/<id>/` prefix.

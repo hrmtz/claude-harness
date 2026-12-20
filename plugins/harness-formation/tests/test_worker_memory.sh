@@ -48,6 +48,14 @@ SH
 printf '#!/bin/bash\nexit 99\n' >"$work/grok"
 chmod +x "$work/guard" "$work/systemd-run" "$work/grok"
 cp "$work/grok" "$work/agy"
+cat >"$work/formation-qwen" <<'SH'
+#!/bin/bash
+[[ "$1" == --check && -f "$2" ]] || exit 1
+exit "${QWEN_CHECK_RC:-0}"
+SH
+chmod +x "$work/formation-qwen"
+printf '#!/bin/bash\n[[ "$1" == list-panes ]] || exit 1\necho "0|taken|taken"\n' >"$work/tmux"
+chmod +x "$work/tmux"
 resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
@@ -59,7 +67,7 @@ tmux() {
   case "$1" in
     new-window|split-window) touch "$work/pane-created"; echo '%99' ;;
     send-keys)
-      if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* ]]; then
+      if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* || "$4" == *'/formation-qwen '* ]]; then
         registry_get fixture | jq -e --arg cli "$cli" '.cli == $cli' >/dev/null || return 1
         case "${failed_launch:-}" in
           fail) return 1 ;;
@@ -200,6 +208,40 @@ grep -Fq 'window=1000000 tokens (source=--compact-window)' "$work/err"
 grep -Fq '90%' "$work/err"
 registry_remove fixture
 
+# Qwen receives the briefing path in the launch directory, after registration.
+qwen_brief="$work/user's brief; false.md"
+cp "$work/brief.md" "$qwen_brief"
+mailbox_append previous fixture stale >/dev/null
+cmd_spawn --cli qwen --memory-mib 256 "$qwen_brief" fixture
+(cd "$work" && EXPECTED_MIB=256 bash "$work/launch")
+[[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
+printf '%s\0' "$work/formation-qwen" "$qwen_brief" | cmp - "$work/argv"
+registry_get fixture | jq -e '.cli == "qwen" and .model_family == "qwen" and
+  .session_name == "qwen-fixture" and .exclusive_input == false' >/dev/null
+[[ -z "$(mailbox_read fixture pane-99)" ]]
+mailbox_append fixture-lead fixture followup >/dev/null
+[[ "$(mailbox_read fixture pane-99 | jq -r .body)" == followup ]]
+registry_remove fixture
+rm "$work/pane-created"
+for name in taken pane-99 ../outside; do
+  rc=0
+  (cmd_spawn --cli qwen "$qwen_brief" "$name") 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+done
+for flag in --bypass-sandbox --exclusive-input --orchestrator '--model fake' '--effort low' '--compact-window 250000'; do
+  read -r -a options <<<"$flag"
+  rc=0
+  (cmd_spawn --cli qwen "${options[@]}" "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == 2 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+done
+rc=0
+(QWEN_CHECK_RC=75 cmd_spawn --cli qwen "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+[[ "$rc" == 75 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+rc=0
+(PATH="$work/missing" cmd_spawn --cli qwen "$qwen_brief" fixture) 2>"$work/err" || rc=$?
+[[ "$rc" == 2 && ! -e "$work/pane-created" && ! -s "$REGISTRY" ]]
+grep -q 'formation-qwen adapter' "$work/err"
+
 # Without --compact-window even a broken managed layer must not affect launch.
 mkdir -p "$work/etc/grok"
 printf '[broken\n' >"$work/etc/grok/requirements.toml"
@@ -308,7 +350,7 @@ done
 # An inherited lower soft limit must survive as a hard ceiling too.
 (ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
 rm "$work/preflight" "$work/launch"
-for cli in grok agy; do
+for cli in grok agy qwen; do
   for failed_launch in fail replaced; do
     rc=0
     (cmd_spawn --cli "$cli" "$work/brief.md" fixture) 2>"$work/err" || rc=$?
