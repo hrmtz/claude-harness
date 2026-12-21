@@ -582,7 +582,7 @@ def tmux_mutates_default(args):
 
 def tmux_inert_segment(words):
     tool, *args = words
-    if tool in {"grep", "cat", "head", "tail", "wc"}:
+    if tool in {"grep", "cat", "head", "tail", "wc"} or tool == "cd":
         return True
     if tool == "rg":
         return not any(arg.partition("=")[0] == "--pre" for arg in args)
@@ -596,18 +596,32 @@ def tmux_inert_segment(words):
     if tool == "less":
         return not any(arg.startswith(("+", "-o", "-O", "--log")) for arg in args)
     if tool == "formation" and args:
-        return args[0] in {"msg", "report", "ask", "done", "verdict", "resolve", "review-request"}
+        return args[0] in {"ack", "msg", "report", "ask", "done", "verdict", "resolve", "review-request"}
     if tool == "gh" and len(args) >= 2 and args[0] in {"pr", "issue"} and args[1] in {"comment", "create"}:
+        # Title/body text only. -bVALUE / -tVALUE are the attached short forms.
+        text_flags = {"--body", "--title", "-b", "-t"}
         mentions = [i for i, arg in enumerate(args) if "TMUX_TMPDIR" in arg]
         return bool(mentions) and all(
-            args[i - 1] in {"--body", "--title"} or args[i].startswith(("--body=", "--title="))
+            args[i].startswith(("--body=", "--title="))
+            or (len(args[i]) > 2 and args[i][:2] in {"-b", "-t"})
+            or (i > 0 and args[i - 1] in text_flags)
             for i in mentions
         )
     return False
 
 
+def tmux_fd_dup(tokens, index):
+    # >&N and >&- copy or close an fd. >&file still opens a file.
+    target = tokens[index + 1] if index + 1 < len(tokens) else ""
+    return re.fullmatch(r"\d+|-", target) is not None
+
+
 def tmux_inert(tokens):
-    if any(word in {"(", ")", "{", "}", ">", ">>", ">&", "&>"} for word in tokens):
+    if any(
+        word in {"(", ")", "{", "}", ">", ">>", "&>"}
+        or word == ">&" and not tmux_fd_dup(tokens, index)
+        for index, word in enumerate(tokens)
+    ):
         return False
     start = 0
     while start < len(tokens):
