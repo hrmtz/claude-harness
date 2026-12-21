@@ -220,6 +220,19 @@ class TmuxIsolation(unittest.TestCase):
             'formation msg w "TMUX_TMPDIR" >&１',
             'formation msg w "TMUX_TMPDIR" >&١',
             'cd /tmp >&１ && formation msg w "TMUX_TMPDIR"',
+            'formation msg w "TMUX_TMPDIR" >&1',
+            'cd /tmp >&1 && formation msg w "TMUX_TMPDIR"',
+            'gh pr create --head 0<<<x -bTMUX_TMPDIR',
+            'gh pr create -H 0<<<x -bTMUX_TMPDIR',
+            'gh pr comment 1 --body-file 0<<<x -bTMUX_TMPDIR',
+            'gh pr comment 1 -F 0<<<x -bTMUX_TMPDIR',
+            'gh pr create --head 3<<<x -b "TMUX_TMPDIR"',
+            'gh pr create --head <<EOF -bTMUX_TMPDIR\nhi\nEOF',
+            'gh pr create -H <<EOF -bTMUX_TMPDIR\nhi\nEOF',
+            'gh pr create --head 0<<EOF -bTMUX_TMPDIR\nhi\nEOF',
+            'gh pr comment 1 --body-file 0<<EOF -bTMUX_TMPDIR\nhi\nEOF',
+            'gh pr comment 1 -F 0<<EOF -bTMUX_TMPDIR\nhi\nEOF',
+            'gh pr create -dH <<EOF -bTMUX_TMPDIR\nhi\nEOF',
         ):
             with self.subTest(command=command):
                 self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
