@@ -714,6 +714,17 @@ def tmux_fd_dup(tokens, index):
     return re.fullmatch(r"[0-9]+|-", target) is not None
 
 
+# #440: shlex cannot prove segment boundaries across comments or Bash dollar quotes.
+tmux_simple_syntax = re.compile(r"""
+    (?:
+        [\w \t\n./:=+,%@!?*~|&;<>-]
+      | \0stdin[0-9]+\0
+      | '[^']*'
+      | "(?:[^"\\$`]|\\.|\$(?=\w))*"
+    )*
+""", re.VERBOSE)
+
+
 def tmux_inert(tokens, stdin_data=False):
     if any(
         word in {"(", ")", "{", "}", ">", ">>", "&>"}
@@ -748,8 +759,8 @@ def tmux_cleared(words, cleared):
 def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
     if depth > MAX_DEPTH:
         raise ValueError("shell nesting exceeds classifier depth")
-    executable, data, programs = without_heredoc_data(source, mark_programs=True)
-    executable = executable.replace("\\\n", "")
+    shell, data, programs = without_heredoc_data(source, mark_programs=True)
+    executable = shell.replace("\\\n", "")
     # Leave each substitution in its original shell scope and assignment.
     # A NUL cannot occur in a Bash command argument.
     parts, bodies, pos = [], [], 0
@@ -760,10 +771,13 @@ def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
     parts.append(executable[pos:])
     executable = re.sub(r"\$\{(\w+)\}", r"$\1", "".join(parts))
     # An escaped semicolon separates tmux subcommands in the same invocation.
-    tokens = tokenize(re.sub(r"""\\;|(['"]);\1""", "'\0;'", executable))
+    token_source = re.sub(r"""\\;|(['"]);\1""", "'\0;'", executable)
+    tokens = tokenize(token_source)
     # Only inert readers may treat stdin as data. Unbound programs expand in the sender.
     marked = executable.count("\0stdin")
-    if not depth and not bodies and marked == len(programs) and tmux_inert(tokens, bool(data)):
+    if (not depth and not bodies and marked == len(programs)
+            and token_source == shell and tmux_simple_syntax.fullmatch(shell)
+            and tmux_inert(tokens, bool(data))):
         return False
     stack = []
     stdin_env = {}
