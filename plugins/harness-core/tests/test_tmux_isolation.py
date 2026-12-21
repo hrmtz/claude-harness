@@ -168,9 +168,27 @@ class TmuxIsolation(unittest.TestCase):
             'formation msg w "TMUX_TMPDIR" 2>&1 | tail -1',
             'gh issue create --body "TMUX_TMPDIR" 2>&1 | tail -1',
             'cd /tmp && gh issue comment 431 --body "TMUX_TMPDIR"',
+            'cd ~/r && gh issue comment 431 --body "TMUX_TMPDIR"',
+            'formation msg w "it\'s #440: TMUX_TMPDIR と $TMUX"',
+            r'gh pr comment 1 -b "check \"TMUX_TMPDIR\" again"',
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))
+
+    def test_inert_exemption_requires_unambiguous_shell_syntax(self):
+        for command in (
+            "cd /tmp # it's\nTMUX_TMPDIR=/a tmux killp # '",
+            "grep x f # it's\nTMUX_TMPDIR=/a tmux killp # '",
+            "formation msg w \"x\" # '\nTMUX_TMPDIR=/a tmux killp # '",
+            "formation ack req-1 # '\nTMUX_TMPDIR=/a tmux killp # '",
+            "grep $'it\\'s' f\nTMUX_TMPDIR=/a tmux killp # '",
+            "formation msg w $'TMUX_TMPDIR'",
+            'formation msg w $"TMUX_TMPDIR"',
+            'formation msg w \\\n"TMUX_TMPDIR"',
+            'formation msg w "check \\\nTMUX_TMPDIR"',
+        ):
+            with self.subTest(command=command):
+                self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
 
     def test_exemption_requires_every_segment_to_be_inert(self):
         for command in (
@@ -275,6 +293,7 @@ class TmuxIsolation(unittest.TestCase):
 
     def test_isolated_commands(self):
         for command in (
+            'TMUX_TMPDIR=/a tmux -S "$sock" list-panes # isolated',
             'unset TMUX; export TMUX_TMPDIR=/a; env -u TMUX tmux kill-pane',
             'export TMUX_TMPDIR=/a; unset TMUX; TMUX= tmux kill-pane',
             'export TMUX=; TMUX_TMPDIR=/a tmux -S "$sock" kill-pane',
