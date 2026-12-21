@@ -166,6 +166,7 @@ class TmuxIsolation(unittest.TestCase):
             'gh pr comment 1 -bTMUX_TMPDIR',
             'gh pr create --draft -b "TMUX_TMPDIR"',
             'formation msg w "TMUX_TMPDIR" 2>&1 | tail -1',
+            'gh issue create --body "TMUX_TMPDIR" 2>&1 | tail -1',
             'cd /tmp && gh issue comment 431 --body "TMUX_TMPDIR"',
         ):
             with self.subTest(command=command):
@@ -204,6 +205,21 @@ class TmuxIsolation(unittest.TestCase):
             'gh pr create --head -b TMUX_TMPDIR',
             'gh pr comment 1 --body-file -bTMUX_TMPDIR',
             'gh pr create -- -bTMUX_TMPDIR',
+            'gh pr create -dH -bTMUX_TMPDIR',
+            'gh pr comment 1 -wF -bTMUX_TMPDIR',
+            'gh pr comment 1 -eF -bTMUX_TMPDIR',
+            'gh pr create -dH -b "TMUX_TMPDIR"',
+            'gh pr create --head 2>&1 -bTMUX_TMPDIR',
+            'gh pr create -H 2>&1 -bTMUX_TMPDIR',
+            'gh pr comment 1 --body-file 2>&1 -bTMUX_TMPDIR',
+            'gh pr comment 1 -F 2>&1 -bTMUX_TMPDIR',
+            'gh pr create --head 2>&1 --body=TMUX_TMPDIR',
+            'gh pr comment 1 --body-file 2>&1 --body TMUX_TMPDIR',
+            'gh pr create --head </dev/null -bTMUX_TMPDIR',
+            'gh pr comment 1 --body-file <<<x -bTMUX_TMPDIR',
+            'formation msg w "TMUX_TMPDIR" >&１',
+            'formation msg w "TMUX_TMPDIR" >&١',
+            'cd /tmp >&１ && formation msg w "TMUX_TMPDIR"',
         ):
             with self.subTest(command=command):
                 self.assertIn("TMUX_TMPDIR", self.decision(command) or "")

@@ -602,20 +602,88 @@ def tmux_inert_segment(words):
     return False
 
 
+# Short options for gh pr|issue create|comment. Value letters take the rest
+# of the cluster or the next argv. Boolean letters do not. b/t values are text.
+_GH_BOOL = {
+    ("pr", "create"): set("dfw"),
+    ("pr", "comment"): set("ew"),
+    ("issue", "create"): set("w"),
+    ("issue", "comment"): set("ew"),
+}
+_GH_VALUE = {
+    ("pr", "create"): set("aBbFHlmprTtR"),
+    ("pr", "comment"): set("bFR"),
+    ("issue", "create"): set("abFlmpTtR"),
+    ("issue", "comment"): set("bFR"),
+}
+_GH_LONG_BOOL = {
+    ("pr", "create"): {
+        "--draft", "--fill", "--fill-first", "--fill-verbose",
+        "--no-maintainer-edit", "--web",
+    },
+    ("pr", "comment"): {"--edit-last", "--editor", "--web"},
+    ("issue", "create"): {"--web"},
+    ("issue", "comment"): {"--edit-last", "--editor", "--web"},
+}
+_REDIR_OPS = {">", ">>", "<", "<<", "<<<", ">&", "&>", "<&"}
+
+
+def _redir_span(args, index):
+    # Bash strips this before argv. A digit prefix is only an fd when it is ASCII.
+    if index >= len(args):
+        return 0
+    arg = args[index]
+    if arg in _REDIR_OPS:
+        return 2 if index + 1 < len(args) else 1
+    if (re.fullmatch(r"[0-9]+", arg) and index + 1 < len(args)
+            and args[index + 1] in {">", ">>", ">&", "<", "<<", "<&"}):
+        return 3 if index + 2 < len(args) else 2
+    return 0
+
+
+def _gh_short(args, index, bools, values):
+    # None: clustered or unknown short option, caller must not allow.
+    body = args[index][1:]
+    pos = 0
+    while pos < len(body):
+        flag = body[pos]
+        if flag in bools and flag not in values:
+            pos += 1
+            continue
+        if flag not in values:
+            return None
+        attached = body[pos + 1:]
+        if attached:
+            return (index + 1, {index}) if flag in "bt" else (index + 1, set())
+        nxt = index + 1
+        if _redir_span(args, nxt):
+            return None
+        if nxt >= len(args):
+            return index + 1, set()
+        if flag in "bt":
+            return index + 2, {nxt}
+        return index + 2, set()
+    return index + 1, set()
+
+
 def gh_text_mentions(args):
-    # Title/body only when -b/-t/--body/--title is in flag position.
-    # Every other option consumes its value, so --head -bNAME is a head
-    # and --body-file -bNAME is a file. Unknown flags consume one argument.
+    # Title/body only in flag position. A bundled short option, or a
+    # value-taking flag whose next token is a redirection, is not allowlisted.
     mentions = [i for i, arg in enumerate(args) if "TMUX_TMPDIR" in arg]
-    if not mentions:
+    if not mentions or len(args) < 2:
         return False
-    boolean = {
-        "-d", "--draft", "-f", "--fill", "--fill-first", "--fill-verbose",
-        "--no-maintainer-edit", "-w", "--web", "--edit-last", "-e", "--editor",
-    }
+    key = (args[0], args[1])
+    bools, values = _GH_BOOL.get(key), _GH_VALUE.get(key)
+    if bools is None:
+        return False
+    longs = _GH_LONG_BOOL[key]
     text = set()
     index = 2
     while index < len(args):
+        span = _redir_span(args, index)
+        if span:
+            index += span
+            continue
         arg = args[index]
         if arg == "--":
             break
@@ -623,29 +691,36 @@ def gh_text_mentions(args):
             text.add(index)
             index += 1
             continue
-        if arg in {"-b", "-t", "--body", "--title"}:
-            if index + 1 < len(args):
-                text.add(index + 1)
-            index += 2
-            continue
-        if len(arg) > 2 and arg[:2] in {"-b", "-t"} and not arg.startswith("--"):
-            text.add(index)
+        if arg in longs:
             index += 1
             continue
-        if arg in boolean or not arg.startswith("-"):
-            index += 1
+        if arg in {"--body", "--title"} or arg.startswith("--"):
+            if arg.startswith("--") and "=" in arg:
+                index += 1
+                continue
+            nxt = index + 1
+            if _redir_span(args, nxt):
+                return False
+            if arg in {"--body", "--title"} and nxt < len(args):
+                text.add(nxt)
+            index += 2 if nxt < len(args) else 1
             continue
-        if arg.startswith("--"):
-            index += 1 if "=" in arg else 2
+        if arg.startswith("-"):
+            stepped = _gh_short(args, index, bools, values)
+            if stepped is None:
+                return False
+            index, extra = stepped
+            text.update(extra)
             continue
-        index += 1 if len(arg) > 2 else 2
+        index += 1
     return all(i in text for i in mentions)
 
 
 def tmux_fd_dup(tokens, index):
     # >&N and >&- copy or close an fd. >&file still opens a file.
+    # Bash only treats ASCII digits as fds; Unicode digits name a file.
     target = tokens[index + 1] if index + 1 < len(tokens) else ""
-    return re.fullmatch(r"\d+|-", target) is not None
+    return re.fullmatch(r"[0-9]+|-", target) is not None
 
 
 def tmux_inert(tokens):
