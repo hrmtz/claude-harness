@@ -598,16 +598,48 @@ def tmux_inert_segment(words):
     if tool == "formation" and args:
         return args[0] in {"ack", "msg", "report", "ask", "done", "verdict", "resolve", "review-request"}
     if tool == "gh" and len(args) >= 2 and args[0] in {"pr", "issue"} and args[1] in {"comment", "create"}:
-        # Title/body text only. -bVALUE / -tVALUE are the attached short forms.
-        text_flags = {"--body", "--title", "-b", "-t"}
-        mentions = [i for i, arg in enumerate(args) if "TMUX_TMPDIR" in arg]
-        return bool(mentions) and all(
-            args[i].startswith(("--body=", "--title="))
-            or (len(args[i]) > 2 and args[i][:2] in {"-b", "-t"})
-            or (i > 0 and args[i - 1] in text_flags)
-            for i in mentions
-        )
+        return gh_text_mentions(args)
     return False
+
+
+def gh_text_mentions(args):
+    # Title/body only when -b/-t/--body/--title is in flag position.
+    # Every other option consumes its value, so --head -bNAME is a head
+    # and --body-file -bNAME is a file. Unknown flags consume one argument.
+    mentions = [i for i, arg in enumerate(args) if "TMUX_TMPDIR" in arg]
+    if not mentions:
+        return False
+    boolean = {
+        "-d", "--draft", "-f", "--fill", "--fill-first", "--fill-verbose",
+        "--no-maintainer-edit", "-w", "--web", "--edit-last", "-e", "--editor",
+    }
+    text = set()
+    index = 2
+    while index < len(args):
+        arg = args[index]
+        if arg == "--":
+            break
+        if arg.startswith(("--body=", "--title=")):
+            text.add(index)
+            index += 1
+            continue
+        if arg in {"-b", "-t", "--body", "--title"}:
+            if index + 1 < len(args):
+                text.add(index + 1)
+            index += 2
+            continue
+        if len(arg) > 2 and arg[:2] in {"-b", "-t"} and not arg.startswith("--"):
+            text.add(index)
+            index += 1
+            continue
+        if arg in boolean or not arg.startswith("-"):
+            index += 1
+            continue
+        if arg.startswith("--"):
+            index += 1 if "=" in arg else 2
+            continue
+        index += 1 if len(arg) > 2 else 2
+    return all(i in text for i in mentions)
 
 
 def tmux_fd_dup(tokens, index):

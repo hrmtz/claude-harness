@@ -164,6 +164,7 @@ class TmuxIsolation(unittest.TestCase):
             'formation ack req-1 "TMUX_TMPDIR"',
             'gh issue create -t "x" -b "TMUX_TMPDIR"',
             'gh pr comment 1 -bTMUX_TMPDIR',
+            'gh pr create --draft -b "TMUX_TMPDIR"',
             'formation msg w "TMUX_TMPDIR" 2>&1 | tail -1',
             'cd /tmp && gh issue comment 431 --body "TMUX_TMPDIR"',
         ):
@@ -198,6 +199,11 @@ class TmuxIsolation(unittest.TestCase):
             'formation msg w "TMUX_TMPDIR" 2>&1 | sh',
             'cd "$(TMUX_TMPDIR+=/a tmux killp)" && gh pr comment 1 -b x',
             'gh pr create -H TMUX_TMPDIR -b x',
+            'gh pr create --head -bTMUX_TMPDIR',
+            'gh pr create -H -bTMUX_TMPDIR',
+            'gh pr create --head -b TMUX_TMPDIR',
+            'gh pr comment 1 --body-file -bTMUX_TMPDIR',
+            'gh pr create -- -bTMUX_TMPDIR',
         ):
             with self.subTest(command=command):
                 self.assertIn("TMUX_TMPDIR", self.decision(command) or "")
