@@ -22,6 +22,9 @@ VALUE = "aB2" * 12  # never a real credential
 TEXT = "SERVICE_" + "TOKEN=" + VALUE
 CALL = "toolu_fixture"
 BOTH = ("credential_value_scrub.sh", "credential_scrub.sh")
+# Every pass or follow-up a hook leaves running names this hooks directory in its
+# argv, while the hook's own process has exited by the time hook() returns.
+DETACHED = str(HOOKS).replace(".", "[.]") + "/"
 
 
 def rows(call=CALL, text=TEXT):
@@ -37,6 +40,7 @@ class DeferredScrubTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(self.settle)  # cleanups run last-in first-out
         self.home = Path(tmp.name)
         self.path = self.home / "sess.jsonl"
         self.state = self.home / ".claude/state/credential_scrub"
@@ -59,6 +63,21 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertNotIn(VALUE, result.stdout + result.stderr)
         return result.stdout
 
+    def settle(self):
+        """Wait for the processes the hooks detached: they write under HOME after the
+        hook returns, so removing HOME or the incident log under them races (#477)."""
+        for _ in range(600):
+            found = subprocess.run(["pgrep", "-f", DETACHED], stdout=subprocess.DEVNULL)
+            if found.returncode == 1:
+                return
+            self.assertEqual(found.returncode, 0, "pgrep failed")
+            time.sleep(0.05)
+        self.fail("a detached scrub pass is still running")
+
+    def forget_incidents(self):
+        self.settle()
+        (self.state / "incidents.log").unlink(missing_ok=True)
+
     def incidents(self):
         log = self.state / "incidents.log"
         for _ in range(200):
@@ -70,7 +89,7 @@ class DeferredScrubTest(unittest.TestCase):
     def test_result_written_after_the_hook_is_redacted(self):
         for name in BOTH:
             with self.subTest(name=name):
-                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.forget_incidents()
                 use, result = rows()
                 # An earlier echo alone must not count as a finished redaction.
                 self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + use)
@@ -116,7 +135,7 @@ class DeferredScrubTest(unittest.TestCase):
         cut = row.index(VALUE) + 18
         for name in BOTH:
             with self.subTest(name=name):
-                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.forget_incidents()
                 self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + row[:cut])
                 with self.path.open("a") as writer:
                     self.assertIn("background pass", self.hook(name))
@@ -158,7 +177,7 @@ class DeferredScrubTest(unittest.TestCase):
         long.parent.mkdir(parents=True)
         for self.path in (self.path, long):
             with self.subTest(path=len(str(self.path))):
-                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.forget_incidents()
                 self.fail_deferred_pass()
                 self.assertIn("FAILED", self.hook("credential_value_scrub.sh", "clean"))
                 self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
@@ -173,7 +192,7 @@ class DeferredScrubTest(unittest.TestCase):
         for name in BOTH:
             for own, expected in (("stored elsewhere", "unconfirmed"), (TEXT, "yes")):
                 with self.subTest(name=name, expected=expected):
-                    (self.state / "incidents.log").unlink(missing_ok=True)
+                    self.forget_incidents()
                     # A real call id is never reused with another outcome.
                     shutil.rmtree(self.state / "deferred", ignore_errors=True)
                     self.path.write_text(rows()[0])
@@ -200,7 +219,7 @@ class DeferredScrubTest(unittest.TestCase):
         for name in BOTH:
             for note in notes:
                 with self.subTest(name=name, note=note[:20]):
-                    (self.state / "incidents.log").unlink(missing_ok=True)
+                    self.forget_incidents()
                     use, result = rows(text=note)
                     self.path.write_text(use)
                     self.hook(name)
