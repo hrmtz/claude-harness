@@ -1497,14 +1497,27 @@ VIOLATION_MSGS=""
 # ので安全 (`echo $(cat .env)` は $( 除外で依然 block)。 read verb (cat/grep/
 # python -c ...) や chained read (`ls .env && cat .env`) は依然 block (= 安全側)。
 META_ALLOW=0
+# Allowed raw shape (#487): ONE line of printable text (tab allowed) with no parenthesis
+# or brace. grep matches per line, so a newline (or \r, line continuation, heredoc) would
+# let one harmless line allow the rest; the -m/--body scrub can swallow a newline or $(
+# from SCRUBBED/DEOBF; `(`, `{` run or build words the checks cannot see (`<(cat f)`,
+# `{-exec,cat}`). An escaped option (`-ex\ec`) fails the find allowlist below.
+_META_RAW_SHAPE='^([^[:cntrl:](){}]|'$'\t'')*$'
 if guard_match "$DEOBF" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)' \
    && ! guard_match "$DEOBF" '[|;&`]|\$\(|-exec' \
    && ! guard_match "$CMD" '[|;&`]|\$\(|-exec' \
-   && [[ "$CMD" =~ ^([^[:cntrl:]]|$'\t')*$ ]]; then
-    # Allowed shape (#487): the raw command is ONE line of printable text. grep matches
-    # per line, so a newline (or \r, line continuation, heredoc) would let one harmless
-    # line allow the rest; raw CMD because the -m/--body scrub can swallow a newline or $(.
+   && [[ "$CMD" =~ $_META_RAW_SHAPE ]]; then
     META_ALLOW=1
+fi
+# find: every option must be a metadata predicate (-files0-from, -fprint, -ok … read or write).
+if [ "$META_ALLOW" -eq 1 ] && guard_match "$DEOBF" '(^|[[:space:]])find([[:space:]]|$)'; then
+    read -ra _meta_toks <<< "$DEOBF"
+    for _tok in "${_meta_toks[@]}"; do
+        case "$_tok" in
+            -name|-iname|-path|-ipath|-type|-maxdepth|-mindepth|-print|-print0|-newer|-mtime|-mmin|-size|-perm|-user|-group|-empty|-prune|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;
+            -*) META_ALLOW=0 ;;
+        esac
+    done
 fi
 
 # template-file allow (FP regression from the #36 basename pattern, issue #47):

@@ -329,6 +329,17 @@ class MultiLineAllow(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(bash(command), "deny")
 
+    def test_one_line_shapes_outside_the_allowlist_are_denied(self):
+        for command in (
+            f"find . -name {CRED_NAME} -ex\\ec cat {{}} +",
+            f"find . -name {CRED_NAME} {{-exec,cat}} {{}} +",
+            f"find . -name {CRED_NAME} -execdir cat {{}} +",
+            f"find -files0-from {CRED_NAME}",
+            f"find . -name {CRED_NAME} -ok cat {{}} ;",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "deny")
+
     def test_single_line_allows_still_pass(self):
         for command in (
             f"ls {CRED_NAME}",
@@ -337,6 +348,8 @@ class MultiLineAllow(unittest.TestCase):
             f"cat {CRED_NAME}.example",
             f"cat {CRED_NAME}.example\nls",
             f"ls\t{CRED_NAME}",
+            f"find . -name {CRED_NAME} -type f",
+            f"find . -maxdepth 2 -name {CRED_NAME} -mtime -7 -print",
             f"echo 読み込み {CRED_NAME}",
             # ordinary multi-line commands with no credential reference
             "cd /tmp\nls",
@@ -383,6 +396,9 @@ class SymlinkAlias(unittest.TestCase):
         self.assertEqual(bash(f"ls -l {self.alias}\ncat {self.alias}"), "deny")
         # the -m/--body scrub must not hide a newline from the allow
         self.assertEqual(bash(f"echo '-m \"'\ncat {self.alias} #\""), "deny")
+        # process substitution runs a reader inside an allowed verb
+        self.assertEqual(bash(f"ls <(cat {self.alias} >/dev/stderr)"), "deny")
+        self.assertEqual(bash(f"echo x >(cat {self.alias} >/dev/stderr)"), "deny")
 
     def test_bash_through_symlink_is_denied(self):
         self.assertEqual(bash(f"cat {self.alias}"), "deny")
