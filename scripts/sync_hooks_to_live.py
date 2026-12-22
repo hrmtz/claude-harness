@@ -12,7 +12,7 @@ plugin (SoT) -> live ~/.claude/:
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
 """
-import json, os, glob, subprocess, sys, shutil, datetime, shlex, tempfile
+import json, os, glob, subprocess, sys, shutil, datetime, shlex, tempfile, re
 
 HOME = os.path.expanduser("~")
 LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
@@ -147,9 +147,10 @@ def is_harness_command(command, plugin_commands):
         words = words[words.index("||") + 1:]
     args = iter(words)
     target = next(args, "")
-    if target in ("exec", "{"):
+    while target in ("exec", "{", "env", "/usr/bin/env", "/bin/env") or re.match(r"[A-Za-z_]\w*=", target):
         target = next(args, "")
-    if os.path.basename(target) in ("bash", "sh", "python", "python3"):
+    runner = os.path.basename(target)
+    if runner in ("bash", "sh", "python", "python3", "node") or re.fullmatch(r"python3\.\d+", runner):
         target = next((arg for arg in args if not arg.startswith("-")), "")
     target = target.removesuffix(";")
     prefix, _, rest = target.partition("/")
@@ -157,7 +158,8 @@ def is_harness_command(command, plugin_commands):
         target = f"{HOME}/{rest}"
     path = os.path.normpath(target)
     if not os.path.isabs(path):
-        return path.startswith((".claude/hooks/", "plugins/harness-"))
+        # Only the reserved live prefix is independent of the hook's working directory.
+        return path.startswith(".claude/hooks/")
     # A retired link can point outside the managed directory, even through a directory alias.
     hooks = os.path.realpath(LIVE_HOOKS) + "/"
     parent = os.path.realpath(os.path.dirname(target)) + "/"

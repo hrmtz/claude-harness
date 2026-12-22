@@ -3,7 +3,9 @@
 
 ORPHAN hooks are live but absent from every plugin. DORMANT hooks are declared
 by a plugin but absent from live wiring. DUPLICATE hooks repeat a harness
-target in one event beyond its declared matchers. Any drift exits 1.
+target in one event beyond its declared matchers. Relative script paths
+outside .claude/hooks/ are unresolved because the hook's working directory
+is unknown. Any drift exits 1.
 Unreadable or malformed inputs exit 2 so a cron observer can distinguish a
 broken check from a confirmed mismatch.
 """
@@ -65,23 +67,33 @@ def hook_entries(hooks: Any) -> Iterator[tuple[str, str, str, str | None]]:
                 yield event, matcher or "", command, match.group(1) if match else None
 
 
-def script_target(command: str, name: str | None) -> str | None:
+def script_target(command: str) -> str | None:
     """Group aliases by path without conflating unrelated scripts with the same name."""
     try:
         words = shlex.split(command)
     except ValueError:
         return None
-    if words[:1] == ["exec"]:
-        words = words[1:]
-    if not words:
-        return None
-    if os.path.basename(words[0]) in ("bash", "sh", "python", "python3"):
-        path = next((arg for arg in words[1:] if not arg.startswith("-")), "")
-    elif name and words[0] == "test":
-        # Dispatcher fallbacks carry the script after the initial executable probe.
-        path = next((w for w in words if w.removesuffix(";").endswith("/" + name)), "")
-    else:
-        path = words[0]
+    if words[:1] == ["test"] and "||" in words:
+        words = words[words.index("||") + 1:]
+    args = iter(words)
+    path = next(args, "")
+    while path in ("exec", "{", "env", "/usr/bin/env", "/bin/env") or re.match(r"[A-Za-z_]\w*=", path):
+        path = next(args, "")
+    runner = os.path.basename(path)
+    if re.fullmatch(r"python3\.\d+", runner):
+        runner = "python3"
+    # Inline code, stdin and named modules have no script operand.
+    no_script = {"bash": "cs", "sh": "cs", "python": "cm", "python3": "cm", "node": "ep"}.get(runner)
+    if no_script:
+        for path in args:
+            if not path.startswith("-"):
+                break
+            if path in ("-", "--eval", "--print") or re.match(rf"-[A-Za-z]*[{no_script}]", path):
+                return None
+        else:
+            return None
+    elif "/" not in path:
+        return None  # A bare executable is looked up on PATH.
     path = path.removesuffix(";")
     prefix, _, rest = path.partition("/")
     if prefix in ("~", "$HOME", "${HOME}"):
@@ -90,7 +102,7 @@ def script_target(command: str, name: str | None) -> str | None:
         path = str(Path.home() / os.path.normpath(path))
     if os.path.isabs(path):
         return os.path.realpath(path)
-    return path if "/" in path else None
+    return path
 
 
 def read_json(path: Path) -> Any:
@@ -107,21 +119,26 @@ def compare(
     set[tuple[str, str]],
     set[tuple[str, str]],
     set[tuple[str, str, int]],
+    Counter[str],
 ]:
     live_payload = read_json(live_path)
     if not isinstance(live_payload, dict):
         raise ValueError("live settings must be an object")
     live: Counter[tuple[str, str]] = Counter()
     unresolved = set()
+    relative_paths: Counter[str] = Counter()
     targets = defaultdict(list)
     for event, matcher, command, name in hook_entries(live_payload.get("hooks", {})):
+        target = script_target(command)
         if "${CLAUDE_PLUGIN_ROOT}" in command:
             unresolved.add((event, name or "<unknown>"))
+        elif target and not os.path.isabs(target):
+            relative_paths[event] += 1
+            continue
         elif command and not name and unchecked is not None:
             unchecked[event] += 1  # Arguments can contain secrets.
         if name:
             live[event, name] += 1
-        target = script_target(command, name)
         if target:
             targets[event, target].append(matcher)
 
@@ -142,7 +159,7 @@ def compare(
             if name:
                 plugin[event, name] += 1
                 declared[event, name].add(matcher)
-                target = script_target(command, name)
+                target = script_target(command)
                 if not target:
                     continue
                 # A checked settings file can be a snapshot outside the live directory.
@@ -163,7 +180,7 @@ def compare(
             duplicates.add((event, label, len(matchers)))
     orphan = live.keys() - plugin.keys() - ALLOW_LIVE_ONLY
     dormant = plugin.keys() - live.keys()
-    return live, plugin, orphan, dormant, unresolved, duplicates
+    return live, plugin, orphan, dormant, unresolved, duplicates, relative_paths
 
 
 def parser() -> argparse.ArgumentParser:
@@ -177,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     unchecked: Counter[str] = Counter()
     try:
-        live, plugin, orphan, dormant, unresolved, duplicates = compare(
+        live, plugin, orphan, dormant, unresolved, duplicates, relative_paths = compare(
             args.live.expanduser().resolve(),
             args.plugins.expanduser().resolve(),
             unchecked=unchecked,
@@ -207,7 +224,11 @@ def main(argv: list[str] | None = None) -> int:
         print("\nUNRESOLVED_PLUGIN_ROOT (invalid outside plugin expansion context):")
         for event, name in sorted(unresolved):
             print(f"  [{event}] {name}")
-    if orphan or dormant or duplicates or unresolved:
+    if relative_paths:
+        print("\nUNRESOLVED (relative path):")
+        for event, count in sorted(relative_paths.items()):
+            print(f"  [{event}] {count}")
+    if orphan or dormant or duplicates or unresolved or relative_paths:
         return 1
     print("\nIN SYNC ✓ (recognized live wiring == plugin union, modulo allowlisted live-only)")
     return 0

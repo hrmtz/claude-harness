@@ -213,9 +213,11 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
             prompt = {"type": "prompt", "prompt": "Check this action"}
             watcher = {"type": "command", "command": f'watcher --shell bash "{live}/hooks/data"'}
+            inline = {"type": "command", "command": 'bash -lc "echo ready"'}
+            module = {"type": "command", "command": "python3 -m other_tool"}
             original = {
                 "UserPromptSubmit": [{"hooks": [stale]}, *external],
-                "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt, inline, module]}],
                 "SessionStart": [{"hooks": [{
                     "type": "command",
                     "command": '"${CLAUDE_PLUGIN_ROOT}/bin/install-cache-safe-entrypoints"',
@@ -227,7 +229,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             first = settings.read_bytes()
             hooks = json.loads(first)["hooks"]
             self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
-            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
+            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt, inline, module]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
             self.assertNotIn(b"--old", first)
             self.assertIn(f"{live}/hooks/admission_reminder.sh".encode(), first)
@@ -241,6 +243,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             )
             self.assertIn("UNCHECKED", checked.stdout)
             self.assertIn("[UserPromptSubmit] 2", checked.stdout)
+            self.assertIn("[PreToolUse] 3", checked.stdout)
             self.assertNotIn("DUPLICATE", checked.stdout)
             self.assertNotIn("--hook", checked.stdout)
             self.assertNotIn("--format", checked.stdout)
@@ -269,6 +272,13 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
 
             def stale(path):
                 return {"hooks": [{"type": "command", "command": f'bash "{path}" --stale'}]}
+
+            def drift(path):
+                return subprocess.run(
+                    ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                     "--live", str(path), "--plugins", str(primary / "plugins")],
+                    env=env, text=True, capture_output=True,
+                )
 
             linked_script = alias / "admission_reminder.sh"
             linked_script.symlink_to(root / "missing/admission_reminder.sh")
@@ -299,11 +309,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     prompts = [stale(path)] + canonical["UserPromptSubmit"]
                     duplicate = root / f"duplicate-{kind}.json"
                     duplicate.write_text(json.dumps({"hooks": {**canonical, "UserPromptSubmit": prompts}}))
-                    checked = subprocess.run(
-                        ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
-                         "--live", str(duplicate), "--plugins", str(primary / "plugins")],
-                        env=env, text=True, capture_output=True,
-                    )
+                    checked = drift(duplicate)
                     self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
                     self.assertIn("DUPLICATE", checked.stdout)
                     self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
@@ -314,6 +320,28 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             with self.subTest(path="relative"):
                 relative = {"type": "command", "command": "bash .claude/hooks/admission_reminder.sh --stale"}
                 self.assertEqual(sync_prompts({"hooks": [relative]}), canonical)
+
+            for command in (
+                "bash ../../.claude/hooks/admission_reminder.sh --stale",
+                "bash ../.claude/hooks/admission_reminder.sh --stale",
+                "bash ./../../.claude/hooks/admission_reminder.sh --stale",
+                "bash plugins/harness-core/hooks/admission_reminder.sh --stale",
+                "./tools/qwen4-auto --stale",
+                "python3 other.py --stale",
+                'MODE=check bash "../.claude/hooks/admission_reminder.sh" --stale',
+                "/usr/bin/env MODE=check python3.12 ../tools/other.py --stale",
+                "env node ./tools/other.js --stale",
+            ):
+                with self.subTest(command=command):
+                    entry = {"hooks": [{"type": "command", "command": command}]}
+                    self.assertEqual(sync_prompts(entry)["UserPromptSubmit"],
+                                     canonical["UserPromptSubmit"] + [entry])
+                    checked = drift(settings)
+                    self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                    self.assertIn("UNRESOLVED (relative path)", checked.stdout)
+                    self.assertIn("[UserPromptSubmit] 1", checked.stdout)
+                    self.assertNotIn("--stale", checked.stdout)
+                    self.assertNotIn("IN SYNC", checked.stdout)
 
             with self.subTest(path="dangling"):
                 broken = live / "hooks/removed_hook.sh"
