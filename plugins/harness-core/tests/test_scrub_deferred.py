@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 sys.path.insert(0, str(HOOKS))
@@ -42,7 +43,7 @@ def running_from(home):
     assert re.fullmatch(r"\w+", home.name), home  # literal as an ERE
     found = subprocess.run(["pgrep", "-f", f"/{home.name}/hooks/"], stdout=subprocess.DEVNULL,
                            env={**os.environ, "LC_ALL": "C"})
-    if found.returncode > 1:
+    if found.returncode not in (0, 1):  # a signal gives a negative code
         raise RuntimeError(f"pgrep failed with {found.returncode}")
     return found.returncode == 0
 
@@ -307,6 +308,18 @@ class DeferredScrubTest(unittest.TestCase):
                 child.kill()
                 child.wait()
                 self.assertFalse(running_from(home))
+
+    def test_settle_does_not_take_a_failed_pgrep_for_none_left(self):
+        fake = self.home / "bin"
+        fake.mkdir()
+        for body in ("kill -TERM $$", "exit 2", "exit 3"):
+            with self.subTest(body=body):
+                (fake / "pgrep").write_text("#!/bin/sh\n" + body + "\n")
+                (fake / "pgrep").chmod(0o700)
+                path = f"{fake}{os.pathsep}{os.environ['PATH']}"
+                with mock.patch.dict(os.environ, {"PATH": path}), \
+                        self.assertRaisesRegex(RuntimeError, "pgrep failed"):
+                    running_from(self.home)
 
     def test_result_row_shapes(self):
         for row, expected in (
