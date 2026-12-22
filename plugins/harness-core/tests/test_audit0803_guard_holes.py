@@ -342,6 +342,15 @@ class MultiLineAllow(unittest.TestCase):
             f'X="a ls" cat {CRED_NAME}',
             f"X=a\\ ls cat {CRED_NAME}",
             f"${{PAGER:-ls}} {CRED_NAME}",
+            # bash does not split on U+3000, so `ls` is not the verb here
+            f"X=a\u3000ls cat {CRED_NAME}",
+            # the -m/--body scrub must not hide a find option
+            f'find -name x-m "-files0-from" {CRED_NAME}',
+            # quotes that pair across a process substitution do not hide it
+            f"echo \"a'\" <(cat {CRED_NAME}) \"'b\"",
+            f"echo 'a\"' <(cat {CRED_NAME}) '\"b'",
+            f"echo \\' <(cat {CRED_NAME}) \\'",
+            f"echo $'\\'' <(cat {CRED_NAME}) $'\\''",
         ):
             with self.subTest(command=command):
                 self.assertEqual(bash(command), "deny")
@@ -356,6 +365,12 @@ class MultiLineAllow(unittest.TestCase):
             f"ls\t{CRED_NAME}",
             f"find . -name {CRED_NAME} -type f",
             f"find . -maxdepth 2 -name {CRED_NAME} -mtime -7 -print",
+            # quoted literals keep their parens, braces and find-option prose
+            f'echo "(placeholder) {CRED_NAME}"',
+            f"printf '%s (x)\\n' {CRED_NAME}",
+            f"echo '{{{CRED_NAME}}}'",
+            f'echo "use find -files0-from {CRED_NAME}"',
+            f"echo 'find . -name {CRED_NAME} -delete'",
             f"LC_ALL=C ls {CRED_NAME}",
             f"env LC_ALL=C ls {CRED_NAME}",
             f'test -f "$HOME/{CRED_NAME}"',
