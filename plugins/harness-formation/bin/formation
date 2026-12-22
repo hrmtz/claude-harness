@@ -3045,16 +3045,14 @@ cmd_inbox() {
     f_pending="$(mailbox_read "$f_self" "$f_pane_alias" 2>/dev/null |
       grep -c . || true)"
     [[ "$f_pending" =~ ^[0-9]+$ ]] || f_pending=0
-    if [[ "$f_pending" -gt 0 ]]; then
-      printf '📬 mailbox pending=%s at follow start — pull with formation inbox\n' \
-        "$f_pending"
-    fi
+    # One line, because each line wakes the parent once.
     local f_done
     f_done="$(request_unacked_done "$f_self" 2>/dev/null | grep -c . || true)"
-    if [[ "$f_done" =~ ^[1-9][0-9]*$ ]]; then
-      printf '📬 unacked DONE=%s at follow start — formation inbox lists them\n' "$f_done"
+    [[ "$f_done" =~ ^[0-9]+$ ]] || f_done=0
+    if [[ "$f_pending" -gt 0 || "$f_done" -gt 0 ]]; then
+      printf '📬 mailbox pending=%s at follow start, unacked DONE=%s — pull with formation inbox\n' \
+        "$f_pending" "$f_done"
     fi
-
     # A worker that dies sends nothing, so mail alone cannot show it (#273).
     # Reap removes the row; a row whose pane is gone is an unreaped worker.
     local f_gone=" " f_pane_next=0

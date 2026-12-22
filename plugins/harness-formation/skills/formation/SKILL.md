@@ -748,8 +748,8 @@ pull consumes them; batching does not acknowledge an ASK or a DONE.
 
 The stream does not depend on the worker's relay: it reads the mailbox from the
 parent's side, so a DONE from a worker with `relay=DEAD` still arrives (#273).
-At start it also prints `unacked DONE=N` for completions that were read but not
-acknowledged. While tmux is reachable it prints one line when a child's pane
+Its start line also carries `unacked DONE=N`, so a restarted stream still shows
+completions that were read but not acknowledged. While tmux is reachable it prints one line when a child's pane
 closes without a reap, within about 30 seconds.
 
 ### 4. Worker-side (what the worker pane should do)

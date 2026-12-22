@@ -98,7 +98,8 @@ other="$(sed -n 's/^!! DONE_UNACKED id=\([^ ]*\) worker=worker-b .*/\1/p' "$FIXT
 # A restarted stream reports DONEs that were read but not acknowledged.
 stop_follow
 follow follow2.txt
-has follow2.txt 'unacked DONE=2 at follow start'
+has follow2.txt 'mailbox pending=0 at follow start, unacked DONE=2'
+[[ "$(wc -l <"$FIXTURE/follow2.txt")" == 1 ]]
 if grep -Eq 'secret-looking|other work' "$FIXTURE"/follow?.txt; then exit 1; fi
 
 # Only the parent closes it, only by exact id, and a repeat changes nothing.
