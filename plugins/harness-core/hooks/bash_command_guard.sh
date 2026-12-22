@@ -1524,6 +1524,12 @@ fi
 # Only when find is the verb: `echo 'find -delete'` is prose.
 if [ "$META_ALLOW" -eq 1 ] && guard_match "$CMD" "${_META_LEAD}find(${_META_SP}|\$)"; then
     [[ "$CMD" == *[\\\$]* ]] && META_ALLOW=0
+    # a redirection takes the next word as its target, which the value skip cannot see
+    [[ "$CMD" == *[\<\>]* ]] && META_ALLOW=0
+    # quote stripping below keeps words aligned only if no quoted word is empty or has
+    # whitespace (`-name '' -files0-from f` would let the value skip eat the option).
+    _META_QSPLIT="''|\"\"|'[^']*[[:space:]][^']*'|\"[^\"]*[[:space:]][^\"]*\""
+    [[ "$CMD" =~ $_META_QSPLIT ]] && META_ALLOW=0
     # raw words, quotes removed (no \ or $ is left to decode): DEOBF went through the
     # -m/--body scrub, which can hide an option (`x-m "-files0-from" f`).
     read -ra _meta_toks <<< "${CMD//[\"\']/}"

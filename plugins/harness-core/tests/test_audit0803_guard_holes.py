@@ -339,6 +339,15 @@ class MultiLineAllow(unittest.TestCase):
             # a value is consumed, the option after it is still checked
             f"find . -name -foo -files0-from {CRED_NAME}",
             f"find . -name '-foo' -fprint out -path {CRED_NAME}",
+            # an empty or spaced quoted word must not shift the value skip
+            f"find -name '' -files0-from {CRED_NAME}",
+            f'find -name "" -files0-from {CRED_NAME}',
+            f"find -name 'x -name' -files0-from {CRED_NAME}",
+            f"find {CRED_NAME} -not -name '' -delete",
+            f'find -name "x -name" -files0-from {CRED_NAME}',
+            # a redirection target is not a predicate value
+            f"find > -name -files0-from {CRED_NAME}",
+            f"find . -name x 2>-name -files0-from {CRED_NAME}",
             f"find . -name {CRED_NAME} \\-ex\\ec cat $'\\x7b\\x7d' +",
             f"find . -name {CRED_NAME} $'\\x2dex\\x65c' cat $'\\x7b\\x7d' +",
             f"find \\-files0-from {CRED_NAME}",
