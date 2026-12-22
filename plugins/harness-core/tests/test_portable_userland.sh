@@ -484,6 +484,56 @@ printf '1\n2\n3\n' >"$FIXTURE/lines"
 got=$(bash -c 'source "$1/lib.sh"; reverse_lines "$2" | tr "\n" " "' _ "$CORE" "$FIXTURE/lines")
 [[ "$got" == "3 2 1 " ]] && pass "reverse_lines reverses" || fail "reverse_lines gave [$got]"
 
+# --- 8. hippocampus inject hooks keep their budget without timeout(1) ---------
+# Before h_timeout both hooks exited 127 on a Mac without coreutils and injected nothing.
+# A hooks-only copy (README manual install) has no portable.sh and uses timeout(1).
+inj="$FIXTURE/inject"
+mkdir -p "$inj/bin" "$inj/legacy-bin" "$inj/hooks-only"
+for tool in jq python3 dirname mkdir cat; do
+    ln -s "$(command -v "$tool")" "$inj/bin/$tool"
+    ln -s "$(command -v "$tool")" "$inj/legacy-bin/$tool"
+done
+printf '#!/bin/sh\n[ "$1" = exec-env ] && exec /bin/sh -c "$3"\n' >"$inj/bin/sops"
+cp "$inj/bin/sops" "$inj/legacy-bin/sops"
+printf '#!/bin/sh\n/bin/cat >/dev/null; echo INJECTED\n' >"$inj/fast"
+printf '#!/bin/sh\n: >"%s/started"; /bin/sleep 30; echo LATE\n' "$inj" >"$inj/slow"
+chmod +x "$inj/bin/sops" "$inj/legacy-bin/sops" "$inj/fast" "$inj/slow"
+printf 'fake: 1\n' >"$inj/fake.enc.yaml"
+cp "$CORE"/{lib,ghost_inject,recent_topics_inject}.sh "$inj/hooks-only/"
+layouts="plugin"
+native_timeout=$(command -v timeout 2>/dev/null || command -v gtimeout 2>/dev/null || :)
+if [[ -n "$native_timeout" ]]; then
+    ln -s "$native_timeout" "$inj/legacy-bin/timeout"
+    layouts="plugin hooks-only"
+else
+    pass "hooks-only inject case skipped (no timeout(1) on this runner)"
+fi
+for layout in $layouts; do
+    dir="$CORE" path="$inj/bin"
+    [[ $layout == plugin ]] || { dir="$inj/hooks-only"; path="$inj/legacy-bin"; }
+    for hook in ghost_inject recent_topics_inject; do
+        for py in fast slow; do
+            rm -f "$inj/started"
+            start=$(date +%s)
+            out=$(printf '{"cwd":"%s"}' "$FIXTURE" | PATH="$path" \
+                HARNESS_HIPPOCAMPUS_INJECT_DISABLE=0 HIPPOCAMPUS_PERSONAL_INJECT_DISABLE=0 \
+                HARNESS_HIPPOCAMPUS_PYTHON="$inj/$py" HARNESS_HIPPOCAMPUS_SECRETS="$inj/fake.enc.yaml" \
+                SOPS_AGE_KEY_FILE="$inj/fake.enc.yaml" HARNESS_GHOST_INJECT_SCRIPT="$inj/fake.enc.yaml" \
+                HARNESS_RECENT_TOPICS_SCRIPT="$inj/fake.enc.yaml" "$BASH" "$dir/$hook.sh" 2>"$inj/err")
+            rc=$? elapsed=$(( $(date +%s) - start ))
+            if [[ $py == fast ]]; then
+                [[ $rc == 0 && "$out" == *INJECTED* ]] \
+                    && pass "$hook injects ($layout)" \
+                    || fail "$hook ($layout) rc=$rc out=[$out] err=[$(head -c 200 "$inj/err")]"
+            else
+                [[ $rc == 0 && -z "$out" && -f "$inj/started" && $elapsed -lt 15 ]] \
+                    && pass "$hook stops a slow inject at its budget ($layout)" \
+                    || fail "$hook ($layout) slow inject rc=$rc elapsed=${elapsed}s started=$([[ -f "$inj/started" ]] && echo y || echo n) out=[$out]"
+            fi
+        done
+    done
+done
+
 if [[ "$fails" -gt 0 ]]; then
     echo "test_portable_userland: $fails FAIL"
     exit 1
