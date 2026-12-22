@@ -567,6 +567,7 @@ formation msg <id> "<x>"  # send instruction to worker
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
+formation requests-compact [--dry-run]  # shrink the ASK event log; keeps every request
 formation pick-reviewer [--author <cli>] [--count N] [--json]
 formation review-request <reviewer-id> "<subject>"
 formation verdict <review-id> <PASS|BLOCK> "<summary>"
@@ -580,6 +581,13 @@ An empty body, a lone option or a body starting with `--` gives a usage
 error (exit 2). Put `--` immediately before the body to send option-like
 text literally, as in `formation msg <id> -- "--help"`. Omitting the
 optional `ack` summary still sends the default acknowledgement.
+
+`requests-compact` never runs by itself. It keeps the latest valid event of
+every request, open or closed, so authorization and repeated `ack` / `resolve`
+behave as before. It first saves the whole log to
+`$FORMATION_HOME/requests/archive/events_precompact_<time>.jsonl.gz`; these
+archives are never pruned. Superseded and malformed rows remain only there.
+It does not touch the mailbox, whose retention is separate.
 
 When `formation status` or a `formation-relay` message shows `[APPROVAL]`,
 inspect the named worker pane. Known Codex trust and approval dialogs,
