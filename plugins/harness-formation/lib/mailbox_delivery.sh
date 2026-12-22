@@ -427,9 +427,8 @@ mailbox_check_operator_claim() {
   for registry in "${registries[@]}"; do
     for file in "$registry" "$(dirname "$registry")/remote_registry.jsonl"; do
       [[ -e "$file" || -L "$file" ]] || continue
-      if ! hit="$(jq -s --arg id "$claim" '
-             if all(.[]; type == "object" and (.id | type) == "string")
-             then any(.[]; .id == $id) else error("shape") end' "$file" 2>/dev/null)"; then
+      if ! hit="$(jq -Rn --arg id "$claim" \
+             "$FORMATION_REMOTE_ROWS_JQ"' | any(.[]; .id == $id)' "$file" 2>/dev/null)"; then
         _mailbox_refuse_identity "$file is unreadable or not a list of worker rows, so the claim to '$claim' cannot be checked"
         return 8
       fi

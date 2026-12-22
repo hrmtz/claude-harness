@@ -570,6 +570,9 @@ grep -Fxq "worker-b pane=$pane_b context=worker" "$FIXTURE/i405_pane.out"
 echo '{"id":' >>"$REGISTRY"
 adopted_is 8 0 i405_torn "FORMATION_SELF=cron-lead bash '$CLI' msg worker-a 'i405 torn'"
 cp "$FIXTURE/registry.5c" "$REGISTRY"
+# Same row rule as every other remote registry reader: one object per line.
+jq -n '{id: "remote-r"}' >"${REGISTRY%/*}/remote_registry.jsonl"
+adopted_is 8 0 i405_multiline "FORMATION_SELF=cron-lead bash '$CLI' whoami"
 rm "${REGISTRY%/*}/remote_registry.jsonl"
 # FORMATION_REGISTRY=/dev/null does not hide the canonical row.
 for spec in "worker-a|8" "cron-lead|0"; do
