@@ -78,6 +78,14 @@ active_jsonl() {
         local tp
         tp=$(printf '%s' "$HOOK_INPUT" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)
         if [ -n "$tp" ] && [ -f "$tp" ]; then
+            # Claude sends the parent transcript for a subagent's tool call, but
+            # the call is recorded in the subagent's own file.
+            local agent
+            agent=$(printf '%s' "$HOOK_INPUT" | jq -r '.agent_id // empty' 2>/dev/null)
+            if [[ "$agent" =~ ^[A-Za-z0-9_-]+$ ]] \
+                && [ -f "${tp%.jsonl}/subagents/agent-$agent.jsonl" ]; then
+                tp="${tp%.jsonl}/subagents/agent-$agent.jsonl"
+            fi
             echo "$tp"
             return 0
         fi
@@ -118,6 +126,22 @@ active_jsonl() {
 # ----------------------------------------
 # Read HOOK_INPUT (preferred) or stdin, once. Never export a whole file write
 # as an environment variable: it can exceed the system's per-argument limit.
+# jq 1.7 rejects a whole payload over one lone surrogate escape, which made the
+# scrubbers skip the scan (#417). Python accepts it: replace each with U+FFFD and
+# leave pairs and escaped backslashes alone.
+normalize_hook_surrogates() {
+    [[ "$HOOK_INPUT" == *\\u[dD][89a-fA-F]* ]] || return 0
+    local fixed
+    fixed=$(printf '%s' "$HOOK_INPUT" | python3 -I -c '
+import re, sys
+pair = rb"\\u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+lone = rb"\\u[dD][89a-fA-F][0-9a-fA-F]{2}"
+sys.stdout.buffer.write(re.sub(rb"(\\\\|" + pair + rb")|" + lone,
+                               lambda m: m[1] or rb"\ufffd", sys.stdin.buffer.read()))
+') && [ -n "$fixed" ] && HOOK_INPUT="$fixed"
+    return 0
+}
+
 _hook_input() {
     if [ -n "${HOOK_INPUT:-}" ]; then printf '%s' "$HOOK_INPUT"; else cat; fi
 }

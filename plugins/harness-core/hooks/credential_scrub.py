@@ -29,9 +29,7 @@ Revision rationale (= dual-magi round 1 findings consolidated):
               env-passed transcript_path + tool_output.
   - Melchior-4: blake3 fallback silent. FIX: hard preflight; manifest declares
               algorithm; mismatch → fail-safe + hook_log; never silent downgrade.
-  - Melchior-8: os.replace race. FIX: write to sibling tempfile in same dir,
-              os.replace; document that Claude's append fd may temporarily orphan
-              (rare, recoverable on next write since Claude opens by path).
+  - Melchior-8: os.replace race. FIX: rewrite rows in place, keeping the inode.
   - Melchior-10: hash collision discards keys. FIX: dict[hmac] -> list[key_name].
   - Balthasar-1: P3 (millisecond literal) framing wrong. Doc-side fix.
   - Balthasar-4: stderr bypass. FIX: parse_tool_output (via lib.sh) emits all 4 fields.
@@ -66,6 +64,9 @@ from __future__ import annotations
 import os, sys, json, re, datetime, time, hmac as _hmac, hashlib, traceback, subprocess, shutil
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import credential_value_scrub  # noqa: E402
 
 # ----------------------------------------------------------------------------
 # Constants
@@ -425,7 +426,7 @@ def scan_output(output_bytes: bytes,
 
 
 # ----------------------------------------------------------------------------
-# JSON-aware transcript redaction
+# Transcript redaction
 # ----------------------------------------------------------------------------
 def redact_string(s: str, literals: list[bytes]) -> tuple[str, int]:
     """Replace each literal (decoded from bytes via utf-8) in s with GENERIC_REDACT_MARKER.
@@ -443,87 +444,77 @@ def redact_string(s: str, literals: list[bytes]) -> tuple[str, int]:
     return s, n
 
 
-def walk_and_redact(node: Any, literals: list[bytes]) -> tuple[Any, int]:
-    """Recursively walk JSON value, redacting in every string field."""
-    if isinstance(node, str):
-        new, n = redact_string(node, literals)
-        return new, n
-    if isinstance(node, list):
-        total = 0
-        out = []
-        for item in node:
-            new, n = walk_and_redact(item, literals)
-            out.append(new)
-            total += n
-        return out, total
-    if isinstance(node, dict):
-        total = 0
-        out = {}
-        for k, v in node.items():
-            new_v, n = walk_and_redact(v, literals)
-            out[k] = new_v
-            total += n
-        return out, total
-    return node, 0
-
-
 def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
-    """
-    Parse jsonl line-by-line as JSON, walk-redact, serialize back atomically.
-    Returns total replacement count.
+    """Replace each literal in the raw rows, in place. Returns rows changed; raises
+    when the rewrite cannot be confirmed.
+
+    Rows are never re-serialized, so surrogate escapes keep their spelling (#417),
+    and the inode is kept, so a CLI that holds the file open loses no rows. Literals
+    come from CANDIDATE_RUN: of those characters JSON writers escape only & and /.
     """
     if not literals:
         return 0
-    try:
-        with open(transcript_path, "r", encoding="utf-8", errors="surrogateescape") as f:
-            raw_lines = f.readlines()
-    except OSError as e:
-        hook_log(f"transcript read error: {type(e).__name__}")
-        return 0
+    marker = GENERIC_REDACT_MARKER.encode()
+    needles = {n for lit in literals
+               for n in (lit, lit.replace(b"&", b"\\u0026"), lit.replace(b"/", b"\\/"))}
 
-    out_lines: list[str] = []
-    total_replaced = 0
-    for line in raw_lines:
-        stripped = line.rstrip("\n")
-        if not stripped:
-            out_lines.append(line)
-            continue
+    def valid(row: bytes) -> bool:
         try:
-            obj = json.loads(stripped)
-        except json.JSONDecodeError:
-            # non-JSON line (rare); leave alone
-            out_lines.append(line)
-            continue
-        new_obj, n = walk_and_redact(obj, literals)
-        if n > 0:
-            new_line = json.dumps(new_obj, ensure_ascii=False, separators=(",", ":"))
-            try:
-                new_line.encode("utf-8", errors="surrogateescape")
-            except UnicodeEncodeError:
-                # A lone surrogate (JSON \udXXX escape) cannot be written as UTF-8;
-                # keep it escaped so the rewrite does not abort the whole redaction.
-                new_line = json.dumps(new_obj, ensure_ascii=True, separators=(",", ":"))
-            out_lines.append(new_line + "\n")
-            total_replaced += n
-        else:
-            out_lines.append(line)
+            json.loads(row)
+        except ValueError:
+            return False
+        return True
 
-    if total_replaced == 0:
-        return 0
+    def redact(data: bytes, _count: int) -> list[bytes]:
+        rows = data.split(b"\n")
+        for index, before in enumerate(rows):
+            after = before
+            for needle in sorted(needles, key=len, reverse=True):
+                after = after.replace(needle, marker)
+            # A bare number or half an escape must not turn into broken JSON.
+            if after != before and valid(before) and not valid(after):
+                raise ValueError("redaction would corrupt a transcript row")
+            rows[index] = after
+        return rows
 
-    tmp_path = transcript_path.with_suffix(transcript_path.suffix + ".scrub.tmp")
+    return credential_value_scrub.rewrite(transcript_path, redact, redact)
+
+
+def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
+                    key_names: list[str], session_id: str) -> None:
+    """Redact once the CLI has written this tool result (#450). The literals
+    go through a pipe: never argv, the environment or a file."""
+    job = json.dumps({"literals": [lit.decode("latin-1") for lit in literals],
+                      "transcript": transcript, "call_id": call_id,
+                      "key_names": key_names, "session_id": session_id})
+    child = subprocess.Popen(
+        [sys.executable, str(Path(__file__).resolve()), "--deferred"],
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    with child.stdin as pipe:
+        pipe.write(job.encode())
+
+
+def run_deferred() -> int:
+    job = json.load(sys.stdin)
+    transcript = job["transcript"]
+    confirmed = False
     try:
-        with open(tmp_path, "w", encoding="utf-8", errors="surrogateescape") as f:
-            f.writelines(out_lines)
-        os.replace(tmp_path, transcript_path)
-    except OSError as e:
-        hook_log(f"transcript rewrite error: {type(e).__name__}")
-        try:
-            tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        return 0
-    return total_replaced
+        found = credential_value_scrub.wait_for_result(transcript, job["call_id"])
+        literals = [lit.encode("latin-1") for lit in job["literals"]]
+        replaced = redact_jsonl(Path(transcript), literals)
+        confirmed = found and (
+            replaced > 0 or credential_value_scrub.result_redacted(transcript, job["call_id"]))
+    except Exception as e:
+        hook_log(f"deferred redact exception {type(e).__name__}")
+    hook_log(f"deferred redaction confirmed={confirmed}")
+    credential_value_scrub.finish_deferred(transcript, confirmed, {
+        "LEAK_SOURCE": "hash_scrub", "LEAK_TRANSCRIPT": transcript,
+        "LEAK_DETAIL": ", ".join(job["key_names"][:20]) or "(hash-manifest match)",
+        "LEAK_SESSION_ID": job["session_id"],
+    })
+    return 0
 
 
 # ----------------------------------------------------------------------------
@@ -558,6 +549,17 @@ def session_id_from_raw(raw_input: str) -> str:
         return str(payload.get("session_id") or payload.get("conversationId") or "unknown")
     except Exception:
         return "unknown"
+
+
+def call_id_from_raw(raw_input: str) -> str:
+    try:
+        payload = json.loads(raw_input)
+        for field in ("tool_use_id", "toolUseId", "tool_call_id", "toolCallId"):
+            if isinstance(payload.get(field), str) and payload[field]:
+                return payload[field]
+    except (ValueError, AttributeError):
+        pass
+    return ""
 
 
 def spawn_leak_followup(key_names: list[str], replaced: int, transcript: str, session_id: str) -> None:
@@ -682,6 +684,8 @@ def _read_fd(fd: int) -> str:
 
 def main() -> int:
     global _RAW_INPUT
+    if sys.argv[1:] == ["--deferred"]:
+        return run_deferred()
     if sys.argv[1:] == ["--fds"]:
         # Hook payloads over the per-variable env limit (128 KiB on Linux) made the
         # exec fail with E2BIG and the scan fail OPEN. fd 3 = raw hook input,
@@ -758,11 +762,37 @@ def main() -> int:
                 )
             return 0
         literals = [w for w, _ in hits]
-        replaced = redact_jsonl(transcript_path, literals)
     except Exception as e:
         # I4: any uncaught exception → fail-safe + hook_log (no value / hash leak)
         hook_log(f"scan/redact exception {type(e).__name__}: trace suppressed")
         # Best-effort: also avoid emitting tb to stderr (default behavior would dump locals on -v)
+        return 0
+
+    key_names = sorted({k for _, names in hits for k in names})
+    session_id = session_id_from_raw(raw_input)
+    call_id = call_id_from_raw(raw_input)
+    replaced = 0
+    try:
+        pending = bool(call_id) and not credential_value_scrub.find_result(transcript, call_id)[0]
+        if pending:
+            defer_redaction(literals, transcript, call_id, key_names, session_id)
+        # Earlier echoes are redacted right now in either case.
+        replaced = redact_jsonl(transcript_path, literals)
+    except Exception as e:
+        hook_log(f"redact exception {type(e).__name__}: trace suppressed")
+        emit_generic_context(
+            "⚠️  credential_scrub: known credential matched but the transcript rewrite FAILED: "
+            f"the value may still be in {transcript}. Scrub it manually and plan rotation."
+        )
+        return 0
+    if pending:
+        hook_log(f"redaction deferred matches={len(hits)}")
+        emit_generic_context(
+            "⚠️  credential_scrub: known credential matched. This tool result is not in the "
+            "transcript yet, so a background pass will redact it once it is written. The outcome "
+            "goes to the local incident log. Rotate the credential if this was a real exposure."
+            + ("" if scan_complete else " NOTE: the scan was INCOMPLETE; review the output manually.")
+        )
         return 0
 
     if replaced == 0:
@@ -779,9 +809,7 @@ def main() -> int:
     hook_log(f"scrubbed matches={len(hits)} replaced={replaced}")
     # Step 2: file/append the incident issue (detached, fail-safe). key_names are
     # non-sensitive identifiers from the manifest (e.g. ANTHROPIC_API_KEY), never values.
-    key_names = sorted({k for _, names in hits for k in names})
-    spawn_leak_followup(key_names, replaced, str(transcript_path),
-                        session_id_from_raw(raw_input))
+    spawn_leak_followup(key_names, replaced, str(transcript_path), session_id)
     # Step 3: resume context — keep working, the matched leak is already neutralized +
     # logged. Auto-handling ("no manual steps needed") is claimed ONLY when the scan was
     # complete; an incomplete scan that still redacted gets the manual-review wording

@@ -9,12 +9,25 @@ source "$(dirname "$0")/credential_patterns.sh"
 # Shell functions see HOOK_INPUT directly. Exporting a large event breaks exec.
 export -n HOOK_INPUT
 HOOK_INPUT=$(cat)
-
-OUTPUT=$(parse_tool_output)
-[ -z "$OUTPUT" ] && exit 0
+normalize_hook_surrogates
 
 JSONL=$(active_jsonl)
 [ -z "$JSONL" ] && exit 0
+
+# A deferred rewrite has no reply channel; report its failure on the next call.
+NOTICE=""
+FAILED_MARKER="${JSONL//\//%}"
+[ "${#FAILED_MARKER}" -le 200 ] || FAILED_MARKER="${FAILED_MARKER: -200}"
+FAILED_MARKER="$HOME/.claude/state/credential_scrub/deferred_failed/$FAILED_MARKER"
+if [ -f "$FAILED_MARKER" ] && rm -f "$FAILED_MARKER"; then
+    NOTICE="⚠️  an earlier credential match could not be confirmed as redacted: the deferred transcript rewrite FAILED and the value may still be in $JSONL. Check it before continuing. "
+fi
+
+OUTPUT=$(parse_tool_output)
+if [ -z "$OUTPUT" ]; then
+    [ -z "$NOTICE" ] || emit_context "PostToolUse" "$NOTICE"
+    exit 0
+fi
 
 # grep scans one line at a time. Structured results already include their
 # JSON encoding, but plain-string adapters need it for multiline YAML and PEM.
@@ -32,21 +45,21 @@ LEAK_PG_ROLES=""   # roles parsed from leaked DSNs (usernames, NOT secrets) for 
 
 # Keep each ERE paired with a compact replacement for short matches (#349).
 SCRUB_RULES=()
-SCRUB_FAILED=0
+SCRUB_STATE=done  # done | pending | failed
 queue_scrub() {
     SCRUB_RULES+=("$1" "${2:-$1}")
 }
 
 run_detached() {
     if declare -F h_detach >/dev/null; then
-        h_detach bash "$1"
+        h_detach "$@"
     else
         python3 -I -c '
 import subprocess, sys
-subprocess.Popen(["bash", sys.argv[1]], start_new_session=True,
+subprocess.Popen(sys.argv[1:], start_new_session=True,
                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-' "$1"
-    fi || hook_log "credential_value_scrub" "could not launch ${1##*/}"
+' "$@"
+    fi || { hook_log "credential_value_scrub" "could not launch ${2##*/}"; return 1; }
 }
 
 # Avoid copying a multi-megabyte result once per provider on the common no-hit path.
@@ -103,24 +116,52 @@ reference+="|[a-zA-Z0-9_-]+[_-](file|path|url|endpoint)${sep}"'(/|\.{1,2}/|https
 # protect its parent, leaving any assignment on the child line visible.
 reference+="|[a-zA-Z0-9_-]+(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*:${OPTION_SPACE}*"'(\\+[rn])+'
 reference+="${ASSIGNMENT_SPACE}(${ASSIGNMENT_QUOTE})?[a-zA-Z0-9_.-]+(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*:"
-reference='(^|[^a-zA-Z0-9_-]|\\+[nrt])(('"$reference"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
+# These shapes cannot hold a secret, so they apply to every assignment rule.
+# Names of lock, shard and similar keys, holding an integer or a word identifier.
+FILE_EXT='\.(json|ya?ml|toml|txt|pem|key|crt|cer|p12|pfx)'
+key_name='([a-zA-Z0-9]+_)*(LOCK|SHARD|PARTITION|SORT|CACHE|lock|shard|partition|sort|cache)_(KEY|key)'
+common="${key_name}(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*[:=]${OPTION_SPACE}*(-?[0-9][0-9_]{0,25}|0x[0-9a-fA-F]{1,16})"
+common+="|${key_name}${sep}[a-z]{1,16}[0-9]{0,3}(_[a-z]{1,16}[0-9]{0,3})+"
+# An unquoted attribute of a settings object, in one consistent naming style.
+common+='|[a-zA-Z0-9_]+[[:blank:]]*=[[:blank:]]*((self|cls)\._?)?(settings|config|cfg|conf)'
+common+='(\.([a-z]+(_[a-z0-9]+)*|[A-Z]+(_[A-Z0-9]+)*|[a-z]+([A-Z][a-z]+)+))+'
+# A name field holding a date, alone or inside a lowercase slug.
+date='(19|20)[0-9]{2}[-_]?[01][0-9][-_]?[0-3][0-9]([T_-][0-2][0-9][:_-]?[0-5][0-9]([:_-]?[0-5][0-9])?(Z|[+-][0-9]{2}:?[0-9]{2})?)?'
+common+="|([a-zA-Z0-9_-]+_(name|NAME)|secretName)${sep}([a-z]+[-_])*${date}([-_][a-z]+)*"
+# A file option holding a relative path, or a key/cert option holding any path,
+# when the path ends in a known file extension.
+common+="|--[a-z-]+-(file|path)=(${ASSIGNMENT_QUOTE})?[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*${FILE_EXT}"
+common+="|--([a-z]+-)*(key|cert)=(${ASSIGNMENT_QUOTE})?(\.{1,2})?(/[a-zA-Z0-9_.-]+)+${FILE_EXT}"
+reference+="|$common"
+bounded() {
+    printf '%s' '(^|[^a-zA-Z0-9_-]|\\+[nrt])(('"$1"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
+}
 # sed reads one record at a time. Mark a reference with a newline, then move
 # the break just before its separator and remove it before writing the row.
 gap=$'\\\n'
-protect="s~${reference}~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
-protect+=";$protect"  # Adjacent references can share the consumed boundary.
+protect_rule() {
+    local rule="s~$1~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
+    printf '%s' "$rule;$rule"  # Adjacent references can share the consumed boundary.
+}
+protected_output() {
+    if printf '%s\n' "$OUTPUT" | grep -qE "$1"; then
+        printf '%s\n' "$OUTPUT" | sed -E "$2" && return
+    fi
+    printf '%s\n' "$OUTPUT"
+}
+common=$(bounded "$common")
+common_rule=$(protect_rule "$common")
+common_input=$(protected_output "$common" "$common_rule")
 for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
-    safe="$ALLOWLIST_REGEX" before="" after="" input="$OUTPUT"
+    safe="$ALLOWLIST_REGEX" protect="$common_rule" input="$common_input"
     if [ "$prefix" = "$LABEL_PREFIX" ]; then
         safe='placeholder|changeme|example[0-9]+$|YOUR_|dummy|test-token'
-        before="$protect;"
-        after=';s~\n~~g'
-        if printf '%s\n' "$OUTPUT" | grep -qE "$reference"; then
-            input=$(printf '%s\n' "$OUTPUT" | sed -E "$protect") || input="$OUTPUT"
-        fi
+        reference=$(bounded "$reference")
+        protect=$(protect_rule "$reference")
+        input=$(protected_output "$reference" "$protect")
     fi
     if printf '%s\n' "$input" | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
-        queue_scrub "${before}s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g${after}"
+        queue_scrub "$protect;s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g;s~\n~~g"
         LEAK_DETECTED=1
         LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: credential assignment"
         hook_log "credential_value_scrub" "detected credential assignment for $JSONL"
@@ -128,23 +169,38 @@ for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
 done
 
 if [ "$LEAK_DETECTED" -eq 1 ]; then
-    replacements=see-log
-    if ! python3 -I "$(dirname "$0")/credential_value_scrub.py" "$JSONL" "${SCRUB_RULES[@]}"; then
-        SCRUB_FAILED=1
-        replacements=unconfirmed
-        LEAK_SUMMARY="rewrite unconfirmed: $LEAK_SUMMARY"
+    SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null)
+    TOOL_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.tool_use_id // .toolUseId // .tool_call_id // .toolCallId // empty | strings' 2>/dev/null)
+    SCRUBBER="$(dirname "$0")/credential_value_scrub.py"
+    FOLLOWUP="$(dirname "$0")/credential_leak_followup.sh"
+    export LEAK_SOURCE="value_scrub" LEAK_TRANSCRIPT="$JSONL" LEAK_SESSION_ID="$SESSION_ID"
+    LEAK_DETAIL="$(printf '%b' "$LEAK_SUMMARY" | tr '\n' ' ' | sed 's/  */ /g')"
+    export LEAK_DETAIL
+
+    if [ -n "$TOOL_ID" ]; then
+        python3 -I "$SCRUBBER" --pending "$TOOL_ID" "$JSONL"
+        [ "$?" -ne 3 ] || SCRUB_STATE=pending
+    fi
+    if [ "$SCRUB_STATE" = pending ]; then
+        # The CLI writes this result only after its hooks return (#450). Start the
+        # detached pass first: it survives a hook timeout, redacts the result, then
+        # runs the follow-up with the outcome. Earlier echoes are redacted right now.
+        run_detached python3 -I "$SCRUBBER" --deferred "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" \
+            || SCRUB_STATE=failed
+        python3 -I "$SCRUBBER" "$JSONL" "${SCRUB_RULES[@]}" 2>/dev/null
+    else
+        python3 -I "$SCRUBBER" ${TOOL_ID:+--result "$TOOL_ID"} "$JSONL" "${SCRUB_RULES[@]}" \
+            || SCRUB_STATE=failed
     fi
 
     # Step 2 (issue) — detach so gh latency never blocks the hook.
-    SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null)
-    FOLLOWUP="$(dirname "$0")/credential_leak_followup.sh"
-    if [ -f "$FOLLOWUP" ]; then
-        LEAK_SOURCE="value_scrub" \
-        LEAK_DETAIL="$(printf '%b' "$LEAK_SUMMARY" | tr '\n' ' ' | sed 's/  */ /g')" \
-        LEAK_REPLACED="$replacements" \
-        LEAK_TRANSCRIPT="$JSONL" \
-        LEAK_SESSION_ID="$SESSION_ID" \
-            run_detached "$FOLLOWUP"
+    if [ "$SCRUB_STATE" != pending ] && [ -f "$FOLLOWUP" ]; then
+        replacements=see-log
+        if [ "$SCRUB_STATE" = failed ]; then
+            replacements=unconfirmed
+            LEAK_DETAIL="rewrite unconfirmed: $LEAK_DETAIL"
+        fi
+        LEAK_REPLACED="$replacements" run_detached bash "$FOLLOWUP"
     fi
 
     # Step 4 (rotate) — SOURCE-TRUST gated (gh #41 refine, supersedes the blanket
@@ -169,7 +225,7 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
             [ -z "$r" ] && continue
             LEAK_ROLE="$r" LEAK_CLASS="pg_dsn" LEAK_SESSION_ID="$SESSION_ID" \
             LEAK_TRUST="$LEAK_TRUST" \
-                run_detached "$AUTOROTATE"
+                run_detached bash "$AUTOROTATE"
         done
     fi
 
@@ -206,11 +262,16 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
     else
         ROTATION_STATUS="autorotation is disabled; set HARNESS_AUTOROTATE_SCRIPT to an audited runbook to enable SOURCE-TRUST-gated rotation"
     fi
-    if [ "$SCRUB_FAILED" -eq 1 ]; then
+    case "$SCRUB_STATE" in
+    failed)
         hook_log "credential_value_scrub" "in-place rewrite FAILED for $JSONL"
-        MSG="⚠️  credential leak detected but the in-place transcript rewrite FAILED: the value may still be in $JSONL. Stop and scrub it manually before continuing; ${INCIDENT_STATUS}. NOTE: ${ROTATION_STATUS}."
-    else
-        MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}."
-    fi
-    emit_context "PostToolUse" "$MSG"
+        MSG="⚠️  credential leak detected but the in-place transcript rewrite FAILED: the value may still be in $JSONL. Stop and scrub it manually before continuing; ${INCIDENT_STATUS}. NOTE: ${ROTATION_STATUS}." ;;
+    pending)
+        MSG="⚠️  credential leak detected: this tool result is not in the transcript yet, so a background pass will redact it once it is written. The outcome goes to the local incident log and a failure is reported on a later tool call; ${INCIDENT_STATUS}. NOTE: ${ROTATION_STATUS}." ;;
+    *)
+        MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}." ;;
+    esac
+    emit_context "PostToolUse" "$NOTICE$MSG"
+elif [ -n "$NOTICE" ]; then
+    emit_context "PostToolUse" "$NOTICE"
 fi

@@ -31,13 +31,21 @@ those events for known values.
 
 On a match, the hook warns the user and applies the matching rules across the
 active JSONL transcript, including earlier echoes. The writer preserves the
-inode and row lengths and rechecks appended data. Only shell tools can supply
+inode and row lengths and rechecks appended data. A CLI writes the tool result
+row after its hooks return, so the hook also starts a background pass that waits
+up to 10 minutes for that row, redacts it and logs the outcome in
+`incidents.log`. A failed background pass is reported on the next matching tool
+call. `credential_scrub.sh` works the same way. Only shell tools can supply
 a trusted command for automatic rotation.
 
 The shared catalog in `credential_patterns.sh` covers provider tokens, bearer
 headers, URL passwords, private key blocks and assignments. The assignment
 rules require at least 16 characters and cover quoted values, spaces around
 `=`, camelCase labels, `--password`, `--token`, `--api-key` and MySQL's `-p`.
+
+Lock, shard and similar key constants holding an integer or a word identifier,
+unquoted settings attributes, file options holding a path, and dates in name
+fields are left alone. A literal in the same position is still redacted.
 
 Allowlist filters out placeholders (`<REDACTED>`, `placeholder`, `example`, `changeme`, `<your-key>`, `YOUR_*`).
 
