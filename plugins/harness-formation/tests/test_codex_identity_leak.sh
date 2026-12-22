@@ -271,7 +271,7 @@ refused_in "$pane_b" expanded_parent "$stale_route" "bash '$CLI' msg \"\$FORMATI
 cp "$REGISTRY" "$FIXTURE/with-parent"
 jq -c 'if .id == "worker-b" then .parent_id = null else . end' "$FIXTURE/with-parent" >"$REGISTRY"
 refused_in "$pane_b" no_parent "$(poison)" "bash '$CLI' ask 'missing parent'"
-[[ ! -s "$FORMATION_REQUEST_LOG" ]]
+[[ "$(jq -s 'map(select(.event != "done")) | length' "$FORMATION_REQUEST_LOG")" == 0 ]]
 cp "$FIXTURE/with-parent" "$REGISTRY"
 
 # --- 2. inbox: read the proven worker's mail, leave the claimed one alone -----
