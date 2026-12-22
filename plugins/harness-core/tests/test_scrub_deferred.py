@@ -5,6 +5,7 @@ holding lone surrogate escapes (#417).
 Run: python3 plugins/harness-core/tests/test_scrub_deferred.py"""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -31,6 +32,19 @@ def rows(call=CALL, text=TEXT):
         {"type": "tool_result", "tool_use_id": call, "content": text}]},
         "toolUseResult": {"stdout": text}}
     return json.dumps(use) + "\n", json.dumps(result) + "\n"
+
+
+def running_from(home):
+    """Whether a process runs a hook copied into home. Only the unique last component
+    of home is matched: the parent can hold regex characters or reach Python through
+    another spelling (/tmp is /private/tmp on macOS, and the hash scrubber resolves its
+    path). LC_ALL=C: pgrep fails on another process's argv that is not valid UTF-8."""
+    assert re.fullmatch(r"\w+", home.name), home  # literal as an ERE
+    found = subprocess.run(["pgrep", "-f", f"/{home.name}/hooks/"], stdout=subprocess.DEVNULL,
+                           env={**os.environ, "LC_ALL": "C"})
+    if found.returncode > 1:
+        raise RuntimeError(f"pgrep failed with {found.returncode}")
+    return found.returncode == 0
 
 
 class DeferredScrubTest(unittest.TestCase):
@@ -69,12 +83,9 @@ class DeferredScrubTest(unittest.TestCase):
         """Wait for the processes the hooks detached: they write under HOME after the
         hook returns, so removing HOME or the incident log under them races (#477).
         The hook's own process has exited by the time hook() returns."""
-        detached = str(self.hooks).replace(".", "[.]") + "/"
         for _ in range(600):
-            found = subprocess.run(["pgrep", "-f", detached], stdout=subprocess.DEVNULL)
-            if found.returncode == 1:
+            if not running_from(self.home):
                 return
-            self.assertEqual(found.returncode, 0, "pgrep failed")
             time.sleep(0.05)
         self.fail("a detached scrub pass is still running")
 
@@ -273,6 +284,29 @@ class DeferredScrubTest(unittest.TestCase):
                     self.assertNotIn(VALUE, data)
                     self.assertEqual(json.loads(data.splitlines()[1])["toolUseResult"]["stdout"],
                                      TEXT.replace(VALUE, "<REDACTED> ") + json.loads(f'"{suffix}"'))
+
+    def test_settle_sees_only_this_fixture(self):
+        sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+        def start(*argv):
+            child = subprocess.Popen(sleeper + list(argv))
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            return child
+        # Not ours: a process of this checkout, and argv that is not valid UTF-8.
+        start(str(HOOKS / "lib.sh"), b"\xff\xfe")
+        base = self.home / "a[b+c"
+        base.mkdir()
+        (self.home / "alias").symlink_to(base)
+        for parent in (base, self.home / "alias"):
+            with self.subTest(parent=parent.name):
+                home = Path(tempfile.mkdtemp(dir=parent))
+                self.assertFalse(running_from(home))
+                # The hash scrubber's passes name the resolved path.
+                child = start(str(home.resolve() / "hooks/credential_scrub.py"))
+                self.assertTrue(running_from(home))
+                child.kill()
+                child.wait()
+                self.assertFalse(running_from(home))
 
     def test_result_row_shapes(self):
         for row, expected in (
