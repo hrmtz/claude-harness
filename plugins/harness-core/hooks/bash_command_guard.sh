@@ -1499,8 +1499,11 @@ VIOLATION_MSGS=""
 META_ALLOW=0
 if guard_match "$DEOBF" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)' \
    && ! guard_match "$DEOBF" '[|;&`]|\$\(|-exec' \
-   && [[ "$DEOBF" != *$'\n'* ]]; then
-    # grep matches per line: a newline would let one harmless line allow the rest (#487)
+   && ! guard_match "$CMD" '[|;&`]|\$\(|-exec' \
+   && [[ "$CMD" =~ ^([^[:cntrl:]]|$'\t')*$ ]]; then
+    # Allowed shape (#487): the raw command is ONE line of printable text. grep matches
+    # per line, so a newline (or \r, line continuation, heredoc) would let one harmless
+    # line allow the rest; raw CMD because the -m/--body scrub can swallow a newline or $(.
     META_ALLOW=1
 fi
 
