@@ -358,6 +358,13 @@ class GrepCoverage(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         (self.root / "ordinary.py").touch()
+        # rg honors the host's core.excludesFile even outside a repository (#396).
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+        env = patch.dict(os.environ, HOME=home.name, XDG_CONFIG_HOME=str(self.home / ".config"))
+        env.start()
+        self.addCleanup(env.stop)
 
     def grep(self, **tool_input):
         return decide(READ_GUARD, {"tool_name": "Grep", "cwd": str(self.root),
@@ -390,6 +397,21 @@ class GrepCoverage(unittest.TestCase):
             with self.subTest(glob=glob):
                 self.assertEqual(self.grep(glob=glob), "deny")
         self.assertEqual(self.grep(glob="*.json !*.json"), "allow")
+
+    def test_grep_mirrors_global_excludes(self):
+        # The built-in Grep passes no --no-ignore, so it skips excluded files too.
+        # A positive glob or an explicit path overrides the excludes in both.
+        (self.root / CRED_NAME).touch()
+        self.assertEqual(self.grep(), "deny")
+        excludes = self.home / "excludes"
+        excludes.write_text(CRED_NAME + "*\n")
+        (self.home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {excludes}\n")
+        self.assertEqual(self.grep(), "allow")
+        self.assertEqual(self.grep(glob="*"), "deny")
+        self.assertEqual(self.grep(path=CRED_NAME), "deny")
+        # A credential file the excludes do not list is still found.
+        (self.root / ("cred" + "entials.json")).touch()
+        self.assertEqual(self.grep(), "deny")
 
     def test_rg_config_only_applies_to_external_rg(self):
         (self.root / CRED_NAME).touch()
