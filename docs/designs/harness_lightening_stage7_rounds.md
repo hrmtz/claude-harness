@@ -5,7 +5,7 @@ design gate (three same-family reviewers and one cross-family reviewer per
 round). Reviewer files: `docs/designs/.dual-magi/harness_lightening_plan/`.
 Premise memo: `harness_lightening_stage7_REFINEMENT.md`.
 
-Budget: 12 weighted launches per campaign. Used after round 2: 8.
+Budget: 12 weighted launches per campaign. Used after round 3: 12 (exhausted).
 
 ## Round 1 — revision 1 (`023e106`)
 
@@ -158,3 +158,29 @@ revision 3 moved to #489.
 | 5 T19–T21 demanded protections some CLIs never had | moved to #489; T19 (7a: G11 and zero mismatches) and T20 (7b failure cases) replace them |
 | 6 later-phase lookups, Grok via Claude settings, drift checker | no second registration to remove later; Grok meeting the 7b entry answers in Grok's shape (G12); one entry ID per registration |
 | 7 Phase 1 might save nothing | 7b replaces the whole guard chain (up to four `python3` starts included); 7b does not start if the 7.2 "enough" rule fails |
+
+## Round 3 — revision 4 (`434e0ba`), diff-scoped
+
+| Reviewer | Family | Verdict | 7a changes nothing live? | CRITICAL | HIGH | MED | LOW/nit |
+|---|---|---|---|---|---|---|---|
+| failclosed | Claude (Opus) | GO-WITH-REVISE (grounding FAIL) | NOT-CONFIRMED | 1 | 2 | 5 | 3 |
+| equivalence | Claude (Opus) | GO-WITH-REVISE | NOT-CONFIRMED | 1 | 3 | 3 | 2 |
+| feasibility | Claude (Opus) | **REJECT** (grounding FAIL) | NOT-CONFIRMED | 2 | 3 | 4 | 2 |
+| codex | OpenAI (codex exec) | **REJECT** | NOT-CONFIRMED | 5 | 8 | 2 | 1 |
+
+Codex on the revision-4 cause table: causes 1, 5, 7 answered; 2, 3, 4, 6
+not answered. Not plateau. Budget used after round 3: 12 of 12; the
+altitude checkpoint applies.
+
+### Causes of the round-3 CRITICAL/HIGH findings
+
+| # | Cause | Findings |
+|---|---|---|
+| A | 7a is not live-free as written: `lib.sh` writes `hooks.log` under `$HOME` with no override, so replaying today's guard appends to the live log; a scratch `HOME` changes `~` decisions; the replay loads chichibu while live guards run with a 3 s watchdog; `shadow.jsonl` itself lives under live state | x3-1, x3-2, r3-failclosed-3, r3-equivalence-1, r3-feasibility-4, r3-feasibility-11 |
+| B | The shadow's inputs: Codex sessions do not record the hook input; no contract for rebuilding the hook input from a transcript; 2,000 mostly-allow calls do not exercise deny and scanner paths; the "host difference" carve-out could ship a looser decision | x3-3, r3-equivalence-2, r3-equivalence-3, r3-equivalence-4 |
+| C | The entry script's mechanics: two `read -t` calls give two deadlines (measured 5.4 s and 5.5 s against a 5 s timeout); bash 3.2 timeout status and the PID line; a matching length accepts an empty or invalid body; unbounded stdin read and here-string | x3-4, x3-5, x3-6, x3-7, r3-failclosed-2, r3-feasibility-3 |
+| D | The entry's path: `${CLAUDE_PLUGIN_ROOT}` is expanded away in live Claude settings and is a versioned cache folder on Codex that can disappear under a running session; the entry drops the cache-safe dispatcher, so a missing file gives exit 127 and the tool runs | x3-8, r3-failclosed-1, r3-feasibility-1, r3-feasibility-2 |
+| E | 7b changes `harness-core/hooks/hooks.json`, which Kimi and Grok renderers read and agy converts, so 7b does change their wiring; `COMBINED_DENY_JSON` is undefined; old executable binaries and Codex re-approval are not detected | x3-9, x3-10, x3-11, x3-12 |
+| F | G10 does not watch `guard_heredocs.py`, which every scanner imports | x3-13 |
+
+Causes C, D and E concern 7b only. 7a's problems are A and B.

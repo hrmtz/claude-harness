@@ -1,0 +1,153 @@
+{
+  "reviewer": "failclosed",
+  "round": 3,
+  "verdict": "GO-WITH-REVISE",
+  "schema_grounding_verdict": "FAIL",
+  "verify_commands_executed": [
+    "git diff 1a7a13d 434e0ba -- docs/designs/harness_lightening_plan.md (saved patch read)",
+    "awk stage 7 section of docs/designs/harness_lightening_plan.md",
+    "grep -n is_agy_hook|emit_deny|refuse_tool plugins/harness-core/hooks/lib.sh; sed -n 40,130p and 275,340p lib.sh",
+    "sed -n 70,90p plugins/harness-core/hooks/hooks.json; cat plugins/harness-core/bin/harness-hook",
+    "git log -S HARNESS_HOOK_DISPATCHER_ID; git show 9b8242a; sed -n 1,20p plugins/harness-core/bin/codex-cache-safe",
+    "grep -n CLAUDE_PLUGIN_ROOT docs/codex_plugins.md",
+    "grep -n HOME|hook_log|PPID|guard_timeout bash_command_guard.sh credential_file_read_guard.sh lib.sh; sed -n 1,68p bash_command_guard.sh",
+    "/bin/bash and /opt/homebrew/bin/bash: read -t timeout rc and read -d '' EOF rc",
+    "stand-in binary + harness-check-entry copy in scratchpad/r3_failclosed: modes ok, multibyte, latepid, nopid, hang, badpid, empty, echoin on bash 3.2 and 5",
+    "entry fallback with binary absent, TMPDIR unwritable, 70 KB input on bash 3.2 and 5; entry at deleted path -> rc 127"
+  ],
+  "seven_a_changes_nothing_live": "NOT-CONFIRMED",
+  "findings": [
+    {
+      "finding_id": "r3-failclosed-1",
+      "severity": "CRITICAL",
+      "verdict": "REVISE",
+      "title": "Entry line via ${CLAUDE_PLUGIN_ROOT} reopens Codex exit-127 fail-open",
+      "location": "7.4 entry line; 7.4 bullet 'harness-check-entry itself is missing'",
+      "rationale": "7b registers `bash \"${CLAUDE_PLUGIN_ROOT}/bin/harness-check-entry\" ...` with no stable-path prefix. CLAUDE_PLUGIN_ROOT on Codex is the versioned cache root (docs/codex_plugins.md:24-25). Commit 9b8242a / bin/codex-cache-safe:4-8 record that a Codex startup can delete an old cache generation and running sessions then fail with exit 127; the stable ~/.local/bin/harness-hook dispatcher in today's hooks.json:78 line exists exactly to avoid that. bash_command_guard.sh:58-59 itself states any status other than 0/2 reads as a non-blocking error and allows. Measured: `bash <deleted>/bin/harness-check-entry` -> rc=127. So on Codex every Bash call of an old session runs unguarded after a cache refresh. The doc's claim that this is 'the exposure today's guard has when its script is missing' is false: today's primary path does not touch the cache root.",
+      "required_fix": "Invoke the entry through a stable user-level path (install harness-check-entry next to harness-hook in ~/.local/bin and keep today's `test -x ... || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/bash_command_guard.sh\"` prefix as the fallback), and add to G12/T20: entry path deleted mid-session on Codex and Claude still denies.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "cache-generation deletion under a running Codex session"
+    },
+    {
+      "finding_id": "r3-failclosed-2",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "read -t deadline is per read; total wait reaches 2x deadline past CLI timeout",
+      "location": "7.4 entry line, 'Deadline owned by the shell'; G12",
+      "rationale": "Two `read -t \"$deadline\"` calls each get the full deadline. Stand-in binary writing the PID line at 2.5 s then hanging, deadline 3 (timeout 5): entry denied at 5.5 s on both /bin/bash 3.2.57 and Homebrew bash 5, i.e. after the CLI's 5 s kill; on Codex the killed hook lets the tool run. Today's guard (bash_command_guard.sh:25-62) uses one wall-clock watchdog of 3 s for the whole run, including the stdin read; the entry's first `IFS= read -r -d '' in` has no timeout at all. The claim 'the shell denies 2 s before the CLI's timeout' does not hold, and G12's case list (hung, no PID line, ...) does not include a late PID line, so the gate would pass.",
+      "required_fix": "Make the deadline absolute: record start with $SECONDS (or EPOCHREALTIME on bash 5) and pass the remaining whole seconds to each read, denying when none remain (keep >=1 s margin for SECONDS granularity); put a timeout on the stdin read too. Add G12 cases: PID line late, answer dribbled across the deadline, CLI stdin left open.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "cumulative timeout across sequential reads"
+    },
+    {
+      "finding_id": "r3-failclosed-3",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "Shadow has no way to redirect hook log without HOME change or live lib.sh edit",
+      "location": "7.0 'The shadow (7a)'; G11",
+      "rationale": "lib.sh:54-57 fixes LOG_DIR=$HOME/.claude/state/hook_logs and mkdir's it; hook_log (lib.sh:416-420) appends to hooks.log; the guard logs at bash_command_guard.sh:1540,1544,1550,1696,1779 and the classifier at credential_file_read_guard.sh:378. There is no env override. Redirecting therefore means either overriding HOME, which changes `~` expansion in body-file reads (bash_command_guard.sh:1671) and path classification, so the oracle no longer equals live decisions, or editing lib.sh, which is a live installed script (7a must change nothing live). Left as is, replaying today's guard appends to the live hooks.log. Hence 7a as written either changes live state or produces a biased oracle.",
+      "required_fix": "Specify the mechanism: e.g. on chichibu run each replay in a private mount namespace (`unshare -rm` + tmpfs over ~/.claude/state/hook_logs, and over ~/.claude/state generally), keeping HOME unchanged; on yoichi (no namespaces) run against a byte-identical copy of the tree whose only diff is LOG_DIR, and prove the diff is log-only. State which in 7.0 and make G11 check it.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "live state written by the oracle itself"
+    },
+    {
+      "finding_id": "r3-failclosed-4",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "bash 3.2 read -t returns 1 on timeout; kill branch never fires",
+      "location": "7.4 entry line `[ \"$rc\" -gt 128 ]`; G12",
+      "rationale": "Measured: /bin/bash 3.2.57 `read -t 1 x < <(sleep 3)` -> rc=1; bash 5 -> 142. `read -d ''` at EOF also returns 1, so on 3.2 a timeout is indistinguishable from success by rc. Deny still holds through the missing completion line (measured: hang/SIGSTOP-like stand-in denied rc=2 on 3.2), but the hung or stopped supervisor and its worker are never killed and accumulate per call on macOS hosts. On bash 5 only the supervisor PID is killed; the worker survives.",
+      "required_fix": "Kill whenever the answer is not complete (not only on rc>128), and kill the binary's process group (start it with its own group, or have the supervisor report its pgid) so the worker goes too. G12 checks no process of the call survives on 3.2 and 5.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "bash 3.2 timeout status semantics"
+    },
+    {
+      "finding_id": "r3-failclosed-5",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "PID line not validated before kill -9",
+      "location": "7.4 entry line `kill -9 \"${first#PID }\"`",
+      "rationale": "First line is used unchecked. Stand-in writing 'PID -1' then hanging: bash 5 entry reached `kill -9 -1` (printed instead of executed in the scratch test), which kills every process of the user, the CLI included; 'PID 0' kills the hook's own process group. A line without the 'PID ' prefix passes as-is. Not a guard bypass, but a supervisor bug or partial write turns a deny into mass process loss.",
+      "required_fix": "`case $first in 'PID '[1-9]*) p=${first#PID }; case $p in *[!0-9]*) p= ;; esac ;; *) p= ;; esac` and kill only a non-empty p; a malformed first line denies.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "untrusted value passed to kill"
+    },
+    {
+      "finding_id": "r3-failclosed-6",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "G11 unfalsifiable on a live host; shadow load not bounded",
+      "location": "G11; 7.0",
+      "rationale": "G11 requires everything under ~/.claude/state except shadow.jsonl to be byte-identical before and after a shadow run on chichibu, but live Claude/Codex sessions on chichibu write hooks.log and per-session state continuously, so G11 fails on noise or gets waived. Also 2,000+ replays each spawning today's guard (up to four python3, perl, grep pipelines, the 3 s watchdog) add CPU/IO on the live dev host, which the mandatory question counts as a live effect, with no rate limit stated.",
+      "required_fix": "Define G11 as 'no file outside the scratch dir and shadow.jsonl was opened for writing by the runner's process tree' (namespace/tmpfs from the HOOK-log fix, or fs_usage/strace evidence), and cap the runner (nice/ionice, concurrency 1, run when no session is active or bounded calls per minute).",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "gate measured against a host that is never quiescent"
+    },
+    {
+      "finding_id": "r3-failclosed-7",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "Transcript replay cannot exercise env-dependent and agy/Grok decisions",
+      "location": "7.0 shadow; 7b entry condition; T19",
+      "rationale": "Transcripts record tool input, not the hook payload or the hook's environment. Decisions that depend on env ($TMUX inheritance for the execution-output risk at bash_command_guard.sh:552,976-989; ANTIGRAVITY_CONVERSATION_ID / GROK_* shape selection in lib.sh:61-68,289-320; agy EXIT trap at bash_command_guard.sh:28-35) and the agy/Grok payload shapes are replayed with the runner's env and a reconstructed Claude/Codex payload. Zero mismatches over 2,000 calls then proves the text rules only, while 7b relies on agy/Grok shape correctness for the combined-deny path.",
+      "required_fix": "State in 7.0 which inputs the shadow reconstructs and which env it sets; make the 7b entry condition also require G4 runs over an env matrix (TMUX set/unset, agy env, Grok env, payload-only agy) for the same rule IDs.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "oracle input fidelity"
+    },
+    {
+      "finding_id": "r3-failclosed-8",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "COMBINED_DENY_JSON on Claude/Codex has no fallback design",
+      "location": "7.4 'Deny shape on failure'; G12",
+      "rationale": "The entry's prefilter sets agy=1 on any payload containing \"toolCall\" or \"hookEventName\" without lib.sh's jq confirmation (lib.sh:61-68), so command text on Claude/Codex reaches the combined object on every failure path. lib.sh:283-287 records that Claude parses stdout as one document and that multi-shape output was rejected; whether Claude and Codex accept top-level `decision:\"deny\"` beside hookSpecificOutput is unverified. G12 blocks 7b if it fails, but the design has no alternative, so 7b could be unbuildable as written.",
+      "required_fix": "Name the fallback now: e.g. on Claude/Codex, distinguish by top-level snake_case keys (\"tool_name\" with \"hook_event_name\") before the prefilter, or have the entry emit the Claude shape unless the env says agy/Grok and route payload-only agy through the full script on failure.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "validation of an unknown enum value in CLI hook output"
+    },
+    {
+      "finding_id": "r3-failclosed-9",
+      "severity": "LOW",
+      "verdict": "REVISE",
+      "title": "Empty answer with COMPLETE 0 is printed as allow",
+      "location": "7.4 'Completion line'",
+      "rationale": "Measured: stand-in emitting '\\nHARNESS-CHECK-COMPLETE 0' -> entry prints an empty line, rc=0 (allow). The doc says an empty answer denies. Allow is legitimately empty today, so only the supervisor's own correctness protects this.",
+      "required_fix": "Either reword ('an answer whose length does not match denies') or make allow an explicit non-empty token the entry translates to empty output.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "length check on zero-length body"
+    },
+    {
+      "finding_id": "r3-failclosed-10",
+      "severity": "LOW",
+      "verdict": "REVISE",
+      "title": "7e row: agy is not protected by the binary-absent fallback when binary exists",
+      "location": "7.13 'Stages after 7b' table",
+      "rationale": "The entry looks only in ~/.local/bin and ~/.claude/hooks (7.4). On a host running Claude/Codex where 7b installs those copies, agy reading the shared hooks.json runs the binary, not the fallback. 7.4's agy row says this correctly; 7.13 does not.",
+      "required_fix": "7e row: 'the 7b entry (binary in agy's shape, or today's guard when the binary is absent)'.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "table vs per-CLI row"
+    },
+    {
+      "finding_id": "r3-failclosed-11",
+      "severity": "nit",
+      "verdict": "REVISE",
+      "title": "Here-string appends a newline; 'stdin intact' is not byte-exact",
+      "location": "G12",
+      "rationale": "Measured: a 61-byte payload reached the binary and the fallback as 62 bytes. Harmless for JSON, but G12 claims intact stdin.",
+      "required_fix": "G12: 'intact up to one appended newline', or feed with printf '%s' through a pipe.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "here-string semantics"
+    }
+  ]
+}

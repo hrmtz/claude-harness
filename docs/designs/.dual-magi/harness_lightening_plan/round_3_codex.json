@@ -1,0 +1,143 @@
+{
+  "reviewer": "codex-exec (OpenAI family, cross-family)",
+  "round": 3,
+  "target_commit": "434e0ba",
+  "verdict": "REJECT",
+  "seven_a": "NOT-CONFIRMED — 設定、hooks.json、installed scripts、~/.local/bin、~/.claude/hooks の変更予定なし。ただし実環境の shadow.jsonl 追記、hook log 隔離の未成立、実ホストの CPU・I/O 負荷、transcript・scanner argv・記録経由の機密露出が残る。",
+  "raw_final_message_verbatim": "VERDICT: REJECT\nSEVEN_A: NOT-CONFIRMED — 設定、hooks.json、installed scripts、~/.local/bin、~/.claude/hooks の変更予定なし。ただし実環境の shadow.jsonl 追記、hook log 隔離の未成立、実ホストの CPU・I/O 負荷、transcript・scanner argv・記録経由の機密露出が残る。\nCOMMANDS:\n- cat /private/tmp/claude-501/s/684873652258/scratchpad/r3_common.md /Users/hrmtz/.codex/skills/genshijin/SKILL.md /Users/hrmtz/.codex/plugins/cache/ponytail/ponytail/5.4.0/skills/ponytail/SKILL.md\n- pwd; git rev-parse --verify HEAD; git diff --stat 1a7a13d 434e0ba; grep -nE '^#|^7[.] ' docs/designs/harness_lightening_{plan,stage7_rounds}.md; wc -l docs/designs/.dual-magi/harness_lightening_plan/round_{1_codex,2_*}.json plugins/harness-core/hooks/{bash_command_guard.sh,lib.sh,hooks.json,credential_file_read_guard.sh} plugins/harness-core/bin/harness-hook scripts/sync_hooks_to_live.py; type -a bash; /bin/bash --version\n- sed -n '110,$p' docs/designs/harness_lightening_stage7_rounds.md; git diff 1a7a13d 434e0ba -- docs/designs/harness_lightening_plan.md\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '46,66p;463,818p'\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '819,1190p'; cat docs/designs/.dual-magi/harness_lightening_plan/round_2_codex.json\n- sed -n '1115,1190p' docs/designs/harness_lightening_plan.md; python3 -B -c 'import glob,json\nfor f in sorted(glob.glob(\"docs/designs/.dual-magi/harness_lightening_plan/round_[12]_*.json\")):\n d=json.load(open(f))\n print(f,d.get(\"verdict\"),list(d))\n if \"1_codex\" in f: print([i[\"title\"] for i in d[\"finding_index\"]])\n if \"2_codex\" in f: print(next(v for v in d.values() if isinstance(v,str) and \"x2-1 |\" in v)[0:4800])\n elif \"round_2\" in f:\n  for i in d[\"findings\"]: print(i.get(\"finding_id\"),i[\"severity\"],i[\"title\"])'\n- python3 -B -c 'import json; a=json.load(open(\"docs/designs/.dual-magi/harness_lightening_plan/round_2_codex.json\"))[\"raw_final_message_verbatim\"];print(a[a.index(\"- id: x2-1 |\"):a.index(\"- id: x2-10 |\")])'; nl -ba plugins/harness-core/hooks/lib.sh\n- nl -ba plugins/harness-core/hooks/bash_command_guard.sh | sed -n '1,224p;714,728p;769,780p;979,1030p;1310,1355p;1482,1794p'\n- nl -ba plugins/harness-core/bin/harness-hook; nl -ba scripts/sync_hooks_to_live.py; nl -ba plugins/harness-core/hooks/hooks.json | sed -n '60,134p'; grep -nE 'source |classify|lib.sh|hook_log|^if |^fi|exit |STATE_DIR|HOME|mkdir|realpath' plugins/harness-core/hooks/credential_file_read_guard.sh\n- nl -ba plugins/cross_cli_hooks.json | head -85; nl -ba scripts/lib/render_kimi_hooks.py | sed -n '47,140p'; nl -ba install-grok-hooks.sh | sed -n '10,24p;67,140p'; nl -ba plugins/harness-core/hooks/credential_file_read_guard.sh | head -78; grep -nE 'guard_heredocs|^import |from .* import|yaml\\.|os\\.path|open\\(' plugins/harness-core/hooks/bash_command_guard.sh\n- for s in /bin/bash /opt/homebrew/bin/bash; do \"$s\" -c 'printf \"%s entry=%s parent=%s\\n\" \"$BASH_VERSION\" \"$$\" \"$PPID\"; IFS= read -r -d \"\" in; echo \"stdin_rc=$?\"; exec 3< <(exec \"$BASH\" -c \"echo caller=\\$1 child=\\$\\$ parent=\\$PPID; od -An -tx1\" _ \"$PPID\" <<<\"$in\"); IFS= read -r -t 1 -u 3 first; echo \"$? $first\"; IFS= read -r -d \"\" -t 1 -u 3 out; echo \"$? $out\"' < <(printf '{}'); done\n- tail7=$(sed -n '749,756p' docs/designs/harness_lightening_plan.md); for s in /bin/bash /opt/homebrew/bin/bash; do for frame in '{}|2\\n' 'あ|3\\n' '{}|3\\n' '{}|1\\n' '|0\\n' 'bad|3\\n' '{}{}|4\\n' '{}|2' '{}|2\\n\\0extra'; do printf '%s %s -> ' \"$s\" \"$frame\"; \"$s\" -c 'deadline=1; deny(){ exit 2; }; exec 3< <(printf \"PID invalid\\n%s\\nHARNESS-CHECK-COMPLETE %b\" \"$1\" \"$2\"); '\"$tail7\" _ \"${frame%|*}\" \"${frame#*|}\"; echo \"rc=$?\"; done; done\n- python3 -B -c 'import os,signal,subprocess as sp,time,sys\ntail=sys.argv[1].replace(\"rc=$?\",\"rc=$?; echo read=$rc >&2\")\nchild=\"\"\"case $1 in early) exit 1;; nopid) exec /bin/sleep 5;; late) /bin/sleep 0.7;; esac\necho PID $$\ncase $1 in stop) kill -STOP $$;; fullhang) printf \"{}\\\\nHARNESS-CHECK-COMPLETE 2\\\\n\";; partial) printf \"{abc\";; esac\nexec /bin/sleep 5\"\"\"\ncode=\"\"\"deadline=1; deny(){ exit 2; }; exec 3< <(exec \"$BASH\" -c \"$1\" _ \"$2\" 2>/dev/null)\n\"\"\"+tail\nfor shell in (\"/bin/bash\",\"/opt/homebrew/bin/bash\"):\n for mode in (\"early\",\"nopid\",\"late\",\"partial\",\"stop\",\"fullhang\"):\n  t=time.monotonic(); p=sp.Popen([shell,\"-c\",code,\"_\",child,mode],stdout=sp.PIPE,stderr=sp.PIPE,start_new_session=True)\n  try:\n   out,err=p.communicate(timeout=3)\n   print(shell,mode,round(time.monotonic()-t,2),p.returncode,out,err,flush=True)\n  finally:\n   try: os.killpg(p.pid,signal.SIGKILL); print(\"group survived\",flush=True)\n   except ProcessLookupError: pass\n   p.wait()' \"$(sed -n '749,756p' docs/designs/harness_lightening_plan.md)\"\n- grep -nE 'PreToolUse|exec_command|workdir|tool_input|hookEventName|decision|shell|trust|timeout|cwd|transcript|hook[s]?.json|cache|PLUGIN_ROOT' docs/{codex_hooks,codex_plugins,agy_hooks,grok_hooks}.md; grep -nE 'transcript_path|tool_use|response_item|function_call|exec_command|input|tool_result|Codex|scrub_line' plugins/harness-core/hooks/credential_{value_scrub,scrub}.py | head -130\n- sed -n '63,117p;165,177p' docs/codex_hooks.md; sed -n '22,32p;107,123p' docs/codex_plugins.md; sed -n '53,76p' docs/agy_hooks.md; sed -n '106,120p;201,218p' docs/grok_hooks.md; git grep -nE 'function_call|exec_command|turn_context|\\.get\\(\"cwd\"\\)' -- 'plugins/harness-core/hooks/*.py' 'scripts/*rollout*.py' 'experiments/*/*.py' | head -115; grep -nE 'active_jsonl|parse_tool_output|HOOK_INPUT|tool_result|redact|codex|rewrit|secret' plugins/harness-core/hooks/credential_{value_scrub,scrub}.sh | head -100\n- nl -ba plugins/harness-core/hooks/sr_depth_gate.py | sed -n '91,165p'; nl -ba plugins/harness-core/hooks/bash_command_guard.sh | sed -n '1232,1290p'; nl -ba plugins/harness-core/hooks/credential_scrub.py | sed -n '692,752p'; grep -nE 'command|hook|guard|argv|subprocess|^def |^class |^HOOK' plugins/harness-core/tests/{test_cross_cli_guard.sh,test_guard_scanner_failclosed.py,test_audit0803_guard_holes.py,fp_corpus/run_fp_eval.py} | head -107; git grep -lF bash_command_guard -- 'plugins/*/tests/*' | head -95\n- tail7=$(sed -n '749,756p' docs/designs/harness_lightening_plan.md); for s in /bin/bash /opt/homebrew/bin/bash; do echo \"$s\"; time \"$s\" -c 'deadline=3; deny(){ exit 2; }; exec 3< <(exec \"$BASH\" -c \"/bin/sleep 2.4; echo PID \\$\\$; exec /bin/sleep 3.2\" 2>/dev/null); '\"$tail7\"; echo \"rc=$?\"; done\n- head -8 plugins/harness-core/tests/test_cross_cli_guard.sh; nl -ba plugins/harness-core/tests/test_lib_agy_compat.sh | sed -n '1,47p'; nl -ba plugins/harness-core/tests/test_agy_hooks.py | sed -n '49,85p'; sed -n '116,140p' plugins/harness-core/tests/fp_corpus/run_fp_eval.py; git grep -nE 'parallel|rss|paired|PID|wall' -- 'experiments/*/*stage0*' 'scripts/*lighten*' 'experiments/*/*hook*py' | head -80; git ls-files | grep -Ei '(lighten|measure.*hook|hook.*(cost|measure|baseline)|stage.?0)' | head -60\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '74,113p;185,222p;345,378p'; sed -n '1,105p' docs/designs/harness_lightening_stage7_REFINEMENT.md; git diff 1a7a13d 434e0ba -- docs/designs/harness_lightening_plan.md | sed -n '246,366p'; git diff --name-only 434e0ba -- docs/designs/ plugins/harness-core/ scripts/ plugins/cross_cli_hooks.json install-grok-hooks.sh\n- python3 -B -c 'import json,shlex,pathlib\np=pathlib.Path(\"plugins\"); old=json.loads((p/\"harness-core/hooks/hooks.json\").read_text())[\"hooks\"][\"PreToolUse\"]\nnew=pathlib.Path(\"docs/designs/harness_lightening_plan.md\").read_text().splitlines()[730].split(\"`\")[1]\nfor cmd in (next(h[\"command\"] for b in old for h in b[\"hooks\"] if \"bash_command_guard.sh\" in h[\"command\"]),new):\n print([x for x in shlex.split(cmd.rsplit(\";\",1)[-1]) if x.startswith(\"hooks/\") or \"/hooks/\" in x],cmd.replace(\"${CLAUDE_PLUGIN_ROOT}/hooks/\",\"/fake/.claude/hooks/\").replace(\"${CLAUDE_PLUGIN_ROOT}/\",\"/checkout/plugins/harness-core/\"))\nprint([c for c in (\"kimi\",\"grok\") if \"harness-core/hooks/bash_command_guard.sh\" in json.loads((p/\"cross_cli_hooks.json\").read_text())[c][\"hooks\"]])'; head -26 scripts/lib/chassis_stamp.py; nl -ba scripts/tests/test_codex_plugin_manifests.py | sed -n '72,149p'; grep -nE 'hook|trust|cache|manifest' plugins/harness-core/bin/codex-cache-safe | head -42\n- p=docs/designs/harness_lightening_plan.md; for s in /bin/bash /opt/homebrew/bin/bash; do echo \"$s\"; \"$s\" -c 'echo \"entry=$$ parent=$PPID\"; exec 3< <(exec \"$BASH\" -c \"echo child=\\$\\$ parent=\\$PPID caller=\\$1\" _ \"$PPID\"); cat <&3'; printf '{}\\n' | \"$s\" -c \"$(sed -n '736,737p' \"$p\")\"$'\\n''exec od -An -tx1 <<<\"$in\"'; echo \"fallback=$?\"; \"$s\" -c 'deadline=1; deny(){ exit 2; }; exec 3< <(printf \"PID invalid\\n{}\\nHARNESS-CHECK-COMPLETE 2\\n\"; exit 2); exec 1>&-; '\"$(sed -n '749,756p' \"$p\")\"; echo \"closed=$?\"; for data in '{\"tool_input\":{\"command\":\"toolCall\"}}' '{\"tool_input\":{\"command\":\"true\"}}' '{\"toolCall\":{\"name\":\"run_command\"}}'; do printf %s \"$data\" | \"$s\" -c 'unset ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID GROK_HOOK_EVENT COMBINED_DENY_JSON; '\"$(sed -n '736,745p' \"$p\")\"$'\\n''echo \"prefilter=$agy\" >&2; deny'; echo \"exit=$?\"; done; done\n- python3 -B -c 'import subprocess as sp,sys,time\nfor sh in (\"/bin/bash\",\"/opt/homebrew/bin/bash\"):\n for b in (b\"{}\\0tail\",b\"{}\"+b\" \"*4194304):\n  t=time.monotonic()\n  r=sp.run([sh,\"-c\",sys.argv[1]+\"\\nrc=$?; LC_ALL=C; echo $rc ${#in}\"],input=b,capture_output=True,timeout=15)\n  print(sh, len(b),r.stdout, r.stderr,round(time.monotonic()-t,3))' \"$(sed -n '736,737p' docs/designs/harness_lightening_plan.md)\"\n- nl -ba plugins/harness-core/hooks/guard_heredocs.py | grep -E '^.{1,8}(def |class |MAX_DEPTH|import |from )'; grep -nE 'PPID|hook_logs|guard|deny|tool_input' plugins/harness-core/tests/test_codex_hook_contract_smoke.py | head -40; grep -nE 'hooks.json|match|onFailure|timeout|command|entry' scripts/check_hook_wiring_drift.py | head -55; sed -n '1,25p' docs/agy_hooks.md; grep -nE '^\\| [1-7] |^\\| Round-2|#489' docs/designs/harness_lightening_stage7_rounds.md | tail -18\n- python3 -B -c 'import pathlib,json,subprocess\nq=pathlib.Path(\"plugins/harness-core/hooks/lib.sh\").read_text().split(\"parse_tool_command_strict() {\")[1].split(chr(39))[1]\nfor obj in [dict(type=\"assistant\",message=dict(content=[dict(type=\"tool_use\",name=\"Bash\",input=dict(command=\"echo ok\"))])),dict(type=\"response_item\",payload=dict(type=\"function_call\",name=\"exec_command\",arguments=json.dumps(dict(cmd=\"echo ok\")))),dict(tool_name=\"Bash\",tool_input=dict(command=\"echo ok\"))]:\n r=subprocess.run([\"jq\",\"-r\",q],input=json.dumps(obj),text=True,capture_output=True)\n print(obj.get(\"type\",\"hook\"),r.returncode,repr(r.stdout),r.stderr)'\n- p=docs/designs/harness_lightening_plan.md; for s in /bin/bash /opt/homebrew/bin/bash; do echo \"$s\"; printf '{}' | \"$s\" -c 'unset CLAUDE_PLUGIN_ROOT; HOME=/nonexistent; '\"$(sed -n '736,747p' \"$p\" | sed '747s/exec bash/exec printf \"%s\\\\n\"/')\"; echo \"fallback=$?\"; \"$s\" -c 'deadline=1; deny(){ exit 2; }; exec 3< <(printf \"PID invalid\\n{}\\nHARNESS-CHECK-COMPLETE 2\\n\"; exit 2); '\"$(sed -n '749,756p' \"$p\")\"; echo \"writer-exited-2=$?\"; done; git diff --check 1a7a13d 434e0ba -- docs/designs/harness_lightening_plan.md\n- for payload in '{\"tool_input\":{\"command\":\"toolCall\"}}' '{\"toolCall\":{\"name\":\"run_command\"}}' '{\"conversationId\":\"c\",\"hookEventName\":\"PreToolUse\"}' '{\"hookEventName\":\"pre_tool_use\",\"toolInput\":{}}'; do printf '%s' \"$payload\" | /bin/bash -c 'unset ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID GROK_HOOK_EVENT; '\"$(sed -n '61,70p' plugins/harness-core/hooks/lib.sh; sed -n '736,741p' docs/designs/harness_lightening_plan.md)\"$'\\n''HOOK_INPUT=$in; is_agy_hook; echo \"is_agy_hook_rc=$? prefilter=$agy\"'; done; git diff --name-only 1a7a13d 434e0ba\nCAUSES:\n- 1 | ANSWERED | 環境変数だけに依存する識別を廃止。payload-only agy を明記。異常時の応答生成には別件 x3-12 が残る。\n- 2 | NOT-ANSWERED | 単一登録で分割時の欠落は解消。実行可能な旧 binary の世代不一致、Claude の代替パス、Codex の再承認が未解決。\n- 3 | NOT-ANSWERED | 3 秒の待機を二度開始。実測 5.41–5.42 秒。長さ一致だけで空本文・不正 JSON も成功。\n- 4 | NOT-ANSWERED | 全体移植、直接比較、両ホスト、既知の catalog 変更には対応。全 scanner が依存する guard_heredocs.py が G10 対象外。\n- 5 | ANSWERED | 旧 T19–T21 の全 CLI 同一保護要求を #489 に移動。新 T20 の試験対象と判定方法には x3-14 が残る。\n- 6 | NOT-ANSWERED | 第二登録の削除問題が 7b 自体に前倒し。Kimi・Grok の lookup が失敗し、agy・Grok の実効配線も変わる。\n- 7 | ANSWERED | 全 guard を単一登録で置換し、性能条件未達なら 7b を開始しない。測定・言語選択の記述矛盾は x3-15。\nFINDINGS:\n- id: x3-1 | severity: CRITICAL | location: 7.0 lines 500–527, G11, T19, 7.13 | title: 7a が実環境の state を変更し、既存 hook log の隔離も成立しない\n  rationale: shadow.jsonl を ~/.claude/state/ に追記する設計。G11 はその変更を明示的に許容する。lib.sh:54–57 は HOME から LOG_DIR を再設定して mkdir、416–420 は hooks.log に直接追記。bash_command_guard.sh:1540–1550,1696,1779 から呼ばれる。外側の stdout/stderr 転送や LOG_DIR 注入だけでは隔離不能。credential_file_read_guard.sh:65–75 の --classify-path は lib.sh 読込前に終了するため、この経路自体はログ原因にならない。chichibu・yoichi の batch 実行も CPU・I/O を消費し、G11 の前後 byte 比較では一時的な書込みや負荷を検出できない。\n  required_fix: shadow 記録とログを実環境外の専用 scratch に限定。実環境を読取専用にした状態で両実装の書込み先を隔離し、書込み試行も検査。実ホストの負荷上限・中止条件を定義。HOME 変更で ~ 展開や symlink 判定が変わらない比較環境を用意。\n- id: x3-2 | severity: HIGH | location: 7.0 lines 502–523, G11 | title: shadow 記録が許可された項目を超え、transcript の消去保証もない\n  rationale: binding は hash、decision、rule ID のみ。設計は CLI、両 reason hash、match 状態、session ID、tool-use ID も永続化。後者二つは元 transcript への直接参照。credential_value_scrub.sh:25 と credential_scrub.py:692–707,730–743 は主に tool output を起点とし、全入力の事前消去を保証しない。bash_command_guard.sh:219,1023,1573,1706 は command を Python の argv に渡す。過去の未消去 command を再処理する際の露出経路が残る。\n  required_fix: 許可された三種類だけを永続化。理由比較と元記録への対応付けは隔離した実行中だけ保持。未消去入力、子プロセス argv、診断出力、scratch のアクセス制御・破棄を含む機密保持条件を G11 に追加。\n- id: x3-3 | severity: HIGH | location: 7.0 lines 500–525, G4, T19 | title: transcript から hook 入力を復元する契約がなく、空判定でも一致する\n  rationale: docs/codex_hooks.md:76–93 は rollout と hook envelope が異なると明記。sr_depth_gate.py:121–150 も Claude の message.content と Codex の payload.arguments を別々に処理。lib.sh:185–200 の実際の jq 式に合成した両形式を直接渡すと、双方とも終了値 0、command 空。hook envelope だけ echo ok を取得。bash_command_guard.sh:149 は空 command を許可する。さらに同時点のファイル状態、消失した cwd、現在の HOME、重複記録、解析失敗の取扱いが未定義。T19 は decision の一致しか明記しない。\n  required_fix: CLI ごとの復元手順と既知の hook envelope との照合 fixture を定義。command、実効 cwd、環境、参照ファイルの一致を確認し、復元不能・未実行・重複を分母から除外して別集計。固定した script・binary の組で 2,000 件以上、decision・正規化理由・CLI 応答形式の全一致を要求。\n- id: x3-4 | severity: CRITICAL | location: 7.0 lines 540–546, 7.4 lines 736–764, 7.6, G12 | title: read -t が二つの独立した期限を作り、Codex の 5 秒を超える\n  rationale: hooks.json:78–79 の登録は 5 秒。7.4 は stdin を無期限に読んだ後、PID 行と本文に各 3 秒を与える。PID 行を 2.4 秒遅らせた stand-in で、拒否まで Bash 3.2.57 は 5.410 秒、5.3.20 は 5.420 秒。CLI の期限内に拒否できない。bash_command_guard.sh:13–65 は本体全体を独立した 3 秒 watchdog で囲む。7.6 の残余リスクは shell 自身の kill に限定できない。\n  required_fix: 入力取得前から応答完了まで一つの絶対期限を共有。PID 未到着、遅延到着、本文停止、起動遅延、fallback も同じ期限に含める。G12 で合計経過時間を実測し、Codex の外側 timeout 前に拒否が届くことを合格条件化。\n- id: x3-5 | severity: HIGH | location: 7.4 lines 748–751, G12 | title: Bash 3.2 の timeout 判定と PID 行依存で停止した子が残る\n  rationale: 実測で read -t の timeout は Bash 3.2 が 1、5.3 が 142。3.2 は rc > 128 に入らず、SIGSTOP・部分出力・応答後停止の各 stand-in が拒否後も残存。PID 未出力では両 Bash とも kill なし。PID 行の形式・所有関係も未検証で、kill 対象は supervisor 一つだけ。現行 bash_command_guard.sh:37–58 の process group 回収を失う。test_guard_scanner_failclosed.py:75–104,248 も残存検査を持つ。process substitution 内の $PPID 自体は両 Bash で entry の親 PID と一致した。\n  required_fix: 起動側で対象プロセスと子孫の所有関係を保持し、PID 行に依存せず期限時に回収。Bash 3.2 の EOF と timeout の区別を含め、全失敗経路で残存ゼロを G12 に追加。\n- id: x3-6 | severity: CRITICAL | location: 7.4 lines 749–771, 7.6, G5, G12 | title: byte length 一致で空本文・不正 JSON・出力失敗を成功扱いする\n  rationale: 両 Bash で本文空＋長さ 0、bad＋3、{}{}＋4、終端改行なし、NUL 後に余分なデータを持つ応答が終了値 0。長さ不一致は拒否し、UTF-8 の「あ」＋3 は正しく通過。完了行出力後に writer が終了値 2 でも entry は 0。stdout を閉じると printf エラー後も 0。現行 lib.sh:289–318 は単一の非空 deny JSON を要求し、bash_command_guard.sh:1794 の正常許可は無出力。長さだけでは両者を安全に区別できない。\n  required_fix: 正常許可・検証済み拒否・異常を明示的に区別する応答契約を定義。単一応答、終端、余分なデータ、writer の完了状態、出力成功を検査。空本文・不正 JSON・重複・書込み失敗を G12 に追加。\n- id: x3-7 | severity: HIGH | location: 7.4 lines 736–748, G12 | title: stdin の無制限読取りと here-string が現行入力契約を満たさない\n  rationale: lib.sh:153–166 は取得失敗と 4 MiB 超過を拒否。新 entry は無制限に先読みし、read の終了値を捨てる。両 Bash で 4,194,306 byte 全体を保持し、NUL を含む合成入力では先頭 2 byte だけ取得。Bash 5 の here-string は {} に LF を追加し、末尾 LF がある入力にもさらに追加。通常 JSON の末尾空白は許容できても、G12 の byte 単位の同一性は成立しない。Bash 3.2 は sandbox の一時ファイル作成拒否により fallback が終了値 1。\n  required_fix: 取得時点で入力上限と異常終了を扱い、同じ入力を binary・fallback に渡す。末尾 LF の正規化を許すなら比較契約を明記。NUL、上限境界、大入力、読取り・一時ファイル作成失敗を両 Bash で検査。\n- id: x3-8 | severity: CRITICAL | location: 7.4 lines 717–747, 7.6, G9, G12 | title: Claude の binary 欠落時に fallback script の参照先が消える\n  rationale: sync_hooks_to_live.py:135–137,278–280 は manifest の文字列だけを展開する。新登録は checkout の bin/harness-check-entry を指し、script 内の CLAUDE_PLUGIN_ROOT は展開されない。現行 harness-hook:58 はこの変数を設定するが、新 entry は dispatcher を通らない。変数なしの Bash 5 模擬実行で /hooks/bash_command_guard.sh を参照し終了値 127。現行 hooks.json:78 の直接実行先は展開済み。新 fallback は同等の保護を提供できない。\n  required_fix: Claude の平坦コピー、Codex cache、plugin 内コピーの各配置で確実に解決できる full guard の参照先を定義。entry・script の欠落や起動失敗も拒否契約に含める。CLAUDE_PLUGIN_ROOT 未設定の生成済み登録を G12 で実行。\n- id: x3-9 | severity: HIGH | location: 7.4 lines 710–715,746–748, 7.10, G9, 7.13 | title: 実行可能な旧 binary と未承認の Codex 登録を検出できない\n  rationale: 7.4 は最初の実行可能ファイルを採用し、期待 build ID を渡さない。同じ entry ID の旧 binary は fallback されない。7.10 の deploy 時検証だけでは checkout 先行、二配置の部分更新、旧 session、rollback を覆えない。codex-cache-safe:26–35,238–240 は既存 cache を保持。docs/codex_hooks.md:165–176 は定義変更時の再承認を要求。単一登録が未承認なら guard 全体が未稼働になる。\n  required_fix: 実行時の互換世代を拘束し、不一致時は検証済み full guard または拒否。旧 cache・二配置の世代差・更新中断・rollback・承認待ちを試験し、実効登録の有効化確認を切替条件に追加。\n- id: x3-10 | severity: CRITICAL | location: 7.4 lines 717–731,816, G2, 7.13 | title: 7b の単一登録で Kimi・Grok の既存 renderer が即座に失敗する\n  rationale: render_kimi_hooks.py:68–89,111–113 と install-grok-hooks.sh:86–107 は最後のセミコロン以後から hooks/ または /hooks/ を含む token を抽出。cross_cli_hooks.json:10,33 は両方とも harness-core/hooks/bash_command_guard.sh を要求。実際の shlex 抽出結果は現行が ['hooks/bash_command_guard.sh']、7b が []。第二登録の廃止で旧 lookup の情報源も失う。renderer 無変更と G2 の byte 一致を同時に満たせない。\n  required_fix: 7b の時点で旧 script と event・matcher・timeout の対応を保持。既存 overlay を解決できる metadata または renderer の互換処理を同時導入し、両 CLI の再生成結果が変更前と byte 一致することを検査。\n- id: x3-11 | severity: HIGH | location: 7.0 lines 483–485,547–551, 7.4 lines 816–817, G7, 7.13 | title: agy・Grok が 7b の compiled guard を実行し、配線維持の決定と矛盾\n  rationale: docs/agy_hooks.md:13–15 の converter は plugin manifest をコピー。docs/grok_hooks.md:203–214 は Claude 互換設定の既定読込みを明記。7.4 は両 CLI が新 entry に到達し、その binary が応答すると規定。共用 HOME に binary があれば agy の旧 script fallback は選ばれない。一方、7.0 表・図・7.13 rollback は両 CLI が従来の配線を保持するとする。応答形式の互換性だけでは実行経路の維持を証明できない。\n  required_fix: agy 変換後と Grok 互換経路でも従来の full guard を保持する生成・選択方式を定義。共有ホスト、binary 有無、Grok native・互換・併用、rollback 後の実効登録と実行回数を検査。\n- id: x3-12 | severity: HIGH | location: 7.4 lines 738–745,772–779, G7, G12 | title: COMBINED_DENY_JSON 未定義で payload-only agy の拒否が空になる\n  rationale: 掲載した shell には COMBINED_DENY_JSON の設定がない。両 Bash で未設定時に payload-only agy が空行＋終了値 0。Claude 形式の command が文字列 toolCall の場合も同じ分岐。lib.sh:61–70 の実関数は後者を agy と判定しない。lib.sh:278–318 は CLI 別に応答を生成し、test_lib_agy_compat.sh:26–31 は decision と reason だけの単一 object を検査。複合 object を四 CLI が拒否として扱う証拠はまだない。\n  required_fix: 失敗時の固定応答を entry 自身で確定し、環境変数の有無に依存させない。CLI ごとの必要フィールド、誤検出入力、未設定・空応答も含め G12 で実際のツール不実行を確認。複合応答を実証できない場合は CLI ごとに既存契約を保持。\n- id: x3-13 | severity: HIGH | location: 7.0 lines 533–536, 7.9, G4, G10 | title: G10 が全 scanner の共通依存 guard_heredocs.py を監視しない\n  rationale: bash_command_guard.sh:226,1031,1583,1713 は guard_heredocs.py を参照。shell_sources、path_sources、program_inputs、MAX_DEPTH 等の変更だけでも判定が変わる。7.9 の pattern inventory はこのファイルを認識するが、G10 の変更トリガーにはない。7a の比較完了後から 7b 切替までの変更に対する再判定条件もない。二重実装の期限付き例外自体は妥当だが、同期保証が足りない。\n  required_fix: guard_heredocs.py と判定に影響する推移的依存を G10 対象に含める。変更後の script と library を直接比較し、比較済み世代だけを 7b 対象にする。対象変更時は shadow 合格証跡を更新。\n- id: x3-14 | severity: MED | location: 7.6, G4, G12, 7.12 T2/T19/T20 | title: binary 欠落時の期待値と guard 試験の対象が一致しない\n  rationale: 7.6 は欠落時に full script 実行、G12・T2 は欠落時も拒否。正常許可サンプルでは両立しない。T20 は拒否サンプルだけなので一律拒否でも通る。G4 所載 test_cross_cli_guard.sh:5 の対象は bin/harness-cross-cli。test_guard_scanner_failclosed.py:56–72 と test_audit0803_guard_holes.py:33–46 は script を直接起動。fp_corpus/run_fp_eval.py:121–135 も直接実行と文字列判定。生成済み entry の動作証明にならない。\n  required_fix: 欠落時は full guard と同じ許可・拒否・理由、その他の異常は拒否、と失敗別に期待値を固定。実際の guard fixture を生成済み登録に流す adapter と正常許可の対照を追加。G4 の対象一覧を実際の guard 試験に訂正。\n- id: x3-15 | severity: MED | location: 1 item 7, 7.0 lines 525–557, 7.2, 7.13 | title: prototype の起動先・言語選択・性能比較の条件が食い違う\n  rationale: 7a は scratch binary を使うが、7.2 variant 2 の 7b entry は HOME 配下二箇所だけを探索する。計測環境次第で旧 script を再計測する。7.2:644–645 は A のみ、658–665 は不足時 B も測定、672 は一言語、665 は両言語と記載。summary item 7 は言語決定を 7b にも読める位置に置き、一 process start とするが option A は shell・supervisor・worker。単一 entry の時間だけでは §2.1 のイベント全体の parallel wait を測れない。\n  required_fix: 7a の scratch 配置と実行 binary の identity を確認。Stage 3 適用済みの直前版を比較元に固定し、同じ起動条件で PID・entry 時間・イベント全体の parallel wait・RSS を測定。7a の言語決定、A 不足時の停止と B の別審議、summary の process 数を統一。\n- id: x3-16 | severity: LOW | location: 7.11 G11/G12, 7.12 | title: 実機検証と今回の確認範囲を区別する必要がある\n  rationale: 今回は 434e0ba の静的照合と Darwin の Bash 3.2.57・5.3.20 によるインライン模擬実行。sandbox が Bash 3.2 の here-string 用一時ファイル作成を拒否。ファイル編集、実 transcript 読取り、formation・sync・installer・deploy 実行なし。\n  required_fix: 実 CLI 四種の複合 deny、Linux、実際の配置・変換、chichibu の 2,000 件と性能は未検証として保持。G11・G12 の実測証跡が揃うまで合格扱いしない。",
+  "cause_judgement": [
+    {
+      "cause": "1",
+      "judgement": "ANSWERED",
+      "why": "環境変数だけに依存する識別を廃止。payload-only agy を明記。異常時の応答生成には別件 x3-12 が残る。"
+    },
+    {
+      "cause": "2",
+      "judgement": "NOT-ANSWERED",
+      "why": "単一登録で分割時の欠落は解消。実行可能な旧 binary の世代不一致、Claude の代替パス、Codex の再承認が未解決。"
+    },
+    {
+      "cause": "3",
+      "judgement": "NOT-ANSWERED",
+      "why": "3 秒の待機を二度開始。実測 5.41–5.42 秒。長さ一致だけで空本文・不正 JSON も成功。"
+    },
+    {
+      "cause": "4",
+      "judgement": "NOT-ANSWERED",
+      "why": "全体移植、直接比較、両ホスト、既知の catalog 変更には対応。全 scanner が依存する guard_heredocs.py が G10 対象外。"
+    },
+    {
+      "cause": "5",
+      "judgement": "ANSWERED",
+      "why": "旧 T19–T21 の全 CLI 同一保護要求を #489 に移動。新 T20 の試験対象と判定方法には x3-14 が残る。"
+    },
+    {
+      "cause": "6",
+      "judgement": "NOT-ANSWERED",
+      "why": "第二登録の削除問題が 7b 自体に前倒し。Kimi・Grok の lookup が失敗し、agy・Grok の実効配線も変わる。"
+    },
+    {
+      "cause": "7",
+      "judgement": "ANSWERED",
+      "why": "全 guard を単一登録で置換し、性能条件未達なら 7b を開始しない。測定・言語選択の記述矛盾は x3-15。"
+    }
+  ],
+  "finding_index": [
+    {
+      "id": "x3-1",
+      "severity": "CRITICAL",
+      "location": "7.0 lines 500–527, G11, T19, 7.13",
+      "title": "7a が実環境の state を変更し、既存 hook log の隔離も成立しない"
+    },
+    {
+      "id": "x3-2",
+      "severity": "HIGH",
+      "location": "7.0 lines 502–523, G11",
+      "title": "shadow 記録が許可された項目を超え、transcript の消去保証もない"
+    },
+    {
+      "id": "x3-3",
+      "severity": "HIGH",
+      "location": "7.0 lines 500–525, G4, T19",
+      "title": "transcript から hook 入力を復元する契約がなく、空判定でも一致する"
+    },
+    {
+      "id": "x3-4",
+      "severity": "CRITICAL",
+      "location": "7.0 lines 540–546, 7.4 lines 736–764, 7.6, G12",
+      "title": "read -t が二つの独立した期限を作り、Codex の 5 秒を超える"
+    },
+    {
+      "id": "x3-5",
+      "severity": "HIGH",
+      "location": "7.4 lines 748–751, G12",
+      "title": "Bash 3.2 の timeout 判定と PID 行依存で停止した子が残る"
+    },
+    {
+      "id": "x3-6",
+      "severity": "CRITICAL",
+      "location": "7.4 lines 749–771, 7.6, G5, G12",
+      "title": "byte length 一致で空本文・不正 JSON・出力失敗を成功扱いする"
+    },
+    {
+      "id": "x3-7",
+      "severity": "HIGH",
+      "location": "7.4 lines 736–748, G12",
+      "title": "stdin の無制限読取りと here-string が現行入力契約を満たさない"
+    },
+    {
+      "id": "x3-8",
+      "severity": "CRITICAL",
+      "location": "7.4 lines 717–747, 7.6, G9, G12",
+      "title": "Claude の binary 欠落時に fallback script の参照先が消える"
+    },
+    {
+      "id": "x3-9",
+      "severity": "HIGH",
+      "location": "7.4 lines 710–715,746–748, 7.10, G9, 7.13",
+      "title": "実行可能な旧 binary と未承認の Codex 登録を検出できない"
+    },
+    {
+      "id": "x3-10",
+      "severity": "CRITICAL",
+      "location": "7.4 lines 717–731,816, G2, 7.13",
+      "title": "7b の単一登録で Kimi・Grok の既存 renderer が即座に失敗する"
+    },
+    {
+      "id": "x3-11",
+      "severity": "HIGH",
+      "location": "7.0 lines 483–485,547–551, 7.4 lines 816–817, G7, 7.13",
+      "title": "agy・Grok が 7b の compiled guard を実行し、配線維持の決定と矛盾"
+    },
+    {
+      "id": "x3-12",
+      "severity": "HIGH",
+      "location": "7.4 lines 738–745,772–779, G7, G12",
+      "title": "COMBINED_DENY_JSON 未定義で payload-only agy の拒否が空になる"
+    },
+    {
+      "id": "x3-13",
+      "severity": "HIGH",
+      "location": "7.0 lines 533–536, 7.9, G4, G10",
+      "title": "G10 が全 scanner の共通依存 guard_heredocs.py を監視しない"
+    },
+    {
+      "id": "x3-14",
+      "severity": "MED",
+      "location": "7.6, G4, G12, 7.12 T2/T19/T20",
+      "title": "binary 欠落時の期待値と guard 試験の対象が一致しない"
+    },
+    {
+      "id": "x3-15",
+      "severity": "MED",
+      "location": "1 item 7, 7.0 lines 525–557, 7.2, 7.13",
+      "title": "prototype の起動先・言語選択・性能比較の条件が食い違う"
+    },
+    {
+      "id": "x3-16",
+      "severity": "LOW",
+      "location": "7.11 G11/G12, 7.12",
+      "title": "実機検証と今回の確認範囲を区別する必要がある"
+    }
+  ]
+}

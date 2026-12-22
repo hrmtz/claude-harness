@@ -1,0 +1,129 @@
+{
+  "reviewer": "equivalence",
+  "round": 3,
+  "verdict": "GO-WITH-REVISE",
+  "schema_grounding_verdict": "PASS",
+  "verify_commands_executed": [
+    "cat r3_common.md; cat r3_diff.patch",
+    "grep -n 'hook_log|classify|python3|perl|sed |HOME|agy' plugins/harness-core/hooks/bash_command_guard.sh",
+    "grep -n 'hook_log()|LOG_DIR|is_agy_hook|parse_tool_cwd|emit_deny()|refuse_tool()' plugins/harness-core/hooks/lib.sh",
+    "sed -n 40,75p / 153,330p / 410,440p plugins/harness-core/hooks/lib.sh",
+    "sed -n 1,145p / 205,222p / 1012,1040p / 1540,1556p / 1655,1794p plugins/harness-core/hooks/bash_command_guard.sh",
+    "sed -n 60,80p plugins/harness-core/hooks/credential_file_read_guard.sh",
+    "grep -rln 'hooks.log' plugins (readers and writers of the live hook log)",
+    "python3 scan of ~/.codex/sessions/2026/*/*/*.jsonl for function_call/custom_tool_call names and argument shapes (yoichi, 21 rollouts)",
+    "python3 scan of newest ~/.claude/projects/*/*.jsonl Bash tool_use keys (line has cwd; input keys command, description)",
+    "sed -n 144,220p docs/designs/harness_lightening_stage7_rounds.md; sed -n 985,1012p docs/designs/harness_lightening_plan.md"
+  ],
+  "seven_a_changes_nothing_live": "NOT-CONFIRMED",
+  "findings": [
+    {
+      "finding_id": "r3-equivalence-1",
+      "severity": "CRITICAL",
+      "verdict": "REVISE",
+      "title": "No mechanism exists to redirect today's guard hook log; G11 rests on it",
+      "location": "7.0 The shadow (7a); 7.11 G11",
+      "rationale": "7.0 says both sides run 'with the hook log redirected to a scratch file, so hooks.log and every other live state file stay untouched'. The code has no such knob: lib.sh sets LOG_DIR=\"$HOME/.claude/state/hook_logs\" unconditionally at source time, runs mkdir -p \"$STATE_DIR\" \"$LOG_DIR\", and hook_log() appends to \"$LOG_DIR/hooks.log\". bash_command_guard.sh calls hook_log on every cred-file pattern hit, template/meta allow, credential-value hit and symlink hit. The only redirect that needs no edit to the live script is HOME=<scratch>, and that changes decisions: body-file paths expand '~' via ${_bf/#\\~/$HOME}, the symlink scanner uses os.path.expanduser, and the sops scanner runs python3 -B without -I, so user-site PyYAML under HOME is affected. As written, 7a either appends to the live hooks.log (G11 fails and 7a changes something live) or runs both sides in a different HOME (equivalence measured on a decision surface that differs from live).",
+      "required_fix": "State the mechanism. Either (a) HOME=<scratch> for both sides, populated as needed, with the HOME-dependent rules (body-file '~', expanduser in the symlink scan, python user site) listed as covered by G4 rather than by the shadow; or (b) a LOG_DIR env override in lib.sh as a separate, reviewed change (a live-script edit, so outside 7a's 'nothing live'). G11 must then check that the live hooks.log got no line from the shadow's process tree.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "The doc assumes a hook-log redirect that the shell library does not offer, and G11's 'hooks.log untouched' depends on it alone."
+    },
+    {
+      "finding_id": "r3-equivalence-2",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "Codex sessions do not record the Bash hook input; Codex replay unbuildable",
+      "location": "7.0 The shadow (7a)",
+      "rationale": "On yoichi, all 21 Codex rollouts from 2026-12-22 and 2026-12-23 record shell work only as custom_tool_call name 'exec' whose input is JavaScript: a helper stored with store(\"sh\", async (cmd)=>{... tools.exec_command({cmd ...})}) and later called through await eval(load(\"sh\"))(`...`). The command string the PreToolUse hook receives is computed at run time (template literals, helpers stored by earlier calls) and is never written to the session. No function_call has a command/cmd field to lift. So 'feeds the same hook input' cannot be done for current Codex, and in practice the 2,000-call gate would be Claude-only even though 7b switches Codex too. The repo also has no record of the hook input shape Codex sends for an inner exec_command.",
+      "required_fix": "Before 7a, check on chichibu which Codex session formats exist and whether the hook input can be rebuilt from them. If it cannot, the Codex leg needs another source, such as a test-only capture of real Codex hook inputs in a scratch HOME, or the G4 corpora run through the Codex output shape. The 7b entry condition must then state a separate Codex count, or explicitly accept Claude-only shadow evidence for Codex.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "Codex code-mode sessions wrap commands in JavaScript, so the recorded tool call is not the hooked tool call."
+    },
+    {
+      "finding_id": "r3-equivalence-3",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "Zero mismatches over 2,000 calls says nothing about rules that never fire",
+      "location": "7.0 table entry condition; 7.12 T19",
+      "rationale": "Replayed real calls are almost all allows: agents learn to avoid denied shapes, the scrubbers redact credential values before replay, body files and scratchpad paths of old calls are mostly gone, and fail-closed paths (guard_scan_failed, the watchdog, refuse_tool on parse errors) do not appear in recorded traffic. A mis-ported deny rule with zero hits passes the gate with zero mismatches, and 7b would then lose that protection on Claude and Codex. Today's script emits no rule ID, so the shadow cannot attribute old-side denies to rules; the binary's rule ID shows only what the new side thinks fired. Also unstated: whether calls are deduplicated by input hash (thousands of identical 'git status'), whether the count resets when the binary or the script changes, and how timeout refusals (the 3 s watchdog under load) are classed. When both sides refuse on a timeout, the record counts agreement on a decision neither side made.",
+      "required_fix": "Make the 7b entry condition per rule. Every rule ID and every fail-closed path in G1's generated list must have at least one matching deny, from the shadow or from G4 (say which). Publish the list of rule IDs with zero shadow hits with the gate. Count distinct input hashes. Reset the count on any change to the script, lib.sh, credential_patterns.sh, the classifier or the binary. Record a fail-closed cause class so that timeout refusals are rerun rather than counted.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "A corpus shaped by real traffic under-samples exactly the deny and scanner paths the port is most likely to get wrong."
+    },
+    {
+      "finding_id": "r3-equivalence-4",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "'Host difference' carve-out can ship a looser decision to macOS hosts",
+      "location": "7.9 (GNU/BSD oracle); 7.0 shadow on yoichi; G4",
+      "rationale": "Revision 4 says a decision that differs today between the GNU-grep host and the BSD/ugrep host 'is recorded as a host difference, not as a port mismatch'. The binary is one implementation, so on inputs where the hosts disagree it must mismatch one host's script. The 7b entry condition counts only chichibu. If the binary follows GNU behaviour and the BSD script denies a case GNU allows, 7b on yoichi or taketsuru removes a deny those hosts have today. The same holds for the sed fallback of SCRUBBED when perl is absent: the binary reproduces only one of the two.",
+      "required_fix": "For every recorded host difference, the binary must take the stricter decision (deny if either host's script denies), and the list of host differences goes into the 7b gate for review. State which host's shadow must pass before 7b reaches macOS hosts.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "Calling a divergence 'not a mismatch' quietly decides which host loses protection."
+    },
+    {
+      "finding_id": "r3-equivalence-5",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "'Recorded working directory' is not the hook's process cwd for every call",
+      "location": "7.0 The shadow (7a); mermaid 'same cwd'",
+      "rationale": "On Claude and Codex the guard does not read .cwd from the payload: parse_tool_cwd and the cd run only when is_agy_hook is true. Relative body-file paths and the symlink scanner resolve against the hook process cwd. Claude transcript lines carry a cwd field, but Codex calls carry a per-call workdir inside the JavaScript, and the Codex hook process cwd is not recorded. The directories of many old calls (worktrees, /private/tmp scratchpads) no longer exist, and the doc does not say whether those calls are skipped, which biases the sample away from file-dependent cases, or run somewhere else.",
+      "required_fix": "Define the cwd per CLI (Claude: the line's cwd; Codex: name the source or declare it unknown), and count calls whose cwd is missing as a separate class, not as matches.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "In today's guard the process cwd and the payload cwd are used differently depending on the CLI."
+    },
+    {
+      "finding_id": "r3-equivalence-6",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "Runner environment is not the hook environment (PATH, python3, PyYAML, locale)",
+      "location": "7.0 The shadow (7a)",
+      "rationale": "Today's guard takes python3 and perl from PATH. The sops scanner runs python3 -B, with the user site on and PyYAML required. grep -E bracket classes depend on LC_ALL and LANG, and SCRUBBED is computed differently when perl is absent. The runner's environment (cron or a tmux shell) can differ from the CLI's hook environment; Codex may sanitize it. The shadow then proves script == binary in the runner's environment, while in 7b the binary replaces the script in the hook environment. For example, a missing PyYAML gives a fail-closed refusal today that the binary would not reproduce.",
+      "required_fix": "Run both sides under an environment captured from a real hook process of each CLI (key names and PATH/LANG values only, captured in a scratch-HOME test, not live), or run the shadow under a small environment matrix and list the outcomes that depend on it.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "Equivalence depends on the environment, and the doc fixes only input and cwd."
+    },
+    {
+      "finding_id": "r3-equivalence-7",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "G11 is not checkable on a live host and ignores CPU load on live guards",
+      "location": "7.11 G11",
+      "rationale": "'Under ~/.claude/state/ only harness-check/shadow.jsonl changed' cannot be checked with a before/after byte comparison while live sessions keep writing hooks.log, ppid- state and transcripts. Separately, the shadow starts up to four python3 processes per call for 2,000+ calls on chichibu. Live guards have a 3 s watchdog and refuse on timeout, so a heavy shadow batch can turn live allows into refusals, a live effect G11 does not measure. Prototype timings taken on the same loaded host are skewed as well.",
+      "required_fix": "Check G11 by tracing file writes of the shadow's process tree (strace -f -e trace=%file on chichibu, fs_usage on yoichi) against an allowlist. Run the shadow niced with bounded concurrency, and record live guard refusal counts during the run.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "Load is a live side effect too, and byte-identity checks need to be scoped to the shadow's processes."
+    },
+    {
+      "finding_id": "r3-equivalence-8",
+      "severity": "LOW",
+      "verdict": "REVISE",
+      "title": "Unsalted SHA-256 of hook input is a guess-confirmation oracle",
+      "location": "7.0 shadow record",
+      "rationale": "The record stores the SHA-256 of the whole hook input. For a command with a predictable shape and a low-entropy secret (a short password or PIN-like token), anyone with shadow.jsonl can confirm a guess offline. The runner also reads Codex sessions that the per-minute scrub may not yet have redacted.",
+      "required_fix": "Use HMAC-SHA-256 with a per-host key kept in sops, or hash only (session ID, tool-use ID). Replay only transcripts older than one scrub cycle.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "A hash of a low-entropy secret is not redaction."
+    },
+    {
+      "finding_id": "r3-equivalence-9",
+      "severity": "LOW",
+      "verdict": "REVISE",
+      "title": "Reason normalization is undefined",
+      "location": "7.0 shadow compare; G4",
+      "rationale": "Today's deny reason is either a fixed text from an early emit_deny (TMUX, pkill, sops) or the VIOLATION_MSGS bullets, in rule-loop order, plus a fixed suffix. 'After normalization' is not defined. A normalization that sorts or collapses bullets hides which rules fired, and one that drops text hides a difference in which rule hit first.",
+      "required_fix": "Define normalization as exact text except for collapsed trailing whitespace, with the bullets compared as an ordered list. Record which early-exit path produced the deny.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "Reason equality is the only signal on the old side for which rule fired."
+    }
+  ]
+}
