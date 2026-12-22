@@ -358,7 +358,7 @@ class GrepCoverage(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         (self.root / "ordinary.py").touch()
-        # rg honors the host's core.excludesFile even outside a repository (#396).
+        # Many rg builds honor the host's core.excludesFile outside a repository too (#396).
         home = tempfile.TemporaryDirectory()
         self.addCleanup(home.cleanup)
         self.home = Path(home.name)
@@ -401,9 +401,11 @@ class GrepCoverage(unittest.TestCase):
     def test_grep_mirrors_global_excludes(self):
         # The built-in Grep passes no --no-ignore, so it skips excluded files too.
         # A positive glob or an explicit path overrides the excludes in both.
+        # Some rg builds apply the global excludes only inside a repository.
+        (self.root / ".git").mkdir()
         (self.root / CRED_NAME).touch()
         self.assertEqual(self.grep(), "deny")
-        excludes = self.home / "excludes"
+        excludes =self.home / "excludes"
         excludes.write_text(CRED_NAME + "*\n")
         (self.home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {excludes}\n")
         self.assertEqual(self.grep(), "allow")
