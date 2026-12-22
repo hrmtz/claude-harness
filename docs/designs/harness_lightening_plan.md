@@ -1,7 +1,8 @@
 # Harness lightening plan
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
-Status: plan, revision 6. Only Stage 1 (option 2) is implemented.
+Status: plan, revision 6. Implemented: Stage 1 (option 2) and the part of
+Stage 4 merged in #483; the rest is not.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:
@@ -195,6 +196,9 @@ Grok installers, the Codex plugin refresh and the agy copy, for each CLI in
 use on that host. After a deploy and after a rollback, the real wiring of each
 CLI is compared with the expected one. Reverting the commit and syncing Claude
 alone would leave old wiring or a changed guard on the other CLIs.
+Stage 2 is the exception: its rollback restores only the removed entries
+and is defined with the Stage 2 procedure
+([#497](https://github.com/hrmtz/claude-harness/issues/497)).
 
 ### Stage 0 — Fix the measurement and fill the gaps (no change)
 
@@ -235,11 +239,10 @@ What Stage 1 changes instead:
   (the `matcher` key present or absent, as written), to
   an entry it writes now. It rewrites those entries and keeps every other
   entry untouched; a resulting duplicate is reported as drift.
-- The manual procedure is in
-  [`../hook_wiring_drift.md#removing-a-hook-from-the-live-settings`](../hook_wiring_drift.md#removing-a-hook-from-the-live-settings).
-  The per-CLI steps for Stage 2 are in
-  [`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md).
-  Neither runs sync or an installer.
+- Removing a retired hook from the live settings is a manual step, taken
+  after a backup. Its procedure, per CLI, ships with Stage 2
+  ([#497](https://github.com/hrmtz/claude-harness/issues/497)); the review
+  findings on the drafts in PR #494 are tracked there.
 
 [#492](https://github.com/hrmtz/claude-harness/issues/492) holds the findings left from [PR #482](https://github.com/hrmtz/claude-harness/pull/482). Most of them concern automatic
 removal and apply only if it is attempted again. Item 13 does not: the
@@ -375,15 +378,18 @@ is deleted, its own tests go with it; besides the right-hand column these are
      Claude and under Codex.
   3. The SSH fan-out check still warns and the vast.ai hook still schedules its
      follow-up; neither is tested as a deny.
-  4. On each host, the live entries are removed with
-     [`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md),
-     and each step's before/after comparison (the drift result for Claude,
+  4. On each host, the live entries are removed with the Stage 2 procedure
+     ([#497](https://github.com/hrmtz/claude-harness/issues/497)), and each step's before/after comparison (the drift result for Claude,
      the `tomllib` comparison for Kimi) shows only the removed entry. The drift check
      need not pass: a personal copy kept on purpose still counts.
   5. CI passes with the tests listed above moved or removed.
   6. Two weeks after the live deploy, the owner confirms that nothing was
      missed. Issue #3 closes on this observation, not on the merge.
-- Rollback: revert and redeploy.
+- Rollback: restore only the removed entries, on each host and CLI, and
+  leave every other registration as it is. A plain revert and redeploy is
+  not enough: the Kimi installer and a Codex cache that keeps the newer
+  version act on more than the target entry. The exact rollback is defined
+  with the Stage 2 procedure ([#497](https://github.com/hrmtz/claude-harness/issues/497)).
 
 ### Stage 3 — One pattern pass in `bash_command_guard.sh`
 
