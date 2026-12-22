@@ -1523,21 +1523,35 @@ fi
 # `\` and `$` can spell an option the token check cannot see (`\-ex\ec`, `$'\x2dexec'`).
 # Only when find is the verb: `echo 'find -delete'` is prose.
 if [ "$META_ALLOW" -eq 1 ] && guard_match "$CMD" "${_META_LEAD}find(${_META_SP}|\$)"; then
-    [[ "$CMD" == *[\\\$]* ]] && META_ALLOW=0
-    # a redirection takes the next word as its target, which the value skip cannot see
-    [[ "$CMD" == *[\<\>]* ]] && META_ALLOW=0
-    # quote stripping below keeps words aligned only if no quoted word is empty or has
-    # whitespace (`-name '' -files0-from f` would let the value skip eat the option).
-    _META_QSPLIT="''|\"\"|'[^']*[[:space:]][^']*'|\"[^\"]*[[:space:]][^\"]*\""
-    [[ "$CMD" =~ $_META_QSPLIT ]] && META_ALLOW=0
-    # raw words, quotes removed (no \ or $ is left to decode): DEOBF went through the
-    # -m/--body scrub, which can hide an option (`x-m "-files0-from" f`).
-    read -ra _meta_toks <<< "${CMD//[\"\']/}"
+    # Split the raw command into find's real words (DEOBF went through the -m/--body
+    # scrub, which can hide an option: `x-m "-files0-from" f`). A word is a run of plain
+    # chars, '...' and "..." segments; '' adds empty text, quoted spaces stay inside.
+    # What this cannot settle cancels the allow: unterminated quotes, unquoted \ $ < >
+    # (escapes, expansions, redirections, `\-ex\ec`, `$'\x2dexec'`), $ or \ in "...".
+    _meta_toks=(); _meta_w=''; _meta_in=0; _meta_rest=$CMD
+    _META_SEG_SP='^[ '$'\t'']+'
+    _META_SEG_PLAIN="^[^[:space:]'\"\\\\\$<>]+"
+    _META_SEG_SQ="^'([^']*)'"
+    _META_SEG_DQ="^\"([^\"\\\\\$]*)\""
+    while [ -n "$_meta_rest" ]; do
+        if [[ "$_meta_rest" =~ $_META_SEG_SP ]]; then
+            [ "$_meta_in" -eq 1 ] && _meta_toks+=("$_meta_w"); _meta_w=''; _meta_in=0
+        elif [[ "$_meta_rest" =~ $_META_SEG_PLAIN ]]; then
+            _meta_w+=${BASH_REMATCH[0]}; _meta_in=1
+        elif [[ "$_meta_rest" =~ $_META_SEG_SQ ]] || [[ "$_meta_rest" =~ $_META_SEG_DQ ]]; then
+            _meta_w+=${BASH_REMATCH[1]}; _meta_in=1
+        else
+            META_ALLOW=0; break
+        fi
+        _meta_rest=${_meta_rest:${#BASH_REMATCH[0]}}
+    done
+    [ "$_meta_in" -eq 1 ] && _meta_toks+=("$_meta_w")
     # walk positionally: a predicate that takes a value consumes the next word as data
-    # (`-name '-foo'` is a pattern, not an option).
+    # (`-name '-foo'` is a pattern, not an option). An empty word elsewhere cancels.
     _meta_value=0
     for _tok in "${_meta_toks[@]}"; do
         if [ "$_meta_value" -eq 1 ]; then _meta_value=0; continue; fi
+        [ -z "$_tok" ] && META_ALLOW=0
         case "$_tok" in
             -name|-iname|-path|-ipath|-type|-maxdepth|-mindepth|-newer|-mtime|-mmin|-size|-perm|-user|-group) _meta_value=1 ;;
             -print|-print0|-empty|-prune|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;

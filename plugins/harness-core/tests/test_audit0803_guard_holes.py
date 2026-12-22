@@ -386,6 +386,11 @@ class MultiLineAllow(unittest.TestCase):
             f'find . -iname "-foo" -name {CRED_NAME}',
             f"find . -path -bar -name {CRED_NAME} -print",
             f"find . -name {CRED_NAME} -newer -ref -type f",
+            # inert quoted find values: spaces, tab, empty suffix, a quoted >
+            f"find . -name 'foo bar' -path {CRED_NAME}",
+            f"find . -name 'a\tb' -path {CRED_NAME}",
+            f"find . -name foo'' -path {CRED_NAME}",
+            f"find . -name 'a>b' -path {CRED_NAME}",
             # quoted literals keep their parens, braces and find-option prose
             f'echo "(placeholder) {CRED_NAME}"',
             f"printf '%s (x)\\n' {CRED_NAME}",
