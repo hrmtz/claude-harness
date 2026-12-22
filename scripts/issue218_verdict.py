@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Apply the #218 decision rule (issue comments 5099118268 and 5099374721).
+
+Read-only. Needs psycopg2 and a DSN in PG_URL_AGENT_READ_MCP, e.g.
+
+    sops exec-env <creds>/hippocampus.enc.yaml \\
+        'python3 scripts/issue218_verdict.py --correction-incidents 0'
+
+Rule, as written in the contract (v1.1 supersedes v1.0 on exclusions and
+thresholds only):
+  - metric: median over days of output_tokens / responses in
+    personal.token_levers_daily, rows with responses > 0;
+  - baseline 2026-07-14..07-27, no exclusions, fixed at 988.7;
+  - after window 2026-07-29..08-04;
+  - A if the after median <= 741, C if >= 890, B between; B extends the window
+    by one week with the same thresholds;
+  - A requires zero compression-caused corrections in the window; one or more
+    turns A into B.
+The contract does not say what happens if the extended window is still B, so
+this script reports B and stops there.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+MEDIAN = """
+SELECT round(percentile_cont(0.5) WITHIN GROUP
+             (ORDER BY output_tokens::numeric / NULLIF(responses, 0))::numeric, 1),
+       count(*)
+FROM personal.token_levers_daily
+WHERE day BETWEEN %s AND %s AND responses > 0
+"""
+WINDOWS = (("baseline", "2026-07-14", "2026-07-27", 14),
+           ("after", "2026-07-29", "2026-08-04", 7),
+           ("after+1w", "2026-07-29", "2026-08-11", 14))
+A_MAX, C_MIN, BASELINE = 741, 890, 988.7
+
+
+def verdict(median: float, incidents: int) -> str:
+    if median <= A_MAX:
+        return "A" if incidents == 0 else "B (A demoted: correction incident)"
+    return "C" if median >= C_MIN else "B"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--correction-incidents", type=int, required=True,
+                    help="compression-caused corrections recorded in the window (issue #218)")
+    args = ap.parse_args(argv)
+    import psycopg2
+
+    dsn = os.environ.get("PG_URL_AGENT_READ_MCP")
+    if not dsn:
+        sys.exit("issue218_verdict: PG_URL_AGENT_READ_MCP is not set")
+    with psycopg2.connect(dsn, connect_timeout=10) as conn:
+        conn.set_session(readonly=True)
+        cur = conn.cursor()
+        cur.execute("""SELECT day, sessions, responses, output_tokens,
+                              round(output_tokens::numeric / NULLIF(responses, 0), 1)
+                       FROM personal.token_levers_daily
+                       WHERE day BETWEEN '2026-07-14' AND '2026-08-11' ORDER BY day""")
+        for row in cur.fetchall():
+            print("day", *row, sep="\t")
+        medians = {}
+        for name, start, end, days in WINDOWS:
+            cur.execute(MEDIAN, (start, end))
+            median, n = cur.fetchone()
+            medians[name] = (None if median is None else float(median), n, days)
+            print(f"{name}\t{start}..{end}\tmedian={median}\tdays_with_rows={n}/{days}")
+    base = medians["baseline"][0]
+    if base != BASELINE:
+        print(f"WARNING: baseline median {base} differs from the fixed {BASELINE}; "
+              "rows were rewritten after the contract. Thresholds stay as fixed.")
+    first = medians["after"]
+    if first[0] is None or first[1] < first[2]:
+        print(f"verdict: not decidable (after window has {first[1]}/{first[2]} days)")
+        return 0
+    v = verdict(first[0], args.correction_incidents)
+    print(f"after window verdict: {v}")
+    if v.startswith("B"):
+        ext = medians["after+1w"]
+        if ext[0] is None or ext[1] < ext[2]:
+            print(f"verdict: not decidable (extended window has {ext[1]}/{ext[2]} days)")
+            return 0
+        print(f"extended window verdict: {verdict(ext[0], args.correction_incidents)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

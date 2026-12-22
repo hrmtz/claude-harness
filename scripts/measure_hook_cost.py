@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""Measure what one tool call costs in harness hooks, alone or as an A/B pair.
+
+A wiring is a claude-harness checkout plus the hook registrations to run:
+
+    REPO                  the four plugin manifests of REPO
+    REPO=SETTINGS.json    the "hooks" of a Claude settings file (live shape)
+
+For one sample tool call (default: a successful Bash call) the script runs the
+matching hooks of PreToolUse, then of PostToolUse, the way Claude Code does:
+every matching command through `/bin/sh -c`, the hooks of one event in
+parallel, the JSON payload on stdin. Each trial gets a fresh scratch HOME whose
+`~/.local/bin/harness-hook` links to REPO's dispatcher; the environment is
+reduced to a fixed allowlist and PATH loses every entry under the real HOME.
+No live settings, mailbox, memory or log is read or written.
+
+Per trial it reports hooks started, summed wall time of the hooks, the
+parallel wait (sum over events of the event's wall time), CPU time of the hook
+processes, and per-hook wall times. Two counts:
+
+    pids   process IDs consumed, Linux only: the trial runs as PID 1 of a new
+           PID namespace (`unshare --user --pid --fork --mount-proc`) and reads
+           /proc/sys/kernel/ns_last_pid. Exact and repeatable on a busy host.
+           Where unprivileged user namespaces are refused (Ubuntu AppArmor),
+           each hook of the untimed shim trial runs under `strace -f` and every
+           process or thread exit is counted instead. Threads consume PIDs too.
+    shims  calls to the common commands in SHIM_COMMANDS that resolve through
+           PATH. Counted in a separate untimed trial per wiring, because the
+           shim log write would distort the timing.
+
+Paired mode (`--a W --b W --pairs N`) runs A and B alternately, swapping the
+order every pair, and reports the median paired difference B - A with its
+interquartile range and range. A change "wins" on a time metric when the
+median difference is below zero by more than the IQR of the differences (the
+plan's criterion), and clearly when every paired difference is below zero.
+
+Exit 0 on success, 2 on unusable input.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import platform
+import resource
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+PLUGINS = ("harness-core", "harness-formation", "harness-magi-codex", "harness-rails")
+EVENTS = ("PreToolUse", "PostToolUse")
+DEFAULT_COMMAND = "git status --short"
+ENV_KEEP = ("LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TERM")
+# Common external commands seen in hook bodies. A call through an absolute
+# path, a shell builtin or a command not listed here is not counted.
+SHIM_COMMANDS = (
+    "awk basename bash cat chmod cksum cp cut date dirname env expr find flock "
+    "git grep gzip head hostname id jq ln ls mkdir mktemp mv nohup od perl "
+    "printf ps python3 readlink realpath rm sed seq sh sha256sum shasum sleep "
+    "sort stat tail tee timeout touch tr uname uniq wc whoami xargs"
+).split()
+
+
+def die(message: str) -> None:
+    print(f"measure_hook_cost: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def load_wiring(spec: str) -> dict:
+    """Return {"repo": Path, "source": str, "entries": [(event, matcher, cmd, timeout, plugin_root)]}."""
+    repo_text, _, settings = spec.partition("=")
+    repo = Path(repo_text).expanduser().resolve()
+    dispatcher = repo / "plugins/harness-core/bin/harness-hook"
+    if not dispatcher.is_file():
+        die(f"{repo} has no plugins/harness-core/bin/harness-hook")
+    entries = []
+    if settings:
+        try:
+            hooks = json.loads(Path(settings).expanduser().read_text())["hooks"]
+        except (OSError, ValueError, KeyError) as exc:
+            die(f"cannot read hooks from {settings}: {exc}")
+        sources = [(hooks, None)]
+    else:
+        sources = []
+        for plugin in PLUGINS:
+            path = repo / "plugins" / plugin / "hooks/hooks.json"
+            if path.is_file():
+                sources.append((json.loads(path.read_text())["hooks"], repo / "plugins" / plugin))
+    for hooks, plugin_root in sources:
+        for event, blocks in hooks.items():
+            for block in blocks:
+                for hook in block.get("hooks", []):
+                    if hook.get("type", "command") == "command":
+                        entries.append((event, block.get("matcher"), hook["command"],
+                                        hook.get("timeout", 600), plugin_root))
+    return {"repo": repo, "source": settings or "manifests", "entries": entries}
+
+
+def matches(matcher: str | None, tool: str) -> bool:
+    """Claude Code: empty or "*" matches all; names joined by | match exactly;
+    anything else is an unanchored regular expression."""
+    if matcher in (None, "", "*"):
+        return True
+    if re.fullmatch(r"[A-Za-z0-9_|]+", matcher):
+        return tool in matcher.split("|")
+    try:
+        return re.search(matcher, tool) is not None
+    except re.error:
+        return False
+
+
+def hook_label(command: str) -> str:
+    found = re.findall(r"[\w.-]+\.(?:sh|py)\b", command)
+    return found[-1] if found else command.split()[0]
+
+
+def payload(event: str, tool: str, command: str, scratch: Path) -> bytes:
+    body = {
+        "session_id": "00000000-0000-4000-8000-000000000000",
+        "transcript_path": str(scratch / "transcript.jsonl"),
+        "cwd": str(scratch / "work"),
+        "permission_mode": "default",
+        "hook_event_name": event,
+        "tool_name": tool,
+        "tool_input": {"command": command, "description": "sample"},
+    }
+    if event == "PostToolUse":
+        body["tool_response"] = {"stdout": "", "stderr": "", "interrupted": False, "isImage": False}
+    return json.dumps(body).encode()
+
+
+def make_shims(directory: Path, log: Path, real_path: str) -> None:
+    directory.mkdir(parents=True)
+    for name in SHIM_COMMANDS:
+        real = shutil.which(name, path=real_path)
+        if real:
+            shim = directory / name
+            shim.write_text(f'#!/bin/sh\necho "${{MEASURE_HOOK:-?}} {name}" >> "{log}"\nexec "{real}" "$@"\n')
+            shim.chmod(0o755)
+
+
+def scratch_home(root: Path, repo: Path, transcript: Path | None) -> Path:
+    home = Path(tempfile.mkdtemp(prefix="trial.", dir=root))
+    (home / ".local/bin").mkdir(parents=True)
+    (home / ".local/bin/harness-hook").symlink_to(repo / "plugins/harness-core/bin/harness-hook")
+    (home / "work").mkdir()
+    (home / "tmp").mkdir()
+    if transcript:
+        shutil.copyfile(transcript, home / "transcript.jsonl")
+    else:
+        (home / "transcript.jsonl").touch()
+    return home
+
+
+def clean_path(home: Path) -> str:
+    real_home = os.path.realpath(os.path.expanduser("~"))
+    keep = [p for p in os.environ.get("PATH", "/usr/bin:/bin").split(os.pathsep)
+            if p and not os.path.realpath(p).startswith(real_home + os.sep)]
+    return os.pathsep.join([str(home / ".local/bin"), *keep])
+
+
+def run_event(entries, event, tool, command, home, base_env, trace: bool = False) -> dict:
+    hooks, seen = [], set()
+    for e in entries:  # Claude Code runs identical commands of one event once
+        if e[0] == event and matches(e[1], tool) and e[2] not in seen:
+            seen.add(e[2])
+            hooks.append(e)
+    data = payload(event, tool, command, home)
+    results = [None] * len(hooks)
+
+    def one(index, entry):
+        _, _, cmd, timeout, plugin_root = entry
+        env = dict(base_env, MEASURE_HOOK=f"{event}:{hook_label(cmd)}")
+        if plugin_root:
+            env["CLAUDE_PLUGIN_ROOT"] = str(plugin_root)
+        argv = ["/bin/sh", "-c", cmd]
+        trace_file = home / f"trace.{event}.{index}"
+        if trace:  # one exit line per process or thread the hook creates
+            argv = ["strace", "-f", "-o", str(trace_file), "-e", "trace=none", "-e", "signal=none", *argv]
+        start = time.perf_counter()
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=home / "work", env=env, start_new_session=True)
+        try:
+            out, _ = proc.communicate(data, timeout=timeout)
+            code = proc.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+            out, _ = proc.communicate()
+            code = "timeout"
+        results[index] = {"hook": hook_label(cmd), "ms": (time.perf_counter() - start) * 1000,
+                          "exit": code, "stdout_bytes": len(out)}
+        if trace:
+            results[index]["pids"] = sum(" +++ " in line for line in trace_file.read_text().splitlines())
+
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    start = time.perf_counter()
+    threads = [threading.Thread(target=one, args=(i, e)) for i, e in enumerate(hooks)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    wait = (time.perf_counter() - start) * 1000
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cpu = (after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000
+    return {"event": event, "wait_ms": wait, "cpu_ms": cpu, "hooks": results, "threads": len(threads)}
+
+
+def last_pid() -> int | None:
+    try:
+        return int(Path("/proc/sys/kernel/ns_last_pid").read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: bool) -> dict:
+    home = scratch_home(root, wiring["repo"], transcript)
+    base_env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
+    base_env.update(HOME=str(home), TMPDIR=str(home / "tmp"), XDG_RUNTIME_DIR=str(home / "tmp"),
+                    SHELL="/bin/bash",
+                    PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"))
+    log = home / "shim.log"
+    if shim:
+        make_shims(home / "shims", log, base_env["PATH"])
+        base_env["PATH"] = f"{home / 'shims'}{os.pathsep}{base_env['PATH']}"
+    pid0 = last_pid() if os.getpid() == 1 else None
+    # Without a PID namespace, count PIDs under strace in the untimed shim trial only.
+    trace = shim and pid0 is None and platform.system() == "Linux" and shutil.which("strace") is not None
+    events = [run_event(wiring["entries"], ev, tool, command, home, base_env, trace) for ev in EVENTS]
+    pid1 = last_pid() if pid0 is not None else None
+    hooks = [h for ev in events for h in ev["hooks"]]
+    row = {
+        "hooks": len(hooks),
+        "sum_ms": sum(h["ms"] for h in hooks),
+        "wait_ms": sum(ev["wait_ms"] for ev in events),
+        "cpu_ms": sum(ev["cpu_ms"] for ev in events),
+        # the runner's own threads take PIDs in the namespace; they are not hook cost
+        "pids": pid1 - pid0 - sum(ev["threads"] for ev in events) if pid0 is not None else (sum(h["pids"] for h in hooks) if trace else None),
+        "per_hook": [dict(h, event=ev["event"]) for ev in events for h in ev["hooks"]],
+    }
+    if shim:
+        calls = [line.split() for line in log.read_text().splitlines()] if log.exists() else []
+        row["shims"] = len(calls)
+        row["shim_by_command"] = {}
+        row["shim_by_hook"] = {}
+        for hook, name in calls:
+            row["shim_by_command"][name] = row["shim_by_command"].get(name, 0) + 1
+            per = row["shim_by_hook"].setdefault(hook, {})
+            per[name] = per.get(name, 0) + 1
+    shutil.rmtree(home, ignore_errors=True)
+    return row
+
+
+def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
+    """Run one trial, in a fresh PID namespace when the host allows it."""
+    if args.pid_namespace:
+        cmd = [*args.pid_namespace, sys.executable, os.path.abspath(__file__), "--inner",
+               spec, "--tool", args.tool, "--command", args.command, "--root", str(root)]
+        if args.transcript:
+            cmd += ["--transcript", args.transcript]
+        if shim:
+            cmd.append("--shim")
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        if done.returncode != 0:
+            die(f"namespace trial failed: {done.stderr.strip()[-400:]}")
+        return json.loads(done.stdout)
+    return trial(load_wiring(spec), args.tool, args.command, root, args.transcript, shim)
+
+
+def detect_namespace() -> list[str] | None:
+    if platform.system() != "Linux" or not shutil.which("unshare"):
+        return None
+    for flags in (["--map-current-user"], ["--map-root-user"]):
+        cmd = ["unshare", "--user", *flags, "--pid", "--fork", "--mount-proc"]
+        probe = subprocess.run([*cmd, "cat", "/proc/sys/kernel/ns_last_pid"],
+                               capture_output=True, text=True)
+        if probe.returncode == 0 and probe.stdout.strip().isdigit():
+            return cmd
+    return None
+
+
+def spread(values: list[float]) -> dict:
+    values = sorted(values)
+    if len(values) >= 2:
+        q1, _, q3 = statistics.quantiles(values, n=4, method="inclusive")
+    else:
+        q1 = q3 = values[0]
+    return {"median": statistics.median(values), "p25": q1, "p75": q3,
+            "min": values[0], "max": values[-1]}
+
+
+METRICS = ("hooks", "pids", "sum_ms", "wait_ms", "cpu_ms")
+
+
+def summarize(rows: list[dict]) -> dict:
+    out = {}
+    for m in METRICS:
+        vals = [r[m] for r in rows if r.get(m) is not None]
+        if vals:
+            out[m] = spread(vals)
+    per_hook: dict[str, list[float]] = {}
+    for r in rows:
+        for h in r["per_hook"]:
+            per_hook.setdefault(f'{h["event"]}:{h["hook"]}', []).append(h["ms"])
+    out["per_hook_median_ms"] = {k: statistics.median(v) for k, v in per_hook.items()}
+    return out
+
+
+def load_average() -> list[float] | None:
+    try:
+        return [round(x, 2) for x in os.getloadavg()]
+    except OSError:
+        return None
+
+
+def fmt(x) -> str:
+    return "-" if x is None else (f"{x:.0f}" if isinstance(x, float) else str(x))
+
+
+def report(result: dict) -> None:
+    print(f'host={result["host"]} load_start={result["load_start"]} load_end={result["load_end"]} '
+          f'pid_count={"namespace" if result["pid_namespace"] else "strace in the shim trial, if installed"}')
+    for name in ("a", "b"):
+        if name not in result:
+            continue
+        w = result[name]
+        s = w["summary"]
+        print(f'\n[{name}] {w["spec"]}  trials={len(w["trials"])}  shims={w["shim"]["shims"]}  '
+              f'shim-trial pids={fmt(w["shim"]["pids"])}')
+        for m in METRICS:
+            if m in s:
+                print(f'  {m:8} median {fmt(s[m]["median"]):>6}  range {fmt(s[m]["min"])}-{fmt(s[m]["max"])}')
+        by_hook = w["shim"]["shim_by_hook"]
+        for hook, ms in sorted(s["per_hook_median_ms"].items(), key=lambda kv: -kv[1]):
+            calls = by_hook.get(hook, {})
+            print(f"  {ms:7.1f} ms  shims {sum(calls.values()):3}  grep {calls.get('grep', 0):3}  {hook}")
+        top = sorted(w["shim"]["shim_by_command"].items(), key=lambda kv: -kv[1])[:8]
+        print("  shim top: " + ", ".join(f"{k} {v}" for k, v in top))
+    if "paired" in result:
+        print("\n[b - a] paired differences")
+        for m, d in result["paired"].items():
+            if d["max"] < 0:
+                verdict = "B lower in every pair"
+            elif d["median"] < 0 and -d["median"] > d["p75"] - d["p25"]:
+                verdict = "B lower beyond IQR only (check against an A/A run)"
+            else:
+                verdict = "no clear difference"
+            print(f'  {m:8} median {d["median"]:+.0f}  IQR {d["p25"]:+.0f}..{d["p75"]:+.0f}  '
+                  f'range {d["min"]:+.0f}..{d["max"]:+.0f}  {verdict if m.endswith("_ms") else ""}')
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--a", help="wiring A: REPO or REPO=SETTINGS.json")
+    ap.add_argument("--b", help="wiring B for paired mode")
+    ap.add_argument("--pairs", type=int, default=7, help="timed trials per wiring (default 7)")
+    ap.add_argument("--warmup", type=int, default=1, help="untimed trials per wiring first (default 1)")
+    ap.add_argument("--tool", default="Bash")
+    ap.add_argument("--command", default=DEFAULT_COMMAND, help="tool_input.command of the sample call")
+    ap.add_argument("--transcript", help="sample transcript copied into each scratch HOME")
+    ap.add_argument("--json", help="write the full result here")
+    ap.add_argument("--no-namespace", action="store_true", help="skip the Linux PID namespace")
+    ap.add_argument("--inner", help=argparse.SUPPRESS)
+    ap.add_argument("--root", help=argparse.SUPPRESS)
+    ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+
+    if args.inner:  # one trial inside the PID namespace; JSON to stdout
+        row = trial(load_wiring(args.inner), args.tool, args.command, Path(args.root),
+                    args.transcript, args.shim)
+        print(json.dumps(row))
+        return 0
+    if not args.a:
+        die("--a is required")
+    for spec in filter(None, (args.a, args.b)):
+        load_wiring(spec)  # validate before any trial
+    args.pid_namespace = None if args.no_namespace else detect_namespace()
+
+    root = Path(tempfile.mkdtemp(prefix="measure_hook_cost."))
+    result = {"host": platform.node().split(".")[0], "load_start": load_average(),
+              "pid_namespace": bool(args.pid_namespace), "tool": args.tool, "command": args.command}
+    specs = {"a": args.a, **({"b": args.b} if args.b else {})}
+    try:
+        for name, spec in specs.items():
+            result[name] = {"spec": spec, "shim": run_trial(spec, args, root, shim=True), "trials": []}
+            for _ in range(args.warmup):
+                run_trial(spec, args, root, shim=False)
+        for i in range(args.pairs):
+            order = list(specs) if i % 2 == 0 else list(reversed(specs))
+            for name in order:
+                result[name]["trials"].append(run_trial(specs[name], args, root, shim=False))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    result["load_end"] = load_average()
+    for name in specs:
+        result[name]["summary"] = summarize(result[name]["trials"])
+    if "b" in specs:
+        result["paired"] = {}
+        for m in METRICS:
+            diffs = [b[m] - a[m] for a, b in zip(result["a"]["trials"], result["b"]["trials"])
+                     if a.get(m) is not None and b.get(m) is not None]
+            if diffs:
+                result["paired"][m] = spread(diffs)
+    if args.json:
+        Path(args.json).write_text(json.dumps(result, indent=1))
+    report(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
