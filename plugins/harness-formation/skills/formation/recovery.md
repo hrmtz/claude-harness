@@ -212,7 +212,8 @@ routes are refused; an already exact pane+row pair is a no-op.
 ### Unread-mail hooks for the parent/orchestrator loop
 
 Two zero-keystroke Claude hooks keep a busy or stopping orchestrator from
-missing durable mail (they complement, not replace, the pull rail above):
+missing durable mail (they complement, not replace, the pull rail in
+[SKILL.md](SKILL.md#3-supervise)):
 
 - `mailbox_unread_advisor.sh` (UserPromptSubmit / SessionStart / PostToolUse)
   injects the unread count as context. The PostToolUse path surfaces new mail
@@ -225,7 +226,8 @@ missing durable mail (they complement, not replace, the pull rail above):
 
 Both fail open silently when the `formation` CLI or a mailbox identity is
 absent. These hooks close the busy-turn and turn-end gaps; the fully idle gap
-is closed by the Monitor rail below.
+is closed by the
+[Monitor rail](SKILL.md#idle-wake-rail-arm-a-mailbox-monitor-before-going-idle-282).
 
 ### Optional mail nudge and window-list presentation
 

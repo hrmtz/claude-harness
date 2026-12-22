@@ -102,7 +102,7 @@ formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy|q
   [--memory-mib <MiB>] [--compact-window <tokens>] <path/to/briefing.md> [worker_name]
 ```
 
-Each worker gets an 8192 MiB limit by default (`--memory-mib <MiB>`).
+Each local worker gets an 8192 MiB limit by default (`--memory-mib <MiB>`).
 
 ### Reference files
 
@@ -122,8 +122,8 @@ directory when its case applies:
   `formation whoami` and exit 8, `formation repair-parent`, relay, mail nudge,
   `formation requests-compact`, troubleshooting.
 - [patterns.md](patterns.md): leases, patterns, nesting, worker memory, and
-  long-run rules R1–R4. Workers over 1 h or on rented hosts follow all four;
-  local idle workers follow R3.
+  long-run rules R1–R4; check
+  [which rules apply](patterns.md#applicability) before a long run.
 
 - **Placement defaults to a new tmux window** (isolates the worker's SessionStart
   window-rename from the parent — the ember-tanuki incident); pass `--split` for
@@ -397,4 +397,3 @@ Detail: [patterns.md](patterns.md#nesting-trunks-and-branches).
   tasks belong in subagents (Agent/Task tool), not new panes — see "Nesting"
   above. Every nested `formation spawn` costs the human a pane; reserve it for
   children they genuinely need to watch or steer.
-
