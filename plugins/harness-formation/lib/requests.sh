@@ -19,6 +19,16 @@ request_init() {
   touch "$FORMATION_REQUEST_LOG" "$FORMATION_REQUEST_LOCK"
 }
 
+# End a line that a dead writer left torn, so the next JSONL row stays separate.
+# Call under the file's writer lock, before appending.
+formation_jsonl_end_line() {
+  [[ -s "$1" ]] || return 0
+  local newlines
+  # Count newlines: $(...) would drop a final NUL and take the row for complete.
+  newlines="$(set -o pipefail; tail -c 1 -- "$1" | wc -l)" || return 1
+  (( newlines == 1 )) || printf '\n' >>"$1"
+}
+
 # Every reader, transition and compaction goes through this single schema gate so
 # a future field change cannot make ASK creation and ACK authorization disagree.
 FORMATION_REQUEST_EVENT_JQ='
@@ -224,7 +234,7 @@ request_compact() {
     # run are overwritten. The child inherits fd 202, so the lock outlives a
     # killed shell until the rename is done.
     printf '%s' "${lines:+$lines$'\n'}" | python3 -I -c '
-import datetime, gzip, os, shutil, sys
+import datetime, gzip, json, os, shutil, sys
 
 log, count, dry_run = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "1"
 
@@ -249,6 +259,16 @@ try:
     with open(log, "rb") as src:
         original = src.read()
     rows = original.split(b"\n")
+    # jq accepts invalid UTF-8 as U+FFFD, and no writer produces it. Such a corrupt
+    # row must not displace the last sound event of its request.
+    kept = []
+    for line in map(int, picked.split()):
+        try:
+            kept.append(json.loads(rows[line].decode("utf-8")))
+        except UnicodeDecodeError:
+            sys.exit(f"requests-compact: line {line + 1} is not valid UTF-8; nothing was changed")
+    if len({event["request_id"] for event in kept}) != count:
+        sys.exit("requests-compact: inconsistent selection; nothing was changed")
     compacted = b"".join(rows[int(line)] + b"\n" for line in picked.split())
     events = sum(1 for row in rows if row.strip())
     if events and not count:
@@ -281,7 +301,7 @@ try:
     os.replace(log_tmp, log)
     fsync_dir(store)
     print(f"requests-compact: {summary}; archive: {archive}")
-except OSError as exc:
+except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
     sys.exit(f"requests-compact: failed: {exc}")
 ' "$FORMATION_REQUEST_LOG" "$count" "$dry_run"
   ) 202>"$FORMATION_REQUEST_LOCK"

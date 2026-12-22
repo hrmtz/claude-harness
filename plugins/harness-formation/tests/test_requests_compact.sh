@@ -56,6 +56,18 @@ request_transition "$torn_ack_id" ack parent-a ok >/dev/null
 request_current_one "$torn_ack_id" | jq -e '.closed == true' >/dev/null ||
   fail "a torn row hid the next ACK"
 
+# The torn tail may end in NUL (blocks not written before a power loss), and
+# requests.sh must work when sourced alone.
+printf '{"cut":\000' >>"$FORMATION_REQUEST_LOG"
+nul_id="$(bash -c 'source "$1"; request_create worker-a parent-a "after NUL tail" RUNNING' \
+  _ "$HERE/../lib/requests.sh" | new_id)"
+request_current_one "$nul_id" | jq -e '.closed == false' >/dev/null ||
+  fail "a torn row ending in NUL hid the next ASK"
+printf '{"cut":\000\000' >>"$FORMATION_REQUEST_LOG"
+request_transition "$nul_id" ack parent-a ok >/dev/null
+request_current_one "$nul_id" | jq -e '.closed == true' >/dev/null ||
+  fail "a torn row ending in NUL hid the next ACK"
+
 before="$(state)"
 cp "$FORMATION_REQUEST_LOG" "$FIXTURE/original"
 
@@ -71,15 +83,16 @@ cmp "$FORMATION_REQUEST_LOG" "$FIXTURE/original"
 [[ ! -e "$ARCHIVE" ]] || fail "dry run wrote an archive"
 
 chmod 640 "$FORMATION_REQUEST_LOG"
-"$CLI" requests-compact | grep -Fq -- '-> 9 (latest event per request)'
+"$CLI" requests-compact | grep -Fq -- '-> 10 (latest event per request)'
 [[ "$(state)" == "$before" ]] || fail "compaction changed request state"
-[[ "$(rows)" == 9 && "$(archives)" == 1 ]]
+[[ "$(rows)" == 10 && "$(archives)" == 1 ]]
 [[ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' \
   "$FORMATION_REQUEST_LOG")" == 0o640 ]] || fail "log mode changed"
 gzip -dc "$ARCHIVE"/events_precompact_*.gz | cmp - "$FIXTURE/original"
-while IFS= read -r row; do
-  grep -Fxq -- "$row" "$FIXTURE/original" || fail "a kept row was rewritten: ${row:0:120}"
-done <"$FORMATION_REQUEST_LOG"
+python3 -I -c 'import sys
+old, new = (open(p, "rb").read().split(b"\n") for p in sys.argv[1:])
+assert set(new) <= set(old)' "$FIXTURE/original" "$FORMATION_REQUEST_LOG" ||
+  fail "a kept row was rewritten"
 
 # A compact log is left alone, without another archive.
 "$CLI" requests-compact | grep -Fq 'already compact'
@@ -102,7 +115,7 @@ request_create worker-r parent-a 'remote' RUNNING "$remote_mid" | jq -e --arg id
   '.request_id == $id and .created == false' >/dev/null || fail "remote retry made a new ASK"
 request_create worker-a parent-a 'still open' RUNNING | jq -e --arg id "$open_id" \
   '.request_id == $id and .created == false' >/dev/null
-[[ "$(rows)" == 9 ]] || fail "an idempotent retry appended a row"
+[[ "$(rows)" == 10 ]] || fail "an idempotent retry appended a row"
 as parent-a ack "$open_id" accepted >/dev/null 2>&1 || true   # no pane route here
 request_current_one "$open_id" | jq -e '.closed == true and .actor == "parent-a"' >/dev/null ||
   fail "the exact parent could not ACK after compaction"
@@ -168,6 +181,29 @@ rc=0
  request_compact) >/dev/null 2>&1 || rc=$?
 [[ "$rc" == 2 ]] || fail "failed reduction returned $rc"
 cmp "$FORMATION_REQUEST_LOG" "$FIXTURE/prejq"
+
+# A corrupt byte in the row that jq would keep: refuse, so the sound ASK before it
+# stays in the live log. The same rows without that byte compact normally.
+utf="$FIXTURE/utf8"
+mkdir -p "$utf/requests"
+row() {
+  printf '{"request_id":"%s","event":"ask","state":"%s","closed":%s,"worker_id":"w","parent_id":"p","question":"q","next_state":"RUNNING","summary":"%b"}\n' "$@"
+}
+for byte in '\0377' ok; do
+  { row req-a WAITING_PARENT false ''; row req-a RUNNING true "$byte"
+    row req-b WAITING_PARENT false ''; } >"$utf/requests/events.jsonl"
+  cp "$utf/requests/events.jsonl" "$FIXTURE/utf8.before"
+  rc=0
+  FORMATION_HOME="$utf" bash -c 'unset FORMATION_REQUEST_DIR FORMATION_REQUEST_LOG; exec "$1" requests-compact' \
+    _ "$CLI" >"$FIXTURE/utf8.out" 2>&1 || rc=$?
+  if [[ "$byte" == ok ]]; then
+    [[ "$rc" == 0 && "$(wc -l <"$utf/requests/events.jsonl")" -eq 2 ]] || fail "valid UTF-8 was refused"
+  else
+    [[ "$rc" == 1 ]] || fail "a corrupt row was compacted"
+    grep -Fq 'line 2 is not valid UTF-8' "$FIXTURE/utf8.out"
+    cmp "$utf/requests/events.jsonl" "$FIXTURE/utf8.before"
+  fi
+done
 
 # Concurrent create + ACK, locked and lock-free readers, and compaction.
 stop="$FIXTURE/stop"
