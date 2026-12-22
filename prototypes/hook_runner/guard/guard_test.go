@@ -1,0 +1,157 @@
+package guard
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+// The embedded catalog must equal a fresh extraction from today's scripts.
+func TestCatalogDrift(t *testing.T) {
+	out, err := exec.Command("bash", "../gen_catalog.sh").Output()
+	if err != nil {
+		t.Skipf("gen_catalog.sh: %v", err)
+	}
+	if string(out) != string(catalogJSON) {
+		t.Fatal("guard/catalog.json differs from the live guard; run gen_catalog.sh > guard/catalog.json")
+	}
+}
+
+// shlexSplit must give Python's tokens, or Python's ValueError, for every
+// punctuation set the scanners use.
+func TestShlexMatchesPython(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not found")
+	}
+	inputs := []string{
+		`ls -la`, `a;b&&c||d|e`, `echo "a b" 'c d' e\ f`, `x="a\"b" y='a\b'`, `"unterminated`,
+		`trailing\`, `a<<EOF`, `cmd 2>&1 >/dev/null`, "a\nb;\nc", `echo "$(date)" ${X:-y}`,
+		`printf '%s' "\\" "\n"`, `( sub ) { grp; }`, `""`, `'' x`, `a""b`, "tab\there\r", `日本 語`,
+		`a&>b <<<c >>d`, `echo "\$x" "\a"`, `x=1 y=2 cmd`, `;;;`, `|&`,
+	}
+	configs := []struct{ punct, ws string }{
+		{";&|()<>{}\n", " \t\r"}, {";&|()\n", " \t\r"}, {";&|\n<>", " \t\r"},
+		{";&|<>()\n", " \t\r\n"}, {";&|(){}\n<>", " \t\r"},
+	}
+	script := `
+import json, shlex, sys
+cases = json.load(sys.stdin)
+out = []
+for src, punct, ws in cases:
+    lex = shlex.shlex(src, posix=True, punctuation_chars=punct)
+    lex.whitespace_split = True
+    lex.whitespace = ws
+    lex.commenters = ""
+    toks = []
+    try:
+        for t in lex:
+            toks.append(t)
+        out.append([toks, False])
+    except ValueError:
+        out.append([toks, True])
+json.dump(out, sys.stdout)
+`
+	var cases [][3]string
+	for _, in := range inputs {
+		for _, c := range configs {
+			cases = append(cases, [3]string{in, c.punct, c.ws})
+		}
+	}
+	data, _ := json.Marshal(cases)
+	cmd := exec.Command("python3", "-I", "-c", script)
+	cmd.Stdin = strings.NewReader(string(data))
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want [][2]json.RawMessage
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range cases {
+		var wantToks []string
+		var wantErr bool
+		json.Unmarshal(want[i][0], &wantToks)
+		json.Unmarshal(want[i][1], &wantErr)
+		got, err := shlexSplit(c[0], c[1], c[2])
+		if (err != nil) != wantErr || !equalStrings(got, wantToks) && !(len(got) == 0 && len(wantToks) == 0) {
+			t.Errorf("%q punct=%q: got %q err=%v, python %q err=%v", c[0], c[1], got, err, wantToks, wantErr)
+		}
+	}
+}
+
+func TestTranslateERE(t *testing.T) {
+	cases := map[string]string{
+		`[^"\\]`:       `[^"\\\\]`,
+		`a\n`:          `an`,
+		`[[:blank:]]x`: "[" + classBlank + "]x",
+		`x{30,}`:       `x{30,}`,
+		`\$\{?`:        `\$\{?`,
+		`[]a-]`:        `[\]a\-]`,
+	}
+	for in, want := range cases {
+		if got := translateERE(in); got != want {
+			t.Errorf("translateERE(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func decideCmd(t *testing.T, cmd string, env Env) Result {
+	t.Helper()
+	raw, _ := json.Marshal(map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": cmd}})
+	return Decide(raw, env)
+}
+
+func TestDecideBasics(t *testing.T) {
+	for cmd, want := range map[string]Kind{
+		"git status":                  Allow,
+		"sops -d x.enc.yaml":          Deny,
+		"cat .env":                    Deny,
+		"ls -la .env":                 Allow,
+		"cat .env.example":            Allow,
+		"pkill -f a.py; python3 a.py": Deny,
+		"pkill -f \"open":             Refuse,
+		"systemctl status nginx":      Deny,
+	} {
+		if got := decideCmd(t, cmd, Env{}); got.Kind != want {
+			t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
+		}
+	}
+}
+
+// Every refusal path keeps the deny contract: exit 2 on Claude-shaped hosts,
+// a JSON deny with exit 0 on agy.
+func TestRefusalShapes(t *testing.T) {
+	r := Decide([]byte("not json"), Env{})
+	if r.Kind != Refuse || r.Exit != 2 || !strings.Contains(r.Stderr, "input validation failed") {
+		t.Fatalf("invalid input: %+v", r)
+	}
+	r = Decide([]byte("not json"), Env{AgyConversationID: "c"})
+	if r.Exit != 0 || !strings.HasPrefix(r.Stdout, `{"decision":"deny"`) {
+		t.Fatalf("agy invalid input: %+v", r)
+	}
+	r = Decide([]byte(`{"tool_input":{"command":5}}`), Env{})
+	if r.Kind != Refuse || r.Exit != 2 {
+		t.Fatalf("non-string command: %+v", r)
+	}
+	big := `{"tool_input":{"command":"ls"},"pad":"` + strings.Repeat("x", InputLimit) + `"}`
+	if r = Decide([]byte(big), Env{}); r.Kind != Refuse || !strings.Contains(r.Stderr, "size limit") {
+		t.Fatalf("oversized: %+v", r)
+	}
+}
+
+// A scanner crash (an exception Python would not catch) refuses, never allows.
+func TestScannerCrashRefuses(t *testing.T) {
+	dir := t.TempDir()
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	os.Chdir(dir)
+	// path_sources raises on an unterminated heredoc in the body-file scanner
+	// (after the exec scanner already refused): both paths must not allow.
+	r := decideCmd(t, "gh pr create --body-file x <<EOF\nno end", Env{})
+	if r.Kind == Allow {
+		t.Fatalf("unterminated heredoc allowed: %+v", r)
+	}
+}

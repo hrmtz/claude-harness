@@ -1,0 +1,4 @@
+harness/out/
+bench/out/
+bench/tiny-rust/target/
+*.test
