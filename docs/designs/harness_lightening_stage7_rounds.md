@@ -48,3 +48,61 @@ fabricated user turn guard stay registered on their own, and checks move
 one at a time after their port. The saving per Bash call is therefore
 smaller than revision 1 claimed, and is no longer stated as a number before
 stage 0 measures the per-hook split.
+
+## Revision 3 — Phase 1 scope (lead ruling of 2026-12-23, `req-471f8cd3`)
+
+The lead relayed cinder-wren's GO for round 2 with a narrower scope:
+Phase 1 changes only Claude Code and Codex, ports only the text-only deny
+rules of `bash_command_guard.sh`, runs as option A, and keeps today's
+scripts protecting everything else. Revision 3 adds section 7.0, the Phase 1
+forms of G1, G2, G4 and G7, gate G10, and tests T19–T22.
+
+### Triage of every round-1 CRITICAL and HIGH
+
+"Solved" means solved in Phase 1 and how. "Out" names the later phase (7.13
+table) and the script that keeps protecting until then.
+
+| Finding | Point | Phase 1 |
+|---|---|---|
+| C1 x1-1 | agy exit 2 and partial stdout lose the JSON deny | Out (phase 5, agy). Phase 1 agy runs today's full guard through the entry line's first line; G7 checks it; today's `lib.sh` `emit_deny` keeps answering JSON on agy |
+| C2 x1-2 | supervisor hang has no independent deny path | Solved: the entry line on Claude carries `onFailure: block`; supervisor deadline 2 s before the CLI's; the script half fails closed on its own. Codex residual (killed hook runs the tool) is recorded by G8, the same exposure the guard has today |
+| C3 x1-3 | scrubbers left unrun on supervisor failure | Out of the stage: both scrubbers keep their own registrations (7.1); T19 and T21 prove they are unchanged and still act |
+| C4 x1-4 | deferred scrub and failure notice dropped | Out of the stage: same as C3 |
+| C5 x1-5 | agy `overwriteResult` lives in both scrubbers | Out of the stage: same as C3 |
+| C6 x1-6 | merge drops `fabricated_user_turn_guard`'s `ask` | Out of the stage: the guard keeps its registrations (7.1); T19, T21 |
+| C7 x1-7 | Kimi's periodic scrub imports a scrubber | Out of the stage: no scrubber file changes; T19 checks the installed scripts are byte-identical |
+| C8 x1-8 | out-of-scope events and direct callers reference deleted scripts | Solved: Phase 1 deletes and stubs nothing; `bash_command_guard.sh` stays the full script; `--classify-path` callers are untouched |
+| C9 x1-9 | Kimi and Grok installers cannot parse entries | Out (phase 4). Phase 1 leaves the overlay and installers byte-identical (G2 Phase 1 form, T19); today's full guard keeps running there |
+| C10 x1-10 | agy runs a path the entry does not match | Out (phase 5). Phase 1 agy runs today's guard once (7.0, G7) |
+| C11 x1-11 | `onFailure` and differing timeouts undefined when combined | Solved: one check, one entry; both registrations keep today's timeout; the entry adds `onFailure: block` on Claude; nothing is combined across keys |
+| C12 x1-13 | unported script failure read as success | Solved: the binary starts no script (7.1 rule 2); the unported part runs in its own registration with its own fail-closed paths |
+| C13 x1-14 | `branch_policy_guard` push paths not covered | Out (phase 3). `branch_policy_guard.sh` keeps its registration unchanged; T21 denies a commit and a push to `main` after the deploy |
+| C14 x1-15 | Python scanner count and non-portable regex inventory wrong | Out (phase 2). The four scanners stay in the script's `--ported-by` mode; the lookaround hits (`bash_command_guard.sh:723, 774`) are inside them; G3 covers only the text-only rules |
+| C15 x1-16 | identity proof by process ancestry cannot reach a resident | Out: option B is not built in Phase 1, and the guard reads no identity. If option B is ever built, ancestry checks run client-side (7.7) |
+| x1-12 HIGH | wiring checkers reject or miss the new form | Solved for the one entry: G2 Phase 1 form; the checkers learn `core.pre.bash.guard` in the same pull request |
+| x1-17 HIGH | PPID and session state change for unported hooks | Solved: no unported hook runs under the binary; the script half is exec'ed as today |
+| x1-18 HIGH | unported script placement and dispatcher use contradict | Solved: the script half keeps today's dispatcher prefix and path |
+| x1-19 HIGH | runner death after handshake skips slot 2 and A | Out (option B only, 7.7 already answers it) |
+| x1-20 HIGH | retry duplicates goroutine side effects | Out (option B only); the guard has no side effect but logging |
+| x1-21 HIGH | flock handoff | Out (option B only; 7.7 has no handoff) |
+| x1-22 HIGH | restart ownership race | Out (option B only; 7.7 one restart owner) |
+| x1-24 HIGH | socket mode and symlink checks | Out (option B only; 7.7, T17) |
+| x1-25 HIGH | entry and binary versions drift during update or rollback | Solved: deploy writes no entry without a verified binary (G9); an unknown ID or a failed binary denies; rollback restores the full script |
+| x1-26 HIGH | non-Bash matcher text reaches the shell | Solved: Phase 1 has one Bash entry with a fixed ID token |
+| x1-27 HIGH | running the corpora does not prove equivalence | Solved: G4 Phase 1 form compares the full script against the union of entry and `--ported-by` script on decision, reason and output; G10 keeps the copies in step |
+| r1-failclosed-1 CRITICAL | entry line passes exit 2; Go crash fails open on agy | Solved: answer captured and printed only with the completion line; failure tail denies; agy never reaches the binary in Phase 1 |
+| r1-failclosed-2 HIGH | CLI kill, `onFailure`, margin | Solved: as C2 |
+| r1-failclosed-3 HIGH | scrubbers skipped on binary failure | Out of the stage: as C3 |
+| r1-failclosed-4 HIGH | manifest/binary skew runs zero checks | Solved: as x1-25 |
+| r1-equivalence-1 HIGH | `ask` dropped | Out of the stage: as C6 |
+| r1-equivalence-2 HIGH | PostToolUseFailure checks ported and deleted | Solved: Phase 1 ports nothing on PostToolUseFailure and deletes nothing |
+| r1-equivalence-3 HIGH | rc 2 passthrough on agy | Solved: as r1-failclosed-1 |
+| r1-equivalence-4 HIGH | ancestry identity in a resident | Out: as C15 |
+| r1-equivalence-5 HIGH | pattern list incomplete, engine semantics | Solved for Phase 1: 7.9 dialect rules and G3 on the text-only rules; scanner patterns move in phase 2 |
+| r1-feasibility-1 CRITICAL | deleting ported scripts breaks old sessions | Solved: nothing deleted; old sessions run the full script (T19, T20) |
+| r1-feasibility-2 HIGH | Kimi/Grok installers and overlay test | Out (phase 4): as C9 |
+| r1-feasibility-3 HIGH | sync/drift identity collapses entries | Solved for the one entry: G2 compares entry IDs |
+| r1-feasibility-4 HIGH | shared `hooks.json` cannot carry a per-CLI deny | Solved: the failure tail tests the chassis at run time; the agy branch is the first line |
+| r1-feasibility-5 HIGH | distribution and deploy order | Solved: 7.10 release assets and `dist.sha256`; G9; Phase 1 deploys only the two `~/` copies |
+
+Codex is asked in round 2 to judge whether this triage is correct.
