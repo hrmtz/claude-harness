@@ -10,6 +10,7 @@ broken check from a confirmed mismatch.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import glob
 import json
 import re
@@ -33,7 +34,7 @@ HOOK_ENTRYPOINT_RE = re.compile(
 )
 
 
-def hook_names(hooks: Any) -> set[tuple[str, str]]:
+def hook_names(hooks: Any, unchecked: Counter[str] | None = None) -> set[tuple[str, str]]:
     if not isinstance(hooks, dict):
         raise ValueError("hooks must be an object")
     found: set[tuple[str, str]] = set()
@@ -62,6 +63,8 @@ def hook_names(hooks: Any) -> set[tuple[str, str]]:
                 match = HOOK_ENTRYPOINT_RE.search(command)
                 if match:
                     found.add((event, match.group(1)))
+                elif command and unchecked is not None and "${CLAUDE_PLUGIN_ROOT}" not in command:
+                    unchecked[event] += 1  # Arguments can contain secrets.
     return found
 
 
@@ -98,7 +101,9 @@ def read_json(path: Path) -> Any:
         return json.load(handle)
 
 
-def compare(live_path: Path, plugins_root: Path) -> tuple[
+def compare(
+    live_path: Path, plugins_root: Path, *, unchecked: Counter[str] | None = None
+) -> tuple[
     set[tuple[str, str]],
     set[tuple[str, str]],
     set[tuple[str, str]],
@@ -109,7 +114,7 @@ def compare(live_path: Path, plugins_root: Path) -> tuple[
     if not isinstance(live_payload, dict):
         raise ValueError("live settings must be an object")
     live_hooks = live_payload.get("hooks", {})
-    live = hook_names(live_hooks)
+    live = hook_names(live_hooks, unchecked)
     unresolved = unresolved_plugin_roots(live_hooks)
 
     plugin: set[tuple[str, str]] = set()
@@ -139,18 +144,24 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    unchecked: Counter[str] = Counter()
     try:
         live, plugin, orphan, dormant, unresolved = compare(
             args.live.expanduser().resolve(),
             args.plugins.expanduser().resolve(),
+            unchecked=unchecked,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"HOOK WIRING CHECK ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
     print(f"live-wired: {len(live)}  plugin-wired: {len(plugin)}")
+    if unchecked:
+        print("\nUNCHECKED (allowed live commands without a script or bin match):")
+        for event, count in sorted(unchecked.items()):
+            print(f"  [{event}] {count}")
     if orphan:
-        print("\nORPHAN (live-wired, in NO plugin — would be dropped by overwrite):")
+        print("\nORPHAN (live-wired, in NO plugin):")
         for event, name in sorted(orphan):
             print(f"  [{event}] {name}")
     if dormant:
@@ -162,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
         for event, name in sorted(unresolved):
             print(f"  [{event}] {name}")
     if not orphan and not dormant and not unresolved:
-        print("\nIN SYNC ✓ (live wiring == plugin union, modulo allowlisted live-only)")
+        print("\nIN SYNC ✓ (recognized live wiring == plugin union, modulo allowlisted live-only)")
     return 1 if orphan or dormant or unresolved else 0
 
 

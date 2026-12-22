@@ -191,6 +191,54 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             )
             self.assertIn("in sync", canonical_live.stdout)
 
+    def test_claude_sync_preserves_external_hooks_in_shared_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+            external = {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 7}
+            stale = {
+                "type": "command",
+                "command": f'test -x dispatcher || exec bash "{live}/hooks/admission_reminder.sh" --old',
+            }
+            old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
+            prompt = {"type": "prompt", "prompt": "Check this action"}
+            watcher = {"type": "command", "command": f'watcher --shell bash "{live}/hooks/data"'}
+            original = {
+                "UserPromptSubmit": [{"hooks": [stale]}, {"hooks": [external]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}],
+                "SessionStart": [{"hooks": [{
+                    "type": "command",
+                    "command": '"${CLAUDE_PLUGIN_ROOT}/bin/install-cache-safe-entrypoints"',
+                }]}],
+            }
+            settings.write_text(json.dumps({"hooks": original}), encoding="utf-8")
+
+            run("python3", sync, cwd=linked, env=env)
+            first = settings.read_bytes()
+            hooks = json.loads(first)["hooks"]
+            self.assertIn({"hooks": [external]}, hooks["UserPromptSubmit"])
+            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
+            self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
+            self.assertNotIn(b"--old", first)
+            self.assertIn(f"{live}/hooks/admission_reminder.sh".encode(), first)
+            self.assertNotIn(b"/bin/old", first)
+            run("python3", sync, cwd=linked, env=env)
+            self.assertEqual(settings.read_bytes(), first)
+
+            checked = run(
+                "python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                "--plugins", str(primary / "plugins"), cwd=primary, env=env,
+            )
+            self.assertIn("UNCHECKED", checked.stdout)
+            self.assertIn("[UserPromptSubmit] 1", checked.stdout)
+            self.assertNotIn("--hook", checked.stdout)
+
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

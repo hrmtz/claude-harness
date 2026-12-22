@@ -6,13 +6,13 @@ plugin (SoT) -> live ~/.claude/:
   2. syntax-gate every plugin hook (bash -n / py_compile)
   3. copy all plugin hook files and the core portable helper -> ~/.claude/hooks/
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
-     $HOME/.claude/hooks/), PRESERVING live-only events (e.g. SessionEnd) and all
-     non-hooks keys.
+     $HOME/.claude/hooks/), preserving external hooks in shared events,
+     live-only events (e.g. SessionEnd) and all non-hooks keys.
 
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
 """
-import json, os, glob, subprocess, sys, shutil, datetime
+import json, os, glob, subprocess, sys, shutil, datetime, shlex
 
 HOME = os.path.expanduser("~")
 LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
@@ -133,21 +133,56 @@ def gate():
         print("SYNTAX GATE FAILED:", fail); sys.exit(1)
     print("syntax gate: OK")
 
+def is_harness_command(command, plugin_commands):
+    if not isinstance(command, str):
+        return False
+    if command in plugin_commands:
+        return True
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False  # Keep shell syntax we cannot identify.
+    # Dispatchers put the script in a fallback after "test ... || exec" or "|| {".
+    if words[:1] == ["test"] and "||" in words:
+        words = words[words.index("||") + 1:]
+    args = iter(words)
+    target = next(args, "")
+    if target in ("exec", "{"):
+        target = next(args, "")
+    if os.path.basename(target) in ("bash", "sh", "python", "python3"):
+        target = next((arg for arg in args if not arg.startswith("-")), "")
+    return os.path.normpath(target).startswith((
+        f"{LIVE_HOOKS}/", "~/.claude/hooks/", "$HOME/.claude/hooks/", "${HOME}/.claude/hooks/",
+        f"{PLUG}/harness-", f"{INVOKED_REPO}/plugins/harness-",
+    ))
+
 def build_settings():
     live = json.load(open(LIVE_SETTINGS))
     merged = {}
+    plugin_commands = {}
     for p in PLUGINS:
         hj = f"{PLUG}/{p}/hooks/hooks.json"
         if not os.path.exists(hj): continue
         for event, blocks in json.load(open(hj)).get("hooks", {}).items():
+            commands = plugin_commands.setdefault(event, set())
             for blk in blocks:
-                nb = {k: v for k, v in blk.items() if k != "hooks"}
-                nb["hooks"] = [dict(h, command=h["command"].replace(
-                    "${CLAUDE_PLUGIN_ROOT}/hooks/", f"{HOME}/.claude/hooks/").replace(
-                    "${CLAUDE_PLUGIN_ROOT}/", f"{PLUG}/{p}/")) for h in blk.get("hooks", [])]
+                nb = dict(blk, hooks=[])
+                for h in blk.get("hooks", []):
+                    command = h["command"].replace(
+                        "${CLAUDE_PLUGIN_ROOT}/hooks/", f"{LIVE_HOOKS}/").replace(
+                        "${CLAUDE_PLUGIN_ROOT}/", f"{PLUG}/{p}/")
+                    commands.update((h["command"], command))
+                    nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
-    final = dict(live.get("hooks", {}))     # keep live-only events (SessionEnd ...)
-    final.update(merged)                      # plugin union authoritative for shared events
+    final = dict(live.get("hooks", {}))
+    for event, blocks in merged.items():
+        external = []
+        for block in final.get(event, []):
+            kept = [h for h in block.get("hooks", [])
+                    if not is_harness_command(h.get("command"), plugin_commands[event])]
+            if kept:
+                external.append(dict(block, hooks=kept))
+        final[event] = blocks + external
     new = dict(live); new["hooks"] = final
     return new, sorted(set(live.get("hooks", {})) - set(merged))
 
