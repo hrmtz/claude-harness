@@ -351,6 +351,10 @@ class MultiLineAllow(unittest.TestCase):
             f"echo 'a\"' <(cat {CRED_NAME}) '\"b'",
             f"echo \\' <(cat {CRED_NAME}) \\'",
             f"echo $'\\'' <(cat {CRED_NAME}) $'\\''",
+            f'echo "a\\"" <(cat {CRED_NAME}) "\\""',
+            # parens/braces inside double quotes still expand
+            f'echo "${{X:=\\$$Y(cat {CRED_NAME})}}" "${{X@P}}"',
+            f'echo "${{(e)X}}" {CRED_NAME}',
         ):
             with self.subTest(command=command):
                 self.assertEqual(bash(command), "deny")

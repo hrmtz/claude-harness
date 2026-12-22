@@ -1501,11 +1501,11 @@ META_ALLOW=0
 # line, so a newline (or \r, line continuation, heredoc) would let one harmless line allow
 # the rest; the -m/--body scrub can swallow a newline or $( from SCRUBBED/DEOBF.
 _META_RAW_SHAPE='^([^[:cntrl:]]|'$'\t'')*$'
-# No unquoted parenthesis or brace: `<(cat f)` and `{-exec,cat}` run or build words the
-# checks cannot see. Quoted spans and escaped chars become `_` first, so a quoted
-# literal like "(name)" stays allowed. If perl fails, `(` keeps the allow off.
-_META_UNQUOTED=$(printf '%s' "$CMD" | perl -pe 's/\\.|\$\x27(?:\\.|[^\x27\\])*\x27|\x27[^\x27]*\x27|"(?:\\.|[^"\\])*"/_/g') || _META_UNQUOTED='('
+# Parens and braces: `<(cat f)`, `{-exec,cat}`, `"${X@P}"` run or build words the checks
+# cannot see. They are allowed only as quoted literals: then the whole command must be
+# plain chars, '...' spans and "..." spans with no $ or \ (nothing expands), else no allow.
 _META_GROUP='[(){}]'
+_META_QUOTED_ONLY="^([^'\"\\\\\$(){}]|'[^']*'|\"[^\"\\\\\$]*\")*\$"
 # bash splits words only on space and tab; [[:space:]] would also take U+3000 etc.
 _META_SP='[ '$'\t'']'
 _META_LEAD="^${_META_SP}*(env${_META_SP}+)?([A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:,@%+-]*${_META_SP}+)*"
@@ -1513,7 +1513,7 @@ if guard_match "$DEOBF" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=
    && ! guard_match "$DEOBF" '[|;&`]|\$\(|-exec' \
    && ! guard_match "$CMD" '[|;&`]|\$\(|-exec' \
    && [[ "$CMD" =~ $_META_RAW_SHAPE ]] \
-   && ! [[ "$_META_UNQUOTED" =~ $_META_GROUP ]] \
+   && { ! [[ "$CMD" =~ $_META_GROUP ]] || [[ "$CMD" =~ $_META_QUOTED_ONLY ]]; } \
    && guard_match "$CMD" "${_META_LEAD}(test|\\[|ls|find|stat|echo|printf|git${_META_SP}+status)(${_META_SP}|\$)"; then
     # the raw command must start with the verb too: DEOBF drops quotes, so
     # `X="a ls" cat f` reads as `X=a ls cat f` there.
