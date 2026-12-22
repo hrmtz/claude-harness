@@ -44,7 +44,10 @@ MAILBOX_RENDER_JQ='
 # shellcheck disable=SC2034 # Shared by recipient routing and remote ingest.
 MAILBOX_REMOTE_JQ='
   def valid_seq: type == "number" and (tostring | test("^(0|[1-9][0-9]{0,17})\\z"));
-  def eligible: .state == "active" and .origin == "spawn" and (.mail_floor | valid_seq);'
+  def eligible: .state == "active" and .origin == "spawn" and (.mail_floor | valid_seq);
+  def heartbeat_enabled: eligible
+    and (.heartbeat_interval_s | type == "number" and (tostring | test("^[1-9][0-9]{0,4}\\z")))
+    and (.session_id | type == "string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z"));'
 
 _mailbox_redact_lib="$(dirname "${BASH_SOURCE[0]}")/redact.sh"
 # shellcheck source=/dev/null

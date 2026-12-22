@@ -878,6 +878,31 @@ to the old local holder is already in progress during reap and reuse, its
 append can land after registration and reach the new holder. Let outstanding
 sends finish before reusing an id.
 
+#### Remote worker heartbeat
+
+On host 1, `formation status` lists active remote workers with their host
+label and `heartbeat=pending`, `ok` or `stale`. A new spawn starts pending.
+It becomes stale if host 1 receives no heartbeat within three intervals
+of registration or the last accepted heartbeat. The next new heartbeat
+restores `ok`. Older and manual registrations show `heartbeat=unmonitored`.
+Local workers keep their existing status lines.
+
+Set `FORMATION_REMOTE_HEARTBEAT_INTERVAL_S` on host 1 when running
+`formation spawn --host` (1–99999 seconds, default 30). To override the
+three-interval threshold for a status check, set
+`FORMATION_REMOTE_HEARTBEAT_STALE_S` on host 1 when running
+`formation status` (1–999999 seconds). Use whole seconds without leading
+zeros. An invalid interval prevents spawn. An invalid threshold prints a
+warning and uses the default.
+
+The launcher on host 2 starts a background loop alongside the CLI. Each
+tick proves the pane again and uses the same SSH transport and token check
+as reports. Host 1 keeps only the latest tick number and local receipt time
+in `$FORMATION_HOME/formation/remote-heartbeat.<spawn UUID>`. Repeated or
+older ticks leave that time unchanged. Heartbeats write no mailbox rows
+and send no badges. A stale reading can indicate a network outage or CLI
+exit. It does not stop the worker, block mail or close the registration.
+
 #### Spawn timeouts and cleanup
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300

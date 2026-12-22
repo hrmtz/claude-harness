@@ -14,7 +14,20 @@ ingest="${FORMATION_REMOTE_INGEST_CMD:-}"
 transport="${FORMATION_REMOTE_SSH:-ssh}"
 watch="${FORMATION_REMOTE_WATCHDOG_S:-30}"
 verb="${1:-}"
-if [[ "$verb" == inbox && $# == 1 && -n "$dir" ]]; then
+if [[ "$verb" == heartbeat-loop ]]; then
+  [[ $# == 3 && "$dir" == /* && "$2" =~ ^[0-9a-f-]{36}$ && "$3" =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
+  state="$dir/s/$2"
+  tick=0
+  # A fresh client proves the pane on every tick. Never keep a token across sleeps.
+  while [[ -f "$state/started" && ! -e "$state/exited" ]] && kill -0 "$PPID" 2>/dev/null; do
+    tick=$((tick + 1))
+    "$0" heartbeat "$tick" || :
+    sleep "$3" || break
+  done
+  exit 0
+elif [[ "$verb" == heartbeat && $# == 2 && -n "$dir" && "$2" =~ ^[1-9][0-9]{0,14}$ ]]; then
+  : # One tick of the launcher's loop.
+elif [[ "$verb" == inbox && $# == 1 && -n "$dir" ]]; then
   : # The proven spawn supplies the cursor below.
 elif [[ $# != 2 || ! "$verb" =~ ^(report|done|ask)$ || ${#2} -lt 1 || ${#2} -gt 65536 ||
         ( "$verb" == ask && -z "$dir" ) ]]; then
@@ -166,9 +179,14 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkfifo "$work/watch"
-nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"
-[[ "${#nonce}" == 32 ]] || exit 2
-msg_id="$(date +%s)-$$-$nonce"
+if [[ "$verb" == heartbeat ]]; then
+  msg_id="$spawn.$2"
+  set -- heartbeat alive
+else
+  nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "${#nonce}" == 32 ]] || exit 2
+  msg_id="$(date +%s)-$$-$nonce"
+fi
 frame() {
   printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\nlen=%s\n\n%s' \
     "$1" "$worker" "$FORMATION_HOST_LABEL" "$pane" "$msg_id" "$token" "${#2}" "$2"
@@ -182,11 +200,13 @@ send=("$transport" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterva
   -o ServerAliveCountMax=2 "$target" "$ingest" remote-ingest)
 delivery='seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)'
 case "$verb" in
+  heartbeat) ok='ok verb=heartbeat' ;;
   inbox) ok='ok verb=inbox through=(0|[1-9][0-9]{0,17}) more=([01]) bytes=(0|[1-9][0-9]{0,17}) data=([A-Za-z0-9+/]*={0,2})' ;;
   ask) ok="ok verb=ask request_id=(req-[a-z0-9-]+) $delivery" ;;
   *) ok="ok $delivery" ;;
 esac
 for attempt in 1 2 3; do
+  if [[ "$verb" == heartbeat && ( ! -f "$state/started" || -e "$state/exited" ) ]]; then exit 8; fi
   if [[ -n "$dir" ]]; then
     "${send[@]}" < <(frame "$@") >"$work/reply" &
   else
@@ -205,7 +225,8 @@ for attempt in 1 2 3; do
   timer=
 
   case "$rc" in
-    0|4) pattern="$ok" ;;
+    0) pattern="$ok" ;;
+    4) [[ "$verb" != heartbeat ]] || continue; pattern="$ok" ;;
     2|3|8) pattern="refused=$rc reason=[a-z_]{1,24}" ;;
     *) continue ;;
   esac
@@ -245,6 +266,7 @@ for attempt in 1 2 3; do
     exit "$rc"
   fi
 done
+if [[ "$verb" == heartbeat ]]; then exit 75; fi
 if [[ "$verb" == inbox ]]; then
   echo 'formation-remote: nothing was marked read; retry is safe' >&2
   exit 75

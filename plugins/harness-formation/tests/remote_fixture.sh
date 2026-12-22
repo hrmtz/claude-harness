@@ -1,5 +1,5 @@
 #!/bin/bash
-# Shared S2/S3 fixture. Source from a test with errexit, nounset and pipefail.
+# Shared S2/S3/S4 fixture. Source from a test with errexit, nounset and pipefail.
 umask 077
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../../.." && pwd)"
@@ -178,9 +178,16 @@ set +x +a
 set -eu
 [[ "$FORMATION_TEST_FIXTURE" == 1 && -p /dev/stdin && -z "${FORMATION_REMOTE_TOKEN+x}" ]]
 [[ "$*" == "-T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 fixture $FORMATION_REMOTE_INGEST_CMD remote-ingest" ]]
+IFS= read -r version
+IFS= read -r verb
+# Keep background ticks off the single request/reply FIFO during unrelated tests.
+if [[ "$verb" == verb=heartbeat && ! -e "$HOME/heartbeat-on" ]]; then
+  cat >/dev/null
+  exit 255
+fi
 echo sent >>"$HOME/transport"
 sleep 0.08
-cat >"$HOME/in"
+{ printf '%s\n%s\n' "$version" "$verb"; cat; } >"$HOME/in"
 {
   read -r rc
   if [[ -e "$HOME/drop" ]]; then
