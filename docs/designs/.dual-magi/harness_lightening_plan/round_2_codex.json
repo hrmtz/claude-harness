@@ -1,0 +1,313 @@
+{
+  "reviewer": "codex-exec (OpenAI family, cross-family)",
+  "round": 2,
+  "target_commit": "1a7a13d",
+  "verdict": "REJECT",
+  "raw_final_message_verbatim": "VERDICT: REJECT\nCOMMANDS:\n- cat /private/tmp/claude-501/s/684873652258/scratchpad/r2_common.md /Users/hrmtz/.codex/skills/genshijin/SKILL.md /Users/hrmtz/.codex/plugins/cache/ponytail/ponytail/5.4.0/skills/ponytail/SKILL.md\n- git rev-parse HEAD && git diff --no-ext-diff 398b7bc 1a7a13d && git ls-files '*round_1_*.json' '*agy*' '*hook*wiring*' '*install*kimi*' '*install*grok*' | grep -E 'harness_lightening_plan|agy|wiring|install-'\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '460,1110p'\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '230,339p;751,819p;1111,1128p' && cat docs/designs/harness_lightening_stage7_{REFINEMENT,rounds}.md\n- python3 -B -c 'import json,glob,re; fs=[f for p in sorted(glob.glob(\"docs/designs/.dual-magi/harness_lightening_plan/round_1_*.json\")) for f in json.load(open(p))[\"findings\"] if f[\"severity\"] in (\"HIGH\",\"CRITICAL\",\"REJECT\")]; t=open(\"docs/designs/harness_lightening_stage7_rounds.md\").read().split(\"### Triage\")[-1]; print(len(fs),[f[\"finding_id\"] for f in fs if len(re.findall(r\"\\b\"+f[\"finding_id\"]+r\"\\b\",t))!=1]); [print(f[\"finding_id\"],f[\"severity\"],f[\"title\"],f[\"rationale\"],f[\"required_fix\"]) for f in fs]'\n- head -n 18 docs/designs/.dual-magi/harness_lightening_plan/round_1_*.json && wc -l plugins/harness-core/hooks/{bash_command_guard.sh,lib.sh,hooks.json} scripts/{sync_hooks_to_live.py,check_hook_wiring_drift.py,check_cross_cli_hooks.sh} install-{grok,kimi}-hooks.sh\n- python3 -B -c 'import json,glob,re,collections; ds=[json.load(open(p)) for p in sorted(glob.glob(\"docs/designs/.dual-magi/harness_lightening_plan/round_1_*.json\"))]; fs=[f for d in ds for f in d.get(\"findings\",d.get(\"finding_index\")) if f[\"severity\"] in (\"HIGH\",\"CRITICAL\")]; t=open(\"docs/designs/harness_lightening_stage7_rounds.md\").read().split(\"### Triage\")[-1]; print(len(fs),collections.Counter(f[\"severity\"] for f in fs),collections.Counter(f.get(\"finding_id\",f.get(\"id\")) for f in fs)==collections.Counter(re.findall(r\"^\\| (?:C\\d+ )?([xr]1-[a-z0-9-]+)\",t,re.M))); print(ds[0][\"raw_final_message_verbatim\"].split(\"- id: x1-3 |\")[-1].split(\"- id: x1-11 |\")[0]); [print(f[\"finding_id\"],f[\"title\"],f[\"rationale\"],f[\"required_fix\"]) for f in fs if \"finding_id\" in f]'\n- for f in plugins/harness-core/bin/harness-hook scripts/sync_hooks_to_live.py scripts/check_hook_wiring_drift.py scripts/lib/chassis_stamp.py; do nl -ba \"$f\"; done\n- for f in plugins/cross_cli_hooks.json scripts/lib/render_kimi_hooks.py install-{kimi,grok}-hooks.sh scripts/check_cross_cli_hooks.sh; do nl -ba \"$f\"; done\n- nl -ba plugins/harness-core/hooks/hooks.json | sed -n '60,156p;194,239p;268,296p' && nl -ba docs/agy_hooks.md && nl -ba plugins/harness-core/tests/test_agy_hooks.py | sed -n '1,210p' && nl -ba scripts/check_agy_plugin_drift.py | sed -n '1,100p'\n- nl -ba plugins/harness-core/hooks/bash_command_guard.sh | sed -n '1,225p;712,728p;765,781p;977,1026p;1312,1576p;1650,1794p'\n- nl -ba plugins/harness-core/hooks/lib.sh | sed -n '1,332p;385,423p' && nl -ba plugins/harness-core/hooks/branch_policy_guard.sh && grep -nE 'guard_match|META_ALLOW|TEMPLATE_ALLOW|_STRIPPED|source |^run_guard_scanner|:::meta|:::tmpl|PPID' plugins/harness-core/hooks/bash_command_guard.sh\n- uname -s && command -v sh dash bash zsh fish python3 go cargo; nl -ba scripts/tests/test_codex_plugin_manifests.py | sed -n '68,155p'; grep -nE 'SHELL|shell|command|hook|[Cc]ache|[Tt]rust|timeout|exit 2' docs/{codex_plugins,codex_hooks}.md | head -100; git grep -nE 'harness-hook|endswith|CLAUDE_PLUGIN_ROOT|ANTIGRAVITY|hooks.json' -- 'plugins/harness-core/tests/test_*cache*' 'plugins/harness-core/tests/test_hook_dispatch*' 'plugins/harness-kimi/tests/test_kimi_native_hooks.py'\n- line=$(sed -n '702,714p' docs/designs/harness_lightening_plan.md | sed 's|^out=.*|out=$(printf \"%s\\\\nHARNESS-CHECK-COMPLETE\\\\n\" \"$ANSWER\"; exit \"$RC\") \\\\|'); for s in /bin/{sh,dash,bash,zsh}; do for rc in 0 2; do for a in '{}' 'bad' ''; do HOME=/nonexistent ZDOTDIR=/nonexistent ANSWER=\"$a\" RC=$rc \"$s\" -lc \"$line\"; echo \"$s rc=$rc payload=<$a> exit=$?\"; done; done; done\n- sed -n '63,78p;96,118p;165,178p' docs/codex_hooks.md; grep -nE 'hooks|manifest|cache|version|identity|sha256|refresh|plugin add' plugins/harness-core/bin/codex-cache-safe | head -90; grep -nE 'compat.claude|exit code|fail.open|PreToolUse|PostToolUse|credent|scrub|[Ff]ailures' docs/{grok,kimi}_hooks.md | head -75; git grep -n 'hooks/bash_command_guard.sh' -- '*test*' | cut -c1-168 | head -75\n- nl -ba plugins/harness-core/tests/test_guard_scanner_failclosed.py | sed -n '1,251p'; grep -nE 'guard|^def |^class |hook|GROK|ANTIGRAVITY|cli|timeout|failure|assert' plugins/harness-core/tests/{test_cross_cli_guard.sh,test_audit0803_guard_holes.py,fp_corpus/run_fp_eval.py} | sed -n '1,138p'\n- git grep -lF bash_command_guard -- 'plugins/*/tests/*' 'scripts/tests/*' | head -70; nl -ba plugins/harness-core/tests/fp_corpus/run_fp_eval.py | sed -n '12,46p;113,145p'; grep -nE 'overwriteResult|deferred|import credential|notify|exit 0|--classify-path|^[ ]*return permission|permissionDecision|SECRET.*FILE' plugins/harness-core/hooks/{credential_scrub.py,credential_value_scrub.py,fabricated_user_turn_guard.py,secret_delivery_prompt.py} plugins/harness-kimi/kimi_session_scrub.py | head -60; grep -nE 'guard|git |backup|violent|mkdir|cp |parse_tool|is_agy' plugins/harness-core/hooks/sanada_autobackup.sh | head -50\n- python3 -B -c 'import json,re,shlex; hs=json.load(open(\"plugins/harness-core/hooks/hooks.json\"))[\"hooks\"]; cur=hs[\"PreToolUse\"][1][\"hooks\"][0][\"command\"]; w=\"\".join(open(\"docs/designs/harness_lightening_plan.md\").readlines()[701:714]); a=\" --ported-by core.pre.bash.guard\"; s=cur.replace(chr(34)+\"; exec\",chr(34)+a+\"; exec\")+a; name=re.compile(r\"\\$\\{CLAUDE_PLUGIN_ROOT\\}/(?:hooks|bin)/([A-Za-z0-9_.-]+)\"); print(\"roles\");\nfor cmd in (cur,w,cur+a,s):\n tail=shlex.split(cmd.rsplit(\";\",1)[-1]); print(name.search(cmd)[1], [t for t in tail if \"hooks/\" in t],cmd.endswith(\"/bash_command_guard.sh\"),cmd.count(a),cmd.replace(\"${CLAUDE_PLUGIN_ROOT}/hooks/\",\"/LIVE/\").split(\";\")[0].split(\"exec bash \")[-1].splitlines()[0])\no=json.load(open(\"plugins/cross_cli_hooks.json\")); print({c:[(i if isinstance(i,str) else i[\"path\"]).split(\"/\")[-1] for i in o[c][\"hooks\"]] for c in (\"kimi\",\"grok\")}); print([(e,b.get(\"matcher\"),h[\"timeout\"],h.get(\"onFailure\"),name.search(h[\"command\"])[1]) for e,bs in hs.items() for b in bs for h in b[\"hooks\"] if re.search(r\"guard\\.sh|scrub\\.sh|sanada|fabricated_user_turn_guard\",h[\"command\"])])'\n- git grep -nE 'ANTIGRAVITY_CONVERSATION_ID|GROK_SESSION_ID|GROK_HOOK_EVENT|HARNESS_CHASSIS|PLUGIN_ROOT' -- 'plugins/harness-core/bin/*' 'plugins/harness-core/tests/test_lib_agy_compat.sh' 'plugins/harness-formation/bin/*' 'scripts/*codex*' | head -62; nl -ba plugins/harness-core/hooks/credential_patterns.sh | grep -E '^[[:blank:]]*[0-9]+[[:blank:]]+(WORD|[[:upper:]_]+=|.*(uname|grep |allowlist|ALLOWLIST|source |perl |LC_))' | cut -c1-155; grep -nE 'class |test_.*(deny|term|tail|tool|quote|word|separator|inline|multi|input|symlink|body)|onFailure' plugins/harness-core/tests/{test_guard_deobf_and_ack.py,test_audit0803_guard_holes.py,test_ps_argv_guard.py,test_codex_hook_contract_smoke.py} | head -54\n- nl -ba plugins/harness-core/tests/test_lib_agy_compat.sh | sed -n '1,101p' | cut -c1-155; sed -n '195,220p' docs/grok_hooks.md; sed -n '200,238p;339,393p;412,461p' docs/designs/harness_lightening_plan.md; grep -nE '^[[:space:]]*(#.*(template|guard|credential)|def |class |[A-Z_]+=)' plugins/harness-core/tests/{test_bcg_template_exempt.sh,test_guard_deobf_and_ack.py} | head -40\n- python3 -B -c 'import json,shlex,re,collections; p=\"plugins/harness-core/hooks/\"; lines=open(p+\"bash_command_guard.sh\").readlines(); print(\"guard_match\",[(i+1,re.findall(r\"guard_match \\\"\\$(\\w+)\",s)) for i,s in enumerate(lines) if \"guard_match \" in s]); print(\"catalog\",sum(\":::\" in s and s.strip().startswith(chr(39)) for s in lines[1357:1485])); print(\"helpers\",[(i+1,re.findall(r\"\\$(META_ALLOW|TEMPLATE_ALLOW|VIOLATION_\\w+|SCAN_OUT|SCAN_RC|VALUE_HITS|RAW_SCAN)\",s)) for i,s in enumerate(lines) if re.search(r\"\\$(META_ALLOW|TEMPLATE_ALLOW|VIOLATION_\\w+|SCAN_OUT|SCAN_RC|VALUE_HITS|RAW_SCAN)\",s)]); h=json.load(open(p+\"hooks.json\"))[\"hooks\"][\"PreToolUse\"][1][\"hooks\"][0]; print(\"matcher,timeout,onFailure\",\"Bash\",h[\"timeout\"],h.get(\"onFailure\"));print(\"two-copy decision disagreements masked\",sum(x!=y and (x or z)==(y or z) for x in (0,1) for y in (0,1) for z in (0,1)))'\n- python3 -B -c 'import subprocess,json; t=open(\"docs/designs/harness_lightening_plan.md\").readlines()[701:714]; t[0]=t[0].split(\"exec bash\")[0]+\"exec /usr/bin/printf full\\n\"; t[3]=t[3].split(\"out=\")[0]+\"out=$(exit 127) \"+chr(92)+\"\\n\"; p=json.dumps(dict(toolCall=dict(name=\"run_command\",args=dict(CommandLine=\"echo ok\")),conversationId=\"test\",hookEventName=\"PreToolUse\"));\nfor shell in (\"sh\",\"dash\",\"bash\",\"zsh\"):\n for marker in (\"\",\"test\"):\n  r=subprocess.run([\"/bin/\"+shell,\"-lc\",\"\".join(t)],input=p,text=True,capture_output=True,env=dict(HOME=\"/nonexistent\",ZDOTDIR=\"/nonexistent\",PATH=\"/usr/bin:/bin\",ANTIGRAVITY_CONVERSATION_ID=marker)); print(shell,bool(marker),r.returncode,repr(r.stdout))'\n- python3 -B -c 'import json,subprocess; c=json.load(open(\"plugins/harness-core/hooks/hooks.json\"))[\"hooks\"][\"PreToolUse\"][1][\"hooks\"][0][\"command\"]; a=\" --ported-by core.pre.bash.guard\"; c=c[c.index(\"|| exec bash\")+3:].replace(\"${CLAUDE_PLUGIN_ROOT}/hooks/\",\"/LIVE/\").replace(\"exec bash\",\"exec /usr/bin/printf %s,\").replace(chr(34)+\"${HOME}/.local/bin/harness-hook\"+chr(34),\"/usr/bin/printf %s,\");\nfor expr in (c+a,c.replace(chr(34)+\"; exec\",chr(34)+a+\"; exec\")+a):\n for probe in (\"true\",\"false\"):\n  r=subprocess.run([\"/bin/sh\",\"-c\",probe+\" || \"+expr],capture_output=True,text=True,check=True); print(probe,r.stdout)'\n- p=plugins/harness-core/hooks/bash_command_guard.sh; printf '%s\\n' 'tool --body \"one' 'two\"' | perl -0777 -pe \"$(sed -n '160p' \"$p\")\"; printf '%s\\n' 'tool --body \"one' 'two\"' | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+\"[^\"]*\"/\\1 _MSG_REDACTED_/g'; grep -nE '^( *[a-zA-Z0-9_]+\\(\\)|[A-Z_]+=)|[[:space:]](read_guard_input|parse_tool_command_strict|emit_deny|refuse_tool|guard_match) ' \"$p\" | cut -c1-68 | tail -50\n- git grep -n -E 'hooks\\.state|definition hash|trust(ed|ing)? .*hook|re-trust|hooks.*concurrent|concurrent.*hooks|\\$SHELL -lc' -- 'docs/*.md' 'scripts/lib/*.py' 'plugins/harness-core/tests/*' | grep -vE 'designs/|dual-magi' | cut -c1-170 | head -46; grep -nE 'chmod|return|test_|hook|args|export|CLAUDE_PLUGIN_ROOT' plugins/harness-core/tests/test_codex_hook_contract_smoke.py | head -32; grep -nE 'ppid-|mailbox_require_identity|formation inbox|prove_caller_pane' plugins/harness-{core/hooks/{fat_output_advisor,negative_claim_advisor},formation/hooks/{mailbox_unread_advisor,pr_receipt},formation/lib/mailbox_delivery}.sh | head -22; sed -n '535,561p' plugins/harness-core/tests/test_audit0803_guard_holes.py\n- git --no-optional-locks diff --name-only HEAD -- docs/designs plugins scripts install-{grok,kimi}-hooks.sh; nl -ba docs/designs/harness_lightening_plan.md | sed -n '156,202p'; git grep -nE 'def |CLAUDE_PLUGIN_ROOT|hook|argv' -- 'scripts/tests/test_check_hook_wiring_drift.py' | grep -E '(duplicate|same_|two|different|same |missing|matcher|multiple)' | head -19; nl -ba plugins/harness-core/bin/codex-cache-safe | sed -n '25,37p;168,178p;236,246p'\n- line=$(sed -n '702,714p' docs/designs/harness_lightening_plan.md | sed 's|^out=.*|out=$(printf \"%b\" \"$FRAME\") \\\\|'); for s in /bin/{sh,dash,bash,zsh}; do for frame in 'partial' 'one\\n{}\\nHARNESS-CHECK-COMPLETE' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"test\"}}\\nHARNESS-CHECK-COMPLETE'; do HOME=/nonexistent ZDOTDIR=/nonexistent FRAME=\"$frame\" \"$s\" -lc \"$line\"; echo \"$s exit=$?\"; done; done\n- line=$(sed -n '702,714p' docs/designs/harness_lightening_plan.md | sed 's|^out=.*|out=$(printf \"{}\\\\nHARNESS-CHECK-COMPLETE\\\\n\") \\\\|'); for s in /bin/{sh,dash,bash,zsh}; do HOME=/nonexistent ZDOTDIR=/nonexistent \"$s\" -lc \"$line\" 1>&-; echo \"$s exit=$?\"; done\n\nTRIAGE:\n- C1 x1-1 | WRONG | agy の環境変数なし入力を現行 lib.sh は識別する。新しい entry は識別せず、binary 障害時に JSON deny を失う。\n- C2 x1-2 | WRONG | supervisor 内部の期限では supervisor 自身の停止を処理不能。Codex の外側 kill を G8 に記録しても拒否保証にならない。\n- C3 x1-3 | WRONG | 登録済み scrubber の独立維持は成立。Grok native は value 側のみで、T21 の全5 CLI 両方稼働という根拠が成立しない。\n- C4 x1-4 | CORRECT | 現行の deferred 処理、状態ファイル、失敗通知の実装と起動経路を移植対象から除外。\n- C5 x1-5 | CORRECT | agy の両 overwriteResult 実装は独立した PostToolUse 登録に残り、entry の merge を通らない。\n- C6 x1-6 | WRONG | 既存 ask は維持されるが、Kimi・Grok の overlay に当該 guard はなく、T21 の全CLI動作証明は成立しない。\n- C7 x1-7 | CORRECT | kimi_session_scrub.py:51 の import と credential_scrub.py:69 の依存先を維持。\n- C8 x1-8 | CORRECT | Phase 1 は削除・stub 化なし。対象外イベントと --classify-path 呼出元の参照先が残る。\n- C9 x1-9 | WRONG | Phase 1 の第2登録からは metadata を取得可能。Phase 2 でその登録を削除すると Phase 4 まで installer の参照元が消える。\n- C10 x1-10 | WRONG | 環境変数ありなら plugin 内コピーを実行。payload のみで agy を識別する現行経路は保証されない。\n- C11 x1-11 | CORRECT | Phase 1 の2登録は各5秒。異なる timeout の集約はなく、既存 read guard の block 設定も変更対象外。\n- C12 x1-13 | CORRECT | supervisor は未移植 script の終了値を解釈しない。既存 scanner の完了確認と watchdog が script 側に残る。\n- C13 x1-14 | CORRECT | branch_policy_guard.sh:28–70 の cwd、dev 存在、ahead 判定を独立登録のまま維持。\n- C14 x1-15 | CORRECT | 4 scanner の位置は219、1023、1573、1706行。723行の先読みと774行の後方参照は第1 scanner 内。\n- C15 x1-16 | CORRECT | Phase 1 は A のみ。guard の PPID 判定は watchdog 用で、Formation 本人証明を resident に移さない。\n- x1-12 | WRONG | checker 更新方針はあるが、同じ script 名・ID を含む2登録の役割識別と実コマンド照合が未定義。\n- x1-17 | CORRECT | PPID を読む未移植 advisor は従来どおり独立起動。T7 も可変時刻・inode を正規化する。\n- x1-18 | CORRECT | worker による未移植 script 直接起動を廃止。dispatcher とコピーの配置矛盾は解消。引数転送は別件。\n- x1-19 | CORRECT | Phase 1 に runner、handshake、slot 選択なし。\n- x1-20 | CORRECT | Phase 1 に resident retry なし。副作用を持つ既存 hook は移植されない。\n- x1-21 | CORRECT | Phase 1 に slot lock なし。7.7 も取得済み FD の引継ぎを廃止。\n- x1-22 | CORRECT | Phase 1 に watchdog 同士やサービス管理側の再起動競合なし。\n- x1-24 | CORRECT | Phase 1 に socket 通信なし。後続の7.7に種別・所有者・mode・symlink 検査あり。\n- x1-25 | WRONG | 固定IDと deploy 時の検証だけでは、同じIDを持つ別世代の binary・script・旧session の混在を検知できない。\n- x1-26 | CORRECT | Bash 固定の安全な ID を渡す。matcher 本文を shell に展開しない。\n- x1-27 | WRONG | G4 の union 判定は片方の欠落を隠す。重複理由、scanner 優先順位、実CLI出力の一致も未定義。\n- r1-failclosed-1 | WRONG | binary の終了値2を捕捉する変更は有効。agy の marker 欠落時は failure tail が終了値2を返す。\n- r1-failclosed-2 | WRONG | 2秒余裕と Claude entry の block は改善。Codex の外側 kill と script 登録自体の失敗が未解決。\n- r1-failclosed-3 | WRONG | 既存 scrubber の分離は成立するが、C3 が根拠にする全CLI両scrubber試験は現行登録と矛盾。\n- r1-failclosed-4 | WRONG | 未知・廃止IDの拒否は定義済み。同一IDで異なる規則集合を持つ binary の拒否条件がない。\n- r1-equivalence-1 | WRONG | merge からの除外は正しい。C6 が引用する Kimi・Grok の ask 保護は現行 overlay に存在しない。\n- r1-equivalence-2 | CORRECT | PostToolUseFailure の登録・実体とも Phase 1 の変更対象外。\n- r1-equivalence-3 | WRONG | agy 環境変数なしで binary 障害を模擬すると4シェルとも stdout 空、終了値2。\n- r1-equivalence-4 | CORRECT | pr_receipt と mailbox advisor は本人証明を含めて独立起動を継続。\n- r1-equivalence-5 | WRONG | G3 の ERE/Python 方針に Perl 前処理、sed fallback、行単位照合の同値条件がない。\n- r1-feasibility-1 | CORRECT | Phase 1 前の引数なし登録は full script を引き続き参照できる。T3 の stub 前提は修正必要。\n- r1-feasibility-2 | WRONG | Phase 1 の installer lookup は成立するが、現行 overlay checker の末尾検査と Phase 2 以降の lookup が未解決。\n- r1-feasibility-3 | WRONG | G2 に entry ID はあるが、二つの役割を独立した登録として識別・検証する契約がない。\n- r1-feasibility-4 | WRONG | runtime 判定への変更は有効。lib.sh が扱う agy の payload 判定と Grok の Claude 互換経路を網羅しない。\n- r1-feasibility-5 | CORRECT | release asset、dist.sha256、対象arch、両配置先、登録前の検証と中止条件を明記。稼働中の世代混在は x1-25。\n\nFINDINGS:\n- id: x2-1 | severity: CRITICAL | location: 7.0, 7.4, G2, G9, T19 | title: Codex の2登録が独立承認され、片方だけ稼働する状態を防げない\n  rationale: docs/codex_hooks.md:16–17,165–176 は並行実行と定義ごとの trust hash、変更時の再承認を明記。docs/codex_plugins.md:111–114 も再承認を要求する。新しい --ported-by 登録は相方の実行成功を確認せず規則を省略する。片方が未承認・無効・未読込の場合、残った登録だけでは全規則を実行できない。G2 の生成結果一致と G9 の binary 確認では稼働状態を証明できない。\n  required_fix: 2登録を不可分に有効化できることを実証する。保証できなければ単一登録内で両判定を完結させるか、移行完了まで full guard を維持。未承認、片方のみ承認、両方承認、旧session、再起動を受入試験化。\n\n- id: x2-2 | severity: CRITICAL | location: 7.0, 7.5–7.6, G8, T1–T2, T22 | title: supervisor 停止と登録自体の強制終了に独立した拒否経路がない\n  rationale: 現行 bash_command_guard.sh:13–65 は guard 本体と独立した3秒 watchdog を持つ。新しい supervisor の期限は同じプロセス内。Codex の login shell 起動時間、binary 起動前の停止、supervisor 全体の停止を覆えない。7.6 は Codex kill 時に実行許可と明記し、1121行では実際の挙動を未確認としている。Claude でも第2登録は hooks.json:78–79 の onFailure なしを維持する。内部 scanner の watchdog は登録自体の失敗を処理できない。\n  required_fix: 両登録の起動から応答まで独立して期限を強制。Claude は両方の失敗を block。Codex は実際の kill 結果を合否条件にし、拒否保証が成立するまで現行の保護経路を維持。binary kill、supervisor 停止、外側 shell kill を別々に検査。\n\n- id: x2-3 | severity: CRITICAL | location: 7.4 lines 705–713, G5, T2 | title: 完了行だけで不正JSON・空応答・出力失敗を成功扱いする\n  rationale: 設計の shell を sh/dash/bash/zsh -lc で模擬。終了値2と完了行欠落は拒否した。一方、終了値0＋完了行なら空本文、bad、複数行の不正応答を全て終了値0で通した。stdout を閉じると4シェルとも printf エラー後に exit 0。lib.sh:278–318 が要求する単一の有効な拒否応答を保証できない。G5 の malformed output 条件とも矛盾。\n  required_fix: 明示的な正常許可、検証済みの単一拒否応答、異常の3状態を区別。完了行を含む応答全体を検証し、出力失敗も拒否扱い。空本文、不正JSON、重複応答、余分な出力、書込み失敗をT2に追加。\n\n- id: x2-4 | severity: CRITICAL | location: 7.0, 7.4 line 702, G7, T19 | title: agy の識別条件が現行 lib.sh より狭い\n  rationale: lib.sh:61–70 は ANTIGRAVITY_CONVERSATION_ID に加え toolCall または conversationId＋hookEventName で識別する。test_lib_agy_compat.sh:10,40–45 は環境変数なしの正常な agy 入力を明示的に試験。新しい2登録は環境変数だけで分岐する。模擬実行では marker ありなら full 側、なし＋binary 欠落なら4シェルとも stdout 空、終了値2。docs/agy_hooks.md:65–71 と lib.sh:292–295 の拒否契約を満たさない。\n  required_fix: agy の変換後登録を従来の full guard に固定するか、payload 単独の場合も full script と JSON deny を保証。G7 で marker 有無、dispatcher 有無、正常・異常入力、実変換後の登録数と応答を検査。\n\n- id: x2-5 | severity: HIGH | location: 7.0, 7.4, G2, T19–T22 | title: Grok が Claude 互換設定経由で Phase 1 の新登録を実行する\n  rationale: install-grok-hooks.sh:15–20 と docs/grok_hooks.md:203–214 は Grok が既定で ~/.claude/settings.json も読むと明記。lib.sh:278–283 も Claude 互換経路で Grok の環境変数が存在すると記載する。新しい entry は Grok でも binary を起動し、第2登録は --ported-by になる。native overlay が byte-identical でも Grok の実効配線は変わる。binary 障害時には従来許可される操作まで拒否される。\n  required_fix: Grok の互換経路でも従来の full guard を維持。native のみ、互換経路のみ、両方有効の各構成で実効登録と判定を比較。利用者設定の変更を前提にしない。\n\n- id: x2-6 | severity: HIGH | location: 7.4, 7.10, 7.13, G9, T3 | title: 同一IDの異世代混在と rollback 後の旧session を検証できない\n  rationale: 678–683行の固定IDは未知IDを拒否するが、705行の引数には期待する規則集合や互換世代がない。harness-hook:5–8,38–47 は保持済みコマンドから現在の checkout を参照する。codex-cache-safe:26–35,171–175,239–240 は旧cacheを残して新世代を追加する。2か所の binary、live script、cache、保持済み登録は別々に更新される。G9 は初回登録前の検証だけ。rollback 後も既存sessionの pair は残り得る。T3 は Phase 1 に存在しない stub を前提にする。\n  required_fix: 登録と binary・script 間の互換世代を定義し、不一致時は完全な旧判定か拒否を保証。片方の binary だけ旧版、checkout 先行更新、旧cache、更新中断、rollback 前後の保持済みコマンドを試験。T3 を Phase 1 の full script 用に変更。\n\n- id: x2-7 | severity: HIGH | location: 7.4, G2, 7.13 | title: 同一 script・matcher の2登録を drift 検査で区別できない\n  rationale: sync_hooks_to_live.py:157–160 の hook_name は新entry冒頭の agy 分岐と第2登録を両方 bash_command_guard.sh と識別する。Python で現行正規表現と設計の entry を照合して確認。262–282行の plugin_wiring は別コマンドを両方保持する。一方 check_hook_wiring_drift.py:100–109,141–156 は同名・同matcherの2件を duplicate とし、片方欠落時には同じ key が残って dormant を検出しない。両方に core.pre.bash.guard が現れるため、IDと件数だけへの変更でも役割を保証できない。\n  required_fix: 生成時に entry と残存 script を別の登録として識別。Stage 1 の exact command、event、matcher、count に役割、timeout、onFailure を含めて比較。正常な2件、各片方欠落、片方重複、旧登録残存、引数欠落を fixture 化。\n\n- id: x2-8 | severity: MED | location: 7.0 lines 497–523, 7.4, G2, T5 | title: --ported-by を dispatcher と直接実行の両経路へ渡す生成仕様がない\n  rationale: hooks.json:78 は直接実行と dispatcher 実行の二つの exec を持つ。harness-hook:22–24,61–64 は追加引数を転送する。expand_command:135–137 はパス置換のみ。現行コマンドを printf に置換した模擬実行で末尾追記だけなら dispatcher 側だけに引数が届いた。直接実行では full guard が再実行されるため、保護は残るが理由重複、計測、G4 の前提が変わる。\n  required_fix: 第2登録の生成コマンド全文を定義。両execの argv、agy の早期終了、Claude の平坦コピー、Codex cache、dispatcher 不在を実行試験。意図的に full fallback とする場合は、その挙動を明記。\n\n- id: x2-9 | severity: CRITICAL | location: 7.4, 7.13 lines 1094–1099, G2 | title: Phase 2 の登録削除で Phase 4 前に Kimi・Grok の lookup が壊れる\n  rationale: render_kimi_hooks.py:68–89,111–122 と install-grok-hooks.sh:86–113 は最後のセミコロン以降を shlex 分解して script token を取得し、overlay のパスで引数なしコマンドを生成する。検証結果は第2登録に token あり、entry 単独ではなし。Phase 2 で第2登録を削除すると Phase 4 までの再生成が成立しない。Phase 1 でも check_cross_cli_hooks.sh:62 の endswith 検査は引数付き登録に一致しない。\n  required_fix: Phase 4 まで既存 installer が解決できる metadata を保証。各中間phaseで両rendererの出力一致と旧overlayの解決を検査。Phase 1 の checker は引数付き登録を明示的に扱う。\n\n- id: x2-10 | severity: HIGH | location: 7.0 lines 483–495, G1, 7.13 | title: text-only 判定の共有変数が残存 symlink 判定にも必要\n  rationale: 実測42 catalog 項目。guard_match の直接入力は1500–1501,1521,1524,1538行の DEOBF、_STRIPPED、SCRUBBED。scanner 出力・body file・ファイルシステムの直接入力なし。ただし1539–1544行の判断は META_ALLOW と TEMPLATE_ALLOW を参照し、1770行の symlink 判定も META_ALLOW を読む。1487–1488行の違反状態も後段で使用。G1 の入力名だけでは移植する規則と残す共有計算を区別できない。全 guard_match が移動するという1066–1068行の説明も不正確。\n  required_fix: G1 に派生値と後段利用者を含む依存関係を追加。残存 script の META_ALLOW 初期化・計算、違反状態、RAW_SCAN、classifier 呼出しを明示的に維持。既存 test_audit0803_guard_holes.py:333–337 の symlink 読取と metadata 許可を両経路で検査。\n\n- id: x2-11 | severity: HIGH | location: 7.0, 7.9, G3–G4 | title: SCRUBBED の Perl・sed 分岐と行単位照合の移植契約がない\n  rationale: bash_command_guard.sh:157–165 は Perl の有無で異なる処理を行う。現行式を無害な複数行の --body 引数に適用すると Perl -0777 は本文を除去し、sed -E は保持した。182–192行の変換、134–140行の grep -qE、1684–1691行の grep -oE と allowlist も照合単位が異なる。7.9 の POSIX ERE と Python の規則だけでは、同じ CMD から両実装が同じ入力を生成する保証がない。\n  required_fix: Perl 有無、複数行、置換順、行境界、locale、抽出と allowlist の適用単位を契約化。lib.sh:153–166,185–200 の入力制限・alias 判定も含め、両前処理経路の中間値を比較。\n\n- id: x2-12 | severity: HIGH | location: 7.0 lines 508–531, G4, G10 | title: union 比較が二重実装の不一致を隠し、理由の一致も保証しない\n  rationale: 現行1669–1697行は CMD と本文を結合して一度だけ値を検査する。設計は CMD の値を両方で検査するため、片方の検出欠落を union が隠す。両方が検出すれば理由が重複する。986–996,1333–1346行の scanner は早期終了するため、並行した text 判定との単純な理由連結も従来との差を生む。G10 は G4 を再利用するだけで独立した規則別比較がない。例外期間も Phase 5 まで続く。\n  required_fix: 一時的な二重実装は CLI 移行上許容可能。ただし同一入力に対する script と library の規則別判定を直接比較し、共有前処理・外部catalog変更でも実行。union の比較は別途実施。理由の重複排除、優先順位、正規化、旧sessionを含む例外終了条件を定義。\n\n- id: x2-13 | severity: CRITICAL | location: 7.12 T19–T21 | title: 全5 CLI に同じ保護を要求する T21 が現行登録と矛盾\n  rationale: plugins/cross_cli_hooks.json:8–19 の Grok native は credential_value_scrub.sh のみ。credential_scrub.sh、credential_file_read_guard.sh、fabricated_user_turn_guard.py は未登録。Kimi:31–55 にも fabricated guard がない。docs/agy_hooks.md:65–73 は PostToolUse が元結果を提供せずエラーだけを供給すると明記。branch_policy_guard.sh:63–70 も main push を一律拒否せず dev 存在と ahead が条件。現行状態自身がT21の一律期待値を満たせない。\n  required_fix: 全5 CLI の実登録・対象イベント・入力形式・期待結果を表で固定。既存登録は個別に動作確認、既存の非対応項目は登録状態維持を確認。agy は error と overwriteResult、Kimi は定期消去、push は main ahead と非該当の両fixtureを使用。\n\n- id: x2-14 | severity: CRITICAL | location: G4, 7.12 T20 | title: whole test set に別プログラムの試験が入り、実際の guard 試験が漏れる\n  rationale: test_cross_cli_guard.sh:5 の対象は bin/harness-cross-cli。bash_command_guard.sh の試験ではない。test_guard_scanner_failclosed.py:56–72 と test_audit0803_guard_holes.py:33–54 は script を直接起動する。fp_corpus/run_fp_eval.py:121–135 も Bash 直接起動と固定文字列検出。test_bcg_template_exempt.sh、test_guard_deobf_and_ack.py、test_ps_argv_guard.py、test_systemctl_status_guard.py、test_lib_agy_compat.sh、test_lib_grok_compat.sh、test_codex_hook_contract_smoke.py 等が列挙から漏れている。\n  required_fix: 実際の guard 試験を棚卸しし、既存単体試験と生成登録を通る差分試験を分離。CLI 固有の envelope、stdout JSON、stderr、終了値、環境、実argv を検査する adapter を定義。test_agy_hooks.py:69 の dispatcher 文字列による skip も新entryに適用しない。\n\n- id: x2-15 | severity: HIGH | location: 7.12 T19, T21, T22 | title: binary 障害時の一律拒否が他の保護処理の未実行を隠す\n  rationale: T22 は Claude・Codex のみを明記し、984行の全5 CLI 条件と不一致。binary 欠落時は T21 の Bash 入力全体が entry だけで拒否され得る。最終判定だけでは branch guard、4 scanner、Sanada の実行を証明できない。PreToolUse で拒否された入力には通常の PostToolUse 結果も発生しない。現行の独立した scrubber が実際に遅延転記を消去できたかも未確認。T19 の checkout との byte 比較は変更前後の同一性を保証しない。\n  required_fix: 各登録の実行・終了・個別理由・副作用を記録。正常許可の対照、独立した PostToolUse 再生、遅延転記、Sanada の復元可能な実バックアップを検査。全5 CLI で binary 障害の影響範囲を確認。変更前の固定版を比較元にする。\n\n- id: x2-16 | severity: MED | location: 7.2, 7.13 lines 1066–1072, 1086–1089 | title: Phase 1 の採否に使う性能比較の基準版が曖昧\n  rationale: Stage 3 は catalog の84回の grep を1回に削減し、guard port まで稼働すると記載。Phase 1 の説明は個別 grep の削減を利得に数える。Stage 3 適用前を基準にすると、既に得た削減を Phase 1 の効果に含める。Codex の login shell 追加と残存する共有計算も実測対象になる。\n  required_fix: variant 1 を実際の直前稼働版に固定し、Stage 3 適用有無と revision を記録。両登録の総PID・RSS・CLIから見た待ち時間を比較。spread の計算方法も固定。\n\n- id: x2-17 | severity: LOW | location: harness_lightening_stage7_rounds.md, Revision 3 triage | title: round 1 の対象総数と集計方法を訂正\n  rationale: round_1_codex.json は finding_index、他3件は findings を使用。最初の共通形式集計は KeyError。形式別に再集計すると CRITICAL 17件、HIGH 23件、計40件。Revision 3 の40行とID・件数は完全一致。Revision 2 の「47 CRITICAL/HIGH」は一致しない。\n  required_fix: 47件を40件に訂正。今回の確認は 1a7a13d の静的照合と Darwin 上の4シェル模擬実行まで。ファイル編集、formation・sync・installer・deploy 実行なし。実CLI、実変換、Linux、性能は未検証。",
+  "triage_judgement": [
+    {
+      "finding": "C1 x1-1",
+      "judgement": "WRONG",
+      "why": "agy の環境変数なし入力を現行 lib.sh は識別する。新しい entry は識別せず、binary 障害時に JSON deny を失う。"
+    },
+    {
+      "finding": "C2 x1-2",
+      "judgement": "WRONG",
+      "why": "supervisor 内部の期限では supervisor 自身の停止を処理不能。Codex の外側 kill を G8 に記録しても拒否保証にならない。"
+    },
+    {
+      "finding": "C3 x1-3",
+      "judgement": "WRONG",
+      "why": "登録済み scrubber の独立維持は成立。Grok native は value 側のみで、T21 の全5 CLI 両方稼働という根拠が成立しない。"
+    },
+    {
+      "finding": "C4 x1-4",
+      "judgement": "CORRECT",
+      "why": "現行の deferred 処理、状態ファイル、失敗通知の実装と起動経路を移植対象から除外。"
+    },
+    {
+      "finding": "C5 x1-5",
+      "judgement": "CORRECT",
+      "why": "agy の両 overwriteResult 実装は独立した PostToolUse 登録に残り、entry の merge を通らない。"
+    },
+    {
+      "finding": "C6 x1-6",
+      "judgement": "WRONG",
+      "why": "既存 ask は維持されるが、Kimi・Grok の overlay に当該 guard はなく、T21 の全CLI動作証明は成立しない。"
+    },
+    {
+      "finding": "C7 x1-7",
+      "judgement": "CORRECT",
+      "why": "kimi_session_scrub.py:51 の import と credential_scrub.py:69 の依存先を維持。"
+    },
+    {
+      "finding": "C8 x1-8",
+      "judgement": "CORRECT",
+      "why": "Phase 1 は削除・stub 化なし。対象外イベントと --classify-path 呼出元の参照先が残る。"
+    },
+    {
+      "finding": "C9 x1-9",
+      "judgement": "WRONG",
+      "why": "Phase 1 の第2登録からは metadata を取得可能。Phase 2 でその登録を削除すると Phase 4 まで installer の参照元が消える。"
+    },
+    {
+      "finding": "C10 x1-10",
+      "judgement": "WRONG",
+      "why": "環境変数ありなら plugin 内コピーを実行。payload のみで agy を識別する現行経路は保証されない。"
+    },
+    {
+      "finding": "C11 x1-11",
+      "judgement": "CORRECT",
+      "why": "Phase 1 の2登録は各5秒。異なる timeout の集約はなく、既存 read guard の block 設定も変更対象外。"
+    },
+    {
+      "finding": "C12 x1-13",
+      "judgement": "CORRECT",
+      "why": "supervisor は未移植 script の終了値を解釈しない。既存 scanner の完了確認と watchdog が script 側に残る。"
+    },
+    {
+      "finding": "C13 x1-14",
+      "judgement": "CORRECT",
+      "why": "branch_policy_guard.sh:28–70 の cwd、dev 存在、ahead 判定を独立登録のまま維持。"
+    },
+    {
+      "finding": "C14 x1-15",
+      "judgement": "CORRECT",
+      "why": "4 scanner の位置は219、1023、1573、1706行。723行の先読みと774行の後方参照は第1 scanner 内。"
+    },
+    {
+      "finding": "C15 x1-16",
+      "judgement": "CORRECT",
+      "why": "Phase 1 は A のみ。guard の PPID 判定は watchdog 用で、Formation 本人証明を resident に移さない。"
+    },
+    {
+      "finding": "x1-12",
+      "judgement": "WRONG",
+      "why": "checker 更新方針はあるが、同じ script 名・ID を含む2登録の役割識別と実コマンド照合が未定義。"
+    },
+    {
+      "finding": "x1-17",
+      "judgement": "CORRECT",
+      "why": "PPID を読む未移植 advisor は従来どおり独立起動。T7 も可変時刻・inode を正規化する。"
+    },
+    {
+      "finding": "x1-18",
+      "judgement": "CORRECT",
+      "why": "worker による未移植 script 直接起動を廃止。dispatcher とコピーの配置矛盾は解消。引数転送は別件。"
+    },
+    {
+      "finding": "x1-19",
+      "judgement": "CORRECT",
+      "why": "Phase 1 に runner、handshake、slot 選択なし。"
+    },
+    {
+      "finding": "x1-20",
+      "judgement": "CORRECT",
+      "why": "Phase 1 に resident retry なし。副作用を持つ既存 hook は移植されない。"
+    },
+    {
+      "finding": "x1-21",
+      "judgement": "CORRECT",
+      "why": "Phase 1 に slot lock なし。7.7 も取得済み FD の引継ぎを廃止。"
+    },
+    {
+      "finding": "x1-22",
+      "judgement": "CORRECT",
+      "why": "Phase 1 に watchdog 同士やサービス管理側の再起動競合なし。"
+    },
+    {
+      "finding": "x1-24",
+      "judgement": "CORRECT",
+      "why": "Phase 1 に socket 通信なし。後続の7.7に種別・所有者・mode・symlink 検査あり。"
+    },
+    {
+      "finding": "x1-25",
+      "judgement": "WRONG",
+      "why": "固定IDと deploy 時の検証だけでは、同じIDを持つ別世代の binary・script・旧session の混在を検知できない。"
+    },
+    {
+      "finding": "x1-26",
+      "judgement": "CORRECT",
+      "why": "Bash 固定の安全な ID を渡す。matcher 本文を shell に展開しない。"
+    },
+    {
+      "finding": "x1-27",
+      "judgement": "WRONG",
+      "why": "G4 の union 判定は片方の欠落を隠す。重複理由、scanner 優先順位、実CLI出力の一致も未定義。"
+    },
+    {
+      "finding": "r1-failclosed-1",
+      "judgement": "WRONG",
+      "why": "binary の終了値2を捕捉する変更は有効。agy の marker 欠落時は failure tail が終了値2を返す。"
+    },
+    {
+      "finding": "r1-failclosed-2",
+      "judgement": "WRONG",
+      "why": "2秒余裕と Claude entry の block は改善。Codex の外側 kill と script 登録自体の失敗が未解決。"
+    },
+    {
+      "finding": "r1-failclosed-3",
+      "judgement": "WRONG",
+      "why": "既存 scrubber の分離は成立するが、C3 が根拠にする全CLI両scrubber試験は現行登録と矛盾。"
+    },
+    {
+      "finding": "r1-failclosed-4",
+      "judgement": "WRONG",
+      "why": "未知・廃止IDの拒否は定義済み。同一IDで異なる規則集合を持つ binary の拒否条件がない。"
+    },
+    {
+      "finding": "r1-equivalence-1",
+      "judgement": "WRONG",
+      "why": "merge からの除外は正しい。C6 が引用する Kimi・Grok の ask 保護は現行 overlay に存在しない。"
+    },
+    {
+      "finding": "r1-equivalence-2",
+      "judgement": "CORRECT",
+      "why": "PostToolUseFailure の登録・実体とも Phase 1 の変更対象外。"
+    },
+    {
+      "finding": "r1-equivalence-3",
+      "judgement": "WRONG",
+      "why": "agy 環境変数なしで binary 障害を模擬すると4シェルとも stdout 空、終了値2。"
+    },
+    {
+      "finding": "r1-equivalence-4",
+      "judgement": "CORRECT",
+      "why": "pr_receipt と mailbox advisor は本人証明を含めて独立起動を継続。"
+    },
+    {
+      "finding": "r1-equivalence-5",
+      "judgement": "WRONG",
+      "why": "G3 の ERE/Python 方針に Perl 前処理、sed fallback、行単位照合の同値条件がない。"
+    },
+    {
+      "finding": "r1-feasibility-1",
+      "judgement": "CORRECT",
+      "why": "Phase 1 前の引数なし登録は full script を引き続き参照できる。T3 の stub 前提は修正必要。"
+    },
+    {
+      "finding": "r1-feasibility-2",
+      "judgement": "WRONG",
+      "why": "Phase 1 の installer lookup は成立するが、現行 overlay checker の末尾検査と Phase 2 以降の lookup が未解決。"
+    },
+    {
+      "finding": "r1-feasibility-3",
+      "judgement": "WRONG",
+      "why": "G2 に entry ID はあるが、二つの役割を独立した登録として識別・検証する契約がない。"
+    },
+    {
+      "finding": "r1-feasibility-4",
+      "judgement": "WRONG",
+      "why": "runtime 判定への変更は有効。lib.sh が扱う agy の payload 判定と Grok の Claude 互換経路を網羅しない。"
+    },
+    {
+      "finding": "r1-feasibility-5",
+      "judgement": "CORRECT",
+      "why": "release asset、dist.sha256、対象arch、両配置先、登録前の検証と中止条件を明記。稼働中の世代混在は x1-25。"
+    }
+  ],
+  "finding_index": [
+    {
+      "id": "x2-1",
+      "severity": "CRITICAL",
+      "location": "7.0, 7.4, G2, G9, T19",
+      "title": "Codex の2登録が独立承認され、片方だけ稼働する状態を防げない"
+    },
+    {
+      "id": "x2-2",
+      "severity": "CRITICAL",
+      "location": "7.0, 7.5–7.6, G8, T1–T2, T22",
+      "title": "supervisor 停止と登録自体の強制終了に独立した拒否経路がない"
+    },
+    {
+      "id": "x2-3",
+      "severity": "CRITICAL",
+      "location": "7.4 lines 705–713, G5, T2",
+      "title": "完了行だけで不正JSON・空応答・出力失敗を成功扱いする"
+    },
+    {
+      "id": "x2-4",
+      "severity": "CRITICAL",
+      "location": "7.0, 7.4 line 702, G7, T19",
+      "title": "agy の識別条件が現行 lib.sh より狭い"
+    },
+    {
+      "id": "x2-5",
+      "severity": "HIGH",
+      "location": "7.0, 7.4, G2, T19–T22",
+      "title": "Grok が Claude 互換設定経由で Phase 1 の新登録を実行する"
+    },
+    {
+      "id": "x2-6",
+      "severity": "HIGH",
+      "location": "7.4, 7.10, 7.13, G9, T3",
+      "title": "同一IDの異世代混在と rollback 後の旧session を検証できない"
+    },
+    {
+      "id": "x2-7",
+      "severity": "HIGH",
+      "location": "7.4, G2, 7.13",
+      "title": "同一 script・matcher の2登録を drift 検査で区別できない"
+    },
+    {
+      "id": "x2-8",
+      "severity": "MED",
+      "location": "7.0 lines 497–523, 7.4, G2, T5",
+      "title": "--ported-by を dispatcher と直接実行の両経路へ渡す生成仕様がない"
+    },
+    {
+      "id": "x2-9",
+      "severity": "CRITICAL",
+      "location": "7.4, 7.13 lines 1094–1099, G2",
+      "title": "Phase 2 の登録削除で Phase 4 前に Kimi・Grok の lookup が壊れる"
+    },
+    {
+      "id": "x2-10",
+      "severity": "HIGH",
+      "location": "7.0 lines 483–495, G1, 7.13",
+      "title": "text-only 判定の共有変数が残存 symlink 判定にも必要"
+    },
+    {
+      "id": "x2-11",
+      "severity": "HIGH",
+      "location": "7.0, 7.9, G3–G4",
+      "title": "SCRUBBED の Perl・sed 分岐と行単位照合の移植契約がない"
+    },
+    {
+      "id": "x2-12",
+      "severity": "HIGH",
+      "location": "7.0 lines 508–531, G4, G10",
+      "title": "union 比較が二重実装の不一致を隠し、理由の一致も保証しない"
+    },
+    {
+      "id": "x2-13",
+      "severity": "CRITICAL",
+      "location": "7.12 T19–T21",
+      "title": "全5 CLI に同じ保護を要求する T21 が現行登録と矛盾"
+    },
+    {
+      "id": "x2-14",
+      "severity": "CRITICAL",
+      "location": "G4, 7.12 T20",
+      "title": "whole test set に別プログラムの試験が入り、実際の guard 試験が漏れる"
+    },
+    {
+      "id": "x2-15",
+      "severity": "HIGH",
+      "location": "7.12 T19, T21, T22",
+      "title": "binary 障害時の一律拒否が他の保護処理の未実行を隠す"
+    },
+    {
+      "id": "x2-16",
+      "severity": "MED",
+      "location": "7.2, 7.13 lines 1066–1072, 1086–1089",
+      "title": "Phase 1 の採否に使う性能比較の基準版が曖昧"
+    },
+    {
+      "id": "x2-17",
+      "severity": "LOW",
+      "location": "harness_lightening_stage7_rounds.md, Revision 3 triage",
+      "title": "round 1 の対象総数と集計方法を訂正"
+    }
+  ]
+}

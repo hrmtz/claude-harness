@@ -5,7 +5,7 @@ design gate (three same-family reviewers and one cross-family reviewer per
 round). Reviewer files: `docs/designs/.dual-magi/harness_lightening_plan/`.
 Premise memo: `harness_lightening_stage7_REFINEMENT.md`.
 
-Budget: 12 weighted launches per campaign. Used after round 1: 4.
+Budget: 12 weighted launches per campaign. Used after round 2: 8.
 
 ## Round 1 — revision 1 (`023e106`)
 
@@ -106,3 +106,37 @@ table) and the script that keeps protecting until then.
 | r1-feasibility-5 HIGH | distribution and deploy order | Solved: 7.10 release assets and `dist.sha256`; G9; Phase 1 deploys only the two `~/` copies |
 
 Codex is asked in round 2 to judge whether this triage is correct.
+
+## Round 2 — revision 3 (`1a7a13d`), diff-scoped
+
+| Reviewer | Family | Verdict | CRITICAL | HIGH | MED | LOW/nit |
+|---|---|---|---|---|---|---|
+| failclosed | Claude (Opus) | GO-WITH-REVISE | 0 | 2 | 7 | 2 |
+| equivalence | Claude (Opus) | **REJECT** (grounding FAIL) | 1 | 3 | 3 | 0 |
+| feasibility | Claude (Opus) | GO-WITH-REVISE | 2 | 2 | 4 | 2 |
+| codex | OpenAI (codex exec) | **REJECT** | 7 | 7 | 2 | 1 |
+
+Codex triage judgement on the revision-3 table: 21 lines correct, 19 wrong
+(`round_2_codex.json`, `triage_judgement`).
+
+Not plateau. Budget used after round 2: 8 of 12.
+
+### Causes of the round-2 CRITICAL/HIGH findings
+
+| # | Cause | Findings |
+|---|---|---|
+| 1 | The agy branch tests only `ANTIGRAVITY_CONVERSATION_ID`; `lib.sh` `is_agy_hook` also detects agy from the payload. Without the variable the entry exits 2 (agy fails open) and `--ported-by` skips the text-only rules | x2-4, r2-equivalence-1, r2-feasibility-2, r2-failclosed-1 |
+| 2 | Two registrations from two sources of different age: the script comes from the live checkout through the dispatcher, the binary from a deploy; Codex reads `hooks.json` from the checkout. A rule can be skipped by one and absent in the other, or one registration can run alone | x2-1, x2-6, r2-feasibility-1, r2-feasibility-3, r2-failclosed-2 |
+| 3 | No deny path independent of the supervisor on Codex; a completion line after invalid or empty JSON is taken as success | x2-2, x2-3 |
+| 4 | The text-only boundary is not clean in the real script: `META_ALLOW` is set in the ported block and read by the symlink rule; the oracle depends on the host (grep dialect, perl or sed scrub, per-line match); the union comparison hides a one-sided miss; G10 misses `lib.sh` and catalog changes | x2-10, x2-11, x2-12, r2-equivalence-2, r2-equivalence-3, r2-equivalence-4 |
+| 5 | T19–T21 demand protections on all five CLIs that today's registrations do not give (Grok carries only the value scrubber; Kimi and Grok overlays lack the fabricated guard); T20's test set names programs that are not the guard; a blanket deny on binary failure hides other protections not running | x2-13, x2-14, x2-15 |
+| 6 | Later phases: removing the `--ported-by` registration in phase 2 breaks Kimi and Grok lookups before phase 4; Grok runs Claude-compatible settings and so executes the new pair; the drift checker cannot tell two registrations of one script apart | x2-5, x2-7, x2-9 |
+| 7 | Phase 1 adds a registration per Bash call (shell, supervisor, worker) and removes only the `grep` pipelines of the text-only rules; the "enough" rule of 7.2 may never pass, and 7.2 and 7.13 prescribe different outcomes | r2-feasibility-4 |
+
+Side finding, outside the design: today's guard allows a dotenv direct read
+when the command has a second line before or after it. Reproduced by lt-rd,
+filed as #487.
+
+Causes 2, 4, 6 and 7 come from splitting one guard into two registrations,
+which the Phase 1 scope (only the text-only rules) forces. Escalated to the
+lead before revision 4.

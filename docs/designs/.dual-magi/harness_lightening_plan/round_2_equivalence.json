@@ -1,0 +1,107 @@
+{
+  "reviewer": "equivalence",
+  "round": 2,
+  "verdict": "REJECT",
+  "schema_grounding_verdict": "FAIL",
+  "verify_commands_executed": [
+    "git diff 398b7bc 1a7a13d (scratchpad r2_diff.patch)",
+    "sed -n 1,225p plugins/harness-core/hooks/bash_command_guard.sh",
+    "grep -nE 'META_ALLOW|VIOLATION|emit_deny|refuse_tool|exit [0-9]|SCAN_OUT|guard_match|run_guard_scanner' plugins/harness-core/hooks/bash_command_guard.sh",
+    "sed -n 984,1012p; sed -n 1326,1572p; sed -n 1655,1794p plugins/harness-core/hooks/bash_command_guard.sh",
+    "grep -n 'emit_deny()|refuse_tool()|is_agy_hook()|read_guard_input()|parse_tool_command_strict()' -A25 plugins/harness-core/hooks/lib.sh",
+    "sed -n 1,25p plugins/harness-core/hooks/hook_compat.py",
+    "grep -rn ANTIGRAVITY_CONVERSATION_ID (repo-wide); sed -n 70,90p plugins/harness-core/hooks/hooks.json",
+    "grep -n '\\$@|shift|exec' plugins/harness-core/bin/harness-hook",
+    "grep --version (macOS host: ugrep 7.8.4, not BSD or GNU grep)",
+    "bash scratchpad/gp/t.sh (grep dialect probes: per-line ^ anchoring, lazy *?, echo -n)",
+    "bash bash_command_guard.sh < case JSON for: 'cat <dotenv>\\nls' (rc0, ALLOWED), 'cat <dotenv>' (deny), 'ls <dotenv>' (allow), 'TMUX_TMPDIR=/x tmux ls; printenv' (deny with TMUX message only)",
+    "sed -n 60,108p docs/designs/harness_lightening_stage7_rounds.md",
+    "grep -n HARNESS-CHECK-COMPLETE -A14 docs/designs/harness_lightening_plan.md"
+  ],
+  "findings": [
+    {
+      "finding_id": "r2-equivalence-1",
+      "severity": "CRITICAL",
+      "verdict": "REJECT",
+      "title": "agy branch keys on the env var only; lib.sh also detects agy by input shape",
+      "location": "7.0 agy paragraph, 7.4 entry line, rounds triage C1 / r1-failclosed-1 / r1-feasibility-4",
+      "rationale": "Both Phase 1 lines and the failure tail decide 'agy' only by ANTIGRAVITY_CONVERSATION_ID. The code deliberately also recognises agy without that variable: lib.sh is_agy_hook (lines 61-70) and hook_compat.py is_agy match on payload shape (toolCall, or conversationId+hookEventName). Today an env-less agy call goes prefix -> harness-hook -> full guard, which detects agy from the input and answers with JSON. After Phase 1 the same call takes the entry line to harness-check. If the binary is missing, the tail prints stderr and exits 2, and agy fails open on exit 2 (lib.sh line 292 comment). If the binary is present, it returns the Claude-shaped answer. Line 2 runs the script in --ported-by mode, which skips the text-only rules. Every text-only deny (cat <dotenv>, printenv, gh auth token, ...) is then lost on agy. The triage claim 'agy never reaches the binary in Phase 1' holds only when the env var is set, and G7 as written tests only that case.",
+      "required_fix": "Make the Phase 1 agy branch use the same detection as is_agy_hook, or route any input carrying toolCall/conversationId to the full script. Simplest: line 2 never skips the text-only block unless the input is positively Claude/Codex. Add a G7/T22 case with the env var unset and an agy-shaped payload, with and without a binary installed.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "Detection asymmetry between the registration prefix (env only) and the script (env or payload shape)"
+    },
+    {
+      "finding_id": "r2-equivalence-2",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "META_ALLOW crosses the split: the symlink rule reads it",
+      "location": "7.0 'Text-only rules', G1 Phase 1 form",
+      "rationale": "META_ALLOW (bash_command_guard.sh ~1499-1503) is computed with guard_match on DEOBF only, so under G1's rule (inputs only CMD/SCRUBBED/DEOBF) it is text-only and belongs in the skipped block. But the symlink loop (~1770, '[ \"$META_ALLOW\" -eq 1 ] && break') reads it, and that loop stays in --ported-by mode. If the block is skipped as G1 derives it, META_ALLOW is unset. The test then errors, never breaks, and 'ls <symlink-to-credential>' (allowed today) is denied. If META_ALLOW is kept, the block is not 'exactly the text-only rules'. Either way the split is not well-defined as written. G1 classifies rules, not the shared state they leave behind for later rules.",
+      "required_fix": "State that the --ported-by mode skips only the PATTERNS_REASONS loop (plus TEMPLATE_ALLOW, read nowhere else) and keeps computing META_ALLOW. Extend G1: any variable set in the skipped block and read after it must be recomputed outside it. Add a T20 case of ls/stat on a symlink to a credential file.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "Data flow from the ported block into unported rules"
+    },
+    {
+      "finding_id": "r2-equivalence-3",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "The oracle's decision depends on the host: grep dialect, perl, per-line match",
+      "location": "7.0, 7.9, G1, G4, G10; rounds triage r1-equivalence-5",
+      "rationale": "Text-only decisions are not a function of the command text alone. guard_match is 'echo \"$1\" | grep -qE', which uses whatever grep is on PATH: ugrep 7.8.4 on this macOS host, GNU grep on Linux. It also matches line by line, so ^ and $ anchor at every newline and [^|]* cannot cross lines. SCRUBBED uses perl when present and a different sed regex otherwise (the sed form stops at an escaped quote). The library will implement one semantics (7.9: Go CompilePOSIX on the whole string). So 'decisions match on every input' can hold on one host and fail on another. G4/G10 on chichibu does not prove equivalence on yoichi/taketsuru (macOS, ugrep) or on a host without perl. The triage marks r1-equivalence-5 'Solved', but 7.9 covers Python and lookaround dialects, not grep-binary dialect or line-oriented anchoring.",
+      "required_fix": "Pin the oracle's semantics in 7.9: per-line matching (split on \\n, any line matches), and the GNU-vs-ugrep/BSD behaviour of the patterns in use (lazy *?, \\n inside an ERE, [[:space:]] under the locale), plus perl-present SCRUBBED. Run G4 on both a Linux host and a macOS host. Record any pattern whose decision differs between the two as a finding rather than porting one side silently.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "Environment as a hidden input of a 'text-only' rule"
+    },
+    {
+      "finding_id": "r2-equivalence-4",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "G10 trigger misses inputs outside the block: DEOBF/SCRUBBED, lib.sh, catalog",
+      "location": "G10, 7.0 'Two copies for one phase'",
+      "rationale": "G10 runs only when a PR changes 'the guard's text-only block or the library's port of it'. The text-only decision also depends on code outside that block: the SCRUBBED perl/sed scrub and the DEOBF sed pass (~145-180), lib.sh read_guard_input/parse_tool_command_strict, and credential_patterns.sh (PATTERNS, ALLOWLIST_REGEX) for the command-value rule. Suppose a future PR adds a de-obfuscation (for example a new ${VAR@op} form) to the script's DEOBF. It protects Kimi/Grok/agy and the scanners, but not the ported rules on Claude/Codex, which use the library's DEOBF. G10 does not fire, so the deny is silently missing on two CLIs.",
+      "required_fix": "Run G4 (Phase 1 form) on every PR that touches bash_command_guard.sh, lib.sh, credential_patterns.sh or the library, or simply on every PR. It is cheap.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "Copy drift through shared preprocessing, not through the rule list"
+    },
+    {
+      "finding_id": "r2-equivalence-5",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "Command-value rule is in the library set but not skipped: G1 'exactly' fails",
+      "location": "7.0 credential-value paragraph, G1 Phase 1 form",
+      "rationale": "7.0 says the library scans the command for credential values, and the script in --ported-by mode still scans command + body files (one grep over RAW_SCAN, ~1684-1697). G1 requires the --ported-by block to hold exactly the text-only rules and the library list to name exactly the same set. The command-value rule is in the library list but not in the skipped block, so G1 as written fails, or forces a split of RAW_SCAN that the doc rejects. The rule also reads credential_patterns.sh, a file read, which G1's own definition excludes.",
+      "required_fix": "Make G1 say: skipped set = library set minus rules that stay duplicated (the command-value scan), listed by name. Or leave the value rule out of the library in Phase 1, since the script still covers it.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "G1 set equality versus a rule kept on purpose on both sides"
+    },
+    {
+      "finding_id": "r2-equivalence-6",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "Reasons cannot equal today's: scanner denies exit before the text block",
+      "location": "G4 Phase 1 form; rounds triage x1-27",
+      "rationale": "Today the scanner denies (TMUX, systemctl, pkill -f, sops nested/unsupported, ~988-995 and ~1335-1346) call emit_deny and exit before the PATTERNS loop, so their message suppresses every text-only reason. Verified: 'TMUX_TMPDIR=/x tmux ls; printenv' denies with the TMUX message only. After the split, the entry denies with the printenv reason and the script with the TMUX reason. G4 compares the decision only, but the triage says G4 compares 'decision, reason and output'. Those two statements contradict each other, and the reason/output comparison cannot pass.",
+      "required_fix": "Align the triage with G4: decision equality; reason equality only when exactly one side denies; and on Claude, record how two denies are shown. Fix the x1-27 line.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "Early-exit precedence among denies"
+    },
+    {
+      "finding_id": "r2-equivalence-7",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "Live bypass via per-line META_ALLOW; G4 would make the library repeat it",
+      "location": "G4, G10 (oracle = today's script)",
+      "rationale": "META_ALLOW's regex is matched per line and its forbidden set [|;&`]|$(|-exec does not include newline. A multi-line command whose second line starts with ls/stat/echo therefore sets META_ALLOW=1 and skips the meta-flagged basename rule. Verified: command 'cat <dotenv>' + newline + 'ls' exits 0 with no deny from today's script. The non-meta reader rule needs '/.env' and misses the bare relative path. Phase 1 does not create this, but G4/G10 make the script the oracle 'on every input', so a correct port (whole-string anchoring) fails G4, and passing G4 copies the hole into the library.",
+      "required_fix": "File an issue and fix the script first (add newline to the META_ALLOW forbidden set). Pin the oracle after the fix, and let G4 carry an explicit, reviewed list of known oracle bugs.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "Differential testing against a buggy oracle"
+    }
+  ]
+}
