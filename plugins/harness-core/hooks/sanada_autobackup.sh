@@ -182,7 +182,9 @@ TOTAL_CAP=$((200 * 1024 * 1024))   # per-invocation AGGREGATE byte budget (disk-
 MAX_DIR_FILES=5000                 # per-dir-target inode/file-count cap
 _remaining() {     # bytes left under TOTAL_CAP for this invocation (0 if over)
     [ -d "$BK_DIR" ] || { echo "$TOTAL_CAP"; return; }
-    local used; used=$(_du_bytes 2 "$BK_DIR"); [ -z "$used" ] && used=0
+    local used; used=$(_du_bytes 2 "$BK_DIR")
+    # An unmeasured backup dir is treated as full: a failed du must not reset the cap (#379).
+    case "$used" in ''|*[!0-9]*) hook_log "sanada_autobackup" "du failed on $BK_DIR, budget treated as exhausted"; echo 0; return ;; esac
     local r=$((TOTAL_CAP - used)); [ "$r" -lt 0 ] && r=0; echo "$r"
 }
 
@@ -307,7 +309,7 @@ while IFS= read -r seg; do
                               git stash list --format=%gd 2>/dev/null | while read s; do
                                 if [ "$gnu" = 1 ]; then used=$(du -sb "$bk" 2>/dev/null | cut -f1)
                                 else used=$(du -Alsk "$bk" 2>/dev/null | awk "{print \$1 * 1024}"); fi
-                                used=${used:-0}
+                                case "$used" in ""|*[!0-9]*) break ;; esac   # unmeasured = full (#379)
                                 rem=$((cap - used)); [ "$rem" -le 0 ] && break
                                 [ "$rem" -gt "$mx" ] && rem="$mx"
                                 git stash show -p --include-untracked "$s" 2>/dev/null | head -c "$rem" > "$bk/stash_${i}_$$.patch"

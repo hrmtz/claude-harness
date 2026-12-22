@@ -231,7 +231,7 @@ CMD=$(echo "$INPUT" | jq -r '.tool_input.command // empty')
 
 # 変更後
 source lib.sh
-HOOK_INPUT=$(cat); export HOOK_INPUT
+HOOK_INPUT=$(cat)   # do not export: large payloads hit E2BIG (#418)
 CMD=$(parse_tool_command)
 
 # deny ブロック

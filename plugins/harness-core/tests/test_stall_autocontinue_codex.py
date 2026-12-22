@@ -33,4 +33,22 @@ assert json.loads(blocked.stdout) == {
 normal = run("Task completed normally.")
 assert normal.returncode == 0
 assert not normal.stdout
+# Issue #379: concurrent Stop hooks for one session must not lose counter updates.
+payload = json.dumps({"hook_event_name": "Stop", "session_id": "race", "turn_id": "t",
+                      "last_assistant_message": "<invoke name=x>broken",
+                      "stop_hook_active": False})
+for _ in range(3):
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home)
+        procs = [subprocess.Popen(["bash", str(HOOK)], stdin=subprocess.PIPE,
+                                  stdout=subprocess.DEVNULL, text=True, env=env)
+                 for _ in range(4)]
+        for p in procs:
+            p.stdin.write(payload)
+            p.stdin.close()
+        for p in procs:
+            p.wait(timeout=60)
+        count = pathlib.Path(home, ".claude/state/stall_autocontinue/race").read_text().split()[0]
+        assert count == "4", count
+
 print("stall_autocontinue Codex adapter: OK")
