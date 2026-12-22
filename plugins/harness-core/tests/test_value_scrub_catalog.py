@@ -192,6 +192,70 @@ class CatalogControls(unittest.TestCase):
         self.check_cases(cases)
         self.check_cases([("api_key: " + digest, "api_key: " + MASK)])
 
+    def test_safe_shapes_and_literals_in_the_same_position(self):
+        # Each safe form is paired with a literal that must still be redacted.
+        pairs = (
+            # Numeric constants and lock names (#450).
+            ("ADVISORY_LOCK_KEY = 1234567890123456789", "ADVISORY_LOCK_KEY = ", ""),
+            ("ADVISORY_LOCK_KEY=1234567890123456789", "ADVISORY_LOCK_KEY=", ""),
+            ('ADVISORY_LOCK_KEY = "nightly_edges_resolve_v1"', 'ADVISORY_LOCK_KEY = "', '"'),
+            ("shard_key: 1234567890123456789", "shard_key: ", ""),
+            ('SHARD_KEY = re.compile(r"^nightly_edges_resolve")', 'SHARD_KEY = "', '"'),
+            # Settings attributes (#347).
+            ("token = settings.service_access_token", "token = ", ""),
+            ("api_key=settings.SERVICE_API_KEY,", "api_key=", ","),
+            ("self.token = self._settings.serviceAccessToken", "self.token = ", ""),
+            ("API_KEY=config.service_api_key", "API_KEY=", ""),
+            # File options (#347).
+            ("tool --auth-token-file=/home/service/config.json", "tool --auth-token-file=", ""),
+            ("tool --auth-token-file=secrets/service/config.json", "tool --auth-token-file=", ""),
+            ("tool --private-key=/home/service/server.pem", "tool --private-key=", ""),
+            # Dates in name fields (#347).
+            ("key_name: release-2026-12-22", "key_name: ", ""),
+            ("token_name = 2026-12-22T10:00:00Z", "token_name = ", ""),
+            ('"secretName": "tls-cert-20261222"', '"secretName": "', '"'),
+        )
+        text = "\n".join(safe for safe, _, _ in pairs)
+        message, cleaned = self.invoke(text)
+        self.assertFalse(message)
+        self.assertEqual(cleaned, text)
+        self.check_cases([(before + VALUE + after, before + MASK + after)
+                          for _, before, after in pairs])
+        # Safe rows stay intact while a neighbour is rewritten.
+        self.check_cases([(safe, safe) for safe, _, _ in pairs]
+                         + [("token=" + VALUE, "token=" + MASK)])
+
+    def test_near_misses_of_safe_shapes_are_redacted(self):
+        digits = "1234567890123456789"
+        self.check_cases([(before + value, before + MASK) for before, value in (
+            ("API_KEY = ", digits), ("SECRET_KEY=", digits), ("BLOCK_KEY=", digits),
+            ("ADVISORY_LOCK_KEY = ", digits * 2),
+            ("token = ", "settings." + VALUE), ("API_KEY=", "config." + VALUE),
+            ("tool --private-key=", "/" + VALUE + "/" + VALUE),
+            ("token = ", "2026-12-22T10:00:00Z"), ("key_name: ", "2026-12-22-" + VALUE),
+        )])
+
+    def test_repeated_pem_headers_scan_in_bounded_time(self):
+        label = "RSA PRIVATE KEY-----"
+        header = "-----BEGIN " + label
+        block = header + "\n" + VALUE * 2 + "\n-----END " + label
+        def timed(text):
+            started = time.monotonic()
+            result = self.invoke(text + "\n" + block)
+            return time.monotonic() - started, result
+
+        size = 512 * 1024
+        plain, _ = timed("ordinary words here\n" * (size // 20))
+        for unit in (header, header + "\n", header + "\nProc-Type: 4,ENCRYPTED\n",
+                     header + "\n" + VALUE + "\n"):
+            with self.subTest(unit=unit[len(header):]):
+                text = unit * (size // len(unit))
+                # Compare with ordinary text so that a loaded host cannot fail this.
+                elapsed, (message, cleaned) = timed(text)
+                self.assertLess(elapsed, 4 * plain + 1)
+                self.assertIn("sanitized", message)
+                self.assertTrue(cleaned == text + "\n" + MASK)
+
     def test_dense_assignments(self):
         for fragment in ("secret=", "api_key:"):
             text = fragment * (1024 * 1024 // len(fragment)) + "\nSERVICE_TOKEN=" + VALUE

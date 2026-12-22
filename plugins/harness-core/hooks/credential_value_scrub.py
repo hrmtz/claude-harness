@@ -1,11 +1,151 @@
-"""Apply the hook's sed rules without replacing an active JSONL writer's inode."""
+"""Apply the hook's sed rules without replacing an active JSONL writer's inode.
+
+PostToolUse hooks run before the CLI writes the tool result row, so one pass over
+the transcript cannot see the value it was called for (#450). --pending exits 3
+while that row is missing. The caller then starts --deferred, which waits for the row
+outside the hook timeout, rewrites the transcript and records the outcome through
+credential_leak_followup.sh.
+"""
 
 import fcntl
+import hashlib
+import json
 import os
+from pathlib import Path
 import stat
 import subprocess
 import sys
 import time
+
+
+PENDING = 3
+RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
+STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
+CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
+
+
+def nodes(value):
+    yield value
+    for item in (value.values() if isinstance(value, dict)
+                 else value if isinstance(value, list) else ()):
+        yield from nodes(item)
+
+
+def result_parts(row, call_id):
+    """Return the decoded parts of a row that belong to this call's result, or None.
+    One row can carry the results of several calls."""
+    results = [node for node in nodes(row) if isinstance(node, dict)
+               and any(field in node for field in CALL_ID_FIELDS)
+               and str(node.get("type")).endswith(("tool_result", "tool.result", "_output"))]
+    own = [node for node in results
+           if any(node.get(field) == call_id for field in CALL_ID_FIELDS)]
+    if own and len(results) == 1 and isinstance(row, dict):
+        own.append(row.get("toolUseResult"))  # Claude's structured copy names no call
+    return own or None
+
+
+def find_result(path, call_id, offset=0):
+    """Return (result_parts or None, offset of the first row not read completely)."""
+    with open(path, "rb") as stream:
+        if os.fstat(stream.fileno()).st_size < offset:
+            offset = 0
+        stream.seek(offset)
+        for row in stream:
+            if row.endswith(b"\n"):
+                offset += len(row)
+            if call_id.encode("utf-8", "replace") in row:
+                try:
+                    parts = result_parts(json.loads(row), call_id)
+                    if parts:
+                        return parts, offset
+                except ValueError:
+                    pass
+    return None, offset
+
+
+def wait_for_result(path, call_id):
+    deadline = time.monotonic() + RESULT_TIMEOUT
+    offset = 0
+    while True:
+        row, offset = find_result(path, call_id, offset)
+        if row or time.monotonic() >= deadline:
+            return row
+        time.sleep(0.25)
+
+
+def state_file(path, call_id, source):
+    """One file per transcript, call and scrubber: empty while a pass is pending,
+    "failed" or "done" afterwards. Hashed names keep long paths within NAME_MAX."""
+    transcript, call = (hashlib.sha256(os.fsencode(str(value))).hexdigest()[:32]
+                        for value in (path, call_id))
+    return STATE_DIR / f"{transcript}.{call}.{source}"
+
+
+def write_state(path, call_id, source, text):
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        state_file(path, call_id, source).write_text(text)
+    except OSError:
+        pass  # The incident log must still get the outcome.
+
+
+def mark_pending(path, call_id, source):
+    """Record the job before detaching, so a killed pass cannot disappear."""
+    write_state(path, call_id, source, "")
+
+
+def report_failures(path):
+    """Remove finished states. Return whether an earlier pass on path failed or,
+    still pending after RESULT_TIMEOUT, was killed."""
+    failed = False
+    own = state_file(path, "", "").name.split(".")[0]
+    for state in STATE_DIR.glob("*.*.*"):
+        try:
+            text = state.read_text()
+            stale = time.time() - state.stat().st_mtime > RESULT_TIMEOUT + 60
+            if text == "done":
+                if stale:
+                    state.unlink()
+            elif state.name.startswith(own) and (text or stale):
+                state.unlink()
+                failed = True
+        except OSError:
+            pass
+    return failed
+
+
+def redacted_by_other(path, call_id, source):
+    """Whether the other scrubber confirmed a redaction for this very call."""
+    other = state_file(path, call_id, "hash" if source == "value" else "value")
+    for _ in range(20):
+        try:
+            state = other.read_text()
+        except OSError:
+            return False
+        if state:
+            return state == "done"
+        time.sleep(0.25)  # It holds the same result and may still be finishing.
+    return False
+
+
+def redact_result(path, call_id, source, before, redact):
+    """Run redact, then tell whether this very result lost a value. A change anywhere
+    else proves nothing: the CLI may have stored this result in a side file."""
+    redact()
+    after = find_result(path, call_id)[0]
+    if not before or not after or any(isinstance(node, str) and node.startswith("<persisted-output>")
+                                      for node in nodes(before)):
+        return False
+    return after != before or redacted_by_other(path, call_id, source)
+
+
+def finish_deferred(path, call_id, source, confirmed, env=None):
+    write_state(path, call_id, source, "done" if confirmed else "failed")
+    followup = Path(__file__).resolve().parent / "credential_leak_followup.sh"
+    if followup.is_file():
+        env = {**os.environ, **(env or {})}
+        env["LEAK_REPLACED"] = "see-log" if confirmed else "unconfirmed"
+        subprocess.run(["bash", str(followup)], env=env)
 
 
 def filter_rows(data, program, count):
@@ -18,9 +158,22 @@ def filter_rows(data, program, count):
     return rows
 
 
-def rewrite(path, rules):
-    normal, compact = (";".join(rules[i::2]) for i in (0, 1))
-    changed = False
+def is_json(row):
+    try:
+        json.loads(row)
+    except ValueError:
+        return False
+    return True
+
+
+def rewrite(path, normal, compact, tail="redact"):
+    """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
+
+    Redacting the first half of a value hides the second half from every later pass,
+    so tail="skip" leaves a match in an incomplete last row to a later pass, and
+    tail="wait" gives that row a moment to finish, then raises.
+    """
+    changed = 0
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
         fd = stream.fileno()
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -30,12 +183,13 @@ def rewrite(path, rules):
         end = snapshot.st_size
         rechecks = 0
         while stream.tell() < end:
+            unfinished = False
             offset = stream.tell()
             data = b"".join(stream.readlines(1024 * 1024))[:end - offset]
             if not data:
                 raise OSError("transcript truncated during scrub")
             rows = data.split(b"\n")
-            filtered = filter_rows(data, normal, len(rows))
+            filtered = normal(data, len(rows))
             shorter = None
             for index, (before, after) in enumerate(zip(rows, filtered)):
                 start = offset
@@ -43,12 +197,14 @@ def rewrite(path, rules):
                 if before == after:
                     continue
                 # Do not redact just the prefix of a value that grew while sed read it.
-                if index == len(rows) - 1 and os.fstat(fd).st_size > end:
+                if index == len(rows) - 1 and (os.fstat(fd).st_size > end
+                                               or tail != "redact" and not is_json(before)):
+                    unfinished = tail == "wait"
                     break
                 # Some short DSNs are smaller than the normal two-marker replacement.
                 if len(after) > len(before):
                     if shorter is None:
-                        shorter = filter_rows(data, compact, len(rows))
+                        shorter = compact(data, len(rows))
                     after = shorter[index]
                 if len(after) > len(before) or os.pread(fd, len(before), start) != before:
                     raise OSError("cannot safely update transcript row")
@@ -59,8 +215,8 @@ def rewrite(path, rules):
                     after = after.ljust(len(before))
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
-                changed = True
-            if stream.tell() >= end and os.fstat(fd).st_size > end:
+                changed += 1
+            if stream.tell() >= end and (unfinished or os.fstat(fd).st_size > end):
                 # Revisit the unfinished row as well as new rows. Coalesce bursts
                 # within 1.275s of total backoff under the 10s hook timeout.
                 if rechecks >= 8:
@@ -70,12 +226,48 @@ def rewrite(path, rules):
                 rechecks += 1
                 end = os.fstat(fd).st_size
         final = os.lstat(path)
-        if not os.path.samestat(snapshot, final) or final.st_size != end or not changed:
-            raise OSError("transcript changed or no confirmed redactions")
+        if not os.path.samestat(snapshot, final) or final.st_size != end:
+            raise OSError("transcript changed during scrub")
+    return changed
+
+
+def sed_rewrite(path, rules, tail):
+    normal, compact = (";".join(rules[i::2]) for i in (0, 1))
+    return rewrite(path, lambda data, count: filter_rows(data, normal, count),
+                   lambda data, count: filter_rows(data, compact, count), tail)
+
+
+def main(argv):
+    mode = call_id = None
+    if argv[0] == "--report":
+        return int(report_failures(argv[1]))
+    if argv[0] in ("--pending", "--now", "--result", "--deferred"):
+        mode, call_id, *argv = argv
+    path, *rules = argv
+    if mode == "--pending":
+        if find_result(path, call_id)[0]:
+            return 0
+        mark_pending(path, call_id, "value")
+        return PENDING
+    confirmed, error = False, "no confirmed redactions"
+    try:
+        if mode == "--now":
+            confirmed = sed_rewrite(path, rules, "skip") > 0
+        elif mode:
+            find = wait_for_result if mode == "--deferred" else lambda *a: find_result(*a)[0]
+            confirmed = redact_result(path, call_id, "value", find(path, call_id),
+                                      lambda: sed_rewrite(path, rules, "wait"))
+        else:
+            confirmed = sed_rewrite(path, rules, "redact") > 0
+    except Exception as failure:
+        error = type(failure).__name__
+    if mode == "--deferred":
+        finish_deferred(path, call_id, "value", confirmed)
+        return 0
+    if not confirmed:
+        print(f"Transcript scrub failed ({error})", file=sys.stderr)
+    return int(not confirmed)
 
 
 if __name__ == "__main__":
-    try:
-        rewrite(sys.argv[1], sys.argv[2:])
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        sys.exit(f"Transcript scrub failed ({type(error).__name__})")
+    sys.exit(main(sys.argv[1:]))

@@ -8,7 +8,7 @@
 
 | round 1 finding | v2 resolution |
 |---|---|
-| **Codex-1 REJECT** (JSON-escape mismatch in raw-byte replace) | Replaced byte-replace with **JSON-aware traversal**: parse each jsonl line as JSON, walk all string fields recursively, replace decoded literal in decoded string, serialize back via `json.dumps(ensure_ascii=False)`. |
+| **Codex-1 REJECT** (JSON-escape mismatch in raw-byte replace) | Each JSON string value is decoded, redacted and written back in place, so every escape spelling is matched. Keys and numbers stay unchanged; a literal left in one is reported. |
 | **Codex-2 REJECT** (ambient env capture in builder) | Build wrapper snapshots `env \| cut -d= -f1` BEFORE `sops exec-env`, passes file via `--baseline-env-file`. Build script rejects with hard error if any sops-declared key was already in baseline. |
 | **Codex-3 HIGH** (broad sidecar glob = audit tamper) | Manifests loaded ONLY from `~/.claude/state/credential_scrub/manifest/`. No discovery glob, no `~/projects/**`. Refused if not regular file or wrong uid. |
 | **Codex-4 HIGH** (key-name injection via marker / context) | Strict key-name regex at load (`^[A-Z][A-Z0-9_]{0,63}$`). Marker is generic `<REDACTED>` (no key name). additionalContext emits count only. |
@@ -21,7 +21,7 @@
 | **Melchior-2 REJECT** (perf) | (a) `MAX_SCAN_BYTES = 256_000` hard cap; oversize → scan SKIPPED + visible warning. (b) Candidate-run pre-filter (= regex `[A-Za-z0-9._\-+/=:@%!#$&*()|~?\[\]]{16,}`) reduces effective scan corpus to base64-ish runs only. Only candidate runs are sliding-hashed. (c) `MAX_MANIFEST_ENTRIES = 500` caps loaded set. Rabin-Karp deferred — Phase A perf measured against (a)+(b). |
 | **Melchior-3 REJECT** (lib.sh ignored) | Bash wrapper sources `~/.claude/hooks/lib.sh`, exports `HOOK_INPUT`, calls `active_jsonl` and `parse_tool_output` (= reads all 4 fields), passes via env vars to Python. |
 | **Melchior-4 REJECT** (blake3 silent fallback) | Build script `preflight_algorithm()` raises RuntimeError if requested algo unavailable. Manifest declares algorithm truthfully (= what was actually used). Scrub hook compares manifest algorithm to runtime availability; mismatch → fail-safe + hook_log. |
-| **Melchior-8 HIGH** (os.replace race) | Tempfile in same dir + `os.replace`. Documented caveat: Claude's append fd may temporarily orphan if open during replace; subsequent append reopens by path. Risk window = milliseconds; alternative (= flock) requires Claude cooperation we don't have. |
+| **Melchior-8 HIGH** (os.replace race) | Rows are rewritten in place under `flock` by `credential_value_scrub.rewrite`, keeping the inode and row length. Lone surrogates stay JSON escapes (#417). The tool result row lands after the hook returns, so a detached pass redacts it (#450). |
 | **Melchior-10 HIGH** (hash collision discards keys) | Manifest load uses `dict[hmac] -> list[key_name]`. Same hash across multiple sops files preserves all key names in hook_log (not in user-facing marker). |
 | **Balthasar-1 REJECT** (P3 framing wrong) | Property P3 reworded as **damage-narrowing, not exposure-prevention**. New §3 explicit: leak window = tool_response → model context → assistant message → API retention; hook narrows persistence on disk only. Rotation is mandatory on any detection. |
 | **Balthasar-2/3 REJECT** (selector misses + sidecar oracle) | (a) Lowered `MIN_BYTE_LENGTH = 12` and `MIN_ENTROPY = 2.5` to admit weak user passwords. (b) Strong override: any name containing `PASSWORD/SECRET/TOKEN/PRIVATE_KEY/ACCESS_KEY/BEARER` bypasses entropy + skip-keyword. (c) URL_PATTERNS expanded to cover libsql, jdbc, redis-empty-user. (d) JSON inner field extraction (`private_key`, `private_key_id`, `client_secret`, `refresh_token`) for any *_JSON-shaped value. (e) PEM body extraction. (f) HMAC-keyed (BLAKE3 keyed mode or HMAC-SHA256) with per-host salt — manifests no longer act as oracle. (g) Explicit include manifest (`<file>.scrub.yaml`) for production-grade coverage; heuristic is fallback. |
@@ -41,7 +41,7 @@
 Replace the v1 split (= L2 hash + L3 pattern) with **one unified PostToolUse scrubber** that:
 1. Sources `lib.sh` for canonical hook semantics.
 2. Hash-matches credential values literal from a local-only, HMAC-keyed manifest.
-3. Mutates the active jsonl via JSON-aware traversal (not raw byte replace).
+3. Mutates the active jsonl in place, one JSON string value at a time.
 4. Coexists with existing `credential_value_scrub.sh` during migration; eventually subsumes it (= once HMAC manifest coverage is verified, the pattern hook can be removed).
 
 ## 2. Architecture
@@ -63,7 +63,7 @@ Replace the v1 split (= L2 hash + L3 pattern) with **one unified PostToolUse scr
 │   │       1. Load HMAC manifests from ~/.claude/state/.../manifest/ │     │
 │   │       2. Candidate-run prefilter on output (256KB cap)         │     │
 │   │       3. HMAC-window match against manifest                    │     │
-│   │       4. JSON-aware redact of transcript_path                  │     │
+│   │       4. In-place redact of transcript_path                    │     │
 │   │       5. Generic context out to Claude (count only)            │     │
 │   └────────────────────────────────────────────────────────────────┘     │
 │                                                                          │
@@ -336,7 +336,7 @@ If hook redacts something that should NOT have been a credential:
 
 1. Performance: candidate-run prefilter relies on credentials being in a base64-ish alphabet. User-typed passwords with arbitrary chars may not match the prefilter regex; selector includes them in manifest but scanner never finds them. Worth measuring real coverage gap.
 2. JSON-aware redaction: walks the entire jsonl on every PostToolUse. For sessions with very large jsonls (>50MB), file rewrite may exceed timeout even if scan was fast. Cap on rewrite? Skip rewrite if jsonl too big?
-3. The `os.replace` race: window is small but real. Worst case = Claude's next append silently disappears. Acceptable? Or implement reverse approach (= append `<REDACTED>` entries instead of rewriting)?
+3. Resolved: the `os.replace` race is gone because rows are rewritten in place.
 4. Codex Round 1 suggested "capability gating" as alternative: prevent unsafe sops access at the source, not detect after. Out of scope for Phase A but worth tracking as Phase C+ direction.
 5. CF_*_ID family handling: currently default skip via SKIP_KEYWORDS (= ACCOUNT/ZONE/TUNNEL). Adversarial reviewer flagged this as making CF endpoint subdomain leaks invisible. Include vs warn-only?
 6. Manifest discovery cap (`MAX_MANIFEST_FILES = 64`): user has ~24 sops files now; 64 leaves headroom. Right number?
