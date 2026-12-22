@@ -688,7 +688,7 @@ Parent (lead) commands:
                                           Append durably and signal without prompt
                                           keystrokes. --inject sends only a short
                                           pull nudge and requires --exclusive-input.
-  formation status                        List active workers: task, age, last mailbox report
+  formation status                        List workers and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
   formation registry-prune --stale [--apply]
@@ -897,10 +897,11 @@ remote_mint() {
 remote_active_row() {
   jq -cn --arg id "$id" --arg host "$host" --arg pane "$pane" \
     --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
-    --arg cli "$cli" --arg hash "${digest%% *}" --arg origin "${1:-}" --argjson floor "${2:-0}" '
+    --arg cli "$cli" --arg hash "${digest%% *}" --arg origin "${1:-}" --argjson floor "${2:-0}" \
+    --argjson interval "${3:-0}" '
     {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
      session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}
-    + (if $origin == "spawn" then {origin:$origin,mail_floor:$floor} else {} end)'
+    + (if $origin == "spawn" then {origin:$origin,mail_floor:$floor,heartbeat_interval_s:$interval} else {} end)'
 }
 
 remote_append_row() {
@@ -1099,7 +1100,7 @@ remote_register_spawn() (
   mail_floor="$(jq -Rn "$MAILBOX_REMOTE_JQ"'[inputs | fromjson? | .seq? | select(valid_seq)]
     | max // 0' "$MAILBOX_LOG")" || exit 2
   [[ "$mail_floor" =~ ^(0|[1-9][0-9]{0,17})$ ]] || exit 2
-  row="$(remote_active_row spawn "$mail_floor")" || exit 2
+  row="$(remote_active_row spawn "$mail_floor" "$heartbeat_interval")" || exit 2
   # Return the budget to the caller before this subshell releases the locks.
   if remote_append_row "$row"; then
     printf '%s\n' "$lock_remaining" || exit 75
@@ -1151,7 +1152,9 @@ Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt be
     [[ -z "$model" ]] || args+=(--model "$model")
   fi
   printf -v command '%q ' "${args[@]}" "$seed"
-  command="${command% }"
+  # run.sh stays the foreground CLI's parent. The background client watches its exit marker.
+  printf -v command '%q heartbeat-loop %q %q </dev/null >/dev/null 2>&1 & %s' \
+    "$remote_client" "$sid" "$heartbeat_interval" "${command% }"
   remote_host_call launch "$id" "$sid" < <(printf 'FORMATION-LAUNCH 1\nlen=%s\n\n%s' "${#command}" "$command")
 }
 
@@ -1168,10 +1171,15 @@ remote_unknown() {
 
 spawn_remote() {
   set +x +a
+  local heartbeat_interval="${FORMATION_REMOTE_HEARTBEAT_INTERVAL_S:-30}"
   local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0 registered=0
   local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
   declare +x token content
   remote_require_parent register || return $?
+  if [[ ! "$heartbeat_interval" =~ ^[1-9][0-9]{0,4}$ ]]; then
+    echo 'formation: FORMATION_REMOTE_HEARTBEAT_INTERVAL_S must be 1..99999 seconds' >&2
+    return 2
+  fi
   if ! briefing="$(realpath -- "$1")" || [[ ! -f "$briefing" || ! -r "$briefing" ]] ||
      IFS= read -r -d '' -n 262145 content <"$briefing" || [[ -z "$content" ]]; then
     echo 'formation: expected a readable briefing of 1..262144 bytes without NUL' >&2
@@ -2761,8 +2769,45 @@ cmd_registry_prune() {
   ) 202>"$REGISTRY_LOCK"
 }
 
+# Remote pane numbers may also exist locally. Never probe tmux or SSH for these rows.
+remote_status() {
+  local rows id host pane cli parent sid interval registered record seen limit state
+  local stale="${FORMATION_REMOTE_HEARTBEAT_STALE_S:-}"
+  if [[ -n "$stale" && ! "$stale" =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo 'formation: ignoring invalid FORMATION_REMOTE_HEARTBEAT_STALE_S (expected 1..999999 seconds)' >&2
+    stale=''
+  fi
+  rows="$(
+    exec 202<"$REGISTRY_LOCK" || exit 1
+    flock -s -w 1 202 || exit 1
+    jq -Rnr "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
+      | group_by(.id)[] | last | select(.state == "active" and (.host | strings | length > 0))
+      | [.id, .host, .pane_id, .cli, .parent_id,
+         (if heartbeat_enabled then .session_id, .heartbeat_interval_s, (try (.registered | fromdateiso8601) catch 0)
+          else "", 0, 0 end)]
+      | map(tostring | gsub("[^A-Za-z0-9._%-]"; "?")) | join("|")' "$REMOTE_REGISTRY"
+  )" || { echo "formation: remote status unavailable for $REMOTE_REGISTRY" >&2; return 1; }
+  [[ -n "$rows" ]] || return 0
+  while IFS='|' read -r id host pane cli parent sid interval registered; do
+    state=unmonitored
+    if [[ -n "$sid" ]]; then
+      limit="${stale:-$((3 * interval))}"
+      state=pending seen="$registered"
+      if record="$(formation_read_heartbeat "$FORMATION_DIR/remote-heartbeat.$sid")"; then
+        state=ok seen="${record#* }"
+      fi
+      if (( seen > EPOCHSECONDS || EPOCHSECONDS - seen >= limit )); then state=stale; fi
+    fi
+    printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s\n' "$id" "$pane" "[$cli]" "$host" "$state" "$parent"
+  done <<<"$rows"
+}
+
 cmd_status() {
-  if [[ ! -s "$REGISTRY" ]]; then
+  local remote=''
+  if [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]]; then
+    remote="$(remote_status)" || remote='!! remote status unavailable'
+  fi
+  if [[ ! -s "$REGISTRY" && -z "$remote" ]]; then
     echo "(no workers)"; return
   fi
   while IFS= read -r row; do
@@ -2833,6 +2878,7 @@ cmd_status() {
     printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s %s\n' \
       "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
   done < "$REGISTRY"
+  if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
 }
 
 cmd_repair_parent() {

@@ -190,6 +190,14 @@ FORMATION_REMOTE_ROWS_JQ='[inputs | fromjson
   | if type == "object" and (.id | type) == "string" then .
     else error("invalid remote registry row") end]'
 
+# Atomic replacement lets status read a complete tick and host-1 receipt time without locking.
+formation_read_heartbeat() {
+  local record
+  [[ -f "$1" && ! -L "$1" ]] && record="$(<"$1")" &&
+    [[ "$record" =~ ^[1-9][0-9]{0,14}\ [1-9][0-9]{0,11}$ ]] || return 1
+  printf '%s\n' "$record"
+}
+
 # Call under the file's writer lock before appending a JSONL row.
 formation_jsonl_end_line() {
   [[ -s "$1" ]] || return 0

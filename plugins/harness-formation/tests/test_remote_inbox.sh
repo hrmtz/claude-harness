@@ -1,5 +1,5 @@
 #!/bin/bash
-# #398 S3a. Drive both CLIs through the S2 private servers and transports.
+# #398 S3a/S4. Drive both CLIs through the S2 private servers and transports.
 set +x +a
 set -Eeuo pipefail
 section=setup
@@ -24,6 +24,7 @@ mkdir "$b/login"
 cat >"$b/login/claude" <<'SH'
 #!/bin/bash
 while IFS= read -r slot <"$HOME/probe"; do
+  if [[ "$slot" == exit ]]; then exit 0; fi
   (
     export SLOT="$slot"
     mapfile -d '' -t args <"$HOME/$slot.args"
@@ -39,6 +40,7 @@ cat >"$b/login/ssh" <<'SH'
 #!/bin/bash
 set +x +a
 [[ "$FORMATION_TEST_FIXTURE" == 1 && -p /dev/stdin && -z "${FORMATION_REMOTE_TOKEN+x}" ]] || exit 99
+if [[ -z "${SLOT:-}" ]]; then exec "$HOME/bin/ssh" "$@"; fi
 if [[ -e "$HOME/$SLOT.fake" ]]; then
   cat >/dev/null
   echo ready >>"$HOME/$SLOT.sent"
@@ -844,4 +846,79 @@ echo '11a PASS F4 slow SSH leaves the full per-wait allowance at settle'
 : >"$a/mode"
 close_worker deadline
 echo '11 PASS F4 held request lock refused, registry/request/mailbox/settle share 30 s'
+
+section=heartbeat
+for invalid in 0 01 -1 1.5 bad 100000; do
+  expect 2 env FORMATION_REMOTE_HEARTBEAT_INTERVAL_S="$invalid" "$cli" spawn --host fixture "$brief" pulse
+  [[ ! -s "$a/calls" ]]
+done
+legacy="$("$cli" status | grep '^child ')"
+[[ "$legacy" != *heartbeat=* ]]
+[[ "$("$cli" status | grep '^manual ')" == *heartbeat=unmonitored* ]]
+cp "$mailbox" "$a/before-heartbeat"
+expect 0 env FORMATION_REMOTE_HEARTBEAT_INTERVAL_S=1 "$cli" spawn --host fixture --cli claude "$brief" pulse
+sid="$(<"$data/w/pulse")"
+read -r _ pane <"$data/s/$sid/pane"
+canary="$data/s/$sid/token"
+beat="$FORMATION_HOME/formation/remote-heartbeat.$sid"
+pulse_status() { "$cli" status | grep '^pulse '; }
+latest pulse | jq -e '.heartbeat_interval_s == 1' >/dev/null
+[[ ! -e "$beat" && "$(pulse_status)" == *'host=fixture heartbeat=stale'* ]]
+[[ "$(FORMATION_REMOTE_HEARTBEAT_STALE_S=600 pulse_status)" == *heartbeat=pending* ]]
+[[ "$(FORMATION_REMOTE_HEARTBEAT_STALE_S=bad pulse_status 2>"$a/threshold.err")" == *heartbeat=stale* ]]
+grep -q 'ignoring invalid FORMATION_REMOTE_HEARTBEAT_STALE_S' "$a/threshold.err"
+call 8 heartbeat "$(uuid)" 1
+# The loop ran throughout the outage. Lose its first real reply and wait for a later tick.
+touch "$b/drop" "$b/heartbeat-on"
+wait_file "$beat"
+read -r first _ <"$beat"
+for _ in {1..200}; do
+  read -r tick seen <"$beat"
+  if (( tick > first )); then break; fi
+  sleep 0.05
+done
+rm "$b/heartbeat-on"
+(( tick > first && first > 1 ))
+[[ ! -e "$b/drop" && "$(pulse_status)" == *heartbeat=ok* ]]
+[[ "$("$cli" status | grep '^child ')" == "$legacy" ]]
+cmp "$mailbox" "$a/before-heartbeat"
+echo '12 PASS automatic heartbeat, outage, lost reply, recovery and unchanged local status'
+
+# Age the last receipt. Duplicates and older ticks cannot turn stale back into ok.
+sender=pulse
+printf '%s %s\n' "$tick" "$((seen - 100))" >"$beat"
+cp "$beat" "$a/stale"
+raw 0 heartbeat alive "$sid.$tick"
+raw 0 heartbeat alive "$sid.$first"
+key_file="$manual_key" raw 8 heartbeat alive "$sid.999"
+label=other raw 8 heartbeat alive "$sid.999"
+claimed=%123 raw 8 heartbeat alive "$sid.999"
+raw 2 heartbeat bad "$sid.999"
+raw 2 heartbeat alive "$(uuid).999"
+raw 2 heartbeat alive "$sid.01"
+cmp "$a/stale" "$beat"
+[[ "$(pulse_status)" == *heartbeat=stale* ]]
+[[ "$(FORMATION_REMOTE_HEARTBEAT_STALE_S=600 pulse_status)" == *heartbeat=ok* ]]
+raw 0 heartbeat alive "$sid.999"
+grep -Fxq 'ok verb=heartbeat' "$a/raw"
+[[ "$(<"$beat")" == '999 '* && "$(pulse_status)" == *heartbeat=ok* ]]
+no_canary "$beat" "$a/raw" "$a/raw.err" "$registry" "$mailbox"
+cmp "$mailbox" "$a/before-heartbeat"
+call 0 report still-running
+tail -1 "$mailbox" | jq -e '.from == "pulse" and .body == "still-running"' >/dev/null
+echo '13 PASS heartbeat token, pane, host and spawn binding, replay and stale threshold'
+
+# The launcher leaves a login shell in the live pane after CLI exit.
+echo exit >"$b/probe"
+wait_file "$data/s/$sid/exited"
+before="$(wc -l <"$b/transport")"
+touch "$b/heartbeat-on"
+sleep 2
+[[ "$before" == "$(wc -l <"$b/transport")" ]]
+[[ "$(other_mux display-message -p -t "$pane" '#{pane_dead}')" == 0 ]]
+latest pulse | jq -c '.state = "closed"' >>"$registry"
+raw 8 heartbeat alive "$sid.1000"
+close_worker pulse
+[[ "$("$cli" status)" != *pulse* ]]
+echo '14 PASS CLI exit stops ticks in a live pane, closed registration rejects late frames'
 echo 'test_remote_inbox: PASS'
