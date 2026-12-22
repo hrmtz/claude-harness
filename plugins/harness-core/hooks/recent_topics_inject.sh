@@ -37,13 +37,14 @@ PYTHON="${HARNESS_HIPPOCAMPUS_PYTHON:-$HIPPOCAMPUS_HOME/.venv/bin/python3}"
 [ -f "$SOPS_AGE_KEY_FILE" ] || exit 0
 
 mkdir -p "$(dirname "$LOG")"
+# lib.sh loads portable.sh (h_timeout): macOS has no timeout without coreutils.
+source "$(dirname "$0")/lib.sh"
 
 # 5s budget; empty context on any failure.
-ctx=$(echo -n "$HOOK_INPUT" | timeout 5s \
+ctx=$(echo -n "$HOOK_INPUT" | h_timeout 5s \
     sops exec-env "$SECRETS" \
     "$PYTHON $SCRIPT" 2>>"$LOG" || true)
 
 if [ -n "$ctx" ]; then
-    source "$(dirname "$0")/lib.sh"
     emit_context "SessionStart" "$ctx"
 fi
