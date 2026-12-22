@@ -59,8 +59,14 @@ func main() {
 		fault()
 		raw, err := io.ReadAll(io.LimitReader(os.Stdin, guard.InputLimit+1))
 		if err != nil {
-			done <- guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal},
-				Stderr: "bash command guard input acquisition failed; refusing tool execution\n", Exit: 2}
+			// refuse_tool: no payload to look at, so agy is known only from the environment.
+			const msg = "bash command guard input acquisition failed; refusing tool execution"
+			r := guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal}, Stderr: msg + "\n", Exit: 2}
+			if env.AgyConversationID != "" {
+				r = guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal},
+					Stdout: `{"decision":"deny","reason":"` + msg + `"}` + "\n"}
+			}
+			done <- r
 			return
 		}
 		done <- guard.Decide(raw, env)

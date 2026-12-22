@@ -23,9 +23,9 @@ for t in test_audit0803_guard_holes.py test_codex_hook_contract_smoke.py test_gu
     f=plugins/harness-core/tests/$t
     case $t in
         *.py) if grep -q __main__ "$f"; then
-                  timeout 900 python3 "$f" >/work/capture/"$t".log 2>&1
+                  python3 "$h/with_timeout.py" 900 python3 "$f" >/work/capture/"$t".log 2>&1
               else  # plain test_* functions, no runner: call them in order
-                  timeout 900 python3 -c 'import runpy, sys
+                  python3 "$h/with_timeout.py" 900 python3 -c 'import runpy, sys
 ns = runpy.run_path(sys.argv[1])
 bad = 0
 for name, fn in list(ns.items()):
@@ -37,7 +37,7 @@ for name, fn in list(ns.items()):
             print(name, "FAILED", type(exc).__name__)
 sys.exit(1 if bad else 0)' "$f" >/work/capture/"$t".log 2>&1
               fi ;;
-        *.sh) timeout 900 bash "$f" >/work/capture/"$t".log 2>&1 ;;
+        *.sh) python3 "$h/with_timeout.py" 900 bash "$f" >/work/capture/"$t".log 2>&1 ;;
     esac
     rc=$?
     printf '%s\trc=%s\tcalls=%s\n' "$t" "$rc" "$(ls -d /work/capture/*-* 2>/dev/null | wc -l)" | tee -a /out/capture_tests.txt
