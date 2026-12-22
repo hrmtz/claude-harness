@@ -139,4 +139,22 @@ filed as #487.
 
 Causes 2, 4, 6 and 7 come from splitting one guard into two registrations,
 which the Phase 1 scope (only the text-only rules) forces. Escalated to the
-lead before revision 4.
+lead before revision 4 (decision below).
+
+## Revision 4 — 7a shadow, 7b switch (decision of 2026-12-23, `req-78926ac6`)
+
+cinder-wren withdrew the Phase 1 split and decided: 7a ports the whole
+guard, its four Python scanners included, and runs it only as a shadow
+with no live change; 7b switches Claude and Codex to one registration after
+zero mismatches over at least 2,000 real chichibu calls. T19–T21 of
+revision 3 moved to #489.
+
+| Round-2 cause | Change in revision 4 |
+|---|---|
+| 1 agy detected from the environment only | the binary detects agy from environment and payload as `is_agy_hook` does (7a); the entry line's failure tail also tests the payload prefilter and answers with `COMBINED_DENY_JSON`, which G12 must prove is a deny on all four CLIs that can meet it |
+| 2 script and binary of different age, two registrations | no split, no skip flag; one registration in 7b; a missing binary runs today's full guard on the same input (7.4), so a checkout ahead of its binary keeps protection |
+| 3 no deny independent of the supervisor on Codex | the entry line owns the deadline with `read -t`, kills the binary and denies 2 s before the CLI's timeout (7.4, G12); completion line carries the byte length, checked by the shell |
+| 4 text-only boundary, host-dependent oracle, union hiding misses, G10 triggers | no boundary (whole guard); G4 on a GNU-grep and a BSD/ugrep host; G10 triggers on the guard, `lib.sh`, `credential_patterns.sh`, `credential_file_read_guard.sh` and the library package |
+| 5 T19–T21 demanded protections some CLIs never had | moved to #489; T19 (7a: G11 and zero mismatches) and T20 (7b failure cases) replace them |
+| 6 later-phase lookups, Grok via Claude settings, drift checker | no second registration to remove later; Grok meeting the 7b entry answers in Grok's shape (G12); one entry ID per registration |
+| 7 Phase 1 might save nothing | 7b replaces the whole guard chain (up to four `python3` starts included); 7b does not start if the 7.2 "enough" rule fails |
