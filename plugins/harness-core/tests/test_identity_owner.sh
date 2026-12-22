@@ -20,7 +20,7 @@ set -uo pipefail
 # TMUX_PANE reaching a real tmux renames the operator's own pane even when
 # stdin is faked (the 2026-07 hook-test incident). The fake tmux on PATH is
 # the primary wall; dropping the inherited env here is the second.
-unset TMUX TMUX_PANE
+unset TMUX TMUX_PANE "${!FORMATION_@}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 LIB="$ROOT/plugins/harness-core/hooks/identity_owner.sh"

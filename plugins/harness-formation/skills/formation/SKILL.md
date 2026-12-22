@@ -445,6 +445,14 @@ when the preferred provider drops below its floor.
       checks the server PID, live pane PID, actual parent chain and
       `os.getsid()` values. A missing `TMUX` inside tmux or a conflicting
       `TMUX_PANE` gives exit 8.
+      A worker's double-forked job that lost its pane looks the same, so a
+      claim to a **registered** id (a row in the local or remote registry),
+      through `FORMATION_SELF`, `MAILBOX_FROM` or `--from`, gets exit 8 here
+      (#405). The operator overrides it on the command line:
+      `formation --operator <command> ...` or `mailbox-send --operator ...`.
+      There is no environment variable for it, because a detached job would
+      inherit one. Unregistered ids (a cron or headless lead) need no flag.
+      The flag has no effect in a pane. An agent never uses it.
     - `worker`: the caller's pane is proven and the registry has a row for
       that pane with the pane's lock. Identity, parent, parent pane and session
       id are all taken from that row; the environment's values are discarded
@@ -505,9 +513,9 @@ when the preferred provider drops below its floor.
     fallback (#216's was removed). A shell that dropped `$TMUX` inside a pane
     is proven through the ancestor tmux server (#400). Not detected: a shell
     under a tmux server the variable does not name, and a detached job whose
-    parent died so it was reparented to init with `$TMUX` dropped (it has no
-    tmux ancestor left and lands as an operator; deliberate, outside the
-    threat model). The proof runs once per command.
+    parent died so it was reparented to init with `$TMUX` dropped: it has no
+    tmux ancestor left and lands as an operator, where it can claim only an
+    unregistered id (#405). The proof runs once per command.
   - **What the session count shows, and what it does not.** A CLI that owns the
     pane gives a tool call at most one process session of its own; Codex's
     shared daemon adds its own sessions, so two or more foreign sessions
@@ -780,6 +788,8 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   tmux/server recovery changes the lead's fallback identity, the local
   operator can recover without weakening the gate:
   `FORMATION_SELF=<original-parent-id> formation ack <request-id> <summary>`.
+  Outside tmux, add `--operator` (`formation --operator ack ...`) if that id
+  has a registry row (#405).
   Run this from a plain shell pane without an identity lock, or from a real
   terminal outside tmux (dropping `$TMUX` inside a pane does not count, #400).
   In a pane with an identity lock (a worker, a registered lead, a hook-named
@@ -981,6 +991,15 @@ in `$FORMATION_HOME/formation/remote-heartbeat.<spawn UUID>`. Repeated or
 older ticks leave that time unchanged. Heartbeats write no mailbox rows
 and send no badges. A stale reading can indicate a network outage or CLI
 exit. It does not stop the worker, block mail or close the registration.
+`remote-close` deletes the heartbeat files of every spawn that is no longer
+active. A tick admitted before the close can still write its file after it.
+The next `remote-close` deletes that file.
+If the CLI exits while the loop on host 2 sleeps, the loop ends within a
+second. If a tick is being sent, it ends when that send finishes or hits
+the `FORMATION_REMOTE_WATCHDOG_S` limit.
+A heartbeat waits at most one second for `registry.lock`. On contention,
+host 1 refuses it with `refused=75 reason=busy`. This is not an identity
+failure. The client retries, and the next tick tries again.
 
 #### Spawn timeouts and cleanup
 
@@ -1052,6 +1071,7 @@ pull with `formation inbox`.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
 - A first-attempt refusal returns 2 for invalid input or a message conflict,
   3 for credential-like text, or 8 for a local pane or a registration mismatch.
+  Host 1 uses 75 with `reason=busy` only for heartbeat lock contention.
 - Exit 75 means the outcome is unknown, including a refusal after a lost
   reply. Do not resend. The parent can check `formation inbox` and match
   `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.

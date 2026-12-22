@@ -121,6 +121,10 @@ grep -Fq '"findings" must be an array' "$TMP/claude_prompt" \
     && grep -Fq 'only the declared fields' "$TMP/claude_prompt" \
     && ok "Claude prompt spells out the findings array and closed fields" \
     || bad "Claude prompt omits the StructuredOutput shape (#278)"
+# The prompt's field lists and example must match the provider schema it is validated against.
+python3 "$HERE/check_xfamily_prompt_shape.py" "$TMP/claude_prompt" "$HERE/../schemas/finding.codex.schema.json" \
+    && ok "Claude prompt field lists and example match the provider schema" \
+    || bad "Claude prompt field lists or example drift from finding.codex.schema.json (#278)"
 [ "$(cat "$TMP/claude_fd9" 2>/dev/null)" = absent ] \
     && ok "Claude provider does not inherit review-lock FD9" \
     || bad "Claude provider inherited review-lock FD9"

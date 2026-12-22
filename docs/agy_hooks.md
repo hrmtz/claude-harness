@@ -14,6 +14,13 @@ checkout and start a new conversation. The Claude plugin converter copies
 the hooks into agy's plugin directories. The hooks use those copies even
 when a separate `harness-hook` dispatcher is installed for another CLI.
 
+The nightly [drift observer](hook_wiring_drift.md) reports installed copies that
+differ from the checkout. It never reinstalls them. Run the check directly:
+
+```bash
+python3 scripts/check_agy_plugin_drift.py
+```
+
 For a tmux worker, see the [Formation CLI guide](../plugins/harness-formation/skills/formation/SKILL.md#choosing-the-cli-subscription-quotas-are-the-constraint).
 `formation spawn --cli agy` defaults to Gemini and skips tool approval prompts.
 
@@ -62,3 +69,5 @@ unavailable. The [agy hook contract](https://antigravity.google/docs/hooks/)
 supplies errors but omits the original tool result in `PostToolUse`. Scrubbers
 can inspect those errors only. User hooks can fail open on runtime errors
 and timeouts. Keep normal CLI permissions enabled for everyday use.
+
+Under agy, `credential_value_scrub` answers with `overwriteResult`, so a false positive replaces the real tool result.

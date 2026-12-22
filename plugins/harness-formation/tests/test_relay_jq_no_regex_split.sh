@@ -8,8 +8,8 @@
 # one core continuously. Two live relays pegged two cores for days.
 #
 # The pathology is invisible on small fixtures (a tiny log parses fast even with
-# splits), so this is a STATIC guard: no jq call in bin/ or lib/ may split a
-# literal newline via the regex splits(). Use split("\n") instead.
+# splits), so this is a STATIC guard: no jq call in bin/ or lib/ may use the
+# regex splits() at all. Use the literal split("\n") instead.
 #
 # Run: bash plugins/harness-formation/tests/test_relay_jq_no_regex_split.sh
 set -u
@@ -17,14 +17,26 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$HERE/.."
 FAIL=0
 
-# Match splits("\n") allowing arbitrary whitespace, single/double quotes, and
-# either an escaped-newline literal (\n) or a real newline in the pattern arg.
-hits="$(grep -rnE 'splits\(\s*["'"'"']\\?n' "$ROOT/bin" "$ROOT/lib" 2>/dev/null || true)"
+# Match every call of the regex splitter, whatever its argument: splits( or
+# splits ( with whitespace before the parenthesis. Nothing in bin/ or lib/
+# needs it (#332). Not matched: a longer name ending in "splits" (nosplits()
+# and the literal split(.
+PATTERN='(^|[^A-Za-z0-9_])splits[[:space:]]*[(]'
+
+# Self-check: each regex spelling is flagged, the safe forms are not.
+for bad in 'splits("\n")' 'splits ("\\n")' "splits('\\u000a')" 'x|splits($re)'; do
+  printf '%s\n' "$bad" | grep -qE "$PATTERN" || { echo "FAIL guard misses: $bad"; FAIL=1; }
+done
+for ok in 'split("\n")[]' 'nosplits(1)' '.splitsize'; do
+  if printf '%s\n' "$ok" | grep -qE "$PATTERN"; then echo "FAIL guard flags: $ok"; FAIL=1; fi
+done
+
+hits="$(grep -rnE "$PATTERN" "$ROOT/bin" "$ROOT/lib" 2>/dev/null || true)"
 if [[ -n "$hits" ]]; then
-  printf '\033[31mFAIL\033[0m regex splits("\\n") reintroduced — use split("\\n")[] (jq splits() is ~400x slower on large slurp):\n%s\n' "$hits"
+  printf '\033[31mFAIL\033[0m regex splits() reintroduced — use split("\\n")[] (jq splits() is ~400x slower on large slurp):\n%s\n' "$hits"
   FAIL=1
 else
-  printf '\033[32mPASS\033[0m no jq splits("\\n") regex-split in bin/ or lib/\n'
+  printf '\033[32mPASS\033[0m no jq regex splits() in bin/ or lib/\n'
 fi
 
 exit "$FAIL"

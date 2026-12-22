@@ -41,6 +41,7 @@ export -n HOOK_INPUT TOOL_OUTPUT input 2>/dev/null || true
 
 # Read stdin once into HOOK_INPUT (lib.sh helpers prefer this over re-reading stdin)
 HOOK_INPUT=$(cat)
+normalize_hook_surrogates
 
 # Resolve canonical inputs via lib.sh
 TRANSCRIPT_PATH=$(active_jsonl)

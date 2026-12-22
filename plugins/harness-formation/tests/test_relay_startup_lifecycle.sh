@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# A worker pane exports its own identity and routing; none of it may reach this test (#395).
+unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # Deterministic regression for #211: slow readiness is not daemon death.
 set -euo pipefail
@@ -20,6 +22,9 @@ cleanup() {
 trap cleanup EXIT
 
 export FORMATION_HOME="$FIXTURE/home"
+# cmd_reap below kills a made-up pane id. Give this test an empty socket
+# directory, or that kill lands on whoever holds the id on the default server.
+export TMUX_TMPDIR="$FIXTURE"
 export FORMATION_SELF="relay-lifecycle-test"
 unset TMUX_PANE
 source "$BIN"

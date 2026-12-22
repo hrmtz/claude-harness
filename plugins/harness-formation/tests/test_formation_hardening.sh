@@ -161,7 +161,7 @@ mkdir -p "$RELAY_FAKE_BIN"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'printf "%s\n" "$*" >>"$TMUX_TEST_LOG"' \
-  'case "${1:-}" in show-options) exit 0;; set-option|display-message) exit 0;; esac' \
+  '[[ "$*" != *"-p -t %42 "*formation_identity_locked* ]] || echo worker-a' \
   > "$RELAY_FAKE_BIN/tmux"
 chmod +x "$RELAY_FAKE_BIN/tmux"
 mailbox_init
@@ -795,7 +795,9 @@ PICK_HOME="$TMPDIR_T/pick"
 PICK_BIN="$PICK_HOME/bin"
 mkdir -p "$PICK_BIN" "$PICK_HOME/formation"
 # Keep even a locally installed capacity-oracle out of the missing-command test.
-for tool in dirname readlink mkdir touch jq tail python3; do
+# id, cut, realpath and getent: the identity gate resolves the canonical home.
+for tool in dirname readlink mkdir touch jq tail python3 id cut realpath getent; do
+  command -v "$tool" >/dev/null || continue   # macOS has no getent
   ln -s "$(command -v "$tool")" "$PICK_BIN/$tool"
 done
 printf '%s\n' '{"id":"writer","pane_id":"%1","cli":"kimi"}' \

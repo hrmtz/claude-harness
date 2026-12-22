@@ -170,6 +170,14 @@ for footer in '◦ Working' '✻ Precipitating…' '• Waiting for background t
     (.body|contains("inspection required")|not)' "$home/mailbox/log.jsonl" >/dev/null
 done
 
+# The real codex background-wait footer carries a trailing status suffix (#296).
+home="$TMP/codex-bg"
+write_fixture "$home" 1 1
+change_pane '.pane.snapshot="◦ Waiting for background terminal (41m 47s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close"'
+observe_pending
+change_pane '.pane.snapshot |= sub("47s"; "48s")'
+sweep_pending --dry-run | grep -Fq 'would-defer-idle-notice'
+
 # Text in a prompt or a quote is not an activity footer.
 home="$TMP/quoted"
 write_fixture "$home" 1 1

@@ -394,6 +394,16 @@ Set reviewer to the exact REVIEWER FAMILY value below.
 Return ONLY a JSON object conforming to the output schema.
 "findings" must be an array, even for one finding. Use [] for no findings.
 Use only the declared fields on the root object and on each finding. Do not nest "findings".
+Root fields (exactly these): reviewer, round, artifact_id, artifact_sha, verdict,
+schema_grounding_verdict, verify_commands_executed, source_artifacts, dispositions, findings.
+Each source_artifacts item: path, sha256. Each dispositions item: source_ref, disposition,
+synthesis_finding_id. source_ref belongs only in dispositions, never in a finding.
+Each finding has exactly these fields: finding_id, severity, title, location, rationale,
+required_fix, confidence, dup_flag, missed_angle, subsystem, root_cause_id, affected_invariant,
+changes_design_invariant, relation_to_prior. There are no *_note fields: put any extra
+explanation inside rationale.
+Minimal valid finding:
+{"finding_id":"F1","severity":"HIGH","title":"Lock is released before the write is durable","location":"design.md section 3","rationale":"A crash after unlock loses the write.","required_fix":"Release the lock after fsync.","confidence":"high","dup_flag":"new","missed_angle":"crash between unlock and fsync","subsystem":"storage","root_cause_id":"lock-before-fsync","affected_invariant":"acknowledged writes survive a crash","changes_design_invariant":false,"relation_to_prior":"new-root"}
 HDR
     printf '\nREVIEWER FAMILY: %s\nROUND: %s\n' "$REVIEWER" "$ROUND"
     printf 'TARGET DOC (absolute path): %s\nARTIFACT ID: %s\nARTIFACT SHA256: %s\n' \

@@ -81,10 +81,14 @@ class ReceiptHookTests(unittest.TestCase):
             input=json.dumps(payload),
             text=True,
             env={
-                **os.environ,
+                # A worker pane's own identity must not reach the hook (#395).
+                **{k: v for k, v in os.environ.items()
+                   if not k.startswith(("FORMATION_", "MAILBOX_", "TMUX"))},
                 "HOME": str(self.home),
                 "PATH": f"{self.bin}:{os.environ['PATH']}",
                 "FORMATION_SESSION_ID": "formation-session",
+                "FORMATION_HOME": str(self.home / ".formation"),
+                "FORMATION_TEST_FIXTURE": "1", "FORMATION_TEST_OPERATOR": "1",
             },
             capture_output=True,
             check=False,

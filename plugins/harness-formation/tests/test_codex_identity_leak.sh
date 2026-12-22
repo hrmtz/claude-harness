@@ -17,9 +17,11 @@ SEND="$HERE/../bin/mailbox-send"
 HOOK="$HERE/../../harness-core/hooks/codex_tmux_self_name.sh"
 FIXTURE="$(mktemp -d)"
 export FORMATION_HOME="$FIXTURE/home"
+export SHELL=/bin/bash  # The fixture server's panes start with it; do not take the caller's.
 export TMUX_TMPDIR="$FIXTURE"  # A shell without TMUX must never reach the host default server.
 SOCK="$FORMATION_HOME/tmux/sock"
 cleanup() {
+  [[ -z "${owner_relay:-}" ]] || kill "$owner_relay" 2>/dev/null || true
   # The spawn in section 8 starts a real relay for its worker.
   local relay_pid
   relay_pid="$(cat "$FIXTURE"/home/formation/spawned-codex.relay*pid 2>/dev/null | head -n1 || true)"
@@ -428,8 +430,8 @@ for _ in {1..200}; do [[ -s "$FIXTURE/orphan.inner.rc" ]] && break; sleep 0.05; 
 [[ "$(rows)" == "$before" ]]
 # A real operator, with no tmux server among its ancestors and TMUX unset,
 # keeps the override. setsid -f reparents the job to init, so this holds even
-# when the suite itself runs inside a tmux pane (and is the #400 residual: a
-# detached job whose parent died lands as an operator).
+# when the suite itself runs inside a tmux pane. lead-x is not registered; 5c
+# covers a registered id from the same position (#405).
 rm -f "$FIXTURE/op.rc"
 env -u TMUX FORMATION_SELF=lead-x setsid -f bash -c \
   "sleep 0.3; bash '$SEND' '$pane_a' 'operator outside tmux' --no-nudge >/dev/null 2>'$FIXTURE/op.err'; echo \$? >'$FIXTURE/op.rc'"
@@ -528,6 +530,106 @@ if FORMATION_SELF=lead-x bash "$SEND" "$pane_a" 'tmux set, no pane' --no-nudge >
 else
   [[ "$?" == 8 ]]
 fi
+
+# --- 5c. #405: a job init adopted looks like an operator ----------------------
+# Double fork out of worker-b's pane with TMUX dropped: no pane ancestry left.
+adopted_is() { # want-rc want-new-rows label command
+  local before job="$FIXTURE/$3.job"; before="$(rows)"
+  printf '%s\n' 'sleep 0.3' "$4 >'$job.out' 2>'$job.err'" "echo \$? >'$job.rc'" >"$job.sh"
+  printf '%s\n' "unset TMUX TMUX_PANE" "setsid -f bash '$job.sh'" >"$FIXTURE/$3.sh"
+  run_in_pane "$pane_b" "$3"
+  for _ in {1..400}; do [[ -s "$job.rc" ]] && break; sleep 0.05; done
+  [[ "$(cat "$job.rc")" == "$1" && "$(rows)" == $((before + $2)) ]] || {
+    echo "FAIL: #405 $3 rc=$(cat "$job.rc")" >&2; cat "$job.err" >&2; exit 1; }
+}
+cp "$REGISTRY" "$FIXTURE/registry.5c"
+jq -cn '{id: "remote-r", status: "registered"}' >"${REGISTRY%/*}/remote_registry.jsonl"
+# The position really is "operator": an unregistered claim is served.
+adopted_is 0 0 i405_who "FORMATION_SELF=cron-lead bash '$CLI' whoami"
+grep -Fxq 'cron-lead pane=- context=operator' "$FIXTURE/i405_who.job.out"
+adopted_is 0 1 i405_cron "FORMATION_SELF=cron-lead bash '$SEND' '$pane_a' 'i405 cron' --no-nudge"
+last_row | jq -e '.from == "cron-lead"' >/dev/null
+# Registered ids, local and remote, by every way to name a sender.
+adopted_is 8 0 i405_self "FORMATION_SELF=worker-a bash '$CLI' msg worker-b 'i405 self'"
+grep -Fq 'formation --operator' "$FIXTURE/i405_self.job.err"
+adopted_is 8 0 i405_inbox "FORMATION_SELF=worker-a bash '$CLI' inbox"
+adopted_is 8 0 i405_remote "FORMATION_SELF=remote-r bash '$CLI' msg worker-b 'i405 remote'"
+adopted_is 8 0 i405_from "bash '$SEND' '$pane_b' 'i405 from' --from worker-a --no-nudge"
+adopted_is 8 0 i405_mfrom "MAILBOX_FROM=worker-a bash '$SEND' '$pane_b' 'i405 mfrom' --no-nudge"
+# The flag is command line only: a job cannot inherit it.
+adopted_is 8 0 i405_env "MAILBOX_OPERATOR_FLAG=1 operator_flag=1 FORMATION_SELF=worker-a bash '$CLI' msg worker-b 'i405 env'"
+adopted_is 0 0 i405_flag "FORMATION_SELF=worker-a bash '$CLI' --operator whoami"
+grep -Fxq 'worker-a pane=- context=operator' "$FIXTURE/i405_flag.job.out"
+adopted_is 0 1 i405_sflag "bash '$SEND' --operator '$pane_b' 'i405 sflag' --from worker-a --no-nudge"
+last_row | jq -e '.from == "worker-a" and .body == "i405 sflag"' >/dev/null
+# In a pane the flag grants nothing.
+echo "FORMATION_SELF=worker-a bash '$CLI' --operator whoami" >"$FIXTURE/i405_pane.sh"
+run_in_pane "$pane_b" i405_pane
+grep -Fxq "worker-b pane=$pane_b context=worker" "$FIXTURE/i405_pane.out"
+# A damaged registry cannot clear a claim.
+echo '{"id":' >>"$REGISTRY"
+adopted_is 8 0 i405_torn "FORMATION_SELF=cron-lead bash '$CLI' msg worker-a 'i405 torn'"
+cp "$FIXTURE/registry.5c" "$REGISTRY"
+# Same row rule as every other remote registry reader: one object per line.
+jq -n '{id: "remote-r"}' >"${REGISTRY%/*}/remote_registry.jsonl"
+adopted_is 8 0 i405_multiline "FORMATION_SELF=cron-lead bash '$CLI' whoami"
+rm "${REGISTRY%/*}/remote_registry.jsonl"
+# FORMATION_REGISTRY=/dev/null does not hide the canonical row.
+for spec in "worker-a|8" "cron-lead|0"; do
+  rc=0
+  FORMATION_TEST_FIXTURE='' FORMATION_REGISTRY=/dev/null bash -c '
+    source "$1"; _mailbox_canonical_home() { printf "%s\n" "$FORMATION_HOME"; }
+    MAILBOX_CALLER_CONTEXT=operator; mailbox_check_operator_claim "$2"' \
+    _ "$HERE/../lib/mailbox_delivery.sh" "${spec%|*}" 2>/dev/null || rc=$?
+  [[ "$rc" == "${spec#*|}" ]] || { echo "FAIL: #405 hidden registry ${spec%|*} rc=$rc" >&2; exit 1; }
+done
+
+# --- 5d. #399: a relay outlives its pane's owner -------------------------------
+badge() { tmux show-options -pqv -t "$pane_b" @formation_mail_pending; }
+mail_b() { FORMATION_SELF=lead-x driver bash "$SEND" worker-b "$1" --no-nudge >/dev/null; last_row | jq -r .seq; }
+wait_badge() { for _ in {1..200}; do [[ "$(badge)" == "$1" ]] && return 0; sleep 0.05; done; return 1; }
+FORMATION_RELAY_FORCE_POLL=1 FORMATION_RELAY_POLL_INTERVAL=0.05 FORMATION_RELAY_READY_FILE="$FIXTURE/owner.ready" \
+  bash "$HERE/../lib/mailbox_relay.sh" worker-b "$pane_b" >"$FIXTURE/owner-relay.log" 2>&1 &
+owner_relay=$!
+for _ in {1..200}; do [[ -s "$FIXTURE/owner.ready" ]] && break; sleep 0.05; done
+wait_badge "$(mail_b 'i399 owner')"
+tmux set-option -p -t "$pane_b" @formation_identity_locked new-owner
+tmux set-option -pu -t "$pane_b" @formation_mail_pending
+seq="$(mail_b 'i399 reused')"
+for _ in {1..200}; do
+  if grep -Fq "seq=$seq not signaled" "$FIXTURE/owner-relay.log" || [[ -n "$(badge)" ]]; then break; fi
+  sleep 0.05
+done
+[[ -z "$(badge)" ]] || { echo "FAIL: #399 relay badged the pane's new owner" >&2; exit 1; }
+grep -Fq "seq=$seq not signaled" "$FIXTURE/owner-relay.log"
+kill -0 "$owner_relay"
+last_row | jq -e '.to == "worker-b" and .body == "i399 reused"' >/dev/null
+tmux set-option -p -t "$pane_b" @formation_identity_locked worker-b
+wait_badge "$(mail_b 'i399 back')"
+# The owner changes while the relay waits for the pane's notify lock.
+tmux set-option -pu -t "$pane_b" @formation_mail_pending
+notify_lock="$(bash -c 'source "$1"; source "$2"; mailbox_notify_lock_path "$3"' _ \
+  "$HERE/../lib/mailbox.sh" "$HERE/../lib/mailbox_notify.sh" "$pane_b")"
+[[ -e "$notify_lock" ]]   # the relay really uses this path
+exec 7>"$notify_lock"
+flock -x 7
+seq="$(mail_b 'i399 raced' 7>&-)"
+for _ in {1..200}; do grep -Fq "new msg seq=$seq " "$FIXTURE/owner-relay.log" && break; sleep 0.05; done
+sleep 0.25
+tmux set-option -p -t "$pane_b" @formation_identity_locked new-owner
+exec 7>&-
+for _ in {1..200}; do
+  if grep -Fq "seq=$seq not signaled" "$FIXTURE/owner-relay.log" || [[ -n "$(badge)" ]]; then break; fi
+  sleep 0.05
+done
+[[ -z "$(badge)" ]] || { echo "FAIL: #399 owner changed during the lock wait and was badged" >&2; exit 1; }
+grep -Fq "seq=$seq not signaled" "$FIXTURE/owner-relay.log"
+tmux set-option -p -t "$pane_b" @formation_identity_locked worker-b
+kill "$owner_relay"; wait "$owner_relay" 2>/dev/null || true
+owner_relay=""
+tmux set-option -pu -t "$pane_b" @formation_mail_pending
+rc=0; bash "$HERE/../lib/mailbox_relay.sh" worker-b some-session >/dev/null 2>&1 || rc=$?
+[[ "$rc" == 2 ]]
 
 # --- 6. a detached server on the path -----------------------------------------
 # Two foreign process sessions between the caller and the pane = a detached

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sync_hooks_to_live import PLUGIN_ENTRY_RE, expand_command, hook_name, script_target
+from sync_hooks_to_live import PLUGIN_ENTRY_RE, checkout_entry, expand_command, hook_name, script_target
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -135,6 +135,8 @@ def compare(
                 problems["relative path"][event] += 1
                 continue
             label = managed.get((event, os.path.realpath(target)))
+            if label is None and (event, checkout_entry(target)) in declared:
+                label = checkout_entry(target)  # Same entry point from another clone.
             name = label or hook_name(target)
         if name:
             live[event, name] += 1

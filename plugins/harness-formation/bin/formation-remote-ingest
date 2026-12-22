@@ -164,7 +164,7 @@ route="$(
     exec 202>>"$formation_dir/registry.lock" || exit 1
   fi
   if [[ "$verb" == heartbeat ]]; then
-    h_flock -s 202 1 || exit 1
+    h_flock -s 202 1 || exit 75
   else
     h_flock -s 202 || exit 1
   fi
@@ -181,7 +181,11 @@ route="$(
       | [.parent_id, ((.parent_pane | strings | select(test("^%[0-9]+\\z"))) // ""),
          (if $verb == "inbox" then .mail_floor else 0 end), (.session_id // "")]
       | join("|")' "$remote_registry"
-)" || refuse 8 identity
+)" || {
+  # Contention is transient, not an identity failure (#446). jq never exits 75.
+  [[ $? != 75 ]] || refuse 75 busy
+  refuse 8 identity
+}
 IFS='|' read -r parent parent_pane mail_floor session <<<"$route"
 if [[ "$verb" == heartbeat ]]; then
   [[ "$body" == alive ]] || refuse 2 body
