@@ -184,8 +184,8 @@ mailbox_resolve_formation_pane_identity() {
 # the shared app-server daemon inherits all of them from another worker.
 
 # Nothing identity-related is trusted from the environment this library was
-# loaded in; both are plain shell variables, set by the functions below.
-unset _MAILBOX_GATE_PASSED _MAILBOX_PROOF_PID
+# loaded in; these are plain shell variables, set below or by the entry points.
+unset _MAILBOX_GATE_PASSED _MAILBOX_PROOF_PID MAILBOX_OPERATOR_FLAG
 
 # Every reader of remote_registry.jsonl parses it the same way: one JSON object
 # with a string id per line. Any other line is damage and fails closed.
@@ -249,6 +249,16 @@ mailbox_identity_registry() {
   [[ -z "${FORMATION_REGISTRY:-}" ||
      "$(_mailbox_realpath "$FORMATION_REGISTRY")" == "$canonical/formation/registry.jsonl" ]] || return 1
   printf '%s\n' "$canonical/formation/registry.jsonl"
+}
+
+# Test-only: a fixture's declared driver, with no live state in reach.
+_mailbox_test_operator() {
+  local canonical
+  [[ "${FORMATION_TEST_FIXTURE:-}" == "1" && "${FORMATION_TEST_OPERATOR:-}" == "1" &&
+     -n "${FORMATION_HOME:-}" ]] || return 1
+  canonical="$(_mailbox_canonical_home)" || return 1
+  [[ "$(_mailbox_realpath "$FORMATION_HOME")" != "$canonical" &&
+     "$(_mailbox_realpath "${FORMATION_MAILBOX:-$FORMATION_HOME/mailbox/log.jsonl}")" != "$canonical/mailbox/log.jsonl" ]]
 }
 
 # Prove which pane the caller belongs to, once per process. Sets:
@@ -331,15 +341,7 @@ mailbox_prove_caller_pane() {
       break
     done
     [[ -n "$server_pid" ]] || return 0
-    # Test-only: a fixture's declared driver, with no live state in reach.
-    if [[ "${FORMATION_TEST_FIXTURE:-}" == "1" && "${FORMATION_TEST_OPERATOR:-}" == "1" &&
-          -n "${FORMATION_HOME:-}" ]]; then
-      local canonical; canonical="$(_mailbox_canonical_home)"
-      if [[ "$(realpath -m "$FORMATION_HOME")" != "$canonical" &&
-            "$(realpath -m "${FORMATION_MAILBOX:-$FORMATION_HOME/mailbox/log.jsonl}")" != "$canonical/mailbox/log.jsonl" ]]; then
-        return 0
-      fi
-    fi
+    if _mailbox_test_operator; then return 0; fi
     # The server's own listening sockets (any -S / -L / TMUX_TMPDIR), else the
     # default socket dirs. Every candidate must answer with the ancestor
     # server's pid.
@@ -395,13 +397,58 @@ _mailbox_refuse_identity() {
   return 8
 }
 
+# "No tmux ancestor" is also what a worker's double-forked job looks like once
+# init has adopted it and $TMUX is gone (#405). So an operator's claim to a
+# registered id (local or remote) is refused unless the command line carries
+# --operator. That flag lives in a plain shell variable the entry points assign
+# after loading this library: an environment variable would reach the detached
+# job by inheritance, which is the failure this check exists for.
+# A registry that exists but cannot be read refuses the claim too.
+#
+# The canonical registry is always consulted, so pointing FORMATION_REGISTRY at
+# an empty file does not hide a row.
+#
+# Args: <claimed id or empty>. No effect outside the operator context.
+mailbox_check_operator_claim() {
+  local claim="$1" registry canonical file hit
+  local -a registries
+  [[ "$MAILBOX_CALLER_CONTEXT" == operator && -n "$claim" &&
+     -z "${MAILBOX_OPERATOR_FLAG:-}" ]] || return 0
+  if _mailbox_test_operator; then return 0; fi
+  if registry="$(mailbox_identity_registry)"; then
+    registries=("$registry")
+  elif canonical="$(_mailbox_canonical_home)"; then
+    registries=("$canonical/formation/registry.jsonl"
+      "${FORMATION_REGISTRY:-${FORMATION_HOME:-$canonical}/formation/registry.jsonl}")
+  else
+    _mailbox_refuse_identity "the canonical Formation home could not be resolved"
+    return 8
+  fi
+  for registry in "${registries[@]}"; do
+    for file in "$registry" "$(dirname "$registry")/remote_registry.jsonl"; do
+      [[ -e "$file" || -L "$file" ]] || continue
+      if ! hit="$(jq -s --arg id "$claim" '
+             if all(.[]; type == "object" and (.id | type) == "string")
+             then any(.[]; .id == $id) else error("shape") end' "$file" 2>/dev/null)"; then
+        _mailbox_refuse_identity "$file is unreadable or not a list of worker rows, so the claim to '$claim' cannot be checked"
+        return 8
+      fi
+      if [[ "$hit" != false ]]; then
+        _mailbox_refuse_identity "'$claim' is a registered id, and this shell has no tmux ancestor. A worker's detached job looks the same: hand its result to the worker's own shell. If you are the operator, say so: 'formation --operator <command> ...' or 'mailbox-send --operator ...'"
+        return 8
+      fi
+    done
+  done
+}
+
 # Identity gate. mailbox_require_identity runs it as the first line of every
 # identity-consuming command, in that command's own shell.
 #
 # Outcomes (MAILBOX_CALLER_CONTEXT):
 #   operator  no tmux server is an ancestor of the shell (cron, a plain
-#             terminal). The environment applies. Dropping $TMUX inside a
-#             pane does not make an operator (#400).
+#             terminal). The environment applies, except that a registered
+#             id needs --operator (#405). Dropping $TMUX inside a pane does
+#             not make an operator (#400).
 #   worker    the proven pane has a registry row with the pane's lock. Self,
 #             parent, parent pane and session id are all set from that row;
 #             the environment's values are discarded together. A
@@ -443,6 +490,7 @@ mailbox_guard_identity() {
   pane="$MAILBOX_CALLER_PANE"
   if [[ -z "$pane" ]]; then
     MAILBOX_CALLER_CONTEXT="operator"
+    mailbox_check_operator_claim "$claimed" || return 8
     _MAILBOX_GATE_PASSED=1
     return 0
   fi

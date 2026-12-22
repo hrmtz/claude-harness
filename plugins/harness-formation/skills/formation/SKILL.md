@@ -445,6 +445,14 @@ when the preferred provider drops below its floor.
       checks the server PID, live pane PID, actual parent chain and
       `os.getsid()` values. A missing `TMUX` inside tmux or a conflicting
       `TMUX_PANE` gives exit 8.
+      A worker's double-forked job that lost its pane looks the same, so a
+      claim to a **registered** id (a row in the local or remote registry),
+      through `FORMATION_SELF`, `MAILBOX_FROM` or `--from`, gets exit 8 here
+      (#405). The operator overrides it on the command line:
+      `formation --operator <command> ...` or `mailbox-send --operator ...`.
+      There is no environment variable for it, because a detached job would
+      inherit one. Unregistered ids (a cron or headless lead) need no flag.
+      The flag has no effect in a pane. An agent never uses it.
     - `worker`: the caller's pane is proven and the registry has a row for
       that pane with the pane's lock. Identity, parent, parent pane and session
       id are all taken from that row; the environment's values are discarded
@@ -505,9 +513,9 @@ when the preferred provider drops below its floor.
     fallback (#216's was removed). A shell that dropped `$TMUX` inside a pane
     is proven through the ancestor tmux server (#400). Not detected: a shell
     under a tmux server the variable does not name, and a detached job whose
-    parent died so it was reparented to init with `$TMUX` dropped (it has no
-    tmux ancestor left and lands as an operator; deliberate, outside the
-    threat model). The proof runs once per command.
+    parent died so it was reparented to init with `$TMUX` dropped: it has no
+    tmux ancestor left and lands as an operator, where it can claim only an
+    unregistered id (#405). The proof runs once per command.
   - **What the session count shows, and what it does not.** A CLI that owns the
     pane gives a tool call at most one process session of its own; Codex's
     shared daemon adds its own sessions, so two or more foreign sessions
@@ -711,6 +719,8 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   tmux/server recovery changes the lead's fallback identity, the local
   operator can recover without weakening the gate:
   `FORMATION_SELF=<original-parent-id> formation ack <request-id> <summary>`.
+  Outside tmux, add `--operator` (`formation --operator ack ...`) if that id
+  has a registry row (#405).
   Run this from a plain shell pane without an identity lock, or from a real
   terminal outside tmux (dropping `$TMUX` inside a pane does not count, #400).
   In a pane with an identity lock (a worker, a registered lead, a hook-named

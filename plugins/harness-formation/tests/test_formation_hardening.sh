@@ -161,7 +161,7 @@ mkdir -p "$RELAY_FAKE_BIN"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
   'printf "%s\n" "$*" >>"$TMUX_TEST_LOG"' \
-  'case "${1:-}" in show-options) exit 0;; set-option|display-message) exit 0;; esac' \
+  '[[ "$*" != *"-p -t %42 "*formation_identity_locked* ]] || echo worker-a' \
   > "$RELAY_FAKE_BIN/tmux"
 chmod +x "$RELAY_FAKE_BIN/tmux"
 mailbox_init

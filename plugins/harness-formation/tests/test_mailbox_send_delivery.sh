@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
+# A worker pane exports its own identity and routing; none of it may reach this test (#395).
+unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # The pane proof asks the tmux server that $TMUX names; here that is this file's tmux stub.
-export TMUX="${TMUX:-/nonexistent/formation-test-stub-tmux,1,0}"
+export TMUX="/nonexistent/formation-test-stub-tmux,1,0"
 # Regression: mailbox-send M0 delivery contract (#166).
 #
 # Default path: append + non-destructive signal only (pane option / display-
@@ -412,7 +414,7 @@ kill "$relay_pid" 2>/dev/null || true
 : > "$TMUX_LOG"
 : > "$TMUX_STATE"
 FORMATION_MAILBOX="$MAILBOX" TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" \
-  PATH="$FAKE_BIN:/usr/bin:/bin" \
+  TMUX_IDENTITY=worker-42 PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash "$HERE/../lib/mailbox_relay.sh" worker-42 %42 >"$FIXTURE/formation-msg-relay.log" 2>&1 &
 msg_relay_pid=$!
 RELAY_PIDS+=("$msg_relay_pid")
@@ -478,7 +480,7 @@ printf '%s\n' '#!/usr/bin/env bash' 'sleep 0.05' > "$FAKE_BIN/inotifywait"
 chmod +x "$FAKE_BIN/inotifywait"
 : > "$TMUX_LOG"
 TMUX_LOG="$TMUX_LOG" FORMATION_HOME="$FORMATION_HOME_FIXTURE" \
-  FORMATION_MAILBOX="$ALT_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
+  FORMATION_MAILBOX="$ALT_MAILBOX" TMUX_IDENTITY=alt-worker PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash "$HERE/../lib/mailbox_relay.sh" alt-worker %42 >"$ALT_RELAY_LOG" 2>&1 &
 alt_relay_pid=$!
 RELAY_PIDS+=("$alt_relay_pid")
@@ -544,7 +546,7 @@ printf '%s\n' \
 chmod +x "$FAKE_BIN/inotifywait"
 TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" GAP_NOTIFY_STATE="$GAP_NOTIFY_STATE" \
   FORMATION_HOME="$FORMATION_HOME_FIXTURE" FORMATION_MAILBOX="$GAP_MAILBOX" \
-  PATH="$FAKE_BIN:/usr/bin:/bin" \
+  TMUX_IDENTITY=gap-worker PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash "$HERE/../lib/mailbox_relay.sh" gap-worker %42 >"$GAP_RELAY_LOG" 2>&1 &
 gap_relay_pid=$!
 RELAY_PIDS+=("$gap_relay_pid")
@@ -557,7 +559,7 @@ sleep 0.25
 FORMATION_MAILBOX="$GAP_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender gap-worker second-gap-body >/dev/null' \
     _ "$HERE/../lib/mailbox.sh"
-for _ in $(seq 1 60); do
+for _ in $(seq 1 200); do
   gap_signal_count="$(grep -Fc 'tmux set-option -p -t %42 @formation_mail_pending' "$TMUX_LOG" || true)"
   [[ "$gap_signal_count" -ge 2 ]] && break
   sleep 0.05

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# A worker pane exports its own identity and routing; none of it may reach this test (#395).
+unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # An ordinary named CLI pane can receive mail without a Formation registry row.
 set -euo pipefail

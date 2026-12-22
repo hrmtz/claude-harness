@@ -9,14 +9,11 @@
 #
 # 使い方 (各 pane の裏で独立 daemon として走らせる):
 #
-#   # main-5 pane 用 (main-5 宛の msg を main-5 tmux pane に signal):
-#   nohup bash lib/mailbox_relay.sh main-5 main-5 > /tmp/relay_main5.log 2>&1 &
-#
-#   # qdrant-parallel pane 用:
-#   nohup bash lib/mailbox_relay.sh qdrant-parallel qdrant-exp > /tmp/relay_qdrant.log 2>&1 &
+#   # main-5 宛の msg を pane %12 に signal:
+#   nohup bash lib/mailbox_relay.sh main-5 %12 > /tmp/relay_main5.log 2>&1 &
 #
 # 第 1 引数: mailbox 上の agent 名 (msg の "to" field で filter)
-# 第 2 引数: tmux session/pane 名 (signal 対象)
+# 第 2 引数: tmux pane id (%N)。pane の Formation identity が第 1 引数と一致する時だけ signal (#399)
 #
 # 依存: inotifywait (apt install inotify-tools) or fallback to polling
 # 停止: pkill -f "mailbox_relay.sh.*$AGENT"
@@ -30,7 +27,9 @@ source "$SCRIPT_DIR/mailbox.sh"
 source "$SCRIPT_DIR/mailbox_delivery.sh" || exit 8
 
 AGENT="${1:?agent name required (msg 'to' field value)}"
-PANE="${2:?tmux session/pane target}"
+PANE="${2:?tmux pane id (%N)}"
+# A session or window name has no identity to check, so every row would be skipped.
+[[ "$PANE" =~ ^%[0-9]+$ ]] || { echo "mailbox_relay: pane id must be %N, got '$PANE'" >&2; exit 2; }
 MAILBOX="${MAILBOX:-$MAILBOX_LOG}"
 RELAY_READY_FILE="${FORMATION_RELAY_READY_FILE:-}"
 RELAY_PID_FILE="${FORMATION_RELAY_PID_FILE:-}"
@@ -154,6 +153,11 @@ process_new_lines() {
     if [[ "$to" != "$AGENT" ]]; then continue; fi
     from=$(echo "$line" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('from',''))" 2>/dev/null)
     seq=$(echo "$line" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('seq',''))" 2>/dev/null)
+    # tmux reuses pane ids: $PANE may belong to someone else by now (#399).
+    if [[ "$(mailbox_resolve_formation_pane_identity "$PANE")" != "$AGENT" ]]; then
+      echo "$LOG_PREFIX WARN: pane $PANE no longer carries identity $AGENT; seq=${seq:-0} not signaled, row remains in mailbox" >&2
+      continue
+    fi
     echo "$LOG_PREFIX new msg seq=$seq from=$from — signal only (no prompt inject)"
     if ! mailbox_signal_pane "$PANE" "${seq:-0}" "${from:-unknown}"; then
       echo "$LOG_PREFIX WARN: msg seq=${seq:-0} remains in mailbox but pane signal failed" >&2
