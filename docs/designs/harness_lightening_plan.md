@@ -204,6 +204,25 @@ alone would leave old wiring or a changed guard on the other CLIs.
 
 ### Stage 1 — Make sync remove what a manifest removes
 
+**Status (2026-12-23): not done this way. Option 2 was taken: sync keeps not
+removing registrations, and a hook dropped from a manifest is removed from the
+live settings by hand.** PR #482 implemented the design below and then a
+narrowed form (removal only of a hard-coded list holding the two Stage 2
+triples). Every one of its five codex review rounds ended in BLOCK, and each
+fix added machinery (a deployment record, `--previous`, staged writes and
+rollback, masking, restore of the saved state) that the next round found new
+ways to break. The fifth round still had HIGH findings on both properties
+the stage needs: stopping before any write on a doubtful input, and keeping
+personal registrations and the protections (credential scrubbers, bash guard,
+branch policy, sanada) registered. Under the owner's stop rule the PR was
+closed unmerged. Automatic removal is not worth that risk for the two entries
+Stage 2 removes. The manual procedure is in
+[`../hook_wiring_drift.md#removing-a-hook-from-the-live-settings`](../hook_wiring_drift.md#removing-a-hook-from-the-live-settings)
+and the per-CLI steps for Stage 2 are in
+[`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md).
+Findings left from the review (#492) apply only if automatic removal is
+attempted again. The text below is the original design, kept for reference.
+
 `build_settings` in `scripts/sync_hooks_to_live.py` (lines 231–274) treats a
 live command as the harness's own only if it equals a current manifest command
 or is a plain `[bash] script` path. The commands it wrote earlier are compound
@@ -310,7 +329,9 @@ Codex manifest 9.
 Unregistering alone can break a test, not only deleting the file:
 `admission_reminder.sh` unregistered with its file kept fails
 `test_cross_cli_canonical_root.py` at lines 233, 263–264 and 384. Stage 1's
-fixture hook removes that coupling and must be merged first. When a hook file
+fixture hook was to remove that coupling; with option 2 it was not merged, so
+unregistering `admission_reminder.sh` needs that test change first (the two
+"Delete" hooks do not). When a hook file
 is deleted, its own tests go with it; besides the right-hand column these are
 `harness-core/tests/test_negative_claim_advisor.sh` and
 `harness-rails/tests/test_self_check_reminder.sh`.
@@ -328,7 +349,9 @@ is deleted, its own tests go with it; besides the right-hand column these are
      Claude and under Codex.
   3. The SSH fan-out check still warns and the vast.ai hook still schedules its
      follow-up; neither is tested as a deny.
-  4. Stage 1's round-trip and per-CLI wiring checks pass with these removals.
+  4. On each host, the live entries are removed with
+     [`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md),
+     and the drift check and `check_cross_cli_hooks.sh --live` pass afterwards.
   5. CI passes with the tests listed above moved or removed.
   6. Two weeks after the live deploy, the owner confirms that nothing was
      missed. Issue #3 closes on this observation, not on the merge.
