@@ -8,7 +8,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 FIXTURE="$(mktemp -d)"
 unset TMUX TMUX_PANE FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_MAILBOX \
   FORMATION_REGISTRY FORMATION_REQUEST_DIR FORMATION_REQUEST_LOG FORMATION_SESSION_ID \
-  MAILBOX_IDENTITY_NOTE
+  MAILBOX_IDENTITY_NOTE CODEX_SESSION_ID CODEX_THREAD_ID
 export TMUX_TMPDIR="$FIXTURE" FORMATION_HOME="$FIXTURE/home" FORMATION_TEST_FIXTURE=1
 export FORMATION_INBOX_FOLLOW_INTERVAL=1
 export BIN="$HERE/../bin/formation" FIXTURE
@@ -150,6 +150,16 @@ run lead 0 '"$BIN" inbox'
 healed="$(request_unacked_done lead worker-a | jq -r .request_id)"
 run lead 0 "\"\$BIN\" inbox; \"\$BIN\" ack-done $healed"
 has lead.out "id=$healed "
+
+# A torn last mailbox line cannot swallow a DONE either.
+printf '{"seq": ' >>"$MAILBOX_LOG"
+run worker-a 0 '"$BIN" done "after a torn line"'
+if has worker-a.out 'warn:'; then exit 1; fi
+run lead 0 '"$BIN" inbox'
+has lead.out 'after a torn line'
+torn="$(request_unacked_done lead worker-a | jq -r .request_id)"
+run lead 0 "\"\$BIN\" ack-done $torn"
+has lead.out 'changed=true'
 
 # A pane that dies without a reap reaches the stream once, and status marks it.
 stop_follow

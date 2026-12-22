@@ -93,14 +93,16 @@ mailbox_append() {
         state_max=0
       fi
     fi
+    # A torn last line would swallow this row while the sender sees a seq.
+    if [[ -s "$MAILBOX_LOG" ]]; then
+      local newline
+      newline="$(tail -c 1 "$MAILBOX_LOG" | wc -l)" || exit 1
+      [[ "$newline" -eq 1 ]] || printf '\n' >>"$MAILBOX_LOG" || exit 1
+    fi
     if [[ -n "$msg_id" ]]; then
-      local newline hit
+      local hit
       write_error=75  # Once the row write starts, ingest cannot promise a refusal.
       set -o pipefail
-      if [[ -s "$MAILBOX_LOG" ]]; then
-        newline="$(tail -c 1 "$MAILBOX_LOG" | wc -l)" || exit 1
-        [[ "$newline" -eq 1 ]] || printf '\n' >>"$MAILBOX_LOG" || exit 1
-      fi
       # Compare the JSON strings here. A shell substitution drops trailing LFs.
       hit="$(jq -Rne --arg f "$from" --arg m "$msg_id" --arg to "$to" --arg body "$body" '
         [inputs | fromjson? | objects | select(.from? == $f and .msg_id? == $m)]
