@@ -71,20 +71,24 @@ def script_target(command: str, name: str | None) -> str | None:
         words = shlex.split(command)
     except ValueError:
         return None
-    if not name:
-        # An extensionless executable outside bin/ has no safe display name.
-        words = words[:1]
-    for word in words:
-        path = word.removesuffix(";")
-        if name and not path.endswith("/" + name):
-            continue
-        prefix, _, rest = path.partition("/")
-        if prefix in ("~", "$HOME", "${HOME}"):
-            path = f"{Path.home()}/{rest}"
-        if os.path.isabs(path):
-            return os.path.realpath(path)
-        return path if name else None
-    return None
+    if words[:1] == ["exec"]:
+        words = words[1:]
+    if not words:
+        return None
+    if os.path.basename(words[0]) in ("bash", "sh", "python", "python3"):
+        path = next((arg for arg in words[1:] if not arg.startswith("-")), "")
+    elif name and words[0] == "test":
+        # Dispatcher fallbacks carry the script after the initial executable probe.
+        path = next((w for w in words if w.removesuffix(";").endswith("/" + name)), "")
+    else:
+        path = words[0]
+    path = path.removesuffix(";")
+    prefix, _, rest = path.partition("/")
+    if prefix in ("~", "$HOME", "${HOME}"):
+        path = f"{Path.home()}/{rest}"
+    if os.path.isabs(path):
+        return os.path.realpath(path)
+    return path if "/" in path else None
 
 
 def read_json(path: Path) -> Any:
@@ -143,7 +147,8 @@ def compare(
         # The same guard may intentionally serve distinct matchers in one event.
         registrations = {(event, name, matcher) for name, matcher in entries}
         if len(registrations & declared) < len(entries):
-            duplicates.add((event, entries[0][0], len(entries)))
+            label = next((n for n, _ in entries if (event, n) in plugin), entries[0][0])
+            duplicates.add((event, label, len(entries)))
     orphan = live.keys() - plugin.keys() - ALLOW_LIVE_ONLY
     dormant = plugin.keys() - live.keys()
     return live, plugin, orphan, dormant, unresolved, duplicates

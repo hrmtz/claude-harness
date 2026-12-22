@@ -261,10 +261,11 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 run("python3", sync, cwd=linked, env=env)
                 return json.loads(settings.read_text())["hooks"]
 
-            stale = {"hooks": [{
-                "type": "command", "command": f'bash "{alias}/admission_reminder.sh" --stale',
-            }]}
-            canonical = sync_prompts(stale)
+            def stale(path):
+                return {"hooks": [{"type": "command", "command": f'bash "{path}" --stale'}]}
+
+            linked_script = alias / "admission_reminder.sh"
+            canonical = sync_prompts(stale(linked_script))
             reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
                          if "admission_reminder.sh" in h["command"]]
             self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
@@ -278,20 +279,24 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertEqual(sync_prompts(removed, qwen)["UserPromptSubmit"],
                              canonical["UserPromptSubmit"] + [qwen])
 
-            canonical["UserPromptSubmit"].append(stale)
-            duplicate = root / "duplicate.json"
-            duplicate.write_text(json.dumps({"hooks": canonical}))
-            checked = subprocess.run(
-                ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
-                 "--live", str(duplicate), "--plugins", str(primary / "plugins")],
-                env=env, text=True, capture_output=True,
-            )
-            self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
-            self.assertIn("DUPLICATE", checked.stdout)
-            self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
-            self.assertNotIn("ORPHAN", checked.stdout)
-            self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
-            self.assertNotIn("IN SYNC", checked.stdout)
+            file_alias = root / "renamed"
+            file_alias.symlink_to(linked_script)
+            for path in (linked_script, file_alias):
+                with self.subTest(alias=path.name):
+                    prompts = [stale(path)] + canonical["UserPromptSubmit"]
+                    duplicate = root / f"{path.name}.json"
+                    duplicate.write_text(json.dumps({"hooks": {**canonical, "UserPromptSubmit": prompts}}))
+                    checked = subprocess.run(
+                        ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                         "--live", str(duplicate), "--plugins", str(primary / "plugins")],
+                        env=env, text=True, capture_output=True,
+                    )
+                    self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                    self.assertIn("DUPLICATE", checked.stdout)
+                    self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
+                    self.assertNotIn("ORPHAN", checked.stdout)
+                    self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
+                    self.assertNotIn("IN SYNC", checked.stdout)
 
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
