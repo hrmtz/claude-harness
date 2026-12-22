@@ -17,6 +17,7 @@ SEND="$HERE/../bin/mailbox-send"
 HOOK="$HERE/../../harness-core/hooks/codex_tmux_self_name.sh"
 FIXTURE="$(mktemp -d)"
 export FORMATION_HOME="$FIXTURE/home"
+export SHELL=/bin/bash  # The fixture server's panes start with it; do not take the caller's.
 export TMUX_TMPDIR="$FIXTURE"  # A shell without TMUX must never reach the host default server.
 SOCK="$FORMATION_HOME/tmux/sock"
 cleanup() {
@@ -602,6 +603,25 @@ kill -0 "$owner_relay"
 last_row | jq -e '.to == "worker-b" and .body == "i399 reused"' >/dev/null
 tmux set-option -p -t "$pane_b" @formation_identity_locked worker-b
 wait_badge "$(mail_b 'i399 back')"
+# The owner changes while the relay waits for the pane's notify lock.
+tmux set-option -pu -t "$pane_b" @formation_mail_pending
+notify_lock="$(bash -c 'source "$1"; source "$2"; mailbox_notify_lock_path "$3"' _ \
+  "$HERE/../lib/mailbox.sh" "$HERE/../lib/mailbox_notify.sh" "$pane_b")"
+[[ -e "$notify_lock" ]]   # the relay really uses this path
+exec 7>"$notify_lock"
+flock -x 7
+seq="$(mail_b 'i399 raced' 7>&-)"
+for _ in {1..200}; do grep -Fq "new msg seq=$seq " "$FIXTURE/owner-relay.log" && break; sleep 0.05; done
+sleep 0.25
+tmux set-option -p -t "$pane_b" @formation_identity_locked new-owner
+exec 7>&-
+for _ in {1..200}; do
+  if grep -Fq "seq=$seq not signaled" "$FIXTURE/owner-relay.log" || [[ -n "$(badge)" ]]; then break; fi
+  sleep 0.05
+done
+[[ -z "$(badge)" ]] || { echo "FAIL: #399 owner changed during the lock wait and was badged" >&2; exit 1; }
+grep -Fq "seq=$seq not signaled" "$FIXTURE/owner-relay.log"
+tmux set-option -p -t "$pane_b" @formation_identity_locked worker-b
 kill "$owner_relay"; wait "$owner_relay" 2>/dev/null || true
 owner_relay=""
 tmux set-option -pu -t "$pane_b" @formation_mail_pending

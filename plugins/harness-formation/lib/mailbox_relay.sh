@@ -153,13 +153,13 @@ process_new_lines() {
     if [[ "$to" != "$AGENT" ]]; then continue; fi
     from=$(echo "$line" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('from',''))" 2>/dev/null)
     seq=$(echo "$line" | python3 -c "import json,sys; d=json.loads(sys.stdin.read()); print(d.get('seq',''))" 2>/dev/null)
-    # tmux reuses pane ids: $PANE may belong to someone else by now (#399).
-    if [[ "$(mailbox_resolve_formation_pane_identity "$PANE")" != "$AGENT" ]]; then
+    echo "$LOG_PREFIX new msg seq=$seq from=$from — signal only (no prompt inject)"
+    local signal_rc=0
+    mailbox_signal_pane "$PANE" "${seq:-0}" "${from:-unknown}" "$AGENT" || signal_rc=$?
+    if [[ "$signal_rc" == 3 ]]; then
       echo "$LOG_PREFIX WARN: pane $PANE no longer carries identity $AGENT; seq=${seq:-0} not signaled, row remains in mailbox" >&2
       continue
-    fi
-    echo "$LOG_PREFIX new msg seq=$seq from=$from — signal only (no prompt inject)"
-    if ! mailbox_signal_pane "$PANE" "${seq:-0}" "${from:-unknown}"; then
+    elif [[ "$signal_rc" != 0 ]]; then
       echo "$LOG_PREFIX WARN: msg seq=${seq:-0} remains in mailbox but pane signal failed" >&2
       continue
     fi
