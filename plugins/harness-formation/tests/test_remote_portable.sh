@@ -51,6 +51,10 @@ if verb == "report":
         sys.exit(255)
     assert mid.read_text() == fields["msg_id"]
     print("ok seq=1 dup=1 signal=unavailable")
+elif verb == "heartbeat":
+    spawn = (home / ".formation-remote/w/worker").read_text().strip()
+    assert body == b"alive" and fields["msg_id"] == spawn + ".1"
+    print("ok verb=heartbeat")
 elif verb == "ask":
     assert body == b"ready?"
     print("ok verb=ask request_id=req-test seq=2 dup=0 signal=sent")
@@ -74,7 +78,7 @@ rc=0
   "$client" done finished >"$home/manual" || rc=$?
 [[ "$rc" == 4 && "$(<"$home/manual")" == 'ok seq=4 dup=0 signal=failed' ]]
 
-# S2/S3a use the real waiting launcher and prove ancestry inside its pane.
+# S2/S3a/S4 use the real waiting launcher and prove ancestry inside its pane.
 "${host[@]}" "$mux" -f /dev/null new-session -d -s owner 'sleep 90'
 uuid=12345678-1234-1234-1234-123456789abc
 dir="$home/.formation-remote"
@@ -103,17 +107,18 @@ PY
 [[ "$("$client" ask 'ready?')" == req-test ]]
 "$client" inbox >"$HOME/page"
 [[ "$("$client" inbox)" == '(empty)' ]]
-touch "$HOME/passed"
-exec sleep 90
+# Start after inbox so the transport order is deterministic.
+exec "$client" heartbeat-loop "$(<"$FORMATION_REMOTE_DIR/w/worker")" 90 >"$HOME/heartbeat"
 SH
 command='/bin/bash "$HOME/worker"'
 printf 'FORMATION-LAUNCH 1\nlen=%s\n\n%s' "${#command}" "$command" | pane_helper launch worker "$uuid" >"$home/launch" ||
   { echo "launcher failed, worker line $(cat "$home/failure" 2>/dev/null)" >&2; exit 1; }
 [[ "$(<"$home/launch")" == 'ok verb=launch started=1' ]]
-for _ in {1..200}; do [[ ! -e "$home/passed" && ! -e "$home/failure" ]] || break; sleep 0.05; done
-[[ -e "$home/passed" && "$(<"$dir/s/$uuid/cursor")" == 3 ]]
+for _ in {1..200}; do [[ ! -s "$home/heartbeat" && ! -e "$home/failure" ]] || break; sleep 0.05; done
+[[ -s "$home/heartbeat" && "$(<"$home/heartbeat")" == 'ok verb=heartbeat' &&
+    "$(<"$dir/s/$uuid/cursor")" == 3 ]]
 printf 'ACK\n' | cmp - "$home/page"
-[[ "$(<"$home/calls")" == $'done\nreport\nreport\nask\ninbox\ninbox' ]]
+[[ "$(<"$home/calls")" == $'done\nreport\nreport\nask\ninbox\ninbox\nheartbeat' ]]
 [[ "$(pane_helper close worker "$uuid")" == 'ok verb=close' ]]
 [[ ! -e "$dir/s/$uuid" && ! -e "$dir/w/worker" && ! -e "$dir/b/$uuid.md" ]]
-echo 'PASS: manual done, open, launch, pane proof, report retry, ask, inbox cursor and close'
+echo 'PASS: manual done, open, launch, pane proof, report retry, ask, inbox cursor, heartbeat and close'
