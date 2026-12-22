@@ -3,112 +3,200 @@
 Stage 2 of [`designs/harness_lightening_plan.md`](designs/harness_lightening_plan.md)
 unregisters `code_review_suggest.sh` (harness-core) and `formation_suggest.sh`
 (harness-formation). The Stage 2 pull request removes them from the manifests
-and from the Kimi overlay. `scripts/sync_hooks_to_live.py` then keeps their
-old live entries, because it never removes a registration a manifest dropped.
-This runbook removes those entries on each host, after the Stage 2 pull request
-is merged and pulled into the canonical checkout. Run it on one host at a time.
+and from the Kimi overlay. The live entries written earlier stay: neither
+`scripts/sync_hooks_to_live.py` nor the Kimi installer removes an entry that a
+manifest no longer declares. This runbook removes them on each host by hand,
+after the Stage 2 pull request is merged and pulled into the canonical
+checkout. Do one host and one CLI at a time.
 
-`$REPO` below is the canonical checkout (the primary worktree, normally
+**Never run sync, an installer or `render_kimi_hooks.py` while following this
+runbook.** Every step edits one file by hand, after a backup, with the CLI's
+other writers stopped.
+
+`$REPO` is the canonical checkout (the primary worktree, normally
 `~/projects/claude-harness`).
 
 ## Where each hook is registered
 
-- Claude Code: both, in `~/.claude/settings.json`. Remove by hand (below).
+- Claude Code: both, in `~/.claude/settings.json`.
 - Kimi: `code_review_suggest.sh` only, in the generated block of
-  `~/.kimi-code/config.toml`. Regenerate the block; do not edit it.
-- Codex: both, read from the plugin cache generation of `harness-core` and
-  `harness-formation`. Publish a new generation; nothing to edit.
+  `${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml`.
+- Codex: both, read from the cached generation of the `harness-core` and
+  `harness-formation` plugins.
 - Grok: neither (the Grok overlay does not list them).
 - agy: neither (agy imports only SessionStart, PreToolUse, PostToolUse and
   Stop; both are UserPromptSubmit hooks).
 
+After a removal, an entry you kept on purpose (a personal copy with other
+attributes) still runs the hook. So does every session started before the
+removal, until it is restarted.
+
 ## Claude Code
 
-1. Deploy the new manifests, then confirm that the plan removes nothing and
-   adds nothing for these hooks:
+Follow
+[`hook_wiring_drift.md#removing-a-hook-from-the-live-settings`](hook_wiring_drift.md#removing-a-hook-from-the-live-settings)
+once per hook, from step 1, with `TARGET` unset. Set `EVENT`, `MATCHER`,
+`COMMAND` and `TIMEOUT` as below before step 4.
 
-   ```bash
-   python3 "$REPO/scripts/sync_hooks_to_live.py" --dry-run
-   python3 "$REPO/scripts/sync_hooks_to_live.py"
-   ```
+`<HOME>` in a command is the absolute home directory that sync wrote (for
+example `/home/hrmtz`), and `${HOME}` is literal text. The assignments expand
+`<HOME>` from your `$HOME`; if sync ran with another HOME, write it out.
 
-2. Follow
-   [`hook_wiring_drift.md#removing-a-hook-from-the-live-settings`](hook_wiring_drift.md#removing-a-hook-from-the-live-settings)
-   once per hook, starting with its backup step. The triples are below.
-   In each command, `<HOME>` is the absolute home directory that sync wrote
-   (for example `/home/hrmtz`), and `${HOME}` is literal text. The script in
-   that section takes the four values as arguments; set them like this:
+`code_review_suggest.sh`: event `UserPromptSubmit`, no matcher, `timeout` 5,
+command:
 
-   `code_review_suggest.sh`: event `UserPromptSubmit`, no matcher,
-   `timeout` 5, command:
+```text
+test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "<HOME>/.claude/hooks/code_review_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-core hooks/code_review_suggest.sh
+```
 
-   ```text
-   test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "<HOME>/.claude/hooks/code_review_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-core hooks/code_review_suggest.sh
-   ```
+```bash
+EVENT=UserPromptSubmit MATCHER= TIMEOUT=5
+COMMAND='test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '\''# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1'\'' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "'"$HOME"'/.claude/hooks/code_review_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-core hooks/code_review_suggest.sh'
+```
 
-   ```bash
-   EVENT=UserPromptSubmit MATCHER= TIMEOUT=5
-   COMMAND='test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '\''# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1'\'' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "'"$HOME"'/.claude/hooks/code_review_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-core hooks/code_review_suggest.sh'
-   ```
+`formation_suggest.sh`: event `UserPromptSubmit`, no matcher, `timeout` 3,
+command:
 
-   `formation_suggest.sh`: event `UserPromptSubmit`, no matcher, `timeout` 3,
-   command:
+```text
+test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "<HOME>/.claude/hooks/formation_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-formation hooks/formation_suggest.sh
+```
 
-   ```text
-   test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "<HOME>/.claude/hooks/formation_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-formation hooks/formation_suggest.sh
-   ```
+```bash
+EVENT=UserPromptSubmit MATCHER= TIMEOUT=3
+COMMAND='test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '\''# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1'\'' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "'"$HOME"'/.claude/hooks/formation_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-formation hooks/formation_suggest.sh'
+```
 
-   ```bash
-   EVENT=UserPromptSubmit MATCHER= TIMEOUT=3
-   COMMAND='test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '\''# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1'\'' "${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "'"$HOME"'/.claude/hooks/formation_suggest.sh"; exec "${HOME}/.local/bin/harness-hook" harness-formation hooks/formation_suggest.sh'
-   ```
-
-   The script must print `equal to what sync wrote: 1` for each. A personal
-   entry with the same command but another `timeout` or a `statusMessage` is
-   kept. If the count is 0 or more than 1, nothing is changed: inspect the
-   entries by hand, or leave them.
-
-3. Run the drift check after each removal. The `UNRESOLVED (unparsed command)`
-   count for `UserPromptSubmit` drops by one each time. With no other
-   leftover, it ends at `IN SYNC`. On any doubt, copy the backup back.
+The removal script must print `equal to what sync wrote: 1`. A personal entry
+with the same command but another `timeout` or a `statusMessage` is kept. If
+the count is 0 or more than 1, nothing is changed: inspect the entries by
+hand, or leave them. In the drift comparison (step 6), the
+`[UserPromptSubmit]` count under `UNRESOLVED (unparsed command)` drops by one
+and nothing else changes.
 
 ## Kimi (code_review_suggest.sh only)
 
-The entry in the generated block is event `UserPromptSubmit`, no matcher,
-`timeout` 5, command
-`export HARNESS_CHASSIS=kimi; bash $REPO/plugins/harness-core/hooks/code_review_suggest.sh`
-(with `$REPO` expanded). The Stage 2 pull request removes its overlay row from
-`plugins/cross_cli_hooks.json`. The installer then rewrites only its own
-block and keeps the rest of the file:
+The Kimi entry sits in the block that `install-kimi-hooks.sh` generated,
+between `# >>> harness-kimi hooks (generated by install-kimi-hooks.sh — do not edit) >>>`
+and `# <<< harness-kimi hooks <<<`. The generator writes it as this section
+(with `$REPO` expanded to the canonical checkout, which is what the installer
+writes):
 
-```bash
-cp -p ~/.kimi-code/config.toml ~/sanada_backup_persistent/kimi_config_$(date +%Y%m%d_%H%M%S).toml
-bash "$REPO/install-kimi-hooks.sh"
-bash "$REPO/scripts/check_cross_cli_hooks.sh" --live
+```text
+[[hooks]]
+event = 'UserPromptSubmit'
+command = 'export HARNESS_CHASSIS=kimi; bash $REPO/plugins/harness-core/hooks/code_review_suggest.sh'
+timeout = 5
+
 ```
 
-The block no longer contains `code_review_suggest.sh`, and the check exits 0.
+1. Stop other writers: close every Kimi session on this host, and do not run
+   `install-kimi-hooks.sh` until you are done.
+2. Back up the file Kimi reads, with step 2 of the Claude procedure and
+   `TARGET` set first:
+
+   ```bash
+   TARGET=${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml
+   ```
+
+   Then run that step's block. It prints `backup ok`.
+3. Remove the section. The script refuses, and changes nothing, unless all of
+   this holds:
+   - the file still has the backed-up hash;
+   - it has exactly one begin and one end marker, in that order;
+   - the section above occurs exactly once in the block;
+   - the block without that section is byte for byte the block the generator
+     writes for the Stage 2 overlay in `$REPO`.
+
+   For the last check, the script imports the generator's pure functions
+   (`entries` and `render_block` from `scripts/lib/render_kimi_hooks.py`) and
+   compares. It does not run `render_kimi_hooks.py`, its `merge` or `check`
+   commands, or the installer, and it prints a diff when the blocks differ.
+   Everything outside the markers stays byte for byte. The script checks this
+   again against the backup after the write.
+
+   ```bash
+   python3 - "$bk" "$REPO" <<'EOF'
+   import difflib, hashlib, os, sys, tempfile
+   from pathlib import Path
+   bk, repo = sys.argv[1], sys.argv[2]
+   sys.path.insert(0, f"{repo}/scripts/lib")
+   import render_kimi_hooks as gen
+   path = open(f"{bk}/path").read().strip()
+   recorded = open(f"{bk}/sha256").read().strip()
+   def digest():
+       return hashlib.sha256(open(path, "rb").read()).hexdigest()
+   if digest() != recorded:
+       sys.exit("the file changed since the backup; nothing changed")
+   text = open(path, "rb").read().decode("utf-8")
+   begin, end = gen.MARK_BEGIN + "\n", gen.MARK_END + "\n"
+   if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+       sys.exit("not exactly one generated block; nothing changed")
+   start, stop = text.index(begin) + len(begin), text.index(end)
+   block = text[start:stop]
+   section = ("[[hooks]]\nevent = 'UserPromptSubmit'\n"
+              f"command = 'export HARNESS_CHASSIS=kimi; bash {repo}/plugins/harness-core/hooks/code_review_suggest.sh'\n"
+              "timeout = 5\n\n")
+   print(f"sections equal to the generated entry: {block.count(section)}")
+   if block.count(section) != 1:
+       sys.exit("not exactly one generated entry; nothing changed")
+   expected = gen.render_block(gen.entries(Path(repo, "plugins/cross_cli_hooks.json"), Path(repo)))
+   expected = expected[len(begin):len(expected) - len(end)]
+   remaining = block.replace(section, "", 1)
+   if remaining != expected:
+       sys.stdout.writelines(difflib.unified_diff(expected.splitlines(True), remaining.splitlines(True), "generator", "live"))
+       sys.exit("the block differs from what the generator writes; nothing changed")
+   new = text[:start] + remaining + text[stop:]
+   data = new.encode("utf-8")
+   fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+   try:
+       with os.fdopen(fd, "wb") as f:
+           f.write(data)
+       os.chmod(tmp, os.stat(path).st_mode & 0o777)
+       if digest() != recorded:
+           sys.exit("the file changed during the edit; nothing changed")
+       os.replace(tmp, path)
+   finally:
+       if os.path.exists(tmp):
+           os.unlink(tmp)
+   original = open(f"{bk}/original", "rb").read().decode("utf-8")
+   assert new[:start] == original[:start] and new[len(new) - len(text) + stop:] == original[stop:]
+   open(f"{bk}/sha256.after", "w").write(hashlib.sha256(data).hexdigest() + "\n")
+   print("removed 1; outside the block unchanged")
+   EOF
+   ```
+
+4. Check that only that section went away, and that the rest of the CLI
+   wiring did not change:
+
+   ```bash
+   diff "$bk/original" "$FILE"
+   ```
+
+   The diff shows exactly the four lines and the blank line above as removed.
+   On any doubt, restore with step 7 of the Claude procedure (same `$bk`).
+
+The next run of `install-kimi-hooks.sh`, after the Stage 2 overlay change,
+writes the same block. It is not part of this runbook.
 
 ## Codex
 
 Codex runs the `hooks/hooks.json` of the cached generation of each enabled
-plugin, so the entries leave with the generation built from the new manifests.
-The launcher keeps the cached copy while a plugin's manifest version is
-unchanged. The Stage 2 pull request must therefore bump the version in
+plugin. Nothing in `~/.codex` is edited by hand, neither the cache nor the
+trust state in `~/.codex/config.toml`. The entries leave when Codex uses the
+generation built from the Stage 2 manifests. The launcher keeps the cached
+copy while a plugin's manifest version is unchanged, so the Stage 2 pull
+request must also bump the version in
 `plugins/harness-core/.codex-plugin/plugin.json` and
-`plugins/harness-formation/.codex-plugin/plugin.json`. Then, per
-[`codex_plugins.md#update`](codex_plugins.md#update):
-
-```bash
-git -C "$REPO" pull --ff-only
-CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe
-```
-
-Start a new Codex thread and check `/hooks`: neither hook is listed under
-UserPromptSubmit. Do not edit the cache or `~/.codex/config.toml` by hand.
+`plugins/harness-formation/.codex-plugin/plugin.json`. The new generation is
+then published by the normal Codex update in
+[`codex_plugins.md#update`](codex_plugins.md#update), which is not part of
+this runbook. Afterwards, start a new Codex thread and check `/hooks`:
+neither hook is listed under UserPromptSubmit. Threads started earlier keep
+their generation, and the hooks in it, until they end.
 
 ## Afterwards
 
 The hook files stay in `~/.claude/hooks/` and in older Codex generations,
-where nothing runs them. Note the host and date of each removal on the
-Stage 2 issue, so that the two-week observation in the plan starts from it.
+where nothing current runs them. Note the host and date of each removal on
+the Stage 2 issue, so that the two-week observation in the plan starts from
+it.

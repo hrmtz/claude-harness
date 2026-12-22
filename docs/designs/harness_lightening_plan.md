@@ -1,7 +1,7 @@
 # Harness lightening plan
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
-Status: plan only, revision 5. Nothing here is implemented.
+Status: plan, revision 6. Only Stage 1 (option 2) is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:
@@ -27,6 +27,14 @@ identifies a registration by event, matcher and command with its count; the
 deployment record is saved and restored with the settings; and the `grep`
 target is stated for a named sample.
 
+Revision 6 (2026-12-23) records that Stage 1 took option 2 after
+[PR #482](https://github.com/hrmtz/claude-harness/pull/482) was closed
+unmerged. The sync tool is not repaired to remove what a manifest removes.
+It now leaves untouched every entry not identical to one it writes
+([#496](https://github.com/hrmtz/claude-harness/issues/496)), and a dropped
+hook is removed by hand. Earlier revisions' references to a repaired sync are
+superseded by that.
+
 ## 1. Summary
 
 On chichibu one successful Bash tool call starts 19 harness hooks, which
@@ -39,8 +47,9 @@ times, so it sets the wait almost alone.
 
 The plan, in order:
 
-1. Repair `sync_hooks_to_live.py` so that removing a hook from a manifest
-   removes it from the live settings, and prove the round trip.
+1. Make `sync_hooks_to_live.py` touch only entries identical to one it
+   writes ([#496](https://github.com/hrmtz/claude-harness/issues/496)), and remove a hook a manifest dropped from the live
+   settings by hand (Stage 1, option 2).
 2. Unregister advisory hooks that only inject a hint.
 3. Make `bash_command_guard.sh` test its patterns in one pass.
 4. Trim always-injected text.
@@ -202,11 +211,11 @@ alone would leave old wiring or a changed guard on the other CLIs.
   does not close the issue, and the hook tables in this plan do not replace
   the measurement.
 
-### Stage 1 — Make sync remove what a manifest removes
+### Stage 1 — Sync leaves what it does not write; dropped hooks are removed by hand
 
-**Status (2026-12-23): not done this way. Option 2 was taken: sync keeps not
-removing registrations, and a hook dropped from a manifest is removed from the
-live settings by hand.** PR #482 implemented the design below and then a
+**Status (2026-12-23): not done this way. Option 2 was taken: sync never
+removes a registration a manifest dropped, and such a hook is removed from the
+live settings by hand.** [PR #482](https://github.com/hrmtz/claude-harness/pull/482) implemented the design below and then a
 narrowed form (removal only of a hard-coded list holding the two Stage 2
 triples). Every one of its five codex review rounds ended in BLOCK, and each
 fix added machinery (a deployment record, `--previous`, staged writes and
@@ -216,12 +225,28 @@ the stage needs: stopping before any write on a doubtful input, and keeping
 personal registrations and the protections (credential scrubbers, bash guard,
 branch policy, sanada) registered. Under the owner's stop rule the PR was
 closed unmerged. Automatic removal is not worth that risk for the two entries
-Stage 2 removes. The manual procedure is in
-[`../hook_wiring_drift.md#removing-a-hook-from-the-live-settings`](../hook_wiring_drift.md#removing-a-hook-from-the-live-settings)
-and the per-CLI steps for Stage 2 are in
-[`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md).
-Findings left from the review (#492) apply only if automatic removal is
-attempted again. The text below is the original design, kept for reference.
+Stage 2 removes.
+
+What Stage 1 changes instead:
+
+- [#496](https://github.com/hrmtz/claude-harness/issues/496): sync on dev also removed personal entries that only shared a path
+  or a command with a declared hook. Sync now treats an entry as its own
+  only when it is identical, in every field and in its block's `matcher`, to
+  an entry it writes now. It rewrites those entries and keeps every other
+  entry untouched; a resulting duplicate is reported as drift.
+- The manual procedure is in
+  [`../hook_wiring_drift.md#removing-a-hook-from-the-live-settings`](../hook_wiring_drift.md#removing-a-hook-from-the-live-settings).
+  The per-CLI steps for Stage 2 are in
+  [`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md).
+  Neither runs sync or an installer.
+
+[#492](https://github.com/hrmtz/claude-harness/issues/492) holds the findings left from [PR #482](https://github.com/hrmtz/claude-harness/pull/482). Most of them concern automatic
+removal and apply only if it is attempted again. Item 13 does not: the
+dry-run syntax gate's `py_compile` writes `.pyc` files into the primary
+checkout on dev today, with or without removal.
+
+Below the status paragraph is the original design, kept for reference; it was
+not implemented. The checks that follow it do not apply.
 
 `build_settings` in `scripts/sync_hooks_to_live.py` (lines 231–274) treats a
 live command as the harness's own only if it equals a current manifest command
@@ -328,7 +353,7 @@ Codex manifest 9.
 
 Unregistering alone can break a test, not only deleting the file:
 `admission_reminder.sh` unregistered with its file kept fails
-`test_cross_cli_canonical_root.py` at lines 233, 263–264 and 384. Stage 1's
+`test_cross_cli_canonical_root.py` (lines 233, 263–264 and 384 at plan time). Stage 1's
 fixture hook was to remove that coupling; with option 2 it was not merged, so
 unregistering `admission_reminder.sh` needs that test change first (the two
 "Delete" hooks do not). When a hook file
@@ -351,7 +376,9 @@ is deleted, its own tests go with it; besides the right-hand column these are
      follow-up; neither is tested as a deny.
   4. On each host, the live entries are removed with
      [`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md),
-     and the drift check and `check_cross_cli_hooks.sh --live` pass afterwards.
+     and each step's before/after comparison (the drift result for Claude,
+     the file diff for Kimi) shows only the removed entry. The drift check
+     need not pass: a personal copy kept on purpose still counts.
   5. CI passes with the tests listed above moved or removed.
   6. Two weeks after the live deploy, the owner confirms that nothing was
      missed. Issue #3 closes on this observation, not on the merge.
