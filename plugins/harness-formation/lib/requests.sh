@@ -19,11 +19,19 @@ request_init() {
   touch "$FORMATION_REQUEST_LOG" "$FORMATION_REQUEST_LOCK"
 }
 
-# Reduce the append-only event log to one validated current snapshot per
-# request. All readers and transitions go through this single schema gate so a
-# future field change cannot make ASK creation and ACK authorization disagree.
-_request_snapshot_unlocked() {
-  jq -Rrcs '
+# End a line that a dead writer left torn, so the next JSONL row stays separate.
+# Call under the file's writer lock, before appending.
+formation_jsonl_end_line() {
+  [[ -s "$1" ]] || return 0
+  local newlines
+  # Count newlines: $(...) would drop a final NUL and take the row for complete.
+  newlines="$(set -o pipefail; tail -c 1 -- "$1" | wc -l)" || return 1
+  (( newlines == 1 )) || printf '\n' >>"$1"
+}
+
+# Every reader, transition and compaction goes through this single schema gate so
+# a future field change cannot make ASK creation and ACK authorization disagree.
+FORMATION_REQUEST_EVENT_JQ='
     def valid_request_event:
       ((.request_id? | type) == "string")
       and ((.event? | type) == "string")
@@ -33,9 +41,24 @@ _request_snapshot_unlocked() {
       and ((.parent_id? | type) == "string")
       and ((.question? | type) == "string")
       and ((.next_state? | type) == "string");
+'
+
+# Reduce the append-only event log to one validated current snapshot per request.
+_request_snapshot_unlocked() {
+  jq -Rrcs "$FORMATION_REQUEST_EVENT_JQ"'
     reduce (split("\n")[] | fromjson? | select(valid_request_event)) as $event
       ({}; .[$event.request_id] = $event)
     | [.[]] | sort_by(.created_at // .ts // "")
+  ' "$FORMATION_REQUEST_LOG"
+}
+
+# The 0-based line of each event in that snapshot, in first-seen request order.
+_request_latest_lines_unlocked() {
+  jq -Rrcs "$FORMATION_REQUEST_EVENT_JQ"'
+    reduce (split("\n") | to_entries[] | .key as $line | .value | fromjson?
+            | select(valid_request_event) | {id: .request_id, line: $line}) as $row
+      ({}; .[$row.id] = $row.line)
+    | .[]
   ' "$FORMATION_REQUEST_LOG"
 }
 
@@ -129,6 +152,8 @@ request_create() {
       [[ -n "$event" ]] && formation_jsonl_end_line "$FORMATION_REQUEST_LOG" &&
         printf '%s\n' "$event" >>"$FORMATION_REQUEST_LOG" || return 1
     else
+      # A writer that died mid-append must not swallow this row.
+      formation_jsonl_end_line "$FORMATION_REQUEST_LOG" || return 1
       printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
     fi
     jq -cn --arg id "$request_id" '{request_id:$id,created:true}' || {
@@ -168,7 +193,119 @@ request_transition() {
         .event=$action | .actor=$actor | .summary=$summary | .state=$state
         | .closed=true | .updated_at=$ts
       ')"
+    formation_jsonl_end_line "$FORMATION_REQUEST_LOG" || return 1
     printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
     printf '%s\n' "$event" | jq -c '. + {_transitioned:true}'
+  ) 202>"$FORMATION_REQUEST_LOCK"
+}
+
+# Retention for this store (#176), separate from mailbox-retention: every
+# request id is kept forever, open or closed, reduced to its latest valid event.
+# Closed snapshots keep repeated ACK/resolve and remote msg_id retries idempotent.
+# Superseded and malformed rows survive only in the archive, which is never pruned.
+# Runs only from `formation requests-compact`.
+request_compact() {
+  local dry_run="${1:-0}"
+  if [[ ! -e "$FORMATION_REQUEST_LOG" && ! -L "$FORMATION_REQUEST_LOG" ]]; then
+    echo "requests-compact: no request log at $FORMATION_REQUEST_LOG; nothing to do"
+    return 0
+  fi
+  # Renaming over a symlink would detach the real store.
+  if [[ -L "$FORMATION_REQUEST_LOG" || ! -f "$FORMATION_REQUEST_LOG" ]]; then
+    echo "requests-compact: $FORMATION_REQUEST_LOG is not a regular file; nothing was changed" >&2
+    return 2
+  fi
+  (
+    set -o pipefail
+    local lines count
+    h_flock -x 202 10 || {
+      echo "requests-compact: request store is busy; nothing was changed" >&2
+      return 1
+    }
+    # Capture the whole reduction first: a failed jq must never reach the rename.
+    # jq only picks lines. jq 1.7 -R can damage a multibyte character in a long
+    # row, so the kept rows are copied from the log byte for byte.
+    lines="$(_request_latest_lines_unlocked)" &&
+      count="$(printf '%s' "${lines:+$lines$'\n'}" | wc -l | tr -d ' ')" || {
+      echo "requests-compact: cannot read the request log; nothing was changed" >&2
+      return 2
+    }
+    # The exclusive lock makes the fixed <log>.compact.tmp safe; a leftover of a
+    # killed run is overwritten. The child inherits fd 202, so the lock outlives a
+    # killed shell until the rename is done.
+    printf '%s' "${lines:+$lines$'\n'}" | python3 -I -c '
+import datetime, gzip, json, os, shutil, sys, tempfile
+
+log, count, dry_run = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "1"
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def write_durably(path, data):
+    with open(path, "wb") as out:
+        shutil.copymode(log, path)
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+
+try:
+    picked = sys.stdin.read()
+    if picked.count("\n") != count:
+        sys.exit("requests-compact: truncated selection; nothing was changed")
+    with open(log, "rb") as src:
+        original = src.read()
+    rows = original.split(b"\n")
+    # jq accepts invalid UTF-8 as U+FFFD, and no writer produces it. Such a corrupt
+    # row must not displace the last sound event of its request.
+    kept = []
+    for line in map(int, picked.split()):
+        try:
+            kept.append(json.loads(rows[line].decode("utf-8")))
+        except UnicodeDecodeError:
+            sys.exit(f"requests-compact: line {line + 1} is not valid UTF-8; nothing was changed")
+    if len({event["request_id"] for event in kept}) != count:
+        sys.exit("requests-compact: inconsistent selection; nothing was changed")
+    compacted = b"".join(rows[int(line)] + b"\n" for line in picked.split())
+    events = sum(1 for row in rows if row.strip())
+    if events and not count:
+        sys.exit("requests-compact: no valid event in the request log; nothing was changed")
+    summary = (f"{events} rows -> {count} (latest event per request), "
+               f"{len(original)} -> {len(compacted)} bytes")
+    if events == count:
+        print(f"requests-compact: {events} rows, already compact; nothing to do")
+        sys.exit(0)
+    if dry_run:
+        print(f"requests-compact: dry run: {summary}; nothing was changed")
+        sys.exit(0)
+
+    store = os.path.dirname(os.path.abspath(log))
+    archive_dir = os.path.join(store, "archive")
+    os.makedirs(archive_dir, mode=0o700, exist_ok=True)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    # Logs in one directory share the archive but not the lock: use unique names.
+    name = os.path.splitext(os.path.basename(log))[0]
+    fd, archive_tmp = tempfile.mkstemp(".jsonl.gz.tmp", f"{name}_precompact_{stamp}_", archive_dir)
+    os.close(fd)
+    archive = archive_tmp[:-len(".tmp")]
+    write_durably(archive_tmp, gzip.compress(original))
+    with gzip.open(archive_tmp, "rb") as check:
+        if check.read() != original:
+            sys.exit("requests-compact: archive verification failed; nothing was changed")
+    os.rename(archive_tmp, archive)
+    fsync_dir(archive_dir)
+    fsync_dir(store)
+
+    log_tmp = log + ".compact.tmp"
+    write_durably(log_tmp, compacted)
+    os.replace(log_tmp, log)
+    fsync_dir(store)
+    print(f"requests-compact: {summary}; archive: {archive}")
+except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+    sys.exit(f"requests-compact: failed: {exc}")
+' "$FORMATION_REQUEST_LOG" "$count" "$dry_run"
   ) 202>"$FORMATION_REQUEST_LOCK"
 }

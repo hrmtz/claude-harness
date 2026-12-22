@@ -709,6 +709,8 @@ Parent (lead) commands:
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
+  formation requests-compact [--dry-run]  Keep only the latest event of every ASK, open or
+                                          closed; archives the full log first
   formation pick-reviewer [--author claude|claude@<label>|codex|kimi|grok|agy] [--count N] [--json]
                                           Pick another family by live quota, one provider per line.
                                           claude@<label> means --cli claude --account <label>.
@@ -3361,6 +3363,14 @@ cmd_resolve() {
   cmd_request_transition resolve "$@"
 }
 
+cmd_requests_compact() {
+  case "$#:${1:-}" in
+    0:) request_compact 0 ;;
+    1:--dry-run) request_compact 1 ;;
+    *) echo "usage: formation requests-compact [--dry-run]" >&2; return 2 ;;
+  esac
+}
+
 # Only dispatch when executed directly; allow `source`-ing for unit tests
 # (tests exercise pure helpers like resolve_bypass_default / is_credential_like
 # without spawning tmux panes).
@@ -3386,6 +3396,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     ask)    cmd_ask    "$@" ;;
     ack)    cmd_ack    "$@" ;;
     resolve) cmd_resolve "$@" ;;
+    requests-compact) cmd_requests_compact "$@" ;;
     pick-reviewer) cmd_pick_reviewer "$@" ;;
     review-request) cmd_review_request "$@" ;;
     verdict) cmd_verdict "$@" ;;
