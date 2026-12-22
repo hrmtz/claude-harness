@@ -3126,8 +3126,7 @@ cmd_inbox() {
   local pane_id pane_alias=""
   pane_id="$(mailbox_resolve_caller_pane || true)"
   [[ -n "$pane_id" ]] && pane_alias="pane-${pane_id#%}"
-  local unread read_through unresolved unacked
-  unacked="$(render_unacked_done "$self")" || unacked='!! DONE state unavailable'
+  local unread read_through unresolved unacked done_row done_lost=0
   unresolved="$(request_unresolved "" "$self" || true)"
   if [[ "$history" == "1" ]]; then
     unread="$(jq -Rrc --arg self "$self" --arg pane "$pane_alias" '
@@ -3136,7 +3135,13 @@ cmd_inbox() {
     ' "$MAILBOX_LOG" 2>/dev/null | tail -n 50 || true)"
   else
     unread="$(mailbox_read "$self" "$pane_alias")"
+    # Normally a no-op: the sender already opened these. It repairs a sender
+    # that could not write the request log, so no DONE is read without a record.
+    while IFS= read -r done_row; do
+      request_open_done "$done_row" || done_lost=1
+    done < <([[ -z "$unread" ]] || jq -c 'select(.kind? == "done")' <<<"$unread")
   fi
+  unacked="$(render_unacked_done "$self")" || unacked='!! DONE state unavailable'
   if [[ -n "$unresolved" ]]; then
     echo "== UNRESOLVED ASK (semantic state; use formation ack/resolve) =="
     printf '%s\n' "$unresolved" | jq -r '
@@ -3165,6 +3170,10 @@ cmd_inbox() {
   read_through="$(printf '%s\n' "$unread" | jq -s 'map(.seq) | max // 0')"
   [[ "$history" == "1" ]] && echo "== MAILBOX HISTORY (last 50 addressed rows) =="
   echo "$unread" | jq -r "$MAILBOX_RENDER_JQ"
+  if [[ "$done_lost" == 1 ]]; then
+    echo "formation: inbox left unread: a DONE could not be recorded in $FORMATION_REQUEST_LOG. Run formation inbox again." >&2
+    return 1
+  fi
   if [[ "$history" != "1" ]]; then
     mailbox_mark_read "$self" "$read_through" "$pane_alias"
     clear_mailbox_badge_through "$read_through" "$self" "$pane_alias" "$pane_id"
@@ -3231,14 +3240,15 @@ cmd_reap() {
   fi
   registry_remove "$worker_id"
   rm -f "$MAILBOX_CURSOR_DIR/$worker_id.txt"
-  # A parent that reaps its worker has finished with it. Anyone else's reap
-  # leaves the DONE pending for the parent.
+  # A parent that reaps its worker has finished with it. Anyone else's reap, or
+  # an earlier session under the same name, leaves the DONE pending.
   local self done_id
   self="$(self_id)"
   while IFS= read -r done_id; do
     request_transition "$done_id" ack-done "$self" "reaped by parent" >/dev/null &&
       echo "acked $done_id (reaped by parent)"
-  done < <(request_unacked_done "$self" "$worker_id" | jq -r '.request_id')
+  done < <(request_unacked_done "$self" "$worker_id" |
+    jq -r --arg sid "$(jq -r '.session_id // ""' <<<"$row")" 'select(.session_id == $sid) | .request_id')
   echo "reaped $worker_id"
 }
 
@@ -3280,11 +3290,12 @@ cmd_done() {
   local to="$FORMATION_PARENT"
   local msg="[DONE] $text"
   local seq signal_rc=0
-  seq="$(mailbox_append "$from" "$to" "$msg")"
+  seq="$(mailbox_append "$from" "$to" "$msg" "" 0 "" "done")"
   # Before the signal, so a parent it wakes already sees the DONE as pending.
-  # A failure here must not fail the send: a resend would duplicate the row.
-  request_open_done "$from" "$to" "$seq" "$msg" ||
-    echo "warn: DONE seq=$seq is durable but its pending state was not recorded; do not resend" >&2
+  # A failure must not fail the send, since a resend would duplicate the row.
+  # The parent's inbox opens it instead, before moving its cursor.
+  request_open_done "$(mailbox_done_row "$seq" "$from")" ||
+    echo "warn: DONE seq=$seq is durable; its pending state will be recorded when the parent reads it. Do not resend" >&2
   mailbox_signal_durable_row "$to" "${FORMATION_PARENT_PANE:-}" "$seq" "$from" \
     "$FORMATION_DIR" >&2 || signal_rc=$?
   update_own_status "✅ $text"

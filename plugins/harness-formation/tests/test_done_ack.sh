@@ -59,7 +59,7 @@ registry_init
 mailbox_init
 for name in worker-a worker-b; do
   pane="$(tmux new-window -d -P -F '#{pane_id}' \
-    -e "FORMATION_SELF=$name" -e FORMATION_PARENT=lead -e "FORMATION_PARENT_PANE=$lead" \
+    -e "FORMATION_SELF=$name" -e "FORMATION_SESSION_ID=sid-$name" -e FORMATION_PARENT=lead -e "FORMATION_PARENT_PANE=$lead" \
     "bash '$FIXTURE/agent.sh' $name")"
   tmux set-option -p -t "$pane" @formation_identity_locked "$name"
   tmux set-option -p -t "$pane" @formation_parent_id lead
@@ -117,9 +117,38 @@ if has lead.out "$id"; then exit 1; fi
 has lead.out "$other"
 
 # Opening the same row again (a remote retry) cannot reopen a closed DONE.
-request_open_done worker-a lead 1 '[DONE] secret-looking summary text'
+row="$(mailbox_done_row 1 worker-a)"
+request_open_done "$row"
 [[ "$(wc -l <"$FORMATION_REQUEST_LOG")" == "$events" ]]
 [[ -z "$(request_unresolved)" ]]
+# The same seq, sender and text for another parent or session is another DONE.
+request_open_done "$(jq -c '.to = "lead-z"' <<<"$row")"
+request_open_done "$(jq -c '.session_id = "sid-old" | .from = "worker-b"' <<<"$row")"
+[[ "$(request_unacked_done | wc -l)" == 3 ]]
+old="$(request_unacked_done lead worker-b | jq -r 'select(.session_id == "sid-old") | .request_id')"
+
+# A torn last line cannot swallow an ack, and a failed write is not an ack.
+printf '{' >>"$FORMATION_REQUEST_LOG"
+z="$(request_unacked_done lead-z | jq -r .request_id)"
+request_transition "$z" ack-done lead-z test | jq -e ._transitioned >/dev/null
+[[ -z "$(request_unacked_done lead-z)" ]]
+chmod 400 "$FORMATION_REQUEST_LOG"
+run lead 1 "\"\$BIN\" ack-done $other"
+if has lead.out 'changed='; then exit 1; fi
+
+# The sender could not record its DONE: the parent's inbox must not consume it.
+run worker-a 0 '"$BIN" done "log was read-only"'
+has worker-a.out 'Do not resend'
+cursor="$(cat "$MAILBOX_CURSOR_DIR/lead.txt")"
+run lead 1 '"$BIN" inbox'
+has lead.out 'log was read-only'
+[[ "$(cat "$MAILBOX_CURSOR_DIR/lead.txt")" == "$cursor" ]]
+chmod 600 "$FORMATION_REQUEST_LOG"
+run lead 0 '"$BIN" inbox'
+[[ "$(cat "$MAILBOX_CURSOR_DIR/lead.txt")" -gt "$cursor" ]]
+healed="$(request_unacked_done lead worker-a | jq -r .request_id)"
+run lead 0 "\"\$BIN\" inbox; \"\$BIN\" ack-done $healed"
+has lead.out "id=$healed "
 
 # A pane that dies without a reap reaches the stream once, and status marks it.
 stop_follow
@@ -139,7 +168,8 @@ if grep -Eq '^worker-a .*PANE CLOSED' "$FIXTURE/lead.out"; then exit 1; fi
 # The parent's reap is a completion transition and names what it closed.
 run lead 0 '"$BIN" reap worker-b'
 has lead.out "acked $other (reaped by parent)"
-run lead 0 '"$BIN" inbox'
+if has lead.out "$old"; then exit 1; fi
+run lead 0 "\"\$BIN\" ack-done $old; \"\$BIN\" inbox"
 has lead.out '(empty)'
 stop_follow
 echo 'PASS: test_done_ack'

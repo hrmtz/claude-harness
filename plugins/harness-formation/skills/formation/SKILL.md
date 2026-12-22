@@ -589,7 +589,9 @@ cursor and clears the badge, but the DONE stays listed as
 `formation status` until its parent runs `formation ack-done <done-id>`.
 Acknowledge it after you have acted on the completion. Newer mail never clears
 it, repeats change nothing, and the worker gets no message. Reaping a worker as
-its parent also closes that worker's DONEs and prints their ids.
+its parent also closes the DONEs of that worker session and prints their ids.
+If a DONE cannot be recorded, `formation inbox` prints the mail, exits 1 and
+leaves it unread.
 
 `[PANE CLOSED]` in `formation status` marks a registry row whose pane is gone
 without a reap. The text after it is the last report, not a current state.
@@ -616,20 +618,21 @@ lease_state() {
     $ARGS.positional as $writers
     | [inputs | fromjson? | objects | select(.body | type == "string")
        | . + {w: (.body | split("\n")[0] | split(" "))} | select(.w[1] == $id)] as $rows
-    | [$rows[] | select(.w[0] == "ACK" and .to == $req) | .from] as $acks
-    | if ($writers | length) == 0 then "UNKNOWN"
-      elif any($rows[]; .w[0] == "RELEASE" and .from == $req) then "RELEASED"
+    | def sent($word): [$rows[] | select(.w[0] == $word and .from == $req) | .to];
+      [$rows[] | select(.w[0] == "ACK" and .to == $req) | .from] as $acks
+    | if ($writers | length) == 0 or ($writers - sent("LEASE")) != [] then "UNKNOWN"
+      elif ($writers - sent("RELEASE")) == [] then "RELEASED"
       elif ($writers - $acks) == [] then "ACKED"
-      elif any($rows[]; .w[0] == "LEASE" and .from == $req) then "ACK_WAIT"
-      else "UNKNOWN" end
+      else "ACK_WAIT" end
   ' "$log" --args "$@" 2>/dev/null)" || state=UNKNOWN
   echo "$state"
 }
 ```
 <!-- lease-state:end -->
 
-`UNKNOWN` means the monitor cannot read the mailbox or finds no request row
-(retention trims old rows). Report `UNKNOWN` as is, never as `ACK_WAIT`.
+Send `LEASE` and `RELEASE` to every writer. `UNKNOWN` means the monitor cannot
+read the mailbox or does not find a request row for each writer (retention trims
+old rows). Report `UNKNOWN` as is, never as `ACK_WAIT`.
 An ACKED claim only lets its holder edit those files. It is not a review
 verdict (`formation verdict`) and not permission to merge or publish.
 

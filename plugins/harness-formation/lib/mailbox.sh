@@ -66,7 +66,7 @@ mailbox_append() {
   # session_id: 4th arg > env FORMATION_SESSION_ID > empty.
   # Lets readers distinguish same-codename agents across sessions.
   local session_id="${4:-${FORMATION_SESSION_ID:-}}"
-  local force="${5:-0}" msg_id="${6:-}"
+  local force="${5:-0}" msg_id="${6:-}" kind="${7:-}"
   mailbox_init || return 1
   if [[ "$force" != "1" ]] &&
      declare -f is_credential_like >/dev/null &&
@@ -122,17 +122,25 @@ mailbox_append() {
     seq=$((seq + 1))
     line=$(jq -cn --arg seq "$seq" --arg ts "$ts" --arg from "$from" \
                  --arg to "$to" --arg body "$body" --arg sid "$session_id" \
-                 --arg note "${MAILBOX_IDENTITY_NOTE:-}" --arg msg_id "$msg_id" \
+                 --arg note "${MAILBOX_IDENTITY_NOTE:-}" --arg msg_id "$msg_id" --arg kind "$kind" \
                  '{seq: ($seq|tonumber), ts: $ts, from: $from, to: $to, body: $body,
                    session_id: (if $sid == "" then null else $sid end)}
                   + (if $note == "" then {} else {identity_note: $note} end)
-                  + (if $msg_id == "" then {} else {msg_id: $msg_id} end)') || exit 1
+                  + (if $msg_id == "" then {} else {msg_id: $msg_id} end)
+                  + (if $kind == "" then {} else {kind: $kind} end)') || exit 1
     printf '%s\n' "$line" >> "$MAILBOX_LOG" || exit "$write_error"
     state_tmp="${MAILBOX_SEQ_STATE}.$$"
     printf '%s\n' "$seq" > "$state_tmp" || exit "$write_error"
     mv "$state_tmp" "$MAILBOX_SEQ_STATE" || exit "$write_error"
     if [[ -n "$msg_id" ]]; then printf '%s 0\n' "$seq" || exit 75; else printf '%s\n' "$seq"; fi
   ) 200>"$MAILBOX_LOCK"
+}
+
+# The typed DONE row that the caller just appended, as one compact JSON line.
+mailbox_done_row() {
+  jq -Rc --argjson seq "$1" --arg from "$2" \
+    'fromjson? | objects | select(.seq == $seq and .from == $from and .kind == "done")' \
+    "$MAILBOX_LOG" | tail -n1
 }
 
 # A DONE from an earlier incarnation of the same worker cannot hide a dialog.

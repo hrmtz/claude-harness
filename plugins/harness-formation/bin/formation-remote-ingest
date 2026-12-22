@@ -234,7 +234,9 @@ if result="$(
     exec 203>>"$FORMATION_REQUEST_DIR/transport.lock" || exit 1
     h_flock -x 203 10 || exit 1
   fi
-  mailbox_append "$worker" "$parent" "$body" "$session" 0 "${fields[msg_id]}"
+  kind=""
+  [[ "$verb" != "done" ]] || kind="done"
+  mailbox_append "$worker" "$parent" "$body" "$session" 0 "${fields[msg_id]}" "$kind"
 )"; then
   read -r seq dup <<<"$result"
 else
@@ -250,9 +252,9 @@ else
 fi
 
 if [[ "$verb" == "done" ]]; then
-  # The row is durable. Refusing now would only make host 2 send it again.
-  request_open_done "$worker" "$parent" "$seq" "$body" ||
-    echo "formation: DONE seq=$seq is durable but its pending state was not recorded" >&2
+  # The row is durable. If this fails, the parent's inbox opens the DONE.
+  request_open_done "$(mailbox_done_row "$seq" "$worker")" ||
+    echo "formation: DONE seq=$seq is durable; its pending state will be recorded when the parent reads it" >&2
 fi
 
 signal=unavailable rc=0
