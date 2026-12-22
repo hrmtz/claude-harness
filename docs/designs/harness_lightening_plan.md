@@ -238,7 +238,8 @@ What Stage 1 changes instead:
   only when it is identical, in every field and in its block's attributes
   (the `matcher` key present or absent, as written), to
   an entry it writes now. It rewrites those entries and keeps every other
-  entry untouched; a resulting duplicate is reported as drift.
+  entry untouched. The drift check reports the kept copies and duplicates it
+  can identify; it does not compare every entry.
 - Removing a retired hook from the live settings is a manual step, taken
   after a backup. Its procedure, per CLI, ships with Stage 2
   ([#497](https://github.com/hrmtz/claude-harness/issues/497)); the review

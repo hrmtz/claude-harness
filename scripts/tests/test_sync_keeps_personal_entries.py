@@ -106,6 +106,33 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
                 self.run_sync()
                 self.assertEqual(self.settings.read_bytes(), first)
 
+    def test_json_types_are_part_of_identity(self) -> None:
+        # Python == holds for True/1 and False/0; the JSON entries still differ.
+        manifest = self.repo / "plugins/harness-core/hooks/hooks.json"
+        payload = json.loads(manifest.read_text())
+        block = next(b for b in payload["hooks"]["UserPromptSubmit"] if "matcher" not in b)
+        hook = block["hooks"][0]
+        for label, written, live in (
+            ("true vs 1", {"flag": True}, {"flag": 1}),
+            ("false vs 0", {"flag": False}, {"flag": 0}),
+            ("nested true vs 1", {"opts": {"a": [True]}}, {"opts": {"a": [1]}}),
+        ):
+            with self.subTest(types=label):
+                for key in ("flag", "opts"):
+                    hook.pop(key, None)
+                hook.update(written)
+                manifest.write_text(json.dumps(payload))
+                standard = self.sync({})["hooks"]
+                mine = next(dict(h, **live) for _, h in self.entries(standard, "UserPromptSubmit")
+                            if all(json.dumps(h.get(k)) == json.dumps(v) for k, v in written.items()))
+                personal = {"hooks": [mine]}
+                after = self.sync({**standard, "UserPromptSubmit": standard["UserPromptSubmit"] + [personal]})
+                self.assertEqual(json.dumps(after["hooks"]["UserPromptSubmit"]),
+                                 json.dumps(standard["UserPromptSubmit"] + [personal]))
+                first = self.settings.read_bytes()
+                self.run_sync()
+                self.assertEqual(self.settings.read_bytes(), first)
+
 
 if __name__ == "__main__":
     unittest.main()

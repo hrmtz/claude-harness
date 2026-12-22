@@ -274,12 +274,13 @@ def build_settings():
     for event, blocks in merged.items():
         # A live entry is ours only when it and its block's attributes (matcher key present
         # or absent, as written) are identical to what this sync writes; else kept (#496).
-        def attrs(block):
-            return {k: v for k, v in block.items() if k != "hooks"}
-        written = [(attrs(b), h) for b in blocks for h in b.get("hooks", [])]
+        # Canonical JSON, because Python equality conflates true/1 and false/0.
+        def identity(block, hook):
+            return json.dumps([{k: v for k, v in block.items() if k != "hooks"}, hook], sort_keys=True)
+        written = {identity(b, h) for b in blocks for h in b.get("hooks", [])}
         external = []
         for block in final.get(event, []):
-            kept = [h for h in block.get("hooks", []) if (attrs(block), h) not in written]
+            kept = [h for h in block.get("hooks", []) if identity(block, h) not in written]
             if kept:
                 external.append(dict(block, hooks=kept))
         final[event] = blocks + external

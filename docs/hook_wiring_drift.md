@@ -46,8 +46,9 @@ not identical to an entry it writes now: identical in every field, in a block
 with the same attributes (the `matcher` key present with the same value, or
 absent in both) ([#496](https://github.com/hrmtz/claude-harness/issues/496)).
 So the entry of a hook that a manifest no longer declares stays, and so do
-personal copies, entries for other clones and hand-written forms; the drift
-check reports them.
+personal copies, entries for other clones and hand-written forms. The drift
+check reports the leftovers, kept copies and duplicates it can identify; it
+does not compare every entry, so some kept entries are not reported.
 
 Removing a retired hook from the live settings is a manual step, taken after
 a backup. Its procedure ships with Stage 2 of
