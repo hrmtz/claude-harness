@@ -1,7 +1,7 @@
 # Harness lightening plan
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
-Status: plan only, revision 2. Nothing here is implemented.
+Status: plan only, revision 3. Nothing here is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). Section 6 lists each finding and what changed. The main changes:
@@ -9,6 +9,12 @@ the sync tool is repaired before any hook is unregistered; no guard that can
 deny is moved out of the global set; the two credential scrubbers are not
 merged; nothing with a live import or a pinned hash is deleted; the fallback
 hook copies stay; and the numbers are the reviewer's chichibu measurements.
+
+Revision 3 answers the second review of `93d47f6` (verdict REVISE; stages 0
+and 1 cleared to start). Deployment and rollback now cover every CLI, not only
+Claude; the cross-CLI overlay and the tests move with each removed hook; the
+per-tool-call stage is dropped because both of its items fail; and the Kimi
+chassis and `magi-battle` leave the deletion list.
 
 ## 1. Summary
 
@@ -24,22 +30,21 @@ The plan, in order:
    removes it from the live settings, and prove the round trip.
 2. Unregister advisory hooks that only inject a hint.
 3. Make `bash_command_guard.sh` test its patterns in one pass.
-4. Remove two process starts that happen on every tool call.
-5. Trim always-injected text.
-6. Delete code that nothing runs or imports.
-7. Remove two `dirname` forks per hook from the dispatcher.
+4. Trim always-injected text.
+5. Delete code that nothing runs or imports.
+6. Remove two `dirname` forks per hook from the dispatcher.
 
 Merging hooks into one process is not planned (section 3, "Held").
 
 Recommended execution: stages 0 to 3, then measure load on chichibu again and
-decide the rest from that figure. Stage 5 is independent of runtime.
+decide the rest from that figure. Stage 4 is independent of runtime.
 
 Targets on chichibu, to be judged at a load comparable to the baseline. They
 are estimates until stage 0 fixes the method:
 
 | Metric per Bash call | Baseline | Target |
 |---|---|---|
-| Summed hook process time | 2,034–2,104 ms | ≤ 1,450 ms |
+| Summed hook process time | 2,034–2,104 ms | ≤ 1,600 ms |
 | Parallel wait | 658 ms | ≤ 350 ms |
 | Process IDs consumed | 566 | ≤ 380 |
 | Global `CLAUDE.md` | 30,835 bytes | ≤ 20,000 bytes |
@@ -86,7 +91,9 @@ permission rule and cannot express a state-file condition.
 The command prefix is the `test … && grep -Fqx …` text that every live hook
 command carries; its `grep` is outside the shim count.
 
-Per hook on yoichi (chichibu was measured in total only):
+Per hook on yoichi. The reviewer also took per-hook medians on chichibu; the
+two quoted to this plan are `long_task_advisor.sh` 46.6 / 46.1 ms and
+`self_check_reminder.sh` 32.3 / 29.2 ms:
 
 | Hook | Time | Shim count | Note |
 |---|---|---|---|
@@ -103,8 +110,9 @@ Other events on yoichi: Edit/Write 10 hooks, 268 ms, 91; Read 6 hooks, 188 ms,
 SessionStart 8 hooks, 153 ms, 65.
 
 A hook that does nothing still costs 9–25 ms on yoichi. The dispatcher calls
-`dirname` twice for every hook; after the stage 2 removals that is 26 of the
-44 `dirname` calls in a Bash call.
+`dirname` twice for every hook. With `long_task_advisor.sh` and
+`self_check_reminder.sh` removed, a Bash call on chichibu has 17 hooks, a shim
+count of 291, and 58 `dirname` calls, of which 34 are the dispatcher's.
 
 chichibu `hooks.log`, last 7 days. It records only hooks that write to it, so
 it is not a count of starts: `credential_scrub` 12,993; `bash_command_guard`
@@ -122,7 +130,7 @@ it is not a count of starts: `credential_scrub` 12,993; `bash_command_guard`
 | Repo `AGENTS.md` | 11,327 bytes on both hosts |
 | Skill descriptions listed each session (10 user skills) | ≈ 1,400 tokens |
 | `formation` SKILL.md body | 1,318 lines, ≈ 19,000 tokens per invocation |
-| `dual-magi-review` / `ultramagi` SKILL.md bodies | 1,132 / 438 lines; hash-pinned, see stage 5 |
+| `dual-magi-review` / `ultramagi` SKILL.md bodies | 1,132 / 438 lines; hash-pinned, see stage 4 |
 | SessionStart hook output | 1,659 bytes on chichibu (1,463 of text); 1,707 on yoichi, the difference being path length |
 
 ### 2.4 Code and document surface
@@ -142,7 +150,7 @@ Three things that look like duplication are load-bearing and stay:
 - `lib/portable.sh` is identical in three plugins, and each plugin sources the
   copy beside it (`harness-formation/lib/mailbox.sh:6`).
 - `~/.claude/hooks/` holds 61 copies. They are the path that still denies when
-  the dispatcher is missing (stage 7).
+  the dispatcher is missing (stage 6).
 - The per-CLI magi skill files are pinned by hash in `magi_protocol.py`.
 
 `CLAUDE.md` states the Sanada backup rule twice and describes AgentShield
@@ -156,15 +164,27 @@ includes re-measuring the three quantities of section 2.2 on chichibu at
 comparable load. A stage is complete when its checks pass on each host, not
 when its pull request merges.
 
+**Deploy and roll back on every CLI.** `sync_hooks_to_live.py` writes only the
+Claude settings (lines 295–317). Kimi and Grok are wired by their installers,
+Codex reads the plugin manifests natively, and agy runs a separate copy
+(`docs/agy_hooks.md:14`). So "redeploy" below means: Claude sync, the Kimi and
+Grok installers, the Codex plugin refresh and the agy copy, for each CLI in
+use on that host. After a deploy and after a rollback, the real wiring of each
+CLI is compared with the expected one. Reverting the commit and syncing Claude
+alone would leave old wiring or a changed guard on the other CLIs.
+
 ### Stage 0 — Fix the measurement and fill the gaps (no change)
 
 - Agree one measurement procedure and record the chichibu baseline per hook,
   not only in total.
 - Count, from existing transcripts, how often each advisory hook injected text
   in the last 30 days.
-- For #218, measure the two things it still lacks: tokens per response and how
-  often a correction turn follows (issue comment 5099374721). The hook tables
-  in this plan do not replace that.
+- For #218, apply the decision rule of issue comment 5099374721 as written
+  there: the fixed measurement window; verdict A at 741 tokens per response or
+  fewer, C at 890 or more, B (extend one week) between; and a single correction
+  caused by compression turns A into B. A general next-turn correction rate
+  does not close the issue, and the hook tables in this plan do not replace
+  the measurement.
 
 ### Stage 1 — Make sync remove what a manifest removes
 
@@ -175,22 +195,29 @@ or is a plain `[bash] script` path. The commands it wrote earlier are compound
 changes or disappears they are kept as external hooks. The reviewer showed the
 effect: after deleting 13 registrations the live file still had 51 commands and
 19 on a Bash call, the drift check could not parse 13, and removing the prefix
-in a simulation produced 26 duplicates, as did revert followed by sync.
+in a simulation left 26 commands, 13 of them duplicates, as did revert
+followed by sync.
 
 - Change: recognise the known generated forms of the harness's own commands,
   migrate only those, and keep every other command as external.
-- Before the first live sync, save and prove the restore of `settings.json`,
-  `~/.claude/hooks/`, and each other CLI's hook configuration.
+- `--dry-run` prints counts today. Make it print the command-level
+  difference: each command added, removed, and kept as external. A wrongly
+  removed external command is otherwise invisible.
+- Before the first live deploy, save and prove the restore of `settings.json`,
+  `~/.claude/hooks/`, and the hook configuration of each other CLI in use.
 - Checks, as tests in `scripts/tests`:
   1. Delete 13 registrations, sync: the live file has 38 harness commands and
      no duplicate; the drift check parses all of them.
   2. Revert and sync: the live file is identical to the starting file.
   3. `qwen4-auto --hook` and `session_end_ingest.sh` survive both directions.
-  4. Restore from the saved copies reproduces the starting state for Claude,
-     Codex, Kimi and Grok.
-- Risk: a wrongly recognised external hook would be removed. Check 3 and a
-  dry-run diff before each live sync cover it.
-- Rollback: restore the saved settings and hook directory.
+  4. The dry-run difference lists exactly the 13 removed commands and names
+     every external command as kept, including ones other than the two above.
+  5. For each CLI in use, the wiring read back from its real configuration
+     after a deploy equals the expected wiring, and after a restore equals the
+     saved one.
+- Risk: a wrongly recognised external hook would be removed. Checks 3 and 4
+  cover it; the difference is read before each live deploy.
+- Rollback: restore the saved configuration of every CLI.
 
 ### Stage 2 — Unregister advisory hooks
 
@@ -198,9 +225,8 @@ Only hooks that inject a hint and can never deny.
 
 | Group | Hooks | Reason |
 |---|---|---|
-| Delete now | `code_review_suggest.sh`, `formation_suggest.sh` | each names a skill that the skill listing already shows every session |
-| Delete unless stage 0 shows the hint was followed | `admission_reminder.sh`, `long_task_advisor.sh` | 559 log lines in 7 days, and one observed firing on an automated notification; named as noise in #3 |
-| Owner decides | `self_check_reminder.sh`, `check_early_check_timer.sh`, `negative_claim_advisor.sh` | each was written after a specific incident |
+| Delete | `code_review_suggest.sh`, `formation_suggest.sh` | each names a skill that the skill listing already shows every session |
+| Owner decides | `admission_reminder.sh`, `long_task_advisor.sh`, `self_check_reminder.sh`, `check_early_check_timer.sh`, `negative_claim_advisor.sh` | the injection count from stage 0 does not show whether a hint was followed, so "unknown" is not a reason to delete; a hook in this group goes only on the owner's explicit decision |
 | Stay | `fat_output_advisor.sh`, `mailbox_unread_advisor.sh` | measured basis in #218; mailbox delivery |
 
 These stay global and are not moved to project settings:
@@ -211,22 +237,37 @@ These stay global and are not moved to project settings:
 working directory or Codex, and the Kimi and Grok overlays name several of
 them.
 
-- `long_task_advisor.sh` and `admission_reminder.sh` are listed in
-  `plugins/cross_cli_hooks.json`; the same pull request removes them there.
-- Expected saving on a Bash call if `long_task_advisor` and
-  `self_check_reminder` both go: 2 hooks, about 100 ms of summed time on
-  chichibu, no change in wait. On a prompt: up to 3 hooks.
+What moves with each removal, in the same pull request:
+
+| Hook | Overlay entry in `plugins/cross_cli_hooks.json` | Test that uses the file |
+|---|---|---|
+| `code_review_suggest.sh` | Kimi, line 55 | — |
+| `formation_suggest.sh` | — | `harness-formation/tests/test_formation_suggest.sh:20` |
+| `admission_reminder.sh` | Grok line 17, Kimi line 53 | `harness-core/tests/test_portable_userland.sh:42` |
+| `long_task_advisor.sh` | Grok line 15, Kimi line 38 | `harness-core/tests/fp_corpus/run_fp_eval.py:33` |
+| `check_early_check_timer.sh` | Kimi, line 50 | — |
+
+Unregistering the two "Delete" hooks without the Kimi entry at line 55 turns
+`scripts/check_cross_cli_hooks.sh` from 0 to 1. A test in the right-hand
+column is removed or rewritten only when the hook file itself is deleted.
+
+- Expected saving: none on a Bash call from the two certain deletions (both
+  are UserPromptSubmit hooks). If the owner also removes `long_task_advisor`
+  and `self_check_reminder`: 2 hooks and 75–79 ms of summed time per Bash call
+  on chichibu, no change in wait.
 - Checks:
-  1. From a directory outside any repository, sample inputs for cloud instance
+  1. `scripts/check_cross_cli_hooks.sh` exits 0 after the removals, for Kimi
+     and Grok.
+  2. From a directory outside any repository, sample inputs for cloud instance
      creation, phase launch and the old hex conversion are still denied, under
      Claude and under Codex.
-  2. `scripts/check_cross_cli_hooks.sh` passes for Kimi and Grok.
   3. The SSH fan-out check still warns and the vast.ai hook still schedules its
      follow-up; neither is tested as a deny.
-  4. Stage 1's round-trip tests pass with these removals.
-  5. Two weeks after the live sync, the owner confirms that nothing was missed.
-     Issue #3 closes on this observation, not on the merge.
-- Rollback: revert and sync.
+  4. Stage 1's round-trip and per-CLI wiring checks pass with these removals.
+  5. CI passes with the tests listed above moved or removed.
+  6. Two weeks after the live deploy, the owner confirms that nothing was
+     missed. Issue #3 closes on this observation, not on the merge.
+- Rollback: revert and redeploy.
 
 ### Stage 3 — One pattern pass in `bash_command_guard.sh`
 
@@ -251,42 +292,10 @@ watchdog; the catalog order and every deny message.
   3. A forced `grep` failure refuses the tool; a scan held past 3 seconds
      refuses the tool.
   4. Cross-family review before merge.
-- Rollback: revert and sync.
+  5. The guard behaves the same on each CLI in use after the redeploy.
+- Rollback: revert and redeploy.
 
-### Stage 4 — Two process starts per tool call
-
-1. `fabricated_user_turn_guard.py` starts Python before and after every tool
-   call. Skip the start when its state directory holds no file. The directory
-   is `$FABRICATED_USER_TURN_GUARD_STATE_DIR` when set, otherwise
-   `~/.claude/state/fabricated_user_turn_guard`; the shell test must resolve it
-   the same way. All three registrations (PreToolUse, PostToolUse,
-   PostToolUseFailure) stay. This item is dropped if reading the guard shows
-   that it writes state for a session that is not latched.
-2. `pr_receipt.sh`: test the command text for `gh pr` before starting Python.
-
-Not changed, each for a reason the review established:
-
-- The two scrubbers are not merged. The HMAC scrubber alone removes a
-  registered bare value; the pattern scrubber alone removes an unregistered
-  assigned value and must work with no manifest. Their matchers differ.
-- `context_lifecycle.py` keeps its PostToolUse registration: without it, 50
-  responses followed by compaction and Stop lose the notification.
-- `mailbox_unread_advisor.sh` is not gated on `FORMATION_SELF`; its presence
-  does not identify a Formation session.
-- `hooks.log`: no lines are dropped until the scrubber's lines are classified.
-  Lines that record a failure or an unscanned output are kept.
-
-- Expected saving: about 170 ms of summed time and 8 process IDs per tool call
-  on chichibu from item 1; about 70 ms per Bash call from item 2.
-- Checks for item 1:
-  1. With the override set and a state file only in the override directory,
-     the next tool call is asked for acknowledgement.
-  2. A successful and a failed PostToolUse each clear the pending entry.
-  3. The other detector still moves the session to the acknowledged state.
-  4. The existing fabricated-turn tests pass.
-- Rollback: revert and sync.
-
-### Stage 5 — Trim always-injected text
+### Stage 4 — Trim always-injected text
 
 1. Global `CLAUDE.md` (the owner's file; the pull request is a proposed diff).
    Target ≤ 20,000 bytes: one line and a pointer per distilled rule, as the
@@ -296,8 +305,10 @@ Not changed, each for a reason the review established:
 2. `formation` SKILL.md: keep the steps needed on every invocation; move
    per-CLI, cross-host and recovery sections to files in the same directory
    that the skill names. Target ≤ 400 lines.
-3. Repo `AGENTS.md`: remove text that restates `README.md`;
-   `scripts/check_agents_md_drift.py` must pass.
+3. Repo `AGENTS.md`: remove text that restates `README.md`. Section 7 is
+   kept. `scripts/check_agents_md_drift.py` exits 1 today because section 7
+   differs from `plugins/harness-kimi/AGENTS.md.template`; this stage brings
+   the template into line so that the check exits 0.
 
 The magi skill bodies are out of this stage. `magi_protocol.py` pins their
 hashes, and shortening one makes it exit 2. Trimming them is a separate change
@@ -308,38 +319,47 @@ that regenerates the pinned contract and proves exit 0.
 - Risk: a load-bearing rule is cut. The diff lists each removed sentence with
   the hook or memory entry that carries it.
 - Checks: byte counts; first-response prompt tokens of a fresh session;
-  `magi_protocol.py` still exits 0.
+  `magi_protocol.py` still exits 0; `check_agents_md_drift.py` exits 0.
 - Rollback: restore the previous files.
 
-### Stage 6 — Delete what nothing runs or imports
+### Stage 5 — Delete what nothing runs or imports
 
 Each row is the owner's decision; the default is deletion.
 
-| Item | Size | Condition |
+| Item | Size | What moves with it |
 |---|---|---|
-| `experiments/` | 33 files, 4,535 lines | nothing outside the directory refers to it |
-| Design documents for closed issues in `docs/designs/` | part of 11,053 lines | no test or script reads the file |
-| `plugins/harness-craft` (#91) | 4 skills, 376 lines | delete unless the pressure test is run |
-| `magi-battle` skill (#128) | 193 lines | run once or delete; if it is pinned in `magi_protocol.py`, regenerate the contract |
-| CLI chassis nobody runs | harness-kimi 5,848 lines; harness-grok | owner states which CLIs are in use; overlays and installers go with them |
+| `experiments/` | 33 files, 4,535 lines | nothing, provided no file outside the directory refers to it |
+| Design documents for closed issues in `docs/designs/` | part of 11,053 lines | nothing, provided no test or script reads the file |
+| `plugins/harness-craft` (#91) | 4 skills, 376 lines | its entries in `.claude-plugin/marketplace.json` (lines 39–43) and `.agents/plugins/marketplace.json`; delete unless the pressure test is run |
 
-Removed from this stage after review: `deja_review_slice0.py`
-(`magi_deja_context.py:22` imports it and both fan-out scripts render through
-it; #207 is merged), the per-CLI magi skill copies (hash-pinned), and the
-`portable.sh` copies (each plugin sources its own).
+Not in this stage:
 
-- Expected saving: 5,000–12,000 tracked lines, by the owner's choices.
+- `deja_review_slice0.py`: `magi_deja_context.py:22` imports it and both
+  fan-out scripts render through it (#207 is merged).
+- The per-CLI magi skill copies: pinned by hash in `magi_protocol.py`.
+- The `portable.sh` copies: each plugin sources its own.
+- `plugins/harness-kimi`: it holds `AGENTS.md.template`, the baseline of
+  `check_agents_md_drift.py`, and four skill files pinned in
+  `magi_protocol.py`. Deleting the directory makes both checks exit 2.
+  Retiring Kimi is a separate change that relocates the template and
+  regenerates the pinned contract.
+- `magi-battle`: `magi_protocol.py` still exits 0 without it, but the pinned
+  `ultramagi/SKILL.md` refers to it at line 232. It stays until #128 is
+  decided; removal then updates that reference and the contract.
+
+- Expected saving: 5,000–8,000 tracked lines, by the owner's choices.
 - Checks: in an isolated copy with the deletion applied, every script under
-  `plugins/*/scripts` imports, `magi_protocol.py` exits 0, CI passes, and the
-  drift and cross-CLI checks pass.
+  `plugins/*/scripts` imports, `magi_protocol.py` exits 0,
+  `check_agents_md_drift.py` exits 0, both marketplace files parse and name
+  only existing plugins, and CI passes.
 - Rollback: `git revert`.
 
-### Stage 7 — Dispatcher forks
+### Stage 6 — Dispatcher forks
 
 `plugins/harness-core/bin/harness-hook` calls `dirname` twice per hook.
 Replace both with parameter expansion.
 
-- Expected saving: 2 process IDs per hook, 38 per Bash call before stage 2.
+- Expected saving: 2 process IDs per hook; 34 per Bash call with 17 hooks.
 - The earlier estimate of 60 forks from `lib.sh` had no basis and is
   withdrawn. `lib.sh` is changed only if a per-hook measurement after stage 3
   shows where its forks are.
@@ -349,8 +369,9 @@ Replace both with parameter expansion.
   lose the backup and the scrubbers.
 - Checks: the dispatcher resolves the same script through a symlink and from a
   moved checkout; with the dispatcher absent, a guarded Bash command and a
-  commit on main are denied and the backup is written.
-- Rollback: revert.
+  commit on main are denied and the backup is written; the same holds on each
+  CLI in use after the redeploy.
+- Rollback: revert and redeploy.
 
 ### Held — one process per event
 
@@ -358,6 +379,23 @@ Not planned. Combined guards would share one timeout: `sanada_autobackup.sh`
 has 12 seconds today, and inside a shared 5-second limit a slow backup would
 take every other deny with it. It can be reconsidered only with tests that
 inject a failure into each guard and show the others still deny and recover.
+
+### Dropped — fewer process starts per tool call
+
+Revision 2 had a stage for this. Both items fail and the stage is removed.
+
+- Skipping `fabricated_user_turn_guard.py` when its state directory is empty:
+  the guard creates an empty `<session_id>.lock` for a session that is not
+  latched, on PreToolUse and on a successful or failed PostToolUse (lines 128,
+  584, 614). One such file defeats the test for every session.
+- Testing the command text for `gh pr` before `pr_receipt.py` starts: the
+  script parses with `shlex` (line 31). `gh  pr create` with two spaces, a tab
+  separator, and `"gh" pr create` all produce a receipt today and would
+  produce none, after which `babysit-pr` cannot prove ownership.
+- Also not changed, as established in the first review: the two scrubbers stay
+  separate; `context_lifecycle.py` keeps its PostToolUse registration;
+  `mailbox_unread_advisor.sh` is not gated on `FORMATION_SELF`; no `hooks.log`
+  line is dropped before the scrubber's lines are classified.
 
 ### Keeping it light
 
@@ -375,40 +413,39 @@ needs an explicit change to that number.
 | #25 agy port | Close | stale since 2026-06-17 on an unmerged branch; agy now converts the manifests directly |
 | #56 commit vocabulary lint | Close | adds a hook; the manual fix sufficed |
 | #60 Claude × Qwen dev loop | Close | superseded by `formation --cli qwen` and #436 |
-| #91 pressure-test craft skills | Fold into stage 6 | the test is the condition for keeping `harness-craft` |
+| #91 pressure-test craft skills | Fold into stage 5 | the test is the condition for keeping `harness-craft` |
 | #103 shared timer | Close | idea only; names the retired mailbox path |
 | #106 Deja Review | Keep separate | slice 0 is a live dependency of the magi scripts; update its stale status text |
 | #118 split harness-core | Fold into stage 2, in part | stage 2 covers only its always-on-hook point; duplication and ownership stay open in the issue |
-| #128 magi-battle validation | Fold into stage 6 | run once or delete |
+| #128 magi-battle validation | Keep separate | run once; deleting the skill needs the pinned `ultramagi` reference and contract updated |
 | #141 scope-budget rail | Keep separate | scope drift at the start of a task is not caught by the stopping rule of #143 |
 | #143 bound review growth | Keep separate | review campaigns; absorbs #184 |
 | #153 job owns its checkout | Keep separate | formation correctness |
 | #173 coordinator pane per session | Close | idea only; its own comment narrows it to one coordinator |
 | #184 slice-scoped review | Close into #143 | its trigger was refuted by the #143 measurement |
 | #185 spread load across quotas | Close | guidance shipped; reopen with a measured imbalance |
-| #218 token reduction | Fold into stage 0 | closes when tokens per response and the correction rate are posted |
+| #218 token reduction | Fold into stage 0 | closes only by the decision rule of comment 5099374721 (stage 0) |
 | #233 review flow port | Keep separate | shipped slices still lack the effect measurement; narrow the issue to that |
 | #282 wake idle parent | Keep separate | solved for a Claude lead only; a Codex lead has no Monitor (formation SKILL.md line 683); narrow to that |
-| #284 fabricated user turn | Keep separate | detector correctness; stage 4 item 1 must be agreed there |
-| #291 reality-check layer | Keep separate | narrow to the HOST and DRIFT probes this repository owns (comment 5524914790); stage 5 corrects the AgentShield claim |
+| #284 fabricated user turn | Keep separate | detector correctness; this plan no longer touches the guard |
+| #291 reality-check layer | Keep separate | narrow to the HOST and DRIFT probes this repository owns (comment 5524914790); stage 4 corrects the AgentShield claim |
 | #292 worktree per session | Keep separate | adds entry and exit hooks; must fit the hook count limit |
 | #293 off-net reachability probe | Keep separate | holds the REACH part split from #291 |
-| #306 token lifecycle epic | Fold into stage 4 | its PostToolUse registration stays; closes when activation is confirmed on each host |
+| #306 token lifecycle epic | Keep separate | its PostToolUse registration stays; closes when activation is confirmed on each host |
 | #350 qclaim and Stop gate | Close | adds a plugin and an eighth Stop hook; its decision point passed without a result |
 | #398 cross-host mailbox | Keep separate | active work |
 | #436 Qwen as reviewer | Keep separate | small and active |
 
-Totals: fold 6, close 9, keep separate 13.
+Totals: fold 4, close 9, keep separate 15. The reviewer found no other live
+defect behind the nine issues marked Close.
 
 ## 5. Not verified
 
-- Per-hook times on chichibu (stage 0).
+- Deploy and restore on the real CLIs; the review tested in isolation only.
+- The reduction each stage achieves; all savings are estimates.
 - How often each advisory hint was followed.
-- Whether `fabricated_user_turn_guard.py` writes state for an unlatched session.
 - What the scrubber's `hooks.log` lines record.
-- Whether `magi-battle` is pinned in `magi_protocol.py`.
-- Which CLIs are still in use.
-- The savings; all are estimates.
+- Which CLIs are in use on each host.
 
 Reported separately, outside this plan: the reviewer found that after the HMAC
 scrubber replaces the transcript file, lines appended through a file descriptor
@@ -417,14 +454,18 @@ and needs its own issue.
 
 ## 6. Review findings and changes
 
+The table for the first review (`f5b1e1d`, BLOCK, nine findings) is in this
+file at `93d47f6`; every change it lists still holds except the per-tool-call
+stage, which revision 3 drops.
+
+Second review (`93d47f6`, REVISE).
+
 | # | Finding | Change |
 |---|---|---|
-| 1 BLOCK | sync keeps old compound commands as external | new stage 1, before any removal, with the round-trip and restore tests |
-| 2 BLOCK | deletion targets have live imports and pinned hashes | Deja, per-CLI magi copies and `portable.sh` removed from stage 6; magi bodies removed from stage 5; isolated-copy check added |
-| 3 HIGH | project settings cannot replace global deny hooks | no deny-capable hook is moved; stage 2 checks 1–3 are the reviewer's reproduction |
-| 4 HIGH | the scrubbers detect different things | merge dropped; log lines kept until classified; the lost-append defect reported separately |
-| 5 HIGH | state override, Post transitions, lifecycle notification, `FORMATION_SELF` | override-aware test, all registrations kept, lifecycle and mailbox items dropped; stage 4 checks 1–3 |
-| 6 HIGH | guard invariants; fallback copies; shared timeout | invariants listed in stage 3 with `test_guard_scanner_failclosed.py`; copies and prefix kept (stage 7); merge held |
-| 7 MED | fork arithmetic; parallel hooks; `if` field | three quantities separated; `lib.sh` estimate withdrawn; dispatcher `dirname` is stage 7; `if` not used |
-| 8 HIGH | #282, #291, #293, #141 closed too early | all four kept, narrowed as stated |
-| 9 MED | merging is not completion | completion conditions added for #3, #118, #218, #233, #306 |
+| 1 HIGH | overlay and tests break when advisory hooks go; "unknown" is not grounds to delete | stage 2 table of overlay lines and tests per hook; `check_cross_cli_hooks.sh` exit 0 is check 1; the conditional group became "owner decides" |
+| 2 HIGH | sync and its dry-run cover Claude only | per-CLI deploy and rollback rule in section 3; command-level dry-run difference and per-CLI wiring comparison in stage 1 (checks 4 and 5); "26 commands, 13 duplicates" corrected |
+| 3 HIGH | a `gh pr` text test loses receipts | item dropped, with the three failing inputs recorded |
+| 4 HIGH | drift check, Kimi template, pinned files, marketplace | stage 4 keeps section 7 and aligns the template; Kimi and `magi-battle` leave stage 5; `harness-craft` moves with both marketplace files |
+| 5 MED | the guard writes a lock file for unlatched sessions | item dropped and its saving removed from the targets |
+| 6 MED | per-hook figures; dispatcher `dirname` count | 75–79 ms for the two Bash advisors; 17 hooks, shim count 291, 34 of 58 `dirname` |
+| 7 MED | #218 closing rule | stage 0 and the verdict table cite the rule of comment 5099374721 |
