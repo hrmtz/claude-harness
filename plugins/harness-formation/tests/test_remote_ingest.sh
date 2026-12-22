@@ -114,6 +114,9 @@ grep -q 'signal=sent-directly' "$err"
 check_attempts 1
 expect 0 send "done" finished
 [[ "$(<"$out")" == 'ok seq=2 dup=0 signal=sent' && "$(badge "$parent")" == 2 ]]
+jq -se 'length == 1 and (.[0] | .state == "DONE_UNACKED" and .closed == false and
+  .mailbox_seq == 2 and .worker_id == "worker" and .parent_id == "parent")' \
+  "$FORMATION_HOME/requests/events.jsonl" >/dev/null
 check_attempts 1
 jq -se --arg sid "$sid" --arg text "$body" 'length == 2 and
   all(.[]; .from == "worker" and .to == "parent" and .session_id == $sid

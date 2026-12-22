@@ -288,7 +288,8 @@ the parent closes it explicitly with `formation ack` or `formation resolve`.
 `formation reap` refuses them unless `--force` is explicit. Spawn also passes
 the parent's pane route separately from its semantic identity: worker
 `report`/`done`/`ask` and parent `ack`/`resolve` all append first, then use the
-same zero-keystroke relay-or-direct signal policy. A dead relay therefore does
+same zero-keystroke relay-or-direct signal policy. `formation done` also stays
+pending in `status` and `inbox` until the parent runs `formation ack-done <id>`. A dead relay therefore does
 not silently remove the badge fallback, and the body never enters a prompt.
 Worker `report`, `done`, and `ask` require the caller's proven pane lock to
 match its registry row and the row to name its parent. Exit 8 means the route

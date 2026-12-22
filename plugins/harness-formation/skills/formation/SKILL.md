@@ -567,6 +567,7 @@ formation msg <id> "<x>"  # send instruction to worker
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
+formation ack-done <done-id>  # after acting on a DONE; reading the inbox does not close it
 formation pick-reviewer [--author <cli>] [--count N] [--json]
 formation review-request <reviewer-id> "<subject>"
 formation verdict <review-id> <PASS|BLOCK> "<summary>"
@@ -580,6 +581,57 @@ An empty body, a lone option or a body starting with `--` gives a usage
 error (exit 2). Put `--` immediately before the body to send option-like
 text literally, as in `formation msg <id> -- "--help"`. Omitting the
 optional `ack` summary still sends the default acknowledgement.
+
+**DONE needs its own acknowledgement (#274).** `formation done` records a
+pending completion bound to that mailbox row. Reading the inbox moves the
+cursor and clears the badge, but the DONE stays listed as
+`!! DONE_UNACKED id=done-<seq>-<checksum>` in `formation inbox` and
+`formation status` until its parent runs `formation ack-done <done-id>`.
+Acknowledge it after you have acted on the completion. Newer mail never clears
+it, repeats change nothing, and the worker gets no message. Reaping a worker as
+its parent also closes that worker's DONEs and prints their ids.
+
+`[PANE CLOSED]` in `formation status` marks a registry row whose pane is gone
+without a reap. The text after it is the last report, not a current state.
+
+#### Status text is not state (#288)
+
+The end of a `formation status` line is the worker's **last report string**. A
+worker that reported "waiting for ACK on X" shows that text until it reports
+again, even after every ACK for X has arrived. Never derive a pending, granted
+or released state from it, and never repeat it on a timer as if it were current.
+
+To follow a request between workers, such as a temporary claim on some files,
+give it an ID that is never reused. Start each message's first line with
+`LEASE <id>`, `ACK <id>` or `RELEASE <id>`, sent with `formation msg`. Then
+decide from the mailbox rows for that exact ID, sender and recipient:
+
+<!-- lease-state:begin (run by tests/test_lease_state_runbook.sh) -->
+```bash
+# lease_state <id> <requester> <writer>...  ->  RELEASED | ACKED | ACK_WAIT | UNKNOWN
+lease_state() {
+  local log="${FORMATION_MAILBOX:-${FORMATION_HOME:-$HOME/.formation}/mailbox/log.jsonl}"
+  local id="$1" requester="$2" state; shift 2
+  state="$(jq -Rnr --arg id "$id" --arg req "$requester" '
+    $ARGS.positional as $writers
+    | [inputs | fromjson? | objects | select(.body | type == "string")
+       | . + {w: (.body | split("\n")[0] | split(" "))} | select(.w[1] == $id)] as $rows
+    | [$rows[] | select(.w[0] == "ACK" and .to == $req) | .from] as $acks
+    | if ($writers | length) == 0 then "UNKNOWN"
+      elif any($rows[]; .w[0] == "RELEASE" and .from == $req) then "RELEASED"
+      elif ($writers - $acks) == [] then "ACKED"
+      elif any($rows[]; .w[0] == "LEASE" and .from == $req) then "ACK_WAIT"
+      else "UNKNOWN" end
+  ' "$log" --args "$@" 2>/dev/null)" || state=UNKNOWN
+  echo "$state"
+}
+```
+<!-- lease-state:end -->
+
+`UNKNOWN` means the monitor cannot read the mailbox or finds no request row
+(retention trims old rows). Report `UNKNOWN` as is, never as `ACK_WAIT`.
+An ACKED claim only lets its holder edit those files. It is not a review
+verdict (`formation verdict`) and not permission to merge or publish.
 
 When `formation status` or a `formation-relay` message shows `[APPROVAL]`,
 inspect the named worker pane. Known Codex trust and approval dialogs,
@@ -689,7 +741,13 @@ inbox once and act on the batch. Do not interleave unchanged `formation status`,
 `formation inbox` or `capture-pane` polling while the Monitor is armed. A user
 status request, a stalled job, or a required verification is still a reason to
 inspect current state. ASK/DONE messages remain in the inbox until the normal
-pull consumes them; batching does not acknowledge an ASK.
+pull consumes them; batching does not acknowledge an ASK or a DONE.
+
+The stream does not depend on the worker's relay: it reads the mailbox from the
+parent's side, so a DONE from a worker with `relay=DEAD` still arrives (#273).
+At start it also prints `unacked DONE=N` for completions that were read but not
+acknowledged. While tmux is reachable it prints one line when a child's pane
+closes without a reap, within about 30 seconds.
 
 ### 4. Worker-side (what the worker pane should do)
 
@@ -743,7 +801,8 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   If you believe a message was lost, check `formation inbox --history` or ask
   the recipient — do not put the same body in the mailbox twice.
 - On completion:
-  `formation done "<summary>"` — durable mailbox append plus the same
+  `formation done "<summary>"` — durable mailbox append, a pending completion
+  that the parent closes with `formation ack-done`, and the same
   zero-keystroke parent signal. `formation report` uses this route too.
   Spawn resolves the parent pane from process ancestry only (the
   controlling-TTY fallback of #216 was removed in #335); it never trusts a

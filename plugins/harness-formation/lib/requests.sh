@@ -139,6 +139,41 @@ request_create() {
   ) 202>"$FORMATION_REQUEST_LOCK"
 }
 
+# A DONE stays pending here after its mailbox row is read (#274). It shares the
+# event log but not the ASK state: request_unresolved, reap and the stall
+# watcher select WAITING_PARENT and never see it. The id is derived from the
+# exact row, so a retry reopens nothing and a recreated mailbox that reuses a
+# seq still gets a new id.
+request_open_done() {
+  local worker_id="$1" parent_id="$2" seq="$3" body="$4" crc id
+  crc="$(printf '%s|%s' "$worker_id" "$body" | cksum)" || return 1
+  id="done-$seq-${crc%% *}"
+  request_init || return 1
+  (
+    h_flock -x 202 10 || exit 1
+    local known ts event
+    known="$(_request_snapshot_unlocked | jq --arg id "$id" 'any(.[]; .request_id == $id)')" || exit 1
+    [[ "$known" == true ]] && exit 0
+    [[ "$known" == false ]] || exit 1
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    event="$(jq -cn --arg id "$id" --arg ts "$ts" --arg worker "$worker_id" \
+      --arg parent "$parent_id" --argjson seq "$seq" --arg body "$body" \
+      '{request_id:$id,event:"done",state:"DONE_UNACKED",closed:false,
+        worker_id:$worker,parent_id:$parent,question:$body[0:200],
+        next_state:"DONE",mailbox_seq:$seq,created_at:$ts,updated_at:$ts}')" || exit 1
+    formation_jsonl_end_line "$FORMATION_REQUEST_LOG" &&
+      printf '%s\n' "$event" >>"$FORMATION_REQUEST_LOG"
+  ) 202>"$FORMATION_REQUEST_LOCK"
+}
+
+request_unacked_done() {
+  request_current_all --existing | jq -c --arg parent "${1:-}" --arg worker "${2:-}" '
+    select(.closed != true and .state == "DONE_UNACKED")
+    | select($parent == "" or .parent_id == $parent)
+    | select($worker == "" or .worker_id == $worker)
+  '
+}
+
 request_transition() {
   local request_id="$1" action="$2" actor="$3" summary="$4"
   request_init
@@ -158,7 +193,7 @@ request_transition() {
       return 0
     fi
     state="RUNNING"
-    if [[ "$action" == "resolve" ]]; then
+    if [[ "$action" == "resolve" || "$action" == "ack-done" ]]; then
       state="$(printf '%s\n' "$current" | jq -r '.next_state // "RUNNING"')"
     fi
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

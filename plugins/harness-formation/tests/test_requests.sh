@@ -152,7 +152,7 @@ jq -Rsc \
 # Exact unresolved retries are idempotent in both semantic state and transport.
 retry_id="$(FORMATION_PARENT_PANE=%100 cmd_ask 'Choose rollout A or B')"
 [[ "$retry_id" == "$request_id" ]]
-[[ "$(wc -l < "$FORMATION_REQUEST_LOG")" -eq 1 ]]
+[[ "$(jq -s 'map(select(.event == "ask")) | length' "$FORMATION_REQUEST_LOG")" -eq 1 ]]
 [[ "$(jq -Rsc '[splits("\n") | fromjson? | select(.body | startswith("[ASK "))] | length' "$MAILBOX_LOG")" -eq 1 ]]
 
 # Concurrent retries converge to one request event and one mailbox ASK.
@@ -429,11 +429,17 @@ set -e
 [[ "$(wc -l < "$FORMATION_REQUEST_LOG")" -eq "$before_requests" ]]
 [[ "$(wc -l < "$MAILBOX_LOG")" -eq "$before_mail" ]]
 
-# Ordinary report/done append transport only and never create request events.
+# A report appends transport only. A DONE adds one pending completion (#274),
+# which must never look like an open ASK.
 before_requests="$(wc -l < "$FORMATION_REQUEST_LOG")"
 cmd_report 'ordinary report'
-cmd_done 'ordinary done'
 [[ "$(wc -l < "$FORMATION_REQUEST_LOG")" -eq "$before_requests" ]]
+before_asks="$(request_unresolved)"
+cmd_done 'ordinary done'
+[[ "$(wc -l < "$FORMATION_REQUEST_LOG")" -eq "$((before_requests + 1))" ]]
+[[ "$(request_unresolved)" == "$before_asks" ]]
+request_unacked_done parent-a worker-a | tail -n1 |
+  jq -e --argjson seq "$(cat "$MAILBOX_SEQ_STATE")" '.mailbox_seq == $seq' >/dev/null
 
 # Malformed state rows do not hide valid requests after them.
 printf '%s\n' '{not-json' >>"$FORMATION_REQUEST_LOG"

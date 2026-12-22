@@ -249,6 +249,12 @@ else
   esac
 fi
 
+if [[ "$verb" == "done" ]]; then
+  # The row is durable. Refusing now would only make host 2 send it again.
+  request_open_done "$worker" "$parent" "$seq" "$body" ||
+    echo "formation: DONE seq=$seq is durable but its pending state was not recorded" >&2
+fi
+
 signal=unavailable rc=0
 should_signal() {
   [[ "$dup" == 0 ]] && return 0
