@@ -22,9 +22,6 @@ VALUE = "aB2" * 12  # never a real credential
 TEXT = "SERVICE_" + "TOKEN=" + VALUE
 CALL = "toolu_fixture"
 BOTH = ("credential_value_scrub.sh", "credential_scrub.sh")
-# Every pass or follow-up a hook leaves running names this hooks directory in its
-# argv, while the hook's own process has exited by the time hook() returns.
-DETACHED = str(HOOKS).replace(".", "[.]") + "/"
 
 
 def rows(call=CALL, text=TEXT):
@@ -42,6 +39,11 @@ class DeferredScrubTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.addCleanup(self.settle)  # cleanups run last-in first-out
         self.home = Path(tmp.name)
+        # Hooks run from a copy inside this home, so every pass or follow-up they leave
+        # running names this home in its argv and settle() can tell them apart.
+        self.hooks = self.home / "hooks"
+        shutil.copytree(HOOKS, self.hooks, ignore=shutil.ignore_patterns("__pycache__"))
+        (self.home / "lib").symlink_to(HOOKS.parent / "lib")
         self.path = self.home / "sess.jsonl"
         self.state = self.home / ".claude/state/credential_scrub"
         (self.state / "manifest").mkdir(parents=True)
@@ -57,7 +59,7 @@ class DeferredScrubTest(unittest.TestCase):
                  "tool_input": {"command": "run"}, "tool_response": {"stdout": text + "@@"},
                  "tool_use_id": CALL, **fields}
         payload = json.dumps(event).replace("@@", raw_suffix)
-        result = subprocess.run(["bash", HOOKS / name], input=payload, capture_output=True,
+        result = subprocess.run(["bash", self.hooks / name], input=payload, capture_output=True,
                                 text=True, timeout=30, check=True,
                                 env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
         self.assertNotIn(VALUE, result.stdout + result.stderr)
@@ -65,9 +67,11 @@ class DeferredScrubTest(unittest.TestCase):
 
     def settle(self):
         """Wait for the processes the hooks detached: they write under HOME after the
-        hook returns, so removing HOME or the incident log under them races (#477)."""
+        hook returns, so removing HOME or the incident log under them races (#477).
+        The hook's own process has exited by the time hook() returns."""
+        detached = str(self.hooks).replace(".", "[.]") + "/"
         for _ in range(600):
-            found = subprocess.run(["pgrep", "-f", DETACHED], stdout=subprocess.DEVNULL)
+            found = subprocess.run(["pgrep", "-f", detached], stdout=subprocess.DEVNULL)
             if found.returncode == 1:
                 return
             self.assertEqual(found.returncode, 0, "pgrep failed")
