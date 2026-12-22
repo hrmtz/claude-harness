@@ -912,7 +912,11 @@ older ticks leave that time unchanged. Heartbeats write no mailbox rows
 and send no badges. A stale reading can indicate a network outage or CLI
 exit. It does not stop the worker, block mail or close the registration.
 `remote-close` deletes the heartbeat files of every spawn that is no longer
-active. The loop on host 2 ends within a second of the CLI exiting.
+active. A tick admitted before the close can still write its file after it.
+The next `remote-close` deletes that file.
+If the CLI exits while the loop on host 2 sleeps, the loop ends within a
+second. If a tick is being sent, it ends when that send finishes or hits
+the `FORMATION_REMOTE_WATCHDOG_S` limit.
 A heartbeat waits at most one second for `registry.lock`. On contention,
 host 1 refuses it with `refused=75 reason=busy`. This is not an identity
 failure. The client retries, and the next tick tries again.

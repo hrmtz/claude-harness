@@ -1211,7 +1211,7 @@ spawn_remote() {
     echo 'formation: FORMATION_REMOTE_HEARTBEAT_INTERVAL_S must be 1..99999 seconds' >&2
     return 2
   fi
-  if ! briefing="$(realpath -- "$1")" || [[ ! -f "$briefing" || ! -r "$briefing" ]] ||
+  if ! briefing="$(h_realpath "$1")" || [[ ! -f "$briefing" || ! -r "$briefing" ]] ||
      IFS= read -r -d '' -n 262145 content <"$briefing" || [[ -z "$content" ]]; then
     echo 'formation: expected a readable briefing of 1..262144 bytes without NUL' >&2
     return 2
@@ -2841,7 +2841,6 @@ remote_status() {
       | map(tostring | gsub("[^A-Za-z0-9._%-]"; "?")) | join("|")' "$REMOTE_REGISTRY"
   )" || { echo "formation: remote status unavailable for $REMOTE_REGISTRY" >&2; return 1; }
   [[ -n "$rows" ]] || return 0
-  now="$(date +%s)"  # Bash 3.2 lacks EPOCHSECONDS.
   while IFS='|' read -r id host pane cli parent sid interval registered; do
     state=unmonitored
     if [[ -n "$sid" ]]; then
@@ -2850,6 +2849,8 @@ remote_status() {
       if record="$(formation_read_heartbeat "$FORMATION_DIR/remote-heartbeat.$sid")"; then
         state=ok seen="${record#* }"
       fi
+      # Read the clock after the record, or a tick written meanwhile looks future-dated.
+      now="${EPOCHSECONDS:-$(date +%s)}"  # Bash 3.2 lacks EPOCHSECONDS.
       if (( seen > now || now - seen >= limit )); then state=stale; fi
     fi
     printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s\n' "$id" "$pane" "[$cli]" "$host" "$state" "$parent"
