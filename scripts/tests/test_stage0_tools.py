@@ -142,7 +142,8 @@ class DocCommandsTest(unittest.TestCase):
         self.assertFalse(any("sops" in c for c in chichibu))
         # a delete line would set off the live Sanada backup; the wrapper removes the clone
         self.assertFalse(any(re.match(r"\s*rm\b", c) for c in verdict + chichibu))
-        self.assertTrue(chichibu[-1].endswith("stage0_chichibu.sh <SHA> --remove-clone"))
+        self.assertEqual(chichibu, ["curl -fsSL https://raw.githubusercontent.com/hrmtz/claude-harness/"
+                                    "<SHA>/scripts/stage0_chichibu.sh | bash -s <SHA>"])
         self.assertFalse(any("$HOME" in c or "${" in c for c in verdict + chichibu))
         with tempfile.TemporaryDirectory() as home:
             enc = Path(home) / "hippocampus.enc.yaml"
@@ -164,81 +165,162 @@ class DocCommandsTest(unittest.TestCase):
                 self.assertNotIn('"deny"', done.stdout, command)
 
 
-STUB_MEASURE = 'import os, sys, tempfile, time\ntempfile.mkdtemp(prefix="measure_hook_cost.")\ntime.sleep(float(os.environ.get("STUB_SLEEP", "0")))\nrc = int(os.environ.get("STUB_RC", "0"))\nif rc == 0:\n    open(sys.argv[sys.argv.index("--json") + 1], "w").write("{}")\nsys.exit(rc)\n'
+DISPATCHER = '''#!/usr/bin/env python3
+# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1
+import os, subprocess, sys, time
+hook = sys.argv[2]
+if hook == "hooks/fail.sh":
+    sys.exit(5)
+if hook == "hooks/spawn.sh":
+    # a detached child that keeps writing into the scratch HOME
+    loop = "import os, time\\nwhile True:\\n    open(os.environ['HOME'] + '/recreated', 'w').close()\\n    time.sleep(0.02)"
+    child = subprocess.Popen([sys.executable, "-c", loop], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(PIDS, "a") as f:
+        f.write(f"{child.pid}\\n")
+    time.sleep(60)
+'''
+
+
+def settings_command(hook_name: str) -> str:
+    return ('test -x "${HOME}/.local/bin/harness-hook" && '
+            "grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" "
+            '2>/dev/null || exec bash "/nonexistent/x.sh"; '
+            f'exec "${{HOME}}/.local/bin/harness-hook" harness-core hooks/{hook_name}')
 
 
 class WrapperTest(unittest.TestCase):
-    """stage0_chichibu.sh with stub measurement scripts in a throwaway clone."""
+    """stage0_chichibu.sh against a local repository with a fake dispatcher."""
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.tmp = Path(self.temp.name).resolve()
         self.outer = self.tmp / "outer"
         self.outer.mkdir()
-        self.clone = self.tmp / "lt_s0_src_test"
-        (self.clone / "scripts").mkdir(parents=True)
-        (self.clone / "plugins").mkdir()
-        (self.clone / "plugins/README").write_text("stub\n")
-        shutil.copy(ROOT / "scripts/stage0_chichibu.sh", self.clone / "scripts")
-        (self.clone / "scripts/measure_hook_cost.py").write_text(STUB_MEASURE)
-        (self.clone / "scripts/count_advisory_injections.py").write_text("print('count')\n")
-        git = ["git", "-C", str(self.clone), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run(["git", "init", "-q", str(self.clone)], check=True)
+        self.pids = self.tmp / "pids"
+        repo = self.tmp / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "plugins/harness-core/bin").mkdir(parents=True)
+        for name in ("stage0_chichibu.sh", "measure_hook_cost.py", "count_advisory_injections.py"):
+            shutil.copy(ROOT / "scripts" / name, repo / "scripts")
+        (repo / "plugins/harness-core/hooks").mkdir()
+        shutil.copy(ROOT / "plugins/harness-core/hooks/admission_reminder.sh", repo / "plugins/harness-core/hooks")
+        dispatcher = repo / "plugins/harness-core/bin/harness-hook"
+        dispatcher.write_text(DISPATCHER.replace("PIDS", repr(str(self.pids))))
+        dispatcher.chmod(0o755)
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
         subprocess.run([*git, "add", "."], check=True)
         subprocess.run([*git, "commit", "-qm", "stub"], check=True)
         self.sha = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.repo = repo
+        self.home = self.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        # a directory that only looks like the old clone name: never touched
+        self.bystander = self.outer / "lt_s0_src_notes"
+        self.bystander.mkdir()
+        (self.bystander / "keep").write_text("x")
 
     def tearDown(self) -> None:
+        for pid in self.spawned():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         self.temp.cleanup()
 
-    def start(self, *extra: str, **env: str) -> subprocess.Popen:
-        full = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.tmp), **env)
-        return subprocess.Popen(["bash", str(self.clone / "scripts/stage0_chichibu.sh"), self.sha, *extra],
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=full,
-                                start_new_session=True)
+    def spawned(self) -> list[int]:
+        return [int(x) for x in self.pids.read_text().split()] if self.pids.exists() else []
 
-    def run_wrapper(self, *extra: str, **env: str) -> tuple[int, str]:
-        proc = self.start(*extra, **env)
-        out, _ = proc.communicate(timeout=60)
-        return proc.returncode, out
+    def hooks(self, name: str) -> None:
+        cfg = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+            {"type": "command", "command": settings_command(name), "timeout": 120}]}]}}
+        (self.home / ".claude/settings.json").write_text(json.dumps(cfg))
+
+    def start(self, sha: str, piped: bool = False) -> subprocess.Popen:
+        env = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.home), STAGE0_REPO=str(self.repo))
+        script = self.repo / "scripts/stage0_chichibu.sh"
+        argv = ["bash", "-s", sha] if piped else ["bash", str(script), sha]
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
+                                start_new_session=True)
+        if piped:
+            proc.stdin.write(script.read_text())
+            proc.stdin.close()
+        return proc
+
+    def run_wrapper(self, sha: str, piped: bool = False) -> tuple[int, str]:
+        proc = self.start(sha, piped)
+        out = proc.stdout.read()
+        return proc.wait(timeout=120), out
 
     def leftovers(self) -> list[str]:
-        return sorted(p.name for p in self.outer.iterdir() if not p.name.startswith("lt_s0_stage0_out."))
+        return sorted(p.name for p in self.outer.iterdir()
+                      if p.name != "lt_s0_src_notes" and not p.name.startswith("lt_s0_stage0_out."))
 
-    def test_measurement_failure_fails_the_run(self) -> None:
-        code, out = self.run_wrapper(STUB_RC="3")
+    def tearDown_check_bystander(self) -> None:
+        self.assertEqual((self.bystander / "keep").read_text(), "x")
+
+    def test_piped_run_succeeds_and_shows_only_its_own_outputs(self) -> None:
+        self.hooks("ok.sh")
+        code, first = self.run_wrapper(self.sha, piped=True)
+        self.assertEqual(code, 0, first)
+        code, second = self.run_wrapper(self.sha)
+        self.assertEqual(code, 0, second)
+        dirs = [re.search(r"outputs of this run: (\S+) \((.*)\)", out).groups() for out in (first, second)]
+        self.assertNotEqual(dirs[0][0], dirs[1][0])
+        self.assertEqual(dirs[0][1].strip(), "measure.json")
+        self.assertEqual(self.leftovers(), [])
+        self.tearDown_check_bystander()
+
+    def test_measurement_failure_fails_the_run_and_leaves_no_empty_dir(self) -> None:
+        self.hooks("fail.sh")
+        code, out = self.run_wrapper(self.sha)
         self.assertNotEqual(code, 0, out)
         self.assertIn("measure_hook_cost exit=3", out)
         self.assertEqual(self.leftovers(), [])
+        # the failed run wrote its JSON (with the INVALID rows); nothing else is kept
+        self.assertEqual([p.name for p in self.outer.glob("lt_s0_stage0_out.*/*")], ["measure.json"])
+        # a refused settings command ends the measurement before any JSON: no empty dir stays
+        for old in self.outer.glob("lt_s0_stage0_out.*"):
+            shutil.rmtree(old)
+        (self.home / ".claude/settings.json").write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"hooks": [{"type": "command", "command": "touch /tmp/escaped"}]}]}}))
+        code, out = self.run_wrapper(self.sha)
+        self.assertIn("measure_hook_cost exit=2", out)
+        self.assertNotEqual(code, 0, out)
+        self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
+        self.tearDown_check_bystander()
 
-    def test_each_run_shows_only_its_own_outputs(self) -> None:
-        code, first = self.run_wrapper()
-        self.assertEqual(code, 0, first)
-        code, second = self.run_wrapper(STUB_RC="2")
-        self.assertNotEqual(code, 0)
-        dirs = [re.search(r"outputs of this run: (\S+) \((.*)\)", out).groups() for out in (first, second)]
-        self.assertNotEqual(dirs[0][0], dirs[1][0])
-        self.assertEqual((dirs[0][1].strip(), dirs[1][1].strip()), ("measure.json", ""))
+    def test_bad_or_unknown_sha_deletes_nothing(self) -> None:
+        self.hooks("ok.sh")
+        for sha in ("abc", "0" * 40):
+            code, out = self.run_wrapper(sha)
+            self.assertEqual(code, 2, out)
+            self.assertEqual(self.leftovers(), [])
+            self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
+        self.tearDown_check_bystander()
 
-    def test_sigterm_leaves_no_trial_files_and_removes_the_clone(self) -> None:
-        proc = self.start("--remove-clone", STUB_SLEEP="30")
-        deadline = time.time() + 20
-        while time.time() < deadline and not any(self.outer.glob("lt_s0_stage0.*/tmp/measure_hook_cost.*")):
-            time.sleep(0.1)
-        self.assertTrue(any(self.outer.glob("lt_s0_stage0.*/tmp/measure_hook_cost.*")))
+    def test_sigterm_kills_detached_hook_children_before_removal(self) -> None:
+        self.hooks("spawn.sh")
+        proc = self.start(self.sha)
+        deadline = time.time() + 60
+        while time.time() < deadline and not self.spawned():
+            time.sleep(0.05)
+        self.assertTrue(self.spawned(), "the hook did not start")
+        time.sleep(0.3)  # the child is writing
         os.killpg(proc.pid, signal.SIGTERM)
-        proc.communicate(timeout=30)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertEqual(self.leftovers(), [])
-        self.assertFalse(self.clone.exists())
+        out = proc.stdout.read()
+        self.assertNotEqual(proc.wait(timeout=60), 0, out)
+        time.sleep(0.5)
+        self.assertEqual(self.leftovers(), [], out)
+        self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
+        for pid in self.spawned():
+            with self.assertRaises(ProcessLookupError, msg=f"detached child {pid} survived"):
+                os.kill(pid, 0)
+        self.tearDown_check_bystander()
 
-    def test_remove_clone_needs_the_clone_name(self) -> None:
-        renamed = self.tmp / "keepme"
-        self.clone.rename(renamed)
-        self.clone = renamed
-        code, out = self.run_wrapper("--remove-clone")
-        self.assertEqual(code, 2, out)
-        self.assertTrue(renamed.exists())
+
 
 
 if __name__ == "__main__":

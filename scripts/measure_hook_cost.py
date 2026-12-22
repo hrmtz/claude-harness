@@ -60,6 +60,7 @@ import platform
 import resource
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -93,6 +94,76 @@ SHIM_COMMANDS = (
     "printf ps python3 readlink realpath rm sed seq sh sha256sum shasum sleep "
     "sort stat tail tee timeout touch tr uname uniq wc whoami xargs"
 ).split()
+
+
+# Running hooks (each leads its own process group) and namespace trials, for stop_all().
+LIVE: set = set()
+LIVE_LOCK = threading.Lock()
+
+
+def spawn(argv, **kw) -> subprocess.Popen:
+    with LIVE_LOCK:
+        proc = subprocess.Popen(argv, **kw)
+        LIVE.add(proc)
+    return proc
+
+
+def marked_pids(root: Path) -> list[int]:
+    """PIDs whose environment carries MEASURE_ROOT=<root>: hook descendants,
+    also those that left the hook's process group."""
+    marker = f"MEASURE_ROOT={root}".encode()
+    found = []
+    if Path("/proc/self/environ").exists():
+        for d in Path("/proc").iterdir():
+            if d.name.isdigit() and int(d.name) != os.getpid():
+                try:
+                    if marker in (d / "environ").read_bytes().split(b"\0"):
+                        found.append(int(d.name))
+                except OSError:
+                    pass
+        return found
+    # macOS: ps shows the environment of the user's own processes
+    listing = subprocess.run(["ps", "-E", "-ww", "-x", "-o", "pid=", "-o", "command="],
+                             capture_output=True).stdout
+    for line in listing.splitlines():
+        pid, _, rest = line.strip().partition(b" ")
+        if pid.isdigit() and int(pid) != os.getpid() and marker in rest.split(b" "):
+            found.append(int(pid))
+    return found
+
+
+def stop_all(root: Path | None) -> None:
+    """Kill every running hook with its process group, every namespace trial,
+    and any process still carrying this run's marker, then reap them.
+    shortcut: a descendant that both leaves the process group and clears its
+    environment is missed outside a PID namespace; use cgroups if that matters."""
+    with LIVE_LOCK:
+        procs = list(LIVE)
+    for proc in procs:
+        for kill in (os.killpg, os.kill):
+            try:
+                kill(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    for proc in procs:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+    for _ in range(20):
+        pids = marked_pids(root) if root else []
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        time.sleep(0.1)
+
+
+def on_signal(signum, _frame) -> None:
+    sys.exit(128 + signum)
 
 
 def die(message: str) -> None:
@@ -257,9 +328,8 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
         if trace:  # one exit line per process or thread the hook creates
             argv = ["strace", "-f", "-o", str(trace_file), "-e", "trace=none", "-e", "signal=none", *argv]
         start = time.perf_counter()
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                cwd=home / "work", env=env, start_new_session=True)
+        proc = spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     cwd=home / "work", env=env, start_new_session=True)
         try:
             out, _ = proc.communicate(data, timeout=timeout)
             code = proc.returncode
@@ -267,6 +337,9 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
             os.killpg(proc.pid, 9)
             out, _ = proc.communicate()
             code = "timeout"
+        finally:
+            with LIVE_LOCK:
+                LIVE.discard(proc)
         results[index] = {"hook": hook_label(cmd), "ms": (time.perf_counter() - start) * 1000,
                           "exit": code, "stdout_bytes": len(out)}
         reason = denial(code, out)
@@ -301,7 +374,8 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
     base_env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
     base_env.update(HOME=str(home), TMPDIR=str(home / "tmp"), XDG_RUNTIME_DIR=str(home / "tmp"),
                     SHELL="/bin/bash", PYTHONDONTWRITEBYTECODE="1",
-                    PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"))
+                    PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"),
+                    MEASURE_ROOT=str(root))
     log = home / "shim.log"
     if shim:
         make_shims(home / "shims", log, base_env["PATH"])
@@ -351,7 +425,11 @@ def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
             cmd += ["--transcript", args.transcript]
         if shim:
             cmd.append("--shim")
-        done = subprocess.run(cmd, capture_output=True, text=True)
+        proc = spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        stdout, _ = proc.communicate()
+        with LIVE_LOCK:
+            LIVE.discard(proc)
+        done = subprocess.CompletedProcess(cmd, proc.returncode, stdout)
         if done.returncode != 0:
             die(f"namespace trial failed with exit {done.returncode}")
         return json.loads(done.stdout)
@@ -362,7 +440,8 @@ def detect_namespace() -> list[str] | None:
     if platform.system() != "Linux" or not shutil.which("unshare"):
         return None
     for flags in (["--map-current-user"], ["--map-root-user"]):
-        cmd = ["unshare", "--user", *flags, "--pid", "--fork", "--mount-proc"]
+        # --kill-child: if this runner dies, the namespace and all its hooks die with it
+        cmd = ["unshare", "--user", *flags, "--pid", "--fork", "--kill-child", "--mount-proc"]
         probe = subprocess.run([*cmd, "cat", "/proc/sys/kernel/ns_last_pid"],
                                capture_output=True, text=True)
         if probe.returncode == 0 and probe.stdout.strip().isdigit():
@@ -465,6 +544,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, on_signal)
     if args.inner:  # one trial inside the PID namespace; JSON to stdout
         row = trial(load_wiring(args.inner, args.trust_commands), TOOL, args.command, Path(args.root),
                     args.transcript, args.shim)
@@ -494,6 +575,7 @@ def main(argv: list[str] | None = None) -> int:
             for name in order:
                 result[name]["trials"].append(run_trial(specs[name], args, root, shim=False))
     finally:
+        stop_all(root)  # nothing may write into root while it is removed
         shutil.rmtree(root, ignore_errors=True)
     result["load_end"] = load_average()
     for name in specs:

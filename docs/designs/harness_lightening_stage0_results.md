@@ -230,7 +230,7 @@ window; one turns A into B.
 | Input | Value |
 |---|---|
 | Windows elapsed | yes: 08-04, and 08-11 for the extension |
-| Compression-caused corrections recorded in #218 | 0. The issue has no comment after the contract (last update 2026-07-28); the contract says each such event is recorded there |
+| Compression-caused corrections recorded in #218 | 0. The contract says each such event is recorded in the issue. The only later comment, 7964477790 (2026-12-22, a CLAUDE.md trim measurement for stage 4), records none |
 | Baseline median, 07-14..07-27 | 988.7 over 14 days: the fixed value reproduces, so the rows were not rewritten |
 | After-window median, 07-29..08-04 | **708.7** over the 6 days with responses (07-31 has a row with 0 responses, which the contract SQL leaves out) |
 | Extended window median, 07-29..08-11 | 716.0 over 13 days (not needed: the after window is not B) |
@@ -263,38 +263,40 @@ contract does not say what follows.
 
 ## 5. Commands for chichibu
 
-To run once by a worker on chichibu, with no other load started. Light: about
-40 hook trials of about 1 s each and one read-only scan of the last 30 days of
-transcripts at idle priority. #218 is already decided (section 4).
+To run once by a worker on chichibu, with no other load started. Light: 22
+trials (9 A/A pairs, plus one shim trial and one warm-up trial per wiring),
+each running the 19 Bash hooks for about 1.3 s, and one read-only scan of the
+last 30 days of transcripts at idle priority. #218 is already decided
+(section 4).
 
-Replace `<SHA>` with the reviewed head commit of this PR. Run the lines one at
-a time, each as its own Bash call: each is a single command with literal
-absolute paths, as the live `bash_command_guard.sh` requires, and
-`scripts/tests/test_stage0_tools.py` checks that the guard admits each one.
+Replace both `<SHA>` with the full 40-hex reviewed head commit of this PR.
+It is one Bash call, which the live `bash_command_guard.sh` admits
+(`scripts/tests/test_stage0_tools.py` checks it).
 
 ```bash
-git clone --quiet --filter=blob:none --no-checkout https://github.com/hrmtz/claude-harness.git /tmp/lt_s0_src
-git -C /tmp/lt_s0_src checkout --quiet --detach <SHA>
-bash /tmp/lt_s0_src/scripts/stage0_chichibu.sh <SHA> --remove-clone
+curl -fsSL https://raw.githubusercontent.com/hrmtz/claude-harness/<SHA>/scripts/stage0_chichibu.sh | bash -s <SHA>
 ```
 
-The clone is a new directory (`git clone` refuses an existing one): the live
-checkout is not fetched into or written. `scripts/stage0_chichibu.sh` refuses
-to run unless the clone is a clean checkout of `<SHA>`. It extracts that
-commit's `scripts/` and `plugins/` into a `mktemp -d` directory, points
-`TMPDIR` inside it so the trials' scratch HOMEs live there too, measures the
-live settings' Bash hooks against that pinned tree (A/A, 9 pairs) and runs
-the advisory count. On any exit, SIGINT and SIGTERM included, a `trap`
-removes the work directory and, with `--remove-clone`, the clone itself, so
-no separate delete command runs (one would set off the live Sanada backup
-hook in the live HOME). If the clone or checkout line fails, the clone is
-left in `/tmp/lt_s0_src` and a later clone into it fails: report that rather
-than deleting it. The measurement script refuses any settings
+The script is fetched at the pinned commit. It makes one new directory with
+`mktemp -d`, clones the repository into it, checks out `<SHA>` (a full SHA,
+else it stops) and extracts that commit's `scripts/` and `plugins/` there. The
+live checkout is not fetched into or written. `TMPDIR` points inside the same
+directory, so the trials' scratch HOMEs live there too. It measures the live
+settings' Bash hooks against that pinned tree (A/A, 9 pairs) and runs the
+advisory count. On any exit, SIGINT, SIGTERM and SIGHUP included, it stops
+the measurement and waits for it, then removes the directory it recorded at
+creation. It deletes nothing else, and no separate delete command runs (one
+would set off the live Sanada backup hook in the live HOME). The measurement,
+when stopped, kills each running hook's process group, its namespace trials,
+and any process still carrying its `MEASURE_ROOT` marker in the environment,
+before it removes its own temporary directory.
+The measurement script refuses any settings
 command outside the dispatcher shape and neutralizes the dispatcher fallback,
 so no hook runs from the live `~/.claude/hooks` or writes outside a scratch
 `HOME`. It drops a trailing `|| exit 0` from each command, so a failing hook
 fails its trial instead of passing as exit 0. No `.pyc` is written. The
-script exits non-zero if the measurement or the count failed.
+script exits non-zero if the measurement or the count failed. Its outputs go
+to a second new directory, removed again if it stayed empty.
 
 Expected output shape:
 
