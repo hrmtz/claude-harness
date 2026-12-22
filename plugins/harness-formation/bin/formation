@@ -1069,7 +1069,8 @@ remote_prune_heartbeats() {
   ' "$REMOTE_REGISTRY")" || return 0
   for file in "$FORMATION_DIR"/remote-heartbeat.*; do
     [[ "${file##*/remote-heartbeat.}" =~ ^[0-9a-f-]{36}$ ]] || continue
-    grep -qxF -- "${BASH_REMATCH[0]}" <<<"$active" || rm -f -- "$file"
+    # A string match cannot fail to read, so only a proven-inactive file goes.
+    [[ $'\n'"$active"$'\n' == *$'\n'"${BASH_REMATCH[0]}"$'\n'* ]] || rm -f -- "$file"
   done
 }
 
