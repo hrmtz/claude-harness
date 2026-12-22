@@ -211,7 +211,8 @@ def sync_mcp(accounts, label):
         refuse("sync-mcp requires a separate account directory")
     dest = path / ".claude.json"
     data = read_object(dest)
-    servers = read_object(HOME / ".claude.json").get("mcpServers")
+    # A fresh install with no user-scope servers has no key: sync it as empty.
+    servers = read_object(HOME / ".claude.json").get("mcpServers", {})
     if not isinstance(servers, dict):
         refuse("missing or invalid user-scope mcpServers object")
     data["mcpServers"] = servers
