@@ -479,7 +479,7 @@ mkdir -p "$(dirname "$ALT_MAILBOX")"
 printf '%s\n' '#!/usr/bin/env bash' 'sleep 0.05' > "$FAKE_BIN/inotifywait"
 chmod +x "$FAKE_BIN/inotifywait"
 : > "$TMUX_LOG"
-TMUX_LOG="$TMUX_LOG" FORMATION_HOME="$FORMATION_HOME_FIXTURE" \
+TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" FORMATION_HOME="$FORMATION_HOME_FIXTURE" \
   FORMATION_MAILBOX="$ALT_MAILBOX" TMUX_IDENTITY=alt-worker PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash "$HERE/../lib/mailbox_relay.sh" alt-worker %42 >"$ALT_RELAY_LOG" 2>&1 &
 alt_relay_pid=$!
@@ -489,9 +489,10 @@ FORMATION_MAILBOX="$ALT_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender alt-worker alternate-body >/dev/null' \
     _ "$HERE/../lib/mailbox.sh"
 for _ in $(seq 1 40); do
-  grep -Fq '@formation_mail_pending' "$TMUX_LOG" && break
+  [[ -s "$TMUX_STATE" ]] && break   # the badge itself, not the show-options read before it
   sleep 0.05
 done
+[[ "$(cat "$TMUX_STATE")" == 1 ]]
 grep -Fq "mailbox=$ALT_MAILBOX" "$ALT_RELAY_LOG"
 grep -Fq 'tmux set-option -p -t %42 @formation_mail_pending' "$TMUX_LOG"
 
@@ -528,6 +529,10 @@ for _ in $(seq 1 40); do
 done
 [[ "$signal_count" -gt "$second_signal_count" ]]
 grep -Fq 'sequence generation moved backwards; re-anchor' "$ALT_RELAY_LOG"
+if grep -Fq 'pane signal failed' "$ALT_RELAY_LOG"; then
+  echo "FAIL: the alternate-mailbox relay could not set the badge" >&2
+  exit 1
+fi
 kill "$alt_relay_pid" 2>/dev/null || true
 
 # --- one-shot inotify gap: append during debounce must be drained ---
