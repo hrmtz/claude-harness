@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +39,16 @@ def run(*args: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.
 
 
 class CrossCliCanonicalRootTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # Every subprocess (git included) inherits isolated CLI homes, never the real ones.
+        isolated = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, isolated)
+        homes = {name: tempfile.mkdtemp(dir=isolated, prefix=name.lower() + "-")
+                 for name in ("HOME", "CODEX_HOME", "KIMI_CODE_HOME", "CLAUDE_CONFIG_DIR")}
+        patcher = unittest.mock.patch.dict(os.environ, homes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def make_fixture(self, root: Path) -> tuple[Path, Path]:
         primary = root / "primary"
         linked = root / "linked"

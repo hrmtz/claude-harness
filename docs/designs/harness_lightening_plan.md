@@ -231,7 +231,8 @@ What Stage 1 changes instead:
 
 - [#496](https://github.com/hrmtz/claude-harness/issues/496): sync on dev also removed personal entries that only shared a path
   or a command with a declared hook. Sync now treats an entry as its own
-  only when it is identical, in every field and in its block's `matcher`, to
+  only when it is identical, in every field and in its block's attributes
+  (the `matcher` key present or absent, as written), to
   an entry it writes now. It rewrites those entries and keeps every other
   entry untouched; a resulting duplicate is reported as drift.
 - The manual procedure is in
@@ -377,7 +378,7 @@ is deleted, its own tests go with it; besides the right-hand column these are
   4. On each host, the live entries are removed with
      [`../hook_removal_stage2_runbook.md`](../hook_removal_stage2_runbook.md),
      and each step's before/after comparison (the drift result for Claude,
-     the file diff for Kimi) shows only the removed entry. The drift check
+     the `tomllib` comparison for Kimi) shows only the removed entry. The drift check
      need not pass: a personal copy kept on purpose still counts.
   5. CI passes with the tests listed above moved or removed.
   6. Two weeks after the live deploy, the owner confirms that nothing was

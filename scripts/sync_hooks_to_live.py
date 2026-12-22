@@ -272,12 +272,14 @@ def build_settings():
     live = json.load(open(LIVE_SETTINGS))
     final = dict(live.get("hooks", {}))
     for event, blocks in merged.items():
-        # A live entry is ours only when it is identical, every field and its block's
-        # matcher, to an entry this sync writes; anything else is kept untouched (#496).
-        written = [(b.get("matcher"), h) for b in blocks for h in b.get("hooks", [])]
+        # A live entry is ours only when it and its block's attributes (matcher key present
+        # or absent, as written) are identical to what this sync writes; else kept (#496).
+        def attrs(block):
+            return {k: v for k, v in block.items() if k != "hooks"}
+        written = [(attrs(b), h) for b in blocks for h in b.get("hooks", [])]
         external = []
         for block in final.get(event, []):
-            kept = [h for h in block.get("hooks", []) if (block.get("matcher"), h) not in written]
+            kept = [h for h in block.get("hooks", []) if (attrs(block), h) not in written]
             if kept:
                 external.append(dict(block, hooks=kept))
         final[event] = blocks + external

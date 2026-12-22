@@ -91,6 +91,16 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.run_sync()
         self.assertEqual(self.settings.read_bytes(), first)
 
+    def test_matcher_key_presence_is_part_of_identity(self) -> None:
+        standard = self.sync({})["hooks"]
+        block = next(b for b in standard["UserPromptSubmit"] if "matcher" not in b)
+        empty = {"matcher": "", "hooks": [block["hooks"][0]]}
+        after = self.sync({**standard, "UserPromptSubmit": standard["UserPromptSubmit"] + [empty]})
+        self.assertEqual(after["hooks"]["UserPromptSubmit"], standard["UserPromptSubmit"] + [empty])
+        first = self.settings.read_bytes()
+        self.run_sync()
+        self.assertEqual(self.settings.read_bytes(), first)
+
 
 if __name__ == "__main__":
     unittest.main()
