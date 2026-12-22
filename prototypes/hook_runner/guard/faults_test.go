@@ -45,3 +45,25 @@ func TestStepFaults(t *testing.T) {
 		t.Errorf("ParseFaults: %v", f)
 	}
 }
+
+// TestStepIDsListed: every id a failing step reports is one RuleIDs lists,
+// and every listed id has a description.
+func TestStepIDsListed(t *testing.T) {
+	listed := map[string]bool{}
+	for _, id := range RuleIDs() {
+		listed[id] = true
+		if RuleInfo(id) == "" {
+			t.Errorf("%s has no description", id)
+		}
+	}
+	for step, id := range stepIDs {
+		if !listed[id] {
+			t.Errorf("step %q reports %s, which RuleIDs does not list", step, id)
+		}
+	}
+	for _, id := range []string{IDSerialize, IDInternal, IDTimeout} {
+		if !listed[id] {
+			t.Errorf("%s not listed", id)
+		}
+	}
+}

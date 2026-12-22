@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """Run today's guard and harness-check on the same inputs, alternately, and
-compare what each would answer the CLI. Runs inside the disposable container.
+keep every answer as raw files. Runs inside the disposable container; it
+compares nothing (summarize.py does, from these files only).
 
-For every case: old then new (order swapped every other case), same stdin,
-environment and working directory. Outputs are compared as raw bytes. A case
-matches when exit status and stdout are byte-identical and, for a refusal
-(exit 2), both stderr streams carry a refusal line ("... refusing tool
-execution") and the two lines are byte-identical. A case with stand-in tools
-(field "stubs") runs today's guard with them first on PATH and harness-check
-with the fault faults.py derives from the same files. Every case yields a
-row, an internal error included; fewer rows than cases exits 1. Today's guard writes hooks.log in the container's own HOME; the
-lines it appends name the matched catalog pattern, which gives a per-rule
-attribution independent of the binary under test.
+For every case, in CALLS/<id>/: old.{out,err,rc} and new.{out,err,rc} (same
+stdin, environment and working directory; order swapped every other case),
+new.explain (the binary's explain line with its ids) and old.ids (attribution from today's
+hooks.log and texts, independent of the binary). Each .rc is written last.
+A case with stand-in tools (field "stubs") runs both sides with them first on
+PATH (the same-environment comparison), then harness-check once more with the
+fault faults.py derives from the same files: fault, fault.rc, new_fault.{out,err,rc,explain}.
+A harness error leaves an "error" file and missing artifacts, which fail the
+gate.
 
-usage: run_diff.py --cases cases.jsonl --repo /repo --bin /work/bin/harness-check --out results.jsonl
+usage: run_diff.py --cases cases.jsonl --repo /repo --bin /work/bin/harness-check --catalog catalog.json --calls DIR
 """
 import argparse
 import collections
@@ -199,7 +199,7 @@ def main():
     ap.add_argument("--repo", required=True)
     ap.add_argument("--bin", required=True)
     ap.add_argument("--catalog", required=True)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--calls", required=True)
     args = ap.parse_args()
     guard = os.path.join(args.repo, "plugins/harness-core/hooks/bash_command_guard.sh")
     catalog = json.load(open(args.catalog))
@@ -211,51 +211,59 @@ def main():
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     open(LOG, "a").close()
     cases = [json.loads(l) for l in open(args.cases)]
-    written = 0
-    with open(args.out, "w") as out:
-        for n, case in enumerate(cases):
-            try:
-                row = one_case(n, case, guard, args.bin, prefixes)
-            except Exception:  # still a row: the summary fails on it
-                row = {"id": case["id"], "source": case["source"], "intent": case["intent"], "cli": case["cli"],
-                       "old_kind": "harness-error", "new_kind": "harness-error", "match": False,
-                       "old_ids": [], "new_ids": [], "error": traceback.format_exc()[-1500:]}
-            out.write(json.dumps(row) + "\n")
-            written += 1
-            if n % 200 == 0:
-                print(f"{n}/{len(cases)}", flush=True)
-    if written != len(cases):
-        sys.exit(f"wrote {written} rows for {len(cases)} cases")
+    for n, case in enumerate(cases):
+        d = os.path.join(args.calls, case["id"])
+        os.makedirs(d, exist_ok=True)
+        try:
+            one_case(n, case, d, guard, args.bin, prefixes)
+        except Exception:  # the missing artifacts fail the gate
+            with open(os.path.join(d, "error"), "w") as f:
+                f.write(traceback.format_exc())
+        if n % 200 == 0:
+            print(f"{n}/{len(cases)}", flush=True)
 
 
-def one_case(n, case, guard, binary, prefixes):
+def dump(d, side, r):
+    for ext, key in (("out", "stdout"), ("err", "stderr")):
+        with open(os.path.join(d, f"{side}.{ext}"), "wb") as f:
+            f.write(r[key])
+    with open(os.path.join(d, f"{side}.rc"), "w") as f:
+        f.write(str(r["exit"]))
+
+
+def explain(d, side, binary, case, data, env):
+    with open(os.path.join(d, f"{side}.explain"), "wb") as f:
+        f.write(run([binary, "explain"], case, data, env)["stdout"])
+
+
+def one_case(n, case, d, guard, binary, prefixes):
     data = payload_bytes(case)
     stubs = stub_dir(case)
-    old_env = {"PATH": stubs + ":" + BASE_ENV["PATH"]} if stubs else None
-    fault, unknown = faults.classify(stubs) if stubs else ("", [])
-    if unknown:
-        raise RuntimeError(f"stand-ins faults.py does not understand: {unknown}")
-    new_env = {"HARNESS_CHECK_FAULT": fault}
+    env = {"PATH": stubs + ":" + BASE_ENV["PATH"]} if stubs else {}
     order = ["old", "new"] if n % 2 == 0 else ["new", "old"]
-    res = {}
     for side in order:
         if side == "old":
             before = os.path.getsize(LOG)
-            res["old"] = run(["bash", guard], case, data, old_env)
+            r = run(["bash", guard], case, data, env)
             with open(LOG, "rb") as f:
                 f.seek(before)
-                res["old"]["ids"] = old_ids(f.read().decode("utf-8", "replace"), res["old"], prefixes,
-                                           command_of(data.decode("utf-8", "replace")))
+                ids = old_ids(f.read().decode("utf-8", "replace"), r, prefixes,
+                              command_of(data.decode("utf-8", "replace")))
+            json.dump(ids, open(os.path.join(d, "old.ids"), "w"))
+            dump(d, "old", r)
         else:
-            res["new"] = run([binary, "bash-guard"], case, data, new_env)
-    explain = json.loads(run([binary, "explain"], case, data, new_env)["stdout"])
-    row = {"id": case["id"], "source": case["source"], "intent": case["intent"], "cli": case["cli"],
-           "fault": fault, "old_kind": kind(res["old"]), "new_kind": kind(res["new"]),
-           "match": same(res["old"], res["new"]), "old_ids": res["old"]["ids"],
-           "new_ids": explain["ids"] or [], "old_ms": res["old"]["wall_ms"], "new_ms": res["new"]["wall_ms"]}
-    if not row["match"]:
-        row.update(old=show(res["old"]), new=show(res["new"]), payload=case["payload"][:2000], env=case["env"])
-    return row
+            explain(d, "new", binary, case, data, env)
+            dump(d, "new", run([binary, "bash-guard"], case, data, env))
+    if not stubs:
+        return
+    fault, unknown = faults.classify(stubs)
+    open(os.path.join(d, "fault"), "w").write(fault)
+    open(os.path.join(d, "fault.rc"), "w").write("3" if unknown else "0")
+    if unknown:
+        return
+    fenv = dict(env, HARNESS_CHECK_FAULT=fault)
+    explain(d, "new_fault", binary, case, data, fenv)
+    dump(d, "new_fault", run([binary, "bash-guard"], case, data, fenv))
 
 
 if __name__ == "__main__":

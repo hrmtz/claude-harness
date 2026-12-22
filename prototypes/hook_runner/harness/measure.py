@@ -101,7 +101,8 @@ def main():
     setup_cgroups()
     variants = {"old": ["/bin/bash", os.path.join(args.repo, "plugins/harness-core/hooks/bash_command_guard.sh")],
                 "new": [args.bin, "bash-guard"]}
-    cases = [json.loads(l) for l in open(args.cases)]
+    # Cost of a call on a working machine: cases with stand-in tools are left out.
+    cases = [c for c in map(json.loads, open(args.cases)) if not c.get("stubs")]
     fx = "/work/fx"
 
     def mk(cmd):
@@ -157,6 +158,7 @@ def main():
         if i % 250 == 0:
             print(f"all {i}/{len(cases)}", flush=True)
     result["all_cases"] = {v: {k: stats(x) for k, x in rec[v].items()} for v in variants}
+    result["all_cases"]["n"] = len(cases)
     with open(args.out, "w") as f:
         json.dump(result, f, indent=1)
 

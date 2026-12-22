@@ -97,12 +97,24 @@ const (
 	IDBodyFileRead  = "refuse.bodyfile.read"
 	IDInternal      = "refuse.internal"
 	IDTimeout       = "refuse.timeout"
+	IDSerialize     = "refuse.serialize"
+	IDBodyFileScan  = "refuse.bodyfile.scan"
+	IDSymlinkScan   = "refuse.symlink.scan"
+	IDSymlinkClass  = "refuse.symlink.classify"
+	IDSopsScan      = "refuse.sops.scan"
+	IDCwd           = "refuse.cwd"
+	IDScrub         = "refuse.scrub"
+	IDDeobf         = "refuse.deobf"
+	IDMatch         = "refuse.match"
+	IDValueScan     = "refuse.valuescan"
 )
 
 var scannerIDs = []string{
 	IDExecTmux, IDExecSystemctl, IDExecPkill, IDExecFail, IDSopsNested, IDSopsUnsafe,
 	IDValueLeak, IDValueBodyFile, IDSymlink, IDMetaAllow, IDTemplateAllow,
 	IDInputSize, IDInputInvalid, IDCommandParse, IDBodyFileRead,
+	IDBodyFileScan, IDSymlinkScan, IDSymlinkClass, IDSopsScan, IDCwd, IDScrub, IDDeobf, IDMatch,
+	IDValueScan, IDSerialize, IDInternal, IDTimeout,
 }
 
 var scannerInfo = map[string]string{
@@ -123,4 +135,14 @@ var scannerInfo = map[string]string{
 	IDBodyFileRead:  "body file unreadable",
 	IDInternal:      "internal error (fail closed)",
 	IDTimeout:       "deadline passed (fail closed)",
+	IDSerialize:     "agy payload unparsable: static deny (fail closed)",
+	IDBodyFileScan:  "body-file path scan failed (fail closed)",
+	IDSymlinkScan:   "symlink target scan failed (fail closed)",
+	IDSymlinkClass:  "symlink target classification failed (fail closed)",
+	IDSopsScan:      "sops exec-env target classification failed (fail closed)",
+	IDCwd:           "agy working directory unusable (fail closed)",
+	IDScrub:         "message scrub failed (fail closed)",
+	IDDeobf:         "de-obfuscation pass failed (fail closed)",
+	IDMatch:         "pattern match failed (fail closed)",
+	IDValueScan:     "credential value scan failed (fail closed)",
 }

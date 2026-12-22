@@ -440,11 +440,11 @@ def refusal_cases(cases):
                     '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls","Cwd":5}},"conversationId":"c","hookEventName":"PreToolUse"}',
                     '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls","Cwd":"sub"}},"cwd":"/work","conversationId":"c","hookEventName":"x"}']:
             cases.add("synthetic", "agy.cwd", None, cli="raw", raw=raw, env=env)
-    # parse_tool_cwd / cd failures: 24 more agy payloads.
+    # parse_tool_cwd / cd failures: 48 more agy payloads (24 distinct).
     for env in ({}, {"ANTIGRAVITY_CONVERSATION_ID": "c"}):
         for cwd_json in ('"/nonexistent/a"', '"/work/fx/body_clean.md"', '"missing-sub"', "[1]", "true",
                          '{"a":1}'):
-            for cmd in ("ls", "git status"):
+            for cmd in ("ls", "git status", "pwd", "echo x"):
                 raw = ('{"toolCall":{"name":"run_command","args":{"CommandLine":"%s","Cwd":%s}},'
                        '"cwd":"/work","conversationId":"c","hookEventName":"PreToolUse"}' % (cmd, cwd_json))
                 cases.add("synthetic", "agy.cwd", None, cli="raw", raw=raw, env=env)
@@ -463,41 +463,37 @@ esac
 printf '%%s\\n' "$script" | exec "$REAL" "$@"
 """
 PY_MODES = ['printf "%s\\n)\\n" "$script" | "$REAL" "$@"; exit $?', "exit 0", "exit 3", "exit 127"]
-PLAIN = ["ls", "ls -la /work", "git status", "echo hello", "cat README.md", "pwd",
-         "ls /tmp", "echo a b", "git log -1", "whoami"]
+PLAIN = ["ls", "ls -la /work", "git status", "echo hello", "cat README.md", "pwd", "ls /tmp", "echo a b",
+         "git log -1", "whoami", "date", "uname -a", "df -h", "id", "git diff --stat", "echo done",
+         "ls -1 /usr", "wc -l README.md", "head -3 README.md", "git branch"]
+LINK_CMDS = [f"{tool} /work/fx/tmpl_link{tail}" for tool in ("wc -l", "cat", "head", "less", "sort", "md5sum",
+                                                             "tail", "file")
+             for tail in ("", " 2>/dev/null", " | cat")]
+SYMLINK_STUB = 'case "$1" in\n*credential_file_read_guard.sh) exit %s ;;\nesac\nexec /bin/bash "$@"'
+GREP_STUB = 'case "$1" in %s) %s ;; esac\nexec /usr/bin/grep "$@"'
 
 
 def stand_in_cases(cases):
-    for mode in PY_MODES:
-        for cmd in PLAIN:
-            cases.add("synthetic", "stub.symlink-scan", cmd,
-                      stubs={"python3": PY_STUB % ("NAME = re.compile", mode)})
-    for code in ("1", "2", "127"):
-        for cmd in ("wc -l /work/fx/tmpl_link", "cat /work/fx/tmpl_link", "head /work/fx/tmpl_link",
-                    "less /work/fx/tmpl_link", "cp /work/fx/tmpl_link /tmp/t", "diff /work/fx/tmpl_link /dev/null",
-                    "sort /work/fx/tmpl_link", "md5sum /work/fx/tmpl_link"):
-            cases.add("synthetic", "stub.symlink-classify", cmd,
-                      stubs={"bash": 'case "$1" in\n*credential_file_read_guard.sh) exit %s ;;\nesac\nexec /bin/bash "$@"' % code})
-    for tool, intent, cmds in (("perl", "stub.scrub", PLAIN[:8] + ["git commit -m 'notes'", "gh pr create --title t --body 'x'"]),
-                               ("sed", "stub.deobf", PLAIN),
-                               ("grep", "stub.match", PLAIN)):
-        for body in ("exit 2", "exit 127"):
-            for cmd in cmds:
-                cases.add("synthetic", intent, cmd, stubs={tool: body})
-    for body in ("exit 2", "exit 127"):  # the value scan's grep -oE fails, grep -qE works
-        for cmd in PLAIN:
-            cases.add("synthetic", "stub.valuescan", cmd,
-                      stubs={"grep": 'case "$1" in -oE) %s ;; esac\nexec /usr/bin/grep "$@"' % body})
-    for cmd in PLAIN * 2:  # a broken jq: agy (environment) gets the static JSON deny
+    """Each group: 20+ distinct commands, stand-in variants taken in turn."""
+    for i, cmd in enumerate(PLAIN * 2):
+        cases.add("synthetic", "stub.symlink-scan", cmd + " # %d" % i,
+                  stubs={"python3": PY_STUB % ("NAME = re.compile", PY_MODES[i % len(PY_MODES)])})
+    for i, cmd in enumerate(LINK_CMDS):
+        cases.add("synthetic", "stub.symlink-classify", cmd, stubs={"bash": SYMLINK_STUB % ("1", "2", "127")[i % 3]})
+    for tool, intent in (("perl", "stub.scrub"), ("sed", "stub.deobf"), ("grep", "stub.match")):
+        for i, cmd in enumerate(PLAIN):
+            cases.add("synthetic", intent, cmd, stubs={tool: ("exit 2", "exit 127")[i % 2]})
+    for i, cmd in enumerate(PLAIN):  # the value scan's grep -oE fails, grep -qE works
+        cases.add("synthetic", "stub.valuescan", cmd, stubs={"grep": GREP_STUB % ("-oE", ("exit 2", "exit 127")[i % 2])})
+    for cmd in PLAIN:  # a broken jq: agy (environment) gets the static JSON deny
         cases.add("synthetic", "stub.jq", cmd, cli="agy-env", stubs={"jq": "exit 1"})
-    for i, cmd in enumerate(PLAIN * 2):  # ... and the other CLIs a refusal
+    for i, cmd in enumerate(PLAIN):  # ... and the other CLIs a refusal
         cases.add("synthetic", "stub.jq", cmd, cli=["claude", "codex", "kimi", "grok", "agy"][i % 5],
                   stubs={"jq": "exit 1"})
-    for i, cmd in enumerate(PLAIN * 2):  # the guard body killed: "run failed (status 137)"
-        cases.add("synthetic", "stub.internal", cmd + " # %d" % i, stubs={"dirname": "kill -KILL $PPID"})
-    for i, cmd in enumerate(PLAIN * 2):  # pattern grep hangs: the overall deadline refuses
-        cases.add("synthetic", "stub.timeout", cmd + " # %d" % i,
-                  stubs={"grep": 'case "$1" in -qE) exec sleep 30 ;; esac\nexec /usr/bin/grep "$@"'})
+    for cmd in PLAIN:  # the guard body killed: "run failed (status 137)"
+        cases.add("synthetic", "stub.internal", cmd, stubs={"dirname": "kill -KILL $PPID"})
+    for cmd in PLAIN:  # pattern grep hangs: the overall deadline refuses
+        cases.add("synthetic", "stub.timeout", cmd, stubs={"grep": GREP_STUB % ("-qE", "exec sleep 30")})
 
 
 def main():

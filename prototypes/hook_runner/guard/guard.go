@@ -58,17 +58,17 @@ func oneLinePrintable(s string) bool {
 
 // stepIDs names the fail-closed steps the gate inputs reach on purpose.
 var stepIDs = map[string]string{
-	"body-file path scan":                 "refuse.bodyfile.scan",
-	"symlink target scan":                 "refuse.symlink.scan",
-	"sops exec-env target classification": "refuse.sops.scan",
-	"working directory":                   "refuse.cwd",
+	"body-file path scan":                 IDBodyFileScan,
+	"symlink target scan":                 IDSymlinkScan,
+	"sops exec-env target classification": IDSopsScan,
+	"working directory":                   IDCwd,
 	"execution-output classification":     IDExecFail,
 	"body-file read":                      IDBodyFileRead,
-	"message scrub":                       "refuse.scrub",
-	"de-obfuscation pass":                 "refuse.deobf",
-	"pattern match":                       "refuse.match",
-	"symlink target classification":       "refuse.symlink.classify",
-	"credential value scan":               "refuse.valuescan",
+	"message scrub":                       IDScrub,
+	"de-obfuscation pass":                 IDDeobf,
+	"pattern match":                       IDMatch,
+	"symlink target classification":       IDSymlinkClass,
+	"credential value scan":               IDValueScan,
 }
 
 // Messages of today's guard, byte for byte.
@@ -151,7 +151,7 @@ func Decide(raw []byte, env Env) (res Result) {
 	if env.Faults["jq"] == "fail" {
 		const msg = "bash command guard input validation failed; refusing tool execution"
 		if env.AgyConversationID != "" { // is_agy_hook's payload check needs jq too
-			return Result{Kind: Refuse, Reason: msg, IDs: []string{"refuse.serialize"}, Stdout: staticAgyDeny + "\n"}
+			return Result{Kind: Refuse, Reason: msg, IDs: []string{IDSerialize}, Stdout: staticAgyDeny + "\n"}
 		}
 		return Result{Kind: Refuse, Reason: msg, IDs: []string{IDInputInvalid}, Stderr: msg + "\n", Exit: 2}
 	}

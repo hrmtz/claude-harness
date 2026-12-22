@@ -1,9 +1,9 @@
 #!/bin/bash
 # Run today's guard tests twice in throwaway copies of the repo: once as they
 # are (baseline) and once with the capture shim in place of
-# bash_command_guard.sh. Then collect old-vs-new answers. A test that fails
-# under the shim but not in the baseline is a gate failure (summarize.py).
-# Container only: writes /work/base, /work/repo, /work/capture and /out/capture*.
+# bash_command_guard.sh. The shim's per-call directories go to /out/capture
+# as they are (summarize.py compares them); test outcomes go to
+# /out/capture_tests.json. Container only: writes /work/* and /out/capture*.
 set -uo pipefail
 h=/repo/prototypes/hook_runner/harness
 TESTS="test_audit0803_guard_holes.py test_codex_hook_contract_smoke.py test_guard_deobf_and_ack.py
@@ -59,4 +59,7 @@ for _ in $(seq 60); do
     pgrep -f /work/bin/harness-check >/dev/null || break
     sleep 0.5
 done
-python3 "$h/collect_capture.py" /work/capture /work/logs /out/capture.jsonl /out/capture_tests.json
+rm -rf /out/capture
+cp -a /work/capture /out/capture
+rm -f /out/capture/.current_test
+python3 "$h/collect_capture.py" /work/logs /out/capture_tests.json

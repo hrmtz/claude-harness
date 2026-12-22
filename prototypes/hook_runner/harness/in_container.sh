@@ -7,14 +7,16 @@ stages=("$@")
 [ ${#stages[@]} -gt 0 ] || stages=(gen diff capture measure gotest summary selftest)
 mkdir -p /work/home /work/bin
 cp /out/bin/harness-check /work/bin/harness-check
+/work/bin/harness-check rules >/out/rules.txt
 for stage in "${stages[@]}"; do
     case $stage in
         gen)
             python3 "$h/gen_inputs.py" --repo /repo --hippo /hippo --fx /work/fx --out /out/cases.jsonl ;;
         diff)
+            rm -rf /out/calls /work/stubs
             [ -d /work/fx ] || python3 "$h/gen_inputs.py" --repo /repo --hippo /hippo --fx /work/fx --out /work/cases.jsonl >/dev/null
             python3 "$h/run_diff.py" --cases /out/cases.jsonl --repo /repo --bin /work/bin/harness-check \
-                --catalog /repo/prototypes/hook_runner/guard/catalog.json --out /out/diff.jsonl ;;
+                --catalog /repo/prototypes/hook_runner/guard/catalog.json --calls /out/calls ;;
         capture)
             bash "$h/capture_tests.sh" ;;
         measure)
