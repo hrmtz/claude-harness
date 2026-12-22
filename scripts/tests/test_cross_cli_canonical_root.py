@@ -208,16 +208,14 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             ]
             stale = {
                 "type": "command",
-                "command": f'test -x dispatcher || exec bash "{live}/hooks/admission_reminder.sh" --old',
+                "command": f'MODE=check LABEL="two words" sh "{live}/hooks/admission_reminder.sh" --old',
             }
             old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
             prompt = {"type": "prompt", "prompt": "Check this action"}
-            watcher = {"type": "command", "command": f'watcher --shell bash "{live}/hooks/data"'}
-            inline = {"type": "command", "command": 'bash -lc "echo ready"'}
-            module = {"type": "command", "command": "python3 -m other_tool"}
+            watcher = {"type": "command", "command": f'/opt/tools/watcher --shell bash "{live}/hooks/data"'}
             original = {
                 "UserPromptSubmit": [{"hooks": [stale]}, *external],
-                "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt, inline, module]}],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}],
                 "SessionStart": [{"hooks": [{
                     "type": "command",
                     "command": '"${CLAUDE_PLUGIN_ROOT}/bin/install-cache-safe-entrypoints"',
@@ -229,7 +227,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             first = settings.read_bytes()
             hooks = json.loads(first)["hooks"]
             self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
-            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt, inline, module]}, hooks["PreToolUse"])
+            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
             self.assertNotIn(b"--old", first)
             self.assertIn(f"{live}/hooks/admission_reminder.sh".encode(), first)
@@ -243,12 +241,12 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             )
             self.assertIn("UNCHECKED", checked.stdout)
             self.assertIn("[UserPromptSubmit] 2", checked.stdout)
-            self.assertIn("[PreToolUse] 3", checked.stdout)
+            self.assertIn("[PreToolUse] 1", checked.stdout)
             self.assertNotIn("DUPLICATE", checked.stdout)
             self.assertNotIn("--hook", checked.stdout)
             self.assertNotIn("--format", checked.stdout)
 
-    def test_claude_sync_replaces_symlink_and_retired_dispatcher(self) -> None:
+    def test_claude_sync_resolves_aliases_and_reports_uncertain_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             primary, linked = self.make_fixture(root)
@@ -296,7 +294,10 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 3}
             ]}
             self.assertEqual(sync_prompts(removed, qwen)["UserPromptSubmit"],
-                             canonical["UserPromptSubmit"] + [qwen])
+                             canonical["UserPromptSubmit"] + [removed, qwen])
+            checked = drift(settings)
+            self.assertEqual(checked.returncode, 1)
+            self.assertIn("UNRESOLVED (unparsed command)", checked.stdout)
 
             file_alias = root / "renamed"
             file_alias.symlink_to(linked_script)
@@ -327,10 +328,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 "bash ./../../.claude/hooks/admission_reminder.sh --stale",
                 "bash plugins/harness-core/hooks/admission_reminder.sh --stale",
                 "./tools/qwen4-auto --stale",
-                "python3 other.py --stale",
+                "bash admission_reminder.sh --stale",
                 'MODE=check bash "../.claude/hooks/admission_reminder.sh" --stale',
-                "/usr/bin/env MODE=check python3.12 ../tools/other.py --stale",
-                "env node ./tools/other.js --stale",
             ):
                 with self.subTest(command=command):
                     entry = {"hooks": [{"type": "command", "command": command}]}
@@ -352,6 +351,100 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 backups = home / "sanada_backup_persistent"
                 saved = list(backups.glob("hooks_sync_*/hooks/removed_hook.sh"))
                 self.assertEqual([link.readlink() for link in saved], [broken.readlink()] * 2)
+
+    def test_claude_sync_preserves_unparsed_commands_and_retired_dispatchers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+            manifest = primary / "plugins/harness-core/hooks/hooks.json"
+            payload = json.loads(manifest.read_text())
+            blocks = payload["hooks"]["UserPromptSubmit"]
+            block = next(b for b in blocks if any("admission_reminder.sh" in h["command"] for h in b["hooks"]))
+            hook = next(h for h in block["hooks"] if "admission_reminder.sh" in h["command"])
+            declared = hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(live))
+            session_end = (
+                "nohup bash $HOME/projects/hippocampus-mcp/scripts/session_end_ingest.sh "
+                "</dev/null >/dev/null 2>&1 & disown; exit 0"
+            )
+            session = {"hooks": [{"type": "command", "command": session_end}]}
+            settings.write_text(json.dumps({"hooks": {"SessionEnd": [session]}}))
+
+            def deploy():
+                run("python3", sync, cwd=linked, env=env)
+                return json.loads(settings.read_text())["hooks"]
+
+            def check(count, event="UserPromptSubmit"):
+                result = subprocess.run(
+                    ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                     "--plugins", str(primary / "plugins")],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, int(count > 0), result.stdout + result.stderr)
+                if count:
+                    self.assertIn(f"UNRESOLVED (unparsed command):\n  [{event}] {count}", result.stdout)
+                    self.assertNotIn("IN SYNC", result.stdout)
+                    self.assertNotIn("--stale", result.stdout)
+
+            canonical = deploy()
+            self.assertEqual(canonical["SessionEnd"], [session])
+            check(0)
+            changed = {"hooks": [{"type": "command", "command": session_end + " "}]}
+            settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [changed]}}))
+            check(1, "SessionEnd")
+            commands = [
+                "bash -c '../../.claude/hooks/admission_reminder.sh --stale'",
+                "bash -c '../tools/qwen4-auto --hook'",
+                "bash -c 'bash .claude/hooks/admission_reminder.sh --stale'",
+                "sh -c './tools/qwen4-auto --hook'",
+                "bash -c 'bash ../../.claude/hooks/admission_reminder.sh --stale'",
+                "bash -c 'echo ../../.claude/hooks/admission_reminder.sh'",
+                "bash --rcfile /dev/null ../../.claude/hooks/admission_reminder.sh --stale",
+                "bash --rcfile /dev/null .claude/hooks/admission_reminder.sh --stale",
+                "bash --rcfile /dev/null work/sub/tool.sh",
+                "timeout 5 ../../.claude/hooks/admission_reminder.sh --stale",
+                "env -i bash ../../.claude/hooks/admission_reminder.sh --stale",
+                "command bash ../../.claude/hooks/admission_reminder.sh --stale",
+                "exec bash .claude/hooks/admission_reminder.sh --stale",
+                'bash -lc "echo ready"',
+                "python3 -m other_tool",
+                "python3 other.py --stale",
+                "/usr/bin/env MODE=check python3.12 ../tools/other.py --stale",
+                "env node ./tools/other.js --stale",
+                "bash -e .claude/hooks/admission_reminder.sh",
+                "bash .claude/hooks/admission_reminder.sh|cat",
+                "bash .claude/hooks/admission_reminder.sh;echo ok",
+                "bash .claude/hooks/admission_reminder.sh&&echo ok",
+                "bash .claude/hooks/admission_reminder.sh >/dev/null",
+                "bash .claude/hooks/admission_reminder.sh\necho ok",
+                'bash "unterminated',
+                session_end,
+                declared.replace("test ", "test  ", 1),
+                declared + " --stale",
+            ]
+            extra = {"matcher": "*", "hooks": [
+                {"type": "command", "command": command, "timeout": 9} for command in commands
+            ]}
+            expected = {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [extra]}
+            settings.write_text(json.dumps({"hooks": expected}))
+            check(len(commands))
+            self.assertEqual(deploy(), expected)
+            self.assertEqual(deploy(), expected)
+            check(len(commands))
+
+            # An exact dispatcher ceases to be trusted as soon as its declaration disappears.
+            block["hooks"].remove(hook)
+            manifest.write_text(json.dumps(payload))
+            settings.write_text(json.dumps({"hooks": canonical}))
+            check(1)
+            after = deploy()
+            self.assertIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
+            check(1)
 
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
