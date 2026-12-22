@@ -22,6 +22,9 @@ cleanup() {
 trap cleanup EXIT
 
 export FORMATION_HOME="$FIXTURE/home"
+# cmd_reap below kills a made-up pane id. Give this test an empty socket
+# directory, or that kill lands on whoever holds the id on the default server.
+export TMUX_TMPDIR="$FIXTURE"
 export FORMATION_SELF="relay-lifecycle-test"
 unset TMUX_PANE
 source "$BIN"
