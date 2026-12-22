@@ -21,7 +21,6 @@ from __future__ import annotations
 from collections import Counter
 import json
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,51 +43,81 @@ AGY_PLUGINS = ("harness-core", "harness-rails")
 # converted registrations under its own name in the Claude shape; read agy's real file
 # here if agy ever documents it.
 AGY_MANIFEST = "agy-hooks.json"
-# plugin, event, matcher, hook: what agy should run, written by hand from the manifests and
-# the converter's documented coverage (SessionStart, PreToolUse, PostToolUse, Stop; no mcp__ pattern).
+# What the converted commands look like, written by hand from the manifests: {name} is the hook
+# file and {plugin} its plugin; the converter turns ${CLAUDE_PLUGIN_ROOT} into ".".
+GATE = ('test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && test -x "${HOME}/.local/bin/harness-hook" && '
+        'grep -Fqx \'# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1\' "${HOME}/.local/bin/harness-hook" 2>/dev/null || ')
+AGY_COMMANDS = {
+    "T1": '"./bin/{name}"',
+    "T2": GATE + 'exec bash "./hooks/{name}"; exec "${HOME}/.local/bin/harness-hook" {plugin} hooks/{name}',
+    "T3": GATE + 'exec python3 "./hooks/{name}"; exec "${HOME}/.local/bin/harness-hook" {plugin} hooks/{name}',
+    "T4": GATE + '{ python3 "./hooks/{name}" 2>/dev/null || exit 0; exit 0; }; '
+                 '"${HOME}/.local/bin/harness-hook" {plugin} hooks/{name} 2>/dev/null || exit 0',
+    "T5": GATE + '{ python3 "./hooks/{name}" --hook 2>/dev/null || exit 0; exit 0; }; '
+                 '"${HOME}/.local/bin/harness-hook" {plugin} hooks/{name} --hook 2>/dev/null || exit 0',
+    "T6": GATE + '{ python3 "./hooks/{name}" || exit 0; exit 0; }; '
+                 '"${HOME}/.local/bin/harness-hook" {plugin} hooks/{name} || exit 0',
+}
+# plugin, event, matcher, hook, command shape: what agy should run, written by hand from the manifests
+# and the converter's documented coverage (SessionStart, PreToolUse, PostToolUse, Stop; no mcp__ pattern).
 AGY_EXPECTED = """
-harness-core SessionStart - codex_hippocampus_session_start.sh
-harness-core SessionStart - context_lifecycle.py
-harness-core SessionStart - ghost_inject.sh
-harness-core SessionStart - install-cache-safe-entrypoints
-harness-core SessionStart - recent_topics_inject.sh
-harness-core SessionStart - temporal_anchor.sh
-harness-core SessionStart - tmux_hyperlink_guard.sh
-harness-core SessionStart - tmux_self_name.sh
-harness-core PreToolUse * fabricated_user_turn_guard.py
-harness-core PreToolUse Bash bash_command_guard.sh
-harness-core PreToolUse Bash branch_policy_guard.sh
-harness-core PreToolUse Bash fat_output_advisor.sh
-harness-core PreToolUse Bash long_task_advisor.sh
-harness-core PreToolUse Bash pg_rotation_propagation_guard.sh
-harness-core PreToolUse Bash sanada_autobackup.sh
-harness-core PreToolUse Bash subaruedit_hex_codec_guard.py
-harness-core PreToolUse Read|Grep credential_file_read_guard.sh
-harness-core PreToolUse Write|Edit|apply_patch check_early_check_timer.sh
-harness-core PreToolUse Write|Edit|apply_patch check_psycopg_placeholders.sh
-harness-core PreToolUse Write|Edit|apply_patch check_zsh_reserved_vars.sh
-harness-core PreToolUse Write|Edit|apply_patch negative_claim_advisor.sh
-harness-core PostToolUse - context_lifecycle.py
-harness-core PostToolUse * fabricated_user_turn_guard.py
-harness-core PostToolUse Bash|Grep|Task|Agent|WebFetch|mcp__.* credential_value_scrub.sh
-harness-core PostToolUse Bash|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.* credential_scrub.sh
-harness-core Stop - context_lifecycle.py
-harness-core Stop - fabricated_user_turn_advisor.py
-harness-core Stop - japanese_reply_gate.py
-harness-core Stop - sr_depth_gate.py
-harness-core Stop - stall_autocontinue.sh
-harness-rails PreToolUse Bash phase_review_gate.sh
-harness-rails PreToolUse Bash pipeline_preflight_gate.sh
-harness-rails PreToolUse Write|Edit|apply_patch ssh_fanout_canonical_check.sh
-harness-rails PostToolUse Bash self_check_reminder.sh
-harness-rails PostToolUse Bash vastai_create_followup_check.sh
-harness-rails PostToolUse Bash versioning_autorun.py
+harness-core SessionStart - codex_hippocampus_session_start.sh T2
+harness-core SessionStart - context_lifecycle.py T3
+harness-core SessionStart - ghost_inject.sh T2
+harness-core SessionStart - install-cache-safe-entrypoints T1
+harness-core SessionStart - recent_topics_inject.sh T2
+harness-core SessionStart - temporal_anchor.sh T2
+harness-core SessionStart - tmux_hyperlink_guard.sh T2
+harness-core SessionStart - tmux_self_name.sh T2
+harness-core PreToolUse * fabricated_user_turn_guard.py T4
+harness-core PreToolUse Bash bash_command_guard.sh T2
+harness-core PreToolUse Bash branch_policy_guard.sh T2
+harness-core PreToolUse Bash fat_output_advisor.sh T2
+harness-core PreToolUse Bash long_task_advisor.sh T2
+harness-core PreToolUse Bash pg_rotation_propagation_guard.sh T2
+harness-core PreToolUse Bash sanada_autobackup.sh T2
+harness-core PreToolUse Bash subaruedit_hex_codec_guard.py T3
+harness-core PreToolUse Read|Grep credential_file_read_guard.sh T2
+harness-core PreToolUse Write|Edit|apply_patch check_early_check_timer.sh T2
+harness-core PreToolUse Write|Edit|apply_patch check_psycopg_placeholders.sh T2
+harness-core PreToolUse Write|Edit|apply_patch check_zsh_reserved_vars.sh T2
+harness-core PreToolUse Write|Edit|apply_patch negative_claim_advisor.sh T2
+harness-core PostToolUse - context_lifecycle.py T3
+harness-core PostToolUse * fabricated_user_turn_guard.py T4
+harness-core PostToolUse Bash|Grep|Task|Agent|WebFetch|mcp__.* credential_value_scrub.sh T2
+harness-core PostToolUse Bash|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.* credential_scrub.sh T2
+harness-core Stop - context_lifecycle.py T3
+harness-core Stop - fabricated_user_turn_advisor.py T4
+harness-core Stop - japanese_reply_gate.py T4
+harness-core Stop - sr_depth_gate.py T5
+harness-core Stop - stall_autocontinue.sh T2
+harness-rails PreToolUse Bash phase_review_gate.sh T2
+harness-rails PreToolUse Bash pipeline_preflight_gate.sh T2
+harness-rails PreToolUse Write|Edit|apply_patch ssh_fanout_canonical_check.sh T2
+harness-rails PostToolUse Bash self_check_reminder.sh T2
+harness-rails PostToolUse Bash vastai_create_followup_check.sh T2
+harness-rails PostToolUse Bash versioning_autorun.py T6
+"""
+# event, matcher, runner, script: what install-kimi-hooks.sh should write, by hand from the overlay.
+KIMI_EXPECTED = """
+PreToolUse Bash bash harness-core/hooks/sanada_autobackup.sh 12
+PreToolUse Bash bash harness-core/hooks/bash_command_guard.sh 5
+PreToolUse Bash bash harness-core/hooks/branch_policy_guard.sh 5
+PreToolUse Bash bash harness-core/hooks/pg_rotation_propagation_guard.sh 5
+PreToolUse Bash bash harness-rails/hooks/pipeline_preflight_gate.sh 5
+PreToolUse Bash bash harness-rails/hooks/phase_review_gate.sh 5
+PreToolUse Bash bash harness-core/hooks/long_task_advisor.sh 5
+PreToolUse Read|Grep bash harness-core/hooks/credential_file_read_guard.sh 5
+PreToolUse mcp__.*__(read_file|read_text_file|get_file)$ bash harness-core/hooks/credential_file_read_guard.sh 5
+PreToolUse Write|Edit|apply_patch bash harness-core/hooks/check_zsh_reserved_vars.sh 5
+PreToolUse Write|Edit|apply_patch bash harness-core/hooks/check_early_check_timer.sh 5
+PostToolUse Bash|Grep|Task|Agent|WebFetch|mcp__.* bash harness-core/hooks/credential_value_scrub.sh 10
+PostToolUse Bash|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.* bash harness-core/hooks/credential_scrub.sh 30
+UserPromptSubmit - bash harness-core/hooks/admission_reminder.sh 5
+UserPromptSubmit - python3 harness-core/hooks/secret_delivery_prompt.py 5
+UserPromptSubmit - bash harness-core/hooks/code_review_suggest.sh 5
 """
 CODEX_LIST = "plugins/fake-codex-plugin-list.json"  # what the fake `codex plugin list` prints
-
-
-def hook_of(command: str) -> str:
-    return re.findall(r"(?:hooks|bin)/([\w.-]+)", command)[-1]
 
 
 def run(*args: str, cwd: Path, env: dict[str, str], code: int = 0) -> subprocess.CompletedProcess[str]:
@@ -226,7 +255,7 @@ class HookWiringStateTest(IsolatedTestCase):
         for plugin in AGY_PLUGINS:
             path = self.home / f".gemini/config/plugins/{plugin}/{AGY_MANIFEST}"
             for (event, matcher, command), n in self.state._blocks(json.loads(path.read_text())["hooks"]).items():
-                found[plugin, event, matcher, hook_of(command)] += n
+                found[plugin, event, matcher, command] += n
         return found
 
     def wiring(self) -> dict[str, object]:
@@ -252,10 +281,11 @@ class HookWiringStateTest(IsolatedTestCase):
         return expected
 
     def expected_kimi(self) -> Counter:
-        import render_kimi_hooks
         expected = Counter({("Notification", "", "printf kimi-user-owned-hook"): 1})
-        for hook in render_kimi_hooks.entries(self.repo / "plugins/cross_cli_hooks.json", self.repo):
-            expected[hook["event"], hook["matcher"] or "", hook["command"]] += 1
+        for line in KIMI_EXPECTED.strip().splitlines():
+            event, matcher, runner, script, _timeout = line.split(" ")
+            command = f"export HARNESS_CHASSIS=kimi; {runner} {self.repo}/plugins/{script}"
+            expected[event, "" if matcher == "-" else matcher, command] += 1
         return expected
 
     def expected_grok(self) -> Counter:
@@ -288,8 +318,9 @@ class HookWiringStateTest(IsolatedTestCase):
     @staticmethod
     def expected_agy() -> Counter:
         rows = [line.split(" ") for line in AGY_EXPECTED.strip().splitlines()]
-        return Counter((plugin, event, "" if matcher == "-" else matcher, hook)
-                       for plugin, event, matcher, hook in rows)
+        return Counter((plugin, event, "" if matcher == "-" else matcher,
+                        AGY_COMMANDS[shape].replace("{name}", hook).replace("{plugin}", plugin))
+                       for plugin, event, matcher, hook, shape in rows)
 
     def test_check5_deploy_matches_expected_and_restore_matches_saved(self) -> None:
         tool = ["python3", str(self.repo / "scripts/lib/hook_wiring_state.py")]
@@ -400,6 +431,35 @@ class HookWiringStateTest(IsolatedTestCase):
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("usage", result.stdout)
+
+    def test_round3_7_expected_wiring_catches_changed_commands_and_matchers(self) -> None:
+        for plugin in AGY_PLUGINS:
+            self.agy_install(plugin)
+        run("bash", str(self.repo / "install-kimi-hooks.sh"), cwd=self.repo, env=self.env)
+        self.assertEqual(self.agy_wiring(), self.expected_agy())
+        kimi = self.state.items()["kimi/config.toml"]
+        self.assertEqual(self.state.registrations("kimi/config.toml", kimi), self.expected_kimi())
+        manifest = self.home / f".gemini/config/plugins/harness-core/{AGY_MANIFEST}"
+        good = manifest.read_text()
+        for bad in (good.replace("bash_command_guard.sh", "bash_command_guard.sh --extra", 1),
+                    good.replace("./hooks/bash_command_guard.sh", "./other/bash_command_guard.sh", 1)):
+            manifest.write_text(bad)
+            self.assertNotEqual(self.agy_wiring(), self.expected_agy())
+        text = kimi.read_text()
+        moved = text.replace("matcher = 'Bash'", "matcher = 'Write'", 1)
+        self.assertNotEqual(moved, text)
+        kimi.write_text(moved)
+        self.assertNotEqual(self.state.registrations("kimi/config.toml", kimi), self.expected_kimi())
+
+    def test_round3_12_verify_sees_a_lost_exec_bit(self) -> None:
+        tool = ["python3", str(self.repo / "scripts/lib/hook_wiring_state.py")]
+        saved = self.root / "saved_modes"
+        run(*tool, "save", str(saved), cwd=self.repo, env=self.env)
+        run(*tool, "verify", str(saved), cwd=self.repo, env=self.env)
+        script = next(p for p in (self.codex_home / "plugins/cache").rglob("*.sh") if os.access(p, os.X_OK))
+        script.chmod(0o644)
+        self.assertIn("DIFFERS codex/plugins:", run(*tool, "verify", str(saved), cwd=self.repo, env=self.env,
+                                                    code=1).stdout)
 
 
 if __name__ == "__main__":

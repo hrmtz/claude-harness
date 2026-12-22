@@ -158,6 +158,21 @@ class HookWiringDriftTest(IsolatedTestCase):
         self.assertIn("DUPLICATE", result.stdout)
         self.assertNotIn("IN SYNC", result.stdout)
 
+    def test_round3_5_escaped_separator_never_names_an_argument(self) -> None:
+        command = r'find /data -exec /opt/x {} \; "${CLAUDE_PLUGIN_ROOT}/hooks/private_tail.sh"'
+        self.write(live={"PreToolUse": [block(command)]}, plugin={"Stop": [block("/repo/hooks/guard.sh")]})
+        result = self.invoke()
+        self.assertIn("UNRESOLVED_PLUGIN_ROOT", result.stdout)
+        self.assertNotIn("private_tail", result.stdout)
+
+    def test_round3_8_unnamed_declared_command_under_another_matcher_is_drift(self) -> None:
+        report = "bash /opt/tasks/report-today.sh"
+        bash, write = dict(block(report), matcher="Bash"), dict(block(report), matcher="Write")
+        self.write(live={"PreToolUse": [bash, write]}, plugin={"PreToolUse": [bash]})
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertNotIn("IN SYNC", result.stdout)
+
     def test_unresolved_plugin_root_is_drift_even_when_entrypoint_matches(self) -> None:
         unresolved = (
             '"${CLAUDE_PLUGIN_ROOT}/bin/'

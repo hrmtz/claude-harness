@@ -11,9 +11,11 @@ plugin (SoT) -> live ~/.claude/:
   5. record the deployed registrations in ~/.claude/harness-hooks-deployed.json
 
 A registration is (event, matcher, exact command) with a count. Sync removes
-a live one only when the deployment record or the --previous manifest declares
-that triple, and no more copies of it than that count: what an earlier sync
-deployed, never what the current manifest newly declares. Everything else is
+a live one only when the deployment record (or, before the first record, the
+--previous manifest) declares that triple, and no more copies of it than that
+count: what an earlier sync deployed, never what the current manifest newly
+declares. A record always wins over --previous. Copies identical to what the
+manifest writes go first, so a personal copy with its own settings stays. Everything else is
 external and kept. Without a record or --previous, sync refuses while any live
 registration looks like a harness hook; a host with none is a new install.
 The settings and the record are replaced together: if a write fails, the
@@ -92,7 +94,7 @@ Deploy the plugin hooks as the canonical live artifact.
   --dry-run        print the plan, write nothing
   --ts TS          backup directory timestamp (default: now)
   --previous REV   git revision whose manifests were deployed last; needed
-                   once, while no deployment record exists yet
+                   once, while no deployment record exists yet (ignored after)
   -h, --help       show this message and exit
 
 This writes to ~/.claude/hooks/ and ~/.claude/settings.json, which every
@@ -288,7 +290,11 @@ def manifest_wiring(read, root, plugins):
     for p in plugins:
         text = read(p)
         if text is None: continue
-        for event, blocks in json.loads(text).get("hooks", {}).items():
+        payload = json.loads(text)
+        if not isinstance(payload, dict):
+            raise ValueError(f"{p} hooks.json is not an object")
+        hook_wiring_state.check_hooks(payload.get("hooks", {}), f"{p} hooks.json")
+        for event, blocks in payload.get("hooks", {}).items():
             commands = plugin_commands.setdefault(event, {})
             for blk in blocks:
                 nb = dict(blk, hooks=[])
@@ -334,10 +340,10 @@ def previous_registrations(rev):
         raise RuntimeError(f"no plugins at revision {rev}")
 
     def read(p):
-        try:
-            return git("show", f"{rev}:plugins/{p}/hooks/hooks.json")
-        except RuntimeError:
-            return None
+        path = f"plugins/{p}/hooks/hooks.json"
+        if not git("ls-tree", "--name-only", rev, path).strip():
+            return None  # this plugin had no hooks at that revision
+        return git("show", f"{rev}:{path}")  # present, so a failure to read it stops the sync
     return registrations(manifest_wiring(read, root, plugins)[0])
 
 
@@ -352,51 +358,28 @@ def read_record():
                            "restore it with scripts/lib/hook_wiring_state.py") from exc
 
 
-def write_record(deployed):
-    rows = [[*key, count] for key, count in sorted(deployed.items())]
-    fd, tmp = tempfile.mkstemp(prefix=".harness-hooks-deployed_", dir=os.path.dirname(RECORD))
-    with os.fdopen(fd, "w") as f:
-        json.dump({"version": 1, "registrations": rows}, f, indent=2)
-        f.write("\n")
-    hook_wiring_state.check_target(RECORD)
-    os.replace(tmp, RECORD)
-
-
-SHELLS = {"bash", "sh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "/usr/bin/sh"}
+# Only these executables are ever named in output; every other command is masked whole.
+SHOWN = {"bash", "sh", "zsh", "dash", "python", "python3", "node", "perl", "ruby"}
+SHOWN_DIRS = ("", "/bin/", "/usr/bin/", "/usr/local/bin/", "/opt/homebrew/bin/")
 HARNESS_SHAPE_RE = re.compile(r"HARNESS_HOOK_DISPATCHER_ID|harness-hook|\.claude/hooks/|plugins/harness-")
 
 
-def exec_word(command):
-    """The word a command executes and the number of words after it, or None.
-
-    Only known positions count: after leading NAME=value words, after nohup,
-    exec or command with no option, and the script of a plain bash or sh.
-    Anything else is the program itself, whose arguments stay unnamed.
-    """
+def masked(command):
+    """Describe an external command without any word that could hold a secret."""
     if not isinstance(command, str):
-        return None  # shlex.split(None) reads standard input before Python 3.12
+        return "<not a command>"  # shlex.split(None) would read standard input before Python 3.12
     try:
         words = shlex.split(command)
     except ValueError:
-        return None
+        return "<unparsed command>"
     while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
         words = words[1:]
-    while len(words) > 1 and words[0] in ("nohup", "exec", "command") and not words[1].startswith("-"):
-        words = words[1:]
-    # Only the shells themselves, never a program of another name that happens to end in sh.
-    if (len(words) > 1 and words[0] in SHELLS
-            and re.fullmatch(r"[\w$~{}./-]+", words[1]) and not words[1].startswith("-")):
-        words = words[1:]
-    return (words[0], len(words) - 1) if words else None
-
-
-def masked(command):
-    """Name an external command without any of its arguments (they can hold secrets)."""
-    found = exec_word(command)
-    if found is None:
-        return "<unparsed command>"
-    name, rest = os.path.basename(found[0]), found[1]
-    return f"{name} [{rest} argument{'s' if rest != 1 else ''} masked]" if rest else name
+    if not words:
+        return "<empty command>"
+    name, rest = os.path.basename(words[0]), len(words) - 1
+    if name in SHOWN and words[0] in {d + name for d in SHOWN_DIRS}:
+        return f"{name} [{rest} argument{'s' if rest != 1 else ''} masked]"
+    return f"<command> [{len(words)} word{'s' if len(words) != 1 else ''} masked]"
 
 
 def unproven(live_hooks, deployed, plugin_commands, hook_names):
@@ -412,8 +395,9 @@ def read_settings():
     """The live settings as bytes and as an object with a hooks mapping."""
     raw = open(LIVE_SETTINGS, "rb").read()
     live = json.loads(raw)
-    if not isinstance(live, dict) or not isinstance(live.get("hooks", {}), dict):
-        raise ValueError(f"{LIVE_SETTINGS} has no hooks object")
+    if not isinstance(live, dict):
+        raise ValueError(f"{LIVE_SETTINGS} is not an object")
+    hook_wiring_state.check_hooks(live.get("hooks", {}), LIVE_SETTINGS)
     return raw, live
 
 
@@ -427,26 +411,43 @@ def build_settings(previous=None, record=None, live=None):
         doubtful = unproven(live.get("hooks", {}), deployed, plugin_commands, hook_names)
         if doubtful:
             raise Unproven(doubtful)
-    # Provably written by an earlier sync: recorded, or in --previous, as many times
-    # as that says. A new declaration proves nothing about a registration already live.
-    owned = (record or Counter()) | (previous or Counter())
+    # Provably written by an earlier sync: the record, or before any record --previous,
+    # as many times as that says. A new declaration proves nothing about a live registration.
+    owned = record if record is not None else (previous or Counter())
     budget = owned.copy()
+    # Spend the budget on copies shaped exactly as the manifest writes them first.
+    shapes = {}
+    for event, blocks in merged.items():
+        for block in blocks:
+            for h in block["hooks"]:
+                shapes.setdefault((event, block.get("matcher") or "", h["command"]), []).append(h)
+    entries = [((event, i, j), (event, block.get("matcher") or "", h.get("command")), h)
+               for event, blocks in live.get("hooks", {}).items()
+               for i, block in enumerate(blocks) for j, h in enumerate(block.get("hooks", []))]
+    live_count = Counter(key for _, key, _ in entries)
+    removed = set()
+    for exact_shape_only in (True, False):
+        for position, key, h in entries:
+            # With more live copies than the record owns, which one is ours is doubtful:
+            # only a copy shaped exactly as the manifest writes it is removed, nothing by order.
+            doubtful = live_count[key] > owned[key]
+            if (isinstance(key[2], str) and position not in removed and budget[key] > 0
+                    and (h in shapes.get(key, []) if exact_shape_only or doubtful else True)):
+                removed.add(position)
+                budget[key] -= 1
     final = {}
     kept = Counter()
     for event, blocks in live.get("hooks", {}).items():
         external = []
-        for block in blocks:
+        for i, block in enumerate(blocks):
             hooks = []
-            for h in block.get("hooks", []):
+            for j, h in enumerate(block.get("hooks", [])):
                 key = (event, block.get("matcher") or "", h.get("command"))
-                if not isinstance(key[2], str):
-                    hooks.append(h)  # a prompt hook or other non-command entry: never ours
-                    continue
-                if budget[key] > 0:
-                    budget[key] -= 1
+                if (event, i, j) in removed:
                     continue
                 hooks.append(h)
-                kept[key] += 1
+                if isinstance(key[2], str):  # a prompt hook or other non-command entry is never ours
+                    kept[key] += 1
             if hooks:
                 external.append(dict(block, hooks=hooks))
         # An emptied event keeps its key, so a later re-add lands in the same place.
@@ -482,33 +483,62 @@ def copy_hooks(hook_files):
             shutil.copy2(f, dst)
 
 
-def roll_back(bk, replaced):
-    """Put the hooks and the record back from the backup, and the settings as last read."""
-    state = hook_wiring_state.read_state(bk)
-    hook_wiring_state._put(bk, {name: state[name] for name in ("hooks", hook_wiring_state.RECORD_NAME)})
-    if replaced is not None:  # the bytes read just before the replace, with any change made meanwhile
-        target = os.path.realpath(LIVE_SETTINGS)
-        fd, tmp = tempfile.mkstemp(prefix=".settings_", dir=os.path.dirname(target))
-        with os.fdopen(fd, "wb") as f:
-            f.write(replaced)
-        hook_wiring_state.check_target(target)
-        os.replace(tmp, target)
+def _stage(directory, data):
+    fd, tmp = tempfile.mkstemp(prefix=".harness-sync_", dir=directory)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    return tmp
 
 
-def write_settings(previous, record):
-    """Rebuild from the settings as they are now and replace them, unless they change meanwhile."""
-    target = os.path.realpath(LIVE_SETTINGS)  # write through a link, as before
+def record_bytes(deployed):
+    rows = [[*key, count] for key, count in sorted(deployed.items())]
+    return (json.dumps({"version": 1, "registrations": rows}, indent=2) + "\n").encode()
+
+
+def commit(previous, record):
+    """Replace the settings and the record together, by renames in their own directories.
+
+    The settings are read again just before the replace, so a change made while
+    sync ran is kept. Every byte to write, and a copy of what it replaces, is
+    staged first; recovery is a rename of a staged copy, never the write that
+    failed. The result is read back and checked.
+    """
+    target, record_target = os.path.realpath(LIVE_SETTINGS), os.path.realpath(RECORD)
+    for path in (target, record_target):
+        hook_wiring_state.check_target(path)  # before any temporary file exists
     for _ in range(5):
         raw, live = read_settings()
         built = build_settings(previous, record, live)
-        fd, tmp = tempfile.mkstemp(prefix=".settings_", dir=os.path.dirname(target))
-        with os.fdopen(fd, "w") as f:
-            json.dump(built[0], f, indent=2)
-        if open(LIVE_SETTINGS, "rb").read() == raw:
-            hook_wiring_state.check_target(target)
-            os.replace(tmp, target)
-            return raw, built
-        os.unlink(tmp)
+        new_settings = json.dumps(built[0], indent=2).encode()
+        new_record = record_bytes(built[3])
+        old_record = open(record_target, "rb").read() if os.path.exists(record_target) else None
+        staged = []
+        try:
+            staged += [_stage(os.path.dirname(target), raw), _stage(os.path.dirname(target), new_settings),
+                       _stage(os.path.dirname(record_target), new_record)]
+            if old_record is not None:
+                staged.append(_stage(os.path.dirname(record_target), old_record))
+            if open(LIVE_SETTINGS, "rb").read() != raw:
+                continue  # changed meanwhile: rebuild from the new content
+            os.replace(staged[1], target)
+            try:
+                os.replace(staged[2], record_target)
+                if (open(target, "rb").read() != new_settings
+                        or read_record() != built[3]):
+                    raise RuntimeError("settings or record do not read back as written")
+            except BaseException:
+                os.replace(staged[0], target)
+                if old_record is None:
+                    if os.path.lexists(record_target):
+                        os.unlink(record_target)
+                elif os.path.lexists(staged[3]):
+                    os.replace(staged[3], record_target)
+                raise
+            return built
+        finally:
+            for tmp in staged:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
     raise RuntimeError(f"{LIVE_SETTINGS} kept changing while sync ran; nothing written")
 
 
@@ -519,6 +549,9 @@ def main():
         root, plugins = plugin_layout()
         previous = previous_registrations(rev) if rev else None
         record = read_record()
+        if record is not None and previous is not None:
+            print("note: --previous is ignored: the deployment record says what the last sync deployed",
+                  file=sys.stderr)
         new, preserved, changes, deployed = build_settings(previous, record)
     except Unproven as exc:
         print("error: no deployment record and no --previous REV, but these live registrations look "
@@ -547,15 +580,16 @@ def main():
     print(f"backup -> {bk}{' (dry-run, skipped)' if dry else ''}")
 
     if not dry:
-        replaced = None
         try:
+            hook_wiring_state.check_target(LIVE_HOOKS)
+            os.makedirs(LIVE_HOOKS, exist_ok=True)  # a new install may have settings but no hooks yet
             copy_hooks(hook_files)
-            replaced, (new, preserved, changes, deployed) = write_settings(previous, record)
-            write_record(deployed)
+            new, preserved, changes, deployed = commit(previous, record)
         except BaseException as exc:
-            roll_back(Path(bk), replaced)
-            print(f"error: {type(exc).__name__}: {exc}; hooks, settings and record put back "
-                  f"(backup {bk})", file=sys.stderr)
+            state = hook_wiring_state.read_state(Path(bk))
+            hook_wiring_state._put(Path(bk), {"hooks": state["hooks"]})
+            print(f"error: {type(exc).__name__}: {exc}; hooks put back, settings and record "
+                  f"unchanged (backup {bk})", file=sys.stderr)
             sys.exit(2)
     print(f"{'would copy' if dry else 'copied'} {len(hook_files)} hook files -> {LIVE_HOOKS}")
     print(f"registrations ({'would change' if dry else 'changed'}: + added, - removed, = external kept):")

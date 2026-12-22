@@ -47,15 +47,22 @@ install, so reinstall after a change to hook events or matchers.
 
 `sync_hooks_to_live.py` identifies a registration by event, matcher and exact
 command. It removes a live registration only when the deployment record
-(`~/.claude/harness-hooks-deployed.json`, written by each sync) or the
-manifests of `--previous REV` declare that triple, and no more copies than
-that count. The current manifests prove nothing about what is already live: a
-personal registration identical to a newly declared one is kept, and drift
-then reports the duplicate. Everything else, including stale or edited forms
+(`~/.claude/harness-hooks-deployed.json`, written by each sync) declares that
+triple, and no more copies than that count. Only while no record exists do the
+manifests of `--previous REV` take its place; once a record exists it always
+wins and `--previous` is ignored. The current manifests prove nothing about
+what is already live: a personal registration identical to a newly declared
+one is kept, and drift then reports the duplicate. When more copies of a
+triple are live than the record owns, only copies identical to what the
+manifest writes are removed; if that cannot be told (the hook is no longer
+declared), all copies stay and drift reports them. Doubt keeps a
+registration; it never removes one. Everything else, including stale or edited forms
 of harness commands, is kept as external. Without a record and without
 `--previous`, sync refuses and writes nothing while any live registration
 looks like a harness hook; a host without harness wiring deploys as a new
-install. Before the first sync that writes a record, pass the revision that
+install. A record, settings file or `--previous` manifest that cannot be read
+or does not have the expected shape stops the sync before anything is written.
+Before the first sync that writes a record, pass the revision that
 was deployed last:
 
 ```bash
@@ -63,13 +70,18 @@ python3 scripts/sync_hooks_to_live.py --dry-run --previous <rev>
 ```
 
 Both modes print every changed registration: `+` added, `-` removed, and
-`= external` kept. External commands are shown by name only; their arguments
-are masked. Read this list before a live deploy.
+`= external` kept. An external command is masked whole, except that a known
+shell or interpreter (`bash`, `sh`, `python3` and a few others) is named; its
+arguments are always masked. Read this list before a live deploy.
 
 Sync writes the hooks, the settings and the record as one step. It reads the
 settings again just before replacing them, so a change made while it runs is
-kept. If any write fails, it puts the hooks and the record back from its
-backup and the settings as they were just before the replace, and exits 2.
+kept. The new settings, the new record and copies of both current files are
+written to temporary files in the same directories first; each replace is a
+rename, and the result is read back. If any step fails, the copies are renamed
+back, the hooks are restored from the backup, no temporary file is left, and
+sync exits 2. It creates `~/.claude/hooks/` when a new install lacks it, and
+writes nothing outside the target home.
 
 Save every CLI's hook wiring before a deploy, and restore it to roll back:
 
@@ -84,7 +96,8 @@ record (or its absence), the Kimi and Codex `config.toml`, the Grok
 `harness.json`, the Codex plugin directory and the agy plugin copies. Restore
 first checks that the saved state is complete: every item listed, each saved
 file and each file of a saved directory unchanged since the save (`state.json`
-holds their SHA-256), and the settings, Grok file and record readable. `verify`
+holds their SHA-256 and permission bits), and the settings, Grok file and
+record well formed. `verify`
 runs the same check, and both exit 2 on any gap. Restore then saves the state
 it replaces, then removes items that were absent at save
 time. If any step fails, it puts the replaced state back. After restoring a

@@ -144,6 +144,8 @@ def restore(src: Path, safety: Path) -> None:
     """Put the saved state back; on any failure put the replaced state back instead."""
     state = read_state(src)
     check_saved(src, state)
+    for path in _targets(state).values():
+        check_target(path)  # nothing, not even the safety copy, before every target is allowed
     save(safety, state)  # the state about to be replaced
     try:
         _put(src, state)
@@ -152,15 +154,22 @@ def restore(src: Path, safety: Path) -> None:
         raise
 
 
-def _put(src: Path, state: dict[str, str]) -> None:
+def _targets(state: dict[str, str]) -> dict[str, Path]:
+    """Where each item is written: through a link, as save read through it."""
     live = items()
+    return {name: live[name] if kind == "absent" or not live[name].is_symlink() else live[name].resolve()
+            for name, kind in state.items()}
+
+
+def _put(src: Path, state: dict[str, str]) -> None:
+    targets = _targets(state)
+    for path in targets.values():
+        check_target(path)  # before any directory or file is created
     for name, kind in state.items():
-        path = live[name]
+        path = targets[name]
         if kind == "absent":
             _remove(path)
             continue
-        if path.is_symlink():
-            path = path.resolve()  # write through the link, as save read through it
         path.parent.mkdir(parents=True, exist_ok=True)
         # Stage beside the target so the final step is a rename on one filesystem.
         stage = Path(tempfile.mkdtemp(prefix=f".{path.name}.restore_", dir=path.parent))
@@ -201,13 +210,42 @@ def _toml(path: Path) -> dict:
     return tomllib.loads(path.read_text())
 
 
+def check_hooks(hooks, where) -> None:
+    """Refuse anything but {event: [{matcher?: str, hooks: [{command?: str, ...}]}]}."""
+    def fail(what):
+        raise ValueError(f"{where}: {what}")
+    if not isinstance(hooks, dict):
+        fail("hooks is not an object")
+    for event, blocks in hooks.items():
+        if not isinstance(blocks, list):
+            fail(f"{event} is not a list")
+        for block in blocks:
+            if not isinstance(block, dict) or not isinstance(block.get("hooks", []), list):
+                fail(f"{event} has a malformed block")
+            if not isinstance(block.get("matcher", ""), str):
+                fail(f"{event} has a non-string matcher")
+            for hook in block.get("hooks", []):
+                if not isinstance(hook, dict) or not isinstance(hook.get("command", ""), str):
+                    fail(f"{event} has a malformed hook")
+
+
 def registrations(name: str, path: Path) -> Counter:
     """The hook registrations an item wires, as (event, matcher, command) counts."""
     if name in ("settings.json", "grok/harness.json"):
-        return _blocks(json.loads(path.read_text()).get("hooks"))
+        payload = json.loads(path.read_text())
+        if not isinstance(payload, dict):
+            raise ValueError(f"{name} is not an object")
+        check_hooks(payload.get("hooks", {}), name)
+        return _blocks(payload.get("hooks"))
     if name == RECORD_NAME:
+        payload = json.loads(path.read_text())
+        if (not isinstance(payload, dict) or payload.get("version") != 1
+                or not isinstance(payload.get("registrations"), list)):
+            raise ValueError(f"{name} is not a version 1 record")
         found = Counter()
-        for row in json.loads(path.read_text())["registrations"]:
+        for row in payload["registrations"]:
+            if not isinstance(row, list) or len(row) != 4:
+                raise ValueError(f"malformed registration in {path.name}")
             event, matcher, command, count = row
             if not (all(isinstance(v, str) for v in (event, matcher, command))
                     and type(count) is int and count > 0 and (event, matcher, command) not in found):
@@ -224,8 +262,10 @@ def registrations(name: str, path: Path) -> Counter:
 
 
 def _tree(path: Path) -> dict[str, bytes]:
+    """Each file's content and permission bits, or a link's target: a lost exec bit is a change."""
     return {
-        p.relative_to(path).as_posix(): (os.readlink(p).encode() if p.is_symlink() else p.read_bytes())
+        p.relative_to(path).as_posix(): (b"link:" + os.readlink(p).encode() if p.is_symlink()
+                                         else b"mode:%o\0" % (p.stat().st_mode & 0o7777) + p.read_bytes())
         for p in sorted(path.rglob("*")) if p.is_symlink() or p.is_file()
     }
 

@@ -20,14 +20,13 @@ import glob
 import json
 import os
 import re
-import shlex
 import sys
 from pathlib import Path
 from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sync_hooks_to_live import (
-    PLUGIN_ENTRY_RE, checkout_entry, exec_word, expand_command, hook_name, resolve_canonical_repo, script_target,
+    checkout_entry, expand_command, hook_name, resolve_canonical_repo, script_target,
 )
 
 
@@ -71,26 +70,22 @@ def hook_entries(hooks: Any) -> Iterator[tuple[str, str, str]]:
                 yield event, matcher or "", command
 
 
+# Only these whole-command shapes may name an entry point; anything else is <unknown>.
+ENTRY_SHAPES = (
+    re.compile(r'(?:(?:bash|sh|python3) )?"?\$\{CLAUDE_PLUGIN_ROOT\}/(?:hooks|bin)/([A-Za-z0-9_.-]+)"?'),
+    re.compile(r'(?:test -z "\$\{ANTIGRAVITY_CONVERSATION_ID:-\}" && )?test -x "\$\{HOME\}/\.local/bin/harness-hook"'
+               r'(?: && grep -Fqx \'# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1\' "\$\{HOME\}/\.local/bin/harness-hook"'
+               r' 2>/dev/null)? \|\| exec (?:bash|python3) "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/([A-Za-z0-9_.-]+)"; '
+               r'(?:exit 0|exec "\$\{HOME\}/\.local/bin/harness-hook" harness-[a-z-]+ hooks/\1)'),
+)
+
+
 def executed_entry(command: str) -> str | None:
-    """The plugin entry point a command runs at a known position of any of its segments."""
-    # Quotes stay on the words, so a quoted ";" is an argument, not a separator.
-    lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        words = list(lexer)
-    except ValueError:
-        return None
-    segment: list[str] = []
-    for word in [*words, ";"]:
-        if not re.fullmatch(r"[;&|()]+", word):
-            segment.append(word)
-            continue
-        found = exec_word(" ".join(segment)) if segment else None
-        entry = PLUGIN_ENTRY_RE.fullmatch(found[0]) if found else None
-        if entry:
-            return entry[1]
-        segment = []
+    """The plugin entry point of a command in a known shape, else None (never an argument)."""
+    for shape in ENTRY_SHAPES:
+        match = shape.fullmatch(command)
+        if match:
+            return match[1]
     return None
 
 
@@ -183,10 +178,10 @@ def compare(
             if label is None and (event, checkout_entry(target)) in declared:
                 label = checkout_entry(target)  # Same entry point from another clone.
             name = label or hook_name(target)
+        if (label or (event, command) in exact) and (event, matcher, command) not in plugin_exact:
+            undeclared.add((event, label or name or "<unnamed>", matcher))  # declared, but not here
         if name:
             live[event, name] += 1
-            if label and (event, matcher, command) not in plugin_exact:
-                undeclared.add((event, label, matcher))
         elif unchecked is not None:
             unchecked[event] += 1  # Arguments can contain secrets.
         if label:
