@@ -214,7 +214,7 @@ def sync_mcp(accounts, label):
     # A fresh install with no user-scope servers has no key: sync it as empty.
     servers = read_object(HOME / ".claude.json").get("mcpServers", {})
     if not isinstance(servers, dict):
-        refuse("missing or invalid user-scope mcpServers object")
+        refuse("user-scope mcpServers is not an object")
     data["mcpServers"] = servers
     write_object(dest, data)
 
