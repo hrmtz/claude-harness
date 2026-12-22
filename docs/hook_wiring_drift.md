@@ -37,3 +37,36 @@ the hook files of `harness-core` and `harness-rails` with the copies that
 `agy plugin install` made. It skips hosts without those copies and never
 reinstalls. It does not compare `hooks.json`, because agy converts that file on
 install, so reinstall after a change to hook events or matchers.
+
+## Deploy, record and restore
+
+`sync_hooks_to_live.py` identifies a registration by event, matcher and exact
+command. It removes a live registration only when the current manifests, the
+deployment record (`~/.claude/harness-hooks-deployed.json`, written by each
+sync) or the manifests of `--previous REV` declare that triple. Everything
+else is kept as external. Before the first sync that writes a record, pass the
+revision that was deployed last:
+
+```bash
+python3 scripts/sync_hooks_to_live.py --dry-run --previous <rev>
+```
+
+Both modes print every changed registration: `+` added, `-` removed, and
+`= external` kept. External commands are shown by name only; their arguments
+are masked. Read this list before a live deploy.
+
+Save every CLI's hook wiring before a deploy, and restore it to roll back:
+
+```bash
+python3 scripts/lib/hook_wiring_state.py save ~/sanada_backup_persistent/hook_wiring_<ts>
+python3 scripts/lib/hook_wiring_state.py restore ~/sanada_backup_persistent/hook_wiring_<ts>
+python3 scripts/lib/hook_wiring_state.py verify ~/sanada_backup_persistent/hook_wiring_<ts>
+```
+
+The saved state holds the Claude settings, `~/.claude/hooks/`, the deployment
+record (or its absence), the Kimi and Codex `config.toml`, the Grok
+`harness.json`, the Codex plugin directory and the agy plugin copies. Restore
+first saves the state it replaces, then removes items that were absent at save
+time. Stop Codex sessions before a restore, because it replaces the plugin
+cache they read. Each sync backup under `hooks_sync_<ts>` has the same format
+and holds the Claude items only.

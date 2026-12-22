@@ -2,7 +2,8 @@
 """Detect drift between live Claude hook wiring and the plugin hook union.
 
 ORPHAN hooks are live but absent from every plugin. DORMANT hooks are declared
-by a plugin but absent from live wiring. DUPLICATE hooks repeat a harness
+by a plugin but absent from live wiring; each (event, matcher, hook) is counted,
+so one missing matcher of a hook declared under two is drift too. DUPLICATE hooks repeat a harness
 target in one event beyond its declared matchers. UNRESOLVED commands use
 unsupported syntax or depend on an unknown working directory. Any drift exits 1.
 Unreadable or malformed inputs exit 2 so a cron observer can distinguish a
@@ -75,7 +76,7 @@ def compare(
     Counter[tuple[str, str]],
     Counter[tuple[str, str]],
     set[tuple[str, str]],
-    set[tuple[str, str]],
+    set[tuple[str, str, str]],
     set[tuple[str, str]],
     set[tuple[str, str, int]],
     dict[str, Counter[str]],
@@ -84,6 +85,7 @@ def compare(
     if not isinstance(live_payload, dict):
         raise ValueError("live settings must be an object")
     plugin: Counter[tuple[str, str]] = Counter()
+    plugin_triples: Counter[tuple[str, str, str]] = Counter()
     declared = defaultdict(set)
     exact = {}
     managed = {}
@@ -103,6 +105,7 @@ def compare(
             exact[event, expanded] = name
             if name:
                 plugin[event, name] += 1
+                plugin_triples[event, matcher, name] += 1
                 declared[event, name].add(matcher)
                 if f"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}" in command:
                     for root in (DEFAULT_LIVE.parent / "hooks", live_path.parent / "hooks", hook_file.parent):
@@ -113,6 +116,7 @@ def compare(
                         managed[event, os.path.realpath(target)] = name
 
     live: Counter[tuple[str, str]] = Counter()
+    live_triples: Counter[tuple[str, str, str]] = Counter()
     hook_names = {name for _, name in plugin}
     unresolved = set()
     problems: dict[str, Counter[str]] = defaultdict(Counter)
@@ -140,6 +144,7 @@ def compare(
             name = label or hook_name(target)
         if name:
             live[event, name] += 1
+            live_triples[event, matcher, name] += 1
         elif unchecked is not None:
             unchecked[event] += 1  # Arguments can contain secrets.
         if label:
@@ -153,7 +158,7 @@ def compare(
         if len(declared[event, label].intersection(matchers)) < len(matchers):
             duplicates.add((event, label, len(matchers)))
     orphan = live.keys() - plugin.keys() - ALLOW_LIVE_ONLY
-    dormant = plugin.keys() - live.keys()
+    dormant = {(event, name, matcher) for event, matcher, name in plugin_triples - live_triples}
     return live, plugin, orphan, dormant, unresolved, duplicates, problems
 
 
@@ -188,8 +193,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  [{event}] {name}")
     if dormant:
         print("\nDORMANT (plugin-wired, not live — guard does not fire):")
-        for event, name in sorted(dormant):
-            print(f"  [{event}] {name}")
+        for event, name, matcher in sorted(dormant):
+            print(f"  [{event}] {name}" + (f" (matcher {matcher})" if matcher else ""))
     if duplicates:
         print("\nDUPLICATE (extra live registrations in the same event):")
         for event, name, count in sorted(duplicates):

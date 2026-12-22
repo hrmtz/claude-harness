@@ -18,6 +18,13 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "sync_hooks_to_live.py"
 
 
+def copy_sync(script: Path) -> None:
+    """Copy the sync script with the state helper it imports."""
+    shutil.copy2(SCRIPT, script)
+    (script.parent / "lib").mkdir(exist_ok=True)
+    shutil.copy2(ROOT / "scripts/lib/hook_wiring_state.py", script.parent / "lib")
+
+
 def run(*args: str, cwd: Path) -> None:
     result = subprocess.run(args, cwd=cwd, check=False, capture_output=True, text=True)
     if result.returncode:
@@ -46,7 +53,7 @@ class SyncHookPathsTest(unittest.TestCase):
             portable.parent.mkdir(parents=True)
             portable.write_text("# primary helper\n", encoding="utf-8")
             entrypoint.parent.mkdir(parents=True)
-            shutil.copy2(SCRIPT, script)
+            copy_sync(script)
             hooks_json.write_text(
                 json.dumps(
                     {
@@ -145,7 +152,7 @@ class SyncHookPathsTest(unittest.TestCase):
             home = root / "home"
             script = repo / "scripts" / SCRIPT.name
             script.parent.mkdir(parents=True)
-            shutil.copy2(SCRIPT, script)
+            copy_sync(script)
             run("git", "init", "-q", cwd=repo)
 
             live = home / ".claude"
@@ -176,7 +183,7 @@ class SyncHookPathsTest(unittest.TestCase):
             hooks_json = source / "plugins/harness-core/hooks/hooks.json"
             script.parent.mkdir(parents=True)
             hooks_json.parent.mkdir(parents=True)
-            shutil.copy2(SCRIPT, script)
+            copy_sync(script)
             hooks_json.write_text('{"hooks": {}}', encoding="utf-8")
             run("git", "init", "-q", cwd=source)
             run("git", "switch", "-q", "-c", "fixture", cwd=source)
@@ -231,7 +238,7 @@ class SyncHookPathsTest(unittest.TestCase):
             script = repo / "scripts" / SCRIPT.name
             script.parent.mkdir(parents=True)
             home.mkdir()
-            shutil.copy2(SCRIPT, script)
+            copy_sync(script)
             result = subprocess.run(
                 [os.path.realpath(sys.executable), str(script), "--dry-run"],
                 env={**os.environ, "HOME": str(home), "PATH": str(root / "empty-bin")},

@@ -37,6 +37,28 @@ def run(*args: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.
     return result
 
 
+FIXTURE_HOOK = "fixture_reminder.sh"
+FIXTURE_COMMAND = (
+    'test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx '
+    "'# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+    '"${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash '
+    f'"${{CLAUDE_PLUGIN_ROOT}}/hooks/{FIXTURE_HOOK}"; '
+    f'exec "${{HOME}}/.local/bin/harness-hook" harness-core hooks/{FIXTURE_HOOK}'
+)
+
+
+def add_fixture_hook(plugins: Path) -> None:
+    """Register a hook of the tests' own, so unregistering a real one cannot break them."""
+    hooks = plugins / "harness-core/hooks"
+    (hooks / FIXTURE_HOOK).write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    manifest = hooks / "hooks.json"
+    payload = json.loads(manifest.read_text(encoding="utf-8"))
+    payload["hooks"]["UserPromptSubmit"].append(
+        {"hooks": [{"type": "command", "command": FIXTURE_COMMAND, "timeout": 5}]}
+    )
+    manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
 class CrossCliCanonicalRootTest(unittest.TestCase):
     def make_fixture(self, root: Path) -> tuple[Path, Path]:
         primary = root / "primary"
@@ -45,6 +67,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
         for name in INSTALLERS:
             shutil.copy2(ROOT / name, primary / name)
         shutil.copytree(ROOT / "plugins", primary / "plugins", symlinks=True)
+        add_fixture_hook(primary / "plugins")
         (primary / "scripts").mkdir()
         shutil.copytree(ROOT / "scripts/lib", primary / "scripts/lib", symlinks=True)
         shutil.copy2(
@@ -208,7 +231,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             ]
             stale = {
                 "type": "command",
-                "command": f'MODE=check LABEL="two words" sh "{live}/hooks/admission_reminder.sh" --old',
+                "command": f'MODE=check LABEL="two words" sh "{live}/hooks/fixture_reminder.sh" --old',
             }
             old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
             prompt = {"type": "prompt", "prompt": "Check this action"}
@@ -230,7 +253,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
             self.assertNotIn(b"--old", first)
-            self.assertIn(f"{live}/hooks/admission_reminder.sh".encode(), first)
+            self.assertIn(f"{live}/hooks/fixture_reminder.sh".encode(), first)
             self.assertNotIn(b"/bin/old", first)
             run("python3", sync, cwd=linked, env=env)
             self.assertEqual(settings.read_bytes(), first)
@@ -261,7 +284,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             manifest = primary / "plugins/harness-core/hooks/hooks.json"
             blocks = json.loads(manifest.read_text())["hooks"]["UserPromptSubmit"]
             dispatcher = next(h["command"] for b in blocks for h in b["hooks"]
-                              if "admission_reminder.sh" in h["command"])
+                              if "fixture_reminder.sh" in h["command"])
 
             def sync_prompts(*entries):
                 settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entries}}))
@@ -278,17 +301,17 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     env=env, text=True, capture_output=True,
                 )
 
-            linked_script = alias / "admission_reminder.sh"
-            linked_script.symlink_to(root / "missing/admission_reminder.sh")
+            linked_script = alias / "fixture_reminder.sh"
+            linked_script.symlink_to(root / "missing/fixture_reminder.sh")
             canonical = sync_prompts(stale(linked_script))
             self.assertFalse(linked_script.is_symlink())
             self.assertEqual(linked_script.read_bytes(), (manifest.parent / linked_script.name).read_bytes())
             reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
-                         if "admission_reminder.sh" in h["command"]]
+                         if "fixture_reminder.sh" in h["command"]]
             self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
 
             removed = {"hooks": [{
-                "type": "command", "command": dispatcher.replace("admission_reminder.sh", "removed_hook.sh"),
+                "type": "command", "command": dispatcher.replace("fixture_reminder.sh", "removed_hook.sh"),
             }]}
             qwen = {"matcher": "*", "hooks": [
                 {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 3}
@@ -304,7 +327,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             for kind, path in (
                 ("directory", linked_script),
                 ("file", file_alias),
-                ("relative", Path(".claude/hooks/admission_reminder.sh")),
+                ("relative", Path(".claude/hooks/fixture_reminder.sh")),
             ):
                 with self.subTest(alias=kind):
                     prompts = [stale(path)] + canonical["UserPromptSubmit"]
@@ -313,34 +336,34 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     checked = drift(duplicate)
                     self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
                     self.assertIn("DUPLICATE", checked.stdout)
-                    self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
+                    self.assertIn("[UserPromptSubmit] fixture_reminder.sh (live=2, plugin=1)", checked.stdout)
                     self.assertNotIn("ORPHAN", checked.stdout)
                     self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
                     self.assertNotIn("IN SYNC", checked.stdout)
 
             with self.subTest(path="relative"):
-                relative = {"type": "command", "command": "bash .claude/hooks/admission_reminder.sh --stale"}
+                relative = {"type": "command", "command": "bash .claude/hooks/fixture_reminder.sh --stale"}
                 self.assertEqual(sync_prompts({"hooks": [relative]}), canonical)
 
             home_paths = [
-                "bash ~/.claude/hooks/admission_reminder.sh --stale",
-                "bash $HOME/.claude/hooks/admission_reminder.sh --stale",
-                'bash "$HOME/.claude/hooks/admission_reminder.sh" --stale',
-                'bash "${HOME}"/.claude/hooks/admission_reminder.sh --stale',
-                'MODE="two words" sh ${HOME}/.claude/hooks/admission_reminder.sh --stale',
+                "bash ~/.claude/hooks/fixture_reminder.sh --stale",
+                "bash $HOME/.claude/hooks/fixture_reminder.sh --stale",
+                'bash "$HOME/.claude/hooks/fixture_reminder.sh" --stale',
+                'bash "${HOME}"/.claude/hooks/fixture_reminder.sh --stale',
+                'MODE="two words" sh ${HOME}/.claude/hooks/fixture_reminder.sh --stale',
             ]
             self.assertEqual(sync_prompts({"hooks": [
                 {"type": "command", "command": c} for c in home_paths
             ]}), canonical)
 
             for command in (
-                "bash ../../.claude/hooks/admission_reminder.sh --stale",
-                "bash ../.claude/hooks/admission_reminder.sh --stale",
-                "bash ./../../.claude/hooks/admission_reminder.sh --stale",
-                "bash plugins/harness-core/hooks/admission_reminder.sh --stale",
+                "bash ../../.claude/hooks/fixture_reminder.sh --stale",
+                "bash ../.claude/hooks/fixture_reminder.sh --stale",
+                "bash ./../../.claude/hooks/fixture_reminder.sh --stale",
+                "bash plugins/harness-core/hooks/fixture_reminder.sh --stale",
                 "./tools/qwen4-auto --stale",
-                "bash admission_reminder.sh --stale",
-                'MODE=check bash "../.claude/hooks/admission_reminder.sh" --stale',
+                "bash fixture_reminder.sh --stale",
+                'MODE=check bash "../.claude/hooks/fixture_reminder.sh" --stale',
             ):
                 with self.subTest(command=command):
                     entry = {"hooks": [{"type": "command", "command": command}]}
@@ -381,8 +404,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             manifest.write_text(json.dumps(payload))
             (manifest.parent / "custom-check.sh").write_text("#!/bin/sh\nexit 0\n")
             blocks = payload["hooks"]["UserPromptSubmit"]
-            block = next(b for b in blocks if any("admission_reminder.sh" in h["command"] for h in b["hooks"]))
-            hook = next(h for h in block["hooks"] if "admission_reminder.sh" in h["command"])
+            block = next(b for b in blocks if any("fixture_reminder.sh" in h["command"] for h in b["hooks"]))
+            hook = next(h for h in block["hooks"] if "fixture_reminder.sh" in h["command"])
             declared = hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(live))
             session_end = (
                 "nohup bash $HOME/projects/hippocampus-mcp/scripts/session_end_ingest.sh "
@@ -414,18 +437,18 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [changed]}}))
             check(1, "SessionEnd")
             wrapper = root / "libexec/wrap"
-            reminder = live / "hooks/admission_reminder.sh"
+            reminder = live / "hooks/fixture_reminder.sh"
             commands = [
-                "bash /home/$USER/.claude/hooks/admission_reminder.sh --stale",
-                'bash "/home/$USER/.claude/hooks/admission_reminder.sh" --stale',
-                'bash "/home/${USER}/.claude/hooks/admission_reminder.sh" --stale',
-                "bash /home/$LOGNAME/.claude/hooks/admission_reminder.sh --stale",
-                "bash '$HOME/.claude/hooks/admission_reminder.sh' --stale",
-                r"bash \$HOME/.claude/hooks/admission_reminder.sh --stale",
-                "bash '${HOME}/.claude/hooks/admission_reminder.sh' --stale",
-                r'bash "\$HOME/.claude/hooks/admission_reminder.sh" --stale',
+                "bash /home/$USER/.claude/hooks/fixture_reminder.sh --stale",
+                'bash "/home/$USER/.claude/hooks/fixture_reminder.sh" --stale',
+                'bash "/home/${USER}/.claude/hooks/fixture_reminder.sh" --stale',
+                "bash /home/$LOGNAME/.claude/hooks/fixture_reminder.sh --stale",
+                "bash '$HOME/.claude/hooks/fixture_reminder.sh' --stale",
+                r"bash \$HOME/.claude/hooks/fixture_reminder.sh --stale",
+                "bash '${HOME}/.claude/hooks/fixture_reminder.sh' --stale",
+                r'bash "\$HOME/.claude/hooks/fixture_reminder.sh" --stale',
                 'bash "$HOME/.claude/hooks/$USER.sh" --stale',
-                'bash "~/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "~/.claude/hooks/fixture_reminder.sh" --stale',
                 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/removed_hook.sh" --stale',
                 f"{wrapper} {reminder} --stale",
                 f"bash {wrapper} {reminder} --stale",
@@ -433,35 +456,35 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 f"bash /usr/bin/timeout 5 {reminder} --stale",
                 f'{wrapper} --shell bash "{live}/hooks/data"',
                 f'{wrapper} --file="{primary}/plugins/harness-core/lib/portable.sh"',
-                f"{wrapper} /unrelated/path/admission_reminder.sh --stale",
+                f"{wrapper} /unrelated/path/fixture_reminder.sh --stale",
                 f"{wrapper} credential_file_read_guard.sh --stale",
                 f"{wrapper} --file=/other/custom-check.sh --stale",
                 f"bash {reminder} .claude/hooks/removed.sh --stale",
                 f'{wrapper} --hook "${{CLAUDE_PLUGIN_ROOT}}"',
-                "bash -c '../../.claude/hooks/admission_reminder.sh --stale'",
+                "bash -c '../../.claude/hooks/fixture_reminder.sh --stale'",
                 "bash -c '../tools/qwen4-auto --hook'",
-                "bash -c 'bash .claude/hooks/admission_reminder.sh --stale'",
+                "bash -c 'bash .claude/hooks/fixture_reminder.sh --stale'",
                 "sh -c './tools/qwen4-auto --hook'",
-                "bash -c 'bash ../../.claude/hooks/admission_reminder.sh --stale'",
-                "bash -c 'echo ../../.claude/hooks/admission_reminder.sh'",
-                "bash --rcfile /dev/null ../../.claude/hooks/admission_reminder.sh --stale",
-                "bash --rcfile /dev/null .claude/hooks/admission_reminder.sh --stale",
+                "bash -c 'bash ../../.claude/hooks/fixture_reminder.sh --stale'",
+                "bash -c 'echo ../../.claude/hooks/fixture_reminder.sh'",
+                "bash --rcfile /dev/null ../../.claude/hooks/fixture_reminder.sh --stale",
+                "bash --rcfile /dev/null .claude/hooks/fixture_reminder.sh --stale",
                 "bash --rcfile /dev/null work/sub/tool.sh",
-                "timeout 5 ../../.claude/hooks/admission_reminder.sh --stale",
-                "env -i bash ../../.claude/hooks/admission_reminder.sh --stale",
-                "command bash ../../.claude/hooks/admission_reminder.sh --stale",
-                "exec bash .claude/hooks/admission_reminder.sh --stale",
+                "timeout 5 ../../.claude/hooks/fixture_reminder.sh --stale",
+                "env -i bash ../../.claude/hooks/fixture_reminder.sh --stale",
+                "command bash ../../.claude/hooks/fixture_reminder.sh --stale",
+                "exec bash .claude/hooks/fixture_reminder.sh --stale",
                 'bash -lc "echo ready"',
                 "python3 -m other_tool",
                 "python3 other.py --stale",
                 "/usr/bin/env MODE=check python3.12 ../tools/other.py --stale",
                 "env node ./tools/other.js --stale",
-                "bash -e .claude/hooks/admission_reminder.sh",
-                "bash .claude/hooks/admission_reminder.sh|cat",
-                "bash .claude/hooks/admission_reminder.sh;echo ok",
-                "bash .claude/hooks/admission_reminder.sh&&echo ok",
-                "bash .claude/hooks/admission_reminder.sh >/dev/null",
-                "bash .claude/hooks/admission_reminder.sh\necho ok",
+                "bash -e .claude/hooks/fixture_reminder.sh",
+                "bash .claude/hooks/fixture_reminder.sh|cat",
+                "bash .claude/hooks/fixture_reminder.sh;echo ok",
+                "bash .claude/hooks/fixture_reminder.sh&&echo ok",
+                "bash .claude/hooks/fixture_reminder.sh >/dev/null",
+                "bash .claude/hooks/fixture_reminder.sh\necho ok",
                 'bash "unterminated',
                 session_end,
                 declared.replace("test ", "test  ", 1),
@@ -477,14 +500,14 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertEqual(deploy(), expected)
             check(len(commands))
 
-            # An exact dispatcher ceases to be trusted as soon as its declaration disappears.
-            block["hooks"].remove(hook)
+            # A dispatcher the last sync recorded is removed with its declaration.
+            blocks.remove(block)
             manifest.write_text(json.dumps(payload))
             settings.write_text(json.dumps({"hooks": canonical}))
             check(1)
             after = deploy()
-            self.assertIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
-            check(1)
+            self.assertNotIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
+            check(0)
 
     def test_claude_sync_replaces_another_clone_and_reports_opaque_hook_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -521,7 +544,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 ("SessionStart", f'"{root}/deleted/plugins/harness-core/bin/{name}"'),
                 ("SessionStart", f'"{existing}/plugins/harness-core/bin/{name}"'),
                 ("SessionStart", f"~/old/plugins/harness-core/bin/{name}"),
-                ("UserPromptSubmit", f'bash "{existing}/plugins/harness-core/hooks/admission_reminder.sh"'),
+                ("UserPromptSubmit", f'bash "{existing}/plugins/harness-core/hooks/fixture_reminder.sh"'),
             ):
                 with self.subTest(clone=command):
                     both = {**canonical, event: [entry(command)] + canonical[event]}
@@ -552,7 +575,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 "/opt/tool/wrap --file=/home/${USER}/.claude/hooks/lib.sh",
                 "/opt/tool/wrap ~someone/.claude/hooks/lib.sh",
                 "/opt/tool/wrap /home/$USER/clone/plugins/harness-core/hooks/lib.sh",
-                f"HOOK={live}/hooks/admission_reminder.sh /opt/tool/wrap",
+                f"HOOK={live}/hooks/fixture_reminder.sh /opt/tool/wrap",
                 "HOOK=$HOME/.claude/hooks/lib.sh /opt/tool/wrap --hook",
                 'MODE=x HOOK="/home/$USER/.claude/hooks/lib.sh" bash /opt/tool/wrap',
                 "HOOK=~someone/.claude/hooks/lib.sh /opt/tool/wrap",
@@ -566,7 +589,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertIn("UNRESOLVED (unparsed command):\n  [UserPromptSubmit] 1", checked.stdout)
 
             # An assignment in front of the hook itself is still the owner's normal form.
-            own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/admission_reminder.sh")
+            own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/fixture_reminder.sh")
             self.assertEqual(deploy({"UserPromptSubmit": [own]}), canonical)
 
     def test_non_git_installers_fail_before_live_write(self) -> None:

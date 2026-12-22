@@ -8,16 +8,29 @@ plugin (SoT) -> live ~/.claude/:
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
      $HOME/.claude/hooks/), preserving external hooks in shared events,
      live-only events (e.g. SessionEnd) and all non-hooks keys.
+  5. record the deployed registrations in ~/.claude/harness-hooks-deployed.json
+
+A registration is (event, matcher, exact command). Sync removes a live one only
+when the current manifest, the deployment record or the --previous manifest
+declares that triple, or when it is a plain [bash] script under a harness path.
+Everything else is external and kept. Both modes print the difference per
+registration; arguments of external commands are masked.
 
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
 """
 import json, os, glob, subprocess, sys, shutil, datetime, shlex, tempfile, re
+from collections import Counter
 from functools import cache
+from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+import hook_wiring_state  # noqa: E402
 
 HOME = os.path.expanduser("~")
 LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
 LIVE_HOOKS = f"{HOME}/.claude/hooks"
+RECORD = f"{HOME}/.claude/{hook_wiring_state.RECORD_NAME}"
 
 
 def resolve_canonical_repo(invoked_repo):
@@ -67,13 +80,15 @@ def plugin_layout():
     return root, plugins
 
 
-USAGE = """usage: sync_hooks_to_live.py [--dry-run] [--ts YYYYmmdd_HHMMSS]
+USAGE = """usage: sync_hooks_to_live.py [--dry-run] [--ts YYYYmmdd_HHMMSS] [--previous REV]
 
 Deploy the plugin hooks as the canonical live artifact.
 
-  --dry-run   print the plan, write nothing
-  --ts TS     backup directory timestamp (default: now)
-  -h, --help  show this message and exit
+  --dry-run        print the plan, write nothing
+  --ts TS          backup directory timestamp (default: now)
+  --previous REV   git revision whose manifests were deployed last; needed
+                   once, while no deployment record exists yet
+  -h, --help       show this message and exit
 
 This writes to ~/.claude/hooks/ and ~/.claude/settings.json, which every
 session loads. Run check_hook_wiring_drift.py afterwards to confirm.
@@ -87,8 +102,7 @@ def _parse_argv(argv):
     nothing, fell through, and performed the live deploy. Two people hit that
     in one day; one of them wired an unmerged hook into every session.
     """
-    known = {"--dry-run", "--ts"}
-    dry, ts = False, None
+    dry, ts, previous = False, None, None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -97,28 +111,31 @@ def _parse_argv(argv):
             sys.exit(0)
         elif arg == "--dry-run":
             dry = True
-        elif arg == "--ts":
-            # A flag-shaped value means the timestamp was omitted. Swallowing
+        elif arg in ("--ts", "--previous"):
+            # A flag-shaped value means the value was omitted. Swallowing
             # it would drop the *next* flag: `--ts --dry-run` consumed
             # --dry-run and deployed for real — the same defect this fix is
             # for, reintroduced one argument over.
             if i + 1 >= len(argv):
-                print("error: --ts requires a value\n", file=sys.stderr)
+                print(f"error: {arg} requires a value\n", file=sys.stderr)
                 print(USAGE, end="", file=sys.stderr)
                 sys.exit(2)
             value = argv[i + 1]
             if value.startswith("-") or not value.strip():
-                print(f"error: --ts requires a timestamp, got {value!r}\n", file=sys.stderr)
+                print(f"error: {arg} requires a value, got {value!r}\n", file=sys.stderr)
                 print(USAGE, end="", file=sys.stderr)
                 sys.exit(2)
-            ts = value
+            if arg == "--ts":
+                ts = value
+            else:
+                previous = value
             i += 1
         else:
             print(f"error: unknown argument {arg!r}\n", file=sys.stderr)
             print(USAGE, end="", file=sys.stderr)
             sys.exit(2)
         i += 1
-    return dry, ts or datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), known
+    return dry, ts or datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), previous
 
 
 def gate(hook_files):
@@ -245,10 +262,9 @@ def script_target(command, hook_names=None, plugins_root=None):
 
 
 def is_harness_command(command, plugin_commands, hook_names=None):
+    # Exact manifest commands are matched as whole triples in build_settings.
     if not isinstance(command, str):
         return False
-    if command in plugin_commands:
-        return True
     target = script_target(command, hook_names)
     if target is None:
         return False
@@ -259,15 +275,15 @@ def is_harness_command(command, plugin_commands, hook_names=None):
     return entry is not None and entry in plugin_commands.values()
 
 
-def plugin_wiring():
-    root, plugins = plugin_layout()
+def manifest_wiring(read, root, plugins):
+    """Expanded hooks, command names per event and hook names of the given manifests."""
     merged = {}
     plugin_commands = {}
     hook_names = set()
     for p in plugins:
-        hj = f"{root}/{p}/hooks/hooks.json"
-        if not os.path.exists(hj): continue
-        for event, blocks in json.load(open(hj)).get("hooks", {}).items():
+        text = read(p)
+        if text is None: continue
+        for event, blocks in json.loads(text).get("hooks", {}).items():
             commands = plugin_commands.setdefault(event, {})
             for blk in blocks:
                 nb = dict(blk, hooks=[])
@@ -282,41 +298,140 @@ def plugin_wiring():
     return merged, plugin_commands, hook_names
 
 
-def build_settings():
+def plugin_wiring():
+    root, plugins = plugin_layout()
+
+    def read(p):
+        hj = f"{root}/{p}/hooks/hooks.json"
+        return open(hj).read() if os.path.exists(hj) else None
+    return manifest_wiring(read, root, plugins)
+
+
+def registrations(hooks):
+    """Count each (event, matcher, command); an absent matcher equals the empty one."""
+    return hook_wiring_state._blocks(hooks)
+
+
+def previous_registrations(rev):
+    """The registrations that the manifests at git revision rev would deploy."""
+    root = plugin_layout()[0]
+    repo = os.path.dirname(root)
+
+    def git(*args):
+        result = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()}")
+        return result.stdout
+    git("rev-parse", "--verify", f"{rev}^{{commit}}")
+    paths = git("ls-tree", "--name-only", f"{rev}", "plugins/").split()
+    plugins = sorted(os.path.basename(p) for p in paths if os.path.basename(p).startswith("harness-"))
+    if not plugins:
+        raise RuntimeError(f"no plugins at revision {rev}")
+
+    def read(p):
+        try:
+            return git("show", f"{rev}:plugins/{p}/hooks/hooks.json")
+        except RuntimeError:
+            return None
+    return registrations(manifest_wiring(read, root, plugins)[0])
+
+
+def read_record():
+    """The registrations the last sync deployed, or None before the first record."""
+    if not os.path.exists(RECORD):
+        return None
+    return hook_wiring_state.registrations(hook_wiring_state.RECORD_NAME, Path(RECORD))
+
+
+def write_record(deployed):
+    rows = [[*key, count] for key, count in sorted(deployed.items())]
+    fd, tmp = tempfile.mkstemp(prefix=".harness-hooks-deployed_", dir=os.path.dirname(RECORD))
+    with os.fdopen(fd, "w") as f:
+        json.dump({"version": 1, "registrations": rows}, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, RECORD)
+
+
+WRAPPERS = {"bash", "sh", "nohup", "env", "exec", "command"}
+
+
+def masked(command):
+    """Name an external command without any of its arguments (they can hold secrets)."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return "<unparsed command>"
+    words = [w for w in words if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w)]
+    if not words:
+        return "<empty command>"
+    name, rest = os.path.basename(words[0]), words[1:]
+    # Name the script a plain wrapper runs, but never an option or inline code.
+    while name in WRAPPERS and rest and re.fullmatch(r"[\w$~{}./-]+", rest[0]) and not rest[0].startswith("-"):
+        name, rest = os.path.basename(rest[0]), rest[1:]
+    return f"{name} [{len(rest)} argument{'s' if len(rest) != 1 else ''} masked]" if rest else name
+
+
+def build_settings(previous=None):
+    """Return the new settings, the live-only events, the change list and the deployed registrations."""
     merged, plugin_commands, hook_names = plugin_wiring()
     live = json.load(open(LIVE_SETTINGS))
-    final = dict(live.get("hooks", {}))
-    for event, blocks in merged.items():
+    deployed = registrations(merged)
+    # Provably written by a harness sync: declared now, recorded, or in --previous.
+    owned = set(deployed) | set(read_record() or ()) | set(previous or ())
+    final = {}
+    kept = Counter()
+    for event, blocks in live.get("hooks", {}).items():
         external = []
-        for block in final.get(event, []):
-            kept = [h for h in block.get("hooks", [])
-                    if not is_harness_command(h.get("command"), plugin_commands[event], hook_names)]
-            if kept:
-                external.append(dict(block, hooks=kept))
-        final[event] = blocks + external
+        for block in blocks:
+            hooks = []
+            for h in block.get("hooks", []):
+                key = (event, block.get("matcher") or "", h.get("command"))
+                # The path heuristic stays limited to events a manifest declares, as before.
+                if key in owned or (event in merged and is_harness_command(
+                        h.get("command"), plugin_commands[event], hook_names)):
+                    continue
+                hooks.append(h)
+                kept[key] += 1
+            if hooks:
+                external.append(dict(block, hooks=hooks))
+        # An emptied event keeps its key, so a later re-add lands in the same place.
+        final[event] = merged.get(event, []) + external
+    for event, blocks in merged.items():
+        final.setdefault(event, blocks)
     new = dict(live); new["hooks"] = final
-    return new, sorted(set(live.get("hooks", {})) - set(merged))
+    before, after = registrations(live.get("hooks", {})), registrations(final)
+    changes = []
+    for sign, diff in (("+", after - before), ("-", before - after), ("=", kept)):
+        for (event, matcher, command), count in sorted(diff.items(), key=lambda kv: kv[0][:2]):
+            text = command if (event, matcher, command) in owned and sign != "=" else masked(command)
+            label = "external " if sign == "=" else ""
+            changes.append(f"  {sign} {label}[{event}] matcher={matcher!r} {text}" + (f" (x{count})" if count > 1 else ""))
+    return new, sorted(set(live.get("hooks", {})) - set(merged)), changes, deployed
 
 
 def main():
-    dry, ts, _ = _parse_argv(sys.argv[1:])
+    dry, ts, rev = _parse_argv(sys.argv[1:])
     try:
         root, plugins = plugin_layout()
+        previous = previous_registrations(rev) if rev else None
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(2)
+    if previous is None and not os.path.exists(RECORD):
+        print("note: no deployment record yet; registrations of an earlier manifest that differ "
+              "from the current one are kept unless --previous REV names it", file=sys.stderr)
     hook_files = [f for p in plugins for ext in ("sh", "py")
                   for f in glob.glob(f"{root}/{p}/hooks/*.{ext}")]
     hook_files.append(f"{root}/harness-core/lib/portable.sh")
     gate(hook_files)
     bk = f"{HOME}/sanada_backup_persistent/hooks_sync_{ts}"
     if not dry:
-        try:
-            os.makedirs(bk)
-        except FileExistsError:
+        os.makedirs(os.path.dirname(bk), exist_ok=True)
+        if os.path.lexists(bk):
             bk = tempfile.mkdtemp(prefix=os.path.basename(bk) + "_", dir=os.path.dirname(bk))
-        shutil.copy2(LIVE_SETTINGS, f"{bk}/settings.json")
-        shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", symlinks=True)
+            os.rmdir(bk)
+        # Restorable with scripts/lib/hook_wiring_state.py restore; includes the record or its absence.
+        hook_wiring_state.save(Path(bk), hook_wiring_state.CLAUDE_ITEMS)
     print(f"backup -> {bk}{' (dry-run, skipped)' if dry else ''}")
 
     for f in hook_files:
@@ -332,9 +447,12 @@ def main():
             shutil.copy2(f, dst)
     print(f"{'would copy' if dry else 'copied'} {len(hook_files)} hook files -> {LIVE_HOOKS}")
 
-    new, preserved = build_settings()
+    new, preserved, changes, deployed = build_settings(previous)
+    print(f"registrations ({'would change' if dry else 'changed'}: + added, - removed, = external kept):")
+    print("\n".join(changes) if changes else "  (none)")
     if not dry:
         json.dump(new, open(LIVE_SETTINGS, "w"), indent=2)
+        write_record(deployed)
     print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")
     print("done." + ("  run check_hook_wiring_drift.py to confirm." if not dry else ""))
 
