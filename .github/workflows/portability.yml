@@ -1,6 +1,6 @@
 name: portability
 
-# Hooks and the Codex launcher run under macOS /bin/bash 3.2 and BSD userland.
+# Hooks, the Codex launcher and Formation host 2 run under macOS /bin/bash 3.2.
 # The other workflows run on Linux only, where GNU-only syntax and flags pass
 # unnoticed. The same tests run on both. On macOS PATH is pinned to the system
 # tools plus a small shim, so a Homebrew bash or GNU coreutils on the runner
@@ -53,6 +53,17 @@ jobs:
             cmp "$canonical" "$copy"
           done
           bash scripts/check_portable_idioms.sh
+      - name: Test Formation host 2 with system Bash and a private tmux server
+        run: |
+          if ! command -v tmux >/dev/null; then
+            if [ "$RUNNER_OS" = macOS ]; then
+              brew install tmux
+            else
+              sudo apt-get update -qq
+              sudo apt-get install -y -qq tmux
+            fi
+          fi
+          /bin/bash plugins/harness-formation/tests/test_remote_portable.sh
       - name: Build a system-only toolchain shim (macOS)
         if: runner.os == 'macOS'
         run: |

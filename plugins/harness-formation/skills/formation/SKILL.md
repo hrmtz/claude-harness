@@ -775,8 +775,17 @@ requests at `$FORMATION_HOME/requests/events.jsonl` and reviews at
 paths gives exit 8. Registration and the final spawn check allow up to ten
 seconds per lock wait and 30 seconds of lock waits in total. SSH time is separate.
 
-Configure both SSH directions for non-interactive login. On host 1, put one
-entry per label in `$FORMATION_HOME/formation/remote_hosts.json`. Replace the
+#### Prepare host 2
+
+Follow the [macOS setup and owner checklist](../../docs/remote-macos.md)
+before the first spawn. Host 1 needs non-interactive SSH to run the helper
+on host 2. Give the return path a separate SSH alias and a dedicated key
+restricted on host 1 to `formation remote-ingest`. Use that alias for
+`back`. Test the two scripts with `/bin/bash tests/test_remote_portable.sh`
+from the Formation plugin directory. It uses a private tmux server and fake SSH.
+
+On host 1, put one entry per label in
+`$FORMATION_HOME/formation/remote_hosts.json`. Replace the
 placeholders with SSH destinations and absolute paths. Keep secrets out of
 this file.
 
@@ -907,8 +916,8 @@ Transfer the bearer token privately to the worker's environment as
 `FORMATION_REMOTE_TOKEN`. Remove the staging file after transfer. Keep the
 token out of commands, prompts, reports and logs. Anyone with it can claim
 that registration. The pane number is checked against the registration but
-does not prove which pane sent the frame. SSH still grants ordinary login
-access in this slice.
+does not prove which pane sent the frame. Use the same restricted SSH
+alias as the spawned client. An unrestricted login key also grants shell access.
 
 For manual registration leave `FORMATION_REMOTE_DIR` unset. On host 2, set
 `FORMATION_REMOTE_TARGET` to the SSH destination for host 1
