@@ -16,13 +16,12 @@ from collections import Counter, defaultdict
 import glob
 import json
 import os
-import re
 import sys
 from pathlib import Path
 from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sync_hooks_to_live import expand_command, script_target
+from sync_hooks_to_live import PLUGIN_ENTRY_RE, expand_command, hook_name, script_target
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,17 +36,6 @@ SESSION_END_INGEST = (
     "nohup bash $HOME/projects/hippocampus-mcp/scripts/session_end_ingest.sh "
     "</dev/null >/dev/null 2>&1 & disown; exit 0"
 )
-
-HOOK_SCRIPT_RE = re.compile(r"/([A-Za-z0-9_]+\.(?:sh|py))")
-HOOK_ENTRYPOINT_RE = re.compile(
-    r"/bin/([A-Za-z0-9][A-Za-z0-9_.-]*)(?=[\s\"';]|$)"
-)
-
-
-def hook_name(command: str) -> str | None:
-    # Plugin dispatchers mention ~/.local/bin/harness-hook before the actual script.
-    match = HOOK_SCRIPT_RE.search(command) or HOOK_ENTRYPOINT_RE.search(command)
-    return match.group(1) if match else None
 
 
 def hook_entries(hooks: Any) -> Iterator[tuple[str, str, str]]:
@@ -120,11 +108,12 @@ def compare(
                     for root in (DEFAULT_LIVE.parent / "hooks", live_path.parent / "hooks", hook_file.parent):
                         managed[event, os.path.realpath(root / name)] = name
                 else:
-                    target = script_target(expanded)
+                    target = script_target(expanded, (), plugins_root)
                     if target and os.path.isabs(target):
                         managed[event, os.path.realpath(target)] = name
 
     live: Counter[tuple[str, str]] = Counter()
+    hook_names = {name for _, name in plugin}
     unresolved = set()
     problems: dict[str, Counter[str]] = defaultdict(Counter)
     targets = defaultdict(list)
@@ -134,15 +123,13 @@ def compare(
         elif event == "SessionEnd" and command == SESSION_END_INGEST:
             name, label = "session_end_ingest.sh", None
         else:
-            target = script_target(command)
+            target = script_target(command, hook_names, plugins_root)
             if "${CLAUDE_PLUGIN_ROOT}" in command:
                 # Never take a diagnostic name from unrelated command arguments.
-                entry = re.search(r"\$\{CLAUDE_PLUGIN_ROOT\}/(?:hooks|bin)/([A-Za-z0-9_.-]+)", command)
+                entry = PLUGIN_ENTRY_RE.search(command)
                 unresolved.add((event, entry[1] if entry else "<unknown>"))
             if target is None:
                 problems["unparsed command"][event] += 1
-                continue
-            if target.startswith("${CLAUDE_PLUGIN_ROOT}/"):
                 continue
             if not os.path.isabs(target):
                 problems["relative path"][event] += 1

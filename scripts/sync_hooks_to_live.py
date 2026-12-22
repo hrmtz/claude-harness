@@ -137,7 +137,48 @@ def expand_command(command, plugin_root):
         "${CLAUDE_PLUGIN_ROOT}/", f"{plugin_root}/")
 
 
-def script_target(command):
+PLUGIN_ENTRY_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/(?:hooks|bin)/([A-Za-z0-9_.-]+)")
+HOOK_SCRIPT_RE = re.compile(r"/([A-Za-z0-9_]+\.(?:sh|py))")
+HOOK_ENTRYPOINT_RE = re.compile(
+    r"/bin/([A-Za-z0-9][A-Za-z0-9_.-]*)(?=[\s\"';]|$)"
+)
+
+
+def hook_name(command):
+    # Plugin dispatchers mention ~/.local/bin/harness-hook before the actual script.
+    match = PLUGIN_ENTRY_RE.search(command) or HOOK_SCRIPT_RE.search(command) or HOOK_ENTRYPOINT_RE.search(command)
+    return match.group(1) if match else None
+
+
+def managed_path(target, plugins_root):
+    if not os.path.isabs(target):
+        return False
+    # A retired link can point outside the managed directory, even through a directory alias.
+    hooks = os.path.realpath(LIVE_HOOKS) + "/"
+    parent = os.path.realpath(os.path.dirname(target)) + "/"
+    if (os.path.normpath(target) + "/").startswith(os.path.normpath(LIVE_HOOKS) + "/") or parent.startswith(hooks):
+        return True
+    return (os.path.realpath(target) + "/").startswith((
+        hooks,
+        os.path.realpath(plugins_root) + "/harness-",
+        os.path.realpath(f"{INVOKED_REPO}/plugins") + "/harness-",
+    ))
+
+
+def hook_argument(word, hook_names, plugins_root):
+    # A wrapper may pass the script as a positional argument or as --file=PATH.
+    path = re.sub(r"^[^/=]+=", "", word)
+    if "${CLAUDE_PLUGIN_ROOT}" in path or os.path.basename(os.path.normpath(path)) in hook_names:
+        return True
+    prefix, _, rest = path.partition("/")
+    if prefix in ("~", "$HOME", "${HOME}"):
+        path = f"{HOME}/{rest}"
+    if os.path.isabs(path):
+        return managed_path(path, plugins_root)
+    return bool(re.match(r"(?:\.\./)*(?:\.claude/hooks(?:/|$)|plugins/harness-)", os.path.normpath(path)))
+
+
+def script_target(command, hook_names=None, plugins_root=None):
     """Parse only [NAME=value ...] [bash|sh] script [args ...]."""
     if any(mark in command for mark in ("\n", "\r", "`", "$(")):
         return None
@@ -145,20 +186,39 @@ def script_target(command):
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        words = list(lexer)
+        while True:
+            start = lexer.instream.tell()
+            target = lexer.get_token()
+            if not target:
+                return None
+            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", target):
+                break
+        if target in ("bash", "sh"):
+            start = lexer.instream.tell()
+            target = lexer.get_token()
+        elif "/" not in target or os.path.basename(target) in ("bash", "sh", "timeout", "env", "command", "exec"):
+            return None
+        args = list(lexer)
     except ValueError:
-        return None
-    if any(re.fullmatch(r"[();<>|&]+", word) for word in words):
-        return None
-    args = iter(words)
-    target = next((w for w in args if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w)), "")
-    if target in ("bash", "sh"):
-        target = next(args, "")
-    elif "/" not in target or os.path.basename(target) in ("bash", "sh", "timeout", "env", "command", "exec"):
         return None
     if not target or target.startswith("-"):
         return None
+    if any(re.fullmatch(r"[();<>|&]+", word) for word in (target, *args)):
+        return None
+    # shlex strips single quotes and escapes, so check the original script token too.
+    raw = command[start:].lstrip()
     prefix, _, rest = target.partition("/")
+    if "$" in target and (prefix not in ("$HOME", "${HOME}") or "$" in rest
+                          or not raw.startswith((prefix, '"' + prefix))):
+        return None
+    if prefix == "~" and not raw.startswith("~"):
+        return None
+    if args:
+        if hook_names is None:
+            _, _, hook_names = plugin_wiring()
+        root = plugins_root or plugin_layout()[0]
+        if any(hook_argument(word, hook_names, root) for word in args):
+            return None
     if prefix in ("~", "$HOME", "${HOME}"):
         return f"{HOME}/{rest}"
     if not os.path.isabs(target):
@@ -168,35 +228,20 @@ def script_target(command):
     return target
 
 
-def is_harness_command(command, plugin_commands):
+def is_harness_command(command, plugin_commands, hook_names=None):
     if not isinstance(command, str):
         return False
     if command in plugin_commands:
         return True
-    target = script_target(command)
-    if target is None:
-        return False
-    if "${CLAUDE_PLUGIN_ROOT}" in command:
-        return True
-    if not os.path.isabs(target):
-        return False
-    # A retired link can point outside the managed directory, even through a directory alias.
-    hooks = os.path.realpath(LIVE_HOOKS) + "/"
-    parent = os.path.realpath(os.path.dirname(target)) + "/"
-    if os.path.normpath(target).startswith(os.path.normpath(LIVE_HOOKS) + "/") or parent.startswith(hooks):
-        return True
-    return os.path.realpath(target).startswith((
-        hooks,
-        os.path.realpath(plugin_layout()[0]) + "/harness-",
-        os.path.realpath(f"{INVOKED_REPO}/plugins") + "/harness-",
-    ))
+    target = script_target(command, hook_names)
+    return target is not None and managed_path(target, plugin_layout()[0])
 
 
-def build_settings():
+def plugin_wiring():
     root, plugins = plugin_layout()
-    live = json.load(open(LIVE_SETTINGS))
     merged = {}
     plugin_commands = {}
+    hook_names = set()
     for p in plugins:
         hj = f"{root}/{p}/hooks/hooks.json"
         if not os.path.exists(hj): continue
@@ -205,16 +250,25 @@ def build_settings():
             for blk in blocks:
                 nb = dict(blk, hooks=[])
                 for h in blk.get("hooks", []):
+                    name = hook_name(h["command"])
+                    if name:
+                        hook_names.add(name)
                     command = expand_command(h["command"], f"{root}/{p}")
                     commands.add(command)
                     nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
+    return merged, plugin_commands, hook_names
+
+
+def build_settings():
+    merged, plugin_commands, hook_names = plugin_wiring()
+    live = json.load(open(LIVE_SETTINGS))
     final = dict(live.get("hooks", {}))
     for event, blocks in merged.items():
         external = []
         for block in final.get(event, []):
             kept = [h for h in block.get("hooks", [])
-                    if not is_harness_command(h.get("command"), plugin_commands[event])]
+                    if not is_harness_command(h.get("command"), plugin_commands[event], hook_names)]
             if kept:
                 external.append(dict(block, hooks=kept))
         final[event] = blocks + external

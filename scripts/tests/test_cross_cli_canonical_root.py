@@ -212,13 +212,13 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             }
             old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
             prompt = {"type": "prompt", "prompt": "Check this action"}
-            watcher = {"type": "command", "command": f'/opt/tools/watcher --shell bash "{live}/hooks/data"'}
+            watcher = {"type": "command", "command": '/opt/tools/watcher --shell bash "/opt/tools/data"'}
             original = {
                 "UserPromptSubmit": [{"hooks": [stale]}, *external],
                 "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}],
                 "SessionStart": [{"hooks": [{
                     "type": "command",
-                    "command": '"${CLAUDE_PLUGIN_ROOT}/bin/install-cache-safe-entrypoints"',
+                    "command": f'"{primary}/plugins/harness-core/bin/install-cache-safe-entrypoints"',
                 }]}],
             }
             settings.write_text(json.dumps({"hooks": original}), encoding="utf-8")
@@ -322,6 +322,17 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 relative = {"type": "command", "command": "bash .claude/hooks/admission_reminder.sh --stale"}
                 self.assertEqual(sync_prompts({"hooks": [relative]}), canonical)
 
+            home_paths = [
+                "bash ~/.claude/hooks/admission_reminder.sh --stale",
+                "bash $HOME/.claude/hooks/admission_reminder.sh --stale",
+                'bash "$HOME/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "${HOME}"/.claude/hooks/admission_reminder.sh --stale',
+                'MODE="two words" sh ${HOME}/.claude/hooks/admission_reminder.sh --stale',
+            ]
+            self.assertEqual(sync_prompts({"hooks": [
+                {"type": "command", "command": c} for c in home_paths
+            ]}), canonical)
+
             for command in (
                 "bash ../../.claude/hooks/admission_reminder.sh --stale",
                 "bash ../.claude/hooks/admission_reminder.sh --stale",
@@ -364,6 +375,11 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             settings = live / "settings.json"
             manifest = primary / "plugins/harness-core/hooks/hooks.json"
             payload = json.loads(manifest.read_text())
+            payload["hooks"]["Stop"].append({"hooks": [{
+                "type": "command", "command": 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/custom-check.sh"',
+            }]})
+            manifest.write_text(json.dumps(payload))
+            (manifest.parent / "custom-check.sh").write_text("#!/bin/sh\nexit 0\n")
             blocks = payload["hooks"]["UserPromptSubmit"]
             block = next(b for b in blocks if any("admission_reminder.sh" in h["command"] for h in b["hooks"]))
             hook = next(h for h in block["hooks"] if "admission_reminder.sh" in h["command"])
@@ -397,7 +413,31 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             changed = {"hooks": [{"type": "command", "command": session_end + " "}]}
             settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [changed]}}))
             check(1, "SessionEnd")
+            wrapper = root / "libexec/wrap"
+            reminder = live / "hooks/admission_reminder.sh"
             commands = [
+                "bash /home/$USER/.claude/hooks/admission_reminder.sh --stale",
+                'bash "/home/$USER/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "/home/${USER}/.claude/hooks/admission_reminder.sh" --stale',
+                "bash /home/$LOGNAME/.claude/hooks/admission_reminder.sh --stale",
+                "bash '$HOME/.claude/hooks/admission_reminder.sh' --stale",
+                r"bash \$HOME/.claude/hooks/admission_reminder.sh --stale",
+                "bash '${HOME}/.claude/hooks/admission_reminder.sh' --stale",
+                r'bash "\$HOME/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "$HOME/.claude/hooks/$USER.sh" --stale',
+                'bash "~/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "${CLAUDE_PLUGIN_ROOT}/hooks/removed_hook.sh" --stale',
+                f"{wrapper} {reminder} --stale",
+                f"bash {wrapper} {reminder} --stale",
+                f"/usr/bin/nice {reminder} --stale",
+                f"bash /usr/bin/timeout 5 {reminder} --stale",
+                f'{wrapper} --shell bash "{live}/hooks/data"',
+                f'{wrapper} --file="{primary}/plugins/harness-core/lib/portable.sh"',
+                f"{wrapper} /unrelated/path/admission_reminder.sh --stale",
+                f"{wrapper} credential_file_read_guard.sh --stale",
+                f"{wrapper} --file=/other/custom-check.sh --stale",
+                f"bash {reminder} .claude/hooks/removed.sh --stale",
+                f'{wrapper} --hook "${{CLAUDE_PLUGIN_ROOT}}"',
                 "bash -c '../../.claude/hooks/admission_reminder.sh --stale'",
                 "bash -c '../tools/qwen4-auto --hook'",
                 "bash -c 'bash .claude/hooks/admission_reminder.sh --stale'",
