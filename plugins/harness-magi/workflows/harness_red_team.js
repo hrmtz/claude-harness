@@ -209,7 +209,7 @@ Do:
 RAW FINDINGS:
 ${JSON.stringify(allFindings, null, 1)}
 
-${shapeRule(SYNTH_EXAMPLE, '\n- Each raw finding carries "source" (one string). Your output field is "sources" (an array of strings); never emit "source".')}
+${shapeRule(SYNTH_EXAMPLE, '\n- Each raw finding carries "source" (one string). Your output field is "sources" (an array of strings); never emit "source".\n- "counts" is the one open map: give every category and severity from step 4, not only the keys in the example.')}
 
 Return ONLY the structured object.`
 
