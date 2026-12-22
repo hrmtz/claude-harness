@@ -24,31 +24,40 @@ STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
 CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
 
 
-def is_result(node, call_id):
-    if isinstance(node, list):
-        return any(is_result(item, call_id) for item in node)
-    if not isinstance(node, dict):
-        return False
-    if (any(node.get(field) == call_id for field in CALL_ID_FIELDS)
-            and str(node.get("type")).endswith(("tool_result", "tool.result", "_output"))):
-        return True
-    return any(is_result(item, call_id) for item in node.values())
+def nodes(value):
+    yield value
+    for item in (value.values() if isinstance(value, dict)
+                 else value if isinstance(value, list) else ()):
+        yield from nodes(item)
+
+
+def result_parts(row, call_id):
+    """Return the decoded parts of a row that belong to this call's result, or None.
+    One row can carry the results of several calls."""
+    results = [node for node in nodes(row) if isinstance(node, dict)
+               and any(field in node for field in CALL_ID_FIELDS)
+               and str(node.get("type")).endswith(("tool_result", "tool.result", "_output"))]
+    own = [node for node in results
+           if any(node.get(field) == call_id for field in CALL_ID_FIELDS)]
+    if own and len(results) == 1 and isinstance(row, dict):
+        own.append(row.get("toolUseResult"))  # Claude's structured copy names no call
+    return own or None
 
 
 def find_result(path, call_id, offset=0):
-    """Return (result row or None, offset of the first row not read completely)."""
+    """Return (result_parts or None, offset of the first row not read completely)."""
     with open(path, "rb") as stream:
         if os.fstat(stream.fileno()).st_size < offset:
             offset = 0
         stream.seek(offset)
         for row in stream:
-            if not row.endswith(b"\n"):
-                break
-            offset += len(row)
+            if row.endswith(b"\n"):
+                offset += len(row)
             if call_id.encode("utf-8", "replace") in row:
                 try:
-                    if is_result(json.loads(row), call_id):
-                        return row, offset
+                    parts = result_parts(json.loads(row), call_id)
+                    if parts:
+                        return parts, offset
                 except ValueError:
                     pass
     return None, offset
@@ -119,14 +128,15 @@ def redacted_by_other(path, call_id, source):
     return False
 
 
-def redact_result(path, call_id, source, row, redact):
-    """Run redact, then tell whether this very result row lost a value. A change in
-    another row proves nothing: the CLI may have stored this result in a side file."""
+def redact_result(path, call_id, source, before, redact):
+    """Run redact, then tell whether this very result lost a value. A change anywhere
+    else proves nothing: the CLI may have stored this result in a side file."""
     redact()
     after = find_result(path, call_id)[0]
-    if not row or not after or b'"<persisted-output>' in row:
+    if not before or not after or any(isinstance(node, str) and node.startswith("<persisted-output>")
+                                      for node in nodes(before)):
         return False
-    return after != row or redacted_by_other(path, call_id, source)
+    return after != before or redacted_by_other(path, call_id, source)
 
 
 def finish_deferred(path, call_id, source, confirmed, env=None):
@@ -148,11 +158,20 @@ def filter_rows(data, program, count):
     return rows
 
 
-def rewrite(path, normal, compact, complete_only=False):
+def is_json(row):
+    try:
+        json.loads(row)
+    except ValueError:
+        return False
+    return True
+
+
+def rewrite(path, normal, compact, tail="redact"):
     """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
 
-    With complete_only, leave an unterminated last row alone: redacting the first
-    half of a value would hide the second half from every later pass.
+    Redacting the first half of a value hides the second half from every later pass,
+    so tail="skip" leaves a match in an incomplete last row to a later pass, and
+    tail="wait" gives that row a moment to finish, then raises.
     """
     changed = 0
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
@@ -164,6 +183,7 @@ def rewrite(path, normal, compact, complete_only=False):
         end = snapshot.st_size
         rechecks = 0
         while stream.tell() < end:
+            unfinished = False
             offset = stream.tell()
             data = b"".join(stream.readlines(1024 * 1024))[:end - offset]
             if not data:
@@ -177,7 +197,9 @@ def rewrite(path, normal, compact, complete_only=False):
                 if before == after:
                     continue
                 # Do not redact just the prefix of a value that grew while sed read it.
-                if index == len(rows) - 1 and (complete_only or os.fstat(fd).st_size > end):
+                if index == len(rows) - 1 and (os.fstat(fd).st_size > end
+                                               or tail != "redact" and not is_json(before)):
+                    unfinished = tail == "wait"
                     break
                 # Some short DSNs are smaller than the normal two-marker replacement.
                 if len(after) > len(before):
@@ -194,7 +216,7 @@ def rewrite(path, normal, compact, complete_only=False):
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
                 changed += 1
-            if stream.tell() >= end and os.fstat(fd).st_size > end:
+            if stream.tell() >= end and (unfinished or os.fstat(fd).st_size > end):
                 # Revisit the unfinished row as well as new rows. Coalesce bursts
                 # within 1.275s of total backoff under the 10s hook timeout.
                 if rechecks >= 8:
@@ -209,10 +231,10 @@ def rewrite(path, normal, compact, complete_only=False):
     return changed
 
 
-def sed_rewrite(path, rules, complete_only=True):
+def sed_rewrite(path, rules, tail):
     normal, compact = (";".join(rules[i::2]) for i in (0, 1))
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
-                   lambda data, count: filter_rows(data, compact, count), complete_only)
+                   lambda data, count: filter_rows(data, compact, count), tail)
 
 
 def main(argv):
@@ -230,13 +252,13 @@ def main(argv):
     confirmed, error = False, "no confirmed redactions"
     try:
         if mode == "--now":
-            confirmed = sed_rewrite(path, rules) > 0
+            confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
             find = wait_for_result if mode == "--deferred" else lambda *a: find_result(*a)[0]
             confirmed = redact_result(path, call_id, "value", find(path, call_id),
-                                      lambda: sed_rewrite(path, rules))
+                                      lambda: sed_rewrite(path, rules, "wait"))
         else:
-            confirmed = sed_rewrite(path, rules, complete_only=False) > 0
+            confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:
         error = type(failure).__name__
     if mode == "--deferred":

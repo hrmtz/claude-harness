@@ -446,7 +446,7 @@ def redact_string(s: str, literals: list[bytes]) -> tuple[str, int]:
     return s, n
 
 
-def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
+def redact_jsonl(transcript_path: Path, literals: list[bytes], tail: str = "redact") -> int:
     """Replace each literal in decoded JSON string values, in place. Returns rows
     changed; raises when a literal is left behind or the rewrite fails.
 
@@ -503,7 +503,7 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
             skipped |= has_literal(rows[index])
         return rows
 
-    changed = credential_value_scrub.rewrite(transcript_path, redact, redact, complete_only=True)
+    changed = credential_value_scrub.rewrite(transcript_path, redact, redact, tail)
     if skipped:
         raise ValueError("a literal remains in a key or a number")
     return changed
@@ -535,7 +535,7 @@ def run_deferred() -> int:
         confirmed = credential_value_scrub.redact_result(
             transcript, call_id, "hash",
             credential_value_scrub.wait_for_result(transcript, call_id),
-            lambda: redact_jsonl(Path(transcript), literals))
+            lambda: redact_jsonl(Path(transcript), literals, "wait"))
     except Exception as e:
         hook_log(f"deferred redact exception {type(e).__name__}")
     hook_log(f"deferred redaction confirmed={confirmed}")
@@ -803,20 +803,21 @@ def main() -> int:
     call_id = call_id_from_raw(raw_input)
     replaced = 0
     try:
-        row = credential_value_scrub.find_result(transcript, call_id)[0] if call_id else None
-        pending = bool(call_id) and not row
+        result = credential_value_scrub.find_result(transcript, call_id)[0] if call_id else None
+        pending = bool(call_id) and not result
         if pending:
             defer_redaction(literals, transcript, call_id, key_names, session_id)
 
         def redact_now() -> None:
             nonlocal replaced
-            replaced = redact_jsonl(transcript_path, literals)
+            replaced = redact_jsonl(transcript_path, literals,
+                                    "skip" if pending else "wait" if result else "redact")
 
         # Earlier echoes are redacted right now in either case.
-        if row and not credential_value_scrub.redact_result(
-                transcript, call_id, "hash", row, redact_now):
-            replaced = 0  # only other rows changed
-        elif not row:
+        if result and not credential_value_scrub.redact_result(
+                transcript, call_id, "hash", result, redact_now):
+            replaced = 0  # only something else changed
+        elif not result:
             redact_now()
     except Exception as e:
         hook_log(f"redact exception {type(e).__name__}: trace suppressed")

@@ -127,6 +127,24 @@ class DeferredScrubTest(unittest.TestCase):
                 clean = TEXT.replace(VALUE, "<REDACTED>")
                 self.assertEqual((echo["echo"], result["payload"]["output"]), (clean, clean))
 
+    def test_complete_last_row_without_a_newline_is_redacted(self):
+        for name in BOTH:
+            for call in (CALL, None):
+                with self.subTest(name=name, call=call):
+                    self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + rows()[1].rstrip())
+                    self.assertIn("sanitized", self.hook(name, tool_use_id=call))
+                    self.assertNotIn(VALUE, self.path.read_text())
+
+    def test_match_in_an_unfinished_last_row_is_not_confirmed(self):
+        tail = '{"echo": "' + TEXT
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.path.write_text("".join(rows()) + tail)
+                self.assertNotIn("sanitized", self.hook(name))
+                done, last = self.path.read_text().rsplit("\n", 1)
+                self.assertNotIn(VALUE, done)
+                self.assertEqual(last, tail)
+
     def fail_deferred_pass(self):
         use, result = rows(text="the value was stored elsewhere")
         self.path.write_text(use)
@@ -149,6 +167,33 @@ class DeferredScrubTest(unittest.TestCase):
         (self.state / "deferred").write_text("not a directory")
         self.fail_deferred_pass()
 
+    def test_another_result_in_the_same_row_cannot_confirm(self):
+        def part(call, text):
+            return {"type": "tool_result", "tool_use_id": call, "content": text}
+        for name in BOTH:
+            for own, expected in (("stored elsewhere", "unconfirmed"), (TEXT, "yes")):
+                with self.subTest(name=name, expected=expected):
+                    (self.state / "incidents.log").unlink(missing_ok=True)
+                    # A real call id is never reused with another outcome.
+                    shutil.rmtree(self.state / "deferred", ignore_errors=True)
+                    self.path.write_text(rows()[0])
+                    self.hook(name)
+                    with self.path.open("a") as writer:
+                        writer.write(json.dumps({"message": {"content": [
+                            part(CALL, own), part("toolu_other", TEXT)]}}) + "\n")
+                    self.assertIn("transcript_sanitized=" + expected, self.incidents())
+                    self.assertNotIn(VALUE, self.path.read_text())
+
+    def test_structured_copy_counts_as_the_result(self):
+        row = {"message": {"content": [{"type": "tool_result", "tool_use_id": CALL,
+                                        "content": "file updated"}]},
+               "toolUseResult": {"originalFile": TEXT}}
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.path.write_text(json.dumps(row) + "\n")
+                self.assertIn("sanitized", self.hook(name))
+                self.assertNotIn(VALUE, self.path.read_text())
+
     def test_only_the_result_row_can_confirm(self):
         notes = ("the value is stored elsewhere", "an older <REDACTED> value",
                  "<persisted-output>\nsaved to a file, preview: " + TEXT)
@@ -160,7 +205,8 @@ class DeferredScrubTest(unittest.TestCase):
                     self.path.write_text(use)
                     self.hook(name)
                     with self.path.open("a") as writer:
-                        writer.write(json.dumps({"echo": TEXT}) + "\n" + result)
+                        writer.write(json.dumps({"echo": TEXT}) + "\n"
+                                     + result.replace("<persisted", "\\u003cpersisted"))
                     self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
                     self.assertNotIn(VALUE, self.path.read_text())
                     # The same holds when the row is there before the hook runs.
