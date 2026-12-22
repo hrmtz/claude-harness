@@ -1527,9 +1527,14 @@ if [ "$META_ALLOW" -eq 1 ] && guard_match "$CMD" "${_META_LEAD}find(${_META_SP}|
     # raw words, quotes removed (no \ or $ is left to decode): DEOBF went through the
     # -m/--body scrub, which can hide an option (`x-m "-files0-from" f`).
     read -ra _meta_toks <<< "${CMD//[\"\']/}"
+    # walk positionally: a predicate that takes a value consumes the next word as data
+    # (`-name '-foo'` is a pattern, not an option).
+    _meta_value=0
     for _tok in "${_meta_toks[@]}"; do
+        if [ "$_meta_value" -eq 1 ]; then _meta_value=0; continue; fi
         case "$_tok" in
-            -name|-iname|-path|-ipath|-type|-maxdepth|-mindepth|-print|-print0|-newer|-mtime|-mmin|-size|-perm|-user|-group|-empty|-prune|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;
+            -name|-iname|-path|-ipath|-type|-maxdepth|-mindepth|-newer|-mtime|-mmin|-size|-perm|-user|-group) _meta_value=1 ;;
+            -print|-print0|-empty|-prune|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;
             -*) META_ALLOW=0 ;;
         esac
     done

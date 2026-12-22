@@ -336,6 +336,9 @@ class MultiLineAllow(unittest.TestCase):
             f"find . -name {CRED_NAME} -execdir cat {{}} +",
             f"find -files0-from {CRED_NAME}",
             f"find . -name {CRED_NAME} -ok cat {{}} ;",
+            # a value is consumed, the option after it is still checked
+            f"find . -name -foo -files0-from {CRED_NAME}",
+            f"find . -name '-foo' -fprint out -path {CRED_NAME}",
             f"find . -name {CRED_NAME} \\-ex\\ec cat $'\\x7b\\x7d' +",
             f"find . -name {CRED_NAME} $'\\x2dex\\x65c' cat $'\\x7b\\x7d' +",
             f"find \\-files0-from {CRED_NAME}",
@@ -369,6 +372,11 @@ class MultiLineAllow(unittest.TestCase):
             f"ls\t{CRED_NAME}",
             f"find . -name {CRED_NAME} -type f",
             f"find . -maxdepth 2 -name {CRED_NAME} -mtime -7 -print",
+            # a dash-prefixed value of a find predicate is data, not an option
+            f"find . -name '-foo' -path {CRED_NAME}",
+            f'find . -iname "-foo" -name {CRED_NAME}',
+            f"find . -path -bar -name {CRED_NAME} -print",
+            f"find . -name {CRED_NAME} -newer -ref -type f",
             # quoted literals keep their parens, braces and find-option prose
             f'echo "(placeholder) {CRED_NAME}"',
             f"printf '%s (x)\\n' {CRED_NAME}",
