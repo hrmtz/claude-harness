@@ -247,7 +247,10 @@ class MeasureHookCostTest(unittest.TestCase):
     def test_never_signals_a_process_it_did_not_start(self) -> None:
         # a detached grandchild that stays out of the run's files is left alone
         quiet = self.detached("quiet", "os.closerange(0, 3)\ntime.sleep(30)")
-        path = self.settings("q", {"PreToolUse": [hook(quiet)]})
+        # only in the timed trial: strace in the Linux shim trial would wait for it
+        runs = self.tmp / "runs"
+        once = f'n=$(($(cat "{runs}" 2>/dev/null || echo 0) + 1)); echo $n > "{runs}"; test $n -ne 2 || {quiet}'
+        path = self.settings("q", {"PreToolUse": [hook(once)]})
         self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", "--no-namespace")
         self.assertTrue(self.alive(self.tmp / "quiet.pid"))
         self.assertFalse(hasattr(mhc, "marked_pids"))
