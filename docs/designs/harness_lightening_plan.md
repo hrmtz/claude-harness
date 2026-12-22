@@ -2,7 +2,7 @@
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
 Status: plan only, revision 5, with the stage 7 amendment of 2026-12-23
-(design draft, under review). Nothing here is implemented.
+(design, revision 2, under review). Nothing here is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:
@@ -67,7 +67,7 @@ because the unchanged baseline alone spans 1,529–2,777 ms:
 | `grep` calls in `bash_command_guard.sh`, for the baseline sample command | 88 | ≤ 5 |
 | Summed process time and parallel wait | 1,529–2,777 ms; 580–658 ms | paired median difference below zero by more than the spread of the paired runs |
 | Global `CLAUDE.md` | 30,835 bytes | ≤ 20,000 bytes |
-| Process IDs after stage 7 (estimate, 7.1) | 566 | ≤ 100 |
+| Process IDs after stage 7 | 588 with the live prefix | set from stage 0's per-hook split (7.13) |
 
 ## 2. Baseline
 
@@ -460,65 +460,82 @@ Replace both with parameter expansion.
 
 ### Stage 7 — One entry per event, one compiled check library
 
-Status: design, amendment of 2026-12-23. It replaces the section "Held — one
-process per event" (see "Held, superseded" below). Owner decisions it
-follows: #479 and the lead's briefing of 2026-12-23. Nothing is built before
-the design passes review; the first build is the prototype in 7.2.
+Status: design, amendment of 2026-12-23, revision 2 after ultramagi round 1
+(log: `docs/designs/harness_lightening_stage7_rounds.md`). It replaces the
+section "Held — one process per event" (see "Held, superseded" below).
+Owner decisions it follows: #479 and the lead's briefing of 2026-12-23.
+Nothing is built before the design passes review; the first build is the
+prototype in 7.2.
 
 #### 7.1 What changes
 
 The load comes from the chain of process starts inside each hook, not from
-the number of registrations: 566 process IDs for 19 hooks on one Bash call,
-about 20 sessions at once on chichibu. An estimate of where they go, to be
-replaced by the stage 0 per-hook count: about 6–7 per hook before the body
-runs (the CLI's shell, the prefix `grep`, the dispatcher's `readlink`, `cd`
-and two `dirname`, `lib.sh`'s `mkdir`), so about 125 in total, and about 440
-in the bodies (`grep`, `jq`, `sed`, `python3`).
+the number of registrations. Section 2.2 counts 566 process IDs for the 19
+hooks of one Bash call without the live command prefix and 588 with it; the
+live wiring has the prefix, so 588 is the baseline here. How those IDs split
+between the chain before each hook body (CLI shell, prefix `grep`,
+dispatcher `readlink`, `cd`, `dirname`, `lib.sh`'s `mkdir`) and the bodies
+(`grep`, `jq`, `sed`, `python3`) is not measured; stage 0's per-hook count
+provides it before this stage starts.
 
-This stage removes both parts for the checks that run on every tool call:
+This stage removes both parts, check by check:
 
-1. **One library.** Every check body is written once, in one compiled
-   library (Go or Rust, decided in 7.3). There is one binary,
-   `harness-check`, built from it.
-2. **One entry per plugin, event and matcher.** Each CLI registration is a
-   thin shell line that starts the binary once for that event and matcher.
-   The binary runs every check of that triple, each with its own time budget
-   and error handling.
-3. **`sanada_autobackup.sh` keeps its own registration, unchanged**, with its
-   12-second timeout. It is never part of an entry.
-4. **The fallback is the same library.** When the fast path fails, the binary
+1. **One library.** Each check this stage covers is written once, in one
+   compiled library (Go or Rust, 7.3), built into one binary,
+   `harness-check`.
+2. **A check joins an entry only after it is ported.** Until then it keeps
+   its own registration exactly as today. There is no path where the binary
+   starts an unported script.
+3. **One entry per entry key.** Each CLI registration for the ported checks
+   is a thin shell line naming one entry ID. The key is plugin, event,
+   matcher, registered timeout and `onFailure`, so no check gets a longer or
+   shorter outer limit than today.
+4. **The old script path stays as a stub** that runs that one check through
+   the binary and denies on failure. Running sessions keep the commands they
+   started with; out-of-scope events, direct callers
+   (`bash credential_file_read_guard.sh --classify-path`) and old Kimi and
+   Grok configurations keep working.
+5. **Isolate mode is the fallback.** When the fast path fails, the binary
    runs each check in its own process: today's isolation of one process per
-   hook, with no second implementation.
-5. **Option B only:** a resident pair of runner processes answers the
-   entries over a private socket. Whether B is built at all is decided by
-   the prototype in 7.2.
+   hook, from the same library.
+6. **Option B only:** a resident pair answers entries over a private socket.
+   Whether B is built is decided by the prototype in 7.2.
 
-Scope: PreToolUse and PostToolUse, which run on every tool call.
-UserPromptSubmit, SessionStart, Stop, SubagentStop and PreCompact keep their
-per-hook registrations in this stage. They run once per turn or session, and
-two of them walk the process tree (`identity_owner.sh`), which a combined
-process would change.
+**Not in this stage; their registrations stay exactly as they are:**
+
+| Hook | Why it stays |
+|---|---|
+| `sanada_autobackup.sh` | owner decision: own registration, 12 s |
+| `credential_scrub.sh` / `.py`, `credential_value_scrub.sh` / `.py` | they wait for the CLI to write the tool result (up to 600 s, `credential_value_scrub.py`), keep per-transcript state, answer `overwriteResult` on agy, and are imported by `kimi_session_scrub.py` and each other. Combining them would make one binary failure stop both. They move only in a later stage that migrates their importers with them |
+| `fabricated_user_turn_guard.py` | answers `ask`, runs on PreToolUse, PostToolUse and PostToolUseFailure, is imported by `fabricated_user_turn_advisor.py`, and is registered fail-open; changing that is an owner decision (7.13) |
+| UserPromptSubmit, SessionStart, Stop, SubagentStop, PreCompact hooks | once per turn or session; two walk the process tree (`identity_owner.sh`) |
+
+Candidates for porting are the remaining PreToolUse, PostToolUse and
+PostToolUseFailure hooks. Which of them are ported, in what order, and which
+stay registered is the registry's content; the gates in 7.11 decide whether
+a port is admissible, not this prose.
 
 ```mermaid
 flowchart TD
-  CLI["CLI: one tool call"] -->|"one shell line per (plugin, event, matcher)"| W["entry line (sh)"]
-  CLI -->|own registration, 12 s| SAN["sanada_autobackup.sh (unchanged)"]
-  W -->|binary missing or abnormal exit| D{"entry kind"}
-  D -->|"deny-capable"| DENY["deny (exit 2; JSON on agy)"]
-  D -->|advisory only| PASS[pass]
-  W --> HC["harness-check (supervisor)"]
-  HC -->|"option B, not latched"| PICK{"pick slot A or B at random"}
-  PICK -->|"answer in time, same version"| MERGE
-  PICK -->|"refused / stale / no answer"| OTHER["try the other slot"]
-  OTHER -->|"answer"| MERGE
-  OTHER -->|"fails"| WK
-  HC -->|"option A, or B latched"| WK["worker: all checks of the entry, each with its own budget"]
-  WK -->|"worker dies"| ISO["isolate: one process per check (today's isolation)"]
-  WK --> MERGE["merge decisions in registry order"]
+  CLI["CLI: one tool call"] -->|"entry line per entry key (onFailure: block on Claude)"| W["entry line (sh)"]
+  CLI -->|"own registrations, unchanged"| OWN["sanada, both scrubbers, fabricated guard, unported checks"]
+  W -->|"out=$(harness-check entry ID)"| HC["supervisor"]
+  HC -->|"option B, slot not suspect, not latched"| PICK{"slot A or B at random"}
+  PICK -->|"complete answer, same build"| MERGE
+  PICK -->|"refused / stale / silent / dies"| OTHER["other slot, then option A for checks still open"]
+  OTHER --> MERGE
+  HC -->|"option A"| WK["worker: checks of the entry, each with its own budget"]
+  WK -->|"worker dies"| ISO["isolate: one process per check not yet started"]
+  WK --> MERGE["merge in registry order"]
   ISO --> MERGE
-  MERGE -->|"before the client deadline"| OUT["one answer in the CLI's shape"]
-  subgraph PAIR["option B: resident pair"]
-    RA["runner A: serve + watchdog"] <-->|"ping, timestamps, restart"| RB["runner B: serve + watchdog"]
+  MERGE --> SENT["one JSON answer + completion line"]
+  SENT --> W
+  W -->|"rc 0 and completion line present"| OUT["print the answer"]
+  W -->|"anything else"| FB{"entry kind, chassis tested at run time"}
+  FB -->|"deny-capable"| DENY["deny: JSON on agy and Grok, stderr + exit 2 elsewhere"]
+  FB -->|"advisory or act only"| PASS["pass"]
+  subgraph PAIR["option B: resident pair, pure checks only"]
+    RA["runner A: serve + watchdog"] <-->|"ping, timestamps, kill and restart"| RB["runner B: serve + watchdog"]
   end
   PICK -.-> PAIR
 ```
@@ -527,32 +544,32 @@ flowchart TD
 
 | | A: one-shot binary per entry | B: resident pair |
 |---|---|---|
-| Per entry | shell + supervisor + worker | shell + client; checks run in a runner |
+| Per entry | shell + supervisor + worker | shell + client; pure checks run in a runner |
 | Daemons | none | two per user, each with a watchdog |
 | Extra parts | none | socket, peer check, slot locks, heartbeat, restart, version handshake, poison latch |
-| Fallback | isolate mode (7.5) | option A in the client, then isolate |
-| What B saves over A | — | the worker start (1 process per entry), the binary's start-up work (regex compile, catalog load) |
+| Fallback | isolate mode | option A in the client, then isolate |
+| What B saves over A | — | the worker start (one process per entry) and the binary's start-up work |
 
-A is always built: it is B's fallback. B is built only if the prototype shows
-it is clearly better. Rule from #479: if A is close to B, choose A.
+A is always built: it is B's fallback. B is built only if the prototype
+shows it is clearly better. Rule from #479: if A is close to B, choose A.
 
 **Prototype.** `bash_command_guard.sh` alone, after the design passes review.
 Three variants, run alternately (1, 2, 3, 1, 2, 3, …) in the same period on
 chichibu with the stage 0 paired script, at least 30 rounds each, with the
-same sample commands (the baseline sample, one denied credential read, one
-heredoc, one 8 KiB command):
+same inputs (the baseline sample, a denied credential read, a heredoc, an
+8 KiB command):
 
-1. the current bash guard through today's wiring;
+1. the current bash guard through today's wiring, prefix included;
 2. `harness-check` as a one-shot entry (option A, worker included);
-3. the resident pair (option B) with its watchdog, and the client.
+3. the resident pair (option B) and its client.
 
 Measured per call: process IDs, wall time of the entry as the CLI sees it,
-peak RSS summed over every process of the call, and for B the resident RSS of
-both runners. Measured once: the decision and message for every corpus line
-(7.10), identical across the three. Decision: A is "close" when its median
-wall time minus B's is smaller than the spread of the paired runs, and it
-uses at most two more process IDs per call. Then A is chosen and B is not
-built. The prototype is built in one language, the one 7.3 picks.
+and peak RSS summed over every process of the call; for B also the resident
+RSS of both runners. A is "close" when its median wall time minus B's is
+smaller than the spread of the paired runs and it uses at most two more
+process IDs per call. Then A is chosen and B is not built. The prototype is
+built in the one language 7.3 picks. Its decisions must already pass the
+equivalence gate G4 (7.11), or the timing compares different work.
 
 #### 7.3 Decision point: Go or Rust
 
@@ -560,358 +577,413 @@ built. The prototype is built in one language, the one 7.3 picks.
 |---|---|---|
 | Start time of a small static binary | about 1–2 ms (owner figure, not measured here) | about 0.5–1 ms (not measured here) |
 | Memory per process | runtime and GC, a few MB RSS | no runtime, about 1–2 MB RSS |
-| Regex | RE2 (`regexp`): linear, no lookaround, no backreferences | `regex` crate: linear, no lookaround, no backreferences; `fancy-regex` adds them by backtracking and is not allowed |
-| Pattern rewrite | the same for both (7.10) | the same |
+| Regex | `regexp`: RE2, linear, no lookaround or match-side backreference; `CompilePOSIX` gives leftmost-longest matching like `grep -E` | `regex`: linear, no lookaround or match-side backreference, leftmost-first only; `fancy-regex` backtracks and is not allowed |
 | Build for linux/amd64, linux/arm64, darwin/arm64 from yoichi | `CGO_ENABLED=0 GOOS=… GOARCH=…`, no extra toolchain | needs a Linux linker on macOS (`cargo-zigbuild` or a container) |
-| Error handling for fail-closed | `defer`/`recover` per goroutine, `context` deadlines; an unchecked error compiles | `Result` must be handled to compile; `catch_unwind` per thread |
-| Fatal errors that cannot be caught | concurrent map write, stack exhaustion | abort on stack overflow, `panic = abort` builds |
-| Writing (codex) and reading (reviewers) | short, familiar to both | longer; borrow checker slows small changes |
-| Stopping a hung check | not possible in-process; the deadline returns, the process exits | the same |
+| Kernel-enforced deadline | the runtime catches `SIGALRM`, so `alarm(2)` does not kill the process (os/signal documentation; not verified here); a deadline is a goroutine | `alarm(2)` with the default action kills the process even if every thread is stuck |
+| Error handling for fail-closed | `defer`/`recover` per goroutine; an unchecked error compiles | `Result` must be handled to compile; `catch_unwind` per thread |
+| Fatal errors that cannot be caught | concurrent map write, stack exhaustion; exit status 2 | stack overflow abort; `panic = abort` builds |
+| Writing (codex) and reading (reviewers) | short, familiar to both | longer; the borrow checker slows small changes |
 
-Recommendation: **Go**. Distribution to four hosts is one command per target
-with no linker setup, and review effort is lower. Rust's stronger error
-typing is the main thing given up; the fail-closed rules in 7.6 are enforced
-in one policy package and by the failure-injection test (7.13, T1) instead of
-by the compiler. The memory difference is measured by the prototype; if Go's
-summed RSS per Bash call exceeds today's, the choice is reopened.
+Neither language's exit status can carry a deliberate deny, because both
+use small statuses for crashes; 7.4 removes exit status from the answer
+path.
 
-#### 7.4 Registry, entries and wiring
+Recommendation: **Go**, for one-command cross-builds, `CompilePOSIX` for the
+`grep -E` catalogs, and lower review effort. Given up: Rust's compile-time
+error handling and a kernel-enforced deadline. The first is replaced by the
+single policy package and gate G6; the second by the CLI's own `onFailure:
+block` where it exists and is recorded per CLI in 7.6. The prototype
+measures memory; if Go's summed RSS per Bash call exceeds today's, the
+choice is reopened.
 
-**Registry.** One file in the library,
-`plugins/harness-core/checks/registry.json`, lists every check: plugin,
-event, matcher, kind (deny, act, advisory), budget, failure policy, the CLIs
-that run it, and whether it is ported or still a script. It answers for each
-check the questions #118 asks (owner, activation, fail-open or fail-closed,
-timeout, contract test). The binary embeds it at build time.
+#### 7.4 Registry, entries and the entry line
 
-**Entries.** Each plugin's `hooks.json` holds one entry per event and
-matcher, generated from the registry; a test fails when `hooks.json` and the
-generated form differ. Entries stay per plugin, so a plugin disabled in
-Codex still disables its checks. On a Bash call there are 10 entries and the
-Sanada registration, against 19 hooks today: PreToolUse core `*`, core
-`Bash`, rails `Bash`; PostToolUse core `*`, core no-matcher, core
-value-scrub set, core scrub set, formation `Bash`, formation mailbox set,
-rails `Bash`.
+**Registry.** `plugins/harness-core/checks/registry.json` lists every check
+the binary carries and every entry: entry ID, plugin, event, matcher,
+timeout, `onFailure`, the CLIs that use it, and per check its kind (deny,
+ask, act, advisory), purity (no side effect but logging), whether it needs
+the caller's process tree, and its budget. It is the record #118 asks for.
+The overlay in `cross_cli_hooks.json` names check IDs instead of script
+paths; the binary embeds both.
 
-The entry line (shell; `$PPID` is the CLI's process ID, see 7.7):
+**Entry IDs are stable.** An ID is never reused for other checks. A retired
+ID stays in the registry as retired; the binary answers it as an error, so a
+deny-capable entry denies. An unknown ID is an error, never an empty allow.
+Old sessions keep calling the IDs they started with and get the current
+checks of that ID, as the dispatcher gives old commands the current script
+today.
+
+**Generated wiring.** One generator writes, from the registry: each plugin's
+`hooks.json` entries; the Kimi and Grok registrations
+(`render_kimi_hooks.py`, `install-grok-hooks.sh`); and the expected wiring
+that `check_hook_wiring_drift.py`, `check_cross_cli_hooks.sh`,
+`test_agy_hooks.py` and `test_codex_plugin_manifests.py` compare against.
+Those tools stop parsing script names out of command text and compare entry
+IDs, with event, matcher, timeout and `onFailure`, as stage 1's triples
+with counts. They change in the same pull request as the first entry.
+
+**The entry line.** Only shell builtins besides the binary. Shape (the
+generator writes the deny-capable or the pass-only tail):
 
 ```sh
-B="${HOME}/.local/bin/harness-check"; [ -x "$B" ] || B="${HOME}/.claude/hooks/harness-check"
-"$B" entry --plugin harness-core --event PreToolUse --matcher Bash --caller-ppid "$PPID" \
-  || { rc=$?; [ "$rc" = 2 ] && exit 2; <deny-or-pass> ; }
+B="${HOME}/.local/bin/harness-check"
+[ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] && B="${CLAUDE_PLUGIN_ROOT}/bin/harness-check"
+[ -x "$B" ] || B="${HOME}/.claude/hooks/harness-check"
+out=$("$B" entry core.pre.bash.5 --caller-ppid "$PPID" 2>>"${HOME}/.claude/state/hook_logs/harness-check.err") \
+  && case $out in *'
+HARNESS-CHECK-COMPLETE') printf '%s\n' "${out%'
+HARNESS-CHECK-COMPLETE'}"; exit 0 ;; esac
+# deny-capable tail:
+if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || [ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" ]; then
+  printf '%s\n' '{"decision":"deny","reason":"harness-check failed; refusing tool execution"}'; exit 0
+fi
+echo "harness-check failed; refusing tool execution" >&2; exit 2
+# pass-only tail instead: exit 0
 ```
 
-`<deny-or-pass>` is written by the generator from the registry: for an entry
-with a deny-capable check it prints the CLI's deny (stderr and `exit 2`; on
-agy, where exit 2 fails open, a JSON deny on stdout and `exit 0`); for an
-advisory-only entry it is `exit 0`. The binary is not started with `exec`, so
-a missing binary, a wrong architecture or a crash at start reaches this
-branch instead of the CLI's non-blocking error path. No `grep` prefix: the
-line uses only shell builtins and the binary.
+- The binary's whole answer is captured, so a crash, a partial write or an
+  answer without the completion line prints nothing and reaches the tail.
+  Exit status 2 from a Go crash is a failure like any other.
+- The binary's deliberate deny is a JSON answer in the CLI's shape followed
+  by the completion line and exit 0, the contract `lib.sh` `emit_deny` uses
+  today. The shape is chosen in one place in the library from the same
+  chassis markers `lib.sh` reads.
+- The chassis test for the failure branch runs in the shell, so one
+  `hooks.json` serves Claude, Codex and agy.
+- The binary's stderr goes to a log, never to the CLI: on exit 2 Claude
+  would feed it to the model.
+- On Claude every deny-capable entry carries `onFailure: "block"`, as both
+  `credential_file_read_guard.sh` registrations do today (#364): a CLI kill at
+  the timeout then blocks instead of running the tool. The test in
+  `test_audit0803_guard_holes.py` that asserts this by script name is
+  changed to assert it per entry ID.
+- The entry ID is a fixed safe token, so no matcher text reaches the shell.
 
-**Fallback copies.** Deploy installs the same verified binary at
-`~/.local/bin/harness-check` and `~/.claude/hooks/harness-check`. With the
-dispatcher or `~/.local/bin` missing (stage 6), the copy still denies,
-scrubs and, through its own registration, backs up. A ported check has no
-script copy left: one implementation.
+**Binary locations.** Deploy installs one verified binary at
+`~/.local/bin/harness-check` and `~/.claude/hooks/harness-check`, and for
+agy into each installed plugin's `bin/`. With `~/.local/bin` missing (stage
+6), the second copy still denies. agy keeps today's per-hook wiring until
+gate G7 shows its converter installs and runs the binary.
+
+**Stubs.** Each ported script keeps its path as a stub of a few lines: it
+runs `harness-check run-one <check-id> "$@"` with the same capture and
+failure tail, so `--classify-path` and its exit codes are served by the
+library. Stubs are removed only in a later stage, after every CLI's wiring
+is confirmed to hold no reference to them.
 
 **Per CLI.**
 
-| CLI | Wiring after this stage |
+| CLI | Wiring |
 |---|---|
-| Claude | `sync_hooks_to_live.py` writes the entries from the manifests, as now; stage 1's triple record removes the per-hook registrations they replace |
-| Codex | reads `hooks.json` natively; runs each line with `$SHELL -lc`, so a login shell per entry, counted in the measurement |
-| Kimi, Grok | the installers write one entry per event and matcher that the overlay selects, stamped with the chassis; the binary runs only the checks `cross_cli_hooks.json` selects for that CLI (the overlay is embedded with the registry) |
-| agy | converts the manifests; the binary must sit in the installed plugin directory (not verified, 7.15); deny is a JSON answer, never exit 2 |
-
-The output shape per CLI (Claude and Codex `hookSpecificOutput`, Grok and agy
-`decision`) is written in one place in the library, from the chassis markers
-`lib.sh` reads today.
+| Claude | `sync_hooks_to_live.py` writes the generated entries; stage 1's record removes the per-hook registrations they replace |
+| Codex | reads `hooks.json` natively and runs each line with `$SHELL -lc`; the login shell per entry is counted in the measurement |
+| Kimi, Grok | the installers write the generated entries for the checks the overlay selects, stamped with the chassis; Kimi's expected-count check counts generated entries |
+| agy | per-hook wiring until G7 passes, then the converted entries |
 
 #### 7.5 Inside the binary
 
-- **Supervisor.** The process the entry line starts. It reads stdin as bytes
-  (capped at the size the CLI can send), never parses it, starts one worker,
-  and merges what the worker reports. It holds the deadline: the entry's
-  timeout minus a margin of 1 s for a loaded host. Its small surface is what
-  lets it survive a poison input.
-- **Worker.** A second process of the same binary. It runs every check of
-  the entry in parallel, each in its own goroutine (or thread) with
-  `recover`, its own budget, and request-scoped input. It reports each
-  result to the supervisor as soon as it is ready.
-- **Isolate mode.** If the worker dies before every result is in, the
-  supervisor starts one process per missing check, in parallel, with the
-  time left. This is today's one-process-per-hook isolation and the
-  fallback the owner requires. It is never deleted; it is also forced by
-  `~/.claude/state/harness-check/mode` containing `isolate`.
-- **Unported checks.** Run as a subprocess of the worker (`bash script` or
-  `python3 script`) with the request's environment and a process-group kill
-  at the budget. They keep their file; they lose only the dispatcher chain.
-- **Merge.** PreToolUse: any deny gives one deny, reasons in registry order;
-  otherwise the additional context of each check in registry order. A
-  refusal written as stderr with exit 2 (`refuse_tool`) counts as a deny.
-  PostToolUse: contexts in order; a check's exit-2 feedback
-  (`vastai_create_followup_check.sh`) is kept as such. At most one check per
-  entry may replace the tool result (`credential_value_scrub`); the
-  generator refuses a registry that has two.
-- **Budgets.** Each check keeps its own limit: today's registered timeout
-  minus the margin, or its tighter inner limit (the guard's 3 s). Checks run
-  in parallel as hooks do today, so the wait is still the slowest check.
+- **Supervisor.** The process the entry line starts. It arms its deadline
+  first, then reads stdin in a goroutine; the deadline is the entry's
+  timeout minus 2 s, the margin the bash guard uses. It never parses the
+  input. It starts one worker and merges what the worker reports.
+- **Worker.** A second process of the same binary. It runs the checks of the
+  entry in parallel, each in its own goroutine with `recover`, its own
+  budget, and request-scoped input. It reports "started" and then the result
+  of each check to the supervisor.
+- **Isolate mode.** If the worker dies, the supervisor starts one process per
+  check that had not started, with the time left. A check that started is
+  never run twice (act checks have side effects); if it has no result it is
+  a failure under 7.6. Isolate mode is never deleted, and is forced for all
+  entries by `~/.claude/state/harness-check/mode` containing `isolate`.
+- **Merge.** Per CLI shape, in registry order. PreToolUse: deny over ask
+  over context; reasons joined. A check written as stdout reason with exit 2
+  today (`check_zsh_reserved_vars.sh`, `check_psycopg_placeholders.sh`) or
+  as stderr with exit 2 (`refuse_tool`) is a deny in its port. PostToolUse
+  and PostToolUseFailure: contexts in order, and a check's exit-2 feedback
+  (`vastai_create_followup_check.sh`) stays feedback. No check in an entry
+  replaces the tool result (both scrubbers stay registered on their own).
+- **Budgets.** Each check keeps its own limit; checks run in parallel as
+  hooks do today, so the wait is still the slowest check of the entry.
 
 #### 7.6 Failure outcomes
 
-The policy is decided in one package of the library; nothing else in the
-code chooses an outcome.
+The policy is one package of the library; nothing else chooses an outcome.
 
-| Failure | Deny check | Act check (scrubbers) | Advisory |
+| Failure | Deny or ask check | Act check | Advisory |
 |---|---|---|---|
-| check panics or returns an error | deny | today's own failure behaviour, logged | pass |
-| check exceeds its budget | deny | logged; isolate retry if time is left | pass |
-| worker dies | isolate mode for the missing checks | isolate | isolate, else pass |
-| supervisor or binary fails, binary missing | entry line denies | not run (as today when its copy is missing) | entry line passes |
-| no answer before the client deadline | deny | logged | pass |
+| check panics or returns an error | deny | logged; not retried | pass |
+| check exceeds its budget | deny | logged; not retried | pass |
+| worker dies | isolate for checks not started; started ones as "error" | same | same |
+| supervisor fails, binary missing or wrong architecture, partial or unterminated answer | entry line denies | not run, logged by the entry line's error log | entry line passes |
+| CLI kills the entry at its timeout | Claude: `onFailure: block`; Codex, Kimi, Grok, agy: the tool runs, as today for any killed hook | not run | not run |
 
-`fabricated_user_turn_guard.py` is registered fail-open today
-(`2>/dev/null || exit 0`) on every tool. Under the rule above an error would
-deny every tool in every session. This is an owner decision (7.15); the
-default in this draft keeps today's fail-open for it alone, recorded in the
-registry.
+The last row is the residual that the supervisor's deadline (2 s before the
+CLI's) is there to prevent. Today's per-hook wiring has the same exposure on
+those CLIs. Gate G8 records, per CLI, what a killed hook does.
 
-#### 7.7 Per-check plan
+An entry holds act checks only if they are ported and safe to skip on
+failure: none of the act hooks the plan protects (Sanada, both scrubbers)
+is in an entry.
 
-"Port" means the script is replaced by library code in the same pull
-request; its tests then run against the binary. Process IDs are today's body
-cost, to be measured per check in stage 0.
-
-| Check | Kind | Today | This stage |
-|---|---|---|---|
-| `bash_command_guard.sh` (1,794 lines of bash with two embedded Python programs, plus `guard_heredocs.py`) | deny | bash, `grep` per pattern, `python3` ×2, `jq` | port; first, as the prototype. The Python tokenizer is ported as Python's `shlex` behaviour, not replaced by a shell parser, so verdicts stay identical. Stage 3's single pass stays live until the port is deployed |
-| `subaruedit_hex_codec_guard.py` | deny | Python | port |
-| `branch_policy_guard.sh` | deny | bash, `git`, `grep`, `sed` | port; keeps one `git` call for the branch |
-| `pg_rotation_propagation_guard.sh` | deny | bash | port |
-| `pipeline_preflight_gate.sh`, `phase_review_gate.sh` | deny | bash | port |
-| `credential_file_read_guard.sh` (two matchers) | deny | bash, `jq`, `python3` | port |
-| `check_zsh_reserved_vars.sh`, `check_psycopg_placeholders.sh` | deny | bash | port |
-| `fabricated_user_turn_guard.py` (Pre, Post, PostFailure) | deny | Python | port; state files unchanged (7.8) |
-| `credential_value_scrub.sh` + `.py`, `credential_scrub.sh` + `.py` | act | bash, `jq`, `python3` | port last, each with cross-family review; until then subprocess |
-| `pr_receipt.sh` → `pr_receipt.py` | act | Python | port; parse with the same `shlex` behaviour |
-| `context_lifecycle.py` | act | Python | port |
-| `vastai_create_followup_check.sh` | act | bash | port |
-| `versioning_autorun.py` | act | Python, `git`, `gh` | subprocess (rare, 30 s) |
-| `long_task_advisor.sh`, `fat_output_advisor.sh`, `self_check_reminder.sh`, `mailbox_unread_advisor.sh`, `ssh_fanout_canonical_check.sh`, `check_early_check_timer.sh`, `negative_claim_advisor.sh` | advisory | bash | port, unless stage 2 removes them first |
-| `sanada_autobackup.sh` | act | bash, 12 s | unchanged, own registration |
-
-#### 7.8 Session state and environment
-
-- **State files.** Ported checks read and write the same paths with the same
-  names and contents (`fabricated_user_turn_guard`'s `<session_id>.lock`
-  files, receipts, `hooks.log`). Locks use `flock` on an open file, which
-  excludes between goroutines of one process; `fcntl` record locks do not and
-  are not used.
-- **Caller process.** `fat_output_advisor.sh`, `negative_claim_advisor.sh`
-  and both mailbox hooks key a session without an ID as `ppid-$PPID`, which
-  today is the CLI's process ID. The entry line passes the CLI's `$PPID` as
-  `--caller-ppid`, and the library uses that value. A runner (option B)
-  never uses its own parent.
-- **Environment and directory.** Checks read the environment and working
-  directory of the call only through the request, never the process's own
-  (`os.Getenv`, `os.Getwd` and `os.Chdir` are rejected in check packages by
-  a lint test). Under option B the client sends its environment and
-  directory with each request; this is the class of defect #335 describes
-  for a shared Codex daemon. Subprocesses of unported checks get the
-  request's environment and directory.
-- **Order effects.** A check that ran before an isolate retry may run again.
-  Each ported act check must be idempotent for the same input (receipt
-  keyed by command and time, lock creation by `O_EXCL`); T13 checks it.
-
-#### 7.9 Option B: the resident pair
+#### 7.7 Option B: the resident pair
 
 Built only if 7.2 chooses it.
 
+- **What runs where.** Runners run only checks the registry marks pure. Act
+  checks, and checks that prove identity through the caller's process tree
+  (`pr_receipt`, `mailbox_unread_advisor` through `formation inbox`), run in
+  the client by option A. So nothing a runner abandons can write later, and
+  no identity proof leaves the caller's process tree.
 - **Slots.** Exactly two, A and B. Each has its own socket and its own lock
-  file in `~/.claude/state/harness-check/run/` (mode 0700, owned by the user,
-  not a symlink). A runner starts by taking its slot's `flock` without
-  waiting; if it cannot, it exits at once. A runner only restarts its peer
-  after taking the peer slot's lock, and hands that lock to the new process
-  as an inherited descriptor, so there is no moment with two holders.
-- **Socket.** A unix stream socket, mode 0600, in that directory. Before
-  sending anything the client checks: the directory is owned by its uid with
-  no group or other bits and is not a symlink; the socket is owned by its
-  uid; after connecting, the peer uid is its own (`SO_PEERCRED` on Linux,
-  `getpeereid` on macOS). The runner checks the client's uid the same way.
-- **Selection.** The client picks A or B at random. It waits at most 150 ms
-  for the runner to accept and answer the version handshake; on refusal,
-  stale version or silence it tries the other with the same limit; if both
-  fail it runs option A itself. After a slot has answered the handshake, the
-  client waits for results until its deadline; a check without a result then
-  is treated as in 7.6.
-- **Version handshake.** Each request carries the client binary's build ID
-  (commit plus a hash of the embedded registry). A runner with a different ID
-  answers "stale" without running anything and re-executes itself from the
-  installed binary. So a decision is always made by the code that is on disk
-  at the time of the call.
-- **Liveness by response.** Inside a runner the request loop and the
-  watchdog are separate: the watchdog runs on its own locked OS thread. Each
-  writes its own timestamp to the slot's state file. Every second each
-  watchdog sends its peer a real request through the socket and reads both
-  of the peer's timestamps. The peer is hung when the ping goes unanswered
-  for 3 s or either timestamp stops advancing for 3 s; a stopped (`SIGSTOP`)
-  runner is hung by this rule. Then: `SIGTERM`, 1 s grace, `SIGKILL` to the
-  peer's process group, take the peer's lock, start a new peer.
+  file in `~/.claude/state/harness-check/run/`. A runner takes its slot's
+  `flock` without waiting at start; if it cannot, it exits at once. Locks
+  are never handed over: a restarter first takes the peer slot's lock, which
+  proves no live holder, releases it, and starts a new runner that takes it
+  itself (if another starter won in between, the new one exits).
+- **Socket.** Before sending anything the client checks: the directory is
+  owned by its uid, mode 0700, not a symlink; the socket file is a socket,
+  owned by its uid, mode 0600, not a symlink; after connecting, the peer uid
+  is its own (`SO_PEERCRED` on Linux, `getpeereid` on macOS). The runner
+  checks the client's uid the same way. The request carries the caller's
+  environment and directory; checks read only those, and a lint gate (G6)
+  rejects `os.Getenv`, `os.Getwd` and `os.Chdir` in check packages.
+- **Selection.** Random first slot. The client waits at most 150 ms for the
+  handshake. If a slot refuses, is stale, stays silent or drops the
+  connection at any point, the client marks it suspect for 10 s and tries
+  the other; checks still without a result then run by option A in the
+  client, with their time reserved from the start (each check's budget is
+  counted from the client's own start, and the client gives up on runners
+  early enough to run them). Results already received are kept; a deny
+  already received stands.
+- **Version handshake.** Each request carries the client's build ID, the
+  hash of every source file, the registry and the overlay. A runner with
+  another ID answers "stale" without running anything and re-executes
+  itself from the installed binary.
+- **Liveness by response.** The request loop and the watchdog are separate;
+  the watchdog runs on its own locked OS thread. Each writes its own
+  timestamp to the slot's state file. Every second each watchdog sends its
+  peer a real request through the socket and reads both peer timestamps.
+  The peer is hung when the ping is unanswered for 3 s or either timestamp
+  has not advanced for 3 s; a `SIGSTOP`ped runner is hung by this rule.
+  Then: `SIGTERM`, 1 s grace, `SIGKILL` to the peer's process group, take
+  the peer's lock, release, start a new peer.
+- **One restart owner.** The peer watchdog restarts; the per-user launchd
+  agent or systemd user unit only starts a slot that is not running at login
+  or after both have exited. Both read the same restart history and latch
+  in `~/.claude/state/harness-check/run/state.json` under its own `flock`,
+  and both obey the backoff and the latch.
 - **Restart delay.** `min(60 s, 0.5 s × 2^k)` times a random factor between
-  0.5 and 1.5, where k is the number of restarts of that slot in the last 10
-  minutes.
+  0.5 and 1.5, k being the restarts of that slot in the last 10 minutes.
+  Worst case from hang to a serving runner at k = 0: 1 s probe interval +
+  3 s detection + 1 s grace + 0.75 s delay + start-up, under 7 s.
 - **Poison latch.** Five restarts across both slots within two minutes, each
-  following a request, set `~/.claude/state/harness-check/latch` (reason,
-  time, build ID). Clients that see it skip the runners and use option A;
-  watchdogs stop restarting. A new build ID or `harness-check runner reset`
-  clears it. The latch file is also the manual switch.
+  following a request, set the latch (reason, time, build ID). Clients skip
+  the runners and use option A; nothing restarts them. A new build ID or
+  `harness-check runner reset` clears it. Creating the latch file is the
+  manual switch.
 - **Stray and old processes.** Each start records slot, process ID, build ID
-  and a generation number. Each watchdog stops, every 30 s, any runner
-  process of the user that does not hold a slot lock, and its peer if the
-  peer's build ID differs from the installed binary. After an update no old
-  runner keeps answering.
-- **Starting.** A per-user launchd agent (macOS) or systemd user unit (Linux)
-  per slot, restarting with the same backoff. The client never starts a
-  runner, so 20 sessions do not race to start one. On a host where neither
-  runs (for example WSL2 without systemd), every call uses option A.
-- **Hung check inside a runner.** A goroutine cannot be stopped. A check
-  past its budget is answered as failed and counted; a runner with more than
-  8 abandoned checks restarts itself through its peer.
+  and generation. Every 30 s each watchdog stops any runner process of the
+  user that holds no slot lock, and its peer if the peer's build ID differs
+  from the installed binary. No client accepts an answer from another build
+  meanwhile (handshake).
+- **Both stopped.** If both runners are stopped, nothing restarts them until
+  they continue or are killed; every call uses option A after two 150 ms
+  attempts, then without attempts while both are suspect.
 
-#### 7.10 Pattern rewrite
+#### 7.8 Session state and environment
 
-Neither RE2 nor the Rust `regex` crate has lookaround or match-side
-backreferences. Replacement-side group references (`\1` in a `sed`
-replacement) are supported and are most of the hits. The match-side uses
-found today:
+- **State files.** Ported checks read and write the same paths, names and
+  contents. Locks use `flock`, which excludes between goroutines of one
+  process; `fcntl` record locks do not and are not used.
+- **Caller process.** Today a hook is `exec`ed by its shell, so `$PPID` in
+  the hook is the CLI. The entry line passes its own `$PPID`, the same
+  value, as `--caller-ppid`; ported checks use it for the `ppid-` session key
+  of `fat_output_advisor.sh`, `negative_claim_advisor.sh` and
+  `mailbox_unread_advisor.sh`. Checks that read `$PPID` are not admissible
+  to an entry unported (they are not, by 7.1 rule 2).
+- **Identity proof.** Under option A the worker is a descendant of the
+  caller's shell, so `formation`'s process-ancestry proof walks up to the
+  pane as it does today. Under option B such checks run in the client.
 
-- `bash_command_guard.sh:723`, `\$(?=\w)` in the embedded tokenizer;
-- `bash_command_guard.sh:774`, `(['"]);\1`;
-- `credential_scrub.py:130`, a `(?=[ \t\r]*:)` lookahead to tell a JSON key
-  from a value;
-- the patterns of #297 such as `(?!\[REDACTED)`, which belong to the
-  scrubbers' shared catalog.
+#### 7.9 Pattern rewrite
 
-Each is rewritten as a match followed by a check in code (match `\$\w` and
-step back; match both quote forms; match the string, then test the next
-characters for `:`; match, then reject a match that starts with
-`[REDACTED`). Every other pattern is ported textually; POSIX classes such as
-`[[:space:]]` are valid in both engines. The ported catalog is accepted only
-when decision and message are identical to the old code for every line of
-the guard tests (`test_cross_cli_guard.sh`, `test_guard_scanner_failclosed.py`,
-`test_audit0803_guard_holes.py`), `fp_corpus`, `pi_corpus`, and the
-hippocampus-mcp#297 reproduction sets (31 kinds, positive, negative and
-repeat controls), for both the `SCRUBBED` and the `DEOBF` form.
+Rules, applied to every pattern of every ported check:
 
-#### 7.11 Build, distribution and update
+- `grep -E`, `sed -E` and other POSIX ERE patterns: Go `CompilePOSIX`
+  (leftmost-longest). If Rust is chosen, each alternation whose match span
+  could differ under leftmost-first is rewritten and listed.
+- Python `re` patterns on `str`: `\w`, `\d`, `\s` mean their Unicode classes
+  and are written as such; `\Z` becomes `\z`; `$` before a final newline is
+  written out.
+- Lookaround and match-side backreferences are rewritten as a match followed
+  by a check in code.
 
-- Binaries are not committed. A build on yoichi produces the three targets;
-  their SHA-256 values are committed in `plugins/harness-core/checks/dist.sha256`
-  with the build ID. Deploy installs only a binary whose hash matches, by
-  rename, at both paths in 7.4. darwin/arm64 binaries are ad-hoc signed by
-  the linker.
-- Deploy is part of "redeploy" for every CLI (section 3). It refuses when the
-  installed binary's `--identity` build ID differs from the checkout's
-  registry hash, so the entries and the binary never disagree.
+The inventory is generated, not written here: gate G3 extracts every
+pattern of a check (including the four embedded Python programs of
+`bash_command_guard.sh` and `guard_heredocs.py`) and fails if any pattern
+has no recorded translation. Round 1 found by hand
+`bash_command_guard.sh:723, 774`, `guard_heredocs.py:13`,
+`check_psycopg_placeholders.sh:85, 103`; that list is not authoritative.
+
+#### 7.10 Build, distribution and update
+
+- Binaries are not committed. A pinned toolchain builds the three targets on
+  yoichi with `-trimpath`, so another host reproduces the hash. They are
+  published as assets of a GitHub release named by build ID; their SHA-256
+  values are committed in `plugins/harness-core/checks/dist.sha256`.
+- Hosts and targets: chichibu linux/amd64, talisker linux/amd64, mars
+  linux/amd64, laddie darwin/arm64, yoichi darwin/arm64, taketsuru
+  darwin/arm64, supernova linux/arm64. Gate G9 re-reads each host's
+  `uname` before its deploy.
+- Every deploy path (Claude sync, Kimi and Grok installers, Codex refresh,
+  agy install) first installs and verifies the binary (hash against
+  `dist.sha256`, `--identity` build ID against the checkout's) and aborts
+  before writing any entry if that fails. A host whose binary cannot be
+  installed keeps its per-hook wiring.
 - Option B: after the install, deploy runs `harness-check runner reload`;
-  until both runners answer with the new build ID, clients get "stale" from
-  them and use option A.
+  until both runners answer with the new build ID, clients get "stale" and
+  use option A.
 
-#### 7.12 Relation to stages 1–6 and to #118
+#### 7.11 Gates (executable, part of the build)
 
-- **Stage 1** is a prerequisite. Moving 19 per-hook registrations into 10
-  entries is exactly the manifest change that sync must apply without
-  leaving the old triples; the per-CLI round-trip checks apply unchanged.
-- **Stage 2** is independent. A ported advisory costs about nothing per
-  call, so the "owner decides" group loses its cost argument, but the two
-  deletions stand.
-- **Stage 3** stays: it is small, it is live until the port deploys, and its
-  old-versus-new corpus comparison is the harness 7.10 reuses. The port
-  replaces it.
-- **Stage 6** applies only to what still runs through the dispatcher:
-  unported checks and the events outside this stage.
-- **Keeping it light.** The assertion counts entries per event and matcher,
-  and the registry counts checks; a new check is a registry line, not a new
-  process.
-- **#118.** The same direction. The registry is the per-hook record #118
-  asks for (bundle, source of truth, owning adapter, activation, fail
-  policy, timeout, contract test), and entries stay per plugin so the
-  bundle split #118 proposes can move checks between plugins without
-  changing the runner. This stage does not split `harness-core`; it gives
-  the split one place to read from.
+Enumerable detail lives in these checks, not in this document.
 
-#### 7.13 Acceptance tests
+- **G1, admission.** A check may enter an entry only if: it is ported; its
+  script path has a stub; every direct caller and importer found by a
+  repository-wide search is served by the stub or migrated in the same pull
+  request; it is not on the "stays" list of 7.1.
+- **G2, wiring.** For each CLI, the generated registrations equal the
+  expected ones by entry ID, event, matcher, timeout and `onFailure`, with
+  counts; every deny-capable Claude entry has `onFailure: block`.
+- **G3, patterns.** Every pattern of a ported check has a recorded
+  translation (7.9).
+- **G4, equivalence.** A differential runner executes the pinned old
+  script and the port on the same inputs and compares the normalized
+  decision, reason, per-CLI output, exit status and state change. Inputs:
+  the guard tests (`test_cross_cli_guard.sh`,
+  `test_guard_scanner_failclosed.py`, `test_audit0803_guard_holes.py`),
+  `fp_corpus`, `pi_corpus` through an adapter that feeds its cases as
+  commands, the hippocampus-mcp#297 reproduction sets fixed by source and
+  revision, every path of `branch_policy_guard.sh` (commit and push, agy
+  directory, `cd` in the command, `dev` present or absent, `main` ahead of
+  `dev`), and generated inputs (non-ASCII, trailing newlines, long lines,
+  nested heredocs). The guard is compared on `SCRUBBED`, `DEOBF` and the raw
+  input scan. A corpus that has not been run is reported as not run, never
+  as passed.
+- **G5, failure injection.** For each check in turn: panic, error, hang past
+  its budget, malformed output, and exit status 2 from the binary. That
+  check gives the 7.6 outcome, every other deny check in the same call still
+  denies its own sample, and the next call is normal.
+- **G6, policy.** Outcomes are chosen only by the policy package; check
+  packages do not read process environment or directory.
+- **G7, agy.** The converted manifest runs the binary from the installed
+  plugin directory, and a guarded `run_command` is denied with the binary
+  missing.
+- **G8, killed hook.** Per CLI, an entry killed at its timeout: Claude
+  blocks; for the others the result is recorded, not assumed.
+- **G9, deploy order.** A deploy whose binary is missing or fails
+  verification writes no entry.
 
-Run in scratch `HOME` and temporary directories, never against live settings.
+#### 7.12 Acceptance tests
 
-- **T1, the held condition.** For each check in turn, inject a panic, an
-  error, a hang past its budget and malformed output. That check gives the
-  outcome of 7.6, every other deny check still denies its own sample in the
-  same call, the scrubbers still scrub, and the next call is normal.
-- **T2.** Binary missing, wrong architecture, crash at start: every
-  deny-capable entry denies on Claude, Codex, Kimi, Grok and agy (agy by
-  JSON); advisory entries pass.
-- **T3.** Worker killed mid-call: isolate mode runs the missing checks; the
-  decision equals a normal run.
-- **T4.** Equivalence of 7.10 for every ported check.
-- **T5.** Stage 6 check with the binary copy: with `~/.local/bin` removed, a
-  guarded command and a commit on main are denied and the Sanada backup is
-  written.
-- **T6.** The Sanada registration (event, matcher, command, timeout 12 s) is
+Run in scratch `HOME` and temporary directories, never against live
+settings. G1–G9 pass, and:
+
+- **T1, the held condition.** G5 for every check of every entry, on Claude,
+  Codex, Kimi, Grok and agy.
+- **T2.** Binary missing, wrong architecture, killed at start, partial
+  answer, answer without the completion line: every deny-capable entry
+  denies (JSON on agy and Grok), pass-only entries pass.
+- **T3.** Old wiring, new tree: a per-hook command from before the stage,
+  with the script now a stub, still denies its sample on every CLI.
+- **T4.** Worker killed mid-call: checks not started run in isolate mode,
+  started act checks are not repeated.
+- **T5.** With `~/.local/bin` removed, a guarded command and a commit on
+  main are denied, and the Sanada backup and both scrubbers act through
+  their own registrations.
+- **T6.** The registrations of Sanada, both scrubbers and the fabricated
+  user turn guard (event, matcher, command, timeout, `onFailure`) are
   identical before and after, on every CLI.
 - **T7.** Session state: replaying a recorded tool sequence of two sessions
-  produces the same state files, byte for byte, as the old hooks; the
-  `ppid-` keys equal the CLI's process ID.
+  gives the same state transitions as the old hooks, comparing content with
+  times and inode numbers normalized; the `ppid-` keys equal the CLI's
+  process ID.
 - **T8.** Measurement: process IDs, wall time and summed RSS per Bash call,
-  paired alternating old and new on chichibu (stage 0 procedure).
+  old and new run alternately on chichibu (stage 0 procedure).
 
 Option B adds:
 
-- **T9.** Kill one runner: calls succeed through the other; the dead slot is
-  back within the backoff.
+- **T9.** Kill one runner, before and after the handshake: calls succeed;
+  checks still open run by option A within the deadline.
 - **T10.** `SIGSTOP` one runner: calls succeed within the deadline; the peer
-  kills and replaces it within 5 s.
-- **T11.** Kill both at once: both watchdogs and both units race to restart;
-  afterwards exactly one process holds each slot.
-- **T12.** `SIGSTOP` both: every call falls back to option A and deny still
-  works within the entry timeout.
-- **T13.** Only the watchdog thread hung (test hook): requests are still
-  answered; the peer replaces the runner.
-- **T14.** One input that crashes the runner: both crash, the client falls
-  back, the fifth restart sets the latch, later calls go straight to option
-  A; a new build ID clears it. Act checks run exactly once per call
-  throughout (idempotence of 7.8).
+  replaces it within 7 s.
+- **T11.** Kill both at once: watchdogs, units and clients race; afterwards
+  exactly one process holds each slot, and the lock of each slot can be
+  taken by nobody else.
+- **T12.** `SIGSTOP` both: every call uses option A and deny still works.
+- **T13.** Only the watchdog thread hung (test hook): requests are answered;
+  the peer replaces the runner.
+- **T14.** One input that crashes the runner: both crash, the client
+  finishes by option A, the fifth restart sets the latch, later calls skip
+  the runners; a new build ID clears it.
 - **T15.** A third runner started by hand exits at once and changes nothing.
-- **T16.** An old-version runner left running is stopped within 30 s, and no
+- **T16.** An old-build runner left running is stopped within 35 s, and no
   client accepts its answer meanwhile.
 - **T17.** A socket or directory owned by another uid, with group or other
-  bits, or a symlink, is refused before any byte is sent. Run as a real
-  second user in a CI container; on hosts, by a test hook that fakes the
-  peer uid.
+  bits, of the wrong file type, or a symlink, is refused before any byte is
+  sent, on both slots and on the runner side. Run as a real second user in a
+  CI container; on hosts, by a test hook that fakes the peer uid.
 - **T18.** Two concurrent requests with different environment and directory
   each see their own.
 
-#### 7.14 Rollback
+#### 7.13 Expected saving, rollback and open decisions
 
-- Runtime, no deploy: write `isolate` to the mode file (all checks in their
-  own process) or create the latch (option B off).
-- Code: `git revert` of the stage's pull requests restores the scripts and
-  per-hook manifests; redeploy every CLI with stage 1's saved state, and
-  compare the wiring as triples with counts.
-- Ports are one check per pull request after the prototype, so a single
-  check can be reverted alone.
+**Saving.** Only an estimate until stage 0 gives the per-hook split. Per
+Bash call after the hot-path ports: 10 entry lines on the current split,
+each a shell, a supervisor and a worker (about 30 process IDs; about 20
+under option B), plus the unchanged registrations: Sanada, both scrubbers,
+the fabricated user turn guard twice, each with its prefix and body, plus
+the `git` calls the ported checks keep. The target set in section 1 is
+written against measured figures once stage 0 has them.
 
-#### 7.15 Not verified and open decisions
+**Rollback.**
+
+- Runtime, no deploy: write `isolate` to the mode file (each check in its own
+  process) or create the latch (option B off).
+- One check: its pull request is reverted alone (one check per pull
+  request); its registration returns, its stub becomes the script again.
+- Whole stage: `git revert` of the stage's pull requests and redeploy every
+  CLI with stage 1's saved state, comparing wiring as G2 does.
+
+**Order.** Stage 1 first; then the registry, generator and checkers (G2)
+with no check moved; then the prototype; then ports one per pull request,
+the bash guard first. Stage 3 stays live until the guard's port deploys, and
+its old-versus-new comparison is reused by G4.
+
+**Relation to stages 2, 6 and #118.** Stage 2's deletions stand; a ported
+advisory costs about nothing per call, which removes the cost argument for
+the "owner decides" group. Stage 6 still applies to everything that runs
+through the dispatcher. The "Keeping it light" assertion counts entries per
+event and matcher; a new check is a registry line. #118 asks, for each hook,
+which bundle owns it, where its source of truth is, which adapter registers
+it, when it is active, whether it fails open or closed, its timeout, and its
+contract test. The registry records exactly that, and entries stay per
+plugin so the bundle split #118 proposes can move checks between plugins
+without changing the runner. This stage does not split `harness-core`; it
+gives the split one place to read from.
+
+**Not verified.**
 
 - Go and Rust start time and memory on these hosts; neither toolchain is
-  installed on yoichi today.
-- Whether agy's converter copies an untracked binary into the plugin
-  directory.
+  installed on yoichi.
+- Go's handling of `SIGALRM` on these hosts.
+- Whether agy's converter copies the binary into the plugin directory (G7).
 - Whether chichibu (WSL2) runs a systemd user session.
-- The per-hook split of today's 566 process IDs (7.1 is an estimate).
-- Owner decision: whether `fabricated_user_turn_guard.py` becomes
-  fail-closed like the other deny checks (7.6).
+- What a killed hook does on Codex, Kimi and Grok today (G8).
+- The per-hook split of today's 588 process IDs.
+
+**Owner decision.** Whether `fabricated_user_turn_guard.py` should become
+fail-closed like the other deny checks. This stage leaves it as it is.
 
 ### Held, superseded — one process per event
 
@@ -919,7 +991,7 @@ Revision 5 held this because combined guards would share one timeout and a
 slow Sanada backup would take every other deny with it. Stage 7 answers
 both points: Sanada keeps its own registration and 12-second timeout, and
 every check in an entry has its own budget, with the failure-injection test
-(T1) as the condition the hold named.
+(T1, gate G5) as the condition the hold named.
 
 ### Dropped — fewer process starts per tool call
 
