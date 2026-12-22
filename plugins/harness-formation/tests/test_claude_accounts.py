@@ -114,10 +114,13 @@ class ClaudeAccounts(unittest.TestCase):
             self.assertEqual(self.cli("claude-account", "sync-mcp", "acct-b"), ("", ""))
             self.assertTrue(json.loads(dest.read_text()) == {"mcpServers": servers, "other": 2})
         self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o600)
-        for raw in ("{}", '{"mcpServers":[]}', '{"mcpServers": invalid}'):
+        for raw in ('{"mcpServers":[]}', '{"mcpServers":null}', '{"mcpServers": invalid}'):
             source.write_text(raw)
             self.cli("claude-account", "sync-mcp", "acct-b", rc=2)
             self.assertTrue(json.loads(dest.read_text()) == {"mcpServers": servers, "other": 2})
+        source.write_text('{"projects": {}}')
+        self.assertEqual(self.cli("claude-account", "sync-mcp", "acct-b"), ("", ""))
+        self.assertTrue(json.loads(dest.read_text()) == {"mcpServers": {}, "other": 2})
         source.write_text('{"mcpServers":{}}')
         dest.unlink()
         dest.symlink_to(source)

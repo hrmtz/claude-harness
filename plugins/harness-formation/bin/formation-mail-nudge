@@ -32,7 +32,8 @@ RECEIPTS = {
 NO_ATTEMPT_REASONS = {"", "idle-never-stable", "nonexclusive", "registry-route-invalid"}
 ACTIVITY_TIMER = re.compile(
     r"\s*(?:[•◦·✢✳✶✻✽⠁-⣿]\s+)?(?:Working|Waiting for background terminal|[A-Z][a-z]{1,30}ing(?:…|\.\.\.))"
-    r"\s+\(((?:[0-9]{1,6}[hms]\s*){1,3})(?:[·•][^)]*)?\)\s*"
+    # codex appends "· 1 background terminal running · /ps to view · ..." (#296).
+    r"\s+\(((?:[0-9]{1,6}[hms]\s*){1,3})(?:[·•][^)]*)?\)(?:\s+·\s+[^()]*)?\s*"
 )
 MAX_INTERVAL = 86400
 STOP = False

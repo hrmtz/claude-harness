@@ -30,8 +30,9 @@ The owner then runs these steps.
    This replaces only the user-scope `mcpServers` object in the second
    directory's `.claude.json`. Other target fields stay intact, including
    project settings and account data. The command prints no values. Repeat it
-   after changing user-scope servers. It refuses a missing or malformed object
-   and requires an existing destination file.
+   after changing user-scope servers. A missing `mcpServers` key syncs as an
+   empty object; a key that is not an object is refused. It requires an
+   existing destination file.
 4. Check `formation claude-account list`. The login column indicates only that
    `.credentials.json` exists. Formation never reads it or verifies a subscription.
 
@@ -140,7 +141,8 @@ a labelled account needs a login stored in the file.
 - The copy shares one refresh token across hosts. If one host refreshes it,
   the others may be signed out. Sign in again on the host that lost its login.
 
-`formation claude-account sync-mcp <label>` needs a user-scope `mcpServers`
-object in the default `~/.claude.json` and an existing `.claude.json` in the
-target directory, which `init` does not create. If the default file has no
-`mcpServers` object, the command refuses and there is nothing to sync.
+`formation claude-account sync-mcp <label>` reads the user-scope `mcpServers`
+object from the default `~/.claude.json` and needs an existing `.claude.json`
+in the target directory, which `init` does not create. If the default file has
+no `mcpServers` key, the target gets an empty object. If the key is present but
+not an object, the command refuses and changes nothing.
