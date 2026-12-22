@@ -1,7 +1,7 @@
 # Harness lightening plan
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
-Status: plan only, revision 4. Nothing here is implemented.
+Status: plan only, revision 5. Nothing here is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:
@@ -21,6 +21,11 @@ left that removes a protective hook). Time is now judged by paired old/new
 runs, not by an absolute figure; stage 1 names the existing test that the
 migration inverts; the sync test gets its own fixture hook; the formation
 skill keeps a command index; and `experiments/` is not counted as a saving.
+
+Revision 5 answers the fourth review of `1d97cce` (verdict REVISE). Stage 1
+identifies a registration by event, matcher and command with its count; the
+deployment record is saved and restored with the settings; and the `grep`
+target is stated for a named sample.
 
 ## 1. Summary
 
@@ -54,7 +59,7 @@ because the unchanged baseline alone spans 1,529–2,777 ms:
 | Metric per Bash call | Baseline | Target |
 |---|---|---|
 | Process IDs consumed | 566 | ≤ 380 |
-| `grep` calls in `bash_command_guard.sh` | 88 | ≤ 4 |
+| `grep` calls in `bash_command_guard.sh`, for the baseline sample command | 88 | ≤ 5 |
 | Summed process time and parallel wait | 1,529–2,777 ms; 580–658 ms | paired median difference below zero by more than the spread of the paired runs |
 | Global `CLAUDE.md` | 30,835 bytes | ≤ 20,000 bytes |
 
@@ -209,12 +214,26 @@ effect: after deleting 13 registrations the live file still had 51 commands and
 in a simulation left 26 commands, 13 of them duplicates, as did revert
 followed by sync.
 
-- Change: migrate a live command only when it can be proven to come from an
-  earlier manifest: the same event and exactly the command text that manifest
-  generated. The earlier manifest is given as a git revision on the first
-  migration; after that, sync records the event and command list it deployed
-  and uses that record. Commands of unknown origin, wrapped commands and
-  edited commands are kept, as now.
+- Change: migrate a live registration only when it can be proven to come from
+  an earlier manifest. A registration is the triple of event, matcher and
+  exact command text, with a count. Event and command alone are not enough:
+  the 51 manifest registrations form only 50 such pairs, because
+  `credential_file_read_guard.sh` is registered twice under PreToolUse with
+  the same command and two matchers (`harness-core/hooks/hooks.json:114–130`).
+  With two-field matching an external registration under a third matcher is
+  removed and a harness one duplicated while the total stays the same; the
+  current `build_settings` removes that external registration too.
+- The earlier manifest is given as a git revision on the first migration;
+  after that, sync records the triples and counts it deployed and uses that
+  record. Registrations of unknown origin, wrapped commands and edited
+  commands are kept, as now.
+- The deployment record is part of the saved state. It is saved and restored
+  together with the settings, and "no record yet" is a state that a restore
+  also brings back. Otherwise a restore of the settings alone leaves a newer
+  record, and the next deploy treats the restored registrations as external.
+- `check_hook_wiring_drift.py:146–155` reports IN SYNC and exits 0 when the
+  MCP-matcher registration alone is missing (live 50, plugin 51). Make it
+  compare triples and counts.
 - An existing test asserts the opposite and must change with the code:
   `scripts/tests/test_cross_cli_canonical_root.py:480–487` removes a
   declaration and then requires the command to remain and the drift check to
@@ -225,9 +244,11 @@ followed by sync.
   (`admission_reminder.sh`, lines 233, 263–264 and 384). Give it a fixture
   hook of its own, so that unregistering a real hook later cannot break the
   sync test.
-- `--dry-run` prints counts today. Make it print the command-level
-  difference: each command added, removed, and kept as external. A wrongly
-  removed external command is otherwise invisible.
+- `--dry-run` prints counts today. Make it print the difference per
+  registration: each triple added, removed, and kept as external. A wrongly
+  removed external registration is otherwise invisible. The arguments of an
+  external command are masked in that output, as the drift check already does
+  (line 142).
 - Before the first live deploy, save and prove the restore of `settings.json`,
   `~/.claude/hooks/`, and the hook configuration of each other CLI in use.
 - Checks, as tests in `scripts/tests`:
@@ -239,7 +260,16 @@ followed by sync.
      every external command as kept, including ones other than the two above.
   5. For each CLI in use, the wiring read back from its real configuration
      after a deploy equals the expected wiring, and after a restore equals the
-     saved one.
+     saved one, compared as triples with counts.
+  6. An external registration that shares event and command with a harness
+     one but has a different matcher survives the round trip, whether it is
+     placed first or last in the event.
+  7. With the MCP-matcher registration of `credential_file_read_guard.sh`
+     removed from the live file, the drift check exits non-zero.
+  8. Restore, then deploy again: from manifest A (51 registrations) deploy B
+     (49), restore the saved state of A, deploy B again; the result has 49.
+     The same holds when the saved state had no record.
+  9. The dry-run output contains no argument of an external command.
 - Risk: a wrongly recognised external hook would be removed. Checks 3 and 4
   cover it; the difference is read before each live deploy.
 - Rollback: restore the saved configuration of every CLI.
@@ -310,6 +340,11 @@ is deleted, its own tests go with it; besides the right-hand column these are
 Put one `grep -E -f` over all patterns in front, the form the script already
 uses at line 1684, and walk the catalog only when that call matches.
 
+The 88 `grep` calls for the baseline sample are 84 over the catalog, 3 in the
+pre-checks and 1 on the raw input. The single pass replaces the 84 with 1, so
+a command that matches nothing runs 5. The pre-checks and the raw-input scan
+are not touched.
+
 Kept exactly as now: the scans of both `SCRUBBED` and `DEOBF`; refusal when
 `grep` exits with 2 or more; the separate scan of the raw input; the 3-second
 watchdog; the catalog order and every deny message.
@@ -328,6 +363,8 @@ watchdog; the catalog order and every deny message.
      refuses the tool.
   4. Cross-family review before merge.
   5. The guard behaves the same on each CLI in use after the redeploy.
+  6. For the baseline sample command the measured `grep` count, pre-checks
+     included, is 5 or fewer.
 - Rollback: revert and redeploy.
 
 ### Stage 4 — Trim always-injected text
@@ -510,3 +547,11 @@ Third review (`e40ecb9`, REVISE).
 | 3 MED | formation skill split breaks two tests | command index kept in the body; both tests are acceptance checks of stage 4 |
 | 4 MED | unchanged baseline spans 1,529–2,777 ms | absolute time targets removed; paired old/new runs; counts as targets; 22 commands and 31 process IDs for the certain deletions |
 | 5 LOW | `harness-craft` is in one marketplace file; `experiments/` is referenced | corrected; `experiments/` not counted |
+
+Fourth review (`1d97cce`, REVISE).
+
+| # | Finding | Change |
+|---|---|---|
+| 1 HIGH | event and command do not identify a registration | stage 1 matches event, matcher and command with counts, in the record, the migration, the drift check and the restore comparison; checks 5–7 and 9; external arguments masked |
+| 2 MED | the deployment record must travel with the settings | record saved and restored with the settings, including the no-record state; check 8 |
+| 3 MED | `grep` count of 4 is not reachable | breakdown 84 + 3 + 1 stated; target 5 for the baseline sample, measured with the pre-checks |
