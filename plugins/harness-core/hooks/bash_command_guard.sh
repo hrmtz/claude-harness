@@ -1497,14 +1497,71 @@ VIOLATION_MSGS=""
 # ので安全 (`echo $(cat .env)` は $( 除外で依然 block)。 read verb (cat/grep/
 # python -c ...) や chained read (`ls .env && cat .env`) は依然 block (= 安全側)。
 META_ALLOW=0
+# Allowed raw shape (#487): ONE line of printable text (tab allowed). grep matches per
+# line, so a newline (or \r, line continuation, heredoc) would let one harmless line allow
+# the rest; the -m/--body scrub can swallow a newline or $( from SCRUBBED/DEOBF.
+_META_RAW_SHAPE='^([^[:cntrl:]]|'$'\t'')*$'
+# Parens and braces: `<(cat f)`, `{-exec,cat}`, `"${X@P}"` run or build words the checks
+# cannot see. They are allowed only as quoted literals: then the whole command must be
+# plain chars, '...' spans and "..." spans with no $ or \ (nothing expands), else no allow.
+_META_GROUP='[(){}]'
+_META_QUOTED_ONLY="^([^'\"\\\\\$(){}]|'[^']*'|\"[^\"\\\\\$]*\")*\$"
+# bash splits words only on space and tab; [[:space:]] would also take U+3000 etc.
+_META_SP='[ '$'\t'']'
+_META_LEAD="^${_META_SP}*(env${_META_SP}+)?([A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:,@%+-]*${_META_SP}+)*"
 if guard_match "$DEOBF" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)' \
    && ! guard_match "$DEOBF" '[|;&`]|\$\(|-exec' \
    && ! guard_match "$CMD" '[|;&`]|\$\(|-exec' \
-   && [[ "$CMD" =~ ^([^[:cntrl:]]|$'\t')*$ ]]; then
-    # Allowed shape (#487): the raw command is ONE line of printable text. grep matches
-    # per line, so a newline (or \r, line continuation, heredoc) would let one harmless
-    # line allow the rest; raw CMD because the -m/--body scrub can swallow a newline or $(.
+   && [[ "$CMD" =~ $_META_RAW_SHAPE ]] \
+   && { ! [[ "$CMD" =~ $_META_GROUP ]] || [[ "$CMD" =~ $_META_QUOTED_ONLY ]]; } \
+   && guard_match "$CMD" "${_META_LEAD}(test|\\[|ls|find|stat|echo|printf|git${_META_SP}+status)(${_META_SP}|\$)"; then
+    # the raw command must start with the verb too: DEOBF drops quotes, so
+    # `X="a ls" cat f` reads as `X=a ls cat f` there.
     META_ALLOW=1
+fi
+# find: every option must be a metadata predicate (-files0-from, -fprint, -ok … read or write).
+# `\` and `$` can spell an option the token check cannot see (`\-ex\ec`, `$'\x2dexec'`).
+# Only when find is the verb: `echo 'find -delete'` is prose.
+if [ "$META_ALLOW" -eq 1 ] && guard_match "$CMD" "${_META_LEAD}find(${_META_SP}|\$)"; then
+    # Split the raw command into find's real words (DEOBF went through the -m/--body
+    # scrub, which can hide an option: `x-m "-files0-from" f`). A word is a run of plain
+    # chars, '...' and "..." segments; '' adds empty text, quoted spaces stay inside.
+    # What this cannot settle cancels the allow: unterminated quotes, unquoted \ $ < >
+    # (escapes, expansions, redirections, `\-ex\ec`, `$'\x2dexec'`), $ or \ in "...".
+    _meta_toks=(); _meta_w=''; _meta_in=0; _meta_rest=$CMD
+    _META_SEG_SP='^[ '$'\t'']+'
+    # bash separates words on space/tab only (U+3000 is an ordinary char); an unquoted
+    # glob (* ? [) expands to words we cannot see, so it is not a plain char either.
+    _META_SEG_PLAIN="^[^ "$'\t'"'\"\\\\\$<>*?[]+"
+    _META_SEG_SQ="^'([^']*)'"
+    _META_SEG_DQ="^\"([^\"\\\\\$]*)\""
+    while [ -n "$_meta_rest" ]; do
+        if [[ "$_meta_rest" =~ $_META_SEG_SP ]]; then
+            [ "$_meta_in" -eq 1 ] && _meta_toks+=("$_meta_w"); _meta_w=''; _meta_in=0
+        elif [[ "$_meta_rest" =~ $_META_SEG_PLAIN ]]; then
+            # an unquoted # starting a word begins a comment
+            [ "$_meta_in" -eq 0 ] && [[ "${BASH_REMATCH[0]}" == '#'* ]] && { META_ALLOW=0; break; }
+            _meta_w+=${BASH_REMATCH[0]}; _meta_in=1
+        elif [[ "$_meta_rest" =~ $_META_SEG_SQ ]] || [[ "$_meta_rest" =~ $_META_SEG_DQ ]]; then
+            _meta_w+=${BASH_REMATCH[1]}; _meta_in=1
+        else
+            META_ALLOW=0; break
+        fi
+        _meta_rest=${_meta_rest:${#BASH_REMATCH[0]}}
+    done
+    [ "$_meta_in" -eq 1 ] && _meta_toks+=("$_meta_w")
+    # walk positionally: a predicate that takes a value consumes the next word as data
+    # (`-name '-foo'` is a pattern, not an option). An empty word elsewhere cancels.
+    _meta_value=0
+    for _tok in "${_meta_toks[@]}"; do
+        if [ "$_meta_value" -eq 1 ]; then _meta_value=0; continue; fi
+        [ -z "$_tok" ] && META_ALLOW=0
+        case "$_tok" in
+            -name|-iname|-path|-ipath|-type|-maxdepth|-mindepth|-newer|-mtime|-mmin|-size|-perm|-user|-group) _meta_value=1 ;;
+            -print|-print0|-ls|-empty|-prune|-depth|-xdev|-mount|-follow|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;
+            -*) META_ALLOW=0 ;;
+        esac
+    done
 fi
 
 # template-file allow (FP regression from the #36 basename pattern, issue #47):

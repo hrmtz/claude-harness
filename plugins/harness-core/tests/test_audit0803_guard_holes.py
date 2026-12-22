@@ -329,6 +329,53 @@ class MultiLineAllow(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(bash(command), "deny")
 
+    def test_one_line_shapes_outside_the_allowlist_are_denied(self):
+        for command in (
+            f"find . -name {CRED_NAME} -ex\\ec cat {{}} +",
+            f"find . -name {CRED_NAME} {{-exec,cat}} {{}} +",
+            f"find . -name {CRED_NAME} -execdir cat {{}} +",
+            f"find -files0-from {CRED_NAME}",
+            f"find . -name {CRED_NAME} -ok cat {{}} ;",
+            # a value is consumed, the option after it is still checked
+            f"find . -name -foo -files0-from {CRED_NAME}",
+            f"find . -name '-foo' -fprint out -path {CRED_NAME}",
+            # an empty or spaced quoted word must not shift the value skip
+            f"find -name '' -files0-from {CRED_NAME}",
+            f'find -name "" -files0-from {CRED_NAME}',
+            f"find -name 'x -name' -files0-from {CRED_NAME}",
+            f"find {CRED_NAME} -not -name '' -delete",
+            f'find -name "x -name" -files0-from {CRED_NAME}',
+            # unquoted glob or comment: words bash builds that the walk cannot see
+            f"find . -name *e -path {CRED_NAME}",
+            f"find . -name x? -path {CRED_NAME}",
+            f"find . -name [a]x -path {CRED_NAME}",
+            f"find . -path {CRED_NAME} #c",
+            # a redirection target is not a predicate value
+            f"find > -name -files0-from {CRED_NAME}",
+            f"find . -name x 2>-name -files0-from {CRED_NAME}",
+            f"find . -name {CRED_NAME} \\-ex\\ec cat $'\\x7b\\x7d' +",
+            f"find . -name {CRED_NAME} $'\\x2dex\\x65c' cat $'\\x7b\\x7d' +",
+            f"find \\-files0-from {CRED_NAME}",
+            f'X="a ls" cat {CRED_NAME}',
+            f"X=a\\ ls cat {CRED_NAME}",
+            f"${{PAGER:-ls}} {CRED_NAME}",
+            # bash does not split on U+3000, so `ls` is not the verb here
+            f"X=a\u3000ls cat {CRED_NAME}",
+            # the -m/--body scrub must not hide a find option
+            f'find -name x-m "-files0-from" {CRED_NAME}',
+            # quotes that pair across a process substitution do not hide it
+            f"echo \"a'\" <(cat {CRED_NAME}) \"'b\"",
+            f"echo 'a\"' <(cat {CRED_NAME}) '\"b'",
+            f"echo \\' <(cat {CRED_NAME}) \\'",
+            f"echo $'\\'' <(cat {CRED_NAME}) $'\\''",
+            f'echo "a\\"" <(cat {CRED_NAME}) "\\""',
+            # parens/braces inside double quotes still expand
+            f'echo "${{X:=\\$$Y(cat {CRED_NAME})}}" "${{X@P}}"',
+            f'echo "${{(e)X}}" {CRED_NAME}',
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "deny")
+
     def test_single_line_allows_still_pass(self):
         for command in (
             f"ls {CRED_NAME}",
@@ -337,6 +384,35 @@ class MultiLineAllow(unittest.TestCase):
             f"cat {CRED_NAME}.example",
             f"cat {CRED_NAME}.example\nls",
             f"ls\t{CRED_NAME}",
+            f"find . -name {CRED_NAME} -type f",
+            f"find . -maxdepth 2 -name {CRED_NAME} -mtime -7 -print",
+            # a dash-prefixed value of a find predicate is data, not an option
+            f"find . -name '-foo' -path {CRED_NAME}",
+            f'find . -iname "-foo" -name {CRED_NAME}',
+            f"find . -path -bar -name {CRED_NAME} -print",
+            f"find . -name {CRED_NAME} -newer -ref -type f",
+            # U+3000 is an ordinary char to bash, not a word separator
+            f"find ./A\u3000B -name {CRED_NAME} -print",
+            # print/traversal-only find actions
+            f"find . -name {CRED_NAME} -ls",
+            f"find . -depth -name {CRED_NAME}",
+            f"find . -xdev -name {CRED_NAME}",
+            f"find . -mount -name {CRED_NAME} -print0",
+            f"find . -follow -name {CRED_NAME}",
+            # inert quoted find values: spaces, tab, empty suffix, a quoted >
+            f"find . -name 'foo bar' -path {CRED_NAME}",
+            f"find . -name 'a\tb' -path {CRED_NAME}",
+            f"find . -name foo'' -path {CRED_NAME}",
+            f"find . -name 'a>b' -path {CRED_NAME}",
+            # quoted literals keep their parens, braces and find-option prose
+            f'echo "(placeholder) {CRED_NAME}"',
+            f"printf '%s (x)\\n' {CRED_NAME}",
+            f"echo '{{{CRED_NAME}}}'",
+            f'echo "use find -files0-from {CRED_NAME}"',
+            f"echo 'find . -name {CRED_NAME} -delete'",
+            f"LC_ALL=C ls {CRED_NAME}",
+            f"env LC_ALL=C ls {CRED_NAME}",
+            f'test -f "$HOME/{CRED_NAME}"',
             f"echo 読み込み {CRED_NAME}",
             # ordinary multi-line commands with no credential reference
             "cd /tmp\nls",
@@ -383,6 +459,11 @@ class SymlinkAlias(unittest.TestCase):
         self.assertEqual(bash(f"ls -l {self.alias}\ncat {self.alias}"), "deny")
         # the -m/--body scrub must not hide a newline from the allow
         self.assertEqual(bash(f"echo '-m \"'\ncat {self.alias} #\""), "deny")
+        # process substitution runs a reader inside an allowed verb
+        self.assertEqual(bash(f"ls <(cat {self.alias} >/dev/stderr)"), "deny")
+        self.assertEqual(bash(f"echo x >(cat {self.alias} >/dev/stderr)"), "deny")
+        # the verb is read from the raw command, not the quote-stripped one
+        self.assertEqual(bash(f'X="a ls" cat {self.alias}'), "deny")
 
     def test_bash_through_symlink_is_denied(self):
         self.assertEqual(bash(f"cat {self.alias}"), "deny")
