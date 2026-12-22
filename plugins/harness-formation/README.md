@@ -8,7 +8,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 
 | Path | What it does |
 |---|---|
-| `skills/formation/SKILL.md` | Skill definition (when to spawn vs use Task tool, briefing template, R1-R4 long-run rules, credential discipline) |
+| `skills/formation/SKILL.md` | Skill definition (when to spawn vs use Task tool, briefing template, credential discipline); `cli.md`, `remote.md`, `recovery.md` and `patterns.md` beside it hold per-CLI, cross-host, recovery and long-run (R1-R4) detail |
 | `skills/babysit-pr/SKILL.md` | Receipt-gated CI monitoring, bounded source repair, and review follow-up for Formation-owned PRs |
 | `bin/formation` | CLI: worker coordination plus the read-only `integration-audit` report |
 | `lib/worker_memory.sh` | Worker memory limit (`spawn --memory-mib`, default 8192 MiB). Linux uses cgroup v2 or `RLIMIT_AS`. macOS monitors the worker pane's process tree. |
@@ -95,7 +95,7 @@ The bootstrap is a positional prompt. Use `--model` to select a model.
 Install the [Grok hooks](../../docs/grok_hooks.md) before granting this authority.
 
 `formation spawn --cli qwen ./briefing.md helper` uses an optional
-[`formation-qwen` adapter](skills/formation/SKILL.md#local-qwen-offload) on PATH.
+[`formation-qwen` adapter](skills/formation/cli.md#local-qwen-offload) on PATH.
 Use a dedicated worktree for edits and offline tests. The adapter checks
 readiness before pane creation and handles follow-ups via `formation msg`.
 

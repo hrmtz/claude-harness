@@ -128,7 +128,7 @@ Grok は `--no-leader --always-approve --sandbox disabled` で対話起動し、
 位置引数で渡す（#378）。モデルは `--model` で指定できる。全権限で起動する前に
 [Grok hooks](../../docs/grok_hooks.md) を導入する。
 
-Qwen には PATH 上の [`formation-qwen` アダプター](skills/formation/SKILL.md#local-qwen-offload) が必要。
+Qwen には PATH 上の [`formation-qwen` アダプター](skills/formation/cli.md#local-qwen-offload) が必要。
 起動前に接続を確認し、作業中と完了後の追加指示を `formation msg` で受け取る。
 完了報告は `formation inbox` で読み、作業を終えたら `formation reap helper` で閉じる。
 

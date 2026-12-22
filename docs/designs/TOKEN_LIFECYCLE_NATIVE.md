@@ -28,7 +28,7 @@ claimed. Ultramagi remains required if an irreversible rotation is later added.
 - Local Codex, Grok and agy workers receive a native threshold only when
   the lead passes `--compact-window`. Kimi rejects the override because a
   separate home would also relocate login and hooks. See the
-  [Formation launch rules](../../plugins/harness-formation/skills/formation/SKILL.md#choosing-a-compact-window).
+  [Formation launch rules](../../plugins/harness-formation/skills/formation/cli.md#choosing-a-compact-window).
 - `scripts/configure_token_lifecycle.py` previews by default; `--apply` atomically
   sets the native `autoCompactWindow` user setting after persistent backup. It
   preserves every other setting and does not restart existing sessions.
