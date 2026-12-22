@@ -919,6 +919,15 @@ in `$FORMATION_HOME/formation/remote-heartbeat.<spawn UUID>`. Repeated or
 older ticks leave that time unchanged. Heartbeats write no mailbox rows
 and send no badges. A stale reading can indicate a network outage or CLI
 exit. It does not stop the worker, block mail or close the registration.
+`remote-close` deletes the heartbeat files of every spawn that is no longer
+active. A tick admitted before the close can still write its file after it.
+The next `remote-close` deletes that file.
+If the CLI exits while the loop on host 2 sleeps, the loop ends within a
+second. If a tick is being sent, it ends when that send finishes or hits
+the `FORMATION_REMOTE_WATCHDOG_S` limit.
+A heartbeat waits at most one second for `registry.lock`. On contention,
+host 1 refuses it with `refused=75 reason=busy`. This is not an identity
+failure. The client retries, and the next tick tries again.
 
 #### Spawn timeouts and cleanup
 
@@ -990,6 +999,7 @@ pull with `formation inbox`.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
 - A first-attempt refusal returns 2 for invalid input or a message conflict,
   3 for credential-like text, or 8 for a local pane or a registration mismatch.
+  Host 1 uses 75 with `reason=busy` only for heartbeat lock contention.
 - Exit 75 means the outcome is unknown, including a refusal after a lost
   reply. Do not resend. The parent can check `formation inbox` and match
   `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.

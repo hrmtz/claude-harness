@@ -18,11 +18,15 @@ if [[ "$verb" == heartbeat-loop ]]; then
   [[ $# == 3 && "$dir" == /* && "$2" =~ ^[0-9a-f-]{36}$ && "$3" =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
   state="$dir/s/$2"
   tick=0
+  alive() { [[ -f "$state/started" && ! -e "$state/exited" ]] && kill -0 "$PPID" 2>/dev/null; }
   # A fresh client proves the pane on every tick. Never keep a token across sleeps.
-  while [[ -f "$state/started" && ! -e "$state/exited" ]] && kill -0 "$PPID" 2>/dev/null; do
+  # Sleep in 1 s steps so the loop ends within a second of the CLI exiting (#446).
+  while alive; do
     tick=$((tick + 1))
     "$0" heartbeat "$2" "$tick" || :
-    sleep "$3" || break
+    for ((left = $3; left > 0; left--)); do
+      sleep 1 && alive || exit 0
+    done
   done
   exit 0
 elif [[ "$verb" == heartbeat && $# == 3 && -n "$dir" && "$3" =~ ^[1-9][0-9]{0,14}$ ]]; then

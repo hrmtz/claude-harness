@@ -902,6 +902,10 @@ cmp "$a/stale" "$beat"
 raw 0 heartbeat alive "$sid.999"
 grep -Fxq 'ok verb=heartbeat' "$a/raw"
 [[ "$(<"$beat")" == '999 '* && "$(pulse_status)" == *heartbeat=ok* ]]
+# #446: lock contention is its own code, not an identity refusal.
+( hold 210; raw 75 heartbeat alive "$sid.1001" ) 210>>"$lock"
+grep -Fxq 'refused=75 reason=busy' "$a/raw"
+[[ "$(<"$beat")" == '999 '* ]]
 no_canary "$beat" "$a/raw" "$a/raw.err" "$registry" "$mailbox"
 cmp "$mailbox" "$a/before-heartbeat"
 call 0 report still-running
@@ -918,7 +922,14 @@ sleep 2
 [[ "$(other_mux display-message -p -t "$pane" '#{pane_dead}')" == 0 ]]
 latest pulse | jq -c '.state = "closed"' >>"$registry"
 raw 8 heartbeat alive "$sid.1000"
+# #446: close sweeps heartbeat files of inactive spawns and keeps active ones.
+latest pulse | jq -c '.state = "active"' >>"$registry"
+stray="$FORMATION_HOME/formation/remote-heartbeat.$(uuid)"
+printf '1 1\n' >"$stray"
+close_worker manual
+[[ -e "$beat" && ! -e "$stray" ]]
 close_worker pulse
+[[ ! -e "$beat" && -e "$FORMATION_HOME/formation/remote-heartbeat.lock" ]]
 [[ "$("$cli" status)" != *pulse* ]]
-echo '14 PASS CLI exit stops ticks in a live pane, closed registration rejects late frames'
+echo '14 PASS CLI exit stops ticks in a live pane, closed registration rejects late frames, close prunes heartbeats'
 echo 'test_remote_inbox: PASS'

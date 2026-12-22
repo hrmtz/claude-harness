@@ -44,7 +44,7 @@ cleanup() {
   for socket in "$a/tmux-$UID/default" "$b/tmux-$UID/default" "$b/tmux-$UID/second"; do
     "$mux" -S "$socket" kill-server >/dev/null 2>&1 || :
   done
-  rm -r -- "$fixture"
+  rm -rf -- "$fixture"
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }

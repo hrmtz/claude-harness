@@ -22,7 +22,7 @@ export FORMATION_REMOTE_INGEST_CMD="$cli" FORMATION_REMOTE_SSH="$fake" FORMATION
 mkdir -p "$HOME" "$TMPDIR" "$fixture/stubs"
 cleanup() {
   tmux -S "$fixture/tmux-$(id -u)/default" kill-server >/dev/null 2>&1 || :
-  rm -r -- "$fixture"
+  rm -rf -- "$fixture"
 }
 trap cleanup EXIT
 # Ingest drops TMUX, so use the socket found via the private TMUX_TMPDIR alone.
