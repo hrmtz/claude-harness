@@ -125,7 +125,7 @@ mailbox_append() {
     # A DONE's request id needs a value two mailboxes cannot both write (#458).
     local row_id=""
     if [[ "$kind" == done ]]; then
-      row_id="$(python3 -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null \
+      row_id="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null \
         || printf '%s-%s-%s-%s' "$(date +%s)" "$$" "$RANDOM" "$RANDOM")"
     fi
     line=$(jq -cn --arg seq "$seq" --arg ts "$ts" --arg from "$from" \
