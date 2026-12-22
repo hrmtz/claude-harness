@@ -126,6 +126,8 @@ DEFAULT_ALGORITHM = "sha256-hmac"
 CANDIDATE_RUN = re.compile(rb"[A-Za-z0-9._\-+/=:@%!#$&*()|~?\[\]]{16,}")
 
 GENERIC_REDACT_MARKER = "<REDACTED>"
+# A key matches without group 1, a string value with it.
+JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"(?=[ \t\r]*:)|("(?:[^"\\]|\\.)*")')
 
 # ----------------------------------------------------------------------------
 # Logging — generic; never logs values or hashes
@@ -445,39 +447,60 @@ def redact_string(s: str, literals: list[bytes]) -> tuple[str, int]:
 
 
 def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
-    """Replace each literal in the raw rows, in place. Returns rows changed; raises
-    when the rewrite cannot be confirmed.
+    """Replace each literal in decoded JSON string values, in place. Returns rows
+    changed; raises when a literal is left behind or the rewrite fails.
 
-    Rows are never re-serialized, so surrogate escapes keep their spelling (#417),
-    and the inode is kept, so a CLI that holds the file open loses no rows. Literals
-    come from CANDIDATE_RUN: of those characters JSON writers escape only & and /.
+    Only strings that hold a literal are written again, so numbers, keys and other
+    rows keep their bytes. The inode is kept, so a CLI that holds the file open
+    loses no rows.
     """
     if not literals:
         return 0
     marker = GENERIC_REDACT_MARKER.encode()
-    needles = {n for lit in literals
-               for n in (lit, lit.replace(b"&", b"\\u0026"), lit.replace(b"/", b"\\/"))}
+    skipped = False
 
-    def valid(row: bytes) -> bool:
+    def has_literal(data: bytes) -> bool:
+        return any(lit in data for lit in literals)
+
+    def replace(data: bytes) -> bytes:
+        for lit in literals:
+            data = data.replace(lit, marker)
+        return data
+
+    def redact_token(match: re.Match[bytes]) -> bytes:
+        token = match[1]
+        if token is None or not (b"\\" in token or has_literal(token)):
+            return match[0]  # an object key, or nothing to decode
         try:
-            json.loads(row)
-        except ValueError:
-            return False
-        return True
+            value = json.loads(token)
+        except ValueError:  # raw bytes that are not UTF-8
+            return replace(token)
+        clean, count = redact_string(value, literals)
+        if not count:
+            return token
+        # Lone surrogates have no UTF-8 form; backslashreplace spells the same
+        # JSON escape again, so the file stays valid UTF-8 (#417).
+        return json.dumps(clean, ensure_ascii=False).encode("utf-8", "backslashreplace")
 
     def redact(data: bytes, _count: int) -> list[bytes]:
+        nonlocal skipped
         rows = data.split(b"\n")
-        for index, before in enumerate(rows):
-            after = before
-            for needle in sorted(needles, key=len, reverse=True):
-                after = after.replace(needle, marker)
-            # A bare number or half an escape must not turn into broken JSON.
-            if after != before and valid(before) and not valid(after):
-                raise ValueError("redaction would corrupt a transcript row")
-            rows[index] = after
+        for index, row in enumerate(rows):
+            if not (b"\\u" in row or b"\\/" in row or has_literal(row)):
+                continue
+            try:
+                json.loads(row)
+            except ValueError:
+                rows[index] = replace(row)
+                continue
+            rows[index] = JSON_STRING.sub(redact_token, row)
+            skipped |= has_literal(rows[index])
         return rows
 
-    return credential_value_scrub.rewrite(transcript_path, redact, redact)
+    changed = credential_value_scrub.rewrite(transcript_path, redact, redact)
+    if skipped:
+        raise ValueError("a literal remains in a key or a number")
+    return changed
 
 
 def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
@@ -487,6 +510,7 @@ def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
     job = json.dumps({"literals": [lit.decode("latin-1") for lit in literals],
                       "transcript": transcript, "call_id": call_id,
                       "key_names": key_names, "session_id": session_id})
+    credential_value_scrub.mark_pending(transcript, call_id, "hash")
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--deferred"],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -498,18 +522,18 @@ def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
 
 def run_deferred() -> int:
     job = json.load(sys.stdin)
-    transcript = job["transcript"]
+    transcript, call_id = job["transcript"], job["call_id"]
     confirmed = False
     try:
-        found = credential_value_scrub.wait_for_result(transcript, job["call_id"])
         literals = [lit.encode("latin-1") for lit in job["literals"]]
-        replaced = redact_jsonl(Path(transcript), literals)
-        confirmed = found and (
-            replaced > 0 or credential_value_scrub.result_redacted(transcript, job["call_id"]))
+        confirmed = credential_value_scrub.redact_result(
+            transcript, call_id, "hash",
+            credential_value_scrub.wait_for_result(transcript, call_id),
+            lambda: redact_jsonl(Path(transcript), literals))
     except Exception as e:
         hook_log(f"deferred redact exception {type(e).__name__}")
     hook_log(f"deferred redaction confirmed={confirmed}")
-    credential_value_scrub.finish_deferred(transcript, confirmed, {
+    credential_value_scrub.finish_deferred(transcript, call_id, "hash", confirmed, {
         "LEAK_SOURCE": "hash_scrub", "LEAK_TRANSCRIPT": transcript,
         "LEAK_DETAIL": ", ".join(job["key_names"][:20]) or "(hash-manifest match)",
         "LEAK_SESSION_ID": job["session_id"],
@@ -773,11 +797,21 @@ def main() -> int:
     call_id = call_id_from_raw(raw_input)
     replaced = 0
     try:
-        pending = bool(call_id) and not credential_value_scrub.find_result(transcript, call_id)[0]
+        row = credential_value_scrub.find_result(transcript, call_id)[0] if call_id else None
+        pending = bool(call_id) and not row
         if pending:
             defer_redaction(literals, transcript, call_id, key_names, session_id)
+
+        def redact_now() -> None:
+            nonlocal replaced
+            replaced = redact_jsonl(transcript_path, literals)
+
         # Earlier echoes are redacted right now in either case.
-        replaced = redact_jsonl(transcript_path, literals)
+        if row and not credential_value_scrub.redact_result(
+                transcript, call_id, "hash", row, redact_now):
+            replaced = 0  # only other rows changed
+        elif not row:
+            redact_now()
     except Exception as e:
         hook_log(f"redact exception {type(e).__name__}: trace suppressed")
         emit_generic_context(
@@ -801,7 +835,7 @@ def main() -> int:
         hook_log(f"detected_but_not_in_jsonl matches={len(hits)} replaced=0")
         emit_generic_context(
             "⚠️  credential_scrub: candidate credential matches found in tool output but "
-            "did not appear in transcript record fields. Review tool call and plan rotation."
+            "were not confirmed as redacted in its transcript record. Review tool call and plan rotation."
         )
         return 0
 

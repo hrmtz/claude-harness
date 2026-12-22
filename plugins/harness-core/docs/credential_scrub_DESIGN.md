@@ -8,7 +8,7 @@
 
 | round 1 finding | v2 resolution |
 |---|---|
-| **Codex-1 REJECT** (JSON-escape mismatch in raw-byte replace) | Superseded: literals come only from `CANDIDATE_RUN`, whose characters JSON writers never escape except `&` and `/`, and both spellings are matched. A replacement that would make a valid row invalid is refused and reported. |
+| **Codex-1 REJECT** (JSON-escape mismatch in raw-byte replace) | Each JSON string value is decoded, redacted and written back in place, so every escape spelling is matched. Keys and numbers stay unchanged; a literal left in one is reported. |
 | **Codex-2 REJECT** (ambient env capture in builder) | Build wrapper snapshots `env \| cut -d= -f1` BEFORE `sops exec-env`, passes file via `--baseline-env-file`. Build script rejects with hard error if any sops-declared key was already in baseline. |
 | **Codex-3 HIGH** (broad sidecar glob = audit tamper) | Manifests loaded ONLY from `~/.claude/state/credential_scrub/manifest/`. No discovery glob, no `~/projects/**`. Refused if not regular file or wrong uid. |
 | **Codex-4 HIGH** (key-name injection via marker / context) | Strict key-name regex at load (`^[A-Z][A-Z0-9_]{0,63}$`). Marker is generic `<REDACTED>` (no key name). additionalContext emits count only. |
@@ -21,7 +21,7 @@
 | **Melchior-2 REJECT** (perf) | (a) `MAX_SCAN_BYTES = 256_000` hard cap; oversize → scan SKIPPED + visible warning. (b) Candidate-run pre-filter (= regex `[A-Za-z0-9._\-+/=:@%!#$&*()|~?\[\]]{16,}`) reduces effective scan corpus to base64-ish runs only. Only candidate runs are sliding-hashed. (c) `MAX_MANIFEST_ENTRIES = 500` caps loaded set. Rabin-Karp deferred — Phase A perf measured against (a)+(b). |
 | **Melchior-3 REJECT** (lib.sh ignored) | Bash wrapper sources `~/.claude/hooks/lib.sh`, exports `HOOK_INPUT`, calls `active_jsonl` and `parse_tool_output` (= reads all 4 fields), passes via env vars to Python. |
 | **Melchior-4 REJECT** (blake3 silent fallback) | Build script `preflight_algorithm()` raises RuntimeError if requested algo unavailable. Manifest declares algorithm truthfully (= what was actually used). Scrub hook compares manifest algorithm to runtime availability; mismatch → fail-safe + hook_log. |
-| **Melchior-8 HIGH** (os.replace race) | Rows are rewritten in place under `flock` by `credential_value_scrub.rewrite`, keeping the inode and row length. Rows are not re-serialized, so escapes keep their spelling (#417). The tool result row lands after the hook returns, so a detached pass redacts it (#450). |
+| **Melchior-8 HIGH** (os.replace race) | Rows are rewritten in place under `flock` by `credential_value_scrub.rewrite`, keeping the inode and row length. Lone surrogates stay JSON escapes (#417). The tool result row lands after the hook returns, so a detached pass redacts it (#450). |
 | **Melchior-10 HIGH** (hash collision discards keys) | Manifest load uses `dict[hmac] -> list[key_name]`. Same hash across multiple sops files preserves all key names in hook_log (not in user-facing marker). |
 | **Balthasar-1 REJECT** (P3 framing wrong) | Property P3 reworded as **damage-narrowing, not exposure-prevention**. New §3 explicit: leak window = tool_response → model context → assistant message → API retention; hook narrows persistence on disk only. Rotation is mandatory on any detection. |
 | **Balthasar-2/3 REJECT** (selector misses + sidecar oracle) | (a) Lowered `MIN_BYTE_LENGTH = 12` and `MIN_ENTROPY = 2.5` to admit weak user passwords. (b) Strong override: any name containing `PASSWORD/SECRET/TOKEN/PRIVATE_KEY/ACCESS_KEY/BEARER` bypasses entropy + skip-keyword. (c) URL_PATTERNS expanded to cover libsql, jdbc, redis-empty-user. (d) JSON inner field extraction (`private_key`, `private_key_id`, `client_secret`, `refresh_token`) for any *_JSON-shaped value. (e) PEM body extraction. (f) HMAC-keyed (BLAKE3 keyed mode or HMAC-SHA256) with per-host salt — manifests no longer act as oracle. (g) Explicit include manifest (`<file>.scrub.yaml`) for production-grade coverage; heuristic is fallback. |
@@ -41,7 +41,7 @@
 Replace the v1 split (= L2 hash + L3 pattern) with **one unified PostToolUse scrubber** that:
 1. Sources `lib.sh` for canonical hook semantics.
 2. Hash-matches credential values literal from a local-only, HMAC-keyed manifest.
-3. Mutates the active jsonl in place, one validated row at a time.
+3. Mutates the active jsonl in place, one JSON string value at a time.
 4. Coexists with existing `credential_value_scrub.sh` during migration; eventually subsumes it (= once HMAC manifest coverage is verified, the pattern hook can be removed).
 
 ## 2. Architecture

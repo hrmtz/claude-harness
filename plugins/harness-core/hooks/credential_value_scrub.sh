@@ -16,10 +16,9 @@ JSONL=$(active_jsonl)
 
 # A deferred rewrite has no reply channel; report its failure on the next call.
 NOTICE=""
-FAILED_MARKER="${JSONL//\//%}"
-[ "${#FAILED_MARKER}" -le 200 ] || FAILED_MARKER="${FAILED_MARKER: -200}"
-FAILED_MARKER="$HOME/.claude/state/credential_scrub/deferred_failed/$FAILED_MARKER"
-if [ -f "$FAILED_MARKER" ] && rm -f "$FAILED_MARKER"; then
+SCRUBBER="$(dirname "$0")/credential_value_scrub.py"
+if compgen -G "$HOME/.claude/state/credential_scrub/deferred/*" >/dev/null \
+    && ! python3 -I "$SCRUBBER" --report "$JSONL"; then
     NOTICE="⚠️  an earlier credential match could not be confirmed as redacted: the deferred transcript rewrite FAILED and the value may still be in $JSONL. Check it before continuing. "
 fi
 
@@ -171,7 +170,6 @@ done
 if [ "$LEAK_DETECTED" -eq 1 ]; then
     SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null)
     TOOL_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.tool_use_id // .toolUseId // .tool_call_id // .toolCallId // empty | strings' 2>/dev/null)
-    SCRUBBER="$(dirname "$0")/credential_value_scrub.py"
     FOLLOWUP="$(dirname "$0")/credential_leak_followup.sh"
     export LEAK_SOURCE="value_scrub" LEAK_TRANSCRIPT="$JSONL" LEAK_SESSION_ID="$SESSION_ID"
     LEAK_DETAIL="$(printf '%b' "$LEAK_SUMMARY" | tr '\n' ' ' | sed 's/  */ /g')"

@@ -100,7 +100,7 @@ class DeferredScrubTest(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertEqual(self.incidents().count("transcript_sanitized=yes"), 2)
-        self.assertFalse((self.state / "deferred_failed").exists())
+        self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
         self.assertNotIn(VALUE, self.path.read_text())
 
     def test_result_already_written_is_redacted_at_once(self):
@@ -110,13 +110,54 @@ class DeferredScrubTest(unittest.TestCase):
                 self.assertIn("sanitized", self.hook(name))
                 self.assertNotIn(VALUE, self.path.read_text())
 
-    def test_failed_deferred_pass_is_reported_once(self):
+    def fail_deferred_pass(self):
         use, result = rows(text="the value was stored elsewhere")
         self.path.write_text(use)
         self.hook("credential_value_scrub.sh")
         with self.path.open("a") as writer:
             writer.write(result)
         self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+
+    def test_failed_deferred_pass_is_reported_once(self):
+        long = self.home / ("\u4e00" * 50) / ("\u4e00" * 50) / "sess.jsonl"
+        long.parent.mkdir(parents=True)
+        for self.path in (self.path, long):
+            with self.subTest(path=len(str(self.path))):
+                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.fail_deferred_pass()
+                self.assertIn("FAILED", self.hook("credential_value_scrub.sh", "clean"))
+                self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
+
+    def test_unwritable_state_still_records_the_incident(self):
+        (self.state / "deferred").write_text("not a directory")
+        self.fail_deferred_pass()
+
+    def test_only_the_result_row_can_confirm(self):
+        notes = ("the value is stored elsewhere", "an older <REDACTED> value",
+                 "<persisted-output>\nsaved to a file, preview: " + TEXT)
+        for name in BOTH:
+            for note in notes:
+                with self.subTest(name=name, note=note[:20]):
+                    (self.state / "incidents.log").unlink(missing_ok=True)
+                    use, result = rows(text=note)
+                    self.path.write_text(use)
+                    self.hook(name)
+                    with self.path.open("a") as writer:
+                        writer.write(json.dumps({"echo": TEXT}) + "\n" + result)
+                    self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+                    self.assertNotIn(VALUE, self.path.read_text())
+                    # The same holds when the row is there before the hook runs.
+                    self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + use + result)
+                    self.assertNotIn("sanitized", self.hook(name))
+
+    def test_killed_deferred_pass_is_reported(self):
+        self.path.write_text(rows()[0])
+        env = {"HOME": str(self.home), "PATH": os.environ["PATH"]}
+        subprocess.run([sys.executable, HOOKS / "credential_value_scrub.py", "--pending",
+                        CALL, self.path], env=env)
+        self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
+        state, = (self.state / "deferred").iterdir()
+        os.utime(state, (time.time() - 900,) * 2)
         self.assertIn("FAILED", self.hook("credential_value_scrub.sh", "clean"))
         self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
 
@@ -144,9 +185,8 @@ class DeferredScrubTest(unittest.TestCase):
                     self.assertIn("sanitized", self.hook(name, raw_suffix=" " + suffix))
                     data = self.path.read_bytes().decode("utf-8")
                     self.assertNotIn(VALUE, data)
-                    self.assertIn("<REDACTED> " + suffix, data)
-                    for row in data.splitlines():
-                        json.loads(row)
+                    self.assertEqual(json.loads(data.splitlines()[1])["toolUseResult"]["stdout"],
+                                     TEXT.replace(VALUE, "<REDACTED> ") + json.loads(f'"{suffix}"'))
 
     def test_result_row_shapes(self):
         for row, expected in (
@@ -162,15 +202,30 @@ class DeferredScrubTest(unittest.TestCase):
 
     def test_hash_rewrite_never_breaks_a_row(self):
         digits = b"123456789012345678"
-        original = b'{"n":' + digits + b"}\n"
-        self.path.write_bytes(original)
+        # A bare number stays and is reported; every string is still redacted.
+        self.path.write_bytes(b'{"n":' + digits + b',"s":"' + digits + b'"}\n'
+                              b'{"s":"' + digits + b'"}\n')
         with self.assertRaises(ValueError):
             cs.redact_jsonl(self.path, [digits])
-        self.assertEqual(self.path.read_bytes(), original)
-        self.path.write_bytes(b'{"n":"' + digits + b'","amp":"ab\\u0026cdefghijklmnop"}\n')
-        self.assertEqual(cs.redact_jsonl(self.path, [digits, b"ab&cdefghijklmnop"]), 1)
-        self.assertEqual(json.loads(self.path.read_bytes()),
-                         {"n": "<REDACTED>", "amp": "<REDACTED>"})
+        self.assertEqual([json.loads(row) for row in self.path.read_bytes().splitlines()],
+                         [{"n": int(digits), "s": "<REDACTED>"}, {"s": "<REDACTED>"}])
+        # Keys keep their name, so two of them cannot collapse into one.
+        self.path.write_bytes(b'{"' + digits + b'":1,"<REDACTED>":2}\n')
+        with self.assertRaises(ValueError):
+            cs.redact_jsonl(self.path, [digits])
+        self.assertEqual(json.loads(self.path.read_bytes()), {digits.decode(): 1, "<REDACTED>": 2})
+
+    def test_hash_rewrite_decodes_every_escape_spelling(self):
+        literal = b"FiX7&/a+ZQ" * 3
+        for escapes in ({b"&": b"\\u0026", b"/": b"\\/"}, {b"+": b"\\u002B"}, {}):
+            with self.subTest(escapes=escapes):
+                spelled = literal
+                for char, escape in escapes.items():
+                    spelled = spelled.replace(char, escape)
+                self.path.write_bytes(b'{"a":"' + literal + b'"}\n{"b":"x\\n' + spelled + b'"}\n')
+                self.assertEqual(cs.redact_jsonl(self.path, [literal]), 2)
+                self.assertEqual([json.loads(row) for row in self.path.read_bytes().splitlines()],
+                                 [{"a": "<REDACTED>"}, {"b": "x\n<REDACTED>"}])
 
 
 if __name__ == "__main__":

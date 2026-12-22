@@ -8,6 +8,7 @@ credential_leak_followup.sh.
 """
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import time
 
 PENDING = 3
 RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
+STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
 CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
 
 
@@ -58,26 +60,77 @@ def wait_for_result(path, call_id):
     while True:
         row, offset = find_result(path, call_id, offset)
         if row or time.monotonic() >= deadline:
-            return bool(row)
+            return row
         time.sleep(0.25)
 
 
-def result_redacted(path, call_id):
-    """The other scrubber may have redacted this result first."""
-    return b"<REDACTED" in (find_result(path, call_id)[0] or b"")
+def state_file(path, call_id, source):
+    """One file per transcript, call and scrubber: empty while a pass is pending,
+    "failed" or "done" afterwards. Hashed names keep long paths within NAME_MAX."""
+    transcript, call = (hashlib.sha256(os.fsencode(str(value))).hexdigest()[:32]
+                        for value in (path, call_id))
+    return STATE_DIR / f"{transcript}.{call}.{source}"
 
 
-def failed_marker(path):
-    """The next credential_value_scrub.sh run reports and removes this file."""
-    state = Path.home() / ".claude/state/credential_scrub/deferred_failed"
-    return state / str(path).replace("/", "%")[-200:]
+def write_state(path, call_id, source, text):
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        state_file(path, call_id, source).write_text(text)
+    except OSError:
+        pass  # The incident log must still get the outcome.
 
 
-def finish_deferred(path, confirmed, env=None):
-    if not confirmed:
-        marker = failed_marker(path)
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
+def mark_pending(path, call_id, source):
+    """Record the job before detaching, so a killed pass cannot disappear."""
+    write_state(path, call_id, source, "")
+
+
+def report_failures(path):
+    """Remove finished states. Return whether an earlier pass on path failed or,
+    still pending after RESULT_TIMEOUT, was killed."""
+    failed = False
+    own = state_file(path, "", "").name.split(".")[0]
+    for state in STATE_DIR.glob("*.*.*"):
+        try:
+            text = state.read_text()
+            stale = time.time() - state.stat().st_mtime > RESULT_TIMEOUT + 60
+            if text == "done":
+                if stale:
+                    state.unlink()
+            elif state.name.startswith(own) and (text or stale):
+                state.unlink()
+                failed = True
+        except OSError:
+            pass
+    return failed
+
+
+def redacted_by_other(path, call_id, source):
+    """Whether the other scrubber confirmed a redaction for this very call."""
+    other = state_file(path, call_id, "hash" if source == "value" else "value")
+    for _ in range(20):
+        try:
+            state = other.read_text()
+        except OSError:
+            return False
+        if state:
+            return state == "done"
+        time.sleep(0.25)  # It holds the same result and may still be finishing.
+    return False
+
+
+def redact_result(path, call_id, source, row, redact):
+    """Run redact, then tell whether this very result row lost a value. A change in
+    another row proves nothing: the CLI may have stored this result in a side file."""
+    redact()
+    after = find_result(path, call_id)[0]
+    if not row or not after or b'"<persisted-output>' in row:
+        return False
+    return after != row or redacted_by_other(path, call_id, source)
+
+
+def finish_deferred(path, call_id, source, confirmed, env=None):
+    write_state(path, call_id, source, "done" if confirmed else "failed")
     followup = Path(__file__).resolve().parent / "credential_leak_followup.sh"
     if followup.is_file():
         env = {**os.environ, **(env or {})}
@@ -152,38 +205,39 @@ def rewrite(path, normal, compact):
     return changed
 
 
-def sed_rewrite(path, rules, call_id=None):
-    """Return whether the transcript is confirmed free of the matched values."""
+def sed_rewrite(path, rules):
     normal, compact = (";".join(rules[i::2]) for i in (0, 1))
-    try:
-        if (rewrite(path, lambda data, count: filter_rows(data, normal, count),
-                    lambda data, count: filter_rows(data, compact, count))
-                or call_id and result_redacted(path, call_id)):
-            return True
-        error = "no confirmed redactions"
-    except (OSError, ValueError, subprocess.CalledProcessError) as failure:
-        error = type(failure).__name__
-    print(f"Transcript scrub failed ({error})", file=sys.stderr)
-    return False
+    return rewrite(path, lambda data, count: filter_rows(data, normal, count),
+                   lambda data, count: filter_rows(data, compact, count))
 
 
 def main(argv):
     mode = call_id = None
+    if argv[0] == "--report":
+        return int(report_failures(argv[1]))
     if argv[0] in ("--pending", "--result", "--deferred"):
         mode, call_id, *argv = argv
     path, *rules = argv
+    if mode == "--pending":
+        if find_result(path, call_id)[0]:
+            return 0
+        mark_pending(path, call_id, "value")
+        return PENDING
+    confirmed, error = False, "no confirmed redactions"
     try:
-        if mode == "--pending":
-            return 0 if find_result(path, call_id)[0] else PENDING
-        found = mode != "--deferred" or wait_for_result(path, call_id)
-    except OSError:
-        if mode == "--pending":
-            return 1
-        found = False
-    confirmed = sed_rewrite(path, rules, call_id) and found
+        if mode:
+            find = wait_for_result if mode == "--deferred" else lambda *a: find_result(*a)[0]
+            confirmed = redact_result(path, call_id, "value", find(path, call_id),
+                                      lambda: sed_rewrite(path, rules))
+        else:
+            confirmed = sed_rewrite(path, rules) > 0
+    except Exception as failure:
+        error = type(failure).__name__
     if mode == "--deferred":
-        finish_deferred(path, confirmed)
+        finish_deferred(path, call_id, "value", confirmed)
         return 0
+    if not confirmed:
+        print(f"Transcript scrub failed ({error})", file=sys.stderr)
     return int(not confirmed)
 
 
