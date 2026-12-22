@@ -122,14 +122,22 @@ mailbox_append() {
     log_max="$(jq -Rsc '[split("\n")[] | fromjson? | .seq? | numbers] | max // 0' "$MAILBOX_LOG")" || exit 1
     if [[ "$state_max" -gt "$log_max" ]]; then seq="$state_max"; else seq="$log_max"; fi
     seq=$((seq + 1))
+    # A DONE's request id needs a value two mailboxes cannot both write (#458).
+    local row_id=""
+    if [[ "$kind" == done ]]; then
+      row_id="$(python3 -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null \
+        || printf '%s-%s-%s-%s' "$(date +%s)" "$$" "$RANDOM" "$RANDOM")"
+    fi
     line=$(jq -cn --arg seq "$seq" --arg ts "$ts" --arg from "$from" \
                  --arg to "$to" --arg body "$body" --arg sid "$session_id" \
                  --arg note "${MAILBOX_IDENTITY_NOTE:-}" --arg msg_id "$msg_id" --arg kind "$kind" \
+                 --arg row_id "$row_id" \
                  '{seq: ($seq|tonumber), ts: $ts, from: $from, to: $to, body: $body,
                    session_id: (if $sid == "" then null else $sid end)}
                   + (if $note == "" then {} else {identity_note: $note} end)
                   + (if $msg_id == "" then {} else {msg_id: $msg_id} end)
-                  + (if $kind == "" then {} else {kind: $kind} end)') || exit 1
+                  + (if $kind == "" then {} else {kind: $kind} end)
+                  + (if $row_id == "" then {} else {row_id: $row_id} end)') || exit 1
     printf '%s\n' "$line" >> "$MAILBOX_LOG" || exit "$write_error"
     state_tmp="${MAILBOX_SEQ_STATE}.$$"
     printf '%s\n' "$seq" > "$state_tmp" || exit "$write_error"

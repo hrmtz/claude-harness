@@ -99,7 +99,7 @@ other="$(sed -n 's/^!! DONE_UNACKED id=\([^ ]*\) worker=worker-b .*/\1/p' "$FIXT
 stop_follow
 follow follow2.txt
 has follow2.txt 'mailbox pending=0 at follow start, unacked DONE=2'
-[[ "$(wc -l <"$FIXTURE/follow2.txt")" == 1 ]]
+[[ "$(wc -l <"$FIXTURE/follow2.txt")" -eq 1 ]]
 if grep -Eq 'secret-looking|other work' "$FIXTURE"/follow?.txt; then exit 1; fi
 
 # Only the parent closes it, only by exact id, and a repeat changes nothing.
@@ -130,8 +130,28 @@ request_open_done "$row"
 # The same seq, sender and text for another parent or session is another DONE.
 request_open_done "$(jq -c '.to = "lead-z"' <<<"$row")"
 request_open_done "$(jq -c '.session_id = "sid-old" | .from = "worker-b"' <<<"$row")"
-[[ "$(request_unacked_done | wc -l)" == 3 ]]
+[[ "$(request_unacked_done | wc -l)" -eq 3 ]]
 old="$(request_unacked_done lead worker-b | jq -r 'select(.session_id == "sid-old") | .request_id')"
+
+# Two DONEs in two mailboxes in the same second share seq, ts, sender, parent
+# and session. They are still two DONEs, and acking one leaves the other.
+pair=()
+for box in m1 m2; do
+  pair+=("$(FORMATION_MAILBOX="$FIXTURE/$box/log.jsonl" FORMATION_SESSION_ID=sid-m bash -c '
+      source "$BIN"
+      seq="$(mailbox_append worker-m lead-m "[DONE] $1" "" 0 "" done)"
+      mailbox_done_row "$seq" worker-m' _ "$box")")
+done
+pair[1]="$(jq -c --arg ts "$(jq -r .ts <<<"${pair[0]}")" '.ts = $ts' <<<"${pair[1]}")"
+request_open_done "${pair[0]}"
+request_open_done "${pair[1]}"
+request_open_done "${pair[1]}"
+[[ "$(request_unacked_done lead-m | wc -l)" -eq 2 ]]
+a="$(request_unacked_done lead-m | jq -r 'select(.question == "[DONE] m1") | .request_id')"
+request_transition "$a" ack-done lead-m test >/dev/null
+request_transition "$a" ack-done lead-m test >/dev/null
+[[ "$(request_unacked_done lead-m | jq -r .question)" == '[DONE] m2' ]]
+request_transition "$(request_unacked_done lead-m | jq -r .request_id)" ack-done lead-m test >/dev/null
 
 # A torn last line cannot swallow an ack, and a failed write is not an ack.
 printf '{' >>"$FORMATION_REQUEST_LOG"

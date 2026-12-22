@@ -171,12 +171,15 @@ _request_append_unlocked() {
 # A DONE stays pending here after its mailbox row is read (#274). It shares the
 # event log but not the ASK state: request_unresolved, reap and the stall
 # watcher select WAITING_PARENT and never see it. Takes the typed mailbox row.
-# The id covers the row's seq, time, sender, recipient and session, so opening
-# the same row again is a no-op. It leaves out the body: jq 1.7 -R can damage a
+# The id covers the row's seq, time, sender, recipient, session and the row_id
+# set when the row was written, so opening the same row again is a no-op and
+# DONEs in two mailboxes never share an id. A row without row_id (written before
+# it existed) keeps its old id. It leaves out the body: jq 1.7 -R can damage a
 # multibyte character in a long row, which would give one DONE two ids.
 request_open_done() {
   local row="$1" key id
-  key="$(jq -ce 'select(.kind == "done") | [.seq, .ts, .from, .to, .session_id]' <<<"$row")" || return 1
+  key="$(jq -ce 'select(.kind == "done")
+    | [.seq, .ts, .from, .to, .session_id] + if has("row_id") then [.row_id] else [] end' <<<"$row")" || return 1
   id="$(cksum <<<"$key")" || return 1
   id="done-$(jq -r '.[0]' <<<"$key")-${id%% *}"
   request_init || return 1
