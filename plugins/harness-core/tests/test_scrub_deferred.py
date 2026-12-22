@@ -5,6 +5,7 @@ holding lone surrogate escapes (#417).
 Run: python3 plugins/harness-core/tests/test_scrub_deferred.py"""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 sys.path.insert(0, str(HOOKS))
@@ -33,11 +35,30 @@ def rows(call=CALL, text=TEXT):
     return json.dumps(use) + "\n", json.dumps(result) + "\n"
 
 
+def running_from(home):
+    """Whether a process runs a hook copied into home. Only the unique last component
+    of home is matched: the parent can hold regex characters or reach Python through
+    another spelling (/tmp is /private/tmp on macOS, and the hash scrubber resolves its
+    path). LC_ALL=C: pgrep fails on another process's argv that is not valid UTF-8."""
+    assert re.fullmatch(r"\w+", home.name), home  # literal as an ERE
+    found = subprocess.run(["pgrep", "-f", f"/{home.name}/hooks/"], stdout=subprocess.DEVNULL,
+                           env={**os.environ, "LC_ALL": "C"})
+    if found.returncode not in (0, 1):  # a signal gives a negative code
+        raise RuntimeError(f"pgrep failed with {found.returncode}")
+    return found.returncode == 0
+
+
 class DeferredScrubTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.addCleanup(self.settle)  # cleanups run last-in first-out
         self.home = Path(tmp.name)
+        # Hooks run from a copy inside this home, so every pass or follow-up they leave
+        # running names this home in its argv and settle() can tell them apart.
+        self.hooks = self.home / "hooks"
+        shutil.copytree(HOOKS, self.hooks, ignore=shutil.ignore_patterns("__pycache__"))
+        (self.home / "lib").symlink_to(HOOKS.parent / "lib")
         self.path = self.home / "sess.jsonl"
         self.state = self.home / ".claude/state/credential_scrub"
         (self.state / "manifest").mkdir(parents=True)
@@ -53,11 +74,25 @@ class DeferredScrubTest(unittest.TestCase):
                  "tool_input": {"command": "run"}, "tool_response": {"stdout": text + "@@"},
                  "tool_use_id": CALL, **fields}
         payload = json.dumps(event).replace("@@", raw_suffix)
-        result = subprocess.run(["bash", HOOKS / name], input=payload, capture_output=True,
+        result = subprocess.run(["bash", self.hooks / name], input=payload, capture_output=True,
                                 text=True, timeout=30, check=True,
                                 env={"HOME": str(self.home), "PATH": os.environ["PATH"]})
         self.assertNotIn(VALUE, result.stdout + result.stderr)
         return result.stdout
+
+    def settle(self):
+        """Wait for the processes the hooks detached: they write under HOME after the
+        hook returns, so removing HOME or the incident log under them races (#477).
+        The hook's own process has exited by the time hook() returns."""
+        for _ in range(600):
+            if not running_from(self.home):
+                return
+            time.sleep(0.05)
+        self.fail("a detached scrub pass is still running")
+
+    def forget_incidents(self):
+        self.settle()
+        (self.state / "incidents.log").unlink(missing_ok=True)
 
     def incidents(self):
         log = self.state / "incidents.log"
@@ -70,7 +105,7 @@ class DeferredScrubTest(unittest.TestCase):
     def test_result_written_after_the_hook_is_redacted(self):
         for name in BOTH:
             with self.subTest(name=name):
-                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.forget_incidents()
                 use, result = rows()
                 # An earlier echo alone must not count as a finished redaction.
                 self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + use)
@@ -116,7 +151,7 @@ class DeferredScrubTest(unittest.TestCase):
         cut = row.index(VALUE) + 18
         for name in BOTH:
             with self.subTest(name=name):
-                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.forget_incidents()
                 self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + row[:cut])
                 with self.path.open("a") as writer:
                     self.assertIn("background pass", self.hook(name))
@@ -158,7 +193,7 @@ class DeferredScrubTest(unittest.TestCase):
         long.parent.mkdir(parents=True)
         for self.path in (self.path, long):
             with self.subTest(path=len(str(self.path))):
-                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.forget_incidents()
                 self.fail_deferred_pass()
                 self.assertIn("FAILED", self.hook("credential_value_scrub.sh", "clean"))
                 self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
@@ -173,7 +208,7 @@ class DeferredScrubTest(unittest.TestCase):
         for name in BOTH:
             for own, expected in (("stored elsewhere", "unconfirmed"), (TEXT, "yes")):
                 with self.subTest(name=name, expected=expected):
-                    (self.state / "incidents.log").unlink(missing_ok=True)
+                    self.forget_incidents()
                     # A real call id is never reused with another outcome.
                     shutil.rmtree(self.state / "deferred", ignore_errors=True)
                     self.path.write_text(rows()[0])
@@ -200,7 +235,7 @@ class DeferredScrubTest(unittest.TestCase):
         for name in BOTH:
             for note in notes:
                 with self.subTest(name=name, note=note[:20]):
-                    (self.state / "incidents.log").unlink(missing_ok=True)
+                    self.forget_incidents()
                     use, result = rows(text=note)
                     self.path.write_text(use)
                     self.hook(name)
@@ -250,6 +285,41 @@ class DeferredScrubTest(unittest.TestCase):
                     self.assertNotIn(VALUE, data)
                     self.assertEqual(json.loads(data.splitlines()[1])["toolUseResult"]["stdout"],
                                      TEXT.replace(VALUE, "<REDACTED> ") + json.loads(f'"{suffix}"'))
+
+    def test_settle_sees_only_this_fixture(self):
+        sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+        def start(*argv):
+            child = subprocess.Popen(sleeper + list(argv))
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            return child
+        # Not ours: a process of this checkout, and argv that is not valid UTF-8.
+        start(str(HOOKS / "lib.sh"), b"\xff\xfe")
+        base = self.home / "a[b+c"
+        base.mkdir()
+        (self.home / "alias").symlink_to(base)
+        for parent in (base, self.home / "alias"):
+            with self.subTest(parent=parent.name):
+                home = Path(tempfile.mkdtemp(dir=parent))
+                self.assertFalse(running_from(home))
+                # The hash scrubber's passes name the resolved path.
+                child = start(str(home.resolve() / "hooks/credential_scrub.py"))
+                self.assertTrue(running_from(home))
+                child.kill()
+                child.wait()
+                self.assertFalse(running_from(home))
+
+    def test_settle_does_not_take_a_failed_pgrep_for_none_left(self):
+        fake = self.home / "bin"
+        fake.mkdir()
+        for body in ("kill -TERM $$", "exit 2", "exit 3"):
+            with self.subTest(body=body):
+                (fake / "pgrep").write_text("#!/bin/sh\n" + body + "\n")
+                (fake / "pgrep").chmod(0o700)
+                path = f"{fake}{os.pathsep}{os.environ['PATH']}"
+                with mock.patch.dict(os.environ, {"PATH": path}), \
+                        self.assertRaisesRegex(RuntimeError, "pgrep failed"):
+                    running_from(self.home)
 
     def test_result_row_shapes(self):
         for row, expected in (
