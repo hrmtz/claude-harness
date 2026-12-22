@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
 # Stage 0 measurement of the harness lightening plan on a host with live hooks.
 #
-# Usage, with <SHA> the full 40-hex reviewed commit:
-#   curl -fsSL https://raw.githubusercontent.com/hrmtz/claude-harness/<SHA>/scripts/stage0_chichibu.sh | bash -s <SHA>
+# Usage: bash <tree>/scripts/stage0_chichibu.sh <full 40-hex commit sha>
 #
-# It makes one new directory with mktemp -d, clones the repository into it
-# (STAGE0_REPO overrides the URL), checks out <SHA>, extracts that commit's
-# scripts/ and plugins/, measures the live settings' Bash hooks against that
-# pinned tree in scratch HOMEs, and counts advisory injections in the last 30
-# days of transcripts. TMPDIR points inside that directory. On exit, SIGINT,
-# SIGTERM and SIGHUP included, the measurement is stopped and waited for (it
-# kills its hooks first), then that recorded directory is removed. Nothing
-# else is ever deleted, and nothing is written to the live checkout or
+# <tree> is a fresh checkout of that commit made as in section 5 of
+# docs/designs/harness_lightening_stage0_results.md (Git config isolated,
+# HEAD checked against the SHA). This script checks again that <tree> is a
+# clean checkout of <sha>, extracts the commit's scripts/ and plugins/ into
+# a directory it makes with mktemp -d, measures the live settings' Bash hooks
+# against that pinned tree in scratch HOMEs, and counts advisory injections
+# in the last 30 days of transcripts. Git runs with the user's and the
+# system's config ignored and no hooks. TMPDIR points inside the mktemp
+# directory. On exit, SIGINT, SIGTERM and SIGHUP included, the measurement is
+# stopped and waited for, then that recorded directory is removed; nothing
+# else is ever deleted, and nothing is written to <tree> or the live
 # settings; no .pyc is written.
 #
 # Outputs of this run go to a second new directory, named on the last line
 # (removed again if it stayed empty). The exit status is non-zero if the
 # measurement or the count failed (measure exit 3: invalid trials, a finding
-# to send back).
+# to send back; 4: a hook descendant outside its process group kept running).
 set -uo pipefail
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 work= out= child=
 
@@ -28,7 +31,15 @@ cleanup() {
     kill -TERM "$child" 2>/dev/null
     wait "$child" 2>/dev/null
   fi
-  [ -z "$work" ] || rm -rf "$work"
+  if [ -n "$work" ]; then
+    local try
+    for try in 1 2 3; do # a process still writing there recreates it within the pause
+      rm -rf "$work" 2>/dev/null
+      sleep 0.2
+      [ -e "$work" ] || break
+    done
+    [ ! -e "$work" ] || echo "stage0_chichibu: $work is still being written to; left in place" >&2
+  fi
   [ -z "$out" ] || rmdir "$out" 2>/dev/null
   return 0
 }
@@ -49,20 +60,21 @@ main() {
     echo "usage: stage0_chichibu.sh <full 40-hex commit sha>" >&2
     return 2
   fi
+  local src git
+  src=$(cd "$(dirname "$0")/.." && pwd) || return 2
+  git=(git -C "$src" -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+  if [ "$("${git[@]}" rev-parse HEAD 2>/dev/null)" != "$sha" ] ||
+    [ -n "$("${git[@]}" status --porcelain 2>/dev/null)" ]; then
+    echo "stage0_chichibu: $src is not a clean checkout of $sha" >&2
+    return 2
+  fi
   trap cleanup EXIT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
   trap 'exit 130' INT
   work=$(mktemp -d "${TMPDIR:-/tmp}/lt_s0_stage0.XXXXXX") || return 2
-  local src=$work/src
-  git clone --quiet --no-checkout "${STAGE0_REPO:-https://github.com/hrmtz/claude-harness.git}" "$src" &&
-    git -C "$src" -c advice.detachedHead=false checkout --quiet --detach "$sha" &&
-    [ "$(git -C "$src" rev-parse HEAD)" = "$sha" ] || {
-    echo "stage0_chichibu: cannot check out $sha" >&2
-    return 2
-  }
   mkdir "$work/tree" "$work/tmp"
-  git -C "$src" archive "$sha" scripts plugins | tar -x -C "$work/tree" || return 2
+  "${git[@]}" archive "$sha" scripts plugins | tar -x -C "$work/tree" || return 2
   out=$(mktemp -d "${TMPDIR:-/tmp}/lt_s0_stage0_out.XXXXXX") || return 2
   export TMPDIR="$work/tmp" PYTHONDONTWRITEBYTECODE=1
 
@@ -83,5 +95,4 @@ main() {
   [ "$measure" -eq 0 ] && [ "$count" -eq 0 ]
 }
 
-# stdin is the script itself when piped into bash: children must not read it
 main "$@" </dev/null

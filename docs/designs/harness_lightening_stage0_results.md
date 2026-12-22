@@ -38,10 +38,21 @@ with the commands in section 5. The #218 query ran on yoichi (section 4).
   lifts the check for fixtures. A trailing `|| exit 0` is dropped, so the
   dispatcher's own exit status decides the trial.
 - **Valid trials.** A trial counts only if every hook exits 0 within its
-  timeout and no PreToolUse hook denies or asks. After a PreToolUse denial the
+  timeout, every JSON output is well formed (an object, with an object as
+  `hookSpecificOutput`; plain text is fine), no hook asks to stop
+  (`continue: false`), and no PreToolUse hook denies, asks or blocks. A
+  runner fault in a hook fails that hook. After a PreToolUse denial the
   PostToolUse hooks are not run, as in Claude Code. An invalid trial is listed
   with its reason, left out of every summary and voids its pair; the script
   then exits 3.
+- **Processes.** Only processes the runner started are signalled: each hook
+  leads its own process group, killed on timeout and when the runner stops
+  (SIGINT, SIGTERM, SIGHUP), and on timeout the runner closes its pipe ends
+  instead of waiting for a descendant that holds them. Linux namespace trials
+  take their processes with them (`unshare --kill-child`). A descendant that
+  left its process group outside a namespace is not looked for or killed; if
+  it still writes into the run's temporary directory at the end, the runner
+  reports it and exits 4.
 - **Quantities per call.** Hooks started; summed wall time of the hooks;
   parallel wait (the wall time of each event, summed over the two events); CPU
   time of the hook processes; per-hook wall time.
@@ -71,12 +82,17 @@ total; the isolation above; a paired hook difference of −1 when one hook is
 removed; parallel hooks (wait well below the sum); the A/B order swapping
 every pair; one `tool_use_id` across both events, with the real
 `fabricated_user_turn_guard.py` creating its session lock; CPU time counted;
-the quartiles; that a failed, timed-out or denied trial voids its pair, skips
-PostToolUse after a denial and exits 3; that a non-dispatcher settings
-command is refused and the fallback is neutralized; exit 2 on a bad wiring.
+the quartiles; that a failed, timed-out, denied, blocking, stopping or
+malformed-output trial voids its pair, skips PostToolUse after it and exits 3;
+that a timeout does not wait for a detached child holding the pipe; that a
+detached grandchild is left alone, and reported (exit 4) if it keeps writing;
+that a non-dispatcher settings command is refused and the fallback is
+neutralized; exit 2 on a bad wiring (21 tests).
 `scripts/tests/test_stage0_tools.py` checks the #218 rule, the advisory
-counter on a fixture transcript, and that every command of sections 4 and 5
-passes the live `bash_command_guard.sh`.
+counter on a fixture transcript, that every command of sections 4 and 5
+passes the live `bash_command_guard.sh`, and runs section 5 as written
+against a local repository from a `HOME` whose Git config would run hooks
+(10 tests).
 
 ## 2. Runtime cost of one Bash call
 
@@ -231,7 +247,7 @@ window; one turns A into B.
 |---|---|
 | Windows elapsed | yes: 08-04, and 08-11 for the extension |
 | Compression-caused corrections recorded in #218 | 0. The contract says each such event is recorded in the issue. The only later comment, 7964477790 (2026-12-22, a CLAUDE.md trim measurement for stage 4), records none |
-| Baseline median, 07-14..07-27 | 988.7 over 14 days: the fixed value reproduces, so the rows were not rewritten |
+| Baseline median, 07-14..07-27 | 988.7 over 14 days: the fixed value reproduces. That fits unchanged rows but does not prove every row is unchanged; the verdict uses the fixed 988.7 either way |
 | After-window median, 07-29..08-04 | **708.7** over the 6 days with responses (07-31 has a row with 0 responses, which the contract SQL leaves out) |
 | Extended window median, 07-29..08-11 | 716.0 over 13 days (not needed: the after window is not B) |
 | Verdict | **A**: 708.7 ≤ 741, and 0 compression-caused corrections are recorded |
@@ -269,34 +285,51 @@ each running the 19 Bash hooks for about 1.3 s, and one read-only scan of the
 last 30 days of transcripts at idle priority. #218 is already decided
 (section 4).
 
-Replace both `<SHA>` with the full 40-hex reviewed head commit of this PR.
-It is one Bash call, which the live `bash_command_guard.sh` admits
-(`scripts/tests/test_stage0_tools.py` checks it).
+Replace every `<SHA>` with the full 40-hex reviewed head commit of this PR,
+and every `<DIR>` with the path the first line prints. Run the lines one at a
+time, as separate Bash calls; stop if one fails or if `rev-parse HEAD` does
+not print `<SHA>`. The live `bash_command_guard.sh` admits each line
+(`scripts/tests/test_stage0_tools.py` checks it and runs the lines as
+written against a local repository).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hrmtz/claude-harness/<SHA>/scripts/stage0_chichibu.sh | bash -s <SHA>
+mktemp -d /tmp/lt_s0_stage0_src.XXXXXX
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet --template= <DIR>
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> -c core.hooksPath=/dev/null fetch --quiet --depth 1 https://github.com/hrmtz/claude-harness.git <SHA>
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --detach <SHA>
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> rev-parse HEAD
+bash <DIR>/scripts/stage0_chichibu.sh <SHA>
 ```
 
-The script is fetched at the pinned commit. It makes one new directory with
-`mktemp -d`, clones the repository into it, checks out `<SHA>` (a full SHA,
-else it stops) and extracts that commit's `scripts/` and `plugins/` there. The
-live checkout is not fetched into or written. `TMPDIR` points inside the same
-directory, so the trials' scratch HOMEs live there too. It measures the live
+Nothing fetched runs before Git has checked it out at the full SHA. Git
+reads neither the user's nor the system's config, the new repository gets no
+template, and Git hooks are off, so no code from the live `HOME` runs on
+init, fetch or checkout. The script checks again that `<DIR>` is a clean
+checkout of `<SHA>` (else it stops with exit 2, having made nothing), with
+Git config still isolated. It extracts that commit's `scripts/` and
+`plugins/` into a directory it makes with `mktemp -d`, and points `TMPDIR`
+inside it, so the trials' scratch HOMEs live there too. It measures the live
 settings' Bash hooks against that pinned tree (A/A, 9 pairs) and runs the
 advisory count. On any exit, SIGINT, SIGTERM and SIGHUP included, it stops
 the measurement and waits for it, then removes the directory it recorded at
 creation. It deletes nothing else, and no separate delete command runs (one
-would set off the live Sanada backup hook in the live HOME). The measurement,
-when stopped, kills each running hook's process group, its namespace trials,
-and any process still carrying its `MEASURE_ROOT` marker in the environment,
-before it removes its own temporary directory.
+would set off the live Sanada backup hook in the live HOME); `<DIR>` stays in
+`/tmp`. The measurement signals only processes it started: each running
+hook's process group, and on Linux its PID namespace trials
+(`unshare --kill-child` takes the namespace's processes with it). A hook
+descendant that left its process group outside a namespace is never looked
+for or killed; if it is still writing into the measurement's temporary
+directory at the end, the measurement says so and exits 4, and the directory
+is left in place.
 The measurement script refuses any settings
 command outside the dispatcher shape and neutralizes the dispatcher fallback,
 so no hook runs from the live `~/.claude/hooks` or writes outside a scratch
 `HOME`. It drops a trailing `|| exit 0` from each command, so a failing hook
-fails its trial instead of passing as exit 0. No `.pyc` is written. The
-script exits non-zero if the measurement or the count failed. Its outputs go
-to a second new directory, removed again if it stayed empty.
+fails its trial instead of passing as exit 0. A hook's JSON output must be
+well formed, and an explicit block or `continue: false` fails the trial too.
+No `.pyc` is written. The script exits non-zero if the measurement or the
+count failed. Its outputs go to a second new directory, removed again if it
+stayed empty.
 
 Expected output shape:
 

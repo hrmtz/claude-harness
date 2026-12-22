@@ -140,10 +140,13 @@ class DocCommandsTest(unittest.TestCase):
         chichibu = self.blocks("## 5. Commands for chichibu")
         self.assertTrue(any(" sops exec-env " + SOPS_FILE + " '" in c for c in verdict))
         self.assertFalse(any("sops" in c for c in chichibu))
-        # a delete line would set off the live Sanada backup; the wrapper removes the clone
+        # a delete line would set off the live Sanada backup
         self.assertFalse(any(re.match(r"\s*rm\b", c) for c in verdict + chichibu))
-        self.assertEqual(chichibu, ["curl -fsSL https://raw.githubusercontent.com/hrmtz/claude-harness/"
-                                    "<SHA>/scripts/stage0_chichibu.sh | bash -s <SHA>"])
+        # nothing fetched is run before Git has checked it out at the full SHA
+        self.assertFalse(any("curl" in c or "| bash" in c for c in chichibu))
+        self.assertEqual(chichibu[-1], "bash <DIR>/scripts/stage0_chichibu.sh <SHA>")
+        for c in chichibu[1:-1]:
+            self.assertTrue(c.startswith(GIT_ISOLATED), c)
         self.assertFalse(any("$HOME" in c or "${" in c for c in verdict + chichibu))
         with tempfile.TemporaryDirectory() as home:
             enc = Path(home) / "hippocampus.enc.yaml"
@@ -154,7 +157,8 @@ class DocCommandsTest(unittest.TestCase):
             for command in verdict + chichibu:
                 # the SOPS file exists only on the operator host; check the same line on a flat fixture
                 checked = (command.replace(SOPS_FILE, str(enc)).replace("<SHA>", "0" * 40)
-                           .replace("<venv with psycopg2>", "/opt/venv").replace("<checkout>", "/opt/src"))
+                           .replace("<venv with psycopg2>", "/opt/venv").replace("<checkout>", "/opt/src")
+                           .replace("<DIR>", "/tmp/lt_s0_stage0_src.AbC123"))
                 body = {"session_id": "00000000-0000-4000-8000-000000000000",
                         "hook_event_name": "PreToolUse", "tool_name": "Bash",
                         "tool_use_id": "toolu_test", "cwd": home,
@@ -165,7 +169,7 @@ class DocCommandsTest(unittest.TestCase):
                 self.assertNotIn('"deny"', done.stdout, command)
 
 
-DISPATCHER = '''#!/usr/bin/env python3
+DISPATCHER = """#!/usr/bin/env python3
 # HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1
 import os, subprocess, sys, time
 hook = sys.argv[2]
@@ -173,13 +177,16 @@ if hook == "hooks/fail.sh":
     sys.exit(5)
 if hook == "hooks/spawn.sh":
     # a detached child that keeps writing into the scratch HOME
-    loop = "import os, time\\nwhile True:\\n    open(os.environ['HOME'] + '/recreated', 'w').close()\\n    time.sleep(0.02)"
+    loop = ("import os, time\\nwhile True:\\n    os.makedirs(os.environ['HOME'], exist_ok=True)\\n"
+            "    open(os.environ['HOME'] + '/recreated', 'w').close()\\n    time.sleep(0.02)")
     child = subprocess.Popen([sys.executable, "-c", loop], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with open(PIDS, "a") as f:
-        f.write(f"{child.pid}\\n")
+        f.write(f"{os.getpid()} {child.pid}\\n")
     time.sleep(60)
-'''
+"""
+GIT_ISOLATED = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "
+URL = "https://github.com/hrmtz/claude-harness.git"
 
 
 def settings_command(hook_name: str) -> str:
@@ -190,7 +197,8 @@ def settings_command(hook_name: str) -> str:
 
 
 class WrapperTest(unittest.TestCase):
-    """stage0_chichibu.sh against a local repository with a fake dispatcher."""
+    """Section 5 as written, against a local repository with a fake dispatcher,
+    from a HOME whose Git config would run hooks on any checkout."""
 
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -209,17 +217,35 @@ class WrapperTest(unittest.TestCase):
         dispatcher.write_text(DISPATCHER.replace("PIDS", repr(str(self.pids))))
         dispatcher.chmod(0o755)
         git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        subprocess.run(["git", "init", "-q", str(repo)], check=True)
-        subprocess.run([*git, "add", "."], check=True)
-        subprocess.run([*git, "commit", "-qm", "stub"], check=True)
-        self.sha = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        clean = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=clean)
+        subprocess.run([*git, "add", "."], check=True, env=clean)
+        subprocess.run([*git, "commit", "-qm", "stub"], check=True, env=clean)
+        self.sha = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                  env=clean).stdout.strip()
         self.repo = repo
         self.home = self.tmp / "home"
         (self.home / ".claude").mkdir(parents=True)
-        # a directory that only looks like the old clone name: never touched
+        # the live HOME's Git config could run code on init, fetch or checkout
+        self.fired = self.tmp / "git_hook_fired"
+        hooks = self.home / "githooks"
+        hooks.mkdir()
+        for name in ("post-checkout", "reference-transaction", "post-index-change", "fsmonitor"):
+            (hooks / name).write_text(f"#!/bin/sh\necho {name} >> '{self.fired}'\n")
+            (hooks / name).chmod(0o755)
+        (self.home / ".gitconfig").write_text(
+            f"[core]\n\thooksPath = {hooks}\n\tfsmonitor = {hooks}/fsmonitor\n"
+            f"[init]\n\ttemplateDir = {self.tmp}/template\n")
+        (self.tmp / "template/hooks").mkdir(parents=True)
+        shutil.copy(hooks / "post-checkout", self.tmp / "template/hooks/post-checkout")
+        self.env = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.home))
+        self.env.pop("GIT_CONFIG_GLOBAL", None)
+        self.env.pop("GIT_CONFIG_NOSYSTEM", None)
+        # a directory that only looks like an earlier clone name: never touched
         self.bystander = self.outer / "lt_s0_src_notes"
         self.bystander.mkdir()
         (self.bystander / "keep").write_text("x")
+        self.tree = self.checkout(self.sha)
 
     def tearDown(self) -> None:
         for pid in self.spawned():
@@ -229,6 +255,22 @@ class WrapperTest(unittest.TestCase):
                 pass
         self.temp.cleanup()
 
+    def section5(self) -> list[str]:
+        return DocCommandsTest().blocks("## 5. Commands for chichibu")
+
+    def checkout(self, sha: str) -> Path:
+        """The checkout lines of section 5, as written, from the hostile HOME."""
+        lines = self.section5()
+        made = subprocess.run(lines[0].replace(" /tmp/", f" {self.outer}/"), shell=True, env=self.env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+        for line in lines[1:-1]:
+            line = line.replace("<DIR>", made).replace("<SHA>", sha).replace(URL, str(self.repo))
+            done = subprocess.run(line, shell=True, env=self.env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, line + done.stderr)
+        self.assertEqual(done.stdout.strip(), sha)  # the last checkout line prints HEAD
+        self.assertFalse(self.fired.exists(), "a Git hook from the live HOME ran")
+        return Path(made)
+
     def spawned(self) -> list[int]:
         return [int(x) for x in self.pids.read_text().split()] if self.pids.exists() else []
 
@@ -237,33 +279,32 @@ class WrapperTest(unittest.TestCase):
             {"type": "command", "command": settings_command(name), "timeout": 120}]}]}}
         (self.home / ".claude/settings.json").write_text(json.dumps(cfg))
 
-    def start(self, sha: str, piped: bool = False) -> subprocess.Popen:
-        env = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.home), STAGE0_REPO=str(self.repo))
-        script = self.repo / "scripts/stage0_chichibu.sh"
-        argv = ["bash", "-s", sha] if piped else ["bash", str(script), sha]
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE if piped else subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env,
-                                start_new_session=True)
-        if piped:
-            proc.stdin.write(script.read_text())
-            proc.stdin.close()
-        return proc
+    def start(self, sha: str) -> subprocess.Popen:
+        line = self.section5()[-1].replace("<DIR>", str(self.tree)).replace("<SHA>", sha)
+        return subprocess.Popen(["bash", "-c", line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, env=self.env, start_new_session=True)
 
-    def run_wrapper(self, sha: str, piped: bool = False) -> tuple[int, str]:
-        proc = self.start(sha, piped)
-        out = proc.stdout.read()
-        return proc.wait(timeout=120), out
+    def run_wrapper(self, sha: str) -> tuple[int, str]:
+        proc = self.start(sha)
+        out = proc.communicate(timeout=120)[0]
+        return proc.returncode, out
 
     def leftovers(self) -> list[str]:
         return sorted(p.name for p in self.outer.iterdir()
-                      if p.name != "lt_s0_src_notes" and not p.name.startswith("lt_s0_stage0_out."))
+                      if p != self.tree and p.name != "lt_s0_src_notes"
+                      and not p.name.startswith("lt_s0_stage0_out."))
 
-    def tearDown_check_bystander(self) -> None:
+    def check_untouched(self) -> None:
         self.assertEqual((self.bystander / "keep").read_text(), "x")
+        self.assertFalse(self.fired.exists(), "a Git hook from the live HOME ran")
+        status = subprocess.run(["git", "-C", str(self.tree), "status", "--porcelain", "--ignored"],
+                                capture_output=True, text=True,
+                                env=dict(self.env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1"))
+        self.assertEqual(status.stdout, "")
 
-    def test_piped_run_succeeds_and_shows_only_its_own_outputs(self) -> None:
+    def test_section5_runs_and_shows_only_its_own_outputs(self) -> None:
         self.hooks("ok.sh")
-        code, first = self.run_wrapper(self.sha, piped=True)
+        code, first = self.run_wrapper(self.sha)
         self.assertEqual(code, 0, first)
         code, second = self.run_wrapper(self.sha)
         self.assertEqual(code, 0, second)
@@ -271,7 +312,7 @@ class WrapperTest(unittest.TestCase):
         self.assertNotEqual(dirs[0][0], dirs[1][0])
         self.assertEqual(dirs[0][1].strip(), "measure.json")
         self.assertEqual(self.leftovers(), [])
-        self.tearDown_check_bystander()
+        self.check_untouched()
 
     def test_measurement_failure_fails_the_run_and_leaves_no_empty_dir(self) -> None:
         self.hooks("fail.sh")
@@ -290,37 +331,46 @@ class WrapperTest(unittest.TestCase):
         self.assertIn("measure_hook_cost exit=2", out)
         self.assertNotEqual(code, 0, out)
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
-        self.tearDown_check_bystander()
+        self.check_untouched()
 
-    def test_bad_or_unknown_sha_deletes_nothing(self) -> None:
+    def test_refuses_anything_but_a_clean_checkout_of_the_sha(self) -> None:
         self.hooks("ok.sh")
-        for sha in ("abc", "0" * 40):
+        other = self.sha[:-1] + ("0" if self.sha[-1] != "0" else "1")
+        for sha in ("abc", other):
             code, out = self.run_wrapper(sha)
             self.assertEqual(code, 2, out)
-            self.assertEqual(self.leftovers(), [])
-            self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
-        self.tearDown_check_bystander()
+        (self.tree / "scripts/measure_hook_cost.py").write_text("raise SystemExit(0)\n")
+        code, out = self.run_wrapper(self.sha)
+        self.assertEqual(code, 2, out)
+        self.assertIn("not a clean checkout", out)
+        self.assertEqual(self.leftovers(), [])
+        self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
+        self.assertEqual((self.bystander / "keep").read_text(), "x")
 
-    def test_sigterm_kills_detached_hook_children_before_removal(self) -> None:
+    def test_sigterm_stops_the_hooks_it_started_and_kills_nothing_else(self) -> None:
         self.hooks("spawn.sh")
         proc = self.start(self.sha)
         deadline = time.time() + 60
         while time.time() < deadline and not self.spawned():
             time.sleep(0.05)
         self.assertTrue(self.spawned(), "the hook did not start")
+        hook, child = self.spawned()
         time.sleep(0.3)  # the child is writing
         os.killpg(proc.pid, signal.SIGTERM)
-        out = proc.stdout.read()
-        self.assertNotEqual(proc.wait(timeout=60), 0, out)
+        out = proc.communicate(timeout=60)[0]
+        self.assertNotEqual(proc.returncode, 0, out)
         time.sleep(0.5)
-        self.assertEqual(self.leftovers(), [], out)
+        with self.assertRaises(ProcessLookupError, msg="the hook it started survived"):
+            os.kill(hook, 0)
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:  # gone with its PID namespace (Linux)
+            self.assertEqual(self.leftovers(), [], out)
+        else:  # left its hook's process group outside a namespace: reported, not killed
+            self.assertIn("was not killed", out)
+            self.assertIn("still being written to; left in place", out)
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
-        for pid in self.spawned():
-            with self.assertRaises(ProcessLookupError, msg=f"detached child {pid} survived"):
-                os.kill(pid, 0)
-        self.tearDown_check_bystander()
-
-
+        self.check_untouched()
 
 
 if __name__ == "__main__":

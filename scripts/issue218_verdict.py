@@ -100,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
     base = medians["baseline"][0]
     if base != BASELINE:
         print(f"WARNING: baseline median {base} differs from the fixed {BASELINE}; "
-              "rows were rewritten after the contract. Thresholds stay as fixed.")
+              "the rows differ from those the contract measured. Thresholds stay as fixed.")
     print(*decide(medians, args.correction_incidents), sep="\n")
     return 0
 

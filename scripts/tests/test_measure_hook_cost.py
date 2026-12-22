@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.dont_write_bytecode = True
@@ -68,13 +69,44 @@ class MeasureHookCostTest(unittest.TestCase):
         path.write_text(json.dumps({"hooks": hooks}))
         return path
 
-    def run_script(self, *args: str, code: int = 0) -> dict:
-        done = subprocess.run([sys.executable, str(SCRIPT), *args, "--trust-commands",
+    def run_script(self, *args: str, code: int = 0, trust: bool = True) -> dict:
+        done = subprocess.run([sys.executable, str(SCRIPT), *args, *(["--trust-commands"] if trust else []),
                                "--json", str(self.out)],
                               capture_output=True, text=True, timeout=120)
         self.assertEqual(done.returncode, code, done.stdout + done.stderr)
-        self.stdout = done.stdout
+        self.stdout, self.stderr = done.stdout, done.stderr
         return json.loads(self.out.read_text())
+
+    def detached(self, name: str, body: str) -> str:
+        """A hook command whose grandchild leaves the hook's process group and
+        session, writes its pid to <tmp>/<name>.pid, then runs body (python)."""
+        pidfile = self.tmp / f"{name}.pid"
+        self.addCleanup(self.kill_pidfile, pidfile)
+        script = self.tmp / f"{name}.py"
+        script.write_text(
+            "import os, sys, time\n"
+            "if os.fork() == 0:\n"
+            "    os.setsid()\n"
+            f"    open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+            + "".join(f"    {line}\n" for line in body.splitlines()) +
+            "    os._exit(0)\n"
+            "time.sleep(0.3)\n")
+        return f"python3 {script}"
+
+    @staticmethod
+    def kill_pidfile(pidfile: Path) -> None:
+        try:
+            os.kill(int(pidfile.read_text()), 9)
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def alive(pidfile: Path) -> bool:
+        try:
+            os.kill(int(pidfile.read_text()), 0)
+            return True
+        except ProcessLookupError:
+            return False
 
     def test_counts_matching_hooks_and_shimmed_commands(self) -> None:
         result = self.run_script("--a", f"{ROOT}={self.a}", "--pairs", "2", "--warmup", "0")
@@ -211,6 +243,62 @@ class MeasureHookCostTest(unittest.TestCase):
         path = self.settings("t", {"PreToolUse": [hook("sleep 5", timeout=1)]})
         result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", code=3)
         self.assertTrue(result["a"]["trials"][0]["failures"][0].endswith("timeout"))
+
+    def test_never_signals_a_process_it_did_not_start(self) -> None:
+        # a detached grandchild that stays out of the run's files is left alone
+        quiet = self.detached("quiet", "os.closerange(0, 3)\ntime.sleep(30)")
+        path = self.settings("q", {"PreToolUse": [hook(quiet)]})
+        self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", "--no-namespace")
+        self.assertTrue(self.alive(self.tmp / "quiet.pid"))
+        self.assertFalse(hasattr(mhc, "marked_pids"))
+
+    def test_a_detached_writer_is_reported_not_killed(self) -> None:
+        writer = self.detached("writer", "home = os.environ['HOME']\nos.closerange(0, 3)\n"
+                               "for _ in range(300):\n"
+                               "    os.makedirs(home + '/again', exist_ok=True)\n    time.sleep(0.02)")
+        path = self.settings("w", {"PreToolUse": [hook(writer)]})
+        self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", "--no-namespace", code=4)
+        self.assertIn("was not killed", self.stderr)
+        self.assertTrue(self.alive(self.tmp / "writer.pid"))
+
+    def test_timeout_does_not_wait_for_a_pipe_held_by_a_detached_child(self) -> None:
+        holder = self.detached("holder", "time.sleep(20)") + "; sleep 20"
+        path = self.settings("h", {"PreToolUse": [hook(holder, timeout=1)]})
+        start = time.monotonic()
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", "--no-namespace",
+                                 code=3)
+        self.assertLess(time.monotonic() - start, 12)
+        self.assertTrue(result["a"]["trials"][0]["failures"][0].endswith("timeout"))
+
+    def dispatcher_repo(self, name: str, output: str) -> Path:
+        repo = self.tmp / name
+        bin_dir = repo / "plugins/harness-core/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "harness-hook").write_text(f"#!/bin/sh\n{mhc.DISPATCHER_ID}\nprintf '%s' '{output}'\n")
+        (bin_dir / "harness-hook").chmod(0o755)
+        return repo
+
+    def test_malformed_or_stopping_output_invalidates_in_the_live_shape(self) -> None:
+        live = {"PreToolUse": [hook(LIVE_SHAPE, "Bash")], "PostToolUse": [hook(LIVE_SHAPE, "Bash")]}
+        path = self.settings("live", live)
+        cases = {'{"hookSpecificOutput":"x"}': "malformed hookSpecificOutput",
+                 '{"hookSpecificOutput":"x","continue":false}': "continue false",
+                 '{"continue":false}': "continue false",
+                 '{"decision":"block"}': "decision block",
+                 '{"hookSpecificOutput":{"permissionDecision"': "malformed JSON output",
+                 '["x"]': "malformed JSON output (not an object)"}
+        for i, (output, reason) in enumerate(cases.items()):
+            with self.subTest(output=output):
+                repo = self.dispatcher_repo(f"out{i}", output)
+                result = self.run_script("--a", f"{repo}={path}", "--pairs", "1", "--warmup", "0",
+                                         code=3, trust=False)
+                row = result["a"]["trials"][0]
+                self.assertEqual(row["failures"], [f"PreToolUse:x.sh: {reason}"])
+                self.assertEqual([h["event"] for h in row["per_hook"]], ["PreToolUse"])
+        # plain text and well-formed context pass
+        for i, output in enumerate(["note", '{"hookSpecificOutput":{"additionalContext":"x"}}']):
+            repo = self.dispatcher_repo(f"ok{i}", output)
+            self.run_script("--a", f"{repo}={path}", "--pairs", "1", "--warmup", "0", trust=False)
 
     def test_denial_reasons(self) -> None:
         self.assertIsNone(mhc.denial(0, b""))

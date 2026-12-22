@@ -23,7 +23,9 @@ and any other command is refused with exit 2. `--trust-commands` runs the
 commands as written; use it only for fixtures you wrote.
 
 A trial is valid when every hook exits 0 within its timeout and no PreToolUse
-hook denies or asks (exit 2, permissionDecision deny/ask, decision block). As
+hook denies or asks (exit 2, permissionDecision deny/ask, decision block,
+continue false) and every JSON output is well formed (an object, with an object
+as hookSpecificOutput); plain text output is fine. As
 in Claude Code, PostToolUse is not run after a PreToolUse denial. Invalid
 trials are listed under "failures", left out of every summary, and void their
 pair; the script then exits 3.
@@ -48,7 +50,9 @@ interquartile range and range. A change "wins" on a time metric when the
 median difference is below zero by more than the IQR of the differences (the
 plan's criterion), and clearly when every paired difference is below zero.
 
-Exit 0 on success, 2 on unusable input, 3 if any trial was invalid.
+Exit 0 on success, 2 on unusable input, 3 if any trial was invalid, 4 if a
+process that left its hook's process group kept writing into the temporary
+root after the run: only children this script started are ever signalled.
 """
 
 from __future__ import annotations
@@ -96,73 +100,57 @@ SHIM_COMMANDS = (
 ).split()
 
 
-# Running hooks (each leads its own process group) and namespace trials, for stop_all().
-LIVE: set = set()
+# Children this runner started and that still run, for stop_all():
+# hooks lead their own process group; namespace trials do not.
+LIVE: dict = {}
 LIVE_LOCK = threading.Lock()
 
 
-def spawn(argv, **kw) -> subprocess.Popen:
+def spawn(argv, group: bool, **kw) -> subprocess.Popen:
     with LIVE_LOCK:
-        proc = subprocess.Popen(argv, **kw)
-        LIVE.add(proc)
+        proc = subprocess.Popen(argv, start_new_session=group, **kw)
+        LIVE[proc] = group
     return proc
 
 
-def marked_pids(root: Path) -> list[int]:
-    """PIDs whose environment carries MEASURE_ROOT=<root>: hook descendants,
-    also those that left the hook's process group."""
-    marker = f"MEASURE_ROOT={root}".encode()
-    found = []
-    if Path("/proc/self/environ").exists():
-        for d in Path("/proc").iterdir():
-            if d.name.isdigit() and int(d.name) != os.getpid():
-                try:
-                    if marker in (d / "environ").read_bytes().split(b"\0"):
-                        found.append(int(d.name))
-                except OSError:
-                    pass
-        return found
-    # macOS: ps shows the environment of the user's own processes
-    listing = subprocess.run(["ps", "-E", "-ww", "-x", "-o", "pid=", "-o", "command="],
-                             capture_output=True).stdout
-    for line in listing.splitlines():
-        pid, _, rest = line.strip().partition(b" ")
-        if pid.isdigit() and int(pid) != os.getpid() and marker in rest.split(b" "):
-            found.append(int(pid))
-    return found
-
-
-def stop_all(root: Path | None) -> None:
-    """Kill every running hook with its process group, every namespace trial,
-    and any process still carrying this run's marker, then reap them.
-    shortcut: a descendant that both leaves the process group and clears its
-    environment is missed outside a PID namespace; use cgroups if that matters."""
+def forget(proc: subprocess.Popen) -> None:
     with LIVE_LOCK:
-        procs = list(LIVE)
-    for proc in procs:
-        for kill in (os.killpg, os.kill):
-            try:
-                kill(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-    for proc in procs:
+        LIVE.pop(proc, None)
+
+
+def stop_all() -> None:
+    """Kill only what this runner started: each running hook's own process
+    group, and each namespace trial (unshare --kill-child takes its namespace
+    with it). A hook descendant that left its group outside a namespace is not
+    looked for and not killed; if it keeps writing, the caller reports it."""
+    with LIVE_LOCK:
+        procs = list(LIVE.items())
+    for proc, group in procs:
+        try:
+            (os.killpg if group else os.kill)(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    for proc, _ in procs:
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-    for _ in range(20):
-        pids = marked_pids(root) if root else []
-        if not pids:
-            return
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-        time.sleep(0.1)
+
+
+def remove_root(root: Path) -> bool:
+    """Remove the run's temporary root; False if something keeps writing there."""
+    for _ in range(3):
+        shutil.rmtree(root, ignore_errors=True)
+        time.sleep(0.2)
+        if not root.exists():
+            return True
+    return False
 
 
 def on_signal(signum, _frame) -> None:
+    # a second signal must not cut short the cleanup the first one starts
+    for other in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(other, signal.SIG_IGN)
     sys.exit(128 + signum)
 
 
@@ -295,17 +283,27 @@ def denial(code, out: bytes) -> str | None:
         return f"exit {FALLBACK_EXIT} (dispatcher fallback taken)"
     if code != 0:
         return f"exit {code}"
+    text = out.strip()
+    if not text.startswith((b"{", b"[")):
+        return None  # plain stdout
     try:
-        body = json.loads(out)
+        body = json.loads(text)
     except ValueError:
-        return None
+        return "malformed JSON output"
     if not isinstance(body, dict):
+        return "malformed JSON output (not an object)"
+    if body.get("continue") is False:
+        return "continue false"
+    if body.get("decision") == "block":
+        return "decision block"
+    specific = body.get("hookSpecificOutput")
+    if specific is None:
         return None
-    decision = (body.get("hookSpecificOutput") or {}).get("permissionDecision")
+    if not isinstance(specific, dict):
+        return "malformed hookSpecificOutput"
+    decision = specific.get("permissionDecision")
     if decision in ("deny", "ask"):
         return f"permissionDecision {decision}"
-    if body.get("decision") == "block" or body.get("continue") is False:
-        return "decision block"
     return None
 
 
@@ -319,6 +317,13 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
     results = [None] * len(hooks)
 
     def one(index, entry):
+        try:
+            run_one(index, entry)
+        except Exception as exc:  # a runner fault fails the hook, never passes it
+            results[index] = {"hook": hook_label(entry[2]), "ms": 0, "exit": None, "stdout_bytes": 0,
+                              "failure": f"runner error ({type(exc).__name__})"}
+
+    def run_one(index, entry):
         _, _, cmd, timeout, plugin_root = entry
         env = dict(base_env, MEASURE_HOOK=f"{event}:{hook_label(cmd)}")
         if plugin_root:
@@ -328,18 +333,26 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
         if trace:  # one exit line per process or thread the hook creates
             argv = ["strace", "-f", "-o", str(trace_file), "-e", "trace=none", "-e", "signal=none", *argv]
         start = time.perf_counter()
-        proc = spawn(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                     cwd=home / "work", env=env, start_new_session=True)
+        proc = spawn(argv, True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     cwd=home / "work", env=env)
         try:
             out, _ = proc.communicate(data, timeout=timeout)
             code = proc.returncode
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, 9)
-            out, _ = proc.communicate()
-            code = "timeout"
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            # a descendant outside the group may hold the pipes: stop reading them
+            for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+            proc.wait()
+            out, code = b"", "timeout"
         finally:
-            with LIVE_LOCK:
-                LIVE.discard(proc)
+            forget(proc)
         results[index] = {"hook": hook_label(cmd), "ms": (time.perf_counter() - start) * 1000,
                           "exit": code, "stdout_bytes": len(out)}
         reason = denial(code, out)
@@ -374,8 +387,7 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
     base_env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
     base_env.update(HOME=str(home), TMPDIR=str(home / "tmp"), XDG_RUNTIME_DIR=str(home / "tmp"),
                     SHELL="/bin/bash", PYTHONDONTWRITEBYTECODE="1",
-                    PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"),
-                    MEASURE_ROOT=str(root))
+                    PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"))
     log = home / "shim.log"
     if shim:
         make_shims(home / "shims", log, base_env["PATH"])
@@ -425,10 +437,9 @@ def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
             cmd += ["--transcript", args.transcript]
         if shim:
             cmd.append("--shim")
-        proc = spawn(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = spawn(cmd, False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         stdout, _ = proc.communicate()
-        with LIVE_LOCK:
-            LIVE.discard(proc)
+        forget(proc)
         done = subprocess.CompletedProcess(cmd, proc.returncode, stdout)
         if done.returncode != 0:
             die(f"namespace trial failed with exit {done.returncode}")
@@ -575,8 +586,12 @@ def main(argv: list[str] | None = None) -> int:
             for name in order:
                 result[name]["trials"].append(run_trial(specs[name], args, root, shim=False))
     finally:
-        stop_all(root)  # nothing may write into root while it is removed
-        shutil.rmtree(root, ignore_errors=True)
+        stop_all()  # nothing this runner started may write into root while it is removed
+        if not remove_root(root):
+            print(f"measure_hook_cost: {root} is still being written to by a process that left its "
+                  "hook's process group; it was not killed. Stop it and remove the directory.",
+                  file=sys.stderr)
+            result["left_running"] = True
     result["load_end"] = load_average()
     for name in specs:
         result[name]["summary"] = summarize(result[name]["trials"])
@@ -595,6 +610,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=1))
     report(result)
+    if result.get("left_running"):
+        return 4
     if invalid:
         print("\nINVALID trials above: the run does not measure the wiring as given", file=sys.stderr)
         return 3
