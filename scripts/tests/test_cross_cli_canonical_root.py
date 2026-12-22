@@ -248,17 +248,8 @@ class CrossCliCanonicalRootTest(IsolatedTestCase):
             }
             settings.write_text(json.dumps({"hooks": original}), encoding="utf-8")
 
-            # No record and no --previous: harness-looking commands no manifest declares stop the deploy.
-            refused = subprocess.run(["python3", sync], cwd=linked, env=env, capture_output=True, text=True)
-            self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-            self.assertIn("--previous", refused.stderr)
-            for word in ("--old", "two words", "--hook"):
-                self.assertNotIn(word, refused.stderr)
-            self.assertEqual(json.loads(settings.read_text())["hooks"], original)
-            self.assertFalse((live / "harness-hooks-deployed.json").exists())
-
-            # Named, the revision proves none of them, so all are kept.
-            run("python3", sync, "--previous", "HEAD", cwd=linked, env=env)
+            # Only the hard-coded retirement list is ever removed, so all of them are kept.
+            run("python3", sync, cwd=linked, env=env)
             first = settings.read_bytes()
             hooks = json.loads(first)["hooks"]
             self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
@@ -519,14 +510,15 @@ class CrossCliCanonicalRootTest(IsolatedTestCase):
             self.assertEqual(deploy(), expected)
             check(len(commands))
 
-            # A dispatcher the last sync recorded is removed with its declaration.
+            # A dispatcher outside the retirement list stays when its declaration disappears;
+            # drift reports it.
             blocks.remove(block)
             manifest.write_text(json.dumps(payload))
             settings.write_text(json.dumps({"hooks": canonical}))
             check(1)
             after = deploy()
-            self.assertNotIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
-            check(0)
+            self.assertIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
+            check(1)
 
     def test_claude_sync_keeps_another_clone_and_reports_opaque_hook_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

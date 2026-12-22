@@ -123,9 +123,11 @@ def compare(
     declared: defaultdict[tuple[str, str], Counter[str]] = defaultdict(Counter)
     exact = {}
     managed = {}
+    # Every plugin hooks directory must hold a readable manifest: a missing or unreadable one is
+    # an error, never "this plugin declares nothing".
     hook_files = sorted(
-        Path(path)
-        for path in glob.glob(str(plugins_root / "harness-*" / "hooks" / "hooks.json"))
+        Path(path) / "hooks.json"
+        for path in glob.glob(str(plugins_root / "harness-*" / "hooks"))
     )
     if not hook_files:
         raise ValueError(f"no plugin hooks.json files found under {plugins_root}")
@@ -134,6 +136,8 @@ def compare(
         payload = read_json(hook_file)
         if not isinstance(payload, dict):
             raise ValueError(f"{hook_file} must contain an object")
+        if not any(entry for entry in hook_entries(payload.get("hooks", {}))):
+            raise ValueError(f"{hook_file} declares no hooks")
         for event, matcher, command in hook_entries(payload.get("hooks", {})):
             name = hook_name(command)
             expanded = expand_command(command, base / hook_file.parent.parent.name)

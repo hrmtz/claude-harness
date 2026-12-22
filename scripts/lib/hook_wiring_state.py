@@ -5,15 +5,16 @@
   hook_wiring_state.py restore DIR   put the state saved in DIR back
   hook_wiring_state.py verify DIR    exit 0 if the live state equals DIR
 
-The state is the Claude settings, ~/.claude/hooks/, the sync deployment record,
-and the hook configuration of Kimi, Grok, Codex and agy. An item that did not
-exist at save time is recorded as absent, and restore removes it again: a
-deployment record written after the save would otherwise make the next sync
-treat the restored registrations as external.
+The saved state is the Claude settings, ~/.claude/hooks/, the sync deployment
+record, and the hook configuration of Kimi, Grok, Codex and agy; verify compares
+all of it. restore puts back only settings.json and the deployment record (or
+its absence): it never touches the hooks tree or another CLI's configuration.
 
 verify compares hook registrations as (event, matcher, command) with counts,
 and directories byte for byte. It prints item names and counts, never commands.
-Restore first saves the state it replaces under ~/sanada_backup_persistent/.
+Restore first saves the two files it replaces under ~/sanada_backup_persistent/.
+Every write is a temporary file in the target's own directory, renamed into
+place, and only under $HOME.
 """
 from __future__ import annotations
 
@@ -29,6 +30,8 @@ import tempfile
 
 RECORD_NAME = "harness-hooks-deployed.json"
 CLAUDE_ITEMS = ("settings.json", "hooks", RECORD_NAME)
+RESTORED = ("settings.json", RECORD_NAME)  # the only items restore writes
+DIRS = ("hooks", "codex/plugins", "agy/harness-core", "agy/harness-rails")
 
 
 def items() -> dict[str, Path]:
@@ -50,24 +53,31 @@ def items() -> dict[str, Path]:
     }
 
 
+def allowed(name: str) -> set[str]:
+    """The kinds an item may have: settings.json is always a file, the record a file or absent."""
+    if name == "settings.json":
+        return {"file"}
+    return {"dir", "absent"} if name in DIRS else {"file", "absent"}
+
+
 def save(dest: Path, names=None) -> Path:
     """Copy each item into dest, which must not exist yet; record absent ones."""
     live = items()
+    state = {name: _kind(live[name]) for name in names or live}
+    for name, kind in state.items():
+        if kind not in allowed(name):
+            raise ValueError(f"{name} is {kind}, expected {' or '.join(sorted(allowed(name)))}; nothing saved")
+    check_target(dest)  # before the directory exists
     dest.mkdir(parents=True)
-    state = {}
-    for name in names or live:
+    for name, kind in state.items():
         path = live[name]
-        if path.is_dir():
+        if kind == "dir":
             # A linked directory is saved as its content, like a linked file.
             shutil.copytree(path, dest / name, symlinks=True)
-            state[name] = "dir"
-        elif path.exists():
+        elif kind == "file":
             # Content, not a link: sync writes settings.json through a link too.
             (dest / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(path, dest / name)
-            state[name] = "file"
-        else:
-            state[name] = "absent"
     digests = {name: _digest(dest / name, kind) for name, kind in state.items() if kind != "absent"}
     (dest / "state.json").write_text(
         json.dumps({"version": 1, "items": state, "digests": digests}, indent=2) + "\n")
@@ -86,10 +96,10 @@ def _state(src: Path) -> dict:
         state, digests = payload["items"], payload["digests"]
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"saved state in {src} is unreadable: {type(exc).__name__}") from exc
-    # A save holds every item, or exactly the Claude items a sync backs up: never part of either.
-    if not isinstance(state, dict) or set(state) not in (set(items()), set(CLAUDE_ITEMS)):
+    # A save holds every item, the Claude items a sync backs up, or the two files restore replaces.
+    if not isinstance(state, dict) or set(state) not in (set(items()), set(CLAUDE_ITEMS), set(RESTORED)):
         raise ValueError(f"saved state in {src} is incomplete or has unknown items")
-    if set(state.values()) - {"dir", "file", "absent"} or not isinstance(digests, dict) or (
+    if any(kind not in allowed(name) for name, kind in state.items()) or not isinstance(digests, dict) or (
             set(digests) != {name for name, kind in state.items() if kind != "absent"}):
         raise ValueError(f"saved state in {src} is malformed")
     return payload
@@ -100,14 +110,18 @@ def read_state(src: Path) -> dict[str, str]:
 
 
 def check_target(path) -> None:
-    """Under a test (HARNESS_TEST_ROOT set), refuse to delete or replace anything outside it."""
-    root = os.environ.get("HARNESS_TEST_ROOT")
-    if root and not (os.path.realpath(path) + os.sep).startswith(os.path.realpath(root) + os.sep):
-        raise PermissionError(f"refusing to change {path}: outside HARNESS_TEST_ROOT")
+    """Refuse any write whose real path is outside $HOME (a link elsewhere included)."""
+    home = os.path.realpath(os.environ.get("HOME") or os.path.expanduser("~"))
+    if not (os.path.realpath(path) + os.sep).startswith(home + os.sep):
+        raise PermissionError(f"refusing to write {path}: its real path is outside {home}")
 
 
 def _kind(path: Path) -> str:
-    return "dir" if path.is_dir() else "file" if path.exists() else "absent"
+    if path.is_dir():
+        return "dir"
+    if path.is_file():
+        return "file"
+    return "other" if os.path.lexists(path) else "absent"
 
 
 def check_saved(src: Path, state: dict[str, str] | None = None) -> None:
@@ -132,58 +146,50 @@ def check_saved(src: Path, state: dict[str, str] | None = None) -> None:
                 raise ValueError(f"saved {name} cannot be read: {type(exc).__name__}") from exc
 
 
-def _remove(path: Path) -> None:
-    check_target(path)
-    if path.is_dir() and not path.is_symlink():
-        shutil.rmtree(path)
-    elif path.exists() or path.is_symlink():
-        path.unlink()
-
-
 def restore(src: Path, safety: Path) -> None:
-    """Put the saved state back; on any failure put the replaced state back instead."""
+    """Put settings.json and the record back as saved; on any failure put back what was replaced."""
     state = read_state(src)
     check_saved(src, state)
-    for path in _targets(state).values():
+    if any(name not in state for name in RESTORED):
+        raise ValueError(f"saved state in {src} has no settings.json or record")
+    for path in _targets().values():
         check_target(path)  # nothing, not even the safety copy, before every target is allowed
-    save(safety, state)  # the state about to be replaced
+    save(safety, RESTORED)  # the two files about to be replaced
     try:
-        _put(src, state)
+        _put(src, {name: state[name] for name in RESTORED})
     except BaseException:
         _put(safety, read_state(safety))
         raise
 
 
-def _targets(state: dict[str, str]) -> dict[str, Path]:
-    """Where each item is written: through a link, as save read through it."""
+def _targets() -> dict[str, Path]:
+    """Where each restored file is written: through a link, as save read through it."""
     live = items()
-    return {name: live[name] if kind == "absent" or not live[name].is_symlink() else live[name].resolve()
-            for name, kind in state.items()}
+    return {name: Path(os.path.realpath(live[name])) for name in RESTORED}
 
 
 def _put(src: Path, state: dict[str, str]) -> None:
-    targets = _targets(state)
+    """Write each saved file to a temporary file beside its target, then rename it into place."""
+    targets = _targets()
     for path in targets.values():
-        check_target(path)  # before any directory or file is created
+        check_target(path)
     for name, kind in state.items():
         path = targets[name]
         if kind == "absent":
-            _remove(path)
+            if path.is_dir():
+                raise IsADirectoryError(f"{path} is a directory")
+            if os.path.lexists(path):
+                path.unlink()
             continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Stage beside the target so the final step is a rename on one filesystem.
-        stage = Path(tempfile.mkdtemp(prefix=f".{path.name}.restore_", dir=path.parent))
+        fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.restore_", dir=path.parent)
         try:
-            staged = stage / path.name
-            if kind == "dir":
-                shutil.copytree(src / name, staged, symlinks=True)
-                _remove(path)
-            else:
-                shutil.copy2(src / name, staged)
-            check_target(path)
-            os.replace(staged, path)
+            with os.fdopen(fd, "wb") as f:
+                f.write((src / name).read_bytes())
+            os.chmod(tmp, (src / name).stat().st_mode & 0o7777)
+            os.replace(tmp, path)
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
 
 
 def _blocks(hooks) -> Counter:
@@ -270,11 +276,13 @@ def _tree(path: Path) -> dict[str, bytes]:
     }
 
 
-def differences(src: Path) -> dict[str, str]:
+def differences(src: Path, names=None) -> dict[str, str]:
     """Items whose live state differs from the saved one, with a safe summary."""
     check_saved(src)
     found = {}
     for name, kind in read_state(src).items():
+        if names is not None and name not in names:
+            continue
         path = items()[name]
         now = _kind(path)
         if now != kind:
@@ -307,12 +315,17 @@ def main(argv: list[str]) -> int:
         if command == "restore":
             stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
             root = Path(os.environ.get("HOME") or os.path.expanduser("~")) / "sanada_backup_persistent"
+            check_target(root)  # before it is created
             root.mkdir(parents=True, exist_ok=True)
+            check_target(root)
             safety = Path(tempfile.mkdtemp(prefix=f"hook_wiring_restore_{stamp}_", dir=root))
             safety.rmdir()  # save() creates it, and refuses an existing directory
             restore(target, safety)
-            print(f"restored hook wiring state from {target} (replaced state saved -> {safety})")
-        found = differences(target)
+            print(f"restored settings.json and the deployment record from {target} "
+                  f"(replaced files saved -> {safety})")
+            found = differences(target, RESTORED)
+        else:
+            found = differences(target)
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

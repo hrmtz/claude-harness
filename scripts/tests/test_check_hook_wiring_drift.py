@@ -79,13 +79,31 @@ class HookWiringDriftTest(IsolatedTestCase):
         self.assertIn("dormant.py", result.stdout)
 
     def test_allowlisted_live_only_hook_is_ignored(self) -> None:
+        guard = block("/repo/hooks/guard.sh")
         self.write(
-            live={"SessionEnd": [block("/integration/session_end_ingest.sh")]},
-            plugin={},
+            live={"SessionEnd": [block("/integration/session_end_ingest.sh")], "Stop": [guard]},
+            plugin={"Stop": [guard]},
         )
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("IN SYNC", result.stdout)
+
+    def test_round5_an_empty_or_unreadable_declaration_is_an_error(self) -> None:
+        guard = block("/repo/hooks/guard.sh")
+        for plugin in ({}, {"Stop": []}, {"Stop": [{"hooks": []}]}):
+            with self.subTest(plugin=plugin):
+                self.write(live={"Stop": [guard]}, plugin=plugin)
+                result = self.invoke()
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertNotIn("IN SYNC", result.stdout)
+        self.write(live={"Stop": [guard]}, plugin={"Stop": [guard]})
+        self.hooks_json.parent.chmod(0)
+        try:
+            result = self.invoke()
+        finally:
+            self.hooks_json.parent.chmod(0o755)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertNotIn("IN SYNC", result.stdout)
 
     def test_extensionless_bin_entrypoint_survives_live_path_rewrite(self) -> None:
         self.write(

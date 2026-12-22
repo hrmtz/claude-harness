@@ -324,7 +324,7 @@ class HookWiringStateTest(IsolatedTestCase):
 
     def test_check5_deploy_matches_expected_and_restore_matches_saved(self) -> None:
         tool = ["python3", str(self.repo / "scripts/lib/hook_wiring_state.py")]
-        saved = self.root / "saved"
+        saved = self.home / "saved"
         run(*tool, "save", str(saved), cwd=self.repo, env=self.env)
         before = self.wiring()
         self.assertIsNone(before["grok/harness.json"])
@@ -362,10 +362,17 @@ class HookWiringStateTest(IsolatedTestCase):
             self.assertIn(f"DIFFERS {name}:", differs)
         self.assertNotIn("qwen4-auto", differs)
 
+        # Restore puts back settings.json and the record only; every other CLI stays as deployed.
         run(*tool, "restore", str(saved), cwd=self.repo, env=self.env)
-        self.git("checkout", "--", "plugins")  # the source goes back with the cache
-        self.assertEqual(self.wiring(), before)
-        run(*tool, "verify", str(saved), cwd=self.repo, env=self.env)
+        restored = self.wiring()
+        for name in self.state.RESTORED:
+            self.assertEqual(restored[name], before[name], name)
+        for name in set(after) - set(self.state.RESTORED):
+            self.assertEqual(restored[name], after[name], name)
+        differs = run(*tool, "verify", str(saved), cwd=self.repo, env=self.env, code=1).stdout
+        for name in self.state.RESTORED:
+            self.assertNotIn(f"DIFFERS {name}:", differs)
+        self.assertIn("DIFFERS hooks:", differs)
         self.assertEqual(len(list((self.home / "sanada_backup_persistent").glob("hook_wiring_restore_*"))), 1)
 
     def test_restore_writes_settings_through_a_link(self) -> None:
@@ -375,17 +382,17 @@ class HookWiringStateTest(IsolatedTestCase):
         assert_inside(settings, self.root)
         shutil.move(settings, target)
         settings.symlink_to(target)
-        saved = self.state.save(self.root / "saved", self.state.CLAUDE_ITEMS)
+        saved = self.state.save(self.home / "saved", self.state.CLAUDE_ITEMS)
         before = target.read_bytes()
         target.write_text("{}")
-        self.state.restore(saved, self.root / "safety")
+        self.state.restore(saved, self.home / "safety")
         self.assertTrue(settings.is_symlink())
         self.assertEqual(target.read_bytes(), before)
-        self.assertEqual((self.root / "safety/settings.json").read_text(), "{}")
+        self.assertEqual((self.home / "safety/settings.json").read_text(), "{}")
 
     def test_finding8_a_failed_restore_puts_the_replaced_state_back(self) -> None:
         run("python3", str(self.repo / "scripts/sync_hooks_to_live.py"), cwd=self.repo, env=self.env)
-        saved = self.state.save(self.root / "saved", self.state.CLAUDE_ITEMS)
+        saved = self.state.save(self.home / "saved", self.state.CLAUDE_ITEMS)
         settings = self.home / ".claude/settings.json"
         record = self.home / ".claude" / self.state.RECORD_NAME
         settings.write_text('{"hooks": {}}')
@@ -400,10 +407,10 @@ class HookWiringStateTest(IsolatedTestCase):
             return real_replace(src, dst)
 
         with mock.patch.object(self.state.os, "replace", replace_failing_once), self.assertRaises(OSError):
-            self.state.restore(saved, self.root / "safety")
+            self.state.restore(saved, self.home / "safety")
         self.assertEqual((settings.read_bytes(), record.read_bytes()), current)
 
-    def test_finding11_linked_hooks_directory(self) -> None:
+    def test_rule3_restore_leaves_a_linked_hooks_directory_alone(self) -> None:
         hooks = self.home / ".claude/hooks"
         target = self.home / "dotfiles/hooks"
         target.parent.mkdir()
@@ -411,15 +418,16 @@ class HookWiringStateTest(IsolatedTestCase):
         shutil.move(hooks, target)
         hooks.symlink_to(target, target_is_directory=True)
         run("python3", str(self.repo / "scripts/sync_hooks_to_live.py"), cwd=self.repo, env=self.env)
-        saved = self.state.save(self.root / "saved", self.state.CLAUDE_ITEMS)
+        saved = self.state.save(self.home / "saved", self.state.CLAUDE_ITEMS)
         guard = target / "bash_command_guard.sh"
         content = guard.read_bytes()
         guard.write_text("changed\n")
         self.assertIn("hooks", self.state.differences(saved))
-        self.state.restore(saved, self.root / "safety")
+        self.state.restore(saved, self.home / "safety")
         self.assertTrue(hooks.is_symlink())
-        self.assertEqual(guard.read_bytes(), content)
-        self.assertEqual(self.state.differences(saved), {})
+        self.assertEqual(guard.read_text(), "changed\n")  # the hooks tree is never restored
+        self.assertNotEqual(guard.read_bytes(), content)
+        self.assertEqual(set(self.state.differences(saved)), {"hooks"})
 
     def test_finding10_scripts_start_without_tomllib(self) -> None:
         for script in ("sync_hooks_to_live.py", "check_hook_wiring_drift.py"):
@@ -453,7 +461,7 @@ class HookWiringStateTest(IsolatedTestCase):
 
     def test_round3_12_verify_sees_a_lost_exec_bit(self) -> None:
         tool = ["python3", str(self.repo / "scripts/lib/hook_wiring_state.py")]
-        saved = self.root / "saved_modes"
+        saved = self.home / "saved_modes"
         run(*tool, "save", str(saved), cwd=self.repo, env=self.env)
         run(*tool, "verify", str(saved), cwd=self.repo, env=self.env)
         script = next(p for p in (self.codex_home / "plugins/cache").rglob("*.sh") if os.access(p, os.X_OK))

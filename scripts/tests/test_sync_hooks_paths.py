@@ -28,6 +28,15 @@ def copy_sync(script: Path) -> None:
     shutil.copy2(ROOT / "scripts/lib/hook_wiring_state.py", script.parent / "lib")
 
 
+def add_required_plugins(plugins: Path) -> None:
+    """Sync stops unless every plugin that must declare hooks does; give the others one each."""
+    for name in ("harness-formation", "harness-magi-codex", "harness-rails"):
+        manifest = plugins / name / "hooks/hooks.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}),
+                            encoding="utf-8")
+
+
 def run(*args: str, cwd: Path) -> None:
     result = subprocess.run(args, cwd=cwd, check=False, capture_output=True, text=True)
     if result.returncode:
@@ -81,6 +90,7 @@ class SyncHookPathsTest(IsolatedTestCase):
             )
             entrypoint.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             entrypoint.chmod(0o755)
+            add_required_plugins(primary / "plugins")
 
             run("git", "init", "-q", cwd=primary)
             run("git", "switch", "-q", "-c", "fixture", cwd=primary)
