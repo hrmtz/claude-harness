@@ -78,21 +78,25 @@ def main(argv: list[str] | None = None) -> int:
     dsn = os.environ.get(args.dsn_env)
     if not dsn:
         sys.exit(f"issue218_verdict: {args.dsn_env} is not set")
-    with psycopg2.connect(dsn, connect_timeout=10) as conn:
-        conn.set_session(readonly=True)
-        cur = conn.cursor()
-        cur.execute("""SELECT day, sessions, responses, output_tokens,
-                              round(output_tokens::numeric / NULLIF(responses, 0), 1)
-                       FROM personal.token_levers_daily
-                       WHERE day BETWEEN '2026-07-14' AND '2026-08-11' ORDER BY day""")
-        for row in cur.fetchall():
-            print("day", *row, sep="\t")
-        medians = {}
-        for name, start, end, days in WINDOWS:
-            cur.execute(MEDIAN, (start, end))
-            median, n = cur.fetchone()
-            medians[name] = (None if median is None else float(median), n, days)
-            print(f"{name}\t{start}..{end}\tmedian={median}\tdays_with_rows={n}/{days}")
+    try:
+        with psycopg2.connect(dsn, connect_timeout=10) as conn:
+            conn.set_session(readonly=True)
+            cur = conn.cursor()
+            cur.execute("""SELECT day, sessions, responses, output_tokens,
+                                  round(output_tokens::numeric / NULLIF(responses, 0), 1)
+                           FROM personal.token_levers_daily
+                           WHERE day BETWEEN '2026-07-14' AND '2026-08-11' ORDER BY day""")
+            for row in cur.fetchall():
+                print("day", *row, sep="\t")
+            medians = {}
+            for name, start, end, days in WINDOWS:
+                cur.execute(MEDIAN, (start, end))
+                median, n = cur.fetchone()
+                medians[name] = (None if median is None else float(median), n, days)
+                print(f"{name}\t{start}..{end}\tmedian={median}\tdays_with_rows={n}/{days}")
+    except psycopg2.Error as exc:
+        # the exception text can repeat the DSN; only its class is printed
+        sys.exit(f"issue218_verdict: database error ({type(exc).__name__})")
     base = medians["baseline"][0]
     if base != BASELINE:
         print(f"WARNING: baseline median {base} differs from the fixed {BASELINE}; "

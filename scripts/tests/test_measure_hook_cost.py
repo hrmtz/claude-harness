@@ -135,11 +135,20 @@ class MeasureHookCostTest(unittest.TestCase):
             "PostToolUse": [hook(
                 f'python3 -c "import json,os,sys; a=json.load(sys.stdin); '
                 f'b=json.load(open(os.environ[\'HOME\']+\'/pre.json\')); '
-                f'sys.exit(0 if a[\'tool_use_id\']==b[\'tool_use_id\'] else 9)" < /dev/stdin; '
+                f'sys.exit(0 if a[\'tool_use_id\']==b[\'tool_use_id\'] else 9)" < /dev/stdin || exit 9; '
                 f'test -e "{lock}" || exit 10')],
         })
         result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0")
         self.assertEqual(result["a"]["trials"][0]["failures"], [])
+        # the same hooks fail the trial when Pre and Post get different ids
+        real = mhc.payload
+        try:
+            mhc.payload = lambda e, t, c, sc, tid: real(e, t, c, sc, tid + ("x" if e == "PostToolUse" else ""))
+            wiring = mhc.load_wiring(f"{ROOT}={path}", trust=True)
+            row = mhc.trial(wiring, "Bash", "ls", self.tmp, None, False)
+        finally:
+            mhc.payload = real
+        self.assertEqual(row["failures"], ["PostToolUse:python3: exit 9"])
 
     def test_cpu_time_is_counted(self) -> None:
         path = self.settings("c", {"PreToolUse": [hook("i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done")]})
@@ -159,6 +168,35 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertIn("PostToolUse:exit: exit 7", result["b"]["trials"][0]["failures"])
         self.assertIn("INVALID", self.stdout)
         self.assertNotIn("B lower", self.stdout)
+
+    def fake_repo(self, dispatcher_exit: int) -> Path:
+        repo = self.tmp / f"repo{dispatcher_exit}"
+        bin_dir = repo / "plugins/harness-core/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "harness-hook").write_text(f"#!/bin/sh\n{mhc.DISPATCHER_ID}\nexit {dispatcher_exit}\n")
+        (bin_dir / "harness-hook").chmod(0o755)
+        return repo
+
+    def test_trailing_exit_0_does_not_hide_a_failing_dispatcher(self) -> None:
+        # without exec the shell, not the dispatcher, sets the exit status
+        no_exec = LIVE_SHAPE.replace('; exec "${HOME}', '; "${HOME}')
+        self.assertNotEqual(no_exec, LIVE_SHAPE)
+        live = {"PreToolUse": [hook(no_exec + " 2>/dev/null || exit 0", "Bash")]}
+        path = self.settings("live", live)
+        result = self.run_script("--a", f"{self.fake_repo(5)}={path}", "--pairs", "1", "--warmup", "0",
+                                 code=3)
+        self.assertEqual(result["a"]["trials"][0]["failures"], ["PreToolUse:x.sh: exit 5"])
+        self.run_script("--a", f"{self.fake_repo(0)}={path}", "--pairs", "1", "--warmup", "0")
+
+    def test_failed_warmup_is_reported(self) -> None:
+        runs = self.tmp / "runs"
+        # runs: shim trial, warm-up, trial 1, trial 2; fails on the second (the warm-up)
+        path = self.settings("w", {"PreToolUse": [hook(
+            f'n=$(($(cat "{runs}" 2>/dev/null || echo 0) + 1)); echo $n > "{runs}"; test $n -ne 2 || exit 7')]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "2", "--warmup", "1", code=3)
+        self.assertEqual(result["a"]["summary"]["valid_trials"], 2)
+        self.assertEqual(len(result["a"]["warmup"][0]["failures"]), 1)
+        self.assertIn("INVALID warm-up 1", self.stdout)
 
     def test_pre_denial_skips_post_and_invalidates(self) -> None:
         deny = ('echo \'{"hookSpecificOutput":{"hookEventName":"PreToolUse",'
@@ -189,6 +227,8 @@ class MeasureHookCostTest(unittest.TestCase):
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn("dispatcher shape", done.stderr)
+        self.assertIn("PreToolUse[0].hooks[0]", done.stderr)
+        self.assertNotIn("/tmp/escaped", done.stderr)
         # a hook that a Bash call does not run is not checked
         path = self.settings("y", {"UserPromptSubmit": [hook("touch /tmp/escaped")]})
         self.assertEqual(len(mhc.load_wiring(f"{ROOT}={path}")["entries"]), 1)

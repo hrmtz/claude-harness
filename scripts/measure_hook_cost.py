@@ -100,13 +100,17 @@ def die(message: str) -> None:
     sys.exit(2)
 
 
-def guard_command(cmd: str, trust: bool) -> str:
-    """Neutralize the dispatcher fallback; refuse any other settings command."""
+def guard_command(cmd: str, trust: bool, where: str = "") -> str:
+    """Neutralize the dispatcher fallback; refuse any other settings command.
+
+    A trailing `|| exit 0` is dropped: live it hides a failing hook from
+    Claude Code, here it would hide a broken trial."""
     cmd = FALLBACK.sub(rf"\g<1>exit {FALLBACK_EXIT}\g<2>", cmd, count=1)
     if not trust and not DISPATCHER_SHAPE.fullmatch(cmd):
-        die("refusing a settings command outside the dispatcher shape "
-            f"(it could act outside the scratch HOME; --trust-commands overrides): {cmd[:200]}")
-    return cmd
+        # the command itself is not printed: settings may carry arguments not meant for logs
+        die(f"refusing a settings command outside the dispatcher shape ({where or 'unnamed'}; "
+            "it could act outside the scratch HOME; --trust-commands overrides)")
+    return re.sub(r" \|\| exit 0$", "", cmd)
 
 
 def load_wiring(spec: str, trust: bool = False) -> dict:
@@ -123,7 +127,7 @@ def load_wiring(spec: str, trust: bool = False) -> dict:
         try:
             hooks = json.loads(Path(settings).expanduser().read_text())["hooks"]
         except (OSError, ValueError, KeyError) as exc:
-            die(f"cannot read hooks from {settings}: {exc}")
+            die(f"cannot read hooks from {settings} ({type(exc).__name__})")
         sources = [(hooks, None)]
     else:
         sources = []
@@ -133,13 +137,14 @@ def load_wiring(spec: str, trust: bool = False) -> dict:
                 sources.append((json.loads(path.read_text())["hooks"], repo / "plugins" / plugin))
     for hooks, plugin_root in sources:
         for event, blocks in hooks.items():
-            for block in blocks:
-                for hook in block.get("hooks", []):
+            for b, block in enumerate(blocks):
+                for h, hook in enumerate(block.get("hooks", [])):
                     if hook.get("type", "command") == "command":
                         cmd = hook["command"]
                         # only the hooks a Bash call runs are checked and run
                         if event in EVENTS and matches(block.get("matcher"), TOOL):
-                            cmd = guard_command(cmd, trust or plugin_root is not None)
+                            cmd = guard_command(cmd, trust or plugin_root is not None,
+                                                f"{event}[{b}].hooks[{h}]")
                         entries.append((event, block.get("matcher"), cmd,
                                         hook.get("timeout", 600), plugin_root))
     return {"repo": repo, "source": settings or "manifests", "entries": entries}
@@ -348,7 +353,7 @@ def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
             cmd.append("--shim")
         done = subprocess.run(cmd, capture_output=True, text=True)
         if done.returncode != 0:
-            die(f"namespace trial failed: {done.stderr.strip()[-400:]}")
+            die(f"namespace trial failed with exit {done.returncode}")
         return json.loads(done.stdout)
     return trial(load_wiring(spec, args.trust_commands), TOOL, args.command, root, args.transcript, shim)
 
@@ -414,6 +419,9 @@ def report(result: dict) -> None:
         s = w["summary"]
         print(f'\n[{name}] {w["spec"]}  trials={len(w["trials"])} valid={s["valid_trials"]}  '
               f'shims={w["shim"]["shims"]}  shim-trial pids={fmt(w["shim"]["pids"])}')
+        for i, row in enumerate(w.get("warmup", [])):
+            for failure in row["failures"]:
+                print(f'  INVALID warm-up {i + 1}: {failure}')
         for i, row in enumerate([w["shim"], *w["trials"]]):
             for failure in row["failures"]:
                 print(f'  INVALID {"shim trial" if i == 0 else f"trial {i}"}: {failure}')
@@ -475,9 +483,11 @@ def main(argv: list[str] | None = None) -> int:
     specs = {"a": args.a, **({"b": args.b} if args.b else {})}
     try:
         for name, spec in specs.items():
-            result[name] = {"spec": spec, "shim": run_trial(spec, args, root, shim=True), "trials": []}
+            result[name] = {"spec": spec, "shim": run_trial(spec, args, root, shim=True), "trials": [],
+                            "warmup": []}
             for _ in range(args.warmup):
-                run_trial(spec, args, root, shim=False)
+                row = run_trial(spec, args, root, shim=False)
+                result[name]["warmup"].append({"failures": row["failures"]})
         for i in range(args.pairs):
             order = list(specs) if i % 2 == 0 else list(reversed(specs))
             result["order"].append("".join(order))
@@ -488,7 +498,8 @@ def main(argv: list[str] | None = None) -> int:
     result["load_end"] = load_average()
     for name in specs:
         result[name]["summary"] = summarize(result[name]["trials"])
-    invalid = any(r["failures"] for name in specs for r in [result[name]["shim"], *result[name]["trials"]])
+    invalid = any(r["failures"] for name in specs
+                  for r in [result[name]["shim"], *result[name]["warmup"], *result[name]["trials"]])
     if "b" in specs:
         pairs = [(a, b) for a, b in zip(result["a"]["trials"], result["b"]["trials"])
                  if not a["failures"] and not b["failures"]]

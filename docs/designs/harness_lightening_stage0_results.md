@@ -35,7 +35,8 @@ with the commands in section 5. The #218 query ran on yoichi (section 4).
   only when the dispatcher check fails and pointing at the real
   `~/.claude/hooks`, is replaced by `exit 97`; any other command is refused
   (exit 2), since it could write outside the scratch `HOME`. `--trust-commands`
-  lifts the check for fixtures.
+  lifts the check for fixtures. A trailing `|| exit 0` is dropped, so the
+  dispatcher's own exit status decides the trial.
 - **Valid trials.** A trial counts only if every hook exits 0 within its
   timeout and no PreToolUse hook denies or asks. After a PreToolUse denial the
   PostToolUse hooks are not run, as in Claude Code. An invalid trial is listed
@@ -60,7 +61,8 @@ with the commands in section 5. The #218 query ran on yoichi (section 4).
   improves when the median difference is below zero by more than the IQR
   (the plan's criterion), and clearly so when every paired difference is below
   zero; section 2 shows why the IQR test alone is not enough. One
-  warm-up trial per wiring is discarded.
+  warm-up trial per wiring is left out of the statistics; a failure in it is
+  still reported and makes the run invalid.
 
 Check: `scripts/tests/test_measure_hook_cost.py` runs fixture hook sets and
 asserts: 4 hooks started out of a set with a Read-only hook and a
@@ -85,7 +87,10 @@ used the first version of the script, at load 36–45. It sent no
 `tool_use_id` and kept failed trials: in run 2 one trial of A had
 `bash_command_guard.sh` exit 2 (a block) and was averaged in. Run 3 (03:26
 JST, load 3.4–4.0) used the fixed script, and all 18 trials were valid. The
-tables show run 3.
+tables show run 3. Run 3 kept a trailing `|| exit 0`, which hides a failure
+of the 3 hooks not started with `exec` (`fabricated_user_turn_guard.py`
+twice, `versioning_autorun.py`). A check run with that dropped (load
+3.9–5.6) also had 18 of 18 valid trials and the same 19 hooks and 319 shims.
 
 | Quantity | yoichi (run 3) | chichibu |
 |---|---|---|
@@ -151,7 +156,7 @@ the count trial, each including the one `grep` of the command prefix):
 
 Shims by command: `grep` 140, `dirname` 65 (38 of them the dispatcher's, two
 per hook), `jq` 26, `readlink` 20, `bash` 14, `mkdir` 11, `python3` 9,
-`cat` 8, `sed` 8, `head` 6, `awk` 4, others 9.
+`cat` 8, `sed` 8, `head` 6, `awk` 4, others 8.
 
 ### 2.1 How close to the plan baseline
 
@@ -270,19 +275,26 @@ absolute paths, as the live `bash_command_guard.sh` requires, and
 ```bash
 git clone --quiet --filter=blob:none --no-checkout https://github.com/hrmtz/claude-harness.git /tmp/lt_s0_src
 git -C /tmp/lt_s0_src checkout --quiet --detach <SHA>
-bash /tmp/lt_s0_src/scripts/stage0_chichibu.sh <SHA>
-rm -rf /tmp/lt_s0_src
+bash /tmp/lt_s0_src/scripts/stage0_chichibu.sh <SHA> --remove-clone
 ```
 
-The clone is a new directory: the live checkout is not fetched into or
-written. `scripts/stage0_chichibu.sh` refuses to run unless the clone is a
-clean checkout of `<SHA>`. It extracts that commit's `scripts/` and
-`plugins/` into a `mktemp -d` directory that a `trap` removes on any exit,
-measures the live settings' Bash hooks against that pinned tree (A/A, 9 pairs)
-and runs the advisory count. The measurement script refuses any settings
+The clone is a new directory (`git clone` refuses an existing one): the live
+checkout is not fetched into or written. `scripts/stage0_chichibu.sh` refuses
+to run unless the clone is a clean checkout of `<SHA>`. It extracts that
+commit's `scripts/` and `plugins/` into a `mktemp -d` directory, points
+`TMPDIR` inside it so the trials' scratch HOMEs live there too, measures the
+live settings' Bash hooks against that pinned tree (A/A, 9 pairs) and runs
+the advisory count. On any exit, SIGINT and SIGTERM included, a `trap`
+removes the work directory and, with `--remove-clone`, the clone itself, so
+no separate delete command runs (one would set off the live Sanada backup
+hook in the live HOME). If the clone or checkout line fails, the clone is
+left in `/tmp/lt_s0_src` and a later clone into it fails: report that rather
+than deleting it. The measurement script refuses any settings
 command outside the dispatcher shape and neutralizes the dispatcher fallback,
 so no hook runs from the live `~/.claude/hooks` or writes outside a scratch
-`HOME`. No `.pyc` is written.
+`HOME`. It drops a trailing `|| exit 0` from each command, so a failing hook
+fails its trial instead of passing as exit 0. No `.pyc` is written. The
+script exits non-zero if the measurement or the count failed.
 
 Expected output shape:
 
@@ -293,15 +305,16 @@ load_end=[…] pid_count=…` line; `[a]` and `[b]` blocks with
 namespace; else `shim-trial pids=N` from strace, or `-`), `sum_ms`,
 `wait_ms`, `cpu_ms` medians and ranges and a per-hook list with shims and
 `grep`; a `[b - a]` block over the valid pairs with medians, IQR and
-ranges. Then `measure_hook_cost exit=0 json=/tmp/lt_s0_stage0_<sha12>.json`
-(exit 3 means invalid trials: send them back, they are a finding),
-`uptime`, and `count_advisory_injections.py`: a header with `transcripts`,
+ranges. Then `measure_hook_cost exit=0` (exit 3 means invalid trials, warm-up
+included: send them back, they are a finding), `uptime`,
+`count_advisory_injections.py`: a header with `transcripts`,
 `hook_contexts` and `first_entry`, then one line per hook with injections,
-sessions, text form, and stdout only for `check_early_check_timer.sh`.
-Expected counts: hooks 19, PIDs near 588 (prefix included), guard `grep`
+sessions, text form, and stdout only for `check_early_check_timer.sh`; then
+`count_advisory_injections exit=0` and `outputs of this run: <new dir>
+(measure.json)`, a directory made for this run only. Expected counts: hooks 19, PIDs near 588 (prefix included), guard `grep`
 89 with the prefix.
 
-Send back the whole output and the JSON file named in it.
+Send back the whole output and the `measure.json` in the directory it names.
 
 ## 6. Limits
 
