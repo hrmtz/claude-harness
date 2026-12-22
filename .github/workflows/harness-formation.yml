@@ -19,6 +19,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_plateau_gate.sh"
       - "plugins/harness-magi-codex/tests/test_grok_provider.sh"
       - "plugins/harness-magi-codex/tests/test_claude_provider.sh"
+      - "plugins/harness-magi-codex/tests/check_xfamily_prompt_shape.py"
       - "plugins/harness-magi/tests/test_dual_magi_freerange.py"
       - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
       - "plugins/harness-magi-codex/tests/test_codex_schema_preflight.py"
@@ -34,6 +35,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_campaign_guard.py"
       - "plugins/harness-magi/skills/dual-magi-review/examples/harness_red_team_perspectives.md"
       - "plugins/harness-magi/workflows/harness_red_team.js"
+      - "plugins/harness-magi/tests/test_red_team_schema_examples.mjs"
       - "plugins/harness-magi-codex/tests/test_private_paths.py"
       - "plugins/harness-magi-codex/tests/test_design_convergence_gate.py"
       - "docs/designs/CODEX_MAGI_MIRROR.md"
@@ -136,6 +138,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_plateau_gate.sh"
       - "plugins/harness-magi-codex/tests/test_grok_provider.sh"
       - "plugins/harness-magi-codex/tests/test_claude_provider.sh"
+      - "plugins/harness-magi-codex/tests/check_xfamily_prompt_shape.py"
       - "plugins/harness-magi/tests/test_dual_magi_freerange.py"
       - "plugins/harness-magi-codex/scripts/magi_codex_schema_preflight.py"
       - "plugins/harness-magi-codex/tests/test_codex_schema_preflight.py"
@@ -151,6 +154,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_campaign_guard.py"
       - "plugins/harness-magi/skills/dual-magi-review/examples/harness_red_team_perspectives.md"
       - "plugins/harness-magi/workflows/harness_red_team.js"
+      - "plugins/harness-magi/tests/test_red_team_schema_examples.mjs"
       - "plugins/harness-magi-codex/tests/test_private_paths.py"
       - "plugins/harness-magi-codex/tests/test_design_convergence_gate.py"
       - "docs/designs/CODEX_MAGI_MIRROR.md"
@@ -277,6 +281,7 @@ jobs:
       - name: Test Claude review prompts and findings examples offline
         run: |
           python3 plugins/harness-magi/tests/test_dual_magi_freerange.py
+          node plugins/harness-magi/tests/test_red_team_schema_examples.mjs
           bash plugins/harness-magi-codex/tests/test_claude_provider.sh
       - name: Check public paths and scoped review authority
         run: |

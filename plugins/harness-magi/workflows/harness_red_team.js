@@ -86,6 +86,37 @@ const SYNTH_SCHEMA = {
   required: ['findings', 'summary', 'counts'],
 }
 
+// One schema-valid example per schema, rendered into the prompts that use it (gh #278:
+// subagents returned `findings` as an object or added undeclared fields, and each retried
+// against the validator). The examples are pinned to the schemas by test_red_team_schema_examples.mjs.
+const FINDINGS_EXAMPLE = {
+  findings: [{
+    severity: 'HIGH',
+    category: 'dead',
+    title: 'Hook file exists but is not wired',
+    location: 'plugins/harness-core/hooks.json:12',
+    rationale: 'The matcher is absent, so the guard never runs.',
+    proposed_fix: 'Wire the hook under PreToolUse.',
+    confidence: 'high',
+  }],
+  verify_commands_executed: ['grep -n example_hook plugins/harness-core/hooks.json'],
+  overall: 'NEEDS-ATTENTION',
+}
+
+const SYNTH_EXAMPLE = {
+  findings: [{ ...FINDINGS_EXAMPLE.findings[0], sources: ['lens:dead-rule', 'codex'], cross_family_only: false }],
+  summary: 'One grounded dead-rule finding, raised by both families.',
+  counts: { dead: 1, HIGH: 1 },
+}
+
+function shapeRule(example, extra = '') {
+  return `OUTPUT SHAPE (validated; a mismatch is rejected and retried):
+- "findings" is ALWAYS a JSON array, even for one finding. With no findings use "findings": [].
+- Use only the fields shown below, at every level. Do not add any other field.${extra}
+Minimal valid example:
+${JSON.stringify(example)}`
+}
+
 const LENSES = [
   { key: 'rule-conflict', focus: 'Two rules collide with no defined precedence; later rule contradicts earlier; same concept gets different thresholds across files; global CLAUDE.md ↔ project CLAUDE.md ↔ SKILL.md ↔ hook disagree on one trigger; multiple "OVERRIDE/絶対" directives with unclear override order; persona-stack (川尻/仗助/バイツァ/松岡/真田) firing conditions overlap and give conflicting instructions in one situation.' },
   { key: 'drift-stale', focus: 'A fact changed but the rule is old (corpus 5M→10M archetype); hardcoded path/host/IP/port no longer matches reality; [[memory link]] / skill / script renamed-or-deleted = dead link; embedded version/date drifted; relative time words ("最近/直近/N回目") with no absolute grounding (the temporal-hallucination rule self-violating); deprecated patterns past their removal date; tool/MCP description out of sync with real API.' },
@@ -108,7 +139,11 @@ ${l.focus}
 ${GROUNDING}
 
 Stay strictly READ-ONLY. Never edit/fix anything — findings are proposals for a human gate.
-Prefer few HIGH-confidence, grounded findings over many speculative ones. Tag every finding with the single best category. Return ONLY the structured object.`
+Prefer few HIGH-confidence, grounded findings over many speculative ones. Tag every finding with the single best category.
+
+${shapeRule(FINDINGS_EXAMPLE)}
+
+Return ONLY the structured object.`
 }
 
 // ── Run ────────────────────────────────────────────────────────────────────
@@ -134,8 +169,9 @@ Pay special attention to: (a) hooks present in ~/.claude/hooks/ but NOT wired in
 Here are the findings the Claude reviewers ALREADY produced (do not just repeat these — find what they missed, and flag any you judge WRONG):
 ${JSON.stringify(claudeFindings.map((f) => ({ severity: f.severity, category: f.category, title: f.title, location: f.location })), null, 1)}
 
-Output ONLY a single JSON object, no prose, exactly this shape:
-{"findings":[{"severity":"CRITICAL|HIGH|MED|LOW|nit","category":"conflict|stale|dead|hole|noise|residue|injection","title":"...","location":"file:line","rationale":"...","proposed_fix":"...","confidence":"high|med|low"}],"verify_commands_executed":["..."],"overall":"CLEAN|MINOR-ISSUES|NEEDS-ATTENTION|CRITICAL-FOUND"}`
+Output ONLY a single JSON object, no prose.
+severity: CRITICAL|HIGH|MED|LOW|nit. category: conflict|stale|dead|hole|noise|residue|injection. confidence: high|med|low. overall: CLEAN|MINOR-ISSUES|NEEDS-ATTENTION|CRITICAL-FOUND.
+${shapeRule(FINDINGS_EXAMPLE)}`
 
 const codexAgentPrompt = `You are a harness operator running the cross-family review step. Do EXACTLY this and nothing creative:
 
@@ -148,7 +184,11 @@ CODEX_PROMPT
    ./plugins/harness-core/bin/harness-cross-cli --isolate-tmux -- timeout 540 codex exec --skip-git-repo-check - < /tmp/harness_red_team_codex_prompt.md
 3. codex prints log lines then its answer. Extract the LAST complete JSON object from stdout (the findings object). If codex emitted valid findings, return them parsed into the required schema. If codex failed/timed out/produced no JSON, return {"findings":[],"verify_commands_executed":["codex exec FAILED — see stdout"],"overall":"CLEAN"} and note the failure in overall-adjacent reasoning.
 
-Do not add your own findings — only relay codex's. Return the structured object.`
+Do not add your own findings — only relay codex's. If codex returned a single finding as an object, wrap it in an array. If codex added fields not in the example, drop them.
+
+${shapeRule(FINDINGS_EXAMPLE)}
+
+Return the structured object.`
 
 const codexResult = await agent(codexAgentPrompt, { label: 'cross-family:codex', phase: 'CrossFamily', schema: FINDINGS_SCHEMA })
 const codexFindings = (codexResult?.findings || []).map((f) => ({ ...f, source: 'codex' }))
@@ -168,6 +208,8 @@ Do:
 
 RAW FINDINGS:
 ${JSON.stringify(allFindings, null, 1)}
+
+${shapeRule(SYNTH_EXAMPLE, '\n- Each raw finding carries "source" (one string). Your output field is "sources" (an array of strings); never emit "source".\n- "counts" is the one open map: give every category and severity from step 4, not only the keys in the example.')}
 
 Return ONLY the structured object.`
 

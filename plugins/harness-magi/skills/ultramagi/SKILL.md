@@ -380,7 +380,11 @@ Drive it from the main loop, or from inside a Workflow:
 - **Implementation gate (bug-hunt)** → a Workflow with `parallel()` of 3–5 adversarial reviewer
   agents (**each spawned with `opts.model: "opus"`** — 上記) that RUN read-only verification and
   return structured findings (`schema`-typed); the report-only convergence evaluator selects
-  CONTINUE / FINAL_REVIEW_REQUIRED / BLOCKED / REDESIGN and caps full cycles at two.
+  CONTINUE / FINAL_REVIEW_REQUIRED / BLOCKED / REDESIGN and caps full cycles at two. Put one
+  schema-valid minimal JSON example in each reviewer prompt and state that `findings` is always an
+  array (`[]` when empty) with no fields beyond the schema; without it reviewers return an object
+  or extra fields and burn validation retries (claude-harness#278,
+  `workflows/harness_red_team.js` `shapeRule`). Do not loosen the schema instead.
 - **code-review** → the `/code-review` skill (or `/simplify` for quality-only).
 
 When the user runs a **Workflow** for multi-agent execution, ultramagi is the contract that each
