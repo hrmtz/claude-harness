@@ -91,6 +91,13 @@ if printf '%s' "$TXT" | grep -qE '<(invoke|parameter|function_calls) name=|<(inv
     HAS_MALFORMED=true
 fi
 
+# The counter is read-modify-write: serialize concurrent Stop hooks (#379).
+# lib.sh loads h_flock from lib/portable.sh; a hooks-only copy runs unlocked.
+if declare -F h_flock >/dev/null; then
+    { exec 9>>"$STATE_DIR/.lock"; } 2>/dev/null || allow
+    h_flock -x 9 5 2>/dev/null || allow
+fi
+
 # Clean turn (no malformed signature at all) → not a stall. Reset budget, allow.
 if [ "$HAS_MALFORMED" != "true" ]; then
     rm -f "$CNT_FILE" 2>/dev/null

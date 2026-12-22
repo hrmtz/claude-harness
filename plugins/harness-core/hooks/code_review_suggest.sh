@@ -9,8 +9,12 @@
 
 source "$(dirname "$0")/lib.sh"
 
+# Payload-sized variables must never be exported: an exported prompt over the
+# 128 KiB per-string env limit makes every child fail with E2BIG (#418). lib
+# helpers read the shell variable and pipe it to children on stdin.
+set +a
+export -n HOOK_INPUT 2>/dev/null || true
 HOOK_INPUT=$(cat)
-export HOOK_INPUT
 
 PROMPT_LOWER=$(parse_prompt | tr '[:upper:]' '[:lower:]')
 [ -z "$PROMPT_LOWER" ] && exit 0

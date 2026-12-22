@@ -25,6 +25,9 @@ on:
       - "plugins/harness-core/tests/test_sanada_autobackup.py"
       - "plugins/harness-core/tests/test_temporal_anchor.py"
       - "plugins/harness-core/tests/test_stall_autocontinue_codex.py"
+      - "plugins/harness-core/tests/test_advisory_hooks_large_payload.py"
+      - "plugins/harness-rails/tests/test_vastai_followup_check.py"
+      - "plugins/harness-formation/hooks/formation_suggest.sh"
       - "plugins/harness-magi-codex/.codex-plugin/plugin.json"  # test_codex_cache_safe fixture
       - ".github/workflows/portability.yml"
   push:
@@ -97,3 +100,5 @@ jobs:
           python3 plugins/harness-core/tests/test_sanada_autobackup.py
           python3 plugins/harness-core/tests/test_temporal_anchor.py
           python3 plugins/harness-core/tests/test_stall_autocontinue_codex.py
+          python3 plugins/harness-core/tests/test_advisory_hooks_large_payload.py
+          python3 plugins/harness-rails/tests/test_vastai_followup_check.py
