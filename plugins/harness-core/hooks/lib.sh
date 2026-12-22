@@ -46,6 +46,10 @@ if ! command -v timeout >/dev/null 2>&1; then
         timeout() { h_timeout "$@"; }
     fi
 fi
+# A hooks-only copy (README manual install) has no portable.sh.
+if ! declare -F h_timeout >/dev/null && command -v timeout >/dev/null 2>&1; then
+    h_timeout() { timeout "$@"; }
+fi
 
 CLAUDE_HOME="$HOME/.claude"
 STATE_DIR="$CLAUDE_HOME/state"
