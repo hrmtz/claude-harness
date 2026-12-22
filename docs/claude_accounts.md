@@ -81,3 +81,66 @@ and in `formation status` as `[claude@acct-a]`. Only new launches read changes.
 arguments for a labelled Claude pick on stderr. For example, use
 `--cli claude --account acct-b` for `claude@acct-b`. An author specified as
 `--author claude@acct-a` excludes every Anthropic reviewer.
+
+## Use the same layout on every host
+
+When Formation runs workers on more than one host (for example with
+`formation spawn --host`), give every host the same layout so a label means
+the same login everywhere.
+
+| Item | Every host |
+|---|---|
+| Worker login | the default directory `~/.claude`, assigned the `worker` role |
+| Orchestrator login | `~/.claude-<label>`, created with `formation claude-account init <label> "$HOME/.claude-<label>" --role orchestrator` |
+| Accounts file | `~/.config/harness/claude_accounts.json` with the same labels and roles; only the home path differs |
+| Shared entries | linked from `~/.claude` by `init` (`projects/`, `settings.json`, `plugins/`, `hooks/`, `CLAUDE.md`, skills) |
+
+`init --role orchestrator` changes only the orchestrator role. Set
+`roles.worker` to the label of the default directory yourself, whether the key
+is missing or names another label. Then check both rows with
+`formation claude-account list`.
+
+`formation spawn --host` refuses `--account` with exit 2 on host 1, before any
+SSH connection, and host 1's roles never apply to the remote launch. The remote
+launcher neither sets nor clears `CLAUDE_CONFIG_DIR`, so the worker sees
+whatever the login shell ends up with: the tmux server's environment as
+modified by the login shell's startup files (zsh, or Bash when `/bin/zsh` is
+missing). For the worker to use host 2's default directory, the variable must
+end up unset or pointing at that directory. `tmux show-environment -g
+CLAUDE_CONFIG_DIR` shows only the tmux server's value (`unknown variable` when
+absent); also search the zsh and Bash startup files for the variable.
+
+On a host where people start Claude by hand, the shell's default decides
+which login those sessions use. Exporting `CLAUDE_CONFIG_DIR` to the
+orchestrator directory sends hand-started sessions there. Keep a command for
+the other login, such as `alias claude-worker='env -u CLAUDE_CONFIG_DIR claude'`.
+Do not export the variable to another directory on a host that receives remote
+workers.
+
+### Copying a login to another host
+
+`formation claude-account init` never logs in. Formation never reads
+`.credentials.json`: `list` and launches check only that it is a regular file
+and not a symlink, and a launch also refuses a `.claude.json` symlink.
+`sync-mcp` reads both `.claude.json` files and rewrites the target, changing only its `mcpServers` object.
+The owner either signs in with `/login` on each host or, if they allow it,
+copies the login.
+
+The following was observed with Claude Code 2.1 on hosts where the login is
+stored in `.credentials.json`, and is not checked by Formation. On macOS,
+Claude Code can keep the login in the Keychain instead. Formation then sees no
+`.credentials.json`: `list` shows `no` and a launch with that label exits 2, so
+a labelled account needs a login stored in the file.
+
+- Copying an account's `.credentials.json` and the `oauthAccount` object of
+  the matching `.claude.json` from a host where that login works was enough
+  for `CLAUDE_CONFIG_DIR=<dir> claude auth status` to report `"loggedIn": true`.
+  Copy without printing either file, keep the credentials file at mode 0600,
+  and back up the target first.
+- The copy shares one refresh token across hosts. If one host refreshes it,
+  the others may be signed out. Sign in again on the host that lost its login.
+
+`formation claude-account sync-mcp <label>` needs a user-scope `mcpServers`
+object in the default `~/.claude.json` and an existing `.claude.json` in the
+target directory, which `init` does not create. If the default file has no
+`mcpServers` object, the command refuses and there is nothing to sync.
