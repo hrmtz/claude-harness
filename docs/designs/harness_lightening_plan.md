@@ -1,7 +1,7 @@
 # Harness lightening plan
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
-Status: plan only, revision 3. Nothing here is implemented.
+Status: plan only, revision 4. Nothing here is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:
@@ -16,13 +16,21 @@ Claude; the cross-CLI overlay and the tests move with each removed hook; the
 per-tool-call stage is dropped because both of its items fail; and the Kimi
 chassis and `magi-battle` leave the deletion list.
 
+Revision 4 answers the third review of `e40ecb9` (verdict REVISE; no proposal
+left that removes a protective hook). Time is now judged by paired old/new
+runs, not by an absolute figure; stage 1 names the existing test that the
+migration inverts; the sync test gets its own fixture hook; the formation
+skill keeps a command index; and `experiments/` is not counted as a saving.
+
 ## 1. Summary
 
-On chichibu one successful Bash tool call starts 19 harness hooks. Their
-process time adds up to about 2.0–2.1 s, the session waits about 0.66 s for
-them (hooks of one event run in parallel), and they consume 566 process IDs.
-One hook, `bash_command_guard.sh`, takes 541–626 ms and runs `grep` 88 times,
-so it sets the wait almost alone.
+On chichibu one successful Bash tool call starts 19 harness hooks, which
+consume 566 process IDs. Those counts repeat exactly between runs. Time does
+not: with nothing changed, the summed process time of the 19 hooks measured
+1,529, 2,034, 2,104 and 2,777 ms in four runs at load 32–48, and the session
+waited 580–658 ms (hooks of one event run in parallel). One hook,
+`bash_command_guard.sh`, took between 386 and 1,027 ms and runs `grep` 88
+times, so it sets the wait almost alone.
 
 The plan, in order:
 
@@ -39,14 +47,15 @@ Merging hooks into one process is not planned (section 3, "Held").
 Recommended execution: stages 0 to 3, then measure load on chichibu again and
 decide the rest from that figure. Stage 4 is independent of runtime.
 
-Targets on chichibu, to be judged at a load comparable to the baseline. They
-are estimates until stage 0 fixes the method:
+Targets on chichibu. Counts are compared directly. Time is compared only as
+the difference between old and new code run alternately in the same period,
+because the unchanged baseline alone spans 1,529–2,777 ms:
 
 | Metric per Bash call | Baseline | Target |
 |---|---|---|
-| Summed hook process time | 2,034–2,104 ms | ≤ 1,600 ms |
-| Parallel wait | 658 ms | ≤ 350 ms |
 | Process IDs consumed | 566 | ≤ 380 |
+| `grep` calls in `bash_command_guard.sh` | 88 | ≤ 4 |
+| Summed process time and parallel wait | 1,529–2,777 ms; 580–658 ms | paired median difference below zero by more than the spread of the paired runs |
 | Global `CLAUDE.md` | 30,835 bytes | ≤ 20,000 bytes |
 
 ## 2. Baseline
@@ -82,11 +91,11 @@ permission rule and cannot express a state-file condition.
 | Quantity | chichibu (load 32–48) | yoichi |
 |---|---|---|
 | Hooks started | 19 | 19 |
-| Summed time | 2,034 / 2,104 ms (two runs) | 702 ms |
-| Parallel wait | 658 ms; 745 ms with the command prefix | not measured |
+| Summed time | 2,034 / 2,104 ms, then 2,777 / 1,529 ms at load 32–41 | 702 ms |
+| Parallel wait | 658 ms, then 580 ms; 745 / 643 ms with the command prefix | not measured |
 | Process IDs | 566; 588 with the command prefix | not measured |
 | Shim-counted commands | 309 (308 without a transcript) | 308 |
-| `bash_command_guard.sh` | 541 / 626 ms | 186 ms |
+| `bash_command_guard.sh` | 541 / 626 ms, then 1,027 / 386 ms | 186 ms |
 
 The command prefix is the `test … && grep -Fqx …` text that every live hook
 command carries; its `grep` is outside the shim count.
@@ -175,8 +184,10 @@ alone would leave old wiring or a changed guard on the other CLIs.
 
 ### Stage 0 — Fix the measurement and fill the gaps (no change)
 
-- Agree one measurement procedure and record the chichibu baseline per hook,
-  not only in total.
+- Agree one measurement procedure. For time it is paired: old and new code
+  run alternately in the same period, and the stage is judged on the
+  difference. An absolute time threshold is not used; the unchanged baseline
+  already falls below 1,600 ms in one run of four.
 - Count, from existing transcripts, how often each advisory hook injected text
   in the last 30 days.
 - For #218, apply the decision rule of issue comment 5099374721 as written
@@ -198,8 +209,22 @@ effect: after deleting 13 registrations the live file still had 51 commands and
 in a simulation left 26 commands, 13 of them duplicates, as did revert
 followed by sync.
 
-- Change: recognise the known generated forms of the harness's own commands,
-  migrate only those, and keep every other command as external.
+- Change: migrate a live command only when it can be proven to come from an
+  earlier manifest: the same event and exactly the command text that manifest
+  generated. The earlier manifest is given as a git revision on the first
+  migration; after that, sync records the event and command list it deployed
+  and uses that record. Commands of unknown origin, wrapped commands and
+  edited commands are kept, as now.
+- An existing test asserts the opposite and must change with the code:
+  `scripts/tests/test_cross_cli_canonical_root.py:480–487` removes a
+  declaration and then requires the command to remain and the drift check to
+  report 1. After the change it requires the command to be gone and drift 0.
+  The neighbouring assertions that unknown, wrapped and edited commands
+  survive stay as they are.
+- The same test file takes its sample hook from the real manifest
+  (`admission_reminder.sh`, lines 233, 263–264 and 384). Give it a fixture
+  hook of its own, so that unregistering a real hook later cannot break the
+  sync test.
 - `--dry-run` prints counts today. Make it print the command-level
   difference: each command added, removed, and kept as external. A wrongly
   removed external command is otherwise invisible.
@@ -248,11 +273,21 @@ What moves with each removal, in the same pull request:
 | `check_early_check_timer.sh` | Kimi, line 50 | — |
 
 Unregistering the two "Delete" hooks without the Kimi entry at line 55 turns
-`scripts/check_cross_cli_hooks.sh` from 0 to 1. A test in the right-hand
-column is removed or rewritten only when the hook file itself is deleted.
+`scripts/check_cross_cli_hooks.sh` from 0 to 1. With that entry removed, the
+reviewer ran the two deletions clean: overlay 14 checks, sync tests 3, agy 8,
+Codex manifest 9.
+
+Unregistering alone can break a test, not only deleting the file:
+`admission_reminder.sh` unregistered with its file kept fails
+`test_cross_cli_canonical_root.py` at lines 233, 263–264 and 384. Stage 1's
+fixture hook removes that coupling and must be merged first. When a hook file
+is deleted, its own tests go with it; besides the right-hand column these are
+`harness-core/tests/test_negative_claim_advisor.sh` and
+`harness-rails/tests/test_self_check_reminder.sh`.
 
 - Expected saving: none on a Bash call from the two certain deletions (both
-  are UserPromptSubmit hooks). If the owner also removes `long_task_advisor`
+  are UserPromptSubmit hooks); on a prompt, 22 shim-counted commands and 31
+  process IDs. If the owner also removes `long_task_advisor`
   and `self_check_reminder`: 2 hooks and 75–79 ms of summed time per Bash call
   on chichibu, no change in wait.
 - Checks:
@@ -279,9 +314,9 @@ Kept exactly as now: the scans of both `SCRUBBED` and `DEOBF`; refusal when
 `grep` exits with 2 or more; the separate scan of the raw input; the 3-second
 watchdog; the catalog order and every deny message.
 
-- Expected saving: most of the guard's 541–626 ms. Because the guard is the
-  slowest PreToolUse hook, this is the only stage that shortens the wait
-  materially (658 ms towards the next slowest hook). About 170 process IDs.
+- Expected saving: most of the guard's time (386–1,027 ms in the baseline
+  runs). Because the guard is the slowest PreToolUse hook, this is the only
+  stage that shortens the wait materially. About 170 process IDs.
 - Risk: this is the main credential guard.
 - Checks:
   1. `fp_corpus`, `pi_corpus`, `test_audit0803_guard_holes.py`,
@@ -304,7 +339,12 @@ watchdog; the catalog order and every deny message.
    corrected; the #163 method for any rule a hook already enforces.
 2. `formation` SKILL.md: keep the steps needed on every invocation; move
    per-CLI, cross-host and recovery sections to files in the same directory
-   that the skill names. Target ≤ 400 lines.
+   that the skill names. Target ≤ 400 lines. Two tests read the body, so it
+   keeps a short index that names `remote-check`, `remote-close`,
+   `remote-ingest`, `remote-register` and `spawn --host`, and `whoami` if the
+   CLI or recovery sections move. Moving lines 767–1032 out with only a link
+   left turns `test_docs_match_dispatch.py` from 0 to 1 and removes the
+   `spawn --host` string that `test_remote_spawn.sh:699` looks for.
 3. Repo `AGENTS.md`: remove text that restates `README.md`. Section 7 is
    kept. `scripts/check_agents_md_drift.py` exits 1 today because section 7
    differs from `plugins/harness-kimi/AGENTS.md.template`; this stage brings
@@ -319,7 +359,8 @@ that regenerates the pinned contract and proves exit 0.
 - Risk: a load-bearing rule is cut. The diff lists each removed sentence with
   the hook or memory entry that carries it.
 - Checks: byte counts; first-response prompt tokens of a fresh session;
-  `magi_protocol.py` still exits 0; `check_agents_md_drift.py` exits 0.
+  `magi_protocol.py` still exits 0; `check_agents_md_drift.py` exits 0;
+  `test_docs_match_dispatch.py` and `test_remote_spawn.sh` pass.
 - Rollback: restore the previous files.
 
 ### Stage 5 — Delete what nothing runs or imports
@@ -328,9 +369,9 @@ Each row is the owner's decision; the default is deletion.
 
 | Item | Size | What moves with it |
 |---|---|---|
-| `experiments/` | 33 files, 4,535 lines | nothing, provided no file outside the directory refers to it |
+| `experiments/` | 33 files, 4,535 lines | not deletable as it stands: `formation` SKILL.md links to three of its reports (lines 153–154 and 191). Either those reports stay or the links are replaced first; the lines are not counted as a saving until then |
 | Design documents for closed issues in `docs/designs/` | part of 11,053 lines | nothing, provided no test or script reads the file |
-| `plugins/harness-craft` (#91) | 4 skills, 376 lines | its entries in `.claude-plugin/marketplace.json` (lines 39–43) and `.agents/plugins/marketplace.json`; delete unless the pressure test is run |
+| `plugins/harness-craft` (#91) | 4 skills, 376 lines | its entry in `.claude-plugin/marketplace.json` (lines 39–43); `.agents/plugins/marketplace.json` has four plugins and does not list it; delete unless the pressure test is run |
 
 Not in this stage:
 
@@ -347,7 +388,8 @@ Not in this stage:
   `ultramagi/SKILL.md` refers to it at line 232. It stays until #128 is
   decided; removal then updates that reference and the contract.
 
-- Expected saving: 5,000–8,000 tracked lines, by the owner's choices.
+- Expected saving: 376 lines for `harness-craft` plus the design documents
+  the owner chooses; `experiments/` is excluded for now.
 - Checks: in an isolated copy with the deletion applied, every script under
   `plugins/*/scripts` imports, `magi_protocol.py` exits 0,
   `check_agents_md_drift.py` exits 0, both marketplace files parse and name
@@ -442,6 +484,7 @@ defect behind the nine issues marked Close.
 ## 5. Not verified
 
 - Deploy and restore on the real CLIs; the review tested in isolation only.
+- How the previous manifest is best identified on the first migration.
 - The reduction each stage achieves; all savings are estimates.
 - How often each advisory hint was followed.
 - What the scrubber's `hooks.log` lines record.
@@ -454,18 +497,16 @@ and needs its own issue.
 
 ## 6. Review findings and changes
 
-The table for the first review (`f5b1e1d`, BLOCK, nine findings) is in this
-file at `93d47f6`; every change it lists still holds except the per-tool-call
-stage, which revision 3 drops.
+The tables for the first review (`f5b1e1d`, BLOCK) and the second (`93d47f6`,
+REVISE) are in this file at `93d47f6` and `e40ecb9`. Their changes still hold,
+except that revision 3 dropped the per-tool-call stage.
 
-Second review (`93d47f6`, REVISE).
+Third review (`e40ecb9`, REVISE).
 
 | # | Finding | Change |
 |---|---|---|
-| 1 HIGH | overlay and tests break when advisory hooks go; "unknown" is not grounds to delete | stage 2 table of overlay lines and tests per hook; `check_cross_cli_hooks.sh` exit 0 is check 1; the conditional group became "owner decides" |
-| 2 HIGH | sync and its dry-run cover Claude only | per-CLI deploy and rollback rule in section 3; command-level dry-run difference and per-CLI wiring comparison in stage 1 (checks 4 and 5); "26 commands, 13 duplicates" corrected |
-| 3 HIGH | a `gh pr` text test loses receipts | item dropped, with the three failing inputs recorded |
-| 4 HIGH | drift check, Kimi template, pinned files, marketplace | stage 4 keeps section 7 and aligns the template; Kimi and `magi-battle` leave stage 5; `harness-craft` moves with both marketplace files |
-| 5 MED | the guard writes a lock file for unlatched sessions | item dropped and its saving removed from the targets |
-| 6 MED | per-hook figures; dispatcher `dirname` count | 75–79 ms for the two Bash advisors; 17 hooks, shim count 291, 34 of 58 `dirname` |
-| 7 MED | #218 closing rule | stage 0 and the verdict table cite the rule of comment 5099374721 |
+| 1 HIGH | an existing sync test requires the old command to stay | stage 1 migrates only exact matches proven from an earlier manifest and names the test lines that invert; unknown, wrapped and edited commands stay kept |
+| 2 HIGH | unregistering alone breaks the sync test; two tests missing from the table | fixture hook for the sync test in stage 1; stage 2 corrected and the two tests added |
+| 3 MED | formation skill split breaks two tests | command index kept in the body; both tests are acceptance checks of stage 4 |
+| 4 MED | unchanged baseline spans 1,529–2,777 ms | absolute time targets removed; paired old/new runs; counts as targets; 22 commands and 31 process IDs for the certain deletions |
+| 5 LOW | `harness-craft` is in one marketplace file; `experiments/` is referenced | corrected; `experiments/` not counted |
