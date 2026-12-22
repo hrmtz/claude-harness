@@ -21,7 +21,7 @@ differ from the checkout. It never reinstalls them. Run the check directly:
 python3 scripts/check_agy_plugin_drift.py
 ```
 
-For a tmux worker, see the [Formation CLI guide](../plugins/harness-formation/skills/formation/SKILL.md#choosing-the-cli-subscription-quotas-are-the-constraint).
+For a tmux worker, see the [Formation CLI guide](../plugins/harness-formation/skills/formation/cli.md#choosing-the-cli-subscription-quotas-are-the-constraint).
 `formation spawn --cli agy` defaults to Gemini and skips tool approval prompts.
 
 ## Verify

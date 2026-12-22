@@ -1,0 +1,274 @@
+# formation — cross-host workers and remote intervention
+
+Read with [SKILL.md](SKILL.md). Host 1 owns the registry and mailbox; these
+sections cover `formation spawn --host`, `formation remote-register`,
+`formation remote-ingest`, `formation remote-close` and `formation remote-check`.
+
+### Spawn a worker on host 2
+
+From a named parent pane on host 1, run
+`formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>`.
+Host 1 owns the registry and mailbox. The parent needs a verified locked or
+legacy pane identity and the canonical mailbox, request and review stores.
+The id is required, starts with a letter or digit and contains at most 64 ASCII letters,
+digits, hyphens or underscores. Closed ids stay reserved.
+
+Both remote spawn and manual registration refuse an id with an open ASK,
+an open review in any role (requester, manager or reviewer), a live mailbox
+relay (starting or ready), or children in the local or active remote registry.
+Resolve the old work first. Keep the mailbox at `$FORMATION_HOME/mailbox/log.jsonl`,
+requests at `$FORMATION_HOME/requests/events.jsonl` and reviews at
+`$FORMATION_HOME/reviews/events.jsonl`. Overriding these stores with other
+paths gives exit 8. Registration and the final spawn check allow up to ten
+seconds per lock wait and 30 seconds of lock waits in total. SSH time is separate.
+
+#### Prepare host 2
+
+Follow the [macOS setup and owner checklist](../../docs/remote-macos.md)
+before the first spawn. Host 1 needs non-interactive SSH to run the helper
+on host 2. Give the return path a separate SSH alias and a dedicated key
+restricted on host 1 to `formation remote-ingest`. Use that alias for
+`back`. Test the two scripts with `/bin/bash tests/test_remote_portable.sh`
+from the Formation plugin directory. It uses a private tmux server and fake SSH.
+
+On host 1, put one entry per label in
+`$FORMATION_HOME/formation/remote_hosts.json`. Replace the
+placeholders with SSH destinations and absolute paths. Keep secrets out of
+this file.
+
+```json
+{
+  "<label>": {
+    "ssh": "<destination for host 2>",
+    "back": "<destination for host 1>",
+    "helper": "/absolute/path/to/formation-remote-pane.sh",
+    "client": "/absolute/path/to/formation-remote.sh",
+    "tmux": "/absolute/path/to/tmux",
+    "ingest": "/absolute/path/to/formation",
+    "cwd": "/absolute/path/to/work"
+  }
+}
+```
+
+`ingest` is host 1's executable. The other paths are on host 2. Only `cwd`
+is optional. Labels match `[a-z0-9][a-z0-9-]{0,62}`. SSH destinations start
+with an ASCII letter or digit and can also contain `._@-` (253 characters
+maximum). Paths start with `/` and use ASCII letters, digits and `._/@+-`
+(1024 characters maximum).
+
+On host 2, place both scripts from `bin/` at the configured paths and make
+the client executable. Use Bash 3.2 or later, stock Perl and tmux >= 3.2 at
+an absolute path. Start the tmux server from a GUI session so the CLI can
+access its login credentials. Log in to the CLI, pre-trust the working
+directory and verify the CLI is on the login shell's PATH before spawning.
+The launcher uses `/bin/zsh -l`, falling back to `/bin/bash -l`. It keeps the
+login PATH and resets zsh options before running the CLI so arguments such
+as `--model '=sh'` reach the CLI literally.
+
+The helper copies the checked briefing (1–262144 bytes, no NUL) and opens
+a waiting pane in `formation-<id>`. Host 1 registers it before releasing the
+launcher. No prompt keystrokes are sent. Both CLIs default to permission
+bypass. Claude accepts `--sandbox` for normal approvals. Codex runs with
+`--no-daemon` and refuses `--sandbox`. Use `--model` for either and `--effort`
+for Codex. Remote workers have no memory limit. `--memory-mib`,
+`--compact-window`, `--split`, `--orchestrator`, `--exclusive-input` and
+`--task` are refused.
+
+Host 2 stores one mode-0600 token under `~/.formation-remote/s/<uuid>/`
+and the briefing under `~/.formation-remote/b/`. A nonempty
+`FORMATION_REMOTE_DIR` puts `formation-remote.sh` in proof mode. It ignores
+`FORMATION_REMOTE_TOKEN` and verifies process ancestry, process sessions,
+the pane's locked id and spawn UUID, the tmux server pid and the matching
+claim before reading the token. Proof failure exits 8 before SSH. In the
+worker pane, use `"$FORMATION_REMOTE_CLIENT" report "<text>"` or
+`"$FORMATION_REMOTE_CLIENT" done "<summary>"`. Each attempt streams the
+same frame through a pipe.
+
+#### Read mail and ask the parent
+
+Run the configured client inside the spawned pane on host 2. Both commands
+require proof mode. A manual client exits 2 before sending a frame.
+
+```bash
+"$FORMATION_REMOTE_CLIENT" inbox
+"$FORMATION_REMOTE_CLIENT" ask "<question>"
+```
+
+Run `inbox` after each report and while waiting. One call prints one page
+of up to 50 rows, normally at most 32 KiB. A first body over 24 KiB is
+truncated with its original byte count and sequence number. Run `inbox`
+again on `(more unread: run inbox again)`. `(empty)` means no new mail.
+The cursor lives on host 2 under `s/<uuid>/cursor` and advances only after
+successful output. An ambiguous read exits 75 and is safe to retry. A failed
+write or concurrent read can show a row twice.
+
+`ask` accepts a UTF-8 question of 1–65536 bytes and prints the request id.
+Credential-like questions are refused with exit 3. Wait for an `[ACK …]` or
+`[RESOLVE …]` row with that id. Automatic retries keep the same id and repair
+a missing ASK row even if the parent already answered. A new invocation creates
+a new request. If a send exits 4 or 75, follow the delivery guidance below
+and avoid resending.
+Host 2 has no badge, `msg`, `inbox --follow`, `inbox --count`, `ask --next-state`
+or remote status.
+
+On host 1 use `formation msg <id> "<text>"`, `formation ack <request-id>` or
+`formation resolve <request-id> "<summary>"`. Successful delivery to a remote
+id exits 0 with `signal=unavailable`. The row stays in the mailbox for the
+worker to pull. No pane gets keystrokes or a local badge. `msg --inject`
+exits 2 before writing. Only active spawned registrations with an integer
+`mail_floor` support `msg`, `inbox` and `ask`. Manual and older registrations
+retain `report` and `done`. A closed id refuses `msg`. The recorded parent
+can still close an ASK for a closed or manual registration.
+
+Workers see only their own id's rows appended after registration. If a send
+to the old local holder is already in progress during reap and reuse, its
+append can land after registration and reach the new holder. Let outstanding
+sends finish before reusing an id.
+
+#### Remote worker heartbeat
+
+On host 1, `formation status` lists active remote workers with their host
+label and `heartbeat=pending`, `ok` or `stale`. A new spawn starts pending.
+It becomes stale if host 1 receives no heartbeat within three intervals
+of registration or the last accepted heartbeat. The next new heartbeat
+restores `ok`. Older and manual registrations show `heartbeat=unmonitored`.
+Local workers keep their existing status lines.
+
+Set `FORMATION_REMOTE_HEARTBEAT_INTERVAL_S` on host 1 when running
+`formation spawn --host` (1–99999 seconds, default 30). To override the
+three-interval threshold for a status check, set
+`FORMATION_REMOTE_HEARTBEAT_STALE_S` on host 1 when running
+`formation status` (1–999999 seconds). Use whole seconds without leading
+zeros. An invalid interval prevents spawn. An invalid threshold prints a
+warning and uses the default.
+
+Update the client on host 2 before spawning workers. An older client cannot
+send heartbeats, so the worker will appear stale even while mail works.
+The launcher on host 2 starts a background loop alongside the CLI. Each
+tick proves the pane again and uses the same SSH transport and token check
+as reports. Host 1 keeps only the latest tick number and local receipt time
+in `$FORMATION_HOME/formation/remote-heartbeat.<spawn UUID>`. Repeated or
+older ticks leave that time unchanged. Heartbeats write no mailbox rows
+and send no badges. A stale reading can indicate a network outage or CLI
+exit. It does not stop the worker, block mail or close the registration.
+`remote-close` deletes the heartbeat files of every spawn that is no longer
+active. A tick admitted before the close can still write its file after it.
+The next `remote-close` deletes that file.
+If the CLI exits while the loop on host 2 sleeps, the loop ends within a
+second. If a tick is being sent, it ends when that send finishes or hits
+the `FORMATION_REMOTE_WATCHDOG_S` limit.
+A heartbeat waits at most one second for `registry.lock`. On contention,
+host 1 refuses it with `refused=75 reason=busy`. This is not an identity
+failure. The client retries, and the next tick tries again.
+
+#### Spawn timeouts and cleanup
+
+`FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
+seconds, default 20). Launch gets 15 additional seconds. Host 1 sets the
+helper's lock wait to the configured timeout minus three seconds, clamped
+to 1–20 seconds. Each tmux call in the helper has a five-second limit.
+A launcher still waiting for a command after 120 seconds removes its token
+before opening a login shell.
+
+Exit 0 confirms registration and survival for three seconds after the
+launcher signaled startup. Check the parent inbox for the worker's ACK.
+Exit 75 means the outcome is unknown, including when the login shell took
+more than ten seconds to signal startup. Check the worker before retrying.
+
+Failures after the open attempt include `spawn=<uuid>`. For a registered
+worker, `formation remote-close <id>` closes the row and attempts to remove
+only that spawn's pane and files. If that command prints
+`host_cleanup=pending`, rerun it after connectivity returns. If spawn reports
+`host_cleanup=pending spawn=<uuid>` without a close command and registration
+is unconfirmed, inspect the claim and pane on host 2 using that UUID.
+`remote-close` needs a matching row on host 1. There is no automatic sweep.
+
+### Manual registration and reporting from host 2
+
+Host 1 owns the only mailbox. From a named parent pane on host 1, run
+`formation remote-register <id> --host <label> --pane %N --cli <cli>` with
+the worker's pane number on host 2. The parent needs a proven pane with a
+locked or legacy Formation identity and the canonical stores above. Use a unique
+worker id and a lowercase label of 1–63 letters, digits or hyphens starting
+with a letter or digit. Local ids, live pane identities, `pane-N`, `unknown`,
+`formation-relay` and `mail-nudge` are reserved.
+Registration prints the id and a path under `$FORMATION_HOME/remote-tokens/`.
+The file has mode 0600. The remote registry stores only the token hash.
+
+Transfer the bearer token privately to the worker's environment as
+`FORMATION_REMOTE_TOKEN`. Remove the staging file after transfer. Keep the
+token out of commands, prompts, reports and logs. Anyone with it can claim
+that registration. The pane number is checked against the registration but
+does not prove which pane sent the frame. Use the same restricted SSH
+alias as the spawned client. An unrestricted login key also grants shell access.
+
+For manual registration leave `FORMATION_REMOTE_DIR` unset. On host 2, set
+`FORMATION_REMOTE_TARGET` to the SSH destination for host 1
+and `FORMATION_REMOTE_INGEST_CMD` to the absolute path of its `formation`
+executable. Set `FORMATION_SELF` and `FORMATION_HOST_LABEL` to the registered
+id and label. Run these commands in the registered `TMUX_PANE`.
+
+```bash
+bin/formation-remote.sh report "<text>"
+bin/formation-remote.sh done "<summary>"
+```
+
+The client calls `formation remote-ingest` over SSH with one framed UTF-8
+message on stdin (1–65536 bytes, no NUL). On host 1, sshd runs the receiver
+outside tmux. A direct call from a local pane is refused with exit 8 even
+with `TMUX` unset and a valid registration (#400).
+
+The manual client deletes its private 0600 frame on exit. Both modes retry the same
+`msg_id` up to three attempts, each bounded
+by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
+whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).
+`FORMATION_REMOTE_SSH` selects a substitute transport for tests.
+The ingest signals the parent through host 1's default tmux server, so a
+parent on a custom `-L` or `-S` socket gets `signal=unavailable` and must
+pull with `formation inbox`.
+
+- Exit 0 or 4 means the row is in the mailbox. Exit 4 means signaling failed.
+  `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
+- A first-attempt refusal returns 2 for invalid input or a message conflict,
+  3 for credential-like text, or 8 for a local pane or a registration mismatch.
+  Host 1 uses 75 with `reason=busy` only for heartbeat lock contention.
+- Exit 75 means the outcome is unknown, including a refusal after a lost
+  reply. Do not resend. The parent can check `formation inbox` and match
+  `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.
+  Retention keeps these rows for at least 24 hours.
+
+Only the registered parent can run `formation remote-close <id>` on host 1.
+The id stays reserved. Frames already admitted can still finish. Manually
+registered workers can send reports and completion messages only.
+
+### Codex remote control and prompt injection
+
+For Codex, Kimi, Grok or agy, use `formation msg <worker_id> "..."` or attach to the tmux
+pane. `formation msg` is mailbox-first: it appends the durable body and lets the
+relay set a non-destructive badge with zero keystrokes into the prompt. An idle
+agent is not proof that its draft is empty. **Never hand-roll a raw
+`tmux send-keys -l "<text>" && tmux send-keys Enter` to nudge a peer pane.**
+`tmux capture-pane` exposes rendered output, not the editor buffer. Prompt text
+may be a draft, a last-input ghost, or a chassis-generated auto-suggestion;
+therefore prompt state from a capture is **UNKNOWN**. Do not label a pane
+"un-submitted" or "stuck", and do not send `Enter`, `C-u`, or a character
+probe, based on that appearance. `C-u` can destroy a real draft and still
+cannot distinguish a ghost from an auto-suggestion. Mailbox cursors, ASK
+state, process liveness, and pane-hash change are structural activity signals,
+not evidence that the prompt buffer is empty.
+Only a worker spawned with `formation spawn --exclusive-input` may use
+`formation msg --inject <worker_id> <body>` or
+`mailbox-send <pane> <body> --inject`; even then the output remains
+`receipt unconfirmed`, and only a short
+pull nudge is injected through `tmux_send_submit` (copy-mode cancel → bracketed
+paste → Enter, settle ~0.4s, Enter). Current Codex
+may expose experimental `codex remote-control` commands for
+an app-server daemon, but they do not attach to the already-running interactive
+TUI that Formation spawned. Check the installed CLI without starting a daemon:
+
+```bash
+formation remote-check
+```
+
+Do not advertise Codex remote pairing as a Formation worker path until Codex
+publishes a supported way to target an existing TUI session.

@@ -1,21 +1,11 @@
 # Agent harness — behavioral rails（Kimi / Codex / local models 共通）
 
-> Kimi Code CLI >= 0.28 には native hook API がある (PreToolUse/PostToolUse/
-> UserPromptSubmit/Stop 等。`~/.kimi-code/config.toml` の `[[hooks]]` で設定、
-> exit code 2 でブロック可)。`install-kimi-hooks.sh` が
-> `plugins/cross_cli_hooks.json` から `~/.kimi-code/config.toml` の `[[hooks]]`
-> に配線する (gh #54)。
-> ただし Kimi hook は fail-open (hook の error/timeout は allow 扱い) であり、
-> 唯一の防御線にはできない。本 AGENTS.md はその behavioral/instruction 補完層。
-> 構造的補強の現状 (gh #54 時点):
-> - §2/§3 (SOPS 2-command 原則・credential pre-flight) は PreToolUse hook
->   (`bash_command_guard.sh`、`~/.kimi-code/config.toml` の harness-kimi ブロック)
->   で構造強制済み。`sops -d`・credential file 直接 read・`env | grep`・Bearer
->   直書き等は stdout の deny JSON でブロックされる (fail-open のため behavioral 層は維持)。
-> - 構造的後詰めとして、別途 `kimi_session_scrub` が
->   `~/.kimi-code/sessions/*/session_*/agents/main/wire.jsonl` を定期的に (毎分 cron)
->   スキャンし、既知の credential 値を自動 redact する。さらに SessionEnd hook
->   (`session_end_scrub.sh`) でセッション終了時にも即時起動される。
+> Kimi Code CLI >= 0.28 の native hook API へ `install-kimi-hooks.sh` が
+> `plugins/cross_cli_hooks.json` を配線する (gh #54)。Kimi hook は fail-open
+> (hook の error/timeout は allow 扱い) であり、唯一の防御線にできない。本 AGENTS.md
+> はその behavioral/instruction 補完層。§2/§3 は `bash_command_guard.sh` が構造強制
+> するが、fail-open のため behavioral 層を維持する。配線先と session-log scrubber の
+> 詳細は claude-harness `README.md` (harness-kimi) 参照。
 
 ## 1. 真田志郎メソッド（事前備え）
 
@@ -152,4 +142,4 @@ canonical: `plugins/harness-formation/agents/pane-messaging-rail.md`
 canonical: `~/.claude/skills/genshijin/SKILL.md`（Claude worker は `/genshijin 通常` を起動、
 Kimi/Codex は本節の rules を直接適用）
 
-<!-- harness-agents-template: rev=2026-07-28.issue-231 -->
+<!-- harness-agents-template: rev=2026-12-23.lightening-s4 -->

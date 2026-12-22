@@ -118,6 +118,6 @@ formation inbox
 
 1. 親の `formation inbox` に受領報告と ASK が 1 件ずつ届いたら、表示された ID で `formation ack <request-id>` を実行します。
 2. `formation inbox` で DONE を確認したら、同じ親から `formation remote-close mac-check-01` を実行します。閉じた ID は再利用できません。
-3. 送信の終了コード 4 は記録済み、75 は結果不明です。再送せず親の inbox を調べます。spawn の結果が不明な場合は [復旧手順](../skills/formation/SKILL.md#spawn-timeouts-and-cleanup) に従ってください。
+3. 送信の終了コード 4 は記録済み、75 は結果不明です。再送せず親の inbox を調べます。spawn の結果が不明な場合は [復旧手順](../skills/formation/remote.md#spawn-timeouts-and-cleanup) に従ってください。
 
 切り戻す場合は、先に対象の worker を閉じます。`host_cleanup=pending` は接続回復後に同じ close を再実行します。その後、追加したホスト設定、復路用の鍵の行、SSH の別名だけを取り除きます。

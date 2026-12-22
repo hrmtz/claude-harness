@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the lease_state function printed in SKILL.md (#288): a monitor must
+# Runs the lease_state function printed in skills/formation/patterns.md (#288): a monitor must
 # decide from exact-ID mailbox rows, not from a worker's last report string.
 set -Eeuo pipefail
 trap 'echo "FAIL: test_lease_state_runbook line $LINENO" >&2' ERR
@@ -9,7 +9,7 @@ trap 'rm -r "$FIXTURE"' EXIT
 export FORMATION_HOME="$FIXTURE/home"
 unset FORMATION_MAILBOX FORMATION_SESSION_ID MAILBOX_IDENTITY_NOTE
 
-sed -n '/<!-- lease-state:begin/,/<!-- lease-state:end/p' "$HERE/../skills/formation/SKILL.md" |
+sed -n '/<!-- lease-state:begin/,/<!-- lease-state:end/p' "$HERE/../skills/formation/patterns.md" |
   sed '/^<!--/d; /^```/d' >"$FIXTURE/runbook.sh"
 grep -q '^lease_state() {' "$FIXTURE/runbook.sh"
 source "$FIXTURE/runbook.sh"

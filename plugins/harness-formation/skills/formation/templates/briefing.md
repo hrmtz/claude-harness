@@ -11,7 +11,7 @@
 - **Task size** — {{small / medium / large}}. For local Claude, Codex, Grok and
   agy workers, the lead can try `--compact-window` with `200000` (small),
   `250000` (medium) or `400000` (large). Omit the flag unless the expected
-  peak fits with headroom. See “Choosing a compact window” in Formation’s `SKILL.md`.
+  peak fits with headroom. See “Choosing a compact window” in Formation’s `cli.md`.
 - **Design workers only** — {{design doc or N/A}}. At plateau, open or update
   the Epic from the design's slices if required. Send the lead the Epic number
   (or the local path if unnumbered) via `formation done` and stop before
@@ -112,7 +112,7 @@ discipline. Override only with a written reason below.
 - Write only under `~/.claude/projects/<project>/memory/formation/<self_id>/`.
   Touching the parent's root-level `feedback_*.md` / `project_*.md` /
   `reference_*.md` is forbidden.
-- Filenames follow the worker memory convention (see SKILL.md "Memory
+- Filenames follow the worker memory convention (see patterns.md "Memory
   namespace"): `briefing_received.md`, `<name>_strategy.md`,
   `spec_evolution_<period>.md`, `<topic>_habit.md`, `gotcha_<short>.md`.
 - Generic learnings worth keeping go into your `formation done` summary; the
