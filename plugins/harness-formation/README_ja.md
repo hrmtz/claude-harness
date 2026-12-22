@@ -15,7 +15,7 @@ tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen
 ## 中身
 
 - `bin/formation` ── worker lifecycle / mailbox / durable request を束ねる CLI:
-  `spawn | msg | status | inbox | reap | report | done | ask | ack | resolve | remote-check`
+  `spawn | msg | status | inbox | reap | report | done | ask | ack | resolve | ack-done | remote-check`
 - `bin/formation-mail-nudge` ── 無視された badge 用の任意 one-shot / watcher。自動起動しない
 - `bin/formation-stall-watch` ── mailbox 沈黙と pane 安定性を組み合わせた structural stall observer
 - `bin/install-formation-mail-nudge-service` ── 任意 watcher の明示的 systemd user service install / uninstall
@@ -243,6 +243,8 @@ formation done "PR #42 出した、tests green"
 `formation ask` は `WAITING_PARENT` を durable に保持する。後続の report
 では消えず、parent は `formation ack <request-id> [summary]` または
 `formation resolve <request-id> <summary>` を実行する。
+`formation done` は inbox で読んでも消えず、parent が
+`formation ack-done <done-id>` を実行するまで `status` と `inbox` に残る。
 spawn は semantic parent identity と parent pane route を分離して worker
 へ渡す。`report` / `done` / `ask` と、返送する `ack` / `resolve` はすべて
 append を先に確定し、同じ zero-keystroke の relay-or-direct signal policy

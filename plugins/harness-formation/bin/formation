@@ -717,6 +717,8 @@ Parent (lead) commands:
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
+  formation ack-done <done_id>...         Close a worker's DONE after acting on it. Reading
+                                          the inbox does not; status and inbox list open ids
   formation requests-compact [--dry-run]  Keep only the latest event of every ASK, open or
                                           closed; archives the full log first
   formation pick-reviewer [--author claude|claude@<label>|codex|kimi|grok|agy] [--count N] [--json]
@@ -2735,6 +2737,17 @@ ensure_request_mailbox_message() {
   ) 203>"$notify_lock"
 }
 
+# Unacknowledged DONEs, newest first (#274). Metadata only: the body is worker
+# text and stays in the enveloped mailbox row.
+render_unacked_done() {
+  request_unacked_done "${1:-}" | jq -sr '
+    def ch: tostring | gsub("[\\x{00}-\\x{1f}\\x{7f}]"; "") | .[0:128];
+    (reverse | .[0:10][]
+      | "!! DONE_UNACKED id=\(.request_id|ch) worker=\(.worker_id|ch) parent=\(.parent_id|ch) since=\(.created_at|ch)"),
+    (if length > 10 then "!! DONE_UNACKED \(length - 10) older not shown" else empty end)
+  '
+}
+
 # Classify every registry line against the live tmux server. One output line
 # per registry line: <class>|<id>|<pane>|<lock on that pane>
 #   ok                 the pane exists and its lock is the row's id
@@ -2879,9 +2892,13 @@ cmd_status() {
   if [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]]; then
     remote="$(remote_status)" || remote='!! remote status unavailable'
   fi
+  # Not tied to a registry row: a DONE outlives its worker's pane and row.
+  render_unacked_done || echo '!! DONE state unavailable'
   if [[ ! -s "$REGISTRY" && -z "$remote" ]]; then
     echo "(no workers)"; return
   fi
+  local gone
+  gone="$(registry_classify 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
   while IFS= read -r row; do
     local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
     local relay parent_id parent_pane parent_route approval sid
@@ -2947,6 +2964,7 @@ cmd_status() {
       last="$(tmux capture-pane -p -t "$pane" 2>/dev/null | sed '/^$/d' | tail -n1 || true)"
     fi
     last="${last:-(pane closed)}"
+    if grep -Fqx -- "$id|$pane" <<<"$gone"; then last="[PANE CLOSED] $last"; fi
     printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s %s\n' \
       "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
   done < "$REGISTRY"
@@ -3068,10 +3086,30 @@ cmd_inbox() {
     f_pending="$(mailbox_read "$f_self" "$f_pane_alias" 2>/dev/null |
       grep -c . || true)"
     [[ "$f_pending" =~ ^[0-9]+$ ]] || f_pending=0
-    if [[ "$f_pending" -gt 0 ]]; then
-      printf '📬 mailbox pending=%s at follow start — pull with formation inbox\n' \
-        "$f_pending"
+    # One line, because each line wakes the parent once.
+    local f_done
+    f_done="$(request_unacked_done "$f_self" 2>/dev/null | grep -c . || true)"
+    [[ "$f_done" =~ ^[0-9]+$ ]] || f_done=0
+    if [[ "$f_pending" -gt 0 || "$f_done" -gt 0 ]]; then
+      printf '📬 mailbox pending=%s at follow start, unacked DONE=%s — pull with formation inbox\n' \
+        "$f_pending" "$f_done"
     fi
+    # A worker that dies sends nothing, so mail alone cannot show it (#273).
+    # Reap removes the row; a row whose pane is gone is an unreaped worker.
+    local f_gone=" " f_pane_next=0
+    follow_panes() {
+      (( SECONDS >= f_pane_next )) || return 0
+      f_pane_next=$((SECONDS + 30))
+      local class id pane rest names=""
+      while IFS='|' read -r class id pane rest; do
+        [[ "$class" == stale_dead_pane && "$f_gone" != *" $id@$pane "* ]] || continue
+        registry_get "$id" | jq -e --arg self "$f_self" '.parent_id == $self' >/dev/null || continue
+        f_gone+="$id@$pane "
+        names+="${names:+,}${id//[^A-Za-z0-9._-]/?}"
+      done < <(registry_classify 2>/dev/null)
+      [[ -z "$names" ]] ||
+        printf '📬 worker pane closed without reap: %s — check formation status\n' "${names:0:300}"
+    }
     echo "follow: watching to=$f_self${f_pane_alias:+,$f_pane_alias} baseline seq=$f_last interval=${f_interval}s (metadata only; cursor/badge untouched)" >&2
 
     local f_use_inotify=0
@@ -3088,6 +3126,7 @@ cmd_inbox() {
         sleep "$f_interval"
       fi
       follow_scan || true
+      follow_panes || true
     done
     return 0
   fi
@@ -3126,7 +3165,7 @@ cmd_inbox() {
   local pane_id pane_alias=""
   pane_id="$(mailbox_resolve_caller_pane || true)"
   [[ -n "$pane_id" ]] && pane_alias="pane-${pane_id#%}"
-  local unread read_through unresolved
+  local unread read_through unresolved unacked done_row done_lost=0
   unresolved="$(request_unresolved "" "$self" || true)"
   if [[ "$history" == "1" ]]; then
     unread="$(jq -Rrc --arg self "$self" --arg pane "$pane_alias" '
@@ -3135,7 +3174,13 @@ cmd_inbox() {
     ' "$MAILBOX_LOG" 2>/dev/null | tail -n 50 || true)"
   else
     unread="$(mailbox_read "$self" "$pane_alias")"
+    # Normally a no-op: the sender already opened these. It repairs a sender
+    # that could not write the request log, so no DONE is read without a record.
+    while IFS= read -r done_row; do
+      request_open_done "$done_row" || done_lost=1
+    done < <([[ -z "$unread" ]] || jq -c 'select(.kind? == "done")' <<<"$unread")
   fi
+  unacked="$(render_unacked_done "$self")" || unacked='!! DONE state unavailable'
   if [[ -n "$unresolved" ]]; then
     echo "== UNRESOLVED ASK (semantic state; use formation ack/resolve) =="
     printf '%s\n' "$unresolved" | jq -r '
@@ -3147,12 +3192,16 @@ cmd_inbox() {
       + "  +-- END UNTRUSTED ASK DATA --"
     '
   fi
+  if [[ -n "$unacked" ]]; then
+    echo "== UNACKED DONE (reading is not acknowledging; use formation ack-done <id>) =="
+    printf '%s\n' "$unacked"
+  fi
   if [[ -z "$unread" ]]; then
     local cursor=0
     [[ -f "$MAILBOX_CURSOR_DIR/$self.txt" ]] && cursor="$(cat "$MAILBOX_CURSOR_DIR/$self.txt" 2>/dev/null || echo 0)"
     [[ "$cursor" =~ ^[0-9]+$ ]] || cursor=0
     [[ "$history" == "1" ]] || clear_mailbox_badge_through "$cursor" "$self" "$pane_alias" "$pane_id"
-    [[ -n "$unresolved" ]] || echo "(empty)"
+    [[ -n "$unresolved$unacked" ]] || echo "(empty)"
     return
   fi
   # Bind the cursor advance to the exact snapshot rendered below. A message
@@ -3160,6 +3209,10 @@ cmd_inbox() {
   read_through="$(printf '%s\n' "$unread" | jq -s 'map(.seq) | max // 0')"
   [[ "$history" == "1" ]] && echo "== MAILBOX HISTORY (last 50 addressed rows) =="
   echo "$unread" | jq -r "$MAILBOX_RENDER_JQ"
+  if [[ "$done_lost" == 1 ]]; then
+    echo "formation: inbox left unread: a DONE could not be recorded in $FORMATION_REQUEST_LOG. Run formation inbox again." >&2
+    return 1
+  fi
   if [[ "$history" != "1" ]]; then
     mailbox_mark_read "$self" "$read_through" "$pane_alias"
     clear_mailbox_badge_through "$read_through" "$self" "$pane_alias" "$pane_id"
@@ -3226,6 +3279,15 @@ cmd_reap() {
   fi
   registry_remove "$worker_id"
   rm -f "$MAILBOX_CURSOR_DIR/$worker_id.txt"
+  # A parent that reaps its worker has finished with it. Anyone else's reap, or
+  # an earlier session under the same name, leaves the DONE pending.
+  local self done_id
+  self="$(self_id)"
+  while IFS= read -r done_id; do
+    request_transition "$done_id" ack-done "$self" "reaped by parent" >/dev/null &&
+      echo "acked $done_id (reaped by parent)"
+  done < <(request_unacked_done "$self" "$worker_id" |
+    jq -r --arg sid "$(jq -r '.session_id // ""' <<<"$row")" 'select(.session_id == $sid) | .request_id')
   echo "reaped $worker_id"
 }
 
@@ -3267,7 +3329,12 @@ cmd_done() {
   local to="$FORMATION_PARENT"
   local msg="[DONE] $text"
   local seq signal_rc=0
-  seq="$(mailbox_append "$from" "$to" "$msg")"
+  seq="$(mailbox_append "$from" "$to" "$msg" "" 0 "" "done")"
+  # Before the signal, so a parent it wakes already sees the DONE as pending.
+  # A failure must not fail the send, since a resend would duplicate the row.
+  # The parent's inbox opens it instead, before moving its cursor.
+  request_open_done "$(mailbox_done_row "$seq" "$from")" ||
+    echo "warn: DONE seq=$seq is durable; its pending state will be recorded when the parent reads it. Do not resend" >&2
   mailbox_signal_durable_row "$to" "${FORMATION_PARENT_PANE:-}" "$seq" "$from" \
     "$FORMATION_DIR" >&2 || signal_rc=$?
   update_own_status "✅ $text"
@@ -3318,6 +3385,10 @@ cmd_request_transition() {
   local request_id="$1" actor current parent worker result
   local persisted_action persisted_summary state marker body notify_result
   local notified notify_seq row pane transitioned signal_rc=0 nudge_rc=0
+  if [[ "$request_id" == done-* ]]; then
+    echo "REFUSED: $request_id is a DONE, not an ASK; use formation ack-done $request_id" >&2
+    return 2
+  fi
   if is_credential_like "$summary"; then
     refuse_credential "$action" "$(self_id)" "request=$request_id summary refused"
     return 3
@@ -3402,6 +3473,29 @@ cmd_resolve() {
   cmd_request_transition resolve "$@"
 }
 
+# Closes exact DONE rows. Sends nothing: the worker has already finished.
+cmd_ack_done() {
+  [[ $# -ge 1 ]] || { echo "usage: formation ack-done <done_id>..." >&2; return 2; }
+  if [[ "$1" == -h || "$1" == --help ]]; then
+    echo "usage: formation ack-done <done_id>..."; return 0
+  fi
+  mailbox_require_identity || return $?
+  local id actor current parent result
+  actor="$(self_id)"
+  for id in "$@"; do
+    current=""
+    [[ "$id" =~ ^done-[0-9]+-[0-9]+$ ]] && current="$(request_current_one "$id" --existing)"
+    [[ -n "$current" ]] || { echo "no such DONE: $id" >&2; return 2; }
+    parent="$(jq -r '.parent_id' <<<"$current")"
+    if [[ "$actor" != "$parent" ]]; then
+      echo "REFUSED: $id belongs to parent $parent, not $actor" >&2
+      return 5
+    fi
+    result="$(request_transition "$id" ack-done "$actor" acknowledged)" || return 1
+    jq -r '"done=\(.request_id) worker=\(.worker_id) state=\(.state) changed=\(._transitioned)"' <<<"$result"
+  done
+}
+
 cmd_requests_compact() {
   case "$#:${1:-}" in
     0:) request_compact 0 ;;
@@ -3435,6 +3529,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     ask)    cmd_ask    "$@" ;;
     ack)    cmd_ack    "$@" ;;
     resolve) cmd_resolve "$@" ;;
+    ack-done) cmd_ack_done "$@" ;;
     requests-compact) cmd_requests_compact "$@" ;;
     pick-reviewer) cmd_pick_reviewer "$@" ;;
     review-request) cmd_review_request "$@" ;;

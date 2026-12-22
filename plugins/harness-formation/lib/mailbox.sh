@@ -66,7 +66,7 @@ mailbox_append() {
   # session_id: 4th arg > env FORMATION_SESSION_ID > empty.
   # Lets readers distinguish same-codename agents across sessions.
   local session_id="${4:-${FORMATION_SESSION_ID:-}}"
-  local force="${5:-0}" msg_id="${6:-}"
+  local force="${5:-0}" msg_id="${6:-}" kind="${7:-}"
   mailbox_init || return 1
   if [[ "$force" != "1" ]] &&
      declare -f is_credential_like >/dev/null &&
@@ -93,14 +93,16 @@ mailbox_append() {
         state_max=0
       fi
     fi
+    # A torn last line would swallow this row while the sender sees a seq.
+    if [[ -s "$MAILBOX_LOG" ]]; then
+      local newline
+      newline="$(tail -c 1 "$MAILBOX_LOG" | wc -l)" || exit 1
+      [[ "$newline" -eq 1 ]] || printf '\n' >>"$MAILBOX_LOG" || exit 1
+    fi
     if [[ -n "$msg_id" ]]; then
-      local newline hit
+      local hit
       write_error=75  # Once the row write starts, ingest cannot promise a refusal.
       set -o pipefail
-      if [[ -s "$MAILBOX_LOG" ]]; then
-        newline="$(tail -c 1 "$MAILBOX_LOG" | wc -l)" || exit 1
-        [[ "$newline" -eq 1 ]] || printf '\n' >>"$MAILBOX_LOG" || exit 1
-      fi
       # Compare the JSON strings here. A shell substitution drops trailing LFs.
       hit="$(jq -Rne --arg f "$from" --arg m "$msg_id" --arg to "$to" --arg body "$body" '
         [inputs | fromjson? | objects | select(.from? == $f and .msg_id? == $m)]
@@ -120,19 +122,35 @@ mailbox_append() {
     log_max="$(jq -Rsc '[split("\n")[] | fromjson? | .seq? | numbers] | max // 0' "$MAILBOX_LOG")" || exit 1
     if [[ "$state_max" -gt "$log_max" ]]; then seq="$state_max"; else seq="$log_max"; fi
     seq=$((seq + 1))
+    # A DONE's request id needs a value two mailboxes cannot both write (#458).
+    local row_id=""
+    if [[ "$kind" == done ]]; then
+      row_id="$(python3 -I -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null \
+        || printf '%s-%s-%s-%s' "$(date +%s)" "$$" "$RANDOM" "$RANDOM")"
+    fi
     line=$(jq -cn --arg seq "$seq" --arg ts "$ts" --arg from "$from" \
                  --arg to "$to" --arg body "$body" --arg sid "$session_id" \
-                 --arg note "${MAILBOX_IDENTITY_NOTE:-}" --arg msg_id "$msg_id" \
+                 --arg note "${MAILBOX_IDENTITY_NOTE:-}" --arg msg_id "$msg_id" --arg kind "$kind" \
+                 --arg row_id "$row_id" \
                  '{seq: ($seq|tonumber), ts: $ts, from: $from, to: $to, body: $body,
                    session_id: (if $sid == "" then null else $sid end)}
                   + (if $note == "" then {} else {identity_note: $note} end)
-                  + (if $msg_id == "" then {} else {msg_id: $msg_id} end)') || exit 1
+                  + (if $msg_id == "" then {} else {msg_id: $msg_id} end)
+                  + (if $kind == "" then {} else {kind: $kind} end)
+                  + (if $row_id == "" then {} else {row_id: $row_id} end)') || exit 1
     printf '%s\n' "$line" >> "$MAILBOX_LOG" || exit "$write_error"
     state_tmp="${MAILBOX_SEQ_STATE}.$$"
     printf '%s\n' "$seq" > "$state_tmp" || exit "$write_error"
     mv "$state_tmp" "$MAILBOX_SEQ_STATE" || exit "$write_error"
     if [[ -n "$msg_id" ]]; then printf '%s 0\n' "$seq" || exit 75; else printf '%s\n' "$seq"; fi
   ) 200>"$MAILBOX_LOCK"
+}
+
+# The typed DONE row that the caller just appended, as one compact JSON line.
+mailbox_done_row() {
+  jq -Rc --argjson seq "$1" --arg from "$2" \
+    'fromjson? | objects | select(.seq == $seq and .from == $from and .kind == "done")' \
+    "$MAILBOX_LOG" | tail -n1
 }
 
 # A DONE from an earlier incarnation of the same worker cannot hide a dialog.

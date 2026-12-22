@@ -149,12 +149,9 @@ request_create() {
         next_state:$next,created_at:$ts,updated_at:$ts}
        + (if $mid == "" then {} else {msg_id:$mid} end)')"
     if [[ -n "$msg_id" ]]; then
-      [[ -n "$event" ]] && formation_jsonl_end_line "$FORMATION_REQUEST_LOG" &&
-        printf '%s\n' "$event" >>"$FORMATION_REQUEST_LOG" || return 1
+      _request_append_unlocked "$event" || return 1
     else
-      # A writer that died mid-append must not swallow this row.
-      formation_jsonl_end_line "$FORMATION_REQUEST_LOG" || return 1
-      printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
+      _request_append_unlocked "$event" || exit 1
     fi
     jq -cn --arg id "$request_id" '{request_id:$id,created:true}' || {
       local rc=$?
@@ -162,6 +159,52 @@ request_create() {
       return "$rc"
     }
   ) 202>"$FORMATION_REQUEST_LOCK"
+}
+
+# Every event append goes through here. A torn last line would swallow the next
+# event, and an unchecked write would report a transition that never happened.
+_request_append_unlocked() {
+  [[ -n "$1" ]] && formation_jsonl_end_line "$FORMATION_REQUEST_LOG" &&
+    printf '%s\n' "$1" >>"$FORMATION_REQUEST_LOG"
+}
+
+# A DONE stays pending here after its mailbox row is read (#274). It shares the
+# event log but not the ASK state: request_unresolved, reap and the stall
+# watcher select WAITING_PARENT and never see it. Takes the typed mailbox row.
+# The id covers the row's seq, time, sender, recipient, session and the row_id
+# set when the row was written, so opening the same row again is a no-op and
+# DONEs in two mailboxes never share an id. A row without row_id (written before
+# it existed) keeps its old id. It leaves out the body: jq 1.7 -R can damage a
+# multibyte character in a long row, which would give one DONE two ids.
+request_open_done() {
+  local row="$1" key id
+  key="$(jq -ce 'select(.kind == "done")
+    | [.seq, .ts, .from, .to, .session_id] + if has("row_id") then [.row_id] else [] end' <<<"$row")" || return 1
+  id="$(cksum <<<"$key")" || return 1
+  id="done-$(jq -r '.[0]' <<<"$key")-${id%% *}"
+  request_init || return 1
+  (
+    h_flock -x 202 10 || exit 1
+    local known ts event
+    known="$(_request_snapshot_unlocked | jq --arg id "$id" 'any(.[]; .request_id == $id)')" || exit 1
+    [[ "$known" == true ]] && exit 0
+    [[ "$known" == false ]] || exit 1
+    ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    event="$(jq -c --arg id "$id" --arg ts "$ts" \
+      '{request_id:$id,event:"done",state:"DONE_UNACKED",closed:false,
+        worker_id:.from,parent_id:.to,session_id:(.session_id // ""),
+        question:.body[0:200],next_state:"DONE",mailbox_seq:.seq,
+        created_at:$ts,updated_at:$ts}' <<<"$row")" || exit 1
+    _request_append_unlocked "$event"
+  ) 202>"$FORMATION_REQUEST_LOCK"
+}
+
+request_unacked_done() {
+  request_current_all --existing | jq -c --arg parent "${1:-}" --arg worker "${2:-}" '
+    select(.closed != true and .state == "DONE_UNACKED")
+    | select($parent == "" or .parent_id == $parent)
+    | select($worker == "" or .worker_id == $worker)
+  '
 }
 
 request_transition() {
@@ -183,7 +226,7 @@ request_transition() {
       return 0
     fi
     state="RUNNING"
-    if [[ "$action" == "resolve" ]]; then
+    if [[ "$action" == "resolve" || "$action" == "ack-done" ]]; then
       state="$(printf '%s\n' "$current" | jq -r '.next_state // "RUNNING"')"
     fi
     ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -193,8 +236,10 @@ request_transition() {
         .event=$action | .actor=$actor | .summary=$summary | .state=$state
         | .closed=true | .updated_at=$ts
       ')"
-    formation_jsonl_end_line "$FORMATION_REQUEST_LOG" || return 1
-    printf '%s\n' "$event" >> "$FORMATION_REQUEST_LOG"
+    _request_append_unlocked "$event" || {
+      echo "request $request_id not changed: cannot write $FORMATION_REQUEST_LOG" >&2
+      exit 1
+    }
     printf '%s\n' "$event" | jq -c '. + {_transitioned:true}'
   ) 202>"$FORMATION_REQUEST_LOCK"
 }
