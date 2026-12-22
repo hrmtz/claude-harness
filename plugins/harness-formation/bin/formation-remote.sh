@@ -21,11 +21,11 @@ if [[ "$verb" == heartbeat-loop ]]; then
   # A fresh client proves the pane on every tick. Never keep a token across sleeps.
   while [[ -f "$state/started" && ! -e "$state/exited" ]] && kill -0 "$PPID" 2>/dev/null; do
     tick=$((tick + 1))
-    "$0" heartbeat "$tick" || :
+    "$0" heartbeat "$2" "$tick" || :
     sleep "$3" || break
   done
   exit 0
-elif [[ "$verb" == heartbeat && $# == 2 && -n "$dir" && "$2" =~ ^[1-9][0-9]{0,14}$ ]]; then
+elif [[ "$verb" == heartbeat && $# == 3 && -n "$dir" && "$3" =~ ^[1-9][0-9]{0,14}$ ]]; then
   : # One tick of the launcher's loop.
 elif [[ "$verb" == inbox && $# == 1 && -n "$dir" ]]; then
   : # The proven spawn supplies the cursor below.
@@ -180,7 +180,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkfifo "$work/watch"
 if [[ "$verb" == heartbeat ]]; then
-  msg_id="$spawn.$2"
+  [[ "$2" == "$spawn" ]] || exit 8
+  msg_id="$spawn.$3"
   set -- heartbeat alive
 else
   nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"

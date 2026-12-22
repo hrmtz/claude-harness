@@ -867,6 +867,7 @@ latest pulse | jq -e '.heartbeat_interval_s == 1' >/dev/null
 [[ "$(FORMATION_REMOTE_HEARTBEAT_STALE_S=600 pulse_status)" == *heartbeat=pending* ]]
 [[ "$(FORMATION_REMOTE_HEARTBEAT_STALE_S=bad pulse_status 2>"$a/threshold.err")" == *heartbeat=stale* ]]
 grep -q 'ignoring invalid FORMATION_REMOTE_HEARTBEAT_STALE_S' "$a/threshold.err"
+call 8 heartbeat "$(uuid)" 1
 # The loop ran throughout the outage. Lose its first real reply and wait for a later tick.
 touch "$b/drop" "$b/heartbeat-on"
 wait_file "$beat"

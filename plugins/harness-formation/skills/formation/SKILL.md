@@ -895,6 +895,8 @@ three-interval threshold for a status check, set
 zeros. An invalid interval prevents spawn. An invalid threshold prints a
 warning and uses the default.
 
+Update the client on host 2 before spawning workers. An older client cannot
+send heartbeats, so the worker will appear stale even while mail works.
 The launcher on host 2 starts a background loop alongside the CLI. Each
 tick proves the pane again and uses the same SSH transport and token check
 as reports. Host 1 keeps only the latest tick number and local receipt time
