@@ -136,7 +136,7 @@ def gate():
 def is_harness_command(command, plugin_commands):
     if not isinstance(command, str):
         return False
-    if command in plugin_commands:
+    if "${CLAUDE_PLUGIN_ROOT}" in command or command in plugin_commands:
         return True
     try:
         words = shlex.split(command)
@@ -151,9 +151,16 @@ def is_harness_command(command, plugin_commands):
         target = next(args, "")
     if os.path.basename(target) in ("bash", "sh", "python", "python3"):
         target = next((arg for arg in args if not arg.startswith("-")), "")
-    return os.path.normpath(target).startswith((
-        f"{LIVE_HOOKS}/", "~/.claude/hooks/", "$HOME/.claude/hooks/", "${HOME}/.claude/hooks/",
-        f"{PLUG}/harness-", f"{INVOKED_REPO}/plugins/harness-",
+    target = target.removesuffix(";")
+    prefix, _, rest = target.partition("/")
+    if prefix in ("~", "$HOME", "${HOME}"):
+        target = f"{HOME}/{rest}"
+    if not os.path.isabs(target):
+        return False  # The hook's working directory can differ from the sync's.
+    return os.path.realpath(target).startswith((
+        os.path.realpath(LIVE_HOOKS) + "/",
+        os.path.realpath(PLUG) + "/harness-",
+        os.path.realpath(f"{INVOKED_REPO}/plugins") + "/harness-",
     ))
 
 def build_settings():
@@ -171,7 +178,7 @@ def build_settings():
                     command = h["command"].replace(
                         "${CLAUDE_PLUGIN_ROOT}/hooks/", f"{LIVE_HOOKS}/").replace(
                         "${CLAUDE_PLUGIN_ROOT}/", f"{PLUG}/{p}/")
-                    commands.update((h["command"], command))
+                    commands.add(command)
                     nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
     final = dict(live.get("hooks", {}))

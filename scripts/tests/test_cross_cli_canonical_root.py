@@ -239,6 +239,60 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertIn("[UserPromptSubmit] 1", checked.stdout)
             self.assertNotIn("--hook", checked.stdout)
 
+    def test_claude_sync_replaces_symlink_and_retired_dispatcher(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+            alias = root / "linked hooks"
+            alias.symlink_to(live / "hooks", target_is_directory=True)
+            manifest = primary / "plugins/harness-core/hooks/hooks.json"
+            blocks = json.loads(manifest.read_text())["hooks"]["UserPromptSubmit"]
+            dispatcher = next(h["command"] for b in blocks for h in b["hooks"]
+                              if "admission_reminder.sh" in h["command"])
+
+            def sync_prompts(*entries):
+                settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entries}}))
+                run("python3", sync, cwd=linked, env=env)
+                return json.loads(settings.read_text())["hooks"]
+
+            stale = {"hooks": [{
+                "type": "command", "command": f'bash "{alias}/admission_reminder.sh" --stale',
+            }]}
+            canonical = sync_prompts(stale)
+            reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
+                         if "admission_reminder.sh" in h["command"]]
+            self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
+
+            removed = {"hooks": [{
+                "type": "command", "command": dispatcher.replace("admission_reminder.sh", "removed_hook.sh"),
+            }]}
+            qwen = {"matcher": "*", "hooks": [
+                {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 3}
+            ]}
+            self.assertEqual(sync_prompts(removed, qwen)["UserPromptSubmit"],
+                             canonical["UserPromptSubmit"] + [qwen])
+
+            canonical["UserPromptSubmit"].append(stale)
+            duplicate = root / "duplicate.json"
+            duplicate.write_text(json.dumps({"hooks": canonical}))
+            checked = subprocess.run(
+                ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                 "--live", str(duplicate), "--plugins", str(primary / "plugins")],
+                env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+            self.assertIn("DUPLICATE", checked.stdout)
+            self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
+            self.assertNotIn("ORPHAN", checked.stdout)
+            self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
+            self.assertNotIn("IN SYNC", checked.stdout)
+
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
