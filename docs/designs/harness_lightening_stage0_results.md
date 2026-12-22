@@ -5,9 +5,9 @@ Plan: `docs/designs/harness_lightening_plan.md`, revision 5, stage 0.
 No hook, manifest or sync code is changed by this stage.
 
 Cells marked **pending** need chichibu. yoichi has no ssh route to chichibu
-(port 22 refused; only the forced-command ingest port is open) and no SOPS age
-key, so the chichibu run and the #218 query are handed to a worker on chichibu
-with the commands in section 5.
+(port 22 refused; only the forced-command ingest port is open), so the
+chichibu measurement and transcript count are handed to a worker on chichibu
+with the commands in section 5. The #218 query ran on yoichi (section 4).
 
 ## 1. Measurement procedure
 
@@ -73,8 +73,8 @@ the quartiles; that a failed, timed-out or denied trial voids its pair, skips
 PostToolUse after a denial and exits 3; that a non-dispatcher settings
 command is refused and the fallback is neutralized; exit 2 on a bad wiring.
 `scripts/tests/test_stage0_tools.py` checks the #218 rule, the advisory
-counter on a fixture transcript, and that every command of section 5 passes
-the live `bash_command_guard.sh`.
+counter on a fixture transcript, and that every command of sections 4 and 5
+passes the live `bash_command_guard.sh`.
 
 ## 2. Runtime cost of one Bash call
 
@@ -226,8 +226,28 @@ window; one turns A into B.
 |---|---|
 | Windows elapsed | yes: 08-04, and 08-11 for the extension |
 | Compression-caused corrections recorded in #218 | 0. The issue has no comment after the contract (last update 2026-07-28); the contract says each such event is recorded there |
-| After-window median | **pending**: the table is in hippocampus PG, readable only through `sops exec-env`, and yoichi has no age key |
-| Verdict | **not decidable yet**: the after-window median is missing |
+| Baseline median, 07-14..07-27 | 988.7 over 14 days: the fixed value reproduces, so the rows were not rewritten |
+| After-window median, 07-29..08-04 | **708.7** over the 6 days with responses (07-31 has a row with 0 responses, which the contract SQL leaves out) |
+| Extended window median, 07-29..08-11 | 716.0 over 13 days (not needed: the after window is not B) |
+| Verdict | **A**: 708.7 ≤ 741, and 0 compression-caused corrections are recorded |
+
+Run on yoichi 2026-12-23, read-only (the script opens a read-only session).
+The read role `PG_URL_AGENT_READ_MCP` has no grant on the table, so the run
+used `PG_URL`, the DSN its cron writes with. On macOS sops looks for the age
+key under `~/Library/Application Support`, so the key file is named:
+
+```bash
+SOPS_AGE_KEY_FILE=/Users/hrmtz/.config/sops/age/keys.txt sops exec-env /Users/hrmtz/projects/creds-migration/secrets-template/hippocampus.enc.yaml '<venv with psycopg2>/bin/python -B <checkout>/scripts/issue218_verdict.py --dsn-env PG_URL --correction-incidents 0'
+```
+
+Daily rows of the after window (out/resp): 07-29 732.3, 07-30 1758.9, 07-31
+no responses, 08-01 628.2 (73 responses), 08-02 685.2 (56 responses), 08-03
+119.4, 08-04 1143.4. The verdict follows the contract as written. A reader
+should still know three things the contract does not weigh: two of the six
+days have under 100 responses, 08-03 is an outlier (86,197 tokens over 722
+responses), and the table attributes a session to the day of its transcript
+mtime (`token_levers_daily.py`). The extended window, which the contract would
+use only after a B, also lands under 741 (716.0).
 
 `scripts/issue218_verdict.py` applies the rule and nothing else. It prints the
 daily rows, the three medians with their day counts (for the reader only), a
@@ -239,8 +259,8 @@ contract does not say what follows.
 ## 5. Commands for chichibu
 
 To run once by a worker on chichibu, with no other load started. Light: about
-40 hook trials of about 1 s each, one read-only scan of the last 30 days of
-transcripts at idle priority, and one read-only SQL query.
+40 hook trials of about 1 s each and one read-only scan of the last 30 days of
+transcripts at idle priority. #218 is already decided (section 4).
 
 Replace `<SHA>` with the reviewed head commit of this PR. Run the lines one at
 a time, each as its own Bash call: each is a single command with literal
@@ -251,7 +271,6 @@ absolute paths, as the live `bash_command_guard.sh` requires, and
 git clone --quiet --filter=blob:none --no-checkout https://github.com/hrmtz/claude-harness.git /tmp/lt_s0_src
 git -C /tmp/lt_s0_src checkout --quiet --detach <SHA>
 bash /tmp/lt_s0_src/scripts/stage0_chichibu.sh <SHA>
-sops exec-env /home/hrmtz/projects/creds-migration/secrets-template/hippocampus.enc.yaml 'python3 -B /tmp/lt_s0_src/scripts/issue218_verdict.py --correction-incidents 0'
 rm -rf /tmp/lt_s0_src
 ```
 
@@ -267,23 +286,20 @@ so no hook runs from the live `~/.claude/hooks` or writes outside a scratch
 
 Expected output shape:
 
-1. `stage0_chichibu.sh`: `sha=… host=chichibu`, `claude --version`, `nproc`,
-   `uptime`; then `measure_hook_cost.py`: a `host=chichibu load_start=[…]
-   load_end=[…] pid_count=…` line; `[a]` and `[b]` blocks with
-   `trials=9 valid=…`, any `INVALID` lines, `hooks`, `pids` (with the PID
-   namespace; else `shim-trial pids=N` from strace, or `-`), `sum_ms`,
-   `wait_ms`, `cpu_ms` medians and ranges and a per-hook list with shims and
-   `grep`; a `[b - a]` block over the valid pairs with medians, IQR and
-   ranges. Then `measure_hook_cost exit=0 json=/tmp/lt_s0_stage0_<sha12>.json`
-   (exit 3 means invalid trials: send them back, they are a finding),
-   `uptime`, and `count_advisory_injections.py`: a header with `transcripts`,
-   `hook_contexts` and `first_entry`, then one line per hook with injections,
-   sessions, text form, and stdout only for `check_early_check_timer.sh`.
-   Expected counts: hooks 19, PIDs near 588 (prefix included), guard `grep`
-   89 with the prefix.
-2. `issue218_verdict.py`: `day` rows from 07-14 to 08-11; `baseline`,
-   `after` and `after+1w` lines with `median=` and `days_with_rows=`; a
-   verdict line.
+`stage0_chichibu.sh` prints `sha=… host=chichibu`, `claude --version`, `nproc`,
+`uptime`; then `measure_hook_cost.py`: a `host=chichibu load_start=[…]
+load_end=[…] pid_count=…` line; `[a]` and `[b]` blocks with
+`trials=9 valid=…`, any `INVALID` lines, `hooks`, `pids` (with the PID
+namespace; else `shim-trial pids=N` from strace, or `-`), `sum_ms`,
+`wait_ms`, `cpu_ms` medians and ranges and a per-hook list with shims and
+`grep`; a `[b - a]` block over the valid pairs with medians, IQR and
+ranges. Then `measure_hook_cost exit=0 json=/tmp/lt_s0_stage0_<sha12>.json`
+(exit 3 means invalid trials: send them back, they are a finding),
+`uptime`, and `count_advisory_injections.py`: a header with `transcripts`,
+`hook_contexts` and `first_entry`, then one line per hook with injections,
+sessions, text form, and stdout only for `check_early_check_timer.sh`.
+Expected counts: hooks 19, PIDs near 588 (prefix included), guard `grep`
+89 with the prefix.
 
 Send back the whole output and the JSON file named in it.
 

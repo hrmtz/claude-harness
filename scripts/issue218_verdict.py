@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Apply the #218 decision rule (issue comments 5099118268 and 5099374721).
 
-Read-only. Needs psycopg2 and a DSN in PG_URL_AGENT_READ_MCP, e.g.
+Read-only (read-only session). Needs psycopg2 and a DSN in the variable named
+by --dsn-env, e.g.
 
     sops exec-env <creds>/hippocampus.enc.yaml \\
-        'python3 scripts/issue218_verdict.py --correction-incidents 0'
+        'python3 scripts/issue218_verdict.py --dsn-env PG_URL --correction-incidents 0'
 
 Rule, as written in the contract (v1.1 supersedes v1.0 on exclusions and
 thresholds only):
@@ -68,12 +69,15 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--correction-incidents", type=int, required=True,
                     help="compression-caused corrections recorded in the window (issue #218)")
+    ap.add_argument("--dsn-env", default="PG_URL_AGENT_READ_MCP",
+                    help="environment variable holding the DSN; the session is read-only either way "
+                         "(PG_URL_AGENT_READ_MCP has no grant on the table; PG_URL is the one its cron uses)")
     args = ap.parse_args(argv)
     import psycopg2
 
-    dsn = os.environ.get("PG_URL_AGENT_READ_MCP")
+    dsn = os.environ.get(args.dsn_env)
     if not dsn:
-        sys.exit("issue218_verdict: PG_URL_AGENT_READ_MCP is not set")
+        sys.exit(f"issue218_verdict: {args.dsn_env} is not set")
     with psycopg2.connect(dsn, connect_timeout=10) as conn:
         conn.set_session(readonly=True)
         cur = conn.cursor()

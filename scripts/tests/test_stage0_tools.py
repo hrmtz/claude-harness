@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks for the stage 0 tools: #218 rule, advisory counter, chichibu commands."""
+"""Checks for the stage 0 tools: #218 rule, advisory counter, documented commands."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ import issue218_verdict as v218  # noqa: E402
 RESULTS = ROOT / "docs/designs/harness_lightening_stage0_results.md"
 COUNTER = ROOT / "scripts/count_advisory_injections.py"
 GUARD = ROOT / "plugins/harness-core/hooks/bash_command_guard.sh"
-SOPS_FILE = "/home/hrmtz/projects/creds-migration/secrets-template/hippocampus.enc.yaml"
+SOPS_FILE = "/Users/hrmtz/projects/creds-migration/secrets-template/hippocampus.enc.yaml"
 
 
 class Issue218Test(unittest.TestCase):
@@ -98,26 +98,30 @@ class AdvisoryCounterTest(unittest.TestCase):
         self.assertEqual(result["stdout_only"]["check_early_check_timer.sh"], 1)
 
 
-class ChichibuCommandsTest(unittest.TestCase):
-    def commands(self) -> list[str]:
-        text = RESULTS.read_text()
-        section = text.split("## 5. Commands for chichibu", 1)[1]
+class DocCommandsTest(unittest.TestCase):
+    """The commands the results doc tells a worker to run pass the live guard."""
+
+    def blocks(self, heading: str) -> list[str]:
+        section = RESULTS.read_text().split(heading, 1)[1].split("\n## ", 1)[0]
         block = re.search(r"```bash\n(.*?)```", section, re.S).group(1)
         return [line for line in block.splitlines() if line.strip() and not line.startswith("#")]
 
     def test_each_command_passes_the_bash_guard(self) -> None:
-        commands = self.commands()
-        self.assertTrue(any(c.startswith("sops exec-env " + SOPS_FILE + " ") for c in commands))
-        self.assertFalse(any("$HOME" in c or "${" in c for c in commands))
+        verdict = self.blocks("## 4. #218 verdict")
+        chichibu = self.blocks("## 5. Commands for chichibu")
+        self.assertTrue(any(" sops exec-env " + SOPS_FILE + " '" in c for c in verdict))
+        self.assertFalse(any("sops" in c for c in chichibu))
+        self.assertFalse(any("$HOME" in c or "${" in c for c in verdict + chichibu))
         with tempfile.TemporaryDirectory() as home:
             enc = Path(home) / "hippocampus.enc.yaml"
-            enc.write_text("PG_URL_AGENT_READ_MCP: ENC[AES256_GCM,data:aa,iv:bb,tag:cc,type:str]\n"
+            enc.write_text("PG_URL: ENC[AES256_GCM,data:aa,iv:bb,tag:cc,type:str]\n"
                            "sops:\n    version: 3.9.0\n")
             env = {"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                    "PYTHONUSERBASE": site.getuserbase()}  # PyYAML may be a user install
-            for command in commands:
-                # the SOPS file exists only on chichibu; check the same line on a flat fixture
-                checked = command.replace(SOPS_FILE, str(enc)).replace("<SHA>", "0" * 40)
+            for command in verdict + chichibu:
+                # the SOPS file exists only on the operator host; check the same line on a flat fixture
+                checked = (command.replace(SOPS_FILE, str(enc)).replace("<SHA>", "0" * 40)
+                           .replace("<venv with psycopg2>", "/opt/venv").replace("<checkout>", "/opt/src"))
                 body = {"session_id": "00000000-0000-4000-8000-000000000000",
                         "hook_event_name": "PreToolUse", "tool_name": "Bash",
                         "tool_use_id": "toolu_test", "cwd": home,
