@@ -60,6 +60,27 @@ plugin install 後、hook は `hooks/hooks.json` 経由で Claude Code に配線
 
 update 後は plugin を更新し、必要なら symlink を張り直す。
 
+### macOS でローカル worker を起動する
+
+標準の `/bin/bash` 3.2 と Perl、Python 3、tmux 3.2 以上、jq を使う。
+tmux と jq は PATH、`/opt/homebrew/bin`、`/usr/local/bin` の順に探す。
+ロックには Perl の `flock(2)`、mailbox にはポーリングを使う。
+この plugin のディレクトリで `/bin/bash tests/test_host_portable.sh` を実行すると、
+独立した tmux と模擬 CLI で動作を確認できる。
+
+`formation whoami` は実際の tmux server と pane の PID、祖先のセッション ID を照合する。
+別 pane の指定、pane 内での `TMUX` 欠落、祖先を検証できない場合は終了コード 8 で拒否する。
+
+メモリ上限は `--memory-mib`、`FORMATION_WORKER_MEMORY_MIB`、8192 MiB の順に適用する。
+`FORMATION_RSS_INTERVAL_S`（既定 1 秒）ごとに、worker の pane のシェルと子孫の RSS を合算する。
+監視プロセス自身と計測用の `ps` は除く。子が `setsid()` で別セッションに移っても追跡する。
+瞬間的な超過は防げず、共有ページは重複して数える場合がある。計測前に親が終了して
+pane の子孫から外れたプロセスは対象外となる。
+
+上限を超えた場合、監視プロセスは pane のプロセスツリー全体を停止し、終了コード 137 を返す。
+`ps` の失敗、タイムアウト、子孫の追跡不能時には macOS の libproc で子孫をたどり直し、
+停止して終了コード 70 を返す。起動時に pane を検証できない場合は CLI を実行しない。
+
 ## 使い方
 
 ### 1. Claude Code / Codex 経由 (推奨)

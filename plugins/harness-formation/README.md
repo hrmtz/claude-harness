@@ -11,7 +11,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `skills/formation/SKILL.md` | Skill definition (when to spawn vs use Task tool, briefing template, R1-R4 long-run rules, credential discipline) |
 | `skills/babysit-pr/SKILL.md` | Receipt-gated CI monitoring, bounded source repair, and review follow-up for Formation-owned PRs |
 | `bin/formation` | CLI: worker coordination plus the read-only `integration-audit` report |
-| `lib/worker_memory.sh` | Worker CLI and test memory limit (`spawn --memory-mib`, default 8192 MiB). Uses a cgroup v2 user scope when available and per-process `RLIMIT_AS` otherwise. |
+| `lib/worker_memory.sh` | Worker memory limit (`spawn --memory-mib`, default 8192 MiB). Linux uses cgroup v2 or `RLIMIT_AS`. macOS monitors the worker pane's process tree. |
 | `bin/formation-mail-nudge` | Optional one-shot/watching escalation for ignored badges; never starts automatically |
 | `bin/formation-stall-watch` | Structural stall observer using mailbox silence and pane stability |
 | `bin/install-formation-mail-nudge-service` | Explicit systemd user-service install/uninstall for the optional watcher |
@@ -119,6 +119,34 @@ Normal zero-keystroke signals now report
 do not prove that the recipient read its inbox. Do not resend the body. For an
 urgent instruction, inspect `formation status` or the explicit
 `formation-stall-watch`; an idle recipient may not act until a later turn.
+
+### Local workers on macOS
+
+Use the system `/bin/bash` 3.2, Python 3, system Perl, tmux 3.2+ and jq.
+Formation checks PATH, then `/opt/homebrew/bin` and `/usr/local/bin` for
+tmux and jq. Install missing tools with `brew install tmux jq`. Formation
+uses Perl's `flock(2)` and polls for new mail. The selected CLI may have
+additional dependencies. Run `/bin/bash tests/test_host_portable.sh` from
+this plugin to exercise a local spawn without a model or network access.
+
+From a pane with a locked identity, `formation whoami` verifies the actual
+tmux server, pane process and intervening session IDs. A conflicting pane,
+missing `TMUX` inside tmux or an unreadable process chain gives exit 8.
+For a new parent pane, run `formation register --cli claude my-lead` with
+the appropriate CLI and name first.
+
+The macOS limit is sampled, so usage can exceed it between checks. Every
+`FORMATION_RSS_INTERVAL_S` seconds (default 1), Formation sums RSS across
+the worker's pane shell and descendants, excluding the monitor and its
+probe. A child that calls `setsid()` or changes process group still counts.
+Shared pages can count more than once. Processes reparented outside the
+tree before a sample are outside its reach. Set the default in MiB with
+`FORMATION_WORKER_MEMORY_MIB` (8192). A per-spawn `--memory-mib` wins.
+
+On excess RSS, the supervisor stops the pane tree and exits 137. If
+`ps` fails, times out or loses the worker, it uses macOS libproc to
+enumerate the tree independently, stops it and exits 70. The command
+never starts if the supervisor cannot verify the worker pane.
 
 ### Worker approval prompts
 

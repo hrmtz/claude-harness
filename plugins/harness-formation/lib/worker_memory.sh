@@ -4,6 +4,12 @@ set -euo pipefail
 [[ ${1:-} =~ ^[1-9][0-9]{0,8}$ && $# -ge 2 ]] || exit 2
 mib="$1"
 shift
+if [[ "$OSTYPE" == darwin* ]]; then
+  lib="$(cd "$(dirname "$0")" && pwd -P)"
+  # shellcheck source=/dev/null
+  source "$lib/darwin_tools.sh"
+  exec python3 -I "$lib/darwin_process.py" supervise "$mib" "$@"
+fi
 if [[ "$1" == --scoped ]]; then
   shift
   # A user manager can accept MemoryMax even with no delegated controller.

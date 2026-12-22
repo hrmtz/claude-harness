@@ -173,7 +173,7 @@ registry_add() {
     return 2
   fi
   (
-    flock -x 202 || exit 2
+    h_flock -x 202 || exit 2
     registry_check_remote_id "$1" || exit 2
     printf '%s\n' "$row" >> "$REGISTRY"
   ) 202>"$REGISTRY_LOCK"
@@ -190,7 +190,7 @@ registry_add_unique() {
     return 2
   fi
   (
-    flock -x 202 || exit 2
+    h_flock -x 202 || exit 2
     registry_check_available "$1" "$2" || exit 2
     # Qwen pulls mail automatically. Don't replay a previous holder's mail.
     if [[ "${6:-}" == qwen ]]; then
@@ -264,7 +264,7 @@ rollback_parent_pane_options() {
 registry_repair_parent_route() {
   local worker_id="$1" parent_id="$2" parent_pane="$3"
   (
-    flock -x 202
+    h_flock -x 202 || exit 1
     local count current current_parent current_pane current_route_state
     local worker_pane worker_identity
     local id_snapshot pane_snapshot id_set id_value pane_set pane_value
@@ -421,7 +421,7 @@ registry_repair_parent_route() {
 registry_remove() {
   local worker_id="$1" session_id="${2:-}"
   (
-    flock -x 202
+    h_flock -x 202 || exit 1
     local tmp
     tmp="$(mktemp "$FORMATION_DIR/.registry.remove.XXXXXX")"
     jq -c --arg id "$worker_id" --arg sid "$session_id" \
@@ -446,7 +446,7 @@ registry_set_relay_state() {
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   if [[ "$pid" =~ ^[0-9]+$ ]]; then pid_json="$pid"; else pid_json=null; fi
   (
-    flock -x 202
+    h_flock -x 202 || exit 1
     tmp="$(mktemp "$FORMATION_DIR/.registry.relay.XXXXXX")"
     if ! jq -c --arg id "$worker_id" --arg state "$state" \
         --argjson pid "$pid_json" --arg reason "$reason" --arg log "$log" \
@@ -620,8 +620,10 @@ Parent (lead) commands:
                                           rename-window from parent pane) or split current window (--split)
                                           Launches agent, injects briefing.
                                           --memory-mib sets a worker limit (default 8192 MiB).
-                                          Uses cgroup v2 MemoryMax for the worker tree, with
-                                          per-process RLIMIT_AS on hosts without a user scope.
+                                          Linux uses cgroup v2 MemoryMax or per-process RLIMIT_AS.
+                                          macOS samples the pane tree's RSS every second.
+                                          FORMATION_WORKER_MEMORY_MIB sets the macOS default.
+                                          FORMATION_RSS_INTERVAL_S sets the sampling interval.
                                           Visibility (#93): pane border shows '<id> · <task>' colored
                                           by cli (claude=blue, codex=orange, kimi=magenta,
                                           grok=green, agy=red) + 🔒sandbox
@@ -825,8 +827,11 @@ remote_id_available() (
   registry_check_available "$1" || exit 2
   # A stopped server can retain the client's stdout pipe past timeout and wedge registry.lock.
   live="$(mktemp "$FORMATION_DIR/panes.XXXXXXXX")" || exit 2
-  trap 'rm -f -- "$live"' EXIT
-  timeout -k 1 5 tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}' >"$live" || exit 2
+  # Bash 3.2 drops local variables before running a subshell's EXIT trap.
+  trap "rm -f -- $(printf '%q' "$live")" EXIT
+  local -a deadline=(timeout -k 1 5)
+  if [[ "$OSTYPE" == darwin* ]]; then deadline=(h_timeout 5); fi
+  "${deadline[@]}" tmux list-panes -a -F '#{pane_dead}|#{@formation_identity_locked}|#{@formation_id}' >"$live" || exit 2
   while IFS='|' read -r dead locked legacy; do
     if [[ "$dead" == 0 && ( "$locked" == "$1" || "$legacy" == "$1" ) ]]; then
       echo "formation: id already in use by a live pane" >&2
@@ -842,7 +847,7 @@ remote_lock() {
   if (( left < 0 )); then left=0; fi
   printf -v wait '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
   start="${EPOCHREALTIME/./}"
-  flock "$1" -w "$wait" "$2" || return 1
+  h_flock "$1" "$2" "$wait" || return 1
   lock_remaining=$((lock_remaining - (${EPOCHREALTIME/./} - start)))
 }
 
@@ -924,7 +929,7 @@ remote_recipient() {
     echo null
   else
     (
-      flock -s -w "${2:-10}" 202 || { echo "formation: cannot lock $REMOTE_REGISTRY" >&2; exit 2; }
+      h_flock -s 202 "${2:-10}" || { echo "formation: cannot lock $REMOTE_REGISTRY" >&2; exit 2; }
       remote_latest "$1"
     ) 202>>"$REGISTRY_LOCK"
   fi
@@ -1051,7 +1056,7 @@ cmd_remote_close() {
     { echo "usage: formation remote-close <id>" >&2; return 2; }
   result="$(
     exec 202>>"$REGISTRY_LOCK" || exit 2
-    flock -w 10 202 || exit 2
+    h_flock -x 202 10 || exit 2
     if [[ -f "$REMOTE_REGISTRY" ]] && ! row="$(remote_latest "$1")"; then
       exit 2
     fi
@@ -1364,7 +1369,7 @@ cmd_register() {
   fi
 
   (
-    flock -x 202 || exit 2
+    h_flock -x 202 || exit 2
     registry_check_available "$worker_id" "$pane" || exit 2
     local parent_row parent_locked registry_size
 
@@ -1383,7 +1388,7 @@ cmd_register() {
       }
     fi
 
-    registry_size="$(stat -c %s "$REGISTRY" 2>/dev/null)" || {
+    registry_size="$(wc -c <"$REGISTRY" | tr -d '[:space:]')" || {
       echo "formation: refusing registration: cannot snapshot registry size" >&2
       exit 2
     }
@@ -1842,6 +1847,19 @@ cmd_spawn() {
     echo "formation: missing lib/worker_memory.sh, cannot limit worker memory" >&2
     return 1
   }
+  local rss_interval
+  if [[ "$OSTYPE" == darwin* ]]; then
+    if [[ "$memory_mib_given" == 0 ]]; then memory_mib="${FORMATION_WORKER_MEMORY_MIB-8192}"; fi
+    rss_interval="${FORMATION_RSS_INTERVAL_S-1}"
+    if [[ ! "$memory_mib" =~ ^[1-9][0-9]{0,8}$ ]]; then
+      echo "formation: FORMATION_WORKER_MEMORY_MIB requires a positive integer (1-999999999)" >&2
+      return 2
+    fi
+    if [[ ! "$rss_interval" =~ ^[0-9]{1,5}([.][0-9]{1,6})?$ || ! "$rss_interval" =~ [1-9] ]]; then
+      echo "formation: FORMATION_RSS_INTERVAL_S requires positive decimal seconds" >&2
+      return 2
+    fi
+  fi
   # Delegate to the same cache guard used by direct launches. This happens
   # before pane/registry mutation and avoids a second, recursively acquired
   # generation lock inside Formation.
@@ -1889,7 +1907,7 @@ cmd_spawn() {
       return 2
     fi
     model="${model:-gemini-4-neon-high}"
-    case "${model,,}" in
+    case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
       gemini|gemini-*) model_family=google ;;
       claude|claude-*) model_family=anthropic ;;
       gpt|gpt-*) model_family=openai ;;
@@ -1916,7 +1934,11 @@ cmd_spawn() {
   mailbox_require_identity || return $?
 
   local briefing="$1" name="${2:-}"
-  briefing="$(realpath "$briefing")"
+  if [[ "$OSTYPE" == darwin* ]]; then
+    briefing="$(h_realpath "$briefing")" || return 2
+  else
+    briefing="$(realpath "$briefing")"
+  fi
   [[ -f "$briefing" ]] || { echo "briefing not found: $briefing" >&2; exit 2; }
 
   if is_credential_like "$(cat "$briefing")"; then
@@ -1937,7 +1959,7 @@ cmd_spawn() {
       echo "formation: invalid or reserved Qwen worker id" >&2
       return 2
     }
-    (flock -s 202 && remote_id_available "$name") 202>"$REGISTRY_LOCK" || return 2
+    (h_flock -s 202 && remote_id_available "$name") 202>"$REGISTRY_LOCK" || return 2
     # Legacy adapters dial a hard-coded host even for --check. Probe without a briefing first.
     local resolved_endpoint
     if ! resolved_endpoint="$("${qwen_cmd[@]}" --print-endpoint)" || [[ "$resolved_endpoint" != "$qwen_endpoint" ]]; then
@@ -1946,7 +1968,7 @@ cmd_spawn() {
     fi
     "${qwen_cmd[@]}" --check "$briefing" || return $?
   else
-    (flock -s 202 && registry_check_remote_id "$name") 202>"$REGISTRY_LOCK" || return 2
+    (h_flock -s 202 && registry_check_remote_id "$name") 202>"$REGISTRY_LOCK" || return 2
   fi
 
   local parent_id parent_pane parent_pane_candidate guard_path
@@ -2009,7 +2031,7 @@ cmd_spawn() {
   tmux set-option -p -t "$pane_id" @formation_identity_locked "$name" >/dev/null
   # remote-register checks live locks. Wait for any registration that checked
   # this pane before the lock was set, before launching even the first CLI.
-  if ! (flock -s 202 && registry_check_available "$name" "$pane_id") 202>"$REGISTRY_LOCK"; then
+  if ! (h_flock -s 202 && registry_check_available "$name" "$pane_id") 202>"$REGISTRY_LOCK"; then
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
     return 2
   fi
@@ -2026,13 +2048,18 @@ cmd_spawn() {
   # self-identifies; non-formation panes render their plain title (#93).
   tmux set-option -w -t "$pane_id" pane-border-status top >/dev/null
   tmux set-option -w -t "$pane_id" pane-border-format "$FORMATION_BORDER_FORMAT" >/dev/null
-  local guard_command expected_window
+  local guard_command expected_window memory_command
   guard_command="$(printf '%q' "$guard_path") --target-pane $(printf '%q' "$pane_id") --allow-self-name"
   if [[ "$placement" == "new-window" ]]; then
     expected_window="$(formation_window_name "$cli" "$name")"
     guard_command="$guard_command --expected-window $(printf '%q' "$expected_window")"
   fi
-  guard_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib $guard_command --"
+  memory_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib"
+  if [[ "$OSTYPE" == darwin* ]]; then
+    # A new pane inherits the tmux server's environment, not this invocation's.
+    memory_command="env FORMATION_RSS_INTERVAL_S=$rss_interval $memory_command --pane $(printf '%q' "$pane_id")"
+  fi
+  guard_command="$memory_command $guard_command --"
 
   # Seed prompt shared by all CLIs.
   local seed
@@ -2622,7 +2649,7 @@ clear_mailbox_badge_through() {
   local lock_path
   lock_path="$(mailbox_notify_lock_path "$pane_target")"
   (
-    flock -x 201
+    h_flock -x 201 || exit 1
     local pending
     pending="$(tmux show-options -p -v -t "$pane_target" @formation_mail_pending 2>/dev/null || true)"
     if [[ "$pending" =~ ^[0-9]+$ && "$pending" -le "$read_through" ]]; then
@@ -2651,7 +2678,7 @@ ensure_request_mailbox_message() {
   mailbox_init
   local notify_lock="$FORMATION_REQUEST_DIR/transport.lock"
   (
-    flock -x 203
+    h_flock -x 203 || exit 1
     local existing seq
     existing="$(jq -Rrc --arg from "$from" --arg to "$to" --arg marker "$marker" '
         fromjson?
@@ -2734,14 +2761,14 @@ cmd_registry_prune() {
   done
   [[ "$stale" == "1" ]] || { echo "usage: formation registry-prune --stale [--apply]" >&2; return 2; }
   (
-    flock -x 202
+    h_flock -x 202 || exit 1
     classes="$(registry_classify)" || {
       echo "formation: registry-prune needs the tmux server that holds the workers (tmux list-panes failed or returned nothing). Nothing was changed." >&2
       exit 4
     }
     tmp="$(mktemp "$FORMATION_DIR/.registry.prune.XXXXXX")"
     local -a class_list=()
-    [[ -z "$classes" ]] || mapfile -t class_list <<<"$classes"
+    while IFS= read -r class; do class_list+=("$class"); done <<<"$classes"
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -n "$line" ]] || continue
       class="${class_list[$index]%%|*}"
@@ -2779,7 +2806,7 @@ remote_status() {
   fi
   rows="$(
     exec 202<"$REGISTRY_LOCK" || exit 1
-    flock -s -w 1 202 || exit 1
+    h_flock -s 202 1 || exit 1
     jq -Rnr "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
       | group_by(.id)[] | last | select(.state == "active" and (.host | strings | length > 0))
       | [.id, .host, .pane_id, .cli, .parent_id,
@@ -2800,6 +2827,10 @@ remote_status() {
     fi
     printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s\n' "$id" "$pane" "[$cli]" "$host" "$state" "$parent"
   done <<<"$rows"
+}
+
+status_epoch() {
+  if [[ "$OSTYPE" == darwin* ]]; then h_date_parse "$1"; else date -d "$1" +%s; fi
 }
 
 cmd_status() {
@@ -2831,7 +2862,7 @@ cmd_status() {
     age="?"
     if [[ -n "$spawned" ]]; then
       local then_s now_s
-      then_s="$(date -d "$spawned" +%s 2>/dev/null || echo)"
+      then_s="$(status_epoch "$spawned" 2>/dev/null || echo)"
       now_s="$(date +%s)"
       [[ -n "$then_s" ]] && age="$(( (now_s - then_s) / 60 ))m"
     fi
@@ -2845,7 +2876,7 @@ cmd_status() {
       ask_age="?"
       if [[ -n "$ask_ts" ]]; then
         local ask_s now_s
-        ask_s="$(date -d "$ask_ts" +%s 2>/dev/null || echo)"
+        ask_s="$(status_epoch "$ask_ts" 2>/dev/null || echo)"
         now_s="$(date +%s)"
         [[ -n "$ask_s" ]] && ask_age="$(( (now_s - ask_s) / 60 ))m"
       fi

@@ -1,6 +1,9 @@
 #!/bin/bash
 # reviews.sh - durable review request/verdict tracking (#221).
 
+# shellcheck source=/dev/null
+source "${BASH_SOURCE[0]%/*}/portable.sh"
+
 FORMATION_HOME="${FORMATION_HOME:-$HOME/.formation}"
 FORMATION_REVIEW_DIR="${FORMATION_REVIEW_DIR:-$FORMATION_HOME/reviews}"
 FORMATION_REVIEW_LOG="${FORMATION_REVIEW_LOG:-$FORMATION_REVIEW_DIR/events.jsonl}"
@@ -34,7 +37,7 @@ _review_snapshot_unlocked() {
 review_snapshot() {
   review_init
   (
-    flock -s 205
+    h_flock -s 205 || exit 1
     _review_snapshot_unlocked
   ) 205<"$FORMATION_REVIEW_LOCK"
 }
@@ -59,7 +62,7 @@ review_create() {
   local requester_pane="$4" manager_pane="$5" subject="$6"
   review_init
   (
-    flock -x 205
+    h_flock -x 205 || exit 1
     local existing request_id ts event
     existing="$(_review_snapshot_unlocked | jq -c \
       --arg reviewer "$reviewer_id" --arg requester "$requester_id" \
@@ -103,7 +106,7 @@ review_close() {
   local request_id="$1" actor="$2" verdict="$3" summary="$4"
   review_init
   (
-    flock -x 205
+    h_flock -x 205 || exit 1
     local current ts event
     current="$(_review_snapshot_unlocked | jq -c --arg id "$request_id" '
       map(select(.request_id == $id)) | last // empty

@@ -5,6 +5,9 @@
 # durable mailbox row has been reflected into a pane option; it does NOT mean
 # the recipient received or read the message.
 
+# shellcheck source=/dev/null
+source "${BASH_SOURCE[0]%/*}/portable.sh"
+
 # Only return fixed labels. Never pass the captured screen to argv, logs or
 # the mailbox. A failed observation is distinct from a cleared dialog.
 mailbox_approval_prompt() (
@@ -56,7 +59,7 @@ mailbox_signal_pane() {
   local lock_path current
   lock_path="$(mailbox_notify_lock_path "$pane")"
   (
-    flock -x 201
+    h_flock -x 201 || exit 1
     current="$(tmux show-options -p -v -t "$pane" @formation_mail_pending 2>/dev/null || true)"
     # Never move the badge backwards when two senders signal concurrently.
     if [[ "$current" =~ ^[0-9]+$ && "$current" -ge "$seq" ]]; then
@@ -82,10 +85,14 @@ mailbox_notify_lock_path() {
 mailbox_relay_alive() {
   local pid="$1" agent="$2"
   local -a argv=()
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
   # A live PID is insufficient: PID reuse once made reap capable of killing an
-  # unrelated process. Require the exact daemon argv shape from procfs.
+  # unrelated process. Require the exact daemon argv shape from the kernel.
+  if [[ "$OSTYPE" == darwin* ]]; then
+    python3 -I "${BASH_SOURCE[0]%/*}/darwin_process.py" relay "$pid" "$agent"
+    return
+  fi
   [[ -r "/proc/$pid/cmdline" ]] || return 1
   mapfile -d '' -t argv < "/proc/$pid/cmdline"
   # Supported real launch shapes:

@@ -2,6 +2,9 @@
 # mailbox.sh - jsonl append-only inter-pane message bus
 # Sourced by bin/formation. Not meant to be executed directly.
 
+# shellcheck source=/dev/null
+source "${BASH_SOURCE[0]%/*}/portable.sh"
+
 FORMATION_HOME="${FORMATION_HOME:-$HOME/.formation}"
 MAILBOX_LOG="${FORMATION_MAILBOX:-$FORMATION_HOME/mailbox/log.jsonl}"
 MAILBOX_DIR="$(dirname "$MAILBOX_LOG")"
@@ -79,7 +82,7 @@ mailbox_append() {
   local ts seq line
   ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)" || return 1
   (
-    flock -x 200 || exit 1
+    h_flock -x 200 || exit 1
     local log_max state_max=0 state_tmp write_error=1
     if [[ -e "$MAILBOX_SEQ_STATE" || -L "$MAILBOX_SEQ_STATE" ]]; then
       [[ -f "$MAILBOX_SEQ_STATE" && -r "$MAILBOX_SEQ_STATE" ]] || exit 1

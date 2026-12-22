@@ -27,7 +27,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/mailbox.sh"
 # shellcheck source=/dev/null
-source "$SCRIPT_DIR/mailbox_delivery.sh"
+source "$SCRIPT_DIR/mailbox_delivery.sh" || exit 8
 
 AGENT="${1:?agent name required (msg 'to' field value)}"
 PANE="${2:?tmux session/pane target}"
@@ -36,7 +36,7 @@ RELAY_READY_FILE="${FORMATION_RELAY_READY_FILE:-}"
 RELAY_PID_FILE="${FORMATION_RELAY_PID_FILE:-}"
 RELAY_STARTING_PID_FILE="${FORMATION_RELAY_STARTING_PID_FILE:-}"
 POLL_INTERVAL="${FORMATION_RELAY_POLL_INTERVAL:-1}"
-LOG_PREFIX="[formation-relay:$AGENT→$PANE]"
+LOG_PREFIX="[formation-relay:${AGENT}→$PANE]"
 
 relay_owned_file_cleanup() {
   local file
@@ -99,7 +99,7 @@ check_approval() {
   NEXT_APPROVAL_CHECK=$((SECONDS + 3))
   prompt="$(mailbox_approval_prompt "$PANE" "$AGENT" "$cli")" || return 0
   # A relay restart during the same dialog must not page the parent twice.
-  if [[ ! -v LAST_APPROVAL ]]; then
+  if [[ -z "${LAST_APPROVAL+x}" ]]; then
     LAST_APPROVAL="$(tmux show-options -pqv -t "$PANE" @formation_approval_notice 2>/dev/null)" ||
       { unset LAST_APPROVAL; return 0; }
   fi
