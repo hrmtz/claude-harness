@@ -6,8 +6,8 @@ plugin (SoT) -> live ~/.claude/:
   2. syntax-gate every plugin hook (bash -n / py_compile)
   3. copy all plugin hook files and the core portable helper -> ~/.claude/hooks/
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
-     $HOME/.claude/hooks/), preserving external hooks in shared events,
-     live-only events (e.g. SessionEnd) and all non-hooks keys.
+     $HOME/.claude/hooks/), preserving every live entry not identical to one
+     written here (#496), live-only events (e.g. SessionEnd) and all non-hooks keys.
 
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
@@ -244,21 +244,6 @@ def script_target(command, hook_names=None, plugins_root=None):
     return target
 
 
-def is_harness_command(command, plugin_commands, hook_names=None):
-    if not isinstance(command, str):
-        return False
-    if command in plugin_commands:
-        return True
-    target = script_target(command, hook_names)
-    if target is None:
-        return False
-    if managed_path(target, plugin_layout()[0]):
-        return True
-    # Another clone's copy of an entry point declared here would run beside ours.
-    entry = checkout_entry(target)
-    return entry is not None and entry in plugin_commands.values()
-
-
 def plugin_wiring():
     root, plugins = plugin_layout()
     merged = {}
@@ -283,14 +268,19 @@ def plugin_wiring():
 
 
 def build_settings():
-    merged, plugin_commands, hook_names = plugin_wiring()
+    merged, _, _ = plugin_wiring()
     live = json.load(open(LIVE_SETTINGS))
     final = dict(live.get("hooks", {}))
     for event, blocks in merged.items():
+        # A live entry is ours only when it and its block's attributes (matcher key present
+        # or absent, as written) are identical to what this sync writes; else kept (#496).
+        # Canonical JSON, because Python equality conflates true/1 and false/0.
+        def identity(block, hook):
+            return json.dumps([{k: v for k, v in block.items() if k != "hooks"}, hook], sort_keys=True)
+        written = {identity(b, h) for b in blocks for h in b.get("hooks", [])}
         external = []
         for block in final.get(event, []):
-            kept = [h for h in block.get("hooks", [])
-                    if not is_harness_command(h.get("command"), plugin_commands[event], hook_names)]
+            kept = [h for h in block.get("hooks", []) if identity(block, h) not in written]
             if kept:
                 external.append(dict(block, hooks=kept))
         final[event] = blocks + external
