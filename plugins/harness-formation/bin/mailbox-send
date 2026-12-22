@@ -17,7 +17,7 @@
 #
 # Usage:
 #   mailbox-send <to> <body> [--from NAME] [--session ID] \
-#                [--no-nudge] [--inject] [--force]
+#                [--no-nudge] [--inject] [--force] [--operator]
 #
 #   <to>    worker id, live locked identity, or pane: "pane-25" | "%25" | "25"
 #   <body>  message text (single arg; quote it)
@@ -34,10 +34,13 @@
 #   --inject       also attempt prompt inject (exclusive workers / explicit wake).
 #                  Default is OFF — draft non-destruction > immediacy (#166).
 #   --force        bypass the credential-shaped-body guard (use with care)
+#   --operator     outside tmux, allow sending as a registered id. No effect in
+#                  a pane.
 #
 # Exit: 0 ok / 2 usage / 3 credential-shaped body refused /
 #       4 pane/signal/nudge unavailable / 5 injection refused (not exclusive) /
-#       8 caller identity unverifiable, or --from another id in a locked pane
+#       8 caller identity unverifiable, --from another id in a locked pane, or
+#         a registered id claimed outside tmux without --operator
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -61,6 +64,7 @@ while [[ $# -gt 0 ]]; do
     --no-nudge) NUDGE=0; shift;;
     --inject)   INJECT=1; shift;;
     --force)    FORCE=1; shift;;
+    --operator) MAILBOX_OPERATOR_FLAG=1; shift;;
     -h|--help)  usage; exit 0;;
     --) shift; while [[ $# -gt 0 ]]; do posargs+=("$1"); shift; done;;
     *) posargs+=("$1"); shift;;
@@ -83,6 +87,7 @@ if [[ -n "$MAILBOX_CALLER_WORKER" && -n "$FROM" && "$FROM" != "$MAILBOX_CALLER_W
 fi
 [[ -n "$MAILBOX_CALLER_PANE" ]] && TMUX_PANE="$MAILBOX_CALLER_PANE"
 FROM="$(mailbox_resolve_sender "$FROM" unknown)"
+mailbox_check_operator_claim "$FROM" || exit $?   # --from and MAILBOX_FROM are claims too
 SESSION="${SESSION:-${MAILBOX_SESSION:-unknown}}"
 
 # Prefer registered ids; normal sends can discover a live locked identity.

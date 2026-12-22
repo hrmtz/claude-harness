@@ -54,8 +54,11 @@ mailbox_approval_prompt() (
     }'
 )
 
+# Args: <pane> <seq> <from> [expected Formation identity]
+# With an expected identity (needs mailbox_delivery.sh), returns 3 and leaves
+# the pane alone when it belongs to someone else.
 mailbox_signal_pane() {
-  local pane="$1" seq="$2" from="$3"
+  local pane="$1" seq="$2" from="$3" owner="${4:-}"
   local lock_path current
   lock_path="$(mailbox_notify_lock_path "$pane")"
   (
@@ -64,6 +67,11 @@ mailbox_signal_pane() {
     # Never move the badge backwards when two senders signal concurrently.
     if [[ "$current" =~ ^[0-9]+$ && "$current" -ge "$seq" ]]; then
       return 0
+    fi
+    # tmux reuses pane ids (#399). Check here, not in the caller: the wait for
+    # the lock above can outlast the pane's owner.
+    if [[ -n "$owner" && "$(mailbox_resolve_formation_pane_identity "$pane")" != "$owner" ]]; then
+      return 3
     fi
     # This pane option is the durable, inspectable signal and therefore the
     # required success point. display-message is only a short human-facing flash.

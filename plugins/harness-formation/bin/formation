@@ -21,6 +21,13 @@ while [[ -L "$SELF" ]]; do SELF="$(readlink -f "$SELF")"; done
 SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
 LIB_DIR="$SCRIPT_DIR/../lib"
 
+# The one global option, before the command: see mailbox_check_operator_claim.
+operator_flag=""
+if [[ "${BASH_SOURCE[0]}" == "$0" && "${1:-}" == "--operator" ]]; then
+  operator_flag=1
+  shift
+fi
+
 # Neither entry point may initialize local state from the caller's environment.
 if [[ "${BASH_SOURCE[0]}" == "${0}" && "${1:-}" == "integration-audit" ]]; then
   shift
@@ -65,6 +72,7 @@ source "$LIB_DIR/mailbox.sh"
 source "$LIB_DIR/redact.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/mailbox_delivery.sh"
+MAILBOX_OPERATOR_FLAG="$operator_flag"
 # shellcheck source=/dev/null
 source "$LIB_DIR/requests.sh"
 # shellcheck source=/dev/null
@@ -748,7 +756,9 @@ Env:
                    identity lock or with no tmux ancestor ('formation whoami' shows
                    context=lead|operator). In a locked pane the lock (and a
                    worker's registry row) wins; the claim is overridden with
-                   a warning.
+                   a warning. With no tmux ancestor, a claim to a registered
+                   id is refused unless the command line says so:
+                   'formation --operator <command> ...'.
                    Exit 8 = the caller could not be proven (e.g. a shell
                    served by the shared Codex daemon); nothing is sent or read.
   TMUX_PANE        register requires this pane id to match the ancestry proof
