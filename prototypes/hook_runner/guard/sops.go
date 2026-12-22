@@ -389,7 +389,7 @@ func composeYAML(source string) (*yaml.Node, int, bool, error) {
 	return root, tokens, anchors, nil
 }
 
-func sopsClass(shellCmd, cmd, deobf string) int {
+func sopsClass(shellCmd, cmd, deobf string, at func(string)) int {
 	if !strings.Contains(cmd, "<<") && !strings.Contains(deobf, "sops") && !strings.Contains(deobf, "exec-env") {
 		return 0
 	}
@@ -399,6 +399,7 @@ func sopsClass(shellCmd, cmd, deobf string) int {
 	if !pythonArgsFit(shellCmd) {
 		return 126 // execve E2BIG
 	}
+	at("sops exec-env target classification")
 	var s sopsScan
 	s.inspect(shellCmd, 0)
 	switch {

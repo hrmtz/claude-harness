@@ -48,6 +48,7 @@ func main() {
 		GrokSessionID:     os.Getenv("GROK_SESSION_ID"),
 		GrokHookEvent:     os.Getenv("GROK_HOOK_EVENT"),
 		Home:              os.Getenv("HOME"),
+		Faults:            guard.ParseFaults(os.Getenv("HARNESS_CHECK_FAULT")),
 	}
 	done := make(chan guard.Result, 1)
 	go func() {

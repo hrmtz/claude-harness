@@ -1069,7 +1069,7 @@ func inspectPkill(source string, depth int, inherited []string) bool {
 }
 
 // execRisk is the scanner's exit status for SHELL_CMD (argv) and CMD (fd 3).
-func execRisk(shellCmd, cmd, deobf string) (code int) {
+func execRisk(shellCmd, cmd, deobf string, at func(string)) (code int) {
 	if !(strings.Contains(deobf, "pkill") || strings.Contains(deobf, "pgrep") ||
 		strings.Contains(deobf, "systemctl") || strings.Contains(cmd, "TMUX_TMPDIR") ||
 		strings.Contains(cmd, "<<")) {
@@ -1078,6 +1078,7 @@ func execRisk(shellCmd, cmd, deobf string) (code int) {
 	if !pythonArgsFit(shellCmd) {
 		return 126 // execve E2BIG
 	}
+	at("execution-output classification") // a failure is recovered below as an unexpected exit
 	defer func() {
 		if p := recover(); p != nil {
 			if _, ok := p.(pyError); ok {

@@ -60,7 +60,7 @@ class Cases:
         self.cwd = cwd
         self.n = 0
 
-    def add(self, source, intent, command, cli=None, cwd=None, raw=None, env=None):
+    def add(self, source, intent, command, cli=None, cwd=None, raw=None, env=None, stubs=None):
         cli = cli or CLIS[self.n % len(CLIS)]
         self.n += 1
         if raw is None:
@@ -73,6 +73,8 @@ class Cases:
             env = {**extra, **(env or {})}
         self.rows.append({"id": f"{source}-{len(self.rows):05d}", "source": source, "intent": intent,
                           "cli": cli, "payload": raw, "env": env or {}, "cwd": cwd or self.cwd})
+        if stubs:
+            self.rows[-1]["stubs"] = stubs
 
 
 WRAP = [
@@ -364,10 +366,9 @@ def rule_cases(cases, fx, gh):
                 "git commit -m 'use ghp_<REDACTED> placeholder'", "echo postgres://user:pass@localhost/db"]:
         for w in ["{}", "{} 2>&1"]:
             cases.add("synthetic", "allow.value", w.format(cmd.format(fx=fx)))
-    for w in ["{}", "cd /tmp && {}", "{} 2>&1", "{} | cat"] * 6:
-        cases.add("synthetic", "refuse.bodyfile.read",
-                  w.format(f"gh pr create --body-file {fx}/body_far.md" if random.random() < 0.5
-                           else "gh pr create --body-file /proc/self/mem"))
+    for w in WRAP[:12]:  # 24 distinct inputs
+        for target in (f"{fx}/body_far.md", "/proc/self/mem"):
+            cases.add("synthetic", "refuse.bodyfile.read", w.format(f"gh pr create --body-file {target}"))
 
     # Symlinks to credential files (#363).
     for cmd in ["cat {fx}/innocent", "wc -l {fx}/innocent", "cp {fx}/cert_link /tmp/c", "python3 read.py {fx}/innocent",
@@ -439,6 +440,64 @@ def refusal_cases(cases):
                     '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls","Cwd":5}},"conversationId":"c","hookEventName":"PreToolUse"}',
                     '{"toolCall":{"name":"run_command","args":{"CommandLine":"ls","Cwd":"sub"}},"cwd":"/work","conversationId":"c","hookEventName":"x"}']:
             cases.add("synthetic", "agy.cwd", None, cli="raw", raw=raw, env=env)
+    # parse_tool_cwd / cd failures: 24 more agy payloads.
+    for env in ({}, {"ANTIGRAVITY_CONVERSATION_ID": "c"}):
+        for cwd_json in ('"/nonexistent/a"', '"/work/fx/body_clean.md"', '"missing-sub"', "[1]", "true",
+                         '{"a":1}'):
+            for cmd in ("ls", "git status"):
+                raw = ('{"toolCall":{"name":"run_command","args":{"CommandLine":"%s","Cwd":%s}},'
+                       '"cwd":"/work","conversationId":"c","hookEventName":"PreToolUse"}' % (cmd, cwd_json))
+                cases.add("synthetic", "agy.cwd", None, cli="raw", raw=raw, env=env)
+    stand_in_cases(cases)
+
+
+# Stand-in tools first on PATH, as today's fail-closed tests write them
+# (test_guard_scanner_failclosed.py, test_agy_hooks.py). run_diff.py puts them
+# on the old guard's PATH and gives harness-check the fault faults.py reads
+# from the same files.
+PY_STUB = """REAL=/usr/bin/python3
+script=$(cat)
+case "$script" in
+*"%s"*) %s ;;
+esac
+printf '%%s\\n' "$script" | exec "$REAL" "$@"
+"""
+PY_MODES = ['printf "%s\\n)\\n" "$script" | "$REAL" "$@"; exit $?', "exit 0", "exit 3", "exit 127"]
+PLAIN = ["ls", "ls -la /work", "git status", "echo hello", "cat README.md", "pwd",
+         "ls /tmp", "echo a b", "git log -1", "whoami"]
+
+
+def stand_in_cases(cases):
+    for mode in PY_MODES:
+        for cmd in PLAIN:
+            cases.add("synthetic", "stub.symlink-scan", cmd,
+                      stubs={"python3": PY_STUB % ("NAME = re.compile", mode)})
+    for code in ("1", "2", "127"):
+        for cmd in ("wc -l /work/fx/tmpl_link", "cat /work/fx/tmpl_link", "head /work/fx/tmpl_link",
+                    "less /work/fx/tmpl_link", "cp /work/fx/tmpl_link /tmp/t", "diff /work/fx/tmpl_link /dev/null",
+                    "sort /work/fx/tmpl_link", "md5sum /work/fx/tmpl_link"):
+            cases.add("synthetic", "stub.symlink-classify", cmd,
+                      stubs={"bash": 'case "$1" in\n*credential_file_read_guard.sh) exit %s ;;\nesac\nexec /bin/bash "$@"' % code})
+    for tool, intent, cmds in (("perl", "stub.scrub", PLAIN[:8] + ["git commit -m 'notes'", "gh pr create --title t --body 'x'"]),
+                               ("sed", "stub.deobf", PLAIN),
+                               ("grep", "stub.match", PLAIN)):
+        for body in ("exit 2", "exit 127"):
+            for cmd in cmds:
+                cases.add("synthetic", intent, cmd, stubs={tool: body})
+    for body in ("exit 2", "exit 127"):  # the value scan's grep -oE fails, grep -qE works
+        for cmd in PLAIN:
+            cases.add("synthetic", "stub.valuescan", cmd,
+                      stubs={"grep": 'case "$1" in -oE) %s ;; esac\nexec /usr/bin/grep "$@"' % body})
+    for cmd in PLAIN * 2:  # a broken jq: agy (environment) gets the static JSON deny
+        cases.add("synthetic", "stub.jq", cmd, cli="agy-env", stubs={"jq": "exit 1"})
+    for i, cmd in enumerate(PLAIN * 2):  # ... and the other CLIs a refusal
+        cases.add("synthetic", "stub.jq", cmd, cli=["claude", "codex", "kimi", "grok", "agy"][i % 5],
+                  stubs={"jq": "exit 1"})
+    for i, cmd in enumerate(PLAIN * 2):  # the guard body killed: "run failed (status 137)"
+        cases.add("synthetic", "stub.internal", cmd + " # %d" % i, stubs={"dirname": "kill -KILL $PPID"})
+    for i, cmd in enumerate(PLAIN * 2):  # pattern grep hangs: the overall deadline refuses
+        cases.add("synthetic", "stub.timeout", cmd + " # %d" % i,
+                  stubs={"grep": 'case "$1" in -qE) exec sleep 30 ;; esac\nexec /usr/bin/grep "$@"'})
 
 
 def main():

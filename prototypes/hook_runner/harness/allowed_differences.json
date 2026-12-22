@@ -1,0 +1,20 @@
+[
+ {
+  "id": "crash-status",
+  "match": {
+   "old_text": "run failed \\(status [0-9]+\\)|Bash guard failed or timed out\\.",
+   "new_text": "bash command guard internal step failed; refusing tool execution",
+   "kinds": [["refuse", "refuse"], ["deny", "deny"], ["refuse", "deny"]]
+  },
+  "why": "A stand-in kills the guard's own body (dirname: kill -KILL $PPID). Today's watchdog reports the shell status of that killed process; the binary has no child to kill, so the replayed fault is a crash inside the decision and it reports that. Both refuse. Where today's guard answers exit 2 to an agy payload without ANTIGRAVITY_CONVERSATION_ID, the binary answers agy's JSON deny: agy reads exit 2 as allow, so the binary's answer is the stricter one."
+ },
+ {
+  "id": "old-killed-by-test",
+  "match": {
+   "test": "test_guard_scanner_failclosed.py",
+   "incomplete": ["old"],
+   "new_text": "run timed out or its watchdog could not start; refusing tool execution"
+  },
+  "why": "test_killed_hook_leaves_no_body kills the old guard's process group after 1 s on purpose, so today's guard never answers. harness-check, started in its own session with the same stand-in (grep -qE hangs), refused at its deadline."
+ }
+]

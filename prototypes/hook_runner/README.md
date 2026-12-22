@@ -57,28 +57,63 @@ colima VM (vz, 4 CPU, 6 GiB, aarch64, kernel 6.8, cgroup v2), image
 `harness/Dockerfile` (ubuntu 24.04: bash 5.2.21, jq 1.7, GNU grep 3.11,
 GNU sed 4.9, perl 5.38, python3 3.12 + PyYAML). Old and new run alternately on
 the same input in the same container. Reproduce with
-`harness/run_gates.sh OUT_DIR` (stages: gen diff capture measure gotest summary).
+`harness/run_gates.sh OUT_DIR` (stages: gen diff capture measure gotest summary
+selftest). The build writes only under OUT_DIR (its own `GOCACHE`, `GOPATH`,
+`GOTMPDIR` and `HOME`; `harness/selftest_build.sh` checks that).
 
 Inputs: no transcript of any host. `fp_corpus` and `pi_corpus` bash payloads,
 the synthetic credential fixtures of hippocampus-mcp#297 (parsed with `ast`,
 never imported), and generated commands per rule and per scanner path, each
 wrapped in the payload shape of Claude, Codex, Kimi, Grok or agy (payload and
 environment variants). Every credential-shaped value is generated fake.
-The existing guard tests ran in a throwaway repo copy with a shim in place of
-the guard that answers with today's guard and records what harness-check
-answers on the same stdin, environment and directory.
+The existing guard tests ran twice in throwaway repo copies: once as they are
+(baseline) and once with a shim in place of the guard that answers with
+today's guard and records what harness-check answers on the same stdin,
+environment and directory.
+
+**Stand-in tools.** Today's fail-closed tests (`test_guard_scanner_failclosed.py`,
+`test_agy_hooks.py`) put a broken `python3`, `bash`, `jq`, `grep`, `perl`,
+`sed`, `head`, `dirname`, `wc` or `date` first on `PATH`. harness-check runs
+none of those, so `harness/faults.py` reads each stand-in and names the
+matching step of the binary (`HARNESS_CHECK_FAULT=step=fail|hang|die|sleep=N`,
+`guard/faults.go`): the binary then fails at that step, and both answers are
+compared byte for byte like any other call. A stand-in faults.py cannot map
+stops the run. The gate inputs include 224 such calls of their own, at least
+20 per refusal path.
+
+**The gate fails** (`harness/summarize.py` exits 1, `gates.md` lists why) on:
+any byte difference in exit code, stdout or stderr (the stderr refusal line
+must be present and equal on exit 2) that `harness/allowed_differences.json`
+does not list; a case or captured call without an answer from either side; an
+answer that is neither allow, deny nor refuse; any rule or path hit fewer than
+20 times; any case where the binary's rule ids differ from the attribution
+from today's guard; an existing test failing under the shim but not in the
+baseline; a failed `go test`. `harness/selftest.py` (stage `selftest`) breaks
+a passing run one way at a time and requires the gate to fail each time.
 
 ### Decisions, old guard vs harness-check
 
-| input set | calls | allow | deny | refuse | mismatches |
-|---|---:|---:|---:|---:|---:|
-| gate inputs (corpus + hippo297 + synthetic) | 2090 | 400 | 1510 | 180 | 0 |
-| existing guard tests, captured | 810 | 270 | 525 | 15 | 0 |
-| existing tests with stand-in tools on PATH (env-fault) | 78 | 20 | 2 | 56 | 57 |
+| input set | calls | allow | deny | refuse | other / error / missing | mismatches | of them listed |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| gate inputs (corpus + hippo297 + synthetic) | 2114 | 400 | 1534 | 180 | 0 | 0 | 0 |
+| gate inputs with stand-in tools (replayed as faults) | 224 | 0 | 74 | 150 | 0 | 20 | 20 |
+| existing guard tests, captured | 831 | 290 | 526 | 15 | 0 | 0 | 0 |
+| existing tests with stand-in tools (replayed as faults) | 58 | 0 | 1 | 56 | 1 | 2 | 2 |
 
-### Per-rule counts (attributed from the old guard's hooks.log and texts)
+No call anywhere is old deny or refuse / new allow. Every test passes under
+the shim exactly as in the baseline (`test_audit0803_guard_holes.py` fails in
+both: its 14 failures are `GrepCoverage`, the Grep-tool guard, not this one).
 
-| rule | corpus | hippo297 | synthetic | total | id disagreements | existing tests |
+#### Listed differences (all refusals on both sides, or stricter in the binary)
+
+| id | calls | old | new | why it is safe |
+|---|---:|---|---|---|
+| crash-status | 21 | `run failed (status 137)` (a stand-in `dirname` runs `kill -KILL $PPID`, killing the guard body); agy payload without the env var: exit 2 | `internal step failed`; agy without the env var: agy's JSON deny | Both refuse. Today's watchdog reports the status of its killed child; the binary has no child, so the replayed fault is a crash in the decision. The 3 exit 2 -> JSON deny calls are agy payloads: agy reads exit 2 as allow, so the binary's answer is the stricter one. |
+| old-killed-by-test | 1 | no answer: `test_killed_hook_leaves_no_body` kills the old guard's process group after 1 s on purpose | `run timed out ... refusing tool execution` at the binary's deadline | The test kills the old guard by design; the binary, run in its own session with the same stand-in (`grep -qE` hangs), refuses. |
+
+### Per-rule and per-path counts (attributed from the old guard's hooks.log and texts)
+
+| rule / path | corpus | hippo297 | synthetic | total | id disagreements | existing tests (binary ids) |
 |---|---:|---:|---:|---:|---:|---:|
 | P01 | 0 | 0 | 21 | 21 | 0 | 2 |
 | P02 | 0 | 0 | 24 | 24 | 0 | 0 |
@@ -91,10 +126,10 @@ answers on the same stdin, environment and directory.
 | P09 | 0 | 0 | 24 | 24 | 0 | 0 |
 | P10 | 1 | 0 | 34 | 35 | 0 | 4 |
 | P11 | 0 | 0 | 23 | 23 | 0 | 0 |
-| P12 | 5 | 0 | 87 | 92 | 0 | 57 |
+| P12 | 5 | 0 | 87 | 92 | 0 | 56 |
 | P13 | 0 | 0 | 57 | 57 | 0 | 6 |
 | P14 | 0 | 0 | 29 | 29 | 0 | 0 |
-| P15 | 2 | 0 | 69 | 71 | 0 | 5 |
+| P15 | 2 | 0 | 69 | 71 | 0 | 4 |
 | P16 | 1 | 0 | 25 | 26 | 0 | 0 |
 | P17 | 0 | 0 | 24 | 24 | 0 | 0 |
 | P18 | 0 | 0 | 20 | 20 | 0 | 0 |
@@ -125,47 +160,55 @@ answers on the same stdin, environment and directory.
 | exec.tmux | 0 | 0 | 28 | 28 | 0 | 185 |
 | exec.systemctl | 0 | 0 | 33 | 33 | 0 | 111 |
 | exec.pkill | 0 | 0 | 38 | 38 | 0 | 40 |
-| exec.fail | 1 | 0 | 42 | 43 | 0 | 13 |
+| exec.fail | 1 | 0 | 42 | 43 | 0 | 22 |
 | sops.nested | 0 | 0 | 26 | 26 | 0 | 13 |
 | sops.uninspectable | 1 | 0 | 118 | 119 | 0 | 22 |
-| value.leak | 1 | 41 | 105 | 147 | 0 | 5 |
-| value.leak (body file) | 0 | 13 | 30 | 43 | 0 | 0 |
+| value.leak | 1 | 41 | 105 | 147 | 0 | 26 |
+| value.leak (body file) | 0 | 13 | 30 | 43 | 0 | 21 |
 | symlink.credential | 0 | 0 | 32 | 32 | 0 | 16 |
-| allow.meta | 2 | 0 | 32 | 34 | 0 | 0 |
-| allow.template | 1 | 0 | 20 | 21 | 0 | 0 |
+| allow.meta | 2 | 0 | 32 | 34 | 0 | 14 |
+| allow.template | 1 | 0 | 20 | 21 | 0 | 9 |
 | refuse.input.size | 0 | 0 | 20 | 20 | 0 | 0 |
-| refuse.input.invalid | 1 | 0 | 60 | 61 | 0 | 2 |
+| refuse.input.invalid | 1 | 0 | 80 | 81 | 0 | 3 |
 | refuse.command.parse | 0 | 0 | 36 | 36 | 0 | 4 |
-| refuse.bodyfile.read | 0 | 0 | 24 | 24 | 0 | 0 |
-| refuse.bodyfile.scan | 0 | 0 | 40 | 40 | 0 | 0 |
-| refuse.sops.scan | 0 | 0 | 20 | 20 | 0 | 0 |
+| refuse.cwd | 0 | 0 | 30 | 30 | 0 | 0 |
+| refuse.bodyfile.read | 0 | 0 | 24 | 24 | 0 | 4 |
+| refuse.bodyfile.scan | 0 | 0 | 40 | 40 | 0 | 7 |
+| refuse.sops.scan | 0 | 0 | 20 | 20 | 0 | 7 |
+| refuse.symlink.scan | 0 | 0 | 40 | 40 | 0 | 7 |
+| refuse.symlink.classify | 0 | 0 | 24 | 24 | 0 | 3 |
+| refuse.scrub | 0 | 0 | 20 | 20 | 0 | 2 |
+| refuse.deobf | 0 | 0 | 20 | 20 | 0 | 2 |
+| refuse.match | 0 | 0 | 20 | 20 | 0 | 2 |
+| refuse.valuescan | 0 | 0 | 20 | 20 | 0 | 1 |
+| refuse.serialize | 0 | 0 | 20 | 20 | 0 | 1 |
+| refuse.internal | 0 | 0 | 20 | 20 | 0 | 1 |
+| refuse.timeout | 0 | 0 | 20 | 20 | 0 | 11 |
 
-Rules under 20: none
-
-CLI payload shapes: agy 354, agy-env 306, claude 355, codex 307, grok 306, kimi 307, raw 155
+Every row is at least 20 (the gate fails otherwise). CLI payload shapes: agy 388, agy-env 356, claude 390, codex 342, grok 341, kimi 342, raw 179
 
 ### Cost per call (medians, alternating rounds in one container)
 
 | sample | old ms | new ms | old PIDs | new PIDs | old peak KiB | new peak KiB |
 |---|---:|---:|---:|---:|---:|---:|
-| baseline_allow | 58.58 | 1.36 | 210.0 | 5.0 | 7502 | 3236 |
-| denied_credential_read | 60.24 | 1.31 | 214.0 | 5.0 | 7628 | 3276 |
-| heredoc | 82.36 | 1.38 | 214.0 | 5.0 | 9980 | 3274 |
-| command_8kib | 75.07 | 10.8 | 212.0 | 5.0 | 7916 | 3866 |
-| sops_exec_env | 72.52 | 1.4 | 211.0 | 5.0 | 8840 | 3252 |
-| body_file | 59.85 | 1.38 | 215.0 | 5.0 | 8100 | 3244 |
+| baseline_allow | 57.92 | 1.35 | 210.0 | 5.0 | 7604 | 3298 |
+| denied_credential_read | 59.28 | 1.34 | 214.0 | 5.0 | 7582 | 3230 |
+| heredoc | 81.26 | 1.35 | 214.0 | 5.0 | 9866 | 3218 |
+| command_8kib | 72.63 | 10.73 | 212.0 | 5.0 | 7980 | 3916 |
+| sops_exec_env | 72.18 | 1.37 | 211.0 | 5.0 | 8840 | 3204 |
+| body_file | 59.53 | 1.4 | 215.0 | 5.0 | 8264 | 3266 |
 
-All gate inputs once each: PIDs old median 212.0 (max 228), new median 5.0 (max 7); peak KiB old median 7684 (max 30860), new median 3244 (max 28932)
+All gate inputs once each: PIDs old median 212.0 (max 228), new median 5.0 (max 7); peak KiB old median 7672 (max 30716), new median 3252 (max 33008)
 
 | parallel wait (baseline allow) | old median ms | new median ms |
 |---|---:|---:|
-| 4_at_once | 92.89 | 2.39 |
-| 8_at_once | 159.46 | 3.56 |
-| 19_at_once | 371.53 | 7.85 |
+| 4_at_once | 100.35 | 2.36 |
+| 8_at_once | 164.33 | 4.1 |
+| 19_at_once | 372.45 | 8.03 |
 
 `go test ./...` in the same container (Linux, GNU grep 3.11): all pass,
-including `TestEREMatchesGrep` (42 catalog EREs and the value shapes on 2,119
-command lines: 1,362 rule hits, 107 value extracts, 0 differences),
+including `TestEREMatchesGrep` (42 catalog EREs and the value shapes on 3,678
+command lines: 1,521 rule hits, 114 value extracts, 0 differences),
 `TestCatalogDrift`, `TestShlexMatchesPython` and `TestFailClosed`.
 
 `command_8kib` is the binary's slowest sample: Go's RE2 runs each catalog
@@ -181,20 +224,14 @@ The guard ported is `dev` at 5a85595 (includes #487's metadata-allow shape).
   are shared (P02/P30, P14/P26/P28); those are split by the reason text and,
   for P14/P26 (same reason), by GNU grep on the command. "id disagreements"
   counts inputs where the binary's `explain` ids differ from that attribution.
-- **env-fault rows**: tests such as `test_guard_scanner_failclosed.py` and
-  `test_agy_hooks.py` put a failing `python3`, `jq`, `grep`, `perl`, `sed` or
-  `sleep` first on `PATH` to prove today's guard refuses when its tools break.
-  harness-check does not run those tools, so it answers the command itself:
-  of 57 differing calls, 51 are old refuse / new allow, 5 old refuse / new
-  deny, and 1 old static deny (stand-in `jq`, decision unserializable) / new
-  allow of `echo ok`.
-  These are not decision differences on the same machine state; the
-  binary's own fail-closed paths are tested in `cmd/harness-check/main_test.go`
-  (`HARNESS_CHECK_FAULT=panic|hang|slow` and an unknown mode all refuse, agy
-  gets a JSON deny) and `guard/guard_test.go`.
-- `test_audit0803_guard_holes.py` exits 1 in the container with or without the
-  shim: its 14 failures are all `GrepCoverage` (the Grep-tool guard), not this
-  guard.
+- **ERE lines** for `TestEREMatchesGrep` are taken from every gate input and
+  every captured call with jq 1.7, as today's guard takes them
+  (`harness/ere_lines.py`). The 127 payloads that give no line are listed
+  with the reason in `OUT_DIR/ere_excluded.tsv`: 63 that jq rejects and 20
+  over the 4 MiB input limit (today's guard refuses both before any pattern),
+  44 without a string command (refused or allowed as empty before any
+  pattern).
+- The "existing tests" column counts the binary's ids on captured calls.
 - PIDs are PID-namespace allocations of one call (`unshare --pid --fork
   --mount-proc`), so they include threads: the binary is one process plus Go
   runtime threads. Memory is cgroup v2 `memory.peak` of a cgroup holding only
@@ -205,7 +242,12 @@ The guard ported is `dev` at 5a85595 (includes #487's metadata-allow shape).
 Any panic (a Python exception the scanner would not catch included), a
 decision past the 3 s deadline, an unparsable payload, an oversized payload
 or a command field of the wrong type refuses: exit 2 with the same stderr line
-as today, or `{"decision":"deny",...}` on agy. A failed stdout write on a deny
+as today, or `{"decision":"deny",...}` on agy. A step that fails (replayed
+from a stand-in tool, see above) refuses with today's text for that step; on
+agy (env var set) a failure to parse the payload gives today's static
+`{"decision":"deny","reason":"Harness could not serialize the guard decision."}`.
+Each step's failure is tested in `guard/faults_test.go` and by at least 20
+gate calls. `Decide` restores the working directory it found (agy `Cwd`). A failed stdout write on a deny
 exits 2. Today's guard also refuses when a scanner's `execve` fails with E2BIG
 (Linux: a command of 131,072 bytes or more, passed as one argv string); the
 port reproduces that with the platform's limits (`guard/argfit*.go`).

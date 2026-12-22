@@ -21,6 +21,7 @@ type Env struct {
 	GrokSessionID     string // GROK_SESSION_ID
 	GrokHookEvent     string // GROK_HOOK_EVENT
 	Home              string // HOME
+	Faults            Faults // HARNESS_CHECK_FAULT (gate fault replay only)
 }
 
 // hookInput is HOOK_INPUT after bash's $(head -c ...): NUL bytes dropped and

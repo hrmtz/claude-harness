@@ -62,6 +62,13 @@ var stepIDs = map[string]string{
 	"symlink target scan":                 "refuse.symlink.scan",
 	"sops exec-env target classification": "refuse.sops.scan",
 	"working directory":                   "refuse.cwd",
+	"execution-output classification":     IDExecFail,
+	"body-file read":                      IDBodyFileRead,
+	"message scrub":                       "refuse.scrub",
+	"de-obfuscation pass":                 "refuse.deobf",
+	"pattern match":                       "refuse.match",
+	"symlink target classification":       "refuse.symlink.classify",
+	"credential value scan":               "refuse.valuescan",
 }
 
 // Messages of today's guard, byte for byte.
@@ -104,6 +111,10 @@ var (
 // directory used for relative paths; agy payloads may move it (parse_tool_cwd).
 // Internal errors become refusals: every failure path denies.
 func Decide(raw []byte, env Env) (res Result) {
+	at := env.Faults.at
+	if wd, err := os.Getwd(); err == nil {
+		defer os.Chdir(wd) // an agy Cwd must not outlive this decision
+	}
 	if len(raw) > InputLimit+1 {
 		raw = raw[:InputLimit+1] // head -c $((limit + 1))
 	}
@@ -136,6 +147,14 @@ func Decide(raw []byte, env Env) (res Result) {
 		}
 	}()
 
+	at("input") // dirname, head, wc, jq: before any answer
+	if env.Faults["jq"] == "fail" {
+		const msg = "bash command guard input validation failed; refusing tool execution"
+		if env.AgyConversationID != "" { // is_agy_hook's payload check needs jq too
+			return Result{Kind: Refuse, Reason: msg, IDs: []string{"refuse.serialize"}, Stdout: staticAgyDeny + "\n"}
+		}
+		return Result{Kind: Refuse, Reason: msg, IDs: []string{IDInputInvalid}, Stderr: msg + "\n", Exit: 2}
+	}
 	if len(text) > InputLimit {
 		return refuse("bash command guard input exceeds size limit; refusing tool execution", IDInputSize)
 	}
@@ -150,8 +169,10 @@ func Decide(raw []byte, env Env) (res Result) {
 		return Result{Kind: Allow}
 	}
 
+	at("message scrub")
 	scrubbed := strings.TrimRight(scrubSingle.ReplaceAllString(
 		scrubDouble.ReplaceAllString(cmd+"\n", "${1} _MSG_REDACTED_"), "${1} _MSG_REDACTED_"), "\n")
+	at("de-obfuscation pass")
 	deobf := sedRun(scrubbed, deobfCmds)
 	shellCmd := scrubbed
 	if strings.Contains(cmd, "<<") {
@@ -161,7 +182,7 @@ func Decide(raw []byte, env Env) (res Result) {
 		return Result{Kind: Deny, Reason: msg, IDs: []string{id}, Stdout: denyJSON(msg, agy, env)}
 	}
 
-	switch risk := execRisk(shellCmd, cmd, deobf); risk {
+	switch risk := execRisk(shellCmd, cmd, deobf, at); risk {
 	case 0:
 	case 13:
 		return deny(msgTmux, IDExecTmux)
@@ -173,7 +194,7 @@ func Decide(raw []byte, env Env) (res Result) {
 		return refuse("bash command guard execution-output classification failed; refusing tool execution", IDExecFail)
 	}
 
-	switch sopsClass(shellCmd, cmd, deobf) {
+	switch sopsClass(shellCmd, cmd, deobf, at) {
 	case 0:
 	case 10:
 		return deny(msgSopsNest, IDSopsNested)
@@ -183,6 +204,7 @@ func Decide(raw []byte, env Env) (res Result) {
 		failStep("sops exec-env target classification")
 	}
 
+	at("pattern match")
 	metaAllow := grepMatch(deobf, metaVerb) && !grepMatch(deobf, metaChain) &&
 		!grepMatch(cmd, metaChain) && oneLinePrintable(cmd)
 	templateAllow := grepMatch(deobf, tmplName) && !grepMatch(sedRun(deobf, tmplStrip), credBase)
@@ -191,6 +213,7 @@ func Decide(raw []byte, env Env) (res Result) {
 		if !grepMatch(scrubbed, r.re) && !grepMatch(deobf, r.re) {
 			continue
 		}
+		at("log") // hook_log's date
 		if metaAllow && r.has("meta") {
 			ids = append(ids, IDMetaAllow+":"+r.ID)
 			continue
@@ -212,6 +235,7 @@ func Decide(raw []byte, env Env) (res Result) {
 	if !pythonArgsFit(cmd) {
 		failStep("body-file path scan") // execve E2BIG
 	}
+	at("body-file path scan")
 	paths, err := bodyFilePaths(cmd)
 	if err != nil {
 		failStep("body-file path scan")
@@ -222,6 +246,9 @@ func Decide(raw []byte, env Env) (res Result) {
 		if strings.HasPrefix(p, "~") {
 			p = env.Home + p[1:]
 		}
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			at("body-file read") // [ -f ] passed: grep -Iq runs
+		}
 		body, ok, err := readBodyFile(p)
 		if err != nil {
 			return refuse("bash command guard body-file read failed; refusing tool execution", IDBodyFileRead)
@@ -231,6 +258,7 @@ func Decide(raw []byte, env Env) (res Result) {
 			fromFiles = true
 		}
 	}
+	at("credential value scan")
 	leak := false
 	for _, hit := range grepOnly(rawScan, valueRegex) {
 		if !allowlistRe.MatchString(hit) {
@@ -238,6 +266,7 @@ func Decide(raw []byte, env Env) (res Result) {
 		}
 	}
 	if leak {
+		at("log")
 		id := IDValueLeak
 		if fromFiles && !commandLeaks(cmd) {
 			id = IDValueBodyFile
@@ -249,6 +278,7 @@ func Decide(raw []byte, env Env) (res Result) {
 	if !pythonArgsFit(cmd) {
 		failStep("symlink target scan") // execve E2BIG
 	}
+	at("symlink target scan")
 	targets, err := symlinkTargets(cmd)
 	if err != nil {
 		failStep("symlink target scan")
@@ -260,7 +290,9 @@ func Decide(raw []byte, env Env) (res Result) {
 		if metaAllow {
 			break
 		}
+		at("symlink target classification")
 		if classifyCredentialPath(t) == 0 {
+			at("log")
 			ids = append(ids, IDSymlink)
 			msgs.WriteString("- " + msgSymlink + `\n`)
 			break

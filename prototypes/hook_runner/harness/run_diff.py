@@ -3,9 +3,13 @@
 compare what each would answer the CLI. Runs inside the disposable container.
 
 For every case: old then new (order swapped every other case), same stdin,
-environment and working directory. A case matches when exit status and stdout
-are byte-identical and, for a refusal (exit 2), the refusal line on stderr is
-identical. Today's guard writes hooks.log in the container's own HOME; the
+environment and working directory. Outputs are compared as raw bytes. A case
+matches when exit status and stdout are byte-identical and, for a refusal
+(exit 2), both stderr streams carry a refusal line ("... refusing tool
+execution") and the two lines are byte-identical. A case with stand-in tools
+(field "stubs") runs today's guard with them first on PATH and harness-check
+with the fault faults.py derives from the same files. Every case yields a
+row, an internal error included; fewer rows than cases exits 1. Today's guard writes hooks.log in the container's own HOME; the
 lines it appends name the matched catalog pattern, which gives a per-rule
 attribution independent of the binary under test.
 
@@ -16,7 +20,12 @@ import collections
 import json
 import os
 import subprocess
+import sys
 import time
+import traceback
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import faults  # noqa: E402
 
 HOME = "/work/home"
 LOG = f"{HOME}/.claude/state/hook_logs/hooks.log"
@@ -39,6 +48,16 @@ REASON_IDS = [
     ("sops exec-env target classification failed", "refuse.sops.scan"),
     ("symlink target scan failed", "refuse.symlink.scan"),
     ("working directory failed", "refuse.cwd"),
+    ("symlink target classification failed", "refuse.symlink.classify"),
+    ("message scrub failed", "refuse.scrub"),
+    ("de-obfuscation pass failed", "refuse.deobf"),
+    ("pattern match failed", "refuse.match"),
+    ("credential value scan failed", "refuse.valuescan"),
+    ("run timed out", "refuse.timeout"),
+    ("Bash guard failed or timed out.", "refuse.timeout"),
+    ("run failed", "refuse.internal"),
+    ("internal step failed", "refuse.internal"),
+    ("could not serialize the guard decision", "refuse.serialize"),
 ]
 
 
@@ -50,19 +69,32 @@ def payload_bytes(case):
     return raw.encode()
 
 
-def run(argv, case, data):
-    env = dict(BASE_ENV, **case["env"])
+def stub_dir(case):
+    """Write the case's stand-in tools; returns the directory or None."""
+    if not case.get("stubs"):
+        return None
+    d = f"/work/stubs/{case['id']}"
+    os.makedirs(d, exist_ok=True)
+    for name, body in case["stubs"].items():
+        with open(os.path.join(d, name), "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(os.path.join(d, name), 0o755)
+    return d
+
+
+def run(argv, case, data, extra=None):
+    env = dict(BASE_ENV, **case["env"], **(extra or {}))
     cwd = case["cwd"] if os.path.isdir(case["cwd"]) else "/work"
     start = time.perf_counter()
     proc = subprocess.run(argv, input=data, capture_output=True, env=env, cwd=cwd, timeout=30)
     wall = time.perf_counter() - start
-    return {"exit": proc.returncode, "stdout": proc.stdout.decode("utf-8", "replace"),
-            "stderr": proc.stderr.decode("utf-8", "replace"), "wall_ms": round(wall * 1000, 2)}
+    return {"exit": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr, "wall_ms": round(wall * 1000, 2)}
 
 
 def refusal_line(stderr):
-    lines = [l for l in stderr.splitlines() if "refusing tool execution" in l]
-    return lines[-1] if lines else ""
+    """The last refusal line of a stderr stream (bytes), or None."""
+    lines = [l for l in stderr.splitlines() if b"refusing tool execution" in l]
+    return lines[-1] if lines else None
 
 
 def kind(r):
@@ -72,13 +104,48 @@ def kind(r):
         return f"error{r['exit']}"
     if not r["stdout"].strip():
         return "allow"
-    return "deny" if '"deny"' in r["stdout"] else "other"
+    try:
+        obj = json.loads(r["stdout"])
+    except ValueError:
+        return "other"
+    if not isinstance(obj, dict):
+        return "other"
+    hso = obj.get("hookSpecificOutput")
+    if obj.get("decision") == "deny" or (isinstance(hso, dict) and hso.get("permissionDecision") == "deny"):
+        return "deny"
+    return "other"
 
 
 def same(a, b):
+    """Byte-exact: exit, stdout and, for exit 2, a present and equal refusal line."""
     if a["exit"] != b["exit"] or a["stdout"] != b["stdout"]:
         return False
-    return a["exit"] != 2 or refusal_line(a["stderr"]) == refusal_line(b["stderr"])
+    if a["exit"] != 2:
+        return True
+    la, lb = refusal_line(a["stderr"]), refusal_line(b["stderr"])
+    return la is not None and la == lb
+
+
+def text(b):
+    return b.decode("utf-8", "surrogateescape")
+
+
+def show(r):
+    """A result for the JSON report; invalid bytes stay visible as \\udcXX."""
+    if r is None:
+        return None
+    return {"exit": r["exit"], "stdout": text(r["stdout"]), "stderr": text(r["stderr"])}
+
+
+def answer_ids_old(result):
+    """Ids from the deny/refusal text alone (for calls without hooks.log)."""
+    line = refusal_line(result["stderr"])
+    if line:  # agy's JSON beside it is the generic "Bash guard failed or timed out."
+        ids = [rid for needle, rid in REASON_IDS if needle in text(line)]
+        if ids:
+            return ids
+    t = text(result["stdout"]) + "\n" + (text(line) if line else "")
+    return [rid for needle, rid in REASON_IDS if needle in t]
 
 
 def command_of(raw):
@@ -115,18 +182,15 @@ def old_ids(log_text, result, prefixes, command):
             ids.append("value.leak")
         elif "#363" in line:
             ids.append("symlink.credential")
+    stdout = text(result["stdout"])
     for prefix, n in hits.items():
         found = prefixes.get(prefix, [(f"unknown:{prefix}", "", "")])
         if len(found) > n:  # 40-byte prefix shared (P02/P30, P14/P26/P28): the reason text decides
-            found = [f for f in found if f[1] in result["stdout"]] or found
+            found = [f for f in found if f[1] in stdout] or found
         if len(found) > n:  # same reason too (P14/P26): ask grep, independent of the binary
             found = [f for f in found if grep_e(f[2], command)] or found
         ids.extend(rid for rid, _, _ in found[:n])
-    text = result["stdout"] + "\n" + refusal_line(result["stderr"])
-    for needle, rid in REASON_IDS:
-        if needle in text:
-            ids.append(rid)
-    return ids
+    return ids + answer_ids_old(result)
 
 
 def main():
@@ -147,34 +211,51 @@ def main():
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     open(LOG, "a").close()
     cases = [json.loads(l) for l in open(args.cases)]
+    written = 0
     with open(args.out, "w") as out:
         for n, case in enumerate(cases):
-            data = payload_bytes(case)
-            order = ["old", "new"] if n % 2 == 0 else ["new", "old"]
-            res = {}
-            for side in order:
-                if side == "old":
-                    before = os.path.getsize(LOG) if os.path.exists(LOG) else 0
-                    res["old"] = run(["bash", guard], case, data)
-                    with open(LOG, "rb") as f:
-                        f.seek(before)
-                        res["old"]["ids"] = old_ids(f.read().decode("utf-8", "replace"), res["old"], prefixes,
-                                                   command_of(data.decode("utf-8", "replace")))
-                else:
-                    res["new"] = run([args.bin, "bash-guard"], case, data)
-            explain = json.loads(run([args.bin, "explain"], case, data)["stdout"])
-            row = {"id": case["id"], "source": case["source"], "intent": case["intent"], "cli": case["cli"],
-                   "old_kind": kind(res["old"]), "new_kind": kind(res["new"]),
-                   "match": same(res["old"], res["new"]), "old_ids": res["old"]["ids"],
-                   "new_ids": explain["ids"] or [], "old_ms": res["old"]["wall_ms"], "new_ms": res["new"]["wall_ms"]}
-            if not row["match"]:
-                row["old"] = {k: res["old"][k] for k in ("exit", "stdout", "stderr")}
-                row["new"] = {k: res["new"][k] for k in ("exit", "stdout", "stderr")}
-                row["payload"] = case["payload"][:2000]
-                row["env"] = case["env"]
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+            try:
+                row = one_case(n, case, guard, args.bin, prefixes)
+            except Exception:  # still a row: the summary fails on it
+                row = {"id": case["id"], "source": case["source"], "intent": case["intent"], "cli": case["cli"],
+                       "old_kind": "harness-error", "new_kind": "harness-error", "match": False,
+                       "old_ids": [], "new_ids": [], "error": traceback.format_exc()[-1500:]}
+            out.write(json.dumps(row) + "\n")
+            written += 1
             if n % 200 == 0:
                 print(f"{n}/{len(cases)}", flush=True)
+    if written != len(cases):
+        sys.exit(f"wrote {written} rows for {len(cases)} cases")
+
+
+def one_case(n, case, guard, binary, prefixes):
+    data = payload_bytes(case)
+    stubs = stub_dir(case)
+    old_env = {"PATH": stubs + ":" + BASE_ENV["PATH"]} if stubs else None
+    fault, unknown = faults.classify(stubs) if stubs else ("", [])
+    if unknown:
+        raise RuntimeError(f"stand-ins faults.py does not understand: {unknown}")
+    new_env = {"HARNESS_CHECK_FAULT": fault}
+    order = ["old", "new"] if n % 2 == 0 else ["new", "old"]
+    res = {}
+    for side in order:
+        if side == "old":
+            before = os.path.getsize(LOG)
+            res["old"] = run(["bash", guard], case, data, old_env)
+            with open(LOG, "rb") as f:
+                f.seek(before)
+                res["old"]["ids"] = old_ids(f.read().decode("utf-8", "replace"), res["old"], prefixes,
+                                           command_of(data.decode("utf-8", "replace")))
+        else:
+            res["new"] = run([binary, "bash-guard"], case, data, new_env)
+    explain = json.loads(run([binary, "explain"], case, data, new_env)["stdout"])
+    row = {"id": case["id"], "source": case["source"], "intent": case["intent"], "cli": case["cli"],
+           "fault": fault, "old_kind": kind(res["old"]), "new_kind": kind(res["new"]),
+           "match": same(res["old"], res["new"]), "old_ids": res["old"]["ids"],
+           "new_ids": explain["ids"] or [], "old_ms": res["old"]["wall_ms"], "new_ms": res["new"]["wall_ms"]}
+    if not row["match"]:
+        row.update(old=show(res["old"]), new=show(res["new"]), payload=case["payload"][:2000], env=case["env"])
+    return row
 
 
 if __name__ == "__main__":
