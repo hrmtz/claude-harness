@@ -1530,13 +1530,17 @@ if [ "$META_ALLOW" -eq 1 ] && guard_match "$CMD" "${_META_LEAD}find(${_META_SP}|
     # (escapes, expansions, redirections, `\-ex\ec`, `$'\x2dexec'`), $ or \ in "...".
     _meta_toks=(); _meta_w=''; _meta_in=0; _meta_rest=$CMD
     _META_SEG_SP='^[ '$'\t'']+'
-    _META_SEG_PLAIN="^[^[:space:]'\"\\\\\$<>]+"
+    # bash separates words on space/tab only (U+3000 is an ordinary char); an unquoted
+    # glob (* ? [) expands to words we cannot see, so it is not a plain char either.
+    _META_SEG_PLAIN="^[^ "$'\t'"'\"\\\\\$<>*?[]+"
     _META_SEG_SQ="^'([^']*)'"
     _META_SEG_DQ="^\"([^\"\\\\\$]*)\""
     while [ -n "$_meta_rest" ]; do
         if [[ "$_meta_rest" =~ $_META_SEG_SP ]]; then
             [ "$_meta_in" -eq 1 ] && _meta_toks+=("$_meta_w"); _meta_w=''; _meta_in=0
         elif [[ "$_meta_rest" =~ $_META_SEG_PLAIN ]]; then
+            # an unquoted # starting a word begins a comment
+            [ "$_meta_in" -eq 0 ] && [[ "${BASH_REMATCH[0]}" == '#'* ]] && { META_ALLOW=0; break; }
             _meta_w+=${BASH_REMATCH[0]}; _meta_in=1
         elif [[ "$_meta_rest" =~ $_META_SEG_SQ ]] || [[ "$_meta_rest" =~ $_META_SEG_DQ ]]; then
             _meta_w+=${BASH_REMATCH[1]}; _meta_in=1
@@ -1554,7 +1558,7 @@ if [ "$META_ALLOW" -eq 1 ] && guard_match "$CMD" "${_META_LEAD}find(${_META_SP}|
         [ -z "$_tok" ] && META_ALLOW=0
         case "$_tok" in
             -name|-iname|-path|-ipath|-type|-maxdepth|-mindepth|-newer|-mtime|-mmin|-size|-perm|-user|-group) _meta_value=1 ;;
-            -print|-print0|-empty|-prune|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;
+            -print|-print0|-ls|-empty|-prune|-depth|-xdev|-mount|-follow|-not|-o|-a|-or|-and|-H|-L|-P|-[0-9]*) ;;
             -*) META_ALLOW=0 ;;
         esac
     done

@@ -345,6 +345,11 @@ class MultiLineAllow(unittest.TestCase):
             f"find -name 'x -name' -files0-from {CRED_NAME}",
             f"find {CRED_NAME} -not -name '' -delete",
             f'find -name "x -name" -files0-from {CRED_NAME}',
+            # unquoted glob or comment: words bash builds that the walk cannot see
+            f"find . -name *e -path {CRED_NAME}",
+            f"find . -name x? -path {CRED_NAME}",
+            f"find . -name [a]x -path {CRED_NAME}",
+            f"find . -path {CRED_NAME} #c",
             # a redirection target is not a predicate value
             f"find > -name -files0-from {CRED_NAME}",
             f"find . -name x 2>-name -files0-from {CRED_NAME}",
@@ -386,6 +391,14 @@ class MultiLineAllow(unittest.TestCase):
             f'find . -iname "-foo" -name {CRED_NAME}',
             f"find . -path -bar -name {CRED_NAME} -print",
             f"find . -name {CRED_NAME} -newer -ref -type f",
+            # U+3000 is an ordinary char to bash, not a word separator
+            f"find ./A\u3000B -name {CRED_NAME} -print",
+            # print/traversal-only find actions
+            f"find . -name {CRED_NAME} -ls",
+            f"find . -depth -name {CRED_NAME}",
+            f"find . -xdev -name {CRED_NAME}",
+            f"find . -mount -name {CRED_NAME} -print0",
+            f"find . -follow -name {CRED_NAME}",
             # inert quoted find values: spaces, tab, empty suffix, a quoted >
             f"find . -name 'foo bar' -path {CRED_NAME}",
             f"find . -name 'a\tb' -path {CRED_NAME}",
