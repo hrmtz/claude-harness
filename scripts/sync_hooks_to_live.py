@@ -12,7 +12,7 @@ plugin (SoT) -> live ~/.claude/:
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
 """
-import json, os, glob, subprocess, sys, shutil, datetime, shlex
+import json, os, glob, subprocess, sys, shutil, datetime, shlex, tempfile
 
 HOME = os.path.expanduser("~")
 LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
@@ -155,10 +155,16 @@ def is_harness_command(command, plugin_commands):
     prefix, _, rest = target.partition("/")
     if prefix in ("~", "$HOME", "${HOME}"):
         target = f"{HOME}/{rest}"
-    if not os.path.isabs(target):
-        return False  # The hook's working directory can differ from the sync's.
+    path = os.path.normpath(target)
+    if not os.path.isabs(path):
+        return path.startswith((".claude/hooks/", "plugins/harness-"))
+    # A retired link can point outside the managed directory, even through a directory alias.
+    hooks = os.path.realpath(LIVE_HOOKS) + "/"
+    parent = os.path.realpath(os.path.dirname(target)) + "/"
+    if path.startswith(os.path.normpath(LIVE_HOOKS) + "/") or parent.startswith(hooks):
+        return True
     return os.path.realpath(target).startswith((
-        os.path.realpath(LIVE_HOOKS) + "/",
+        hooks,
         os.path.realpath(PLUG) + "/harness-",
         os.path.realpath(f"{INVOKED_REPO}/plugins") + "/harness-",
     ))
@@ -197,16 +203,25 @@ def main():
     gate()
     bk = f"{HOME}/sanada_backup_persistent/hooks_sync_{TS}"
     if not DRY:
-        os.makedirs(bk, exist_ok=True)
+        try:
+            os.makedirs(bk)
+        except FileExistsError:
+            bk = tempfile.mkdtemp(prefix=os.path.basename(bk) + "_", dir=os.path.dirname(bk))
         shutil.copy2(LIVE_SETTINGS, f"{bk}/settings.json")
-        shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", dirs_exist_ok=True)
+        shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", symlinks=True)
     print(f"backup -> {bk}{' (dry-run, skipped)' if DRY else ''}")
 
     for f in HOOK_FILES:
         dst = f"{LIVE_HOOKS}/{os.path.basename(f)}"
         # skip if src and dst are the same file (hardlink/symlink/identical path)
         if os.path.exists(dst) and os.path.samefile(f, dst): continue
-        if not DRY: shutil.copy2(f, dst)
+        if DRY: continue
+        if os.path.islink(dst):
+            # Replace the link itself, never write through it to a different or missing target.
+            with tempfile.TemporaryDirectory(dir=LIVE_HOOKS) as stage:
+                os.replace(shutil.copy2(f, stage), dst)
+        else:
+            shutil.copy2(f, dst)
     print(f"{'would copy' if DRY else 'copied'} {len(HOOK_FILES)} hook files -> {LIVE_HOOKS}")
 
     new, preserved = build_settings()

@@ -201,7 +201,11 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             live = home / ".claude"
             (live / "hooks").mkdir(parents=True)
             settings = live / "settings.json"
-            external = {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 7}
+            binary = home / "projects/dgx-spark/chichibu/qwen4-auto"
+            external = [
+                {"hooks": [{"type": "command", "command": f"{binary} --hook", "timeout": 3}]},
+                {"hooks": [{"type": "command", "command": f"{binary} --format", "timeout": 9}]},
+            ]
             stale = {
                 "type": "command",
                 "command": f'test -x dispatcher || exec bash "{live}/hooks/admission_reminder.sh" --old',
@@ -210,7 +214,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             prompt = {"type": "prompt", "prompt": "Check this action"}
             watcher = {"type": "command", "command": f'watcher --shell bash "{live}/hooks/data"'}
             original = {
-                "UserPromptSubmit": [{"hooks": [stale]}, {"hooks": [external]}],
+                "UserPromptSubmit": [{"hooks": [stale]}, *external],
                 "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}],
                 "SessionStart": [{"hooks": [{
                     "type": "command",
@@ -222,7 +226,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             run("python3", sync, cwd=linked, env=env)
             first = settings.read_bytes()
             hooks = json.loads(first)["hooks"]
-            self.assertIn({"hooks": [external]}, hooks["UserPromptSubmit"])
+            self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
             self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
             self.assertNotIn(b"--old", first)
@@ -236,8 +240,10 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 "--plugins", str(primary / "plugins"), cwd=primary, env=env,
             )
             self.assertIn("UNCHECKED", checked.stdout)
-            self.assertIn("[UserPromptSubmit] 1", checked.stdout)
+            self.assertIn("[UserPromptSubmit] 2", checked.stdout)
+            self.assertNotIn("DUPLICATE", checked.stdout)
             self.assertNotIn("--hook", checked.stdout)
+            self.assertNotIn("--format", checked.stdout)
 
     def test_claude_sync_replaces_symlink_and_retired_dispatcher(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -258,14 +264,17 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
 
             def sync_prompts(*entries):
                 settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entries}}))
-                run("python3", sync, cwd=linked, env=env)
+                run("python3", sync, "--ts", "19700101_000000", cwd=linked, env=env)
                 return json.loads(settings.read_text())["hooks"]
 
             def stale(path):
                 return {"hooks": [{"type": "command", "command": f'bash "{path}" --stale'}]}
 
             linked_script = alias / "admission_reminder.sh"
+            linked_script.symlink_to(root / "missing/admission_reminder.sh")
             canonical = sync_prompts(stale(linked_script))
+            self.assertFalse(linked_script.is_symlink())
+            self.assertEqual(linked_script.read_bytes(), (manifest.parent / linked_script.name).read_bytes())
             reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
                          if "admission_reminder.sh" in h["command"]]
             self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
@@ -281,10 +290,14 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
 
             file_alias = root / "renamed"
             file_alias.symlink_to(linked_script)
-            for path in (linked_script, file_alias):
-                with self.subTest(alias=path.name):
+            for kind, path in (
+                ("directory", linked_script),
+                ("file", file_alias),
+                ("relative", Path(".claude/hooks/admission_reminder.sh")),
+            ):
+                with self.subTest(alias=kind):
                     prompts = [stale(path)] + canonical["UserPromptSubmit"]
-                    duplicate = root / f"{path.name}.json"
+                    duplicate = root / f"duplicate-{kind}.json"
                     duplicate.write_text(json.dumps({"hooks": {**canonical, "UserPromptSubmit": prompts}}))
                     checked = subprocess.run(
                         ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
@@ -297,6 +310,20 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertNotIn("ORPHAN", checked.stdout)
                     self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
                     self.assertNotIn("IN SYNC", checked.stdout)
+
+            with self.subTest(path="relative"):
+                relative = {"type": "command", "command": "bash .claude/hooks/admission_reminder.sh --stale"}
+                self.assertEqual(sync_prompts({"hooks": [relative]}), canonical)
+
+            with self.subTest(path="dangling"):
+                broken = live / "hooks/removed_hook.sh"
+                broken.symlink_to(root / "missing/removed_hook.sh")
+                retired = {"type": "command", "command": f'bash "{broken}" --retired'}
+                self.assertEqual(sync_prompts({"hooks": [retired]}), canonical)
+                self.assertEqual(sync_prompts(stale(alias / broken.name)), canonical)
+                backups = home / "sanada_backup_persistent"
+                saved = list(backups.glob("hooks_sync_*/hooks/removed_hook.sh"))
+                self.assertEqual([link.readlink() for link in saved], [broken.readlink()] * 2)
 
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

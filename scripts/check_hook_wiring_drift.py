@@ -2,8 +2,8 @@
 """Detect drift between live Claude hook wiring and the plugin hook union.
 
 ORPHAN hooks are live but absent from every plugin. DORMANT hooks are declared
-by a plugin but absent from live wiring. DUPLICATE hooks repeat a target in
-one event beyond the matchers declared by the plugins. Any drift exits 1.
+by a plugin but absent from live wiring. DUPLICATE hooks repeat a harness
+target in one event beyond its declared matchers. Any drift exits 1.
 Unreadable or malformed inputs exit 2 so a cron observer can distinguish a
 broken check from a confirmed mismatch.
 """
@@ -86,6 +86,8 @@ def script_target(command: str, name: str | None) -> str | None:
     prefix, _, rest = path.partition("/")
     if prefix in ("~", "$HOME", "${HOME}"):
         path = f"{Path.home()}/{rest}"
+    elif os.path.normpath(path).startswith(".claude/hooks/"):
+        path = str(Path.home() / os.path.normpath(path))
     if os.path.isabs(path):
         return os.path.realpath(path)
     return path if "/" in path else None
@@ -121,10 +123,11 @@ def compare(
             live[event, name] += 1
         target = script_target(command, name)
         if target:
-            targets[event, target].append((name or "<unchecked>", matcher))
+            targets[event, target].append(matcher)
 
     plugin: Counter[tuple[str, str]] = Counter()
-    declared = set()
+    declared = defaultdict(set)
+    managed = {}
     hook_files = sorted(
         Path(path)
         for path in glob.glob(str(plugins_root / "harness-*" / "hooks" / "hooks.json"))
@@ -135,20 +138,29 @@ def compare(
         payload = read_json(hook_file)
         if not isinstance(payload, dict):
             raise ValueError(f"{hook_file} must contain an object")
-        for event, matcher, _, name in hook_entries(payload.get("hooks", {})):
+        for event, matcher, command, name in hook_entries(payload.get("hooks", {})):
             if name:
                 plugin[event, name] += 1
-                declared.add((event, name, matcher))
+                declared[event, name].add(matcher)
+                target = script_target(command, name)
+                if not target:
+                    continue
+                # A checked settings file can be a snapshot outside the live directory.
+                if target.startswith("${CLAUDE_PLUGIN_ROOT}/hooks/"):
+                    relative = target.removeprefix("${CLAUDE_PLUGIN_ROOT}/")
+                    for root in (DEFAULT_LIVE.parent, live_path.parent):
+                        managed[event, os.path.realpath(root / relative)] = name
+                source = target.replace("${CLAUDE_PLUGIN_ROOT}", str(hook_file.parent.parent))
+                managed[event, os.path.realpath(source)] = name
 
     duplicates = set()
-    for (event, _), entries in targets.items():
-        if len(entries) < 2:
+    for (event, target), matchers in targets.items():
+        label = managed.get((event, target))
+        if not label or len(matchers) < 2:
             continue
         # The same guard may intentionally serve distinct matchers in one event.
-        registrations = {(event, name, matcher) for name, matcher in entries}
-        if len(registrations & declared) < len(entries):
-            label = next((n for n, _ in entries if (event, n) in plugin), entries[0][0])
-            duplicates.add((event, label, len(entries)))
+        if len(declared[event, label].intersection(matchers)) < len(matchers):
+            duplicates.add((event, label, len(matchers)))
     orphan = live.keys() - plugin.keys() - ALLOW_LIVE_ONLY
     dormant = plugin.keys() - live.keys()
     return live, plugin, orphan, dormant, unresolved, duplicates
