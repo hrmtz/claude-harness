@@ -43,6 +43,12 @@ cd "$HOME/projects/claude-harness"
 
 GUI のターミナルから既定の tmux サーバーを起動しておきます（`/opt/homebrew/bin/tmux new-session -d -s formation-owner`）。すでに起動済みなら、そのサーバーが GUI から起動され、ログイン状態を使えることを確認してください。既存のセッションは終了しないでください。SSH からも同じ既定ソケットを使います。
 
+復路の専用鍵を管理するため、Mac に [SOPS](https://formulae.brew.sh/formula/sops) と [age](https://formulae.brew.sh/formula/age) が未導入なら、次の手順でインストールします。
+
+```bash
+/opt/homebrew/bin/brew install sops age
+```
+
 ## 3. 管理者が Mac から 1 台目への復路を制限する
 
 この変更はオーナー承認後に行います。Mac 専用の新しい公開鍵の指紋を照合します。秘密鍵は Mac 側の SOPS 管理下に置き、ローカルの専用 ssh-agent にロードします。既存のログイン鍵を兼用しないでください。
@@ -60,6 +66,7 @@ restrict,command="/opt/claude-harness/plugins/harness-formation/bin/formation re
 ```sshconfig
 Host formation-ingest
     HostName primary.example.net
+    Port 2200
     User operator
     IdentityFile ~/.ssh/formation-ingest.pub
     IdentityAgent ~/.ssh/formation-agent.sock
@@ -73,7 +80,7 @@ Host formation-ingest
     ClearAllForwardings yes
 ```
 
-[ssh_config](https://man.openbsd.org/ssh_config.5) の `IdentityFile` は複数行が累積します。`ssh -G formation-ingest` で専用鍵だけが選択され、接続共有が無効なことを確認します。次を Mac で実行します。
+[ssh_config](https://man.openbsd.org/ssh_config.5) の `IdentityFile` は複数行が累積します。`ssh -G formation-ingest` で接続先ポートが 1 台目の sshd の待受ポート（この例では 2200）と一致し、専用鍵だけが選択され、接続共有が無効なことを確認します。次を Mac で実行します。
 
 ```bash
 ssh -T formation-ingest /usr/bin/true </dev/null
