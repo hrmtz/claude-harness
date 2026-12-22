@@ -109,6 +109,17 @@ wait "$second"
 [[ -f acquired ]] || fail "lock not released"
 expect_status 23 h_lock lock sh -c 'exit 23'
 
+# Two independent open descriptions of one file, as used by Formation.
+(
+    h_flock -s 201
+    h_flock -s 202 0
+    expect_status 1 h_flock -x 202 0.1
+    h_flock -u 201
+    h_flock -x 202 0
+    expect_status 1 h_flock -s 201 0
+) 201<lock 202>>lock
+h_flock -x 201 0 201>>lock
+
 # The child can finish only after the caller returns and creates the marker.
 h_detach python3 -I -c '
 import os, time

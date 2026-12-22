@@ -6,6 +6,9 @@
 # decision remain unresolved?". Each event is a full snapshot so the current
 # state can be recovered by taking the last valid event for each request id.
 
+# shellcheck source=/dev/null
+source "${BASH_SOURCE[0]%/*}/portable.sh"
+
 FORMATION_HOME="${FORMATION_HOME:-$HOME/.formation}"
 FORMATION_REQUEST_DIR="${FORMATION_REQUEST_DIR:-$FORMATION_HOME/requests}"
 FORMATION_REQUEST_LOG="${FORMATION_REQUEST_LOG:-$FORMATION_REQUEST_DIR/events.jsonl}"
@@ -45,9 +48,9 @@ request_snapshot() {
   fi
   (
     if [[ -n "${1:-}" ]]; then
-      flock -s -w "$1" 204 || return 1
+      h_flock -s 204 "$1" || return 1
     else
-      flock -s 204
+      h_flock -s 204 || exit 1
     fi
     _request_snapshot_unlocked
   ) 204<"$FORMATION_REQUEST_LOCK"
@@ -85,7 +88,7 @@ request_create() {
     if [[ -n "$msg_id" ]]; then
       # Only a successful empty lookup authorizes creation, even after ACK.
       set -o pipefail
-      flock -x -w 10 202 || return 1
+      h_flock -x 202 10 || return 1
       existing="$(_request_snapshot_unlocked | jq -cse --arg worker "$worker_id" --arg mid "$msg_id" '
         if length == 1 and (.[0] | type == "array") then .[0] else error("invalid request snapshot") end
         | map(select(.worker_id == $worker and .msg_id == $mid))
@@ -95,7 +98,7 @@ request_create() {
       [[ -n "$existing" ]] || return 1
       [[ "$existing" != '{}' ]] || existing=''
     else
-      flock -x 202
+      h_flock -x 202 || exit 1
       # Local retries deduplicate only while the same question is open.
       existing="$(_request_snapshot_unlocked | jq -c \
         --arg worker "$worker_id" --arg parent "$parent_id" \
@@ -140,7 +143,7 @@ request_transition() {
   local request_id="$1" action="$2" actor="$3" summary="$4"
   request_init
   (
-    flock -x 202
+    h_flock -x 202 || exit 1
     local current ts state event
     current="$(_request_snapshot_unlocked | jq -c --arg id "$request_id" '
       map(select(.request_id == $id)) | last // empty

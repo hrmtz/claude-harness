@@ -100,6 +100,26 @@ sys.exit(status if status >= 0 else 128 - status)
 ' "$@"
 }
 
+# Lock an inherited descriptor (-s/-x/-u, fd, optional wait in seconds).
+# The shell keeps the open file description and its flock after Perl exits.
+h_flock() {
+    if [[ "$OSTYPE" != darwin* ]]; then
+        if [[ $# == 3 ]]; then flock "$1" -w "$3" "$2"; else flock "$1" "$2"; fi
+        return
+    fi
+    /usr/bin/perl -MFcntl=:flock -MTime::HiRes=time,sleep -e '
+        my ($mode, $fd, $wait) = @ARGV;
+        my $op = {"-s" => LOCK_SH, "-x" => LOCK_EX, "-u" => LOCK_UN}->{$mode} // exit 1;
+        open my $fh, "<&=", $fd or die "lock fd $fd: $!";
+        if (!defined $wait) { flock($fh, $op) or die "flock: $!"; exit }
+        my $end = time + $wait;
+        until (flock($fh, $op | LOCK_NB)) {
+            exit 1 if !$!{EWOULDBLOCK} || time >= $end;
+            sleep 0.05;
+        }
+    ' -- "$@"
+}
+
 h_detach() {
     python3 -I -c '
 import subprocess, sys

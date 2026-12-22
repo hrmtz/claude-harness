@@ -9,6 +9,10 @@
 # ownership, or the exclusive-input gate.
 
 MAILBOX_DELIVERY_LIB_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+if [[ "$OSTYPE" == darwin* ]]; then
+  # shellcheck source=/dev/null
+  source "$MAILBOX_DELIVERY_LIB_DIR/darwin_tools.sh" || return 8
+fi
 # shellcheck source=/dev/null
 source "$MAILBOX_DELIVERY_LIB_DIR/mailbox_notify.sh"
 # shellcheck source=/dev/null
@@ -211,7 +215,7 @@ formation_jsonl_end_line() {
 # the account database, whatever $HOME or $FORMATION_HOME say. A caller in a
 # pane that points FORMATION_HOME / FORMATION_REGISTRY elsewhere (a stale
 # variable) is refused rather than judged by a registry of its own choosing.
-# ponytail: getent only; hosts without it fall back to $HOME.
+# Darwin has no getent. Query the same account database via pwd.
 #
 # Tests cannot use the canonical home. FORMATION_TEST_FIXTURE=1 together with
 # an explicit FORMATION_HOME lets the test's own registry through. It is a
@@ -220,8 +224,18 @@ formation_jsonl_end_line() {
 # Prints the registry path; returns 1 when the environment points elsewhere.
 _mailbox_canonical_home() {
   local home=""
+  if [[ "$OSTYPE" == darwin* ]]; then
+    home="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')" || return 1
+    [[ "$home" == /* ]] || return 1
+    h_realpath "$home/.formation"
+    return
+  fi
   home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
   realpath -m "${home:-$HOME}/.formation"
+}
+
+_mailbox_realpath() {
+  if [[ "$OSTYPE" == darwin* ]]; then h_realpath "$1"; else realpath -m "$1"; fi
 }
 
 mailbox_identity_registry() {
@@ -230,10 +244,10 @@ mailbox_identity_registry() {
     printf '%s\n' "${FORMATION_REGISTRY:-$FORMATION_HOME/formation/registry.jsonl}"
     return 0
   fi
-  canonical="$(_mailbox_canonical_home)"
-  [[ -z "${FORMATION_HOME:-}" || "$(realpath -m "$FORMATION_HOME")" == "$canonical" ]] || return 1
+  canonical="$(_mailbox_canonical_home)" || return 1
+  [[ -z "${FORMATION_HOME:-}" || "$(_mailbox_realpath "$FORMATION_HOME")" == "$canonical" ]] || return 1
   [[ -z "${FORMATION_REGISTRY:-}" ||
-     "$(realpath -m "$FORMATION_REGISTRY")" == "$canonical/formation/registry.jsonl" ]] || return 1
+     "$(_mailbox_realpath "$FORMATION_REGISTRY")" == "$canonical/formation/registry.jsonl" ]] || return 1
   printf '%s\n' "$canonical/formation/registry.jsonl"
 }
 
@@ -248,7 +262,7 @@ mailbox_identity_registry() {
 # $TMUX unset is not taken at its word (#400): a worker ran
 # 'env -i FORMATION_SELF=<parent> formation msg ...' after an exit-8 refusal
 # and was classified as an operator. With $TMUX unset the ancestry is still
-# walked; if a tmux server is an ancestor, its socket is recovered (the
+# walked; if a tmux server is an ancestor, Darwin refuses. Linux recovers its socket (the
 # server's own listening sockets from /proc/net/unix, else the per-user socket
 # directories, each checked against the server's pid) and the normal pane
 # proof runs. Only a
@@ -271,8 +285,6 @@ mailbox_identity_registry() {
 mailbox_prove_caller_pane() {
   local pid="$$" guard=0 next sid comm line pane pane_pid dead index root_sid out
   local server_pid="" sock
-  local -a chain_pid=() chain_sid=() chain_comm=()
-  local -A pane_by_pid=() seen_sid=()
   if [[ -n "${_MAILBOX_PROOF_PID:-}" ]]; then
     [[ -z "$MAILBOX_CALLER_PROOF_ERROR" ]]
     return
@@ -282,6 +294,19 @@ mailbox_prove_caller_pane() {
   MAILBOX_CALLER_PROOF_ERROR=""
   _MAILBOX_PROOF_PID=1
 
+  if [[ "$OSTYPE" == darwin* ]]; then
+    if ! out="$(python3 -I "$MAILBOX_DELIVERY_LIB_DIR/darwin_process.py" pane "$pid")" ||
+       [[ ! "$out" =~ ^(%[0-9]+|-)[[:space:]]([0-9]+)$ ]]; then
+      MAILBOX_CALLER_PROOF_ERROR="cannot prove pane ancestry and process sessions on macOS"
+      return 1
+    fi
+    MAILBOX_CALLER_PANE="${BASH_REMATCH[1]#-}"
+    MAILBOX_CALLER_SESSIONS="${BASH_REMATCH[2]}"
+    return 0
+  fi
+
+  local -a chain_pid=() chain_sid=() chain_comm=()
+  local -A pane_by_pid=() seen_sid=()
   while [[ "$guard" -lt 64 && "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
     read -r next sid comm < <(ps -o ppid=,sid=,comm= -p "$pid" 2>/dev/null) || true
     if [[ ! "${next:-}" =~ ^[0-9]+$ || ! "${sid:-}" =~ ^[0-9]+$ ]]; then

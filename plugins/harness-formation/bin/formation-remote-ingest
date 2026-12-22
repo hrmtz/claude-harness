@@ -74,7 +74,7 @@ record_heartbeat() (
   local tick="$1" file="$formation_dir/remote-heartbeat.$session" previous tmp
   umask 077
   exec 203>>"$formation_dir/remote-heartbeat.lock" || exit 1
-  flock -w 1 203 || exit 1
+  h_flock -x 203 1 || exit 1
   if [[ -e "$file" || -L "$file" ]]; then
     previous="$(formation_read_heartbeat "$file")" || exit 1
     (( tick > ${previous%% *} )) || exit 0
@@ -164,9 +164,9 @@ route="$(
     exec 202>>"$formation_dir/registry.lock" || exit 1
   fi
   if [[ "$verb" == heartbeat ]]; then
-    flock -s -w 1 202 || exit 1
+    h_flock -s 202 1 || exit 1
   else
-    flock -s 202 || exit 1
+    h_flock -s 202 || exit 1
   fi
   # Same parser as remote-close and the reservation check: one bad row refuses
   # everyone rather than reviving an earlier active row.
@@ -232,7 +232,7 @@ fi
 if result="$(
   if [[ "$verb" == ask ]]; then
     exec 203>>"$FORMATION_REQUEST_DIR/transport.lock" || exit 1
-    flock -x -w 10 203 || exit 1
+    h_flock -x 203 10 || exit 1
   fi
   mailbox_append "$worker" "$parent" "$body" "$session" 0 "${fields[msg_id]}"
 )"; then

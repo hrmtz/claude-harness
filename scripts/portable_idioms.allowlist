@@ -19,12 +19,8 @@ plugins/harness-formation/bin/install-pane-messaging-rail.sh
 plugins/harness-formation/hooks/mailbox_unread_advisor.sh
 plugins/harness-formation/hooks/mailbox_unread_stop_gate.sh
 plugins/harness-formation/install-claude-skills.sh
-plugins/harness-formation/lib/mailbox.sh
 plugins/harness-formation/lib/mailbox_delivery.sh
-plugins/harness-formation/lib/mailbox_notify.sh
 plugins/harness-formation/lib/mailbox_relay.sh
-plugins/harness-formation/lib/requests.sh
-plugins/harness-formation/lib/reviews.sh
 plugins/harness-formation/lib/worker_memory.sh
 plugins/harness-formation/tests/test_claude_skill_install.sh
 plugins/harness-formation/tests/test_codex_identity_leak.sh

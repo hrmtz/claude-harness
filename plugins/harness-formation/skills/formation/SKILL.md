@@ -50,9 +50,11 @@ Reach for this skill when the user says things like:
 
 1. Running inside tmux (`[[ -n "$TMUX" ]]`). If not, tell the user to attach.
 2. `formation` is on PATH (symlink the plugin's `bin/formation` into `~/.local/bin`).
-3. `jq`, `flock`, `sops`, and `inotifywait` (from `inotify-tools`) available.
-   The relay daemon falls back to 10s polling if `inotifywait` is missing,
-   but inotify is strongly recommended for sub-second mailbox delivery.
+3. Python 3, `jq` and `sops` available. Linux uses `flock` and optionally
+   `inotifywait` (from `inotify-tools`). The relay polls every second without it.
+   [Local macOS workers](../../README.md#local-workers-on-macos) use system
+   Bash 3.2 and Perl's descriptor locks. Formation also checks
+   `/opt/homebrew/bin` and `/usr/local/bin` for tmux and jq.
 
 ## Epic → task → worker
 
@@ -102,12 +104,16 @@ formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy|q
 
 Each new worker CLI and its test processes get an 8192 MiB limit by default.
 For a larger build, use `formation spawn --memory-mib 12288 brief.md builder`.
-On hosts with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
-whole worker process tree. Otherwise each process inherits a hard virtual
+On Linux with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
+whole worker process tree. Linux falls back to a per-process virtual
 address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
-These limits apply to all CLIs, including split panes. Existing
-or manually registered panes keep their original limits.
+On macOS, `--memory-mib` overrides `FORMATION_WORKER_MEMORY_MIB` (default
+8192). The supervisor sums RSS in the worker's pane tree every
+`FORMATION_RSS_INTERVAL_S` seconds (default 1), including children in other
+process sessions. The limit is not instantaneous. Excess usage or loss of
+monitoring stops that tree. These limits apply to all CLIs, including
+split panes. Existing or manually registered panes keep their original limits.
 
 #### Local Qwen offload
 
@@ -435,9 +441,10 @@ when the preferred provider drops below its floor.
       (the server's own listening sockets, so `-S` / `-L` servers too, else
       the per-user socket directory, each checked against the server's pid)
       and runs the normal pane proof, or refuses with exit 8 if no socket
-      answers. Like the rest of the pane proof (`ps -o sid`, associative
-      arrays) this needs Linux `/proc` and bash 4; the gate does not support
-      macOS.
+      answers. This socket recovery uses Linux `/proc`. On macOS the gate
+      checks the server PID, live pane PID, actual parent chain and
+      `os.getsid()` values. A missing `TMUX` inside tmux or a conflicting
+      `TMUX_PANE` gives exit 8.
     - `worker`: the caller's pane is proven and the registry has a row for
       that pane with the pane's lock. Identity, parent, parent pane and session
       id are all taken from that row; the environment's values are discarded
