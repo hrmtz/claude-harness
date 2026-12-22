@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections import Counter
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -67,16 +68,35 @@ def save(dest: Path, names=None) -> Path:
             state[name] = "file"
         else:
             state[name] = "absent"
-    (dest / "state.json").write_text(json.dumps({"version": 1, "items": state}, indent=2) + "\n")
+    digests = {name: _digest(dest / name, kind) for name, kind in state.items() if kind != "absent"}
+    (dest / "state.json").write_text(
+        json.dumps({"version": 1, "items": state, "digests": digests}, indent=2) + "\n")
     return dest
 
 
+def _digest(path: Path, kind: str):
+    if kind == "file":
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    return {name: hashlib.sha256(data).hexdigest() for name, data in _tree(path).items()}
+
+
+def _state(src: Path) -> dict:
+    try:
+        payload = json.loads((src / "state.json").read_text())
+        state, digests = payload["items"], payload["digests"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"saved state in {src} is unreadable: {type(exc).__name__}") from exc
+    # A save holds every item, or exactly the Claude items a sync backs up: never part of either.
+    if not isinstance(state, dict) or set(state) not in (set(items()), set(CLAUDE_ITEMS)):
+        raise ValueError(f"saved state in {src} is incomplete or has unknown items")
+    if set(state.values()) - {"dir", "file", "absent"} or not isinstance(digests, dict) or (
+            set(digests) != {name for name, kind in state.items() if kind != "absent"}):
+        raise ValueError(f"saved state in {src} is malformed")
+    return payload
+
+
 def read_state(src: Path) -> dict[str, str]:
-    state = json.loads((src / "state.json").read_text())["items"]
-    unknown = set(state) - set(items())
-    if unknown or set(state.values()) - {"dir", "file", "absent"}:
-        raise ValueError(f"unrecognised saved state in {src}: {sorted(unknown)}")
-    return state
+    return _state(src)["items"]
 
 
 def check_target(path) -> None:
@@ -90,14 +110,23 @@ def _kind(path: Path) -> str:
     return "dir" if path.is_dir() else "file" if path.exists() else "absent"
 
 
-def check_saved(src: Path, state: dict[str, str]) -> None:
-    """Refuse a saved state that cannot be put back whole, before anything changes."""
-    for name, kind in state.items():
+def check_saved(src: Path, state: dict[str, str] | None = None) -> None:
+    """Refuse a saved state that cannot be put back whole, before anything changes.
+
+    Every item must be present as saved, byte for byte (each file of a saved
+    directory included), and the JSON items and the record must parse.
+    """
+    digests = _state(src)["digests"]
+    for name, kind in (state or read_state(src)).items():
+        if kind == "absent":
+            continue
         saved = src / name
-        if kind != "absent" and (_kind(saved) != kind or saved.is_symlink()):
-            raise ValueError(f"saved {name} is not a {kind} in {src}")
-        if kind == "file" and name == RECORD_NAME:
+        if _kind(saved) != kind or saved.is_symlink() or _digest(saved, kind) != digests[name]:
+            raise ValueError(f"saved {name} in {src} is missing or changed since it was saved")
+        if kind == "file" and name in ("settings.json", "grok/harness.json", RECORD_NAME):
             try:
+                if not isinstance(json.loads(saved.read_text()), dict):
+                    raise TypeError("not an object")
                 registrations(name, saved)
             except (ValueError, TypeError, KeyError, AttributeError) as exc:
                 raise ValueError(f"saved {name} cannot be read: {type(exc).__name__}") from exc
@@ -203,6 +232,7 @@ def _tree(path: Path) -> dict[str, bytes]:
 
 def differences(src: Path) -> dict[str, str]:
     """Items whose live state differs from the saved one, with a safe summary."""
+    check_saved(src)
     found = {}
     for name, kind in read_state(src).items():
         path = items()[name]

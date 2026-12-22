@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
 
 VARS = ("HOME", "CODEX_HOME", "KIMI_CODE_HOME", "CLAUDE_CONFIG_DIR")
 
@@ -34,3 +37,24 @@ def scratch_env(root: Path) -> dict[str, str]:
     for name in VARS:
         assert_inside(env[name], root)
     return env
+
+
+class IsolatedTestCase(unittest.TestCase):
+    """Moves the four locations into a fresh temporary directory before each test runs.
+
+    The patch is on this process's environment, so every subprocess the test
+    starts, git setup included, inherits the scratch values unless it is given
+    its own scratch_env.
+    """
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.iso_root = Path(scratch.name).resolve()
+        assert_inside(self.iso_root, tempfile.gettempdir())
+        env = scratch_env(self.iso_root)
+        patcher = mock.patch.dict(os.environ, {k: env[k] for k in (*VARS, "HARNESS_TEST_ROOT")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in VARS:
+            assert_inside(os.environ[name], self.iso_root)

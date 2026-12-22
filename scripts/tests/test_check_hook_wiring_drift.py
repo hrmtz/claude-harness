@@ -5,9 +5,13 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from isolation import IsolatedTestCase  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -18,8 +22,9 @@ def block(command: str) -> dict[str, object]:
     return {"hooks": [{"type": "command", "command": command}]}
 
 
-class HookWiringDriftTest(unittest.TestCase):
+class HookWiringDriftTest(IsolatedTestCase):
     def setUp(self) -> None:
+        super().setUp()
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.live = self.root / "settings.json"
@@ -135,6 +140,23 @@ class HookWiringDriftTest(unittest.TestCase):
         result = self.invoke()
         self.assertIn("UNRESOLVED_PLUGIN_ROOT", result.stdout)
         self.assertNotIn("private_name", result.stdout)
+
+    def test_quoted_separator_does_not_start_a_command(self) -> None:
+        # Re-review finding 6: a quoted ";" is an argument, so the next word is one too.
+        command = '/opt/jobs/run ";" "${CLAUDE_PLUGIN_ROOT}/hooks/private_name.sh"'
+        self.write(live={"PreToolUse": [block(command)]}, plugin={"Stop": [block("/repo/hooks/guard.sh")]})
+        result = self.invoke()
+        self.assertIn("UNRESOLVED_PLUGIN_ROOT", result.stdout)
+        self.assertNotIn("private_name", result.stdout)
+
+    def test_extra_copy_of_an_unnamed_declared_command_is_drift(self) -> None:
+        # Re-review finding 9: no hook name can be taken from this command.
+        report = block("bash /opt/tasks/report-today.sh")
+        self.write(live={"Stop": [report, report]}, plugin={"Stop": [report]})
+        result = self.invoke()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("DUPLICATE", result.stdout)
+        self.assertNotIn("IN SYNC", result.stdout)
 
     def test_unresolved_plugin_root_is_drift_even_when_entrypoint_matches(self) -> None:
         unresolved = (

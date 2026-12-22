@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from isolation import scratch_env  # noqa: E402
+from isolation import IsolatedTestCase, scratch_env  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +63,7 @@ def add_fixture_hook(plugins: Path) -> None:
     manifest.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
 
-class CrossCliCanonicalRootTest(unittest.TestCase):
+class CrossCliCanonicalRootTest(IsolatedTestCase):
     def make_fixture(self, root: Path) -> tuple[Path, Path]:
         primary = root / "primary"
         linked = root / "linked"

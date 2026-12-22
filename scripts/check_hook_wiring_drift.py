@@ -73,7 +73,8 @@ def hook_entries(hooks: Any) -> Iterator[tuple[str, str, str]]:
 
 def executed_entry(command: str) -> str | None:
     """The plugin entry point a command runs at a known position of any of its segments."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    # Quotes stay on the words, so a quoted ";" is an argument, not a separator.
+    lexer = shlex.shlex(command, posix=False, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
@@ -85,7 +86,7 @@ def executed_entry(command: str) -> str | None:
         if not re.fullmatch(r"[;&|()]+", word):
             segment.append(word)
             continue
-        found = exec_word(shlex.join(segment)) if segment else None
+        found = exec_word(" ".join(segment)) if segment else None
         entry = PLUGIN_ENTRY_RE.fullmatch(found[0]) if found else None
         if entry:
             return entry[1]
@@ -198,6 +199,10 @@ def compare(
         # The same guard may intentionally serve distinct matchers, or one matcher twice.
         if Counter(matchers) - declared[event, label]:
             duplicates.add((event, label, len(matchers)))
+    # Extra copies of a declared registration no hook name can be taken from (named ones are above).
+    for (event, matcher, command), count in live_exact.items():
+        if 0 < plugin_exact[event, matcher, command] < count and not exact[event, command]:
+            duplicates.add((event, "<unnamed>", count))
     orphan = live.keys() - plugin.keys() - ALLOW_LIVE_ONLY
     dormant = {(event, exact[event, command] or "<unnamed>", matcher)
                for event, matcher, command in plugin_exact - live_exact}

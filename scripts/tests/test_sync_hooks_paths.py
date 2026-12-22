@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from isolation import scratch_env  # noqa: E402
+from isolation import IsolatedTestCase, scratch_env  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -36,7 +36,7 @@ def run(*args: str, cwd: Path) -> None:
         )
 
 
-class SyncHookPathsTest(unittest.TestCase):
+class SyncHookPathsTest(IsolatedTestCase):
     def test_linked_worktree_stamps_primary_extensionless_entrypoint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

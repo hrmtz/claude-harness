@@ -8,8 +8,12 @@ own sync and installers. Codex and agy have no installer this test may run
 (`codex plugin add` and `agy plugin install` need the real CLIs), so their
 deploy is simulated by writing what those commands write: a new Codex plugin
 cache generation for a new source version, and a converted agy plugin copy.
-The Codex wiring is read the way Codex selects it: enabled plugins only, from
-the generation named by the registered source's version.
+The Codex wiring is read the way Codex selects it: nothing unless the hooks
+feature is on, then each plugin that is enabled in the config and reported
+installed and enabled by `codex plugin list` (a fake CLI here), from the cache
+generation of the version Codex reports. The agy wiring is compared with a
+table written by hand from docs/agy_hooks.md, not with the converter the
+fixture uses; update AGY_EXPECTED when a manifest changes.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -27,7 +32,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from isolation import VARS, assert_inside, scratch_env  # noqa: E402
+from isolation import VARS, IsolatedTestCase, assert_inside, scratch_env  # noqa: E402
 
 LIFECYCLE = {"SessionStart", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit",
              "PreCompact", "PostCompact", "SubagentStart", "SubagentStop"}
@@ -39,6 +44,51 @@ AGY_PLUGINS = ("harness-core", "harness-rails")
 # converted registrations under its own name in the Claude shape; read agy's real file
 # here if agy ever documents it.
 AGY_MANIFEST = "agy-hooks.json"
+# plugin, event, matcher, hook: what agy should run, written by hand from the manifests and
+# the converter's documented coverage (SessionStart, PreToolUse, PostToolUse, Stop; no mcp__ pattern).
+AGY_EXPECTED = """
+harness-core SessionStart - codex_hippocampus_session_start.sh
+harness-core SessionStart - context_lifecycle.py
+harness-core SessionStart - ghost_inject.sh
+harness-core SessionStart - install-cache-safe-entrypoints
+harness-core SessionStart - recent_topics_inject.sh
+harness-core SessionStart - temporal_anchor.sh
+harness-core SessionStart - tmux_hyperlink_guard.sh
+harness-core SessionStart - tmux_self_name.sh
+harness-core PreToolUse * fabricated_user_turn_guard.py
+harness-core PreToolUse Bash bash_command_guard.sh
+harness-core PreToolUse Bash branch_policy_guard.sh
+harness-core PreToolUse Bash fat_output_advisor.sh
+harness-core PreToolUse Bash long_task_advisor.sh
+harness-core PreToolUse Bash pg_rotation_propagation_guard.sh
+harness-core PreToolUse Bash sanada_autobackup.sh
+harness-core PreToolUse Bash subaruedit_hex_codec_guard.py
+harness-core PreToolUse Read|Grep credential_file_read_guard.sh
+harness-core PreToolUse Write|Edit|apply_patch check_early_check_timer.sh
+harness-core PreToolUse Write|Edit|apply_patch check_psycopg_placeholders.sh
+harness-core PreToolUse Write|Edit|apply_patch check_zsh_reserved_vars.sh
+harness-core PreToolUse Write|Edit|apply_patch negative_claim_advisor.sh
+harness-core PostToolUse - context_lifecycle.py
+harness-core PostToolUse * fabricated_user_turn_guard.py
+harness-core PostToolUse Bash|Grep|Task|Agent|WebFetch|mcp__.* credential_value_scrub.sh
+harness-core PostToolUse Bash|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.* credential_scrub.sh
+harness-core Stop - context_lifecycle.py
+harness-core Stop - fabricated_user_turn_advisor.py
+harness-core Stop - japanese_reply_gate.py
+harness-core Stop - sr_depth_gate.py
+harness-core Stop - stall_autocontinue.sh
+harness-rails PreToolUse Bash phase_review_gate.sh
+harness-rails PreToolUse Bash pipeline_preflight_gate.sh
+harness-rails PreToolUse Write|Edit|apply_patch ssh_fanout_canonical_check.sh
+harness-rails PostToolUse Bash self_check_reminder.sh
+harness-rails PostToolUse Bash vastai_create_followup_check.sh
+harness-rails PostToolUse Bash versioning_autorun.py
+"""
+CODEX_LIST = "plugins/fake-codex-plugin-list.json"  # what the fake `codex plugin list` prints
+
+
+def hook_of(command: str) -> str:
+    return re.findall(r"(?:hooks|bin)/([\w.-]+)", command)[-1]
 
 
 def run(*args: str, cwd: Path, env: dict[str, str], code: int = 0) -> subprocess.CompletedProcess[str]:
@@ -48,24 +98,23 @@ def run(*args: str, cwd: Path, env: dict[str, str], code: int = 0) -> subprocess
     return result
 
 
-class HookWiringStateTest(unittest.TestCase):
+class HookWiringStateTest(IsolatedTestCase):
     def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = root = Path(self.tmp.name).resolve()
-        # Before anything runs: all four locations under root, in children and in this process.
+        super().setUp()  # first: all four locations under a fresh temporary directory
+        self.root = root = self.iso_root
         self.env = scratch_env(root)
-        patcher = mock.patch.dict(os.environ, {k: self.env[k] for k in (*VARS, "HARNESS_TEST_ROOT")})
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        for name in VARS:
-            assert_inside(os.environ[name], root)
         self.home = home = Path(self.env["HOME"])
         fake_bin = root / "bin"
         fake_bin.mkdir()
-        for name in ("grok", "kimi", "codex", "agy"):
+        for name in ("grok", "kimi", "agy"):
             (fake_bin / name).write_text("#!/bin/sh\nexit 0\n")
             (fake_bin / name).chmod(0o755)
+        (fake_bin / "codex").write_text(
+            "#!/bin/sh\n"
+            'if [ "$*" = "plugin list --json --marketplace claude-harness" ]; then\n'
+            f'  exec cat "$CODEX_HOME/{CODEX_LIST}"\n'
+            "fi\nexit 0\n")
+        (fake_bin / "codex").chmod(0o755)
         self.env["PATH"] = f"{fake_bin}:{os.environ['PATH']}"
 
         self.repo = repo = root / "repo"
@@ -97,18 +146,23 @@ class HookWiringStateTest(unittest.TestCase):
         self.codex_plugins = sorted(p.name for p in (repo / "plugins").glob("harness-*")
                                     if (p / ".codex-plugin/plugin.json").exists() and (p / "hooks/hooks.json").exists())
         self.assertIn("harness-core", self.codex_plugins)
-        config = ['[[hooks.UserPromptSubmit]]', '[[hooks.UserPromptSubmit.hooks]]',
+        config = ['[features]', 'hooks = true',
+                  '[[hooks.UserPromptSubmit]]', '[[hooks.UserPromptSubmit.hooks]]',
                   'type = "command"', 'command = "printf codex-user-owned-hook"']
-        inventory = []
         for plugin in self.codex_plugins:
             config += [f'[plugins."{plugin}@{MARKET}"]', "enabled = true"]
-            inventory.append({"plugin_id": f"{plugin}@{MARKET}", "marketplace": MARKET,
-                              "plugin_name": plugin, "source_path": str(repo / "plugins" / plugin)})
             self.publish_generation(plugin, old=True)
         (self.codex_home / "config.toml").write_text("\n".join(config) + "\n")
-        (self.codex_home / "plugins/harness-local-inventory.json").write_text(json.dumps(inventory))
+        self.codex_report()
         for plugin in AGY_PLUGINS:
             self.agy_install(plugin, old=True)
+
+    def codex_report(self) -> None:
+        """What `codex plugin list` reports after it refreshed: each plugin at its source version."""
+        installed = [{"pluginId": f"{p}@{MARKET}", "name": p, "marketplaceName": MARKET,
+                      "version": self.source_version(p), "installed": True, "enabled": True}
+                     for p in self.codex_plugins]
+        (self.codex_home / CODEX_LIST).write_text(json.dumps({"installed": installed}))
 
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
         return run("git", *args, cwd=self.repo, env={**self.env, "GIT_CONFIG_GLOBAL": os.devnull})
@@ -141,6 +195,7 @@ class HookWiringStateTest(unittest.TestCase):
             assert_inside(copy, self.root)
             shutil.rmtree(copy)
         shutil.copytree(self.repo / f"plugins/{plugin}/hooks", copy / "hooks")
+        assert_inside(copy / "hooks/hooks.json", self.root)
         (copy / "hooks/hooks.json").unlink()
         blocks: dict[str, list] = {}
         for (event, matcher, command), count in self.agy_convert(self.manifest(plugin, old)).items():
@@ -149,16 +204,20 @@ class HookWiringStateTest(unittest.TestCase):
         (copy / AGY_MANIFEST).write_text(json.dumps({"hooks": blocks}))
 
     def codex_wiring(self) -> Counter:
-        """Codex's effective registrations: its config, plus each enabled plugin's selected generation."""
+        """Codex's effective registrations: what runs, given the feature, the config and Codex's report."""
         import tomllib
         config = tomllib.loads((self.codex_home / "config.toml").read_text())
+        if config.get("features", {}).get("hooks") is not True:
+            return Counter()  # with the hooks feature off, Codex runs no hook at all
         found = self.state._blocks(config.get("hooks"))
-        rows = json.loads((self.codex_home / "plugins/harness-local-inventory.json").read_text())
-        for row in rows:
-            if not config.get("plugins", {}).get(row["plugin_id"], {}).get("enabled"):
+        listed = subprocess.run(["codex", "plugin", "list", "--json", "--marketplace", MARKET], env=self.env,
+                                capture_output=True, text=True, timeout=30, check=True).stdout
+        for row in json.loads(listed)["installed"]:
+            if not (row["installed"] and row["enabled"]
+                    and config.get("plugins", {}).get(row["pluginId"], {}).get("enabled")):
                 continue
-            version = json.loads((Path(row["source_path"]) / ".codex-plugin/plugin.json").read_text())["version"]
-            generation = self.codex_home / "plugins/cache" / row["marketplace"] / row["plugin_name"] / version
+            generation = self.codex_home / "plugins/cache" / row["marketplaceName"] / row["name"] / row["version"]
+            found[("version", row["name"], row["version"])] += 1  # which generation was selected
             found += self.state._blocks(json.loads((generation / "hooks/hooks.json").read_text())["hooks"])
         return found
 
@@ -166,7 +225,8 @@ class HookWiringStateTest(unittest.TestCase):
         found = Counter()
         for plugin in AGY_PLUGINS:
             path = self.home / f".gemini/config/plugins/{plugin}/{AGY_MANIFEST}"
-            found += self.state._blocks(json.loads(path.read_text())["hooks"])
+            for (event, matcher, command), n in self.state._blocks(json.loads(path.read_text())["hooks"]).items():
+                found[plugin, event, matcher, hook_of(command)] += n
         return found
 
     def wiring(self) -> dict[str, object]:
@@ -218,13 +278,18 @@ class HookWiringStateTest(unittest.TestCase):
         return expected
 
     def expected_codex(self) -> Counter:
+        """Codex reads hooks.json as it is, from the generation of each source's current version."""
         expected = Counter({("UserPromptSubmit", "", "printf codex-user-owned-hook"): 1})
         for plugin in self.codex_plugins:
+            expected[("version", plugin, self.source_version(plugin))] += 1
             expected += self.state._blocks(self.manifest(plugin))
         return expected
 
-    def expected_agy(self) -> Counter:
-        return sum((self.agy_convert(self.manifest(p)) for p in AGY_PLUGINS), Counter())
+    @staticmethod
+    def expected_agy() -> Counter:
+        rows = [line.split(" ") for line in AGY_EXPECTED.strip().splitlines()]
+        return Counter((plugin, event, "" if matcher == "-" else matcher, hook)
+                       for plugin, event, matcher, hook in rows)
 
     def test_check5_deploy_matches_expected_and_restore_matches_saved(self) -> None:
         tool = ["python3", str(self.repo / "scripts/lib/hook_wiring_state.py")]
@@ -244,6 +309,7 @@ class HookWiringStateTest(unittest.TestCase):
             manifest.write_text(manifest.read_text().replace(self.source_version(plugin),
                                                              self.source_version(plugin) + ".next"))
             self.publish_generation(plugin)
+        self.codex_report()
         for plugin in AGY_PLUGINS:
             self.agy_install(plugin)
 
@@ -275,6 +341,7 @@ class HookWiringStateTest(unittest.TestCase):
         target = self.home / "dotfiles/settings.json"
         target.parent.mkdir()
         settings = self.home / ".claude/settings.json"
+        assert_inside(settings, self.root)
         shutil.move(settings, target)
         settings.symlink_to(target)
         saved = self.state.save(self.root / "saved", self.state.CLAUDE_ITEMS)
@@ -309,6 +376,7 @@ class HookWiringStateTest(unittest.TestCase):
         hooks = self.home / ".claude/hooks"
         target = self.home / "dotfiles/hooks"
         target.parent.mkdir()
+        assert_inside(hooks, self.root)
         shutil.move(hooks, target)
         hooks.symlink_to(target, target_is_directory=True)
         run("python3", str(self.repo / "scripts/sync_hooks_to_live.py"), cwd=self.repo, env=self.env)

@@ -46,15 +46,17 @@ install, so reinstall after a change to hook events or matchers.
 ## Deploy, record and restore
 
 `sync_hooks_to_live.py` identifies a registration by event, matcher and exact
-command. It removes a live registration only when the current manifests, the
-deployment record (`~/.claude/harness-hooks-deployed.json`, written by each
-sync) or the manifests of `--previous REV` declare that triple, and no more
-copies than the largest of those counts. Everything else, including stale or
-edited forms of harness commands, is kept as external. Without a record and
-without `--previous`, sync refuses and writes nothing while a live
-registration looks like a harness hook that the current manifests do not
-declare; a host without any harness wiring deploys as a new install. Before
-the first sync that writes a record, pass the revision that was deployed last:
+command. It removes a live registration only when the deployment record
+(`~/.claude/harness-hooks-deployed.json`, written by each sync) or the
+manifests of `--previous REV` declare that triple, and no more copies than
+that count. The current manifests prove nothing about what is already live: a
+personal registration identical to a newly declared one is kept, and drift
+then reports the duplicate. Everything else, including stale or edited forms
+of harness commands, is kept as external. Without a record and without
+`--previous`, sync refuses and writes nothing while any live registration
+looks like a harness hook; a host without harness wiring deploys as a new
+install. Before the first sync that writes a record, pass the revision that
+was deployed last:
 
 ```bash
 python3 scripts/sync_hooks_to_live.py --dry-run --previous <rev>
@@ -63,6 +65,11 @@ python3 scripts/sync_hooks_to_live.py --dry-run --previous <rev>
 Both modes print every changed registration: `+` added, `-` removed, and
 `= external` kept. External commands are shown by name only; their arguments
 are masked. Read this list before a live deploy.
+
+Sync writes the hooks, the settings and the record as one step. It reads the
+settings again just before replacing them, so a change made while it runs is
+kept. If any write fails, it puts the hooks and the record back from its
+backup and the settings as they were just before the replace, and exits 2.
 
 Save every CLI's hook wiring before a deploy, and restore it to roll back:
 
@@ -75,8 +82,11 @@ python3 scripts/lib/hook_wiring_state.py verify ~/sanada_backup_persistent/hook_
 The saved state holds the Claude settings, `~/.claude/hooks/`, the deployment
 record (or its absence), the Kimi and Codex `config.toml`, the Grok
 `harness.json`, the Codex plugin directory and the agy plugin copies. Restore
-first checks that the saved state is complete and the saved record readable,
-then saves the state it replaces, then removes items that were absent at save
+first checks that the saved state is complete: every item listed, each saved
+file and each file of a saved directory unchanged since the save (`state.json`
+holds their SHA-256), and the settings, Grok file and record readable. `verify`
+runs the same check, and both exit 2 on any gap. Restore then saves the state
+it replaces, then removes items that were absent at save
 time. If any step fails, it puts the replaced state back. After restoring a
 state without a record, the next sync needs `--previous` again. Stop Codex sessions before a restore, because it replaces the plugin
 cache they read. Each sync backup under `hooks_sync_<ts>` has the same format

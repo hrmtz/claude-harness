@@ -21,7 +21,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "sync_hooks_to_live.py")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from isolation import scratch_env  # noqa: E402
+from isolation import IsolatedTestCase, assert_inside, scratch_env  # noqa: E402
 
 
 def run(*args, home):
@@ -66,10 +66,11 @@ class FakeHome:
         return self.snapshot() == self.before
 
     def __exit__(self, *exc):
+        assert_inside(self.root, tempfile.gettempdir())
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-class TestArgvHandling(unittest.TestCase):
+class TestArgvHandling(IsolatedTestCase):
     def test_help_prints_usage_and_exits_zero(self):
         for flag in ("--help", "-h"):
             with self.subTest(flag=flag):
