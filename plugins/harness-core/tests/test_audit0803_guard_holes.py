@@ -300,6 +300,54 @@ class HeredocGuard(unittest.TestCase):
             self.assertEqual(bash(doc + f'cat "{alias}"\nDOC'), "deny")
 
 
+class MultiLineAllow(unittest.TestCase):
+    """#487: an allow matched by line-based grep must hold for the whole command."""
+
+    def test_harmless_line_does_not_allow_a_read_on_another_line(self):
+        read = f"cat {CRED_NAME}"
+        for command in (
+            read,
+            f"{read}\nls",
+            f"ls\n{read}",
+            f"ls\r\n{read}",
+            f"{read}\r\nls",
+            f"cat <<X\nls\nX\n{read}",
+            f"echo loading\n{read}",
+            f"test -f {CRED_NAME}\n{read}",
+            f"git status\n{read}",
+            f"grep x {CRED_NAME}.example\n{read}",
+            f"cat {CRED_NAME}.example\ncat {CRED_NAME}",
+            f"ls\nls\n{read}",
+            f"cat \\\n{CRED_NAME}",
+            f"ls \\\n-l\n{read}",
+            f"ls -l \\\n{CRED_NAME}; {read}",
+            f"ls; {read}",
+            f"ls && {read}",
+            f"ls\n# just listing\n{read}",
+            f"# note\nls {CRED_NAME}\n{read}",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "deny")
+
+    def test_single_line_allows_still_pass(self):
+        for command in (
+            f"ls {CRED_NAME}",
+            f"test -f {CRED_NAME}",
+            f"echo loading {CRED_NAME}",
+            f"cat {CRED_NAME}.example",
+            f"cat {CRED_NAME}.example\nls",
+            f"ls\t{CRED_NAME}",
+            f"echo 読み込み {CRED_NAME}",
+            # ordinary multi-line commands with no credential reference
+            "cd /tmp\nls",
+            "git status\ngit log --oneline -3",
+            "ls \\\n-la",
+            "# check\nls\npwd",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(bash(command), "allow")
+
+
 class SymlinkAlias(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
@@ -329,6 +377,12 @@ class SymlinkAlias(unittest.TestCase):
     def test_read_of_ordinary_symlink_passes(self):
         self.assertEqual(self.read(self.plain_alias), "allow")
         self.assertEqual(self.read(self.plain), "allow")
+
+    def test_metadata_line_does_not_allow_symlink_read_on_another_line(self):
+        # #487: the metadata allow also skipped the symlink check
+        self.assertEqual(bash(f"ls -l {self.alias}\ncat {self.alias}"), "deny")
+        # the -m/--body scrub must not hide a newline from the allow
+        self.assertEqual(bash(f"echo '-m \"'\ncat {self.alias} #\""), "deny")
 
     def test_bash_through_symlink_is_denied(self):
         self.assertEqual(bash(f"cat {self.alias}"), "deny")
