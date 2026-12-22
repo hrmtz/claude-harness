@@ -17,6 +17,11 @@ trim always-injected text, delete duplicated code, then thin the shared
 preamble. Merging hooks into one process per event is held back as an optional
 last stage, to be done only if the earlier stages miss the target.
 
+Recommended execution: do stages 0, 1 and 2, then measure load on chichibu
+again and decide the rest from that figure. Stage 3 follows if more is needed.
+Stage 4 is independent of runtime and can be done at any time. Stages 6 and 7
+are not expected to be needed.
+
 Target after stages 1–4 and 6, measured on yoichi with the method in section 2:
 
 | Metric | Now | Target |
@@ -182,8 +187,13 @@ adopts them through its own `.claude/settings.json`:
 | `ssh_fanout_canonical_check.sh` | PreToolUse Write/Edit | applies to fan-out scripts only |
 | `pipeline_preflight_gate.sh`, `phase_review_gate.sh` | PreToolUse Bash | pipeline repositories only (#3 already asked for an audit) |
 
-Delete outright unless stage 0 shows that the advice was followed, or the owner
-names the hook as wanted:
+Advisory hooks, in three groups. Delete now: `code_review_suggest.sh` and
+`formation_suggest.sh` (they name a skill that the skill listing already shows
+every session). Delete unless stage 0 shows the advice was followed:
+`admission_reminder.sh` and `long_task_advisor.sh`. Owner decides:
+`self_check_reminder.sh`, `check_early_check_timer.sh` and
+`negative_claim_advisor.sh`, each written after a specific incident.
+`fat_output_advisor.sh` and `mailbox_unread_advisor.sh` stay.
 
 | Hook | Event | Reason |
 |---|---|---|
