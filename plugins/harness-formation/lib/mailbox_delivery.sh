@@ -202,15 +202,6 @@ formation_read_heartbeat() {
   printf '%s\n' "$record"
 }
 
-# Call under the file's writer lock before appending a JSONL row.
-formation_jsonl_end_line() {
-  [[ -s "$1" ]] || return 0
-  local last
-  # $(...) strips a final newline, so an empty result means the line is complete.
-  last="$(tail -c 1 -- "$1")" || return 1
-  [[ -z "$last" ]] || printf '\n' >>"$1"
-}
-
 # The registry the identity gate reads: the one under the home directory from
 # the account database, whatever $HOME or $FORMATION_HOME say. A caller in a
 # pane that points FORMATION_HOME / FORMATION_REGISTRY elsewhere (a stale

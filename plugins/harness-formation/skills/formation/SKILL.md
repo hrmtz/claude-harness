@@ -568,6 +568,7 @@ formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
 formation ack-done <done-id>  # after acting on a DONE; reading the inbox does not close it
+formation requests-compact [--dry-run]  # shrink the ASK event log; keeps every request
 formation pick-reviewer [--author <cli>] [--count N] [--json]
 formation review-request <reviewer-id> "<subject>"
 formation verdict <review-id> <PASS|BLOCK> "<summary>"
@@ -635,6 +636,13 @@ read the mailbox or does not find a request row for each writer (retention trims
 old rows). Report `UNKNOWN` as is, never as `ACK_WAIT`.
 An ACKED claim only lets its holder edit those files. It is not a review
 verdict (`formation verdict`) and not permission to merge or publish.
+
+`requests-compact` never runs by itself. It keeps the latest valid event of
+every request, open or closed, so authorization and repeated `ack` / `resolve`
+behave as before. It first saves the whole log to
+`$FORMATION_HOME/requests/archive/events_precompact_<time>_<random>.jsonl.gz`; these
+archives are never pruned. Superseded and malformed rows remain only there.
+It does not touch the mailbox, whose retention is separate.
 
 When `formation status` or a `formation-relay` message shows `[APPROVAL]`,
 inspect the named worker pane. Known Codex trust and approval dialogs,

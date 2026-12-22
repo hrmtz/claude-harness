@@ -711,6 +711,8 @@ Parent (lead) commands:
                                           Resolve an ASK into its declared next state
   formation ack-done <done_id>...         Close a worker's DONE after acting on it. Reading
                                           the inbox does not; status and inbox list open ids
+  formation requests-compact [--dry-run]  Keep only the latest event of every ASK, open or
+                                          closed; archives the full log first
   formation pick-reviewer [--author claude|claude@<label>|codex|kimi|grok|agy] [--count N] [--json]
                                           Pick another family by live quota, one provider per line.
                                           claude@<label> means --cli claude --account <label>.
@@ -3455,6 +3457,14 @@ cmd_ack_done() {
   done
 }
 
+cmd_requests_compact() {
+  case "$#:${1:-}" in
+    0:) request_compact 0 ;;
+    1:--dry-run) request_compact 1 ;;
+    *) echo "usage: formation requests-compact [--dry-run]" >&2; return 2 ;;
+  esac
+}
+
 # Only dispatch when executed directly; allow `source`-ing for unit tests
 # (tests exercise pure helpers like resolve_bypass_default / is_credential_like
 # without spawning tmux panes).
@@ -3481,6 +3491,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     ack)    cmd_ack    "$@" ;;
     resolve) cmd_resolve "$@" ;;
     ack-done) cmd_ack_done "$@" ;;
+    requests-compact) cmd_requests_compact "$@" ;;
     pick-reviewer) cmd_pick_reviewer "$@" ;;
     review-request) cmd_review_request "$@" ;;
     verdict) cmd_verdict "$@" ;;

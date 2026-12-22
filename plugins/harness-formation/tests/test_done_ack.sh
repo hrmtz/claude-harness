@@ -122,6 +122,11 @@ row="$(mailbox_done_row 1 worker-a)"
 request_open_done "$row"
 [[ "$(wc -l <"$FORMATION_REQUEST_LOG")" == "$events" ]]
 [[ -z "$(request_unresolved)" ]]
+# Neither can a body that a later read decodes differently, nor a compaction.
+request_open_done "$(jq -c '.body += "\ufffd"' <<<"$row")"
+request_compact 0 >/dev/null
+request_open_done "$row"
+[[ -z "$(request_unacked_done lead worker-a)" ]]
 # The same seq, sender and text for another parent or session is another DONE.
 request_open_done "$(jq -c '.to = "lead-z"' <<<"$row")"
 request_open_done "$(jq -c '.session_id = "sid-old" | .from = "worker-b"' <<<"$row")"

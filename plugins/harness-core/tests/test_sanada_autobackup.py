@@ -7,7 +7,7 @@ import subprocess, json, os, tempfile, shutil, glob, sys
 HOOK = os.path.join(os.path.dirname(__file__), "..", "hooks", "sanada_autobackup.sh")
 PATTERNS = os.path.join(os.path.dirname(__file__), "..", "hooks", "credential_patterns.sh")
 
-def run(cmd, files=("target.txt",), make=True, content=None):
+def run(cmd, files=("target.txt",), make=True, content=None, path_prefix=None):
     home = tempfile.mkdtemp(); work = tempfile.mkdtemp()
     try:
         if make:
@@ -15,6 +15,8 @@ def run(cmd, files=("target.txt",), make=True, content=None):
                 value = content if content is not None else "DATA-" + f
                 open(os.path.join(work, f), "w").write(value)
         env = dict(os.environ, HOME=home)
+        if path_prefix:
+            env["PATH"] = path_prefix + os.pathsep + env["PATH"]
         subprocess.run(["bash", HOOK], input=json.dumps({"tool_input": {"command": cmd}, "cwd": work}),
                        capture_output=True, text=True, env=env)
         backed = glob.glob(os.path.join(home, "sanada_backup_persistent", "**"), recursive=True)
@@ -190,6 +192,15 @@ names, _ = run_setup("rm -rf leakdir", build_named_child(ordinary_name))
 if ordinary_name not in names:
     ok = False
     print("  ✗ FAIL directory with ordinary scheme-prefixed child must be copied")
+
+# Issue #379: a du that cannot measure the backup dir must not reset the aggregate
+# cap to 0 bytes used. The same rm is backed up with a working du (first case above).
+failing_du = tempfile.mkdtemp()
+with open(os.path.join(failing_du, "du"), "w") as f:
+    f.write("#!/bin/sh\necho 'du: fts_read: Permission denied' >&2\nexit 1\n")
+os.chmod(os.path.join(failing_du, "du"), 0o755)
+expect("rm target.txt", False, "du failure fails closed (#379)", path_prefix=failing_du)
+shutil.rmtree(failing_du, ignore_errors=True)
 
 print("sanada_autobackup: ALL PASS ✓" if ok else "sanada_autobackup: FAILURES ✗")
 sys.exit(0 if ok else 1)
