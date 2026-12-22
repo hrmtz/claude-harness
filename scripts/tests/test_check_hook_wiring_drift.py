@@ -87,7 +87,7 @@ class HookWiringDriftTest(unittest.TestCase):
             live={
                 "SessionStart": [
                     block(
-                        '"/repo/plugins/harness-core/bin/'
+                        f'"{self.plugins.resolve()}/harness-core/bin/'
                         'install-cache-safe-entrypoints"'
                     )
                 ]
@@ -104,6 +104,37 @@ class HookWiringDriftTest(unittest.TestCase):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("live-wired: 1  plugin-wired: 1", result.stdout)
+
+    def test_declared_command_elsewhere_or_with_other_arguments_is_drift(self) -> None:
+        # Review finding 4: the expanded command is compared, not the hook name.
+        guard = "${CLAUDE_PLUGIN_ROOT}/bin/guard.sh"
+        mcp = {"matcher": "mcp__.*__read_file$", "hooks": [{"type": "command", "command": f'bash "{guard}"'}]}
+        live_guard = f'bash "{self.plugins.resolve()}/harness-core/bin/guard.sh"'
+        for name, command in (
+            ("other directory", 'bash "/srv/other/plugins/harness-core/bin/guard.sh"'),
+            ("other arguments", live_guard + " --relaxed"),
+        ):
+            with self.subTest(name):
+                live = dict(mcp, hooks=[{"type": "command", "command": command}])
+                self.write(live={"PreToolUse": [live]}, plugin={"PreToolUse": [mcp]})
+                result = self.invoke()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("DORMANT", result.stdout)
+                self.assertNotIn("--relaxed", result.stdout)
+        twice = [dict(mcp, hooks=[{"type": "command", "command": live_guard}])] * 2
+        self.write(live={"PreToolUse": twice}, plugin={"PreToolUse": [mcp, mcp]})
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertNotIn("DUPLICATE", result.stdout)
+
+    def test_plugin_root_in_an_argument_is_not_named(self) -> None:
+        # Review finding 5: only the executed word may name an entry point.
+        command = '/opt/jobs/run --config "${CLAUDE_PLUGIN_ROOT}/hooks/private_name.sh"'
+        self.write(live={"PreToolUse": [block(command)]}, plugin={})
+        self.hooks_json.write_text(json.dumps({"hooks": {"Stop": [block("/repo/hooks/guard.sh")]}}))
+        result = self.invoke()
+        self.assertIn("UNRESOLVED_PLUGIN_ROOT", result.stdout)
+        self.assertNotIn("private_name", result.stdout)
 
     def test_unresolved_plugin_root_is_drift_even_when_entrypoint_matches(self) -> None:
         unresolved = (

@@ -8,10 +8,15 @@ as the hooks it checks and would add work to every session. The nightly process
 is independent, cheap, and catches:
 
 - `ORPHAN`: live-wired but absent from every plugin.
-- `DORMANT`: plugin-wired but absent from live wiring.
-- `DUPLICATE`: the same entry point is wired twice, for example once from this
-  checkout and once from another clone. `sync_hooks_to_live.py` replaces the
-  other clone's entry.
+- `DORMANT`: a declared registration (event, matcher and expanded command,
+  with its count) is not live. A missing matcher, a changed argument or a
+  same-named file in another directory counts.
+- `UNDECLARED`: a live command runs a harness hook but no manifest declares
+  that exact registration.
+- `DUPLICATE`: the same entry point is wired more often than declared, for
+  example once from this checkout and once from another clone. Sync keeps the
+  other clone's entry, because no manifest or record proves it is ours; remove
+  it by hand.
 - `UNRESOLVED`: the command may reach a harness hook in a form the checker
   cannot follow, such as a wrapper argument, `~user` or `HOOK=<path> <wrapper>`.
 
@@ -43,9 +48,13 @@ install, so reinstall after a change to hook events or matchers.
 `sync_hooks_to_live.py` identifies a registration by event, matcher and exact
 command. It removes a live registration only when the current manifests, the
 deployment record (`~/.claude/harness-hooks-deployed.json`, written by each
-sync) or the manifests of `--previous REV` declare that triple. Everything
-else is kept as external. Before the first sync that writes a record, pass the
-revision that was deployed last:
+sync) or the manifests of `--previous REV` declare that triple, and no more
+copies than the largest of those counts. Everything else, including stale or
+edited forms of harness commands, is kept as external. Without a record and
+without `--previous`, sync refuses and writes nothing while a live
+registration looks like a harness hook that the current manifests do not
+declare; a host without any harness wiring deploys as a new install. Before
+the first sync that writes a record, pass the revision that was deployed last:
 
 ```bash
 python3 scripts/sync_hooks_to_live.py --dry-run --previous <rev>
@@ -66,7 +75,9 @@ python3 scripts/lib/hook_wiring_state.py verify ~/sanada_backup_persistent/hook_
 The saved state holds the Claude settings, `~/.claude/hooks/`, the deployment
 record (or its absence), the Kimi and Codex `config.toml`, the Grok
 `harness.json`, the Codex plugin directory and the agy plugin copies. Restore
-first saves the state it replaces, then removes items that were absent at save
-time. Stop Codex sessions before a restore, because it replaces the plugin
+first checks that the saved state is complete and the saved record readable,
+then saves the state it replaces, then removes items that were absent at save
+time. If any step fails, it puts the replaced state back. After restoring a
+state without a record, the next sync needs `--previous` again. Stop Codex sessions before a restore, because it replaces the plugin
 cache they read. Each sync backup under `hooks_sync_<ts>` has the same format
 and holds the Claude items only.

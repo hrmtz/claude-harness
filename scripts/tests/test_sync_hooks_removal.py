@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Sync removes what a manifest removes (harness lightening plan, stage 1).
 
-Each test names the stage 1 check it covers. The fixture deploys the real
-plugin manifests into a scratch HOME, so the counts below follow the current
-manifests (51 registrations when the plan was written).
+Each test names the stage 1 check or the review finding it covers. The fixture
+deploys the real plugin manifests into a scratch HOME. Counts are taken from
+the manifests the fixture starts with (51 registrations when the plan was
+written), and a subclass reruns every test from a smaller manifest.
 """
 
 from __future__ import annotations
@@ -17,11 +18,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts/lib"))
 import hook_wiring_state  # noqa: E402
+from isolation import assert_inside, scratch_env  # noqa: E402
 
 SESSION_END = (
     "nohup bash $HOME/projects/hippocampus-mcp/scripts/session_end_ingest.sh "
@@ -31,6 +34,8 @@ SESSION_END = (
 SECRET_WORDS = ("--token=SECRET-VALUE-123", "SECRET-VALUE-123", "SECRET-ENV-456",
                 "--channel", "ops-room", "/opt/data/x", "curl", "hippocampus-mcp")
 MCP_MATCHER = "mcp__.*__(read_file|read_text_file|get_file)$"
+# Hooks stage 2 plans to unregister; the subclass below starts without them.
+STAGE2_HOOKS = ("code_review_suggest.sh", "formation_suggest.sh")
 
 
 def run(*args: str, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -44,12 +49,42 @@ def triples(hooks: dict) -> Counter:
     return hook_wiring_state._blocks(hooks)
 
 
+def drop_hooks(plugins: Path, names: tuple[str, ...]) -> int:
+    """Remove every registration of the named hooks from the manifests; return how many."""
+    dropped = 0
+    for path in sorted(plugins.glob("harness-*/hooks/hooks.json")):
+        payload = json.loads(path.read_text())
+        for event, blocks in payload["hooks"].items():
+            for block in blocks:
+                keep = [h for h in block["hooks"] if not any(f"/{n}" in h["command"] for n in names)]
+                dropped += len(block["hooks"]) - len(keep)
+                block["hooks"] = keep
+            payload["hooks"][event] = [b for b in blocks if b["hooks"]]
+        path.write_text(json.dumps(payload, indent=2))
+    return dropped
+
+
 class SyncRemovalTest(unittest.TestCase):
+    START_WITHOUT: tuple[str, ...] = ()
+
+    def scratch_env(self) -> dict[str, str]:
+        # HOME, CODEX_HOME, KIMI_CODE_HOME and CLAUDE_CONFIG_DIR: never inherited.
+        return scratch_env(self.root)
+
+    def inside(self, path: Path) -> Path:
+        assert_inside(path, self.root)
+        return path
+
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name).resolve()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = root = Path(self.tmp.name).resolve()
+        self.env = self.scratch_env()  # first, and it raises unless all four are inside root
+        self.home = root / "home"
         self.repo = root / "repo"
         shutil.copytree(ROOT / "plugins", self.repo / "plugins", symlinks=True)
+        if self.START_WITHOUT and not drop_hooks(self.repo / "plugins", self.START_WITHOUT):
+            self.skipTest("the manifests no longer register " + ", ".join(self.START_WITHOUT))
         shutil.copytree(ROOT / "scripts/lib", self.repo / "scripts/lib", symlinks=True)
         for name in ("sync_hooks_to_live.py", "check_hook_wiring_drift.py"):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
@@ -58,12 +93,12 @@ class SyncRemovalTest(unittest.TestCase):
         self.git("-c", "user.name=Harness Test", "-c", "user.email=harness@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "manifest A")
         self.rev_a = self.git("rev-parse", "HEAD").stdout.strip()
-        self.home = root / "home"
         self.live = self.home / ".claude"
         (self.live / "hooks").mkdir(parents=True)
         self.settings = self.live / "settings.json"
         self.record = self.live / hook_wiring_state.RECORD_NAME
-        self.env = {**os.environ, "HOME": str(self.home)}
+        for path in (self.repo, self.live, self.settings, self.record):
+            self.inside(path)
         qwen = f"{self.home}/projects/dgx-spark/chichibu/qwen4-auto --hook"
         self.externals = {
             "UserPromptSubmit": [{"matcher": "*", "hooks": [{"type": "command", "command": qwen, "timeout": 3}]}],
@@ -75,19 +110,19 @@ class SyncRemovalTest(unittest.TestCase):
         }
         self.settings.write_text(json.dumps({"model": "keep", "hooks": self.externals}))
         self.manifest_a = self.manifest_triples()
-        self.assertEqual(sum(self.manifest_a.values()), 51, "the plan's counts assume 51 registrations")
+        self.n = sum(self.manifest_a.values())
+        self.assertGreater(self.n, 20, "the checks delete 13 registrations")
         self.sync()
         self.start = self.settings.read_bytes()
 
-    def tearDown(self) -> None:
-        self.tmp.cleanup()
-
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return run("git", *args, cwd=self.repo, env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull})
+        return run("git", *args, cwd=self.repo, env={**self.env, "GIT_CONFIG_GLOBAL": os.devnull})
 
-    def sync(self, *args: str) -> str:
-        return run("python3", str(self.repo / "scripts/sync_hooks_to_live.py"), *args,
-                   cwd=self.repo, env=self.env).stdout
+    def sync(self, *args: str, code: int = 0) -> str:
+        result = subprocess.run(["python3", str(self.repo / "scripts/sync_hooks_to_live.py"), *args],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result.stdout if code == 0 else result.stderr
 
     def drift(self) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -145,7 +180,7 @@ class SyncRemovalTest(unittest.TestCase):
         removed = self.unregister(13)
         self.sync()
         harness = self.harness_count()
-        self.assertEqual(sum(harness.values()), 38)
+        self.assertEqual(sum(harness.values()), self.n - 13)
         self.assertEqual(harness, self.manifest_triples())
         self.assertEqual(max(harness.values()), 1, "duplicate registration")
         self.assertFalse(set(removed) & set(triples(self.live_hooks())))
@@ -228,19 +263,24 @@ class SyncRemovalTest(unittest.TestCase):
         self.assertIn(f"[PreToolUse] credential_file_read_guard.sh (matcher {MCP_MATCHER})", checked.stdout)
         self.assertNotIn("IN SYNC", checked.stdout)
 
+    def state_tool(self, *args: str, code: int = 0) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(["python3", str(self.repo / "scripts/lib/hook_wiring_state.py"), *args],
+                                cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
     def deploy_b_restore_a_deploy_b(self, *sync_args: str) -> None:
         saved = self.home / "saved_a"
-        hook_wiring_state_save = ["python3", str(self.repo / "scripts/lib/hook_wiring_state.py")]
-        run(*hook_wiring_state_save, "save", str(saved), cwd=self.repo, env=self.env)
+        self.state_tool("save", str(saved))
         self.unregister(2)
         self.sync(*sync_args)
-        self.assertEqual(sum(self.harness_count().values()), 49)
-        restored = run(*hook_wiring_state_save, "restore", str(saved), cwd=self.repo, env=self.env)
+        self.assertEqual(sum(self.harness_count().values()), self.n - 2)
+        restored = self.state_tool("restore", str(saved))
         self.assertIn("restored", restored.stdout)
         self.assertEqual(self.settings.read_bytes(), self.start)
-        self.assertEqual(sum(self.harness_count().values()), 51)
+        self.assertEqual(sum(self.harness_count().values()), self.n)
         self.sync(*sync_args)
-        self.assertEqual(sum(self.harness_count().values()), 49)
+        self.assertEqual(sum(self.harness_count().values()), self.n - 2)
         self.assertEqual(self.harness_count(), self.manifest_triples())
         self.assert_externals_kept()
 
@@ -250,14 +290,116 @@ class SyncRemovalTest(unittest.TestCase):
         # Control: settings restored without the record leaves A's two registrations behind.
         self.settings.write_bytes(self.start)
         self.sync()
-        self.assertEqual(sum(self.harness_count().values()), 51)
+        self.assertEqual(sum(self.harness_count().values()), self.n)
 
     def test_check8_restore_then_deploy_without_record(self) -> None:
-        self.record.unlink()  # A was deployed before sync kept a record
+        self.inside(self.record).unlink()  # A was deployed before sync kept a record
         self.deploy_b_restore_a_deploy_b("--previous", self.rev_a)
         self.assertTrue(self.record.exists())
         saved_state = json.loads((self.home / "saved_a/state.json").read_text())
         self.assertEqual(saved_state["items"][hook_wiring_state.RECORD_NAME], "absent")
+
+    def test_finding1_inherited_codex_and_kimi_homes_are_never_touched(self) -> None:
+        outside = Path(self.tmp.name).resolve() / "outside"
+        sentinels = []
+        for name, sub in (("CODEX_HOME", "codex"), ("KIMI_CODE_HOME", "kimi")):
+            (outside / sub / "plugins").mkdir(parents=True)
+            (outside / sub / "config.toml").write_text(f"# {name} owned by the user\n")
+            (outside / sub / "plugins/keep").write_text("keep\n")
+            sentinels += [outside / sub / "config.toml", outside / sub / "plugins/keep"]
+        before = {path: (path.stat().st_ino, path.read_bytes()) for path in sentinels}
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(outside / "codex"),
+                                          "KIMI_CODE_HOME": str(outside / "kimi")}):
+            self.env = self.scratch_env()
+        self.deploy_b_restore_a_deploy_b()
+        self.assertEqual({path: (path.stat().st_ino, path.read_bytes()) for path in sentinels}, before)
+
+    def test_finding2_unproven_registrations_of_harness_paths_are_kept(self) -> None:
+        entry = next(key for key in self.manifest_a
+                     if key[0] == "SessionStart" and "install-cache-safe-entrypoints" in key[2])
+        extra = {
+            ("SessionStart", "resume", entry[2]): 1,
+            ("SessionStart", "", entry[2] + " --replace"): 1,
+            ("Stop", "", f"bash {self.live}/hooks/personal.sh"): 1,
+        }
+        hooks = self.live_hooks()
+        for (event, matcher, command) in extra:
+            hooks[event].append({"matcher": matcher, "hooks": [{"type": "command", "command": command}]})
+        self.settings.write_text(json.dumps({"model": "keep", "hooks": hooks}))
+        for step in ("again", "B", "A"):
+            if step == "B":
+                self.unregister(13)
+            elif step == "A":
+                self.git("checkout", "--", "plugins")
+            self.sync()
+            live = triples(self.live_hooks())
+            for key, count in extra.items():
+                self.assertEqual(live[key], count, (step, key))
+
+    def test_finding3_surplus_copies_of_an_owned_registration_are_kept(self) -> None:
+        guard = next(key for key in self.manifest_a
+                     if key[0] == "PreToolUse" and "credential_file_read_guard.sh" in key[2])
+        hooks = self.live_hooks()
+        copy = {"matcher": guard[1], "hooks": [{"type": "command", "command": guard[2]}]}
+        hooks["PreToolUse"].append(copy)
+        self.settings.write_text(json.dumps({"model": "keep", "hooks": hooks}))
+        self.assertEqual(triples(hooks)[guard], 2)
+        self.sync()
+        self.assertEqual(triples(self.live_hooks())[guard], 2, "the copy the record does not cover is kept")
+        self.sync()
+        self.assertEqual(triples(self.live_hooks())[guard], 2)
+
+    def test_finding7_unknown_origin_without_record_stops_before_writing(self) -> None:
+        self.inside(self.record).unlink()
+        hooks = self.live_hooks()
+        block = next(b for b in hooks["PreToolUse"] if b.get("matcher") == MCP_MATCHER)
+        block["hooks"][0]["command"] += " --edited"
+        self.settings.write_text(json.dumps({"model": "keep", "hooks": hooks}))
+        before = self.settings.read_bytes()
+        backups = sorted((self.home / "sanada_backup_persistent").iterdir())
+        for args in ((), ("--dry-run",)):
+            with self.subTest(args=args):
+                message = self.sync(*args, code=2)
+                self.assertIn("--previous", message)
+                self.assertNotIn("--edited", message)
+                self.assertEqual(self.settings.read_bytes(), before)
+                self.assertFalse(self.record.exists())
+                self.assertEqual(sorted((self.home / "sanada_backup_persistent").iterdir()), backups)
+        # A host with no harness wiring at all is a new install and deploys.
+        self.settings.write_text(json.dumps({"hooks": self.externals}))
+        self.sync()
+        self.assertEqual(self.harness_count(), self.manifest_a)
+
+    def test_finding7_restored_no_record_state_needs_previous(self) -> None:
+        self.inside(self.record).unlink()
+        self.state_tool("save", str(self.home / "saved_a"))
+        self.unregister(2)
+        self.sync("--previous", self.rev_a)
+        self.state_tool("restore", str(self.home / "saved_a"))
+        self.assertFalse(self.record.exists())
+        self.sync(code=2)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.settings.read_bytes(), self.start)
+        self.sync("--previous", self.rev_a)
+        self.assertEqual(self.harness_count(), self.manifest_triples())
+
+    def test_finding8_unreadable_record_stops_before_any_write(self) -> None:
+        hook = self.inside(next((self.live / "hooks").glob("*.sh")))
+        hook.write_text(hook.read_text() + "# local edit\n")
+        self.record.write_text('{"version": 1, "registrations": [["Stop", "", 7, 1]]}')
+        before = {p: p.read_bytes() for p in (hook, self.settings, self.record)}
+        self.assertIn("deployment record", self.sync(code=2))
+        self.assertEqual({p: p.read_bytes() for p in before}, before)
+
+    def test_finding8_restore_with_a_missing_saved_item_changes_nothing(self) -> None:
+        saved = self.home / "saved_a"
+        self.state_tool("save", str(saved))
+        self.unregister(2)
+        self.sync()
+        self.inside(saved / hook_wiring_state.RECORD_NAME).unlink()
+        before = (self.settings.read_bytes(), self.record.read_bytes())
+        self.state_tool("restore", str(saved), code=2)
+        self.assertEqual((self.settings.read_bytes(), self.record.read_bytes()), before)
 
     def test_check9_dry_run_masks_external_arguments(self) -> None:
         self.unregister(13)
@@ -267,12 +409,15 @@ class SyncRemovalTest(unittest.TestCase):
             {"type": "command", "command": guard[2] + " --token=SECRET-VALUE-123"},
             {"type": "command", "command": "bash -c 'curl --token=SECRET-VALUE-123 /opt/data/x'"},
             {"type": "command", "command": 'bash "unterminated SECRET-VALUE-123'},
+            # Review finding 5: a script named like a wrapper must not expose its argument.
+            {"type": "command", "command": "bash /opt/jobs/env DISPLAYARG-SECRET"},
         ]})
         self.settings.write_text(json.dumps({"hooks": hooks}))
         output = self.sync("--dry-run")
         self.assertIn("  = external [PreToolUse] matcher='Glob' bash [2 arguments masked]", output)
         self.assertIn("  = external [PreToolUse] matcher='Glob' <unparsed command>", output)
-        for word in SECRET_WORDS:
+        self.assertIn("  = external [PreToolUse] matcher='Glob' env [1 argument masked]", output)
+        for word in (*SECRET_WORDS, "DISPLAYARG-SECRET"):
             self.assertNotIn(word, output)
         # Removed harness commands may carry --hook themselves; the external qwen line may not.
         kept = "\n".join(line for line in output.splitlines() if line.startswith("  = external "))
@@ -281,6 +426,12 @@ class SyncRemovalTest(unittest.TestCase):
         self.assertNotIn("/dev/null", kept)
         for word in ("qwen4-auto", "session_end_ingest.sh", "watcher", "notify"):
             self.assertIn(word, output)
+
+
+class SyncRemovalFromSmallerManifestTest(SyncRemovalTest):
+    """Review finding 9: the checks hold for any starting manifest, not only 51 registrations."""
+
+    START_WITHOUT = STAGE2_HOOKS
 
 
 if __name__ == "__main__":

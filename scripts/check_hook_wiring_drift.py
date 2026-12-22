@@ -2,9 +2,11 @@
 """Detect drift between live Claude hook wiring and the plugin hook union.
 
 ORPHAN hooks are live but absent from every plugin. DORMANT hooks are declared
-by a plugin but absent from live wiring; each (event, matcher, hook) is counted,
-so one missing matcher of a hook declared under two is drift too. DUPLICATE hooks repeat a harness
-target in one event beyond its declared matchers. UNRESOLVED commands use
+by a plugin but absent from live wiring: each (event, matcher, expanded
+command) is counted, so a missing matcher, a changed argument or a same-named
+file elsewhere is drift too. UNDECLARED hooks run a harness hook with a command
+no manifest declares. DUPLICATE hooks repeat a harness target in one event
+beyond its declared registrations. UNRESOLVED commands use
 unsupported syntax or depend on an unknown working directory. Any drift exits 1.
 Unreadable or malformed inputs exit 2 so a cron observer can distinguish a
 broken check from a confirmed mismatch.
@@ -17,12 +19,16 @@ from collections import Counter, defaultdict
 import glob
 import json
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sync_hooks_to_live import PLUGIN_ENTRY_RE, checkout_entry, expand_command, hook_name, script_target
+from sync_hooks_to_live import (
+    PLUGIN_ENTRY_RE, checkout_entry, exec_word, expand_command, hook_name, resolve_canonical_repo, script_target,
+)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,6 +71,37 @@ def hook_entries(hooks: Any) -> Iterator[tuple[str, str, str]]:
                 yield event, matcher or "", command
 
 
+def executed_entry(command: str) -> str | None:
+    """The plugin entry point a command runs at a known position of any of its segments."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        words = list(lexer)
+    except ValueError:
+        return None
+    segment: list[str] = []
+    for word in [*words, ";"]:
+        if not re.fullmatch(r"[;&|()]+", word):
+            segment.append(word)
+            continue
+        found = exec_word(shlex.join(segment)) if segment else None
+        entry = PLUGIN_ENTRY_RE.fullmatch(found[0]) if found else None
+        if entry:
+            return entry[1]
+        segment = []
+    return None
+
+
+def expansion_root(plugins_root: Path) -> Path:
+    """Sync expands plugin paths against the primary checkout, never a worktree."""
+    try:
+        canonical = Path(resolve_canonical_repo(str(plugins_root.parent))) / "plugins"
+    except RuntimeError:
+        return plugins_root
+    return canonical if canonical.is_dir() else plugins_root
+
+
 def read_json(path: Path) -> Any:
     with path.open(encoding="utf-8") as handle:
         return json.load(handle)
@@ -80,13 +117,14 @@ def compare(
     set[tuple[str, str]],
     set[tuple[str, str, int]],
     dict[str, Counter[str]],
+    set[tuple[str, str, str]],
 ]:
     live_payload = read_json(live_path)
     if not isinstance(live_payload, dict):
         raise ValueError("live settings must be an object")
     plugin: Counter[tuple[str, str]] = Counter()
-    plugin_triples: Counter[tuple[str, str, str]] = Counter()
-    declared = defaultdict(set)
+    plugin_exact: Counter[tuple[str, str, str]] = Counter()
+    declared: defaultdict[tuple[str, str], Counter[str]] = defaultdict(Counter)
     exact = {}
     managed = {}
     hook_files = sorted(
@@ -95,18 +133,19 @@ def compare(
     )
     if not hook_files:
         raise ValueError(f"no plugin hooks.json files found under {plugins_root}")
+    base = expansion_root(plugins_root)
     for hook_file in hook_files:
         payload = read_json(hook_file)
         if not isinstance(payload, dict):
             raise ValueError(f"{hook_file} must contain an object")
         for event, matcher, command in hook_entries(payload.get("hooks", {})):
             name = hook_name(command)
-            expanded = expand_command(command, hook_file.parent.parent)
+            expanded = expand_command(command, base / hook_file.parent.parent.name)
             exact[event, expanded] = name
+            plugin_exact[event, matcher, expanded] += 1
             if name:
                 plugin[event, name] += 1
-                plugin_triples[event, matcher, name] += 1
-                declared[event, name].add(matcher)
+                declared[event, name][matcher] += 1
                 if f"${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}" in command:
                     for root in (DEFAULT_LIVE.parent / "hooks", live_path.parent / "hooks", hook_file.parent):
                         managed[event, os.path.realpath(root / name)] = name
@@ -116,12 +155,14 @@ def compare(
                         managed[event, os.path.realpath(target)] = name
 
     live: Counter[tuple[str, str]] = Counter()
-    live_triples: Counter[tuple[str, str, str]] = Counter()
+    live_exact: Counter[tuple[str, str, str]] = Counter()
+    undeclared = set()
     hook_names = {name for _, name in plugin}
     unresolved = set()
     problems: dict[str, Counter[str]] = defaultdict(Counter)
     targets = defaultdict(list)
     for event, matcher, command in hook_entries(live_payload.get("hooks", {})):
+        live_exact[event, matcher, command] += 1
         if (event, command) in exact:
             name = label = exact[event, command]
         elif event == "SessionEnd" and command == SESSION_END_INGEST:
@@ -129,9 +170,8 @@ def compare(
         else:
             target = script_target(command, hook_names, plugins_root)
             if "${CLAUDE_PLUGIN_ROOT}" in command:
-                # Never take a diagnostic name from unrelated command arguments.
-                entry = PLUGIN_ENTRY_RE.search(command)
-                unresolved.add((event, entry[1] if entry else "<unknown>"))
+                # Name only the executed word, never one from the arguments.
+                unresolved.add((event, executed_entry(command) or "<unknown>"))
             if target is None:
                 problems["unparsed command"][event] += 1
                 continue
@@ -144,7 +184,8 @@ def compare(
             name = label or hook_name(target)
         if name:
             live[event, name] += 1
-            live_triples[event, matcher, name] += 1
+            if label and (event, matcher, command) not in plugin_exact:
+                undeclared.add((event, label, matcher))
         elif unchecked is not None:
             unchecked[event] += 1  # Arguments can contain secrets.
         if label:
@@ -154,12 +195,13 @@ def compare(
     for (event, label), matchers in targets.items():
         if len(matchers) < 2:
             continue
-        # The same guard may intentionally serve distinct matchers in one event.
-        if len(declared[event, label].intersection(matchers)) < len(matchers):
+        # The same guard may intentionally serve distinct matchers, or one matcher twice.
+        if Counter(matchers) - declared[event, label]:
             duplicates.add((event, label, len(matchers)))
     orphan = live.keys() - plugin.keys() - ALLOW_LIVE_ONLY
-    dormant = {(event, name, matcher) for event, matcher, name in plugin_triples - live_triples}
-    return live, plugin, orphan, dormant, unresolved, duplicates, problems
+    dormant = {(event, exact[event, command] or "<unnamed>", matcher)
+               for event, matcher, command in plugin_exact - live_exact}
+    return live, plugin, orphan, dormant, unresolved, duplicates, problems, undeclared
 
 
 def parser() -> argparse.ArgumentParser:
@@ -173,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     unchecked: Counter[str] = Counter()
     try:
-        live, plugin, orphan, dormant, unresolved, duplicates, problems = compare(
+        live, plugin, orphan, dormant, unresolved, duplicates, problems, undeclared = compare(
             args.live.expanduser().resolve(),
             args.plugins.expanduser().resolve(),
             unchecked=unchecked,
@@ -195,6 +237,10 @@ def main(argv: list[str] | None = None) -> int:
         print("\nDORMANT (plugin-wired, not live — guard does not fire):")
         for event, name, matcher in sorted(dormant):
             print(f"  [{event}] {name}" + (f" (matcher {matcher})" if matcher else ""))
+    if undeclared:
+        print("\nUNDECLARED (a harness hook run by a command no manifest declares):")
+        for event, name, matcher in sorted(undeclared):
+            print(f"  [{event}] {name}" + (f" (matcher {matcher})" if matcher else ""))
     if duplicates:
         print("\nDUPLICATE (extra live registrations in the same event):")
         for event, name, count in sorted(duplicates):
@@ -207,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nUNRESOLVED ({reason}):")
         for event, count in sorted(counts.items()):
             print(f"  [{event}] {count}")
-    if orphan or dormant or duplicates or unresolved or problems:
+    if orphan or dormant or undeclared or duplicates or unresolved or problems:
         return 1
     print("\nIN SYNC ✓ (recognized live wiring == plugin union, modulo allowlisted live-only)")
     return 0

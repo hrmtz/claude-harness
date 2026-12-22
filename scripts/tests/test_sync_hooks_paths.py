@@ -13,6 +13,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from isolation import scratch_env  # noqa: E402
+
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "sync_hooks_to_live.py"
@@ -113,7 +116,7 @@ class SyncHookPathsTest(unittest.TestCase):
                 json.dumps({"hooks": {}, "sentinel": "preserved"}),
                 encoding="utf-8",
             )
-            env = {**os.environ, "HOME": str(home)}
+            env = scratch_env(home.parent)
             result = subprocess.run(
                 [
                     "python3",
@@ -162,7 +165,7 @@ class SyncHookPathsTest(unittest.TestCase):
             settings.write_bytes(before)
             result = subprocess.run(
                 ["python3", str(script), "--ts", "19700101_000000"],
-                env={**os.environ, "HOME": str(home)},
+                env=scratch_env(home.parent),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -220,7 +223,7 @@ class SyncHookPathsTest(unittest.TestCase):
             settings.write_bytes(before)
             result = subprocess.run(
                 ["python3", str(linked / "scripts" / SCRIPT.name)],
-                env={**os.environ, "HOME": str(home)},
+                env=scratch_env(home.parent),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -241,7 +244,7 @@ class SyncHookPathsTest(unittest.TestCase):
             copy_sync(script)
             result = subprocess.run(
                 [os.path.realpath(sys.executable), str(script), "--dry-run"],
-                env={**os.environ, "HOME": str(home), "PATH": str(root / "empty-bin")},
+                env={**scratch_env(home.parent), "PATH": str(root / "empty-bin")},
                 check=False,
                 capture_output=True,
                 text=True,

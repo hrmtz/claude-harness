@@ -25,7 +25,6 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
-import tomllib
 
 RECORD_NAME = "harness-hooks-deployed.json"
 CLAUDE_ITEMS = ("settings.json", "hooks", RECORD_NAME)
@@ -57,7 +56,8 @@ def save(dest: Path, names=None) -> Path:
     state = {}
     for name in names or live:
         path = live[name]
-        if path.is_dir() and not path.is_symlink():
+        if path.is_dir():
+            # A linked directory is saved as its content, like a linked file.
             shutil.copytree(path, dest / name, symlinks=True)
             state[name] = "dir"
         elif path.exists():
@@ -79,7 +79,32 @@ def read_state(src: Path) -> dict[str, str]:
     return state
 
 
+def check_target(path) -> None:
+    """Under a test (HARNESS_TEST_ROOT set), refuse to delete or replace anything outside it."""
+    root = os.environ.get("HARNESS_TEST_ROOT")
+    if root and not (os.path.realpath(path) + os.sep).startswith(os.path.realpath(root) + os.sep):
+        raise PermissionError(f"refusing to change {path}: outside HARNESS_TEST_ROOT")
+
+
+def _kind(path: Path) -> str:
+    return "dir" if path.is_dir() else "file" if path.exists() else "absent"
+
+
+def check_saved(src: Path, state: dict[str, str]) -> None:
+    """Refuse a saved state that cannot be put back whole, before anything changes."""
+    for name, kind in state.items():
+        saved = src / name
+        if kind != "absent" and (_kind(saved) != kind or saved.is_symlink()):
+            raise ValueError(f"saved {name} is not a {kind} in {src}")
+        if kind == "file" and name == RECORD_NAME:
+            try:
+                registrations(name, saved)
+            except (ValueError, TypeError, KeyError, AttributeError) as exc:
+                raise ValueError(f"saved {name} cannot be read: {type(exc).__name__}") from exc
+
+
 def _remove(path: Path) -> None:
+    check_target(path)
     if path.is_dir() and not path.is_symlink():
         shutil.rmtree(path)
     elif path.exists() or path.is_symlink():
@@ -87,15 +112,25 @@ def _remove(path: Path) -> None:
 
 
 def restore(src: Path, safety: Path) -> None:
+    """Put the saved state back; on any failure put the replaced state back instead."""
     state = read_state(src)
-    live = items()
+    check_saved(src, state)
     save(safety, state)  # the state about to be replaced
+    try:
+        _put(src, state)
+    except BaseException:
+        _put(safety, read_state(safety))
+        raise
+
+
+def _put(src: Path, state: dict[str, str]) -> None:
+    live = items()
     for name, kind in state.items():
         path = live[name]
         if kind == "absent":
             _remove(path)
             continue
-        if kind == "file" and path.is_symlink():
+        if path.is_symlink():
             path = path.resolve()  # write through the link, as save read through it
         path.parent.mkdir(parents=True, exist_ok=True)
         # Stage beside the target so the final step is a rename on one filesystem.
@@ -107,6 +142,7 @@ def restore(src: Path, safety: Path) -> None:
                 _remove(path)
             else:
                 shutil.copy2(src / name, staged)
+            check_target(path)
             os.replace(staged, path)
         finally:
             shutil.rmtree(stage, ignore_errors=True)
@@ -130,16 +166,29 @@ def _blocks(hooks) -> Counter:
     return found
 
 
+def _toml(path: Path) -> dict:
+    import tomllib  # Python 3.11+; only reading a TOML item needs it
+
+    return tomllib.loads(path.read_text())
+
+
 def registrations(name: str, path: Path) -> Counter:
     """The hook registrations an item wires, as (event, matcher, command) counts."""
     if name in ("settings.json", "grok/harness.json"):
         return _blocks(json.loads(path.read_text()).get("hooks"))
     if name == RECORD_NAME:
-        return Counter({(e, m, c): n for e, m, c, n in json.loads(path.read_text())["registrations"]})
+        found = Counter()
+        for row in json.loads(path.read_text())["registrations"]:
+            event, matcher, command, count = row
+            if not (all(isinstance(v, str) for v in (event, matcher, command))
+                    and type(count) is int and count > 0 and (event, matcher, command) not in found):
+                raise ValueError(f"malformed registration in {path.name}")
+            found[event, matcher, command] = count
+        return found
     if name == "codex/config.toml":
-        return _blocks(tomllib.loads(path.read_text()).get("hooks"))
+        return _blocks(_toml(path).get("hooks"))
     if name == "kimi/config.toml":
-        hooks = tomllib.loads(path.read_text()).get("hooks", [])
+        hooks = _toml(path).get("hooks", [])
         return Counter((h.get("event"), h.get("matcher") or "", h.get("command"))
                        for h in (hooks if isinstance(hooks, list) else []) if isinstance(h, dict))
     raise KeyError(name)
@@ -157,8 +206,7 @@ def differences(src: Path) -> dict[str, str]:
     found = {}
     for name, kind in read_state(src).items():
         path = items()[name]
-        now = "dir" if path.is_dir() and not path.is_symlink() else (
-            "file" if path.exists() else "absent")
+        now = _kind(path)
         if now != kind:
             found[name] = f"saved {kind}, live {now}"
         elif kind == "dir":
@@ -171,7 +219,7 @@ def differences(src: Path) -> dict[str, str]:
                 saved, live = registrations(name, src / name), registrations(name, path)
                 found[name] = (f"+{sum((live - saved).values())} -{sum((saved - live).values())}"
                                " registrations, content differs")
-            except (KeyError, ValueError, TypeError, AttributeError, tomllib.TOMLDecodeError):
+            except (KeyError, ValueError, TypeError, AttributeError, ImportError):
                 found[name] = "content differs"
     return found
 
@@ -195,7 +243,7 @@ def main(argv: list[str]) -> int:
             restore(target, safety)
             print(f"restored hook wiring state from {target} (replaced state saved -> {safety})")
         found = differences(target)
-    except (OSError, ValueError, KeyError, tomllib.TOMLDecodeError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, KeyError) as exc:
         print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     for name, summary in sorted(found.items()):

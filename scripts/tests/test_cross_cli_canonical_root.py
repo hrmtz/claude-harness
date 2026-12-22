@@ -8,8 +8,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from isolation import scratch_env  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -123,9 +127,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             command.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             command.chmod(0o755)
         env = {
-            **os.environ,
-            "HOME": str(home),
-            "KIMI_CODE_HOME": str(home / ".kimi-code"),
+            **scratch_env(home.parent),
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
         }
         return env
@@ -220,7 +222,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             primary, linked = self.make_fixture(root)
             sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
             home = root / "home"
-            env = {**os.environ, "HOME": str(home)}
+            env = scratch_env(home.parent)
             live = home / ".claude"
             (live / "hooks").mkdir(parents=True)
             settings = live / "settings.json"
@@ -246,28 +248,41 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             }
             settings.write_text(json.dumps({"hooks": original}), encoding="utf-8")
 
-            run("python3", sync, cwd=linked, env=env)
+            # No record and no --previous: harness-looking commands no manifest declares stop the deploy.
+            refused = subprocess.run(["python3", sync], cwd=linked, env=env, capture_output=True, text=True)
+            self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+            self.assertIn("--previous", refused.stderr)
+            for word in ("--old", "two words", "--hook"):
+                self.assertNotIn(word, refused.stderr)
+            self.assertEqual(json.loads(settings.read_text())["hooks"], original)
+            self.assertFalse((live / "harness-hooks-deployed.json").exists())
+
+            # Named, the revision proves none of them, so all are kept.
+            run("python3", sync, "--previous", "HEAD", cwd=linked, env=env)
             first = settings.read_bytes()
             hooks = json.loads(first)["hooks"]
             self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
-            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
+            self.assertIn({"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
-            self.assertNotIn(b"--old", first)
+            self.assertIn(b"--old", first)
             self.assertIn(f"{live}/hooks/fixture_reminder.sh".encode(), first)
-            self.assertNotIn(b"/bin/old", first)
             run("python3", sync, cwd=linked, env=env)
             self.assertEqual(settings.read_bytes(), first)
 
-            checked = run(
-                "python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
-                "--plugins", str(primary / "plugins"), cwd=primary, env=env,
+            checked = subprocess.run(
+                ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                 "--plugins", str(primary / "plugins")], cwd=primary, env=env, capture_output=True, text=True,
             )
+            self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+            self.assertIn("[PreToolUse] old", checked.stdout)
             self.assertIn("UNCHECKED", checked.stdout)
             self.assertIn("[UserPromptSubmit] 2", checked.stdout)
             self.assertIn("[PreToolUse] 1", checked.stdout)
-            self.assertNotIn("DUPLICATE", checked.stdout)
-            self.assertNotIn("--hook", checked.stdout)
-            self.assertNotIn("--format", checked.stdout)
+            # The kept stale copy runs the hook a second time, and drift says so.
+            self.assertIn("UNDECLARED", checked.stdout)
+            self.assertIn("[UserPromptSubmit] fixture_reminder.sh (live=2, plugin=1)", checked.stdout)
+            for word in ("--hook", "--format", "--old", "two words"):
+                self.assertNotIn(word, checked.stdout)
 
     def test_claude_sync_resolves_aliases_and_reports_uncertain_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -275,7 +290,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             primary, linked = self.make_fixture(root)
             sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
             home = root / "home"
-            env = {**os.environ, "HOME": str(home)}
+            env = scratch_env(home.parent)
             live = home / ".claude"
             (live / "hooks").mkdir(parents=True)
             settings = live / "settings.json"
@@ -303,12 +318,17 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
 
             linked_script = alias / "fixture_reminder.sh"
             linked_script.symlink_to(root / "missing/fixture_reminder.sh")
-            canonical = sync_prompts(stale(linked_script))
+            canonical = sync_prompts()
             self.assertFalse(linked_script.is_symlink())
             self.assertEqual(linked_script.read_bytes(), (manifest.parent / linked_script.name).read_bytes())
             reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
                          if "fixture_reminder.sh" in h["command"]]
             self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
+
+            def kept(*entries):
+                return {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + list(entries)}
+
+            self.assertEqual(sync_prompts(stale(linked_script)), kept(stale(linked_script)))
 
             removed = {"hooks": [{
                 "type": "command", "command": dispatcher.replace("fixture_reminder.sh", "removed_hook.sh"),
@@ -342,8 +362,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertNotIn("IN SYNC", checked.stdout)
 
             with self.subTest(path="relative"):
-                relative = {"type": "command", "command": "bash .claude/hooks/fixture_reminder.sh --stale"}
-                self.assertEqual(sync_prompts({"hooks": [relative]}), canonical)
+                relative = {"hooks": [{"type": "command", "command": "bash .claude/hooks/fixture_reminder.sh --stale"}]}
+                self.assertEqual(sync_prompts(relative), kept(relative))
 
             home_paths = [
                 "bash ~/.claude/hooks/fixture_reminder.sh --stale",
@@ -352,9 +372,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 'bash "${HOME}"/.claude/hooks/fixture_reminder.sh --stale',
                 'MODE="two words" sh ${HOME}/.claude/hooks/fixture_reminder.sh --stale',
             ]
-            self.assertEqual(sync_prompts({"hooks": [
-                {"type": "command", "command": c} for c in home_paths
-            ]}), canonical)
+            entry = {"hooks": [{"type": "command", "command": c} for c in home_paths]}
+            self.assertEqual(sync_prompts(entry), kept(entry))
 
             for command in (
                 "bash ../../.claude/hooks/fixture_reminder.sh --stale",
@@ -379,9 +398,9 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             with self.subTest(path="dangling"):
                 broken = live / "hooks/removed_hook.sh"
                 broken.symlink_to(root / "missing/removed_hook.sh")
-                retired = {"type": "command", "command": f'bash "{broken}" --retired'}
-                self.assertEqual(sync_prompts({"hooks": [retired]}), canonical)
-                self.assertEqual(sync_prompts(stale(alias / broken.name)), canonical)
+                retired = {"hooks": [{"type": "command", "command": f'bash "{broken}" --retired'}]}
+                self.assertEqual(sync_prompts(retired), kept(retired))
+                self.assertEqual(sync_prompts(stale(alias / broken.name)), kept(stale(alias / broken.name)))
                 backups = home / "sanada_backup_persistent"
                 saved = list(backups.glob("hooks_sync_*/hooks/removed_hook.sh"))
                 self.assertEqual([link.readlink() for link in saved], [broken.readlink()] * 2)
@@ -392,7 +411,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             primary, linked = self.make_fixture(root)
             sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
             home = root / "home"
-            env = {**os.environ, "HOME": str(home)}
+            env = scratch_env(home.parent)
             live = home / ".claude"
             (live / "hooks").mkdir(parents=True)
             settings = live / "settings.json"
@@ -509,13 +528,13 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertNotIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
             check(0)
 
-    def test_claude_sync_replaces_another_clone_and_reports_opaque_hook_paths(self) -> None:
+    def test_claude_sync_keeps_another_clone_and_reports_opaque_hook_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             primary, linked = self.make_fixture(root)
             sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
             home = root / "home"
-            env = {**os.environ, "HOME": str(home)}
+            env = scratch_env(home.parent)
             live = home / ".claude"
             (live / "hooks").mkdir(parents=True)
             settings = live / "settings.json"
@@ -552,7 +571,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
                     self.assertIn("DUPLICATE", checked.stdout)
                     self.assertNotIn("IN SYNC", checked.stdout)
-                    self.assertEqual(deploy(both), canonical)
+                    self.assertEqual(deploy(both), {**canonical, event: canonical[event] + [entry(command)]})
                     self.assertEqual(drift(canonical).returncode, 0)
 
             # Same names outside a harness checkout, or undeclared here, stay in place.
@@ -588,9 +607,10 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
                     self.assertIn("UNRESOLVED (unparsed command):\n  [UserPromptSubmit] 1", checked.stdout)
 
-            # An assignment in front of the hook itself is still the owner's normal form.
+            # A command no manifest or record declares is kept, even in the owner's usual form.
             own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/fixture_reminder.sh")
-            self.assertEqual(deploy({"UserPromptSubmit": [own]}), canonical)
+            self.assertEqual(deploy({"UserPromptSubmit": [own]}),
+                             {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [own]})
 
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

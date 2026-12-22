@@ -10,11 +10,13 @@ plugin (SoT) -> live ~/.claude/:
      live-only events (e.g. SessionEnd) and all non-hooks keys.
   5. record the deployed registrations in ~/.claude/harness-hooks-deployed.json
 
-A registration is (event, matcher, exact command). Sync removes a live one only
-when the current manifest, the deployment record or the --previous manifest
-declares that triple, or when it is a plain [bash] script under a harness path.
-Everything else is external and kept. Both modes print the difference per
-registration; arguments of external commands are masked.
+A registration is (event, matcher, exact command) with a count. Sync removes
+a live one only when the current manifest, the deployment record or the
+--previous manifest declares that triple, and no more copies of it than the
+largest of those counts. Everything else is external and kept. Without a
+record or --previous, sync refuses while a live registration looks like a
+harness hook that the current manifest does not declare. Both modes print the
+difference per registration; arguments of external commands are masked.
 
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
@@ -338,9 +340,13 @@ def previous_registrations(rev):
 
 def read_record():
     """The registrations the last sync deployed, or None before the first record."""
-    if not os.path.exists(RECORD):
+    if not os.path.lexists(RECORD):
         return None
-    return hook_wiring_state.registrations(hook_wiring_state.RECORD_NAME, Path(RECORD))
+    try:
+        return hook_wiring_state.registrations(hook_wiring_state.RECORD_NAME, Path(RECORD))
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise RuntimeError(f"deployment record {RECORD} is unreadable ({type(exc).__name__}); "
+                           "restore it with scripts/lib/hook_wiring_state.py") from exc
 
 
 def write_record(deployed):
@@ -349,35 +355,65 @@ def write_record(deployed):
     with os.fdopen(fd, "w") as f:
         json.dump({"version": 1, "registrations": rows}, f, indent=2)
         f.write("\n")
+    hook_wiring_state.check_target(RECORD)
     os.replace(tmp, RECORD)
 
 
-WRAPPERS = {"bash", "sh", "nohup", "env", "exec", "command"}
+def exec_word(command):
+    """The word a command executes and the number of words after it, or None.
+
+    Only known positions count: after leading NAME=value words, after nohup,
+    exec or command with no option, and the script of a plain bash or sh.
+    Anything else is the program itself, whose arguments stay unnamed.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words = words[1:]
+    while len(words) > 1 and words[0] in ("nohup", "exec", "command") and not words[1].startswith("-"):
+        words = words[1:]
+    if (len(words) > 1 and os.path.basename(words[0]) in ("bash", "sh")
+            and re.fullmatch(r"[\w$~{}./-]+", words[1]) and not words[1].startswith("-")):
+        words = words[1:]
+    return (words[0], len(words) - 1) if words else None
 
 
 def masked(command):
     """Name an external command without any of its arguments (they can hold secrets)."""
-    try:
-        words = shlex.split(command)
-    except ValueError:
+    found = exec_word(command)
+    if found is None:
         return "<unparsed command>"
-    words = [w for w in words if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", w)]
-    if not words:
-        return "<empty command>"
-    name, rest = os.path.basename(words[0]), words[1:]
-    # Name the script a plain wrapper runs, but never an option or inline code.
-    while name in WRAPPERS and rest and re.fullmatch(r"[\w$~{}./-]+", rest[0]) and not rest[0].startswith("-"):
-        name, rest = os.path.basename(rest[0]), rest[1:]
-    return f"{name} [{len(rest)} argument{'s' if len(rest) != 1 else ''} masked]" if rest else name
+    name, rest = os.path.basename(found[0]), found[1]
+    return f"{name} [{rest} argument{'s' if rest != 1 else ''} masked]" if rest else name
 
 
-def build_settings(previous=None):
+def unproven(live_hooks, deployed, plugin_commands, hook_names):
+    """Live registrations that look like harness hooks but no manifest declares."""
+    found = registrations(live_hooks) - deployed
+    return Counter({
+        key: n for key, n in found.items()
+        if hook_name(key[2]) in hook_names
+        or is_harness_command(key[2], plugin_commands.get(key[0], {}), hook_names)
+    })
+
+
+def build_settings(previous=None, record=None):
     """Return the new settings, the live-only events, the change list and the deployed registrations."""
     merged, plugin_commands, hook_names = plugin_wiring()
     live = json.load(open(LIVE_SETTINGS))
+    if not isinstance(live, dict) or not isinstance(live.get("hooks", {}), dict):
+        raise ValueError(f"{LIVE_SETTINGS} has no hooks object")
     deployed = registrations(merged)
-    # Provably written by a harness sync: declared now, recorded, or in --previous.
-    owned = set(deployed) | set(read_record() or ()) | set(previous or ())
+    if previous is None and record is None:
+        doubtful = unproven(live.get("hooks", {}), deployed, plugin_commands, hook_names)
+        if doubtful:
+            raise Unproven(doubtful)
+    # Provably written by a harness sync: declared now, recorded, or in --previous,
+    # each as many times as one of them says, never more.
+    owned = deployed | (record or Counter()) | (previous or Counter())
+    budget = owned.copy()
     final = {}
     kept = Counter()
     for event, blocks in live.get("hooks", {}).items():
@@ -386,9 +422,8 @@ def build_settings(previous=None):
             hooks = []
             for h in block.get("hooks", []):
                 key = (event, block.get("matcher") or "", h.get("command"))
-                # The path heuristic stays limited to events a manifest declares, as before.
-                if key in owned or (event in merged and is_harness_command(
-                        h.get("command"), plugin_commands[event], hook_names)):
+                if budget[key] > 0:
+                    budget[key] -= 1
                     continue
                 hooks.append(h)
                 kept[key] += 1
@@ -409,17 +444,30 @@ def build_settings(previous=None):
     return new, sorted(set(live.get("hooks", {})) - set(merged)), changes, deployed
 
 
+class Unproven(Exception):
+    pass
+
+
 def main():
     dry, ts, rev = _parse_argv(sys.argv[1:])
+    # Read and check every input before anything is written.
     try:
         root, plugins = plugin_layout()
         previous = previous_registrations(rev) if rev else None
-    except RuntimeError as exc:
+        record = read_record()
+        new, preserved, changes, deployed = build_settings(previous, record)
+    except Unproven as exc:
+        print("error: no deployment record and no --previous REV, but these live registrations look "
+              "like harness hooks that the current manifests do not declare:", file=sys.stderr)
+        for (event, matcher, command), count in sorted(exc.args[0].items()):
+            print(f"  ? [{event}] matcher={matcher!r} {masked(command)}" + (f" (x{count})" if count > 1 else ""),
+                  file=sys.stderr)
+        print("Name the revision whose manifests deployed them with --previous REV. Nothing was written.",
+              file=sys.stderr)
+        sys.exit(2)
+    except (RuntimeError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(2)
-    if previous is None and not os.path.exists(RECORD):
-        print("note: no deployment record yet; registrations of an earlier manifest that differ "
-              "from the current one are kept unless --previous REV names it", file=sys.stderr)
     hook_files = [f for p in plugins for ext in ("sh", "py")
                   for f in glob.glob(f"{root}/{p}/hooks/*.{ext}")]
     hook_files.append(f"{root}/harness-core/lib/portable.sh")
@@ -439,6 +487,7 @@ def main():
         # skip if src and dst are the same file (hardlink/symlink/identical path)
         if os.path.exists(dst) and os.path.samefile(f, dst): continue
         if dry: continue
+        hook_wiring_state.check_target(dst)
         if os.path.islink(dst):
             # Replace the link itself, never write through it to a different or missing target.
             with tempfile.TemporaryDirectory(dir=LIVE_HOOKS) as stage:
@@ -447,10 +496,10 @@ def main():
             shutil.copy2(f, dst)
     print(f"{'would copy' if dry else 'copied'} {len(hook_files)} hook files -> {LIVE_HOOKS}")
 
-    new, preserved, changes, deployed = build_settings(previous)
     print(f"registrations ({'would change' if dry else 'changed'}: + added, - removed, = external kept):")
     print("\n".join(changes) if changes else "  (none)")
     if not dry:
+        hook_wiring_state.check_target(LIVE_SETTINGS)
         json.dump(new, open(LIVE_SETTINGS, "w"), indent=2)
         write_record(deployed)
     print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")

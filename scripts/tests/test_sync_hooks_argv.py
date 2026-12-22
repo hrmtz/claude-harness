@@ -20,12 +20,15 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(ROOT, "scripts", "sync_hooks_to_live.py")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from isolation import scratch_env  # noqa: E402
 
 
-def run(*args, home=None):
-    env = dict(os.environ)
-    if home is not None:
-        env["HOME"] = home
+def run(*args, home):
+    # Never the inherited HOME, CODEX_HOME, KIMI_CODE_HOME or CLAUDE_CONFIG_DIR.
+    env = scratch_env(os.path.dirname(home))
+    if env["HOME"] != os.path.realpath(home):
+        raise AssertionError(f"scratch HOME {home} is not <tmp>/home")
     return subprocess.run(
         [sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env
     )
@@ -40,7 +43,9 @@ class FakeHome:
     """
 
     def __enter__(self):
-        self.dir = tempfile.mkdtemp(prefix="synchooks_home_")
+        self.root = tempfile.mkdtemp(prefix="synchooks_")
+        self.dir = os.path.join(os.path.realpath(self.root), "home")
+        os.makedirs(self.dir)
         claude = os.path.join(self.dir, ".claude")
         os.makedirs(os.path.join(claude, "hooks"))
         self.settings = os.path.join(claude, "settings.json")
@@ -61,14 +66,15 @@ class FakeHome:
         return self.snapshot() == self.before
 
     def __exit__(self, *exc):
-        shutil.rmtree(self.dir, ignore_errors=True)
+        shutil.rmtree(self.root, ignore_errors=True)
 
 
 class TestArgvHandling(unittest.TestCase):
     def test_help_prints_usage_and_exits_zero(self):
         for flag in ("--help", "-h"):
             with self.subTest(flag=flag):
-                r = run(flag)
+                with FakeHome() as home:
+                    r = run(flag, home=home.dir)
                 self.assertEqual(r.returncode, 0)
                 self.assertIn("usage: sync_hooks_to_live.py", r.stdout)
 
@@ -118,14 +124,17 @@ class TestArgvHandling(unittest.TestCase):
             self.assertNotIn("unknown argument", r.stdout)
 
     def test_dry_run_still_plans_without_writing(self):
-        r = run("--dry-run")
+        with FakeHome() as home:
+            r = run("--dry-run", home=home.dir)
+            self.assertTrue(home.unchanged())
         self.assertEqual(r.returncode, 0)
         self.assertIn("would copy", r.stdout)
         self.assertIn("would write settings.json", r.stdout)
         self.assertIn("(dry-run, skipped)", r.stdout)
 
     def test_ts_value_reaches_the_backup_path(self):
-        r = run("--dry-run", "--ts", "19700101_000000")
+        with FakeHome() as home:
+            r = run("--dry-run", "--ts", "19700101_000000", home=home.dir)
         self.assertEqual(r.returncode, 0)
         self.assertIn("hooks_sync_19700101_000000", r.stdout)
 
