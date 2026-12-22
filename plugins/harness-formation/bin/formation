@@ -724,7 +724,10 @@ Parent (lead) commands:
   formation remote-register <id> --host <label> --pane %N --cli <cli>
                                           Bind a remote worker to this parent pane.
   formation remote-close <id>             Close this parent's remote registration.
+                                          Also deletes heartbeat files of inactive spawns.
   formation remote-ingest                 Receive one report/done/inbox/ask frame on stdin.
+                                          Refusals: 2 input, 3 credential, 8 identity,
+                                          75 busy (registry.lock held past a heartbeat's 1 s wait).
   formation reap [--force] <worker_id>    Refuse unresolved ASK/review by default; then kill/drop
 
 Worker-side commands (invoked by the worker agent via Bash):
@@ -840,15 +843,22 @@ remote_id_available() (
   done <"$live"
 )
 
+# Bash 3.2 (macOS host 1) lacks EPOCHREALTIME.
+remote_now_us() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then printf '%s\n' "${EPOCHREALTIME/./}"; return; fi
+  /usr/bin/perl -MTime::HiRes=time -e 'printf "%.0f\n", time * 1e6'
+}
+
 # Charge only flock time against the shared 30 s budget. SSH has its own timeout.
 remote_lock() {
-  local left="$lock_remaining" wait start
+  local left="$lock_remaining" wait start now
   if (( left > 10000000 )); then left=10000000; fi
   if (( left < 0 )); then left=0; fi
   printf -v wait '%d.%06d' "$((left / 1000000))" "$((left % 1000000))"
-  start="${EPOCHREALTIME/./}"
+  start="$(remote_now_us)" || return 1
   h_flock "$1" "$2" "$wait" || return 1
-  lock_remaining=$((lock_remaining - (${EPOCHREALTIME/./} - start)))
+  now="$(remote_now_us)" || return 1
+  lock_remaining=$((lock_remaining - (now - start)))
 }
 
 # Both registrations hold registry (202), request (204) and review (205)
@@ -893,10 +903,10 @@ remote_check_inherited_work() {
 }
 
 remote_mint() {
-  IFS= read -r sid </proc/sys/kernel/random/uuid || return 2
+  sid="$(python3 -I -c 'import uuid; print(uuid.uuid4())')" || return 2
   token="$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')" || return 2
   [[ "$token" =~ ^[0-9a-f]{64}$ ]] || return 2
-  digest="$(printf '%s' "$token" | sha256sum)" || return 2
+  digest="$(printf '%s' "$token" | h_sha256 -)" || return 2
 }
 
 remote_active_row() {
@@ -1010,19 +1020,21 @@ remote_load_host() {
 remote_host_call() {
   local verb="$1" budget="$remote_timeout" word line output reply='' rc=0
   local lock_wait=$((remote_timeout - 3))
-  local -a words=()
+  local -a words=() deadline=()
   local receipt='^.*(ok verb=.*|refused=2 verb=.*)$'
   declare +x line output reply
   if (( lock_wait < 1 )); then lock_wait=1; fi
   if (( lock_wait > 20 )); then lock_wait=20; fi
   if [[ "$verb" == launch ]]; then budget=$((budget + 15)); fi
+  deadline=(timeout -k 2 "$budget")
+  if [[ "$OSTYPE" == darwin* ]]; then deadline=(h_timeout "$budget"); fi
   for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
     printf -v word '%q' "$word"
     words+=("$word")
   done
   # Close the extra pipe fd before exec so a detached server cannot hold it open.
   output="$({
-    timeout -k 2 "$budget" "${FORMATION_REMOTE_SSH:-ssh}" -T -o BatchMode=yes \
+    "${deadline[@]}" "${FORMATION_REMOTE_SSH:-ssh}" -T -o BatchMode=yes \
       -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
       -o ControlMaster=no -o ControlPath=none -- "$remote_ssh" /bin/bash "${words[@]}" \
       2>&1 >&3 3>&- | while IFS= read -r line || [[ -n "$line" ]]; do
@@ -1048,6 +1060,19 @@ remote_cleanup() {
   [[ "$remote_reply" == 'ok verb=close' ]]
 }
 
+# Call under the exclusive registry.lock. Keep heartbeat files of active
+# spawns only; this also sweeps a late tick recorded after an earlier close.
+remote_prune_heartbeats() {
+  local active file
+  active="$(jq -Rnr "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
+    | group_by(.id)[] | last | select(.state == "active") | .session_id // empty
+  ' "$REMOTE_REGISTRY")" || return 0
+  for file in "$FORMATION_DIR"/remote-heartbeat.*; do
+    [[ "${file##*/remote-heartbeat.}" =~ ^[0-9a-f-]{36}$ ]] || continue
+    grep -qxF -- "${BASH_REMATCH[0]}" <<<"$active" || rm -f -- "$file"
+  done
+}
+
 cmd_remote_close() {
   local parent_id parent_pane row result host sid origin LC_ALL=C
   local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
@@ -1071,6 +1096,7 @@ cmd_remote_close() {
     if [[ "${result%%|*}" == active ]]; then
       remote_append_closed "$row" || exit 2
     fi
+    remote_prune_heartbeats
     if [[ "${result##*|}" != spawn ]]; then
       rm -f -- "$FORMATION_HOME/remote-tokens/$1.token" || exit 2
     fi
@@ -2798,7 +2824,7 @@ cmd_registry_prune() {
 
 # Remote pane numbers may also exist locally. Never probe tmux or SSH for these rows.
 remote_status() {
-  local rows id host pane cli parent sid interval registered record seen limit state
+  local rows id host pane cli parent sid interval registered record seen limit state now
   local stale="${FORMATION_REMOTE_HEARTBEAT_STALE_S:-}"
   if [[ -n "$stale" && ! "$stale" =~ ^[1-9][0-9]{0,5}$ ]]; then
     echo 'formation: ignoring invalid FORMATION_REMOTE_HEARTBEAT_STALE_S (expected 1..999999 seconds)' >&2
@@ -2815,6 +2841,7 @@ remote_status() {
       | map(tostring | gsub("[^A-Za-z0-9._%-]"; "?")) | join("|")' "$REMOTE_REGISTRY"
   )" || { echo "formation: remote status unavailable for $REMOTE_REGISTRY" >&2; return 1; }
   [[ -n "$rows" ]] || return 0
+  now="$(date +%s)"  # Bash 3.2 lacks EPOCHSECONDS.
   while IFS='|' read -r id host pane cli parent sid interval registered; do
     state=unmonitored
     if [[ -n "$sid" ]]; then
@@ -2823,7 +2850,7 @@ remote_status() {
       if record="$(formation_read_heartbeat "$FORMATION_DIR/remote-heartbeat.$sid")"; then
         state=ok seen="${record#* }"
       fi
-      if (( seen > EPOCHSECONDS || EPOCHSECONDS - seen >= limit )); then state=stale; fi
+      if (( seen > now || now - seen >= limit )); then state=stale; fi
     fi
     printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s\n' "$id" "$pane" "[$cli]" "$host" "$state" "$parent"
   done <<<"$rows"
