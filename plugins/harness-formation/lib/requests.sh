@@ -230,11 +230,11 @@ request_compact() {
       echo "requests-compact: cannot read the request log; nothing was changed" >&2
       return 2
     }
-    # The exclusive lock makes the fixed temp names safe; leftovers of a killed
-    # run are overwritten. The child inherits fd 202, so the lock outlives a
+    # The exclusive lock makes the fixed <log>.compact.tmp safe; a leftover of a
+    # killed run is overwritten. The child inherits fd 202, so the lock outlives a
     # killed shell until the rename is done.
     printf '%s' "${lines:+$lines$'\n'}" | python3 -I -c '
-import datetime, gzip, json, os, shutil, sys
+import datetime, gzip, json, os, shutil, sys, tempfile
 
 log, count, dry_run = sys.argv[1], int(sys.argv[2]), sys.argv[3] == "1"
 
@@ -286,8 +286,11 @@ try:
     archive_dir = os.path.join(store, "archive")
     os.makedirs(archive_dir, mode=0o700, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    archive = os.path.join(archive_dir, f"events_precompact_{stamp}.jsonl.gz")
-    archive_tmp = os.path.join(archive_dir, ".precompact.tmp")
+    # Logs in one directory share the archive but not the lock: use unique names.
+    name = os.path.splitext(os.path.basename(log))[0]
+    fd, archive_tmp = tempfile.mkstemp(".jsonl.gz.tmp", f"{name}_precompact_{stamp}_", archive_dir)
+    os.close(fd)
+    archive = archive_tmp[:-len(".tmp")]
     write_durably(archive_tmp, gzip.compress(original))
     with gzip.open(archive_tmp, "rb") as check:
         if check.read() != original:

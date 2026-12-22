@@ -145,7 +145,7 @@ REAL_PYTHON="$(command -v python3)"
 mkdir "$FIXTURE/bin"
 cat >"$FIXTURE/bin/python3" <<'SHIM'
 #!/usr/bin/env bash
-if [[ "${1:-} ${2:-}" == "-I -c" && "$3" == *events_precompact_* ]]; then
+if [[ "${1:-} ${2:-}" == "-I -c" && "$3" == *_precompact_* ]]; then
   code="import os, signal
 def die(*_): os.kill(os.getpid(), signal.SIGKILL)
 os.$KILL_AT = die
@@ -171,6 +171,35 @@ done
 [[ -e "$FORMATION_REQUEST_LOG.compact.tmp" ]] || fail "the replace crash left no temp (control)"
 "$CLI" requests-compact | grep -Fq 'archive: '
 [[ "$(state)" == "$before" && ! -e "$FORMATION_REQUEST_LOG.compact.tmp" ]]
+
+# Another log in the same directory has its own lock but shares the archive. Run
+# its compaction just before the first one renames its archive.
+second="$FORMATION_REQUEST_DIR/second.jsonl"
+for log in "$FORMATION_REQUEST_LOG" "$second"; do
+  FORMATION_REQUEST_LOG="$log" bash -c 'source "$1"
+    id="$(request_create worker-two parent-a "$2" RUNNING | jq -r .request_id)"
+    request_transition "$id" ack parent-a ok >/dev/null' _ "$HERE/../lib/requests.sh" "$log"
+  cp "$log" "$FIXTURE/$(basename "$log").two"
+done
+sed 's/^os[.].KILL_AT = die$/real = os.rename\
+def nested(*args):\
+    import subprocess\
+    env = dict(os.environ, PATH=os.environ[\\"CLEAN_PATH\\"], FORMATION_REQUEST_LOG=os.environ[\\"SECOND\\"])\
+    subprocess.run([os.environ[\\"CLI\\"], \\"requests-compact\\"], env=env, check=True)\
+    real(*args)\
+os.rename = nested/' "$FIXTURE/bin/python3" >"$FIXTURE/nested"
+grep -Fq 'os.rename = nested' "$FIXTURE/nested"
+mkdir "$FIXTURE/bin2"
+install -m 755 "$FIXTURE/nested" "$FIXTURE/bin2/python3"
+CLEAN_PATH="$PATH" SECOND="$second" CLI="$CLI" PATH="$FIXTURE/bin2:$PATH" \
+  "$CLI" requests-compact >"$FIXTURE/nested.out" || fail "overlapping compaction of two logs failed"
+for log in "$FORMATION_REQUEST_LOG" "$second"; do
+  found=0
+  for file in "$ARCHIVE"/*.gz; do
+    if gzip -dc "$file" | cmp -s - "$FIXTURE/$(basename "$log").two"; then found=1; fi
+  done
+  [[ "$found" == 1 ]] || fail "the original of $(basename "$log") was not archived"
+done
 
 # A failed reduction must not replace the log.
 id="$(request_create worker-jq parent-a jq RUNNING | new_id)"

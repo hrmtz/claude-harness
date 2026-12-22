@@ -585,7 +585,7 @@ optional `ack` summary still sends the default acknowledgement.
 `requests-compact` never runs by itself. It keeps the latest valid event of
 every request, open or closed, so authorization and repeated `ack` / `resolve`
 behave as before. It first saves the whole log to
-`$FORMATION_HOME/requests/archive/events_precompact_<time>.jsonl.gz`; these
+`$FORMATION_HOME/requests/archive/events_precompact_<time>_<random>.jsonl.gz`; these
 archives are never pruned. Superseded and malformed rows remain only there.
 It does not touch the mailbox, whose retention is separate.
 
