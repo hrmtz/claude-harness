@@ -6,13 +6,27 @@ A wiring is a claude-harness checkout plus the hook registrations to run:
     REPO                  the four plugin manifests of REPO
     REPO=SETTINGS.json    the "hooks" of a Claude settings file (live shape)
 
-For one sample tool call (default: a successful Bash call) the script runs the
+For one sample Bash call (default `git status --short`) the script runs the
 matching hooks of PreToolUse, then of PostToolUse, the way Claude Code does:
 every matching command through `/bin/sh -c`, the hooks of one event in
-parallel, the JSON payload on stdin. Each trial gets a fresh scratch HOME whose
+parallel, the JSON payload on stdin; PreToolUse and PostToolUse share one
+tool_use_id. Each trial gets a fresh scratch HOME whose
 `~/.local/bin/harness-hook` links to REPO's dispatcher; the environment is
 reduced to a fixed allowlist and PATH loses every entry under the real HOME.
-No live settings, mailbox, memory or log is read or written.
+No live settings, mailbox, memory or log is read or written, and hooks write
+no .pyc (PYTHONDONTWRITEBYTECODE).
+
+Settings commands are checked before any trial. Only the dispatcher shape of
+the live settings is accepted: its fallback branch (taken when the dispatcher
+check fails, and pointing outside the scratch HOME) is replaced by `exit 97`,
+and any other command is refused with exit 2. `--trust-commands` runs the
+commands as written; use it only for fixtures you wrote.
+
+A trial is valid when every hook exits 0 within its timeout and no PreToolUse
+hook denies or asks (exit 2, permissionDecision deny/ask, decision block). As
+in Claude Code, PostToolUse is not run after a PreToolUse denial. Invalid
+trials are listed under "failures", left out of every summary, and void their
+pair; the script then exits 3.
 
 Per trial it reports hooks started, summed wall time of the hooks, the
 parallel wait (sum over events of the event's wall time), CPU time of the hook
@@ -34,7 +48,7 @@ interquartile range and range. A change "wins" on a time metric when the
 median difference is below zero by more than the IQR of the differences (the
 plan's criterion), and clearly when every paired difference is below zero.
 
-Exit 0 on success, 2 on unusable input.
+Exit 0 on success, 2 on unusable input, 3 if any trial was invalid.
 """
 
 from __future__ import annotations
@@ -52,10 +66,23 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 
 PLUGINS = ("harness-core", "harness-formation", "harness-magi-codex", "harness-rails")
 EVENTS = ("PreToolUse", "PostToolUse")
+TOOL = "Bash"
+DISPATCHER_ID = "# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1"
+FALLBACK_EXIT = 97
+# The fallback branch of a dispatcher command, up to the dispatcher call.
+FALLBACK = re.compile(r'(2>/dev/null \|\| ).*?(; (?:exec )?"\$\{HOME\}/\.local/bin/harness-hook" )')
+DISPATCHER_SHAPE = re.compile(
+    r'(test -z "\$\{ANTIGRAVITY_CONVERSATION_ID:-\}" && )?'
+    r'test -x "\$\{HOME\}/\.local/bin/harness-hook" && '
+    r"grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+    r'"\$\{HOME\}/\.local/bin/harness-hook" 2>/dev/null \|\| exit 97; '
+    r'(exec )?"\$\{HOME\}/\.local/bin/harness-hook" harness-[a-z-]+ hooks/[\w.-]+'
+    r'( --hook)?( 2>/dev/null)?( \|\| exit 0)?')
 DEFAULT_COMMAND = "git status --short"
 ENV_KEEP = ("LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TERM")
 # Common external commands seen in hook bodies. A call through an absolute
@@ -73,13 +100,24 @@ def die(message: str) -> None:
     sys.exit(2)
 
 
-def load_wiring(spec: str) -> dict:
+def guard_command(cmd: str, trust: bool) -> str:
+    """Neutralize the dispatcher fallback; refuse any other settings command."""
+    cmd = FALLBACK.sub(rf"\g<1>exit {FALLBACK_EXIT}\g<2>", cmd, count=1)
+    if not trust and not DISPATCHER_SHAPE.fullmatch(cmd):
+        die("refusing a settings command outside the dispatcher shape "
+            f"(it could act outside the scratch HOME; --trust-commands overrides): {cmd[:200]}")
+    return cmd
+
+
+def load_wiring(spec: str, trust: bool = False) -> dict:
     """Return {"repo": Path, "source": str, "entries": [(event, matcher, cmd, timeout, plugin_root)]}."""
     repo_text, _, settings = spec.partition("=")
     repo = Path(repo_text).expanduser().resolve()
     dispatcher = repo / "plugins/harness-core/bin/harness-hook"
     if not dispatcher.is_file():
         die(f"{repo} has no plugins/harness-core/bin/harness-hook")
+    if DISPATCHER_ID not in dispatcher.read_text(errors="replace").splitlines():
+        die(f"{dispatcher} lacks {DISPATCHER_ID!r}; every hook would take its fallback")
     entries = []
     if settings:
         try:
@@ -98,7 +136,11 @@ def load_wiring(spec: str) -> dict:
             for block in blocks:
                 for hook in block.get("hooks", []):
                     if hook.get("type", "command") == "command":
-                        entries.append((event, block.get("matcher"), hook["command"],
+                        cmd = hook["command"]
+                        # only the hooks a Bash call runs are checked and run
+                        if event in EVENTS and matches(block.get("matcher"), TOOL):
+                            cmd = guard_command(cmd, trust or plugin_root is not None)
+                        entries.append((event, block.get("matcher"), cmd,
                                         hook.get("timeout", 600), plugin_root))
     return {"repo": repo, "source": settings or "manifests", "entries": entries}
 
@@ -121,7 +163,7 @@ def hook_label(command: str) -> str:
     return found[-1] if found else command.split()[0]
 
 
-def payload(event: str, tool: str, command: str, scratch: Path) -> bytes:
+def payload(event: str, tool: str, command: str, scratch: Path, tool_use_id: str) -> bytes:
     body = {
         "session_id": "00000000-0000-4000-8000-000000000000",
         "transcript_path": str(scratch / "transcript.jsonl"),
@@ -130,6 +172,7 @@ def payload(event: str, tool: str, command: str, scratch: Path) -> bytes:
         "hook_event_name": event,
         "tool_name": tool,
         "tool_input": {"command": command, "description": "sample"},
+        "tool_use_id": tool_use_id,
     }
     if event == "PostToolUse":
         body["tool_response"] = {"stdout": "", "stderr": "", "interrupted": False, "isImage": False}
@@ -166,13 +209,37 @@ def clean_path(home: Path) -> str:
     return os.pathsep.join([str(home / ".local/bin"), *keep])
 
 
-def run_event(entries, event, tool, command, home, base_env, trace: bool = False) -> dict:
+def denial(code, out: bytes) -> str | None:
+    """Why Claude Code would treat this hook result as a failed or blocked call."""
+    if code == "timeout":
+        return "timeout"
+    if code == 2:
+        return "exit 2 (block)"
+    if code == FALLBACK_EXIT:
+        return f"exit {FALLBACK_EXIT} (dispatcher fallback taken)"
+    if code != 0:
+        return f"exit {code}"
+    try:
+        body = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    decision = (body.get("hookSpecificOutput") or {}).get("permissionDecision")
+    if decision in ("deny", "ask"):
+        return f"permissionDecision {decision}"
+    if body.get("decision") == "block" or body.get("continue") is False:
+        return "decision block"
+    return None
+
+
+def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace: bool = False) -> dict:
     hooks, seen = [], set()
     for e in entries:  # Claude Code runs identical commands of one event once
         if e[0] == event and matches(e[1], tool) and e[2] not in seen:
             seen.add(e[2])
             hooks.append(e)
-    data = payload(event, tool, command, home)
+    data = payload(event, tool, command, home, tool_use_id)
     results = [None] * len(hooks)
 
     def one(index, entry):
@@ -197,6 +264,9 @@ def run_event(entries, event, tool, command, home, base_env, trace: bool = False
             code = "timeout"
         results[index] = {"hook": hook_label(cmd), "ms": (time.perf_counter() - start) * 1000,
                           "exit": code, "stdout_bytes": len(out)}
+        reason = denial(code, out)
+        if reason:
+            results[index]["failure"] = reason
         if trace:
             results[index]["pids"] = sum(" +++ " in line for line in trace_file.read_text().splitlines())
 
@@ -221,10 +291,11 @@ def last_pid() -> int | None:
 
 
 def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: bool) -> dict:
+    tool_use_id = "toolu_measure_" + uuid.uuid4().hex[:20]
     home = scratch_home(root, wiring["repo"], transcript)
     base_env = {k: os.environ[k] for k in ENV_KEEP if k in os.environ}
     base_env.update(HOME=str(home), TMPDIR=str(home / "tmp"), XDG_RUNTIME_DIR=str(home / "tmp"),
-                    SHELL="/bin/bash",
+                    SHELL="/bin/bash", PYTHONDONTWRITEBYTECODE="1",
                     PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"))
     log = home / "shim.log"
     if shim:
@@ -233,7 +304,11 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
     pid0 = last_pid() if os.getpid() == 1 else None
     # Without a PID namespace, count PIDs under strace in the untimed shim trial only.
     trace = shim and pid0 is None and platform.system() == "Linux" and shutil.which("strace") is not None
-    events = [run_event(wiring["entries"], ev, tool, command, home, base_env, trace) for ev in EVENTS]
+    events = []
+    for ev in EVENTS:
+        events.append(run_event(wiring["entries"], ev, tool, command, home, base_env, tool_use_id, trace))
+        if any("failure" in h for h in events[-1]["hooks"]):
+            break  # a denied or failed PreToolUse ends the call, as in Claude Code
     pid1 = last_pid() if pid0 is not None else None
     hooks = [h for ev in events for h in ev["hooks"]]
     row = {
@@ -244,6 +319,8 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
         # the runner's own threads take PIDs in the namespace; they are not hook cost
         "pids": pid1 - pid0 - sum(ev["threads"] for ev in events) if pid0 is not None else (sum(h["pids"] for h in hooks) if trace else None),
         "per_hook": [dict(h, event=ev["event"]) for ev in events for h in ev["hooks"]],
+        "failures": [f'{ev["event"]}:{h["hook"]}: {h["failure"]}' for ev in events
+                     for h in ev["hooks"] if "failure" in h],
     }
     if shim:
         calls = [line.split() for line in log.read_text().splitlines()] if log.exists() else []
@@ -262,7 +339,9 @@ def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
     """Run one trial, in a fresh PID namespace when the host allows it."""
     if args.pid_namespace:
         cmd = [*args.pid_namespace, sys.executable, os.path.abspath(__file__), "--inner",
-               spec, "--tool", args.tool, "--command", args.command, "--root", str(root)]
+               spec, "--command", args.command, "--root", str(root)]
+        if args.trust_commands:
+            cmd.append("--trust-commands")
         if args.transcript:
             cmd += ["--transcript", args.transcript]
         if shim:
@@ -271,7 +350,7 @@ def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
         if done.returncode != 0:
             die(f"namespace trial failed: {done.stderr.strip()[-400:]}")
         return json.loads(done.stdout)
-    return trial(load_wiring(spec), args.tool, args.command, root, args.transcript, shim)
+    return trial(load_wiring(spec, args.trust_commands), TOOL, args.command, root, args.transcript, shim)
 
 
 def detect_namespace() -> list[str] | None:
@@ -300,7 +379,8 @@ METRICS = ("hooks", "pids", "sum_ms", "wait_ms", "cpu_ms")
 
 
 def summarize(rows: list[dict]) -> dict:
-    out = {}
+    rows = [r for r in rows if not r["failures"]]
+    out = {"valid_trials": len(rows)}
     for m in METRICS:
         vals = [r[m] for r in rows if r.get(m) is not None]
         if vals:
@@ -332,8 +412,11 @@ def report(result: dict) -> None:
             continue
         w = result[name]
         s = w["summary"]
-        print(f'\n[{name}] {w["spec"]}  trials={len(w["trials"])}  shims={w["shim"]["shims"]}  '
-              f'shim-trial pids={fmt(w["shim"]["pids"])}')
+        print(f'\n[{name}] {w["spec"]}  trials={len(w["trials"])} valid={s["valid_trials"]}  '
+              f'shims={w["shim"]["shims"]}  shim-trial pids={fmt(w["shim"]["pids"])}')
+        for i, row in enumerate([w["shim"], *w["trials"]]):
+            for failure in row["failures"]:
+                print(f'  INVALID {"shim trial" if i == 0 else f"trial {i}"}: {failure}')
         for m in METRICS:
             if m in s:
                 print(f'  {m:8} median {fmt(s[m]["median"]):>6}  range {fmt(s[m]["min"])}-{fmt(s[m]["max"])}')
@@ -344,7 +427,8 @@ def report(result: dict) -> None:
         top = sorted(w["shim"]["shim_by_command"].items(), key=lambda kv: -kv[1])[:8]
         print("  shim top: " + ", ".join(f"{k} {v}" for k, v in top))
     if "paired" in result:
-        print("\n[b - a] paired differences")
+        print(f'\n[b - a] paired differences over {result["valid_pairs"]} valid pairs '
+              f'({result["invalid_pairs"]} voided by an invalid trial)')
         for m, d in result["paired"].items():
             if d["max"] < 0:
                 verdict = "B lower in every pair"
@@ -362,30 +446,32 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--b", help="wiring B for paired mode")
     ap.add_argument("--pairs", type=int, default=7, help="timed trials per wiring (default 7)")
     ap.add_argument("--warmup", type=int, default=1, help="untimed trials per wiring first (default 1)")
-    ap.add_argument("--tool", default="Bash")
     ap.add_argument("--command", default=DEFAULT_COMMAND, help="tool_input.command of the sample call")
     ap.add_argument("--transcript", help="sample transcript copied into each scratch HOME")
     ap.add_argument("--json", help="write the full result here")
     ap.add_argument("--no-namespace", action="store_true", help="skip the Linux PID namespace")
+    ap.add_argument("--trust-commands", action="store_true",
+                    help="run settings commands as written (fixtures you wrote only)")
     ap.add_argument("--inner", help=argparse.SUPPRESS)
     ap.add_argument("--root", help=argparse.SUPPRESS)
     ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
     if args.inner:  # one trial inside the PID namespace; JSON to stdout
-        row = trial(load_wiring(args.inner), args.tool, args.command, Path(args.root),
+        row = trial(load_wiring(args.inner, args.trust_commands), TOOL, args.command, Path(args.root),
                     args.transcript, args.shim)
         print(json.dumps(row))
         return 0
     if not args.a:
         die("--a is required")
     for spec in filter(None, (args.a, args.b)):
-        load_wiring(spec)  # validate before any trial
+        load_wiring(spec, args.trust_commands)  # validate before any trial
     args.pid_namespace = None if args.no_namespace else detect_namespace()
 
     root = Path(tempfile.mkdtemp(prefix="measure_hook_cost."))
     result = {"host": platform.node().split(".")[0], "load_start": load_average(),
-              "pid_namespace": bool(args.pid_namespace), "tool": args.tool, "command": args.command}
+              "pid_namespace": bool(args.pid_namespace), "tool": TOOL, "command": args.command,
+              "order": []}
     specs = {"a": args.a, **({"b": args.b} if args.b else {})}
     try:
         for name, spec in specs.items():
@@ -394,6 +480,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_trial(spec, args, root, shim=False)
         for i in range(args.pairs):
             order = list(specs) if i % 2 == 0 else list(reversed(specs))
+            result["order"].append("".join(order))
             for name in order:
                 result[name]["trials"].append(run_trial(specs[name], args, root, shim=False))
     finally:
@@ -401,16 +488,23 @@ def main(argv: list[str] | None = None) -> int:
     result["load_end"] = load_average()
     for name in specs:
         result[name]["summary"] = summarize(result[name]["trials"])
+    invalid = any(r["failures"] for name in specs for r in [result[name]["shim"], *result[name]["trials"]])
     if "b" in specs:
+        pairs = [(a, b) for a, b in zip(result["a"]["trials"], result["b"]["trials"])
+                 if not a["failures"] and not b["failures"]]
+        result["valid_pairs"], result["invalid_pairs"] = len(pairs), args.pairs - len(pairs)
         result["paired"] = {}
         for m in METRICS:
-            diffs = [b[m] - a[m] for a, b in zip(result["a"]["trials"], result["b"]["trials"])
+            diffs = [b[m] - a[m] for a, b in pairs
                      if a.get(m) is not None and b.get(m) is not None]
             if diffs:
                 result["paired"][m] = spread(diffs)
     if args.json:
         Path(args.json).write_text(json.dumps(result, indent=1))
     report(result)
+    if invalid:
+        print("\nINVALID trials above: the run does not measure the wiring as given", file=sys.stderr)
+        return 3
     return 0
 
 

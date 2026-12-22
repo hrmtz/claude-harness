@@ -4,9 +4,12 @@
 Reads ~/.claude/projects/**/*.jsonl (subagent transcripts included) read-only.
 An injection is a transcript entry of type "attachment" whose attachment type is
 "hook_additional_context"; each element of its content is attributed to a hook
-by the fixed text the hook emits. Entries are de-duplicated by uuid, because a
-resumed or forked session copies earlier entries into its new file, and kept
-only if their timestamp is inside the window.
+by the fixed text the hook emits. Plain stdout of a SessionStart or
+UserPromptSubmit hook is injected too; it appears only as a "hook_success"
+attachment whose content is that stdout, and is counted from there. Entries
+are de-duplicated by uuid, because a resumed or forked session copies earlier
+entries into its new file, and kept only if their timestamp is inside the
+window (not before it, not in the future; a timestamp without a zone is UTC).
 
 check_early_check_timer.sh prints plain stdout on PreToolUse, which Claude Code
 does not inject; its output is counted separately as "stdout only" from the
@@ -45,6 +48,7 @@ PREFIXES = {
 }
 EXACT = {"formation_suggest.sh": ("formation skill",)}
 STDOUT_ONLY = {"check_early_check_timer.sh": ("polling loop in",)}
+PLAIN_STDOUT_EVENTS = ("SessionStart", "UserPromptSubmit")
 TEXT_FORM = re.compile(r"^\w+(?::\S+)? hook additional context: (.*)", re.S)
 HOOKS = ("code_review_suggest.sh", "formation_suggest.sh", "admission_reminder.sh",
          "long_task_advisor.sh", "self_check_reminder.sh", "check_early_check_timer.sh",
@@ -103,12 +107,18 @@ def main(argv: list[str] | None = None) -> int:
                     stamp = dt.datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
-                attachment = entry.get("attachment") or {}
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=dt.timezone.utc)
+                attachment = entry.get("attachment")
+                if not isinstance(attachment, dict):
+                    attachment = {}
                 uuid = entry.get("uuid")
-                if stamp < since or not uuid or uuid in seen:
+                if stamp < since or stamp > now or not uuid or uuid in seen:
                     continue
                 seen.add(uuid)
                 first = min(first or stamp, stamp)
+                if entry.get("type") != "attachment":
+                    is_attachment = False
                 if not is_attachment:
                     if entry.get("type") not in ("user", "system"):
                         continue  # e.g. api-request-blob copies, tool output quoting
@@ -123,6 +133,15 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 kind = attachment.get("type")
                 if kind == "hook_success":
+                    content = attachment.get("content")
+                    if attachment.get("hookEvent") in PLAIN_STDOUT_EVENTS and isinstance(content, str) and content:
+                        scanned += 1
+                        hook = attribute(content, admission)
+                        if hook:
+                            counts[hook] += 1
+                            sessions[hook].add(entry.get("sessionId"))
+                        else:
+                            other += 1
                     stdout = str(attachment.get("stdout") or "")
                     for hook, marks in STDOUT_ONLY.items():
                         if any(m in stdout for m in marks):

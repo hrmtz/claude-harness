@@ -11,14 +11,22 @@ import sys
 import tempfile
 import unittest
 
-
+sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/measure_hook_cost.py"
 REAL_HOME = os.path.realpath(os.path.expanduser("~"))
+sys.path.insert(0, str(SCRIPT.parent))
+import measure_hook_cost as mhc  # noqa: E402
+
+SID = "00000000-0000-4000-8000-000000000000"
+LIVE_SHAPE = ('test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && test -x "${HOME}/.local/bin/harness-hook" && '
+              "grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" "
+              '2>/dev/null || exec bash "/home/someone/.claude/hooks/x.sh"; '
+              'exec "${HOME}/.local/bin/harness-hook" harness-core hooks/x.sh')
 
 
-def hook(command: str, matcher: str | None = None) -> dict:
-    block = {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
+def hook(command: str, matcher: str | None = None, timeout: int = 5) -> dict:
+    block = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
     if matcher is not None:
         block["matcher"] = matcher
     return block
@@ -32,9 +40,11 @@ FIXTURE = {
     ],
     "PostToolUse": [
         hook("cat > /dev/null"),
-        # exits 7 if the hook sees the real HOME or a PATH entry under it
+        # exits 7 if the hook sees the real HOME or a PATH entry under it,
+        # 8 without the dispatcher link, 6 if Python may write .pyc
         hook(f'case "$HOME:$PATH" in *"{REAL_HOME}/"*|"{REAL_HOME}:"*) exit 7;; esac; '
-             'test -L "$HOME/.local/bin/harness-hook" || exit 8', "Bash|Edit"),
+             'test -L "$HOME/.local/bin/harness-hook" || exit 8; '
+             'test "$PYTHONDONTWRITEBYTECODE" = 1 || exit 6', "Bash|Edit"),
     ],
     "UserPromptSubmit": [hook("grep -q x /dev/null")],
 }
@@ -43,22 +53,27 @@ FIXTURE = {
 class MeasureHookCostTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        tmp = Path(self.temp.name)
-        self.a = tmp / "a.json"
-        self.a.write_text(json.dumps({"hooks": FIXTURE}))
+        self.tmp = Path(self.temp.name)
+        self.a = self.settings("a", FIXTURE)
         smaller = json.loads(json.dumps(FIXTURE))
         del smaller["PostToolUse"][0]
-        self.b = tmp / "b.json"
-        self.b.write_text(json.dumps({"hooks": smaller}))
-        self.out = tmp / "result.json"
+        self.b = self.settings("b", smaller)
+        self.out = self.tmp / "result.json"
 
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def run_script(self, *args: str) -> dict:
-        done = subprocess.run([sys.executable, str(SCRIPT), *args, "--json", str(self.out)],
+    def settings(self, name: str, hooks: dict) -> Path:
+        path = self.tmp / f"{name}.json"
+        path.write_text(json.dumps({"hooks": hooks}))
+        return path
+
+    def run_script(self, *args: str, code: int = 0) -> dict:
+        done = subprocess.run([sys.executable, str(SCRIPT), *args, "--trust-commands",
+                               "--json", str(self.out)],
                               capture_output=True, text=True, timeout=120)
-        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        self.stdout = done.stdout
         return json.loads(self.out.read_text())
 
     def test_counts_matching_hooks_and_shimmed_commands(self) -> None:
@@ -70,6 +85,7 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertEqual(shim["shims"], 3)
         for row in [shim, *result["a"]["trials"]]:
             self.assertEqual([h["exit"] for h in row["per_hook"]], [0, 0, 0, 0], row["per_hook"])
+            self.assertEqual(row["failures"], [])
             self.assertGreaterEqual(row["wait_ms"], max(h["ms"] for h in row["per_hook"]) - 1)
         if shim["pids"] is not None and not result["pid_namespace"]:
             # strace count: one process per hook sh, plus grep, sed and cat;
@@ -87,17 +103,124 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertEqual(result["paired"]["hooks"]["median"], -1)
         self.assertEqual(result["b"]["shim"]["shims"], 2)
         self.assertEqual(len(result["a"]["trials"]), 3)
+        self.assertEqual((result["valid_pairs"], result["invalid_pairs"]), (3, 0))
+
+    def test_hooks_of_an_event_run_in_parallel(self) -> None:
+        path = self.settings("p", {"PreToolUse": [hook("sleep 0.4"), hook("sleep 0.4; :")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0")
+        row = result["a"]["trials"][0]
+        self.assertGreaterEqual(row["sum_ms"], 800)
+        self.assertLess(row["wait_ms"], 0.8 * row["sum_ms"])
+
+    def test_order_alternates_every_pair(self) -> None:
+        log = self.tmp / "order.log"
+        a = self.settings("oa", {"PreToolUse": [hook(f"echo a >> '{log}'")]})
+        b = self.settings("ob", {"PreToolUse": [hook(f"echo b >> '{log}'")]})
+        result = self.run_script("--a", f"{ROOT}={a}", "--b", f"{ROOT}={b}", "--pairs", "4", "--warmup", "0")
+        self.assertEqual(result["order"], ["ab", "ba", "ab", "ba"])
+        # shim trials of a and b first, then the pairs in that order
+        self.assertEqual(log.read_text().split(), list("ab" + "abbaabba"))
+
+    def test_payload_shares_one_tool_use_id(self) -> None:
+        pre = json.loads(mhc.payload("PreToolUse", "Bash", "ls", self.tmp, "toolu_1"))
+        post = json.loads(mhc.payload("PostToolUse", "Bash", "ls", self.tmp, "toolu_1"))
+        self.assertEqual(pre["tool_use_id"], post["tool_use_id"])
+        self.assertEqual(pre["tool_input"]["command"], "ls")
+        self.assertIn("tool_response", post)
+        # the real guard locks its session state only with a valid tool_use_id
+        guard = ROOT / "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
+        lock = f"$HOME/.claude/state/fabricated_user_turn_guard/{SID}.lock"
+        path = self.settings("g", {
+            "PreToolUse": [hook(f'cat > "$HOME/pre.json"; python3 "{guard}" < "$HOME/pre.json"')],
+            "PostToolUse": [hook(
+                f'python3 -c "import json,os,sys; a=json.load(sys.stdin); '
+                f'b=json.load(open(os.environ[\'HOME\']+\'/pre.json\')); '
+                f'sys.exit(0 if a[\'tool_use_id\']==b[\'tool_use_id\'] else 9)" < /dev/stdin; '
+                f'test -e "{lock}" || exit 10')],
+        })
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0")
+        self.assertEqual(result["a"]["trials"][0]["failures"], [])
+
+    def test_cpu_time_is_counted(self) -> None:
+        path = self.settings("c", {"PreToolUse": [hook("i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0")
+        self.assertGreaterEqual(result["a"]["trials"][0]["cpu_ms"], 5)
+
+    def test_failed_trial_voids_its_pair_and_exits_3(self) -> None:
+        failing = json.loads(json.dumps(FIXTURE))
+        failing["PostToolUse"].append(hook("exit 7"))
+        b = self.settings("f", failing)
+        result = self.run_script("--a", f"{ROOT}={self.a}", "--b", f"{ROOT}={b}",
+                                 "--pairs", "2", "--warmup", "0", code=3)
+        self.assertEqual((result["valid_pairs"], result["invalid_pairs"]), (0, 2))
+        self.assertEqual(result["paired"], {})
+        self.assertEqual(result["b"]["summary"]["valid_trials"], 0)
+        self.assertNotIn("sum_ms", result["b"]["summary"])
+        self.assertIn("PostToolUse:exit: exit 7", result["b"]["trials"][0]["failures"])
+        self.assertIn("INVALID", self.stdout)
+        self.assertNotIn("B lower", self.stdout)
+
+    def test_pre_denial_skips_post_and_invalidates(self) -> None:
+        deny = ('echo \'{"hookSpecificOutput":{"hookEventName":"PreToolUse",'
+                '"permissionDecision":"deny","permissionDecisionReason":"x"}}\'')
+        path = self.settings("d", {"PreToolUse": [hook(deny)], "PostToolUse": [hook(": post")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", code=3)
+        row = result["a"]["trials"][0]
+        self.assertEqual([h["event"] for h in row["per_hook"]], ["PreToolUse"])
+        self.assertTrue(row["failures"][0].endswith("permissionDecision deny"), row["failures"])
+
+    def test_timeout_invalidates(self) -> None:
+        path = self.settings("t", {"PreToolUse": [hook("sleep 5", timeout=1)]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", code=3)
+        self.assertTrue(result["a"]["trials"][0]["failures"][0].endswith("timeout"))
+
+    def test_denial_reasons(self) -> None:
+        self.assertIsNone(mhc.denial(0, b""))
+        self.assertIsNone(mhc.denial(0, b'{"hookSpecificOutput":{"additionalContext":"x"}}'))
+        self.assertEqual(mhc.denial(2, b""), "exit 2 (block)")
+        self.assertIn("fallback", mhc.denial(97, b""))
+        self.assertEqual(mhc.denial(0, b'{"decision":"block"}'), "decision block")
+        self.assertEqual(mhc.denial(0, b'{"hookSpecificOutput":{"permissionDecision":"ask"}}'),
+                         "permissionDecision ask")
+
+    def test_settings_commands_outside_the_dispatcher_shape_are_refused(self) -> None:
+        path = self.settings("x", {"PreToolUse": [hook("touch /tmp/escaped")]})
+        done = subprocess.run([sys.executable, str(SCRIPT), "--a", f"{ROOT}={path}"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("dispatcher shape", done.stderr)
+        # a hook that a Bash call does not run is not checked
+        path = self.settings("y", {"UserPromptSubmit": [hook("touch /tmp/escaped")]})
+        self.assertEqual(len(mhc.load_wiring(f"{ROOT}={path}")["entries"]), 1)
+
+    def test_dispatcher_fallback_cannot_leave_the_scratch_home(self) -> None:
+        guarded = mhc.guard_command(LIVE_SHAPE, trust=False)
+        self.assertNotIn("/home/someone", guarded)
+        self.assertIn("2>/dev/null || exit 97; exec", guarded)
+        python_shape = LIVE_SHAPE.replace('exec bash "/home/someone/.claude/hooks/x.sh"; exec ',
+                                          '{ python3 "/home/someone/.claude/hooks/x.py" 2>/dev/null || exit 0; exit 0; }; ')
+        guarded = mhc.guard_command(python_shape + " 2>/dev/null || exit 0", trust=False)
+        self.assertNotIn("/home/someone", guarded)
+        # live settings, if present, are all accepted
+        live = Path(REAL_HOME) / ".claude/settings.json"
+        if live.is_file() and "hooks" in json.loads(live.read_text()):
+            wiring = mhc.load_wiring(f"{ROOT}={live}")
+            run = [e for e in wiring["entries"] if e[0] in mhc.EVENTS and mhc.matches(e[1], "Bash")]
+            self.assertTrue(all("exit 97" in e[2] for e in run))
+
+    def test_spread(self) -> None:
+        s = mhc.spread([5, 1, 4, 2, 3])
+        self.assertEqual((s["median"], s["p25"], s["p75"], s["min"], s["max"]), (3, 2, 4, 1, 5))
+        self.assertEqual(mhc.spread([7])["p75"], 7)
 
     def test_matcher_follows_claude_code(self) -> None:
-        sys.path.insert(0, str(SCRIPT.parent))
-        from measure_hook_cost import matches
         for matcher, expected in [(None, True), ("", True), ("*", True), ("Bash", True),
                                   ("Bash|Read", True), ("Bas", False), ("Read|Grep", False),
                                   ("B.", True), ("mcp__.*", False), ("Write|Edit|apply_patch", False)]:
-            self.assertEqual(matches(matcher, "Bash"), expected, matcher)
+            self.assertEqual(mhc.matches(matcher, "Bash"), expected, matcher)
 
     def test_bad_wiring_exits_2(self) -> None:
-        done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(Path(self.temp.name))],
+        done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(self.tmp)],
                               capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
 

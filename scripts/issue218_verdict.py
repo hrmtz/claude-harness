@@ -16,8 +16,11 @@ thresholds only):
     by one week with the same thresholds;
   - A requires zero compression-caused corrections in the window; one or more
     turns A into B.
-The contract does not say what happens if the extended window is still B, so
-this script reports B and stops there.
+The contract SQL takes the median over the days that have rows with
+responses > 0 and requires no number of days; the day count is printed for the
+reader. A window with no such day is not decidable. The contract does not say
+what happens if the extended window is still B, so this script reports B and
+stops there.
 """
 
 from __future__ import annotations
@@ -43,6 +46,22 @@ def verdict(median: float, incidents: int) -> str:
     if median <= A_MAX:
         return "A" if incidents == 0 else "B (A demoted: correction incident)"
     return "C" if median >= C_MIN else "B"
+
+
+def decide(medians: dict, incidents: int) -> list[str]:
+    """medians: window name -> (median or None, days with rows, calendar days)."""
+    first = medians["after"]
+    if first[0] is None:
+        return ["verdict: not decidable (after window has no day with responses)"]
+    v = verdict(first[0], incidents)
+    lines = [f"after window verdict: {v}"]
+    if v.startswith("B"):
+        ext = medians["after+1w"]
+        if ext[0] is None:
+            lines.append("verdict: not decidable (extended window has no day with responses)")
+        else:
+            lines.append(f"extended window verdict: {verdict(ext[0], incidents)}")
+    return lines
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,18 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     if base != BASELINE:
         print(f"WARNING: baseline median {base} differs from the fixed {BASELINE}; "
               "rows were rewritten after the contract. Thresholds stay as fixed.")
-    first = medians["after"]
-    if first[0] is None or first[1] < first[2]:
-        print(f"verdict: not decidable (after window has {first[1]}/{first[2]} days)")
-        return 0
-    v = verdict(first[0], args.correction_incidents)
-    print(f"after window verdict: {v}")
-    if v.startswith("B"):
-        ext = medians["after+1w"]
-        if ext[0] is None or ext[1] < ext[2]:
-            print(f"verdict: not decidable (extended window has {ext[1]}/{ext[2]} days)")
-            return 0
-        print(f"extended window verdict: {verdict(ext[0], args.correction_incidents)}")
+    print(*decide(medians, args.correction_incidents), sep="\n")
     return 0
 
 
