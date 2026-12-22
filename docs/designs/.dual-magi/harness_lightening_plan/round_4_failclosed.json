@@ -1,0 +1,97 @@
+{
+  "reviewer": "failclosed",
+  "round": 4,
+  "verdict": "GO-WITH-REVISE",
+  "schema_grounding_verdict": "PASS",
+  "verify_commands_executed": [
+    "cat /private/tmp/claude-501/s/684873652258/scratchpad/r4_common.md",
+    "cat /private/tmp/claude-501/s/684873652258/scratchpad/r4_diff.patch",
+    "wc -l lib.sh bash_command_guard.sh credential_file_read_guard.sh",
+    "grep -n 'LOG_DIR|CLAUDE_HOME|hook_log()|mkdir|>>|mktemp|tee|python3|state/' lib.sh",
+    "sed -n 40,70p lib.sh; sed -n 405,425p lib.sh; sed -n 110,160p lib.sh",
+    "grep -n 'STATE_DIR|LOG_DIR' plugins/harness-core/hooks/*.sh",
+    "grep -n 'mktemp|>>|tee|source|sys.path|python3|perl|hook_log|classify-path|TMPDIR|/tmp' bash_command_guard.sh",
+    "sed -n 1,58p bash_command_guard.sh; sed -n 60,130p bash_command_guard.sh; sed -n 1530,1555p bash_command_guard.sh",
+    "grep -n 'source|lib.sh|STATE_DIR=|mkdir' credential_file_read_guard.sh",
+    "grep -rln 'hooks\\.log|hook_logs' (repo, excluding docs); grep -rn HARNESS_HOOK_LOG_DIR .",
+    "grep -n 'hooks\\.log|hook_logs' credential_scrub.py credential_scrub_build.py sops_edit_wrapper.sh",
+    "awk heredoc span sizes of the four embedded scanners in bash_command_guard.sh (12636, 15262, 5759, 2596 bytes)",
+    "for B in /bin/bash bash: stat -L -f %HT /dev/fd/0 <<<small / <<<30KB / <<EOF 30KB  (bash 3.2.57: Regular File x3; bash 5.3.20: Fifo File x3)",
+    "grep -n bash_command_guard plugins/harness-core/hooks/hooks.json; grep -n exec plugins/harness-core/bin/harness-hook"
+  ],
+  "seven_a_changes_nothing_live": "NOT-CONFIRMED",
+  "findings": [
+    {
+      "finding_id": "r4-failclosed-1",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "Guard writes here-string/heredoc temp files in $TMPDIR, not only via hook_log",
+      "location": "7.0 Isolation; G11",
+      "rationale": "7.0 says the guard writes only through hook_log ('bash_command_guard.sh and lib.sh were searched for writes'). Code: the scanners are fed by here-strings and heredocs (bash_command_guard.sh `3<<<\"$CMD\"` with `<<'PY'` at the first scanner; three more `<<'PY'` scanners of 2.6-15 KB). Measured on yoichi: /bin/bash 3.2.57 backs every here-string and heredoc with a regular temp file (stat -L /dev/fd/0 = Regular File, created in $TMPDIR); bash 5.3 used a FIFO. Linux bash 5.x falls back to a temp file when the document exceeds the pipe size. So (a) the isolation claim is drift from code; (b) G11 as written (any open-for-write/unlink outside the scratch log dir and the shadow dir voids the run) voids every run where the guard runs under bash 3.2, and any run carrying a large command; (c) those temp files hold the replayed command text, i.e. historic credential values, on disk in a live temp directory (bash unlinks them quickly, but a KILL from the 3 s watchdog during creation can leave one). Which bash runs depends on PATH (`exec bash` in hooks.json, `$BASH` re-exec in the guard).",
+      "required_fix": "Correct the write inventory in 7.0: hook_log, here-string/heredoc temp files (bash-version dependent), and lib.sh's mkdir (finding 2). The runner sets TMPDIR to a 0700 scratch directory inside the allowed set, removes it after every run, and G11 lists it as allowed; record which bash binary each side ran under. Add a G11 negative test: a bash 3.2 replay with the live TMPDIR must be detected as a write outside scratch.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "bash's own implicit writes (heredoc temp files), not the script's explicit redirections"
+    },
+    {
+      "finding_id": "r4-failclosed-2",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "lib.sh still runs mkdir -p ~/.claude/state with the variable set",
+      "location": "7.0 one live code change; G11; G13",
+      "rationale": "lib.sh: `STATE_DIR=\"$CLAUDE_HOME/state\"`, `mkdir -p \"$STATE_DIR\" \"$LOG_DIR\"`. The proposed change redirects only LOG_DIR, so every replay still calls mkdir on ~/.claude/state (EEXIST normally; creates it on a host where it is absent). G11 voids a run on 'a mkdir by any process of the run outside' the allowed dirs; read literally that fires on every call (the syscall is issued and returns EEXIST). G13 only claims nothing is written under hook_logs, which is true but not what G11 checks.",
+      "required_fix": "Define G11 as successful creates/writes only and say so, and list the STATE_DIR mkdir (expected EEXIST, checked before the run on each replay host) in 7.0's write inventory.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "the sibling mkdir on the same lib.sh line as LOG_DIR"
+    },
+    {
+      "finding_id": "r4-failclosed-3",
+      "severity": "HIGH",
+      "verdict": "REVISE",
+      "title": "G11 trace on yoichi (fs_usage) cannot follow the run's process tree",
+      "location": "G11; 7.0 Hosts",
+      "rationale": "G11 requires catching a write 'by any process of the run'. fs_usage filters by pid or command name only, does not follow descendants, and needs root; the guard spawns bash, grep, perl, python3, sed, head, jq, sleep, mostly short-lived. The gate cannot attribute writes to the run as written, and running it means a root, system-wide file-activity trace on a host with live workers, whose output also captures live sessions' paths. strace -f on chichibu also needs a stated syscall filter: unfiltered it records execve argv and write() buffers (the scanners take $CMD as argv, e.g. `python3 -IBS - \"$CMD\"`), putting command text, i.e. credentials, into the trace file.",
+      "required_fix": "yoichi: use a mechanism that covers descendants without root system-wide capture (e.g. run the replay under a sandbox-exec profile denying writes outside scratch, so a write fails and is counted as a void), or state that yoichi is outside the write gate and runs only after chichibu passes. chichibu: strace filtered to file-mutating syscalls (open/openat with write flags, creat, mkdir*, rename*, unlink*) with string capture off; trace file inside the 0700 shadow dir, deleted after the check; G11 checks the trace has no execve/read/write records.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "the tracer itself as a credential sink and as a root process on a live host"
+    },
+    {
+      "finding_id": "r4-failclosed-4",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "Live-guard probe samples only the fast path, once a minute",
+      "location": "7.0 Load; G11",
+      "rationale": "The probe times one fixed allowed sample once a minute against 1 s. The live path that nears the 3 s watchdog (and GUARD_DEADLINE=3 / GUARD_SCAN_SECONDS=2) is the slow one: heredoc or sops input with up to four python3 starts and the 30 KB scanner. At 5 calls/s up to 300 replays run between samples, and fork/exec and memory contention are not reduced by nice/ionice. The load cap (>20) is stated for chichibu only; yoichi runs live workers and has no cap. The probe's own priority and whether it is traced are unstated (a traced or niced probe measures the wrong thing).",
+      "required_fix": "Probe with the slowest sample of the guard test set (heredoc + python scanners) as well as the allowed one, every 10 s, not niced and not traced; stop on > 1 s, or on run p95 exceeding the pre-run baseline by a set margin. State a load cap for yoichi scaled to its cores, and express chichibu's 20 against its core count.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "probe representativeness and the second replay host"
+    },
+    {
+      "finding_id": "r4-failclosed-5",
+      "severity": "MED",
+      "verdict": "REVISE",
+      "title": "G11 'installed scripts byte-identical' contradicts the lib.sh change",
+      "location": "7.0 table; G11; 7.13 Rollback",
+      "rationale": "7.0 lists one live code change (lib.sh, deployed to every host and sourced by every hook of every CLI). G11 says that before and after 7a's deploy the installed hook scripts are byte-identical. Both cannot hold unless the lib.sh PR deploys separately, before the 7a baseline. As written, 7a changes an installed live file; behaviour equivalence rests on G13 alone, which tests only the guard set although other hooks use lib.sh's LOG_DIR (negative_claim_advisor.sh). A relative value of the variable would write hooks.log into the hook's cwd, a repo working tree.",
+      "required_fix": "State that the lib.sh PR deploys first and is G11's baseline; G13 covers every lib.sh consumer that writes under LOG_DIR. Accept the variable only as an absolute path (else today's path) and test that.",
+      "confidence": "high",
+      "dup_flag": "new",
+      "missed_angle": "ordering between the two PRs and non-guard consumers of LOG_DIR"
+    },
+    {
+      "finding_id": "r4-failclosed-6",
+      "severity": "LOW",
+      "verdict": "REVISE",
+      "title": "Runner env, runner output and record file mode unspecified",
+      "location": "7.0 The record; Isolation",
+      "rationale": "The record carries no text, but the runner's own stdout/stderr, rebuild-failure messages and exceptions are not covered, and they would hold transcript lines. The replayed guard inherits the runner's environment (TMUX, ANTIGRAVITY_CONVERSATION_ID, GROK_*, anything exported by the launching shell), which changes decisions and can pass the launcher's secrets to the children. The record's unsalted SHA-256 of a short input is a confirmation oracle for a guessed secret. Mode of ~/.local/state/harness-check-shadow is not stated.",
+      "required_fix": "Run replays under env -i plus an allowlist (HOME, PATH, TMPDIR, HARNESS_HOOK_LOG_DIR, LANG); the runner's own logs carry counts and IDs only (checked by G11 like the record); directory 0700, files 0600; hash with HMAC under a local key kept in that directory.",
+      "confidence": "med",
+      "dup_flag": "new",
+      "missed_angle": "the runner process itself as an output channel"
+    }
+  ]
+}

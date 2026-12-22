@@ -1,0 +1,119 @@
+{
+  "reviewer": "codex-exec (OpenAI family, cross-family)",
+  "round": 4,
+  "target_commit": "3400a84",
+  "verdict": "REJECT",
+  "seven_a": "NOT-CONFIRMED — 差分は文書のみ。設定・hooks.json・installed scripts・~/.local/bin・~/.claude/hooks の変更予定なし。ただし実 HOME の state 作成、旧 lib.sh 経由のログ追記、CPU・I/O 干渉、transcript・argv・trace 経由の機密露出を排除できない。",
+  "raw_final_message_verbatim": "VERDICT: REJECT\nSEVEN_A: NOT-CONFIRMED — 差分は文書のみ。設定・hooks.json・installed scripts・~/.local/bin・~/.claude/hooks の変更予定なし。ただし実 HOME の state 作成、旧 lib.sh 経由のログ追記、CPU・I/O 干渉、transcript・argv・trace 経由の機密露出を排除できない。\nCOMMANDS:\n- cat /private/tmp/claude-501/s/684873652258/scratchpad/r4_common.md /Users/hrmtz/.codex/skills/genshijin/SKILL.md /Users/hrmtz/.codex/plugins/cache/ponytail/ponytail/5.4.0/skills/ponytail/SKILL.md\n- git rev-parse HEAD && git diff --stat fc77817 3400a84 && git diff fc77817 3400a84 -- docs/designs/harness_lightening_plan.md\n- cat docs/designs/harness_lightening_stage7_rounds.md && wc -l docs/designs/.dual-magi/harness_lightening_plan/round_{1,2,3}_codex.json docs/designs/.dual-magi/harness_lightening_plan/round_3_*.json plugins/harness-core/hooks/{bash_command_guard.sh,lib.sh,hooks.json,credential_file_read_guard.sh,guard_heredocs.py,credential_patterns.sh} plugins/harness-core/bin/harness-hook scripts/sync_hooks_to_live.py\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '46,66p;464,1132p'\n- nl -ba docs/designs/harness_lightening_plan.md | sed -n '730,833p;1133,1160p' && cat docs/designs/.dual-magi/harness_lightening_plan/round_3_codex.json\n- python3 -IBc 'import glob,json\nfor f in sorted(glob.glob(\"docs/designs/.dual-magi/harness_lightening_plan/round_[123]_*.json\")):\n d=json.load(open(f)); print(f,d.get(\"verdict\"))\n for i in d.get(\"finding_index\",d.get(\"findings\",[])):\n  if \"codex\" in f or \"round_3\" in f: print(i.get(\"finding_id\",i.get(\"id\")),i.get(\"severity\"),i.get(\"title\"))'\n- nl -ba plugins/harness-core/hooks/lib.sh\n- nl -ba plugins/harness-core/hooks/bash_command_guard.sh | sed -n '1,267p;974,1076p;1215,1355p;1470,1794p'\n- nl -ba plugins/harness-core/hooks/credential_file_read_guard.sh | sed -n '1,101p' && nl -ba plugins/harness-core/bin/harness-hook && nl -ba plugins/harness-core/hooks/hooks.json | sed -n '58,138p' && nl -ba scripts/sync_hooks_to_live.py | sed -n '1,172p;227,341p'\n- git grep -nE 'function_call|exec_command|turn_context|sessionId|tool_use.{1,35}Bash|workdir' -- 'plugins/harness-core/hooks/*.py' 'plugins/harness-core/tests/*.py' 'scripts/*rollout*.py' 'experiments/*/*.py' | head -130 && nl -ba docs/codex_hooks.md | sed -n '60,118p' && grep -nE '^(source|[^# ]+\\(\\)|[a-zA-Z_]+=)|mkdir|mktemp|>>' plugins/harness-core/{hooks/credential_patterns.sh,lib/portable.sh}\n- for f in plugins/harness-core/hooks/{bash_command_guard.sh,lib.sh,credential_file_read_guard.sh,credential_patterns.sh} plugins/harness-core/bin/harness-hook; do /bin/bash -n \"$f\" && printf 'OK %s\\n' \"$f\"; done; /bin/bash --version | head -1; command -v jq python3 strace fs_usage; git diff --name-only 3400a84 -- docs/designs plugins/harness-core scripts\n- nl -ba plugins/harness-core/hooks/sr_depth_gate.py | sed -n '90,165p'; nl -ba plugins/harness-core/hooks/fabricated_user_turn_advisor.py | sed -n '196,261p'; nl -ba plugins/harness-core/tests/test_fabricated_user_turn_guard.py | sed -n '336,375p'; nl -ba plugins/harness-core/tests/test_codex_hook_contract_smoke.py | sed -n '1,117p'; nl -ba plugins/harness-core/hooks/credential_scrub.py | sed -n '686,759p'; grep -nE 'parse_tool_output|active_jsonl|redact|tool_result|raw|HOOK_INPUT' plugins/harness-core/hooks/credential_{value_scrub,scrub}.sh | head -60\n- nl -ba plugins/harness-core/tests/test_guard_scanner_failclosed.py | sed -n '1,312p'; head -25 plugins/harness-core/tests/test_cross_cli_guard.sh; sed -n '1,96p' plugins/harness-core/tests/test_audit0803_guard_holes.py; sed -n '110,165p' plugins/harness-core/tests/fp_corpus/run_fp_eval.py; git grep -lF bash_command_guard -- 'plugins/harness-core/tests/*' | head -70\n- git grep -nE 'strace -f|fs_usage|TMPDIR|PYTHONDONTWRITEBYTECODE' -- docs/designs/harness_lightening_plan.md 'scripts/*hook*' 'experiments/*/*hook*' 'plugins/harness-core/hooks/*.sh' | head -100; nl -ba docs/designs/harness_lightening_plan.md | sed -n '75,119p;181,229p;336,385p'; grep -nE '^[^#]*([Pp]ython3|>>|> */|mkdir|touch|mktemp|open\\(|guard_heredocs|source |import yaml|os\\.(environ|getenv)|subprocess)' plugins/harness-core/hooks/{bash_command_guard.sh,guard_heredocs.py} | head -100\n- p=plugins/harness-core/hooks/lib.sh; for h in '' /scratch/log; do HOME=/mock HARNESS_HOOK_LOG_DIR=\"$h\" /bin/bash -c \"$(sed -n '54,57{56c\\\nLOG_DIR=\"${HARNESS_HOOK_LOG_DIR:-$CLAUDE_HOME/state/hook_logs}\"\n57s/^mkdir -p/printf \"mkdir-arg=%s\\\\n\"/\np\n}' \"$p\")\"; done; for opt in -B -IBS; do python3 \"$opt\" -c 'import sys; print(\"bytecode_disabled\",sys.dont_write_bytecode,\"isolated\",sys.flags.isolated,\"cwd_on_path\",\"\" in sys.path)'; done\n- p=plugins/harness-core/hooks/lib.sh; funcs=$(sed -n '61,70p;149,151p;185,201p;289,326p' \"$p\"); for j in '{\"sessionId\":\"s\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Bash\",\"input\":{\"command\":\"echo ok\"}}]}}' '{\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"exec_command\",\"arguments\":\"{\\\"cmd\\\":\\\"echo ok\\\"}\"}}' '{\"tool_input\":{\"command\":\"echo ok\"}}' '{\"toolCall\":{\"args\":{\"CommandLine\":\"echo ok\"}}}'; do /bin/bash -c \"$funcs\"'\nunset ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID GROK_HOOK_EVENT; HOOK_INPUT=$1; cmd=$(parse_tool_command_strict); printf \"rc=%s cmd=[%s]\\n\" \"$?\" \"$cmd\"; (emit_deny sample); printf \"deny=%s\\n\" \"$?\"; (refuse_tool sample); printf \"refuse=%s\\n\" \"$?\"' _ \"$j\"; done\n- nl -ba plugins/harness-core/hooks/bash_command_guard.sh | sed -n '1242,1347p;1356,1485p'; nl -ba plugins/harness-core/hooks/guard_heredocs.py | grep -E 'import |MAX_DEPTH|^.{1,8}def '; grep -nE '^(def |class |[A-Z_]+=)|workdir|tool_use|caller|cwd' plugins/harness-core/tests/test_{agy_hooks.py,lib_agy_compat.sh,lib_grok_compat.sh} | head -55\n- python3 -IBc 'import pathlib,collections,re\ns=pathlib.Path(\"plugins/harness-core/hooks/bash_command_guard.sh\").read_text().splitlines()\nr=collections.defaultdict(list)\nfor n,l in enumerate(s,1):\n if 1358<n<1485 and \":::\" in l and not l.lstrip().startswith(\"#\"): r[l.split(\":::\")[1]].append(n)\nprint(\"rules\",sum(map(len,r.values())),\"distinct reasons\",len(r),\"same reasons\",[v for v in r.values() if len(v)>1])\nprint(\"scanner headers\",[(i,l.split()[2]) for i,l in enumerate(s,1) if \"guard_timeout python3 \" in l])\nprint(\"failure sites\",[i for i,l in enumerate(s,1) if \"guard_scan_failed \" in l and not l.startswith(\"#\")])\nprint(\"redirects to null\",sum(\">/dev/null\" in l for l in s))'\n- nl -ba plugins/cross_cli_hooks.json | sed -n '1,50p'; nl -ba plugins/harness-core/tests/test_lib_agy_compat.sh | sed -n '1,55p'; nl -ba plugins/harness-core/tests/test_lib_grok_compat.sh | sed -n '1,62p'; git ls-files | grep -E '(/(fp|pi)_corpus/|measure.*hook|hook.*(cost|measure|baseline)|stage.?0|lightening)' | head -65; grep -nE 'HARNESS_HOOK_LOG_DIR|mkdir -p|date \\+|LOG_DIR|STATE_DIR' plugins/harness-core/hooks/{lib.sh,bash_command_guard.sh}\n- head -43 plugins/harness-core/tests/fp_corpus/run_fp_eval.py; head -31 plugins/harness-core/tests/pi_corpus/README.md; python3 -IBc 'import json,pathlib,collections\nfor t in (\"fp\",\"pi\"):\n rows=[json.loads(l) for l in pathlib.Path(\"plugins/harness-core/tests/\"+t+\"_corpus/corpus.jsonl\").read_text().splitlines() if l.strip()]\n print(t,len(rows),list(rows[0]),collections.Counter((r.get(\"type\"),r.get(\"label\")) for r in rows),collections.Counter(k for r in rows for k in r.get(\"owners\",[])))'\n- p=plugins/harness-core/hooks/bash_command_guard.sh; /bin/bash -c \"$(sed -n '1358,1485p' \"$p\")\"'\nprintf \"rules=%s\\n\" \"${#PATTERNS_REASONS[@]}\"; for e in \"${PATTERNS_REASONS[@]}\"; do r=${e#*:::}; printf \"%s\\n\" \"${r%%:::*}\"; done | sort | uniq -c | awk \"{print \\$1}\" | sort | uniq -c'\nCAUSES:\n- 1 | ANSWERED | 7.0 が環境変数・payload 両方による agy 識別を明記。lib.sh:61–70 と整合。\n- 2 | ANSWERED | 7a は全体移植・shadow 限定。異世代の二登録や skip flag が存在しない。切替は別審査。\n- 3 | ANSWERED | 7a に live supervisor への依存なし。独立拒否経路の実証は G12 へ移管。\n- 4 | ANSWERED | 全体移植、直接比較、両ホストでの一致、G10 の依存ファイル追加で旧分割問題を解消。証跡の世代管理は別件。\n- 5 | ANSWERED | 旧 T19–T21 は #489 へ移管。新 T19 は shadow 専用。G4 の試験対象には別件あり。\n- 6 | ANSWERED | 7a は登録・overlay・renderer を変更しない。後続切替の互換性は G12 へ移管。\n- 7 | ANSWERED | 登録追加による負荷増を撤回。7.13 は性能条件未達なら 7b を開始しない。測定仕様には矛盾あり。\n- A | NOT-ANSWERED | LOG_DIR 変更後も実 STATE_DIR を mkdir。G11 の書込み条件と負荷監視、機密管理も不足。\n- B | NOT-ANSWERED | 復元試験・規則別20件・host 別一致は前進。Claude の記録形式、規則到達の証明、失敗経路の生成が未成立。\n- C | ANSWERED | entry の期限・応答処理を7aから除外し、G12へ移管。方式自体は今回未審査。\n- D | ANSWERED | entry の配置・生存性を7aから除外し、G12へ移管。方式自体は今回未審査。\n- E | ANSWERED | 7a は共用 manifest 無変更。切替時の各 CLI への影響は別スライスへ移管。\n- F | ANSWERED | guard_heredocs.py を移植対象と G10 に追加。4スキャナの参照箇所を確認。\nFINDINGS:\n- id: x4-1 | severity: CRITICAL | location: 7.0 lines 501–535, G11, G13 | title: LOG_DIR の変更後も実 HOME の STATE_DIR が作成対象に残る\n  rationale: lib.sh:54–57 は STATE_DIR と LOG_DIR の両方を mkdir -p に渡す。提案した代入だけを適用し mkdir を引数表示に置換した Bash 検査で、指定時も /mock/.claude/state と /scratch/log の両方を確認。実 state が存在しなければ作成する。G13 の指定時検査は hook_logs 配下しか対象にしない。credential_file_read_guard.sh:65–75 の --classify-path は lib.sh 読込前に終了し、この問題の原因にはならない。\n  required_fix: 同じ環境変数の指定時は scratch LOG_DIR だけを作成。未指定時は現行処理を保持。G13 に state の存在・不在両方と実 HOME 全体の無変更を追加。lib.sh:420 の時刻を固定してログの byte 一致を検査。\n- id: x4-2 | severity: HIGH | location: 7.0 Isolation, G11 lines 994–1002 | title: G11 が正常なデバイス出力を拒否し、一時ファイルの隔離条件もない\n  rationale: G11 は許可ディレクトリ外の書込み open を無条件に失格とする。bash_command_guard.sh には /dev/null へのリダイレクトが21行あり、46、114などは通常経路。162、219、1023、1573、1683、1706、1782には here-string または heredoc があり、Bash の一時ファイルも検査対象になる。4スキャナは全て -B 付きで通常の Python bytecode 書込みは抑制済み。\n  required_fix: 正規の /dev/null を明示的に区別。TMPDIR を専用 scratch に固定し、作成・削除される一時ファイルを含めて検査。子孫の追跡漏れ、イベント欠落、trace 起動失敗も失格。実パスへの書込みは事後失格だけに依存せず事前に防止。\n- id: x4-3 | severity: HIGH | location: 7.0, 7.2 lines 662–665, G11, G13, T8/T19 | title: 比較元の lib.sh がログ転送対応済みである保証がない\n  rationale: hooks.json:78 は dispatcher と直接実行の二経路。harness-hook:38–43,58–62 は checkout を解決し、sync_hooks_to_live.py:135–137,308–333 は直接実行先を展開して lib.sh を含む hook 群をコピーする。別 PR の変更が一方だけに存在する状態で「today's wiring」を使用すると、旧 lib.sh は変数を無視する。7.12 の scratch HOME 原則と、T19 が要求する実 HOME 再生の境界も未定義。\n  required_fix: runner・probe・性能測定で使用する guard と lib.sh の実体と版を起動前に確認。未対応コピーなら再生禁止。prefix 込みの測定は対応済み scratch 配置で再現し、実 install は変更しない。G13 の隔離試験と実 HOME の T19 を区別。\n- id: x4-4 | severity: HIGH | location: 7.0 lines 514–550, G11 | title: transcript の原文が scanner argv と trace に再露出し得る\n  rationale: bash_command_guard.sh:219,1023,1573,1706 は command を Python の argv に渡す。credential_scrub.py:692–707,730–743 と credential_value_scrub.sh:25 は主に tool output を処理し、記録済み入力の事前消去を保証しない。G11 が追加した strace -f には引数・入出力本文を収集しない条件がない。さらに1023の Python は -B のみ。実測でも isolated=0、cwd が import 探索対象。1246で yaml を import する。任意の記録済み cwd で副作用なしという前提が成立しない。\n  required_fix: 未消去入力を扱うプロセスの可視範囲、依存モジュールの解決元、診断出力、trace の収集項目と破棄条件を固定。原文を外部から観測できる再生は開始しない。合成マーカーで argv、trace、stderr、scratch、永続記録の露出を検査。\n- id: x4-5 | severity: MED | location: 7.0 lines 543–550, G11 | title: shadow.jsonl が承認された三種類を超える項目を保持する\n  rationale: session ID と tool-use ID の削除は有効。ただし入力ハッシュ・判定・規則 ID に加え、source、CLI、scanner ID 群、理由ハッシュ、match 状態を永続化する。binding decision の限定と一致しない。G11 は拡張された項目一覧をそのまま正解にしている。\n  required_fix: 行単位の永続記録を承認済み項目に限定。理由・CLI 応答・scanner 経路の比較は実行中に行い、出所別・経路別の件数は集計値として保持。G11 で型、値域、許可 ID も検証。\n- id: x4-6 | severity: CRITICAL | location: 7.0 lines 519–529, T19 | title: Claude の transcript と hook envelope のフィールド名が混在\n  rationale: sr_depth_gate.py:130–150 は Claude の message.content[] 内の tool_use.input、Codex の payload.input または payload.arguments を読む。fabricated_user_turn_advisor.py:204–224 と test_fabricated_user_turn_guard.py:338–352 は記録側 sessionId と hook 側 session_id を区別。新契約は記録側を session_id と記載。抽出した lib.sh:185–201 を合成した両記録に適用すると終了値0・空 command、復元済み envelope は echo ok。guard:149 は空 command を許可する。復元不能の全件 skip も T19 では検出できない。\n  required_fix: 記録側から hook 側へのフィールド対応を明記。Claude の input.command、sessionId、Codex の exec 引数・実効 cwd・呼出形式を実 fixture と照合。復元後の command 非空・元入力との一致を検査。取得対象、復元成功、除外理由、重複を集計し、復元系の全面故障を失格にする。\n- id: x4-7 | severity: HIGH | location: 7.0 lines 557–567, G1, T19 | title: binary 自己申告と理由ハッシュでは規則別20件を証明できない\n  rationale: 現行 PATTERNS_REASONS を Python と Bash で独立集計。42規則に理由文39種類。1392/1430、1399/1400、1425/1428は各組で同じ理由。1529–1552は全一致を蓄積し、1693–1697と1776–1780も判定に加わる。単数の binary rule ID と最終理由の一致では旧実装が実際に通った規則を一意に特定できない。G1 の静的一覧比較も実行到達を証明しない。\n  required_fix: 規則別に期待経路が独立に確定した fixture を用意。複数一致、早期終了、免除、未到達を区別。旧実装と移植版の対応する経路が確認できた異なる入力だけを加算。重複再生や ID の誤報を負例で検査。\n- id: x4-8 | severity: HIGH | location: 7.0 Exit gate, G1, G4, T19 | title: token 置換だけでは scanner 障害と fail-closed 経路を生成できない\n  rationale: G1 は fail-closed path も出口の集計対象とする。guard_scan_failed の呼出箇所は19か所。test_guard_scanner_failclosed.py:115–155,175–194,272–299 は PATH 上の代替ツール、ファイル、symlink、時間制御で障害を作る。command の token 置換だけでは再現不能。fp_corpus の bcg 所有行は16件。G4 が guard test とする test_cross_cli_guard.sh:5 の対象は bin/harness-cross-cli。既存 fixture の単純再生では移植版の同等障害を確認できない。\n  required_fix: G1 の規則・scanner 経路・失敗経路を明示的に分類。ファイル状態、環境、障害注入を含む実行可能な対応 fixture を両実装に用意。正常対照を併設し、各対象の20件と未実施件数を報告。G4 の試験対象を実際の guard fixture に訂正。\n- id: x4-9 | severity: MED | location: 7.0, 7.1 line 633, 7.4, G4, T19 | title: shadow 比較から CLI 応答形式と終了値の一致条件が消えた\n  rationale: 改訂後の図は判定と理由ハッシュだけを比較。lib.sh:289–325 の関数を実行すると非 agy の emit_deny は JSON・終了値0、refuse_tool は stderr・終了値2。payload-only agy は双方 JSON・終了値0。G4 は形式と終了値の比較を残す一方、7.4 の binary 応答には完了行が加わる。実 shadow の不一致判定と G4 の正規化範囲が未接続。\n  required_fix: 7a の比較器で内部フレームと CLI 向け結果を区別。判定、正規化理由、CLI 別構造、終了状態、異常終了を比較対象に含める。空出力による正常許可と異常を区別。T19 に同じ比較契約を適用。\n- id: x4-10 | severity: MED | location: 7.0 Isolation, G4, G10, T19 | title: 時点の異なるファイルと実装の比較結果を合算できる\n  rationale: guard:1250–1284,1670–1683,1749–1775 は実ファイルと symlink を参照。test_audit0803_guard_holes.py:56–70 は同じ command・同じ path でも内容変更で allow/deny が変化することを検査する。順次実行時の状態変化が未処理。G10 は guard_heredocs.py を追加したが適用開始が7bで、7a の合格証跡を失効させる条件がない。\n  required_fix: 両実装の比較対象ファイルと解決先の安定性を検証。不安定な組は除外・別集計。比較済み script、依存群、binary、生成一覧の版を集計報告に拘束し、変更時は再検証。最後の CLI 移行までの二重実装例外は、この条件付きで妥当。\n- id: x4-11 | severity: MED | location: 1 item 7, 7.0, 7.2, 7.6, 7.12, 7.13 | title: 7a の build・測定・合格条件が後続スライスと混在\n  rationale: 7.0 は Go/Rust 両 build、7.2:680 は一言語。651は7aが A のみ、666–672は不足時 B を build。summary の一 process start と option A の supervisor・worker も異なる。§2.1 の parallel wait はイベント中の最遅 hook で、単体 binary の時間から直接取得できない。7.12 は G1–G13 全通過を要求するが G7 は7a対象外、G12は別スライス。7.6 にも未決の entry 方式が確定形で残る。\n  required_fix: 7a の対象ゲート、両言語の比較と選定順、A 不足時の停止条件、単体時間とイベント全体の測定を統一。後続 entry の方式は G12 に委ねる。T19 の合格と性能条件の両方を次スライス開始条件にする。\n- id: x4-12 | severity: MED | location: 7.0 Load, G11, T19 | title: 1分間隔の許可サンプルでは live watchdog への無干渉を証明できない\n  rationale: nice 19、idle I/O、毎秒5件、load 閾値は反映済み。guard:13–65,83–111 は全体3秒・各段階最大2秒。body file は1670–1683で各ファイル最大1 MiBを反復取得する。固定サンプルの1分間隔測定では、その間の負荷集中や重い scanner の遅延を観測できない。probe 自体の正常許可も合格条件にない。\n  required_fix: 開始前の対照、実行中の正常許可・遅延・資源使用、重い入力、短時間 run、trace 負荷を含む中止条件を定義。今回の確認は静的照合と読取専用の合成検査まで。追加の合成照合1件は PreToolUse が実行前に拒否。実 transcript、chichibu、実 trace、deploy は未実行。ファイル変更・formation・sync・installer 実行なし。",
+  "cause_judgement": [
+    {
+      "cause": "1",
+      "judgement": "ANSWERED",
+      "why": "7.0 が環境変数・payload 両方による agy 識別を明記。lib.sh:61–70 と整合。"
+    },
+    {
+      "cause": "2",
+      "judgement": "ANSWERED",
+      "why": "7a は全体移植・shadow 限定。異世代の二登録や skip flag が存在しない。切替は別審査。"
+    },
+    {
+      "cause": "3",
+      "judgement": "ANSWERED",
+      "why": "7a に live supervisor への依存なし。独立拒否経路の実証は G12 へ移管。"
+    },
+    {
+      "cause": "4",
+      "judgement": "ANSWERED",
+      "why": "全体移植、直接比較、両ホストでの一致、G10 の依存ファイル追加で旧分割問題を解消。証跡の世代管理は別件。"
+    },
+    {
+      "cause": "5",
+      "judgement": "ANSWERED",
+      "why": "旧 T19–T21 は #489 へ移管。新 T19 は shadow 専用。G4 の試験対象には別件あり。"
+    },
+    {
+      "cause": "6",
+      "judgement": "ANSWERED",
+      "why": "7a は登録・overlay・renderer を変更しない。後続切替の互換性は G12 へ移管。"
+    },
+    {
+      "cause": "7",
+      "judgement": "ANSWERED",
+      "why": "登録追加による負荷増を撤回。7.13 は性能条件未達なら 7b を開始しない。測定仕様には矛盾あり。"
+    }
+  ],
+  "finding_index": [
+    {
+      "id": "x4-1",
+      "severity": "CRITICAL",
+      "location": "7.0 lines 501–535, G11, G13",
+      "title": "LOG_DIR の変更後も実 HOME の STATE_DIR が作成対象に残る"
+    },
+    {
+      "id": "x4-2",
+      "severity": "HIGH",
+      "location": "7.0 Isolation, G11 lines 994–1002",
+      "title": "G11 が正常なデバイス出力を拒否し、一時ファイルの隔離条件もない"
+    },
+    {
+      "id": "x4-3",
+      "severity": "HIGH",
+      "location": "7.0, 7.2 lines 662–665, G11, G13, T8/T19",
+      "title": "比較元の lib.sh がログ転送対応済みである保証がない"
+    },
+    {
+      "id": "x4-4",
+      "severity": "HIGH",
+      "location": "7.0 lines 514–550, G11",
+      "title": "transcript の原文が scanner argv と trace に再露出し得る"
+    },
+    {
+      "id": "x4-5",
+      "severity": "MED",
+      "location": "7.0 lines 543–550, G11",
+      "title": "shadow.jsonl が承認された三種類を超える項目を保持する"
+    },
+    {
+      "id": "x4-6",
+      "severity": "CRITICAL",
+      "location": "7.0 lines 519–529, T19",
+      "title": "Claude の transcript と hook envelope のフィールド名が混在"
+    },
+    {
+      "id": "x4-7",
+      "severity": "HIGH",
+      "location": "7.0 lines 557–567, G1, T19",
+      "title": "binary 自己申告と理由ハッシュでは規則別20件を証明できない"
+    },
+    {
+      "id": "x4-8",
+      "severity": "HIGH",
+      "location": "7.0 Exit gate, G1, G4, T19",
+      "title": "token 置換だけでは scanner 障害と fail-closed 経路を生成できない"
+    },
+    {
+      "id": "x4-9",
+      "severity": "MED",
+      "location": "7.0, 7.1 line 633, 7.4, G4, T19",
+      "title": "shadow 比較から CLI 応答形式と終了値の一致条件が消えた"
+    },
+    {
+      "id": "x4-10",
+      "severity": "MED",
+      "location": "7.0 Isolation, G4, G10, T19",
+      "title": "時点の異なるファイルと実装の比較結果を合算できる"
+    },
+    {
+      "id": "x4-11",
+      "severity": "MED",
+      "location": "1 item 7, 7.0, 7.2, 7.6, 7.12, 7.13",
+      "title": "7a の build・測定・合格条件が後続スライスと混在"
+    },
+    {
+      "id": "x4-12",
+      "severity": "MED",
+      "location": "7.0 Load, G11, T19",
+      "title": "1分間隔の許可サンプルでは live watchdog への無干渉を証明できない"
+    }
+  ]
+}

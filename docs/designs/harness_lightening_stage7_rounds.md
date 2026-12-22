@@ -5,7 +5,7 @@ design gate (three same-family reviewers and one cross-family reviewer per
 round). Reviewer files: `docs/designs/.dual-magi/harness_lightening_plan/`.
 Premise memo: `harness_lightening_stage7_REFINEMENT.md`.
 
-Budget: 12 weighted launches per campaign. Used after round 3: 12 (exhausted).
+Budget: 12 weighted launches per campaign, plus one approved requirement-revision round (global cap 16). Used after round 4: 16 (exhausted).
 
 ## Round 1 — revision 1 (`023e106`)
 
@@ -198,3 +198,31 @@ global cap of 16 launches (round 4 uses 13–16).
 | B shadow inputs | input rebuild contract per CLI with its own test, Codex calls marked rebuilt; "2,000 calls" replaced by at least 20 exercising inputs per deny rule and scanner path, filled from G4 corpora, `fp_corpus` and real-shape synthetic inputs; a host difference is filed, never accepted as looser |
 | C, D, E 7b entry mechanics | out of this slice; listed in 7.4 for the 7b slice and gated by the G12 prototype |
 | F `guard_heredocs.py` | ported with the scanners; G10 watches it |
+
+## Round 4 — revision 5 (`3400a84`), diff-scoped, last approved round
+
+| Reviewer | Family | Verdict | 7a changes nothing live? | CRITICAL | HIGH | MED | LOW/nit |
+|---|---|---|---|---|---|---|---|
+| failclosed | Claude (Opus) | GO-WITH-REVISE | NOT-CONFIRMED | 0 | 2 | 3 | 1 |
+| equivalence | Claude (Opus) | GO-WITH-REVISE | CONFIRMED | 0 | 5 | 4 | 2 |
+| feasibility | Claude (Opus) | GO-WITH-REVISE (grounding FAIL) | NOT-CONFIRMED | 1 | 7 | 2 | 2 |
+| codex | OpenAI (codex exec) | **REJECT** | NOT-CONFIRMED | 2 | 5 | 5 | 0 |
+
+Codex judged all seven round-2 causes answered by revisions 4 and 5. The
+lead's condition (all four confirm 7a changes nothing live) is not met, so
+7a does not start. Budget: 16 of 16 (global cap) used; no further round.
+
+### Causes of the round-4 CRITICAL/HIGH findings
+
+| # | Cause | Findings |
+|---|---|---|
+| P | Writes the design missed: `lib.sh` still runs `mkdir -p` on `~/.claude/state` at source time; `/bin/bash` 3.2 spools here-strings and heredocs to temp files in `$TMPDIR` holding the command text (tested on yoichi); `/dev/null` opens; the deployed `lib.sh` change contradicts G11's "installed scripts byte-identical"; a host whose live `lib.sh` predates the variable still writes the live log | x4-1, x4-2, x4-3, r4-failclosed-1, r4-feasibility-1, r4-feasibility-8 |
+| Q | The write trace exposes what it watches: `strace -f` records argv, so replayed commands reach the trace file; `fs_usage` needs root, does not follow a process tree and drops events | x4-4, r4-failclosed-2, r4-feasibility-2, r4-feasibility-3 |
+| R | The input rebuild: Claude transcript fields and hook-envelope fields mixed; repeat copies without `cwd`, subagent files, Claude stripping a `cd <cwd> &&` prefix (yoichi: 621, 333 and 479 of 2,323 Bash records); Codex sessions hold no denied calls, so Codex data is allow-only | x4-6, r4-equivalence-1, r4-equivalence-2 |
+| S | The exit gate's evidence: counts come from the binary under test; token substitution cannot reach file-dependent and fail-closed paths without fixtures G11 forbids; exemptions and near-misses are never tested | x4-7, x4-8, r4-equivalence-3, r4-equivalence-4, r4-equivalence-5, r4-feasibility-6 |
+| T | Measurement: the 1 s probe limit lies inside today's normal guard time (386–1,027 ms); deadline denies under `nice 19` and the trace show as mismatches; the Go/Rust choice in 7.2/7.3 is circular | r4-feasibility-4, r4-feasibility-5, r4-feasibility-7 |
+
+Assessment: causes P, Q and T come from running the replay on a live host
+as the live user; R and S are enumerable detail. Under the altitude rule
+these are settled by an executable runner prototype on a non-live account
+or host, not by another prose revision.
