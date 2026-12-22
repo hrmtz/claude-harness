@@ -191,6 +191,301 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             )
             self.assertIn("in sync", canonical_live.stdout)
 
+    def test_claude_sync_preserves_external_hooks_in_shared_events(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+            binary = home / "projects/dgx-spark/chichibu/qwen4-auto"
+            external = [
+                {"hooks": [{"type": "command", "command": f"{binary} --hook", "timeout": 3}]},
+                {"hooks": [{"type": "command", "command": f"{binary} --format", "timeout": 9}]},
+            ]
+            stale = {
+                "type": "command",
+                "command": f'MODE=check LABEL="two words" sh "{live}/hooks/admission_reminder.sh" --old',
+            }
+            old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
+            prompt = {"type": "prompt", "prompt": "Check this action"}
+            watcher = {"type": "command", "command": '/opt/tools/watcher --shell bash "/opt/tools/data"'}
+            original = {
+                "UserPromptSubmit": [{"hooks": [stale]}, *external],
+                "PreToolUse": [{"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}],
+                "SessionStart": [{"hooks": [{
+                    "type": "command",
+                    "command": f'"{primary}/plugins/harness-core/bin/install-cache-safe-entrypoints"',
+                }]}],
+            }
+            settings.write_text(json.dumps({"hooks": original}), encoding="utf-8")
+
+            run("python3", sync, cwd=linked, env=env)
+            first = settings.read_bytes()
+            hooks = json.loads(first)["hooks"]
+            self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
+            self.assertIn({"matcher": "Bash", "hooks": [watcher, prompt]}, hooks["PreToolUse"])
+            self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
+            self.assertNotIn(b"--old", first)
+            self.assertIn(f"{live}/hooks/admission_reminder.sh".encode(), first)
+            self.assertNotIn(b"/bin/old", first)
+            run("python3", sync, cwd=linked, env=env)
+            self.assertEqual(settings.read_bytes(), first)
+
+            checked = run(
+                "python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                "--plugins", str(primary / "plugins"), cwd=primary, env=env,
+            )
+            self.assertIn("UNCHECKED", checked.stdout)
+            self.assertIn("[UserPromptSubmit] 2", checked.stdout)
+            self.assertIn("[PreToolUse] 1", checked.stdout)
+            self.assertNotIn("DUPLICATE", checked.stdout)
+            self.assertNotIn("--hook", checked.stdout)
+            self.assertNotIn("--format", checked.stdout)
+
+    def test_claude_sync_resolves_aliases_and_reports_uncertain_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+            alias = root / "linked hooks"
+            alias.symlink_to(live / "hooks", target_is_directory=True)
+            manifest = primary / "plugins/harness-core/hooks/hooks.json"
+            blocks = json.loads(manifest.read_text())["hooks"]["UserPromptSubmit"]
+            dispatcher = next(h["command"] for b in blocks for h in b["hooks"]
+                              if "admission_reminder.sh" in h["command"])
+
+            def sync_prompts(*entries):
+                settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entries}}))
+                run("python3", sync, "--ts", "19700101_000000", cwd=linked, env=env)
+                return json.loads(settings.read_text())["hooks"]
+
+            def stale(path):
+                return {"hooks": [{"type": "command", "command": f'bash "{path}" --stale'}]}
+
+            def drift(path):
+                return subprocess.run(
+                    ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                     "--live", str(path), "--plugins", str(primary / "plugins")],
+                    env=env, text=True, capture_output=True,
+                )
+
+            linked_script = alias / "admission_reminder.sh"
+            linked_script.symlink_to(root / "missing/admission_reminder.sh")
+            canonical = sync_prompts(stale(linked_script))
+            self.assertFalse(linked_script.is_symlink())
+            self.assertEqual(linked_script.read_bytes(), (manifest.parent / linked_script.name).read_bytes())
+            reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
+                         if "admission_reminder.sh" in h["command"]]
+            self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
+
+            removed = {"hooks": [{
+                "type": "command", "command": dispatcher.replace("admission_reminder.sh", "removed_hook.sh"),
+            }]}
+            qwen = {"matcher": "*", "hooks": [
+                {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 3}
+            ]}
+            self.assertEqual(sync_prompts(removed, qwen)["UserPromptSubmit"],
+                             canonical["UserPromptSubmit"] + [removed, qwen])
+            checked = drift(settings)
+            self.assertEqual(checked.returncode, 1)
+            self.assertIn("UNRESOLVED (unparsed command)", checked.stdout)
+
+            file_alias = root / "renamed"
+            file_alias.symlink_to(linked_script)
+            for kind, path in (
+                ("directory", linked_script),
+                ("file", file_alias),
+                ("relative", Path(".claude/hooks/admission_reminder.sh")),
+            ):
+                with self.subTest(alias=kind):
+                    prompts = [stale(path)] + canonical["UserPromptSubmit"]
+                    duplicate = root / f"duplicate-{kind}.json"
+                    duplicate.write_text(json.dumps({"hooks": {**canonical, "UserPromptSubmit": prompts}}))
+                    checked = drift(duplicate)
+                    self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                    self.assertIn("DUPLICATE", checked.stdout)
+                    self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
+                    self.assertNotIn("ORPHAN", checked.stdout)
+                    self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
+                    self.assertNotIn("IN SYNC", checked.stdout)
+
+            with self.subTest(path="relative"):
+                relative = {"type": "command", "command": "bash .claude/hooks/admission_reminder.sh --stale"}
+                self.assertEqual(sync_prompts({"hooks": [relative]}), canonical)
+
+            home_paths = [
+                "bash ~/.claude/hooks/admission_reminder.sh --stale",
+                "bash $HOME/.claude/hooks/admission_reminder.sh --stale",
+                'bash "$HOME/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "${HOME}"/.claude/hooks/admission_reminder.sh --stale',
+                'MODE="two words" sh ${HOME}/.claude/hooks/admission_reminder.sh --stale',
+            ]
+            self.assertEqual(sync_prompts({"hooks": [
+                {"type": "command", "command": c} for c in home_paths
+            ]}), canonical)
+
+            for command in (
+                "bash ../../.claude/hooks/admission_reminder.sh --stale",
+                "bash ../.claude/hooks/admission_reminder.sh --stale",
+                "bash ./../../.claude/hooks/admission_reminder.sh --stale",
+                "bash plugins/harness-core/hooks/admission_reminder.sh --stale",
+                "./tools/qwen4-auto --stale",
+                "bash admission_reminder.sh --stale",
+                'MODE=check bash "../.claude/hooks/admission_reminder.sh" --stale',
+            ):
+                with self.subTest(command=command):
+                    entry = {"hooks": [{"type": "command", "command": command}]}
+                    self.assertEqual(sync_prompts(entry)["UserPromptSubmit"],
+                                     canonical["UserPromptSubmit"] + [entry])
+                    checked = drift(settings)
+                    self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                    self.assertIn("UNRESOLVED (relative path)", checked.stdout)
+                    self.assertIn("[UserPromptSubmit] 1", checked.stdout)
+                    self.assertNotIn("--stale", checked.stdout)
+                    self.assertNotIn("IN SYNC", checked.stdout)
+
+            with self.subTest(path="dangling"):
+                broken = live / "hooks/removed_hook.sh"
+                broken.symlink_to(root / "missing/removed_hook.sh")
+                retired = {"type": "command", "command": f'bash "{broken}" --retired'}
+                self.assertEqual(sync_prompts({"hooks": [retired]}), canonical)
+                self.assertEqual(sync_prompts(stale(alias / broken.name)), canonical)
+                backups = home / "sanada_backup_persistent"
+                saved = list(backups.glob("hooks_sync_*/hooks/removed_hook.sh"))
+                self.assertEqual([link.readlink() for link in saved], [broken.readlink()] * 2)
+
+    def test_claude_sync_preserves_unparsed_commands_and_retired_dispatchers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+            manifest = primary / "plugins/harness-core/hooks/hooks.json"
+            payload = json.loads(manifest.read_text())
+            payload["hooks"]["Stop"].append({"hooks": [{
+                "type": "command", "command": 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/custom-check.sh"',
+            }]})
+            manifest.write_text(json.dumps(payload))
+            (manifest.parent / "custom-check.sh").write_text("#!/bin/sh\nexit 0\n")
+            blocks = payload["hooks"]["UserPromptSubmit"]
+            block = next(b for b in blocks if any("admission_reminder.sh" in h["command"] for h in b["hooks"]))
+            hook = next(h for h in block["hooks"] if "admission_reminder.sh" in h["command"])
+            declared = hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(live))
+            session_end = (
+                "nohup bash $HOME/projects/hippocampus-mcp/scripts/session_end_ingest.sh "
+                "</dev/null >/dev/null 2>&1 & disown; exit 0"
+            )
+            session = {"hooks": [{"type": "command", "command": session_end}]}
+            settings.write_text(json.dumps({"hooks": {"SessionEnd": [session]}}))
+
+            def deploy():
+                run("python3", sync, cwd=linked, env=env)
+                return json.loads(settings.read_text())["hooks"]
+
+            def check(count, event="UserPromptSubmit"):
+                result = subprocess.run(
+                    ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                     "--plugins", str(primary / "plugins")],
+                    env=env, capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, int(count > 0), result.stdout + result.stderr)
+                if count:
+                    self.assertIn(f"UNRESOLVED (unparsed command):\n  [{event}] {count}", result.stdout)
+                    self.assertNotIn("IN SYNC", result.stdout)
+                    self.assertNotIn("--stale", result.stdout)
+
+            canonical = deploy()
+            self.assertEqual(canonical["SessionEnd"], [session])
+            check(0)
+            changed = {"hooks": [{"type": "command", "command": session_end + " "}]}
+            settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [changed]}}))
+            check(1, "SessionEnd")
+            wrapper = root / "libexec/wrap"
+            reminder = live / "hooks/admission_reminder.sh"
+            commands = [
+                "bash /home/$USER/.claude/hooks/admission_reminder.sh --stale",
+                'bash "/home/$USER/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "/home/${USER}/.claude/hooks/admission_reminder.sh" --stale',
+                "bash /home/$LOGNAME/.claude/hooks/admission_reminder.sh --stale",
+                "bash '$HOME/.claude/hooks/admission_reminder.sh' --stale",
+                r"bash \$HOME/.claude/hooks/admission_reminder.sh --stale",
+                "bash '${HOME}/.claude/hooks/admission_reminder.sh' --stale",
+                r'bash "\$HOME/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "$HOME/.claude/hooks/$USER.sh" --stale',
+                'bash "~/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "${CLAUDE_PLUGIN_ROOT}/hooks/removed_hook.sh" --stale',
+                f"{wrapper} {reminder} --stale",
+                f"bash {wrapper} {reminder} --stale",
+                f"/usr/bin/nice {reminder} --stale",
+                f"bash /usr/bin/timeout 5 {reminder} --stale",
+                f'{wrapper} --shell bash "{live}/hooks/data"',
+                f'{wrapper} --file="{primary}/plugins/harness-core/lib/portable.sh"',
+                f"{wrapper} /unrelated/path/admission_reminder.sh --stale",
+                f"{wrapper} credential_file_read_guard.sh --stale",
+                f"{wrapper} --file=/other/custom-check.sh --stale",
+                f"bash {reminder} .claude/hooks/removed.sh --stale",
+                f'{wrapper} --hook "${{CLAUDE_PLUGIN_ROOT}}"',
+                "bash -c '../../.claude/hooks/admission_reminder.sh --stale'",
+                "bash -c '../tools/qwen4-auto --hook'",
+                "bash -c 'bash .claude/hooks/admission_reminder.sh --stale'",
+                "sh -c './tools/qwen4-auto --hook'",
+                "bash -c 'bash ../../.claude/hooks/admission_reminder.sh --stale'",
+                "bash -c 'echo ../../.claude/hooks/admission_reminder.sh'",
+                "bash --rcfile /dev/null ../../.claude/hooks/admission_reminder.sh --stale",
+                "bash --rcfile /dev/null .claude/hooks/admission_reminder.sh --stale",
+                "bash --rcfile /dev/null work/sub/tool.sh",
+                "timeout 5 ../../.claude/hooks/admission_reminder.sh --stale",
+                "env -i bash ../../.claude/hooks/admission_reminder.sh --stale",
+                "command bash ../../.claude/hooks/admission_reminder.sh --stale",
+                "exec bash .claude/hooks/admission_reminder.sh --stale",
+                'bash -lc "echo ready"',
+                "python3 -m other_tool",
+                "python3 other.py --stale",
+                "/usr/bin/env MODE=check python3.12 ../tools/other.py --stale",
+                "env node ./tools/other.js --stale",
+                "bash -e .claude/hooks/admission_reminder.sh",
+                "bash .claude/hooks/admission_reminder.sh|cat",
+                "bash .claude/hooks/admission_reminder.sh;echo ok",
+                "bash .claude/hooks/admission_reminder.sh&&echo ok",
+                "bash .claude/hooks/admission_reminder.sh >/dev/null",
+                "bash .claude/hooks/admission_reminder.sh\necho ok",
+                'bash "unterminated',
+                session_end,
+                declared.replace("test ", "test  ", 1),
+                declared + " --stale",
+            ]
+            extra = {"matcher": "*", "hooks": [
+                {"type": "command", "command": command, "timeout": 9} for command in commands
+            ]}
+            expected = {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [extra]}
+            settings.write_text(json.dumps({"hooks": expected}))
+            check(len(commands))
+            self.assertEqual(deploy(), expected)
+            self.assertEqual(deploy(), expected)
+            check(len(commands))
+
+            # An exact dispatcher ceases to be trusted as soon as its declaration disappears.
+            block["hooks"].remove(hook)
+            manifest.write_text(json.dumps(payload))
+            settings.write_text(json.dumps({"hooks": canonical}))
+            check(1)
+            after = deploy()
+            self.assertIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
+            check(1)
+
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

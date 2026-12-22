@@ -6,13 +6,14 @@ plugin (SoT) -> live ~/.claude/:
   2. syntax-gate every plugin hook (bash -n / py_compile)
   3. copy all plugin hook files and the core portable helper -> ~/.claude/hooks/
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
-     $HOME/.claude/hooks/), PRESERVING live-only events (e.g. SessionEnd) and all
-     non-hooks keys.
+     $HOME/.claude/hooks/), preserving external hooks in shared events,
+     live-only events (e.g. SessionEnd) and all non-hooks keys.
 
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
 """
-import json, os, glob, subprocess, sys, shutil, datetime
+import json, os, glob, subprocess, sys, shutil, datetime, shlex, tempfile, re
+from functools import cache
 
 HOME = os.path.expanduser("~")
 LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
@@ -51,19 +52,21 @@ def resolve_canonical_repo(invoked_repo):
 
 
 INVOKED_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-try:
-    CANONICAL_REPO = resolve_canonical_repo(INVOKED_REPO)
-except RuntimeError as exc:
-    print(f"error: {exc}", file=sys.stderr)
-    sys.exit(2)
-PLUG = f"{CANONICAL_REPO}/plugins"
-PLUGINS = sorted(
-    os.path.basename(os.path.dirname(os.path.dirname(path)))
-    for path in glob.glob(f"{PLUG}/harness-*/hooks/hooks.json")
-)
-if not PLUGINS:
-    print(f"error: no plugin hook manifests under canonical checkout: {PLUG}", file=sys.stderr)
-    sys.exit(2)
+
+
+@cache
+def plugin_layout():
+    """Resolve the deploy source only when syncing, never on checker import."""
+    root = f"{resolve_canonical_repo(INVOKED_REPO)}/plugins"
+    plugins = sorted(
+        os.path.basename(os.path.dirname(os.path.dirname(path)))
+        for path in glob.glob(f"{root}/harness-*/hooks/hooks.json")
+    )
+    if not plugins:
+        raise RuntimeError(f"no plugin hook manifests under canonical checkout: {root}")
+    return root, plugins
+
+
 USAGE = """usage: sync_hooks_to_live.py [--dry-run] [--ts YYYYmmdd_HHMMSS]
 
 Deploy the plugin hooks as the canonical live artifact.
@@ -118,14 +121,9 @@ def _parse_argv(argv):
     return dry, ts or datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), known
 
 
-DRY, TS, _KNOWN = _parse_argv(sys.argv[1:])
-HOOK_FILES = [f for p in PLUGINS for ext in ("sh", "py")
-              for f in glob.glob(f"{PLUG}/{p}/hooks/*.{ext}")]
-HOOK_FILES.append(f"{PLUG}/harness-core/lib/portable.sh")
-
-def gate():
+def gate(hook_files):
     fail = []
-    for f in HOOK_FILES:
+    for f in hook_files:
         check = ["bash", "-n"] if f.endswith(".sh") else ["python3", "-m", "py_compile"]
         if subprocess.run([*check, f], capture_output=True).returncode:
             fail.append(f)
@@ -133,45 +131,190 @@ def gate():
         print("SYNTAX GATE FAILED:", fail); sys.exit(1)
     print("syntax gate: OK")
 
-def build_settings():
-    live = json.load(open(LIVE_SETTINGS))
+
+def expand_command(command, plugin_root):
+    return command.replace("${CLAUDE_PLUGIN_ROOT}/hooks/", f"{LIVE_HOOKS}/").replace(
+        "${CLAUDE_PLUGIN_ROOT}/", f"{plugin_root}/")
+
+
+PLUGIN_ENTRY_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/(?:hooks|bin)/([A-Za-z0-9_.-]+)")
+HOOK_SCRIPT_RE = re.compile(r"/([A-Za-z0-9_]+\.(?:sh|py))")
+HOOK_ENTRYPOINT_RE = re.compile(
+    r"/bin/([A-Za-z0-9][A-Za-z0-9_.-]*)(?=[\s\"';]|$)"
+)
+
+
+def hook_name(command):
+    # Plugin dispatchers mention ~/.local/bin/harness-hook before the actual script.
+    match = PLUGIN_ENTRY_RE.search(command) or HOOK_SCRIPT_RE.search(command) or HOOK_ENTRYPOINT_RE.search(command)
+    return match.group(1) if match else None
+
+
+def managed_path(target, plugins_root):
+    if not os.path.isabs(target):
+        return False
+    # A retired link can point outside the managed directory, even through a directory alias.
+    hooks = os.path.realpath(LIVE_HOOKS) + "/"
+    parent = os.path.realpath(os.path.dirname(target)) + "/"
+    if (os.path.normpath(target) + "/").startswith(os.path.normpath(LIVE_HOOKS) + "/") or parent.startswith(hooks):
+        return True
+    return (os.path.realpath(target) + "/").startswith((
+        hooks,
+        os.path.realpath(plugins_root) + "/harness-",
+        os.path.realpath(f"{INVOKED_REPO}/plugins") + "/harness-",
+    ))
+
+
+def hook_argument(word, hook_names, plugins_root):
+    # A wrapper may pass the script as a positional argument or as --file=PATH.
+    path = re.sub(r"^[^/=]+=", "", word)
+    if "${CLAUDE_PLUGIN_ROOT}" in path or os.path.basename(os.path.normpath(path)) in hook_names:
+        return True
+    prefix, _, rest = path.partition("/")
+    if prefix in ("~", "$HOME", "${HOME}"):
+        path = f"{HOME}/{rest}"
+    if os.path.isabs(path):
+        return managed_path(path, plugins_root)
+    return bool(re.match(r"(?:\.\./)*(?:\.claude/hooks(?:/|$)|plugins/harness-)", os.path.normpath(path)))
+
+
+def script_target(command, hook_names=None, plugins_root=None):
+    """Parse only [NAME=value ...] [bash|sh] script [args ...]."""
+    if any(mark in command for mark in ("\n", "\r", "`", "$(")):
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        while True:
+            start = lexer.instream.tell()
+            target = lexer.get_token()
+            if not target:
+                return None
+            if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", target):
+                break
+        if target in ("bash", "sh"):
+            start = lexer.instream.tell()
+            target = lexer.get_token()
+        elif "/" not in target or os.path.basename(target) in ("bash", "sh", "timeout", "env", "command", "exec"):
+            return None
+        args = list(lexer)
+    except ValueError:
+        return None
+    if not target or target.startswith("-"):
+        return None
+    if any(re.fullmatch(r"[();<>|&]+", word) for word in (target, *args)):
+        return None
+    # shlex strips single quotes and escapes, so check the original script token too.
+    raw = command[start:].lstrip()
+    prefix, _, rest = target.partition("/")
+    if "$" in target and (prefix not in ("$HOME", "${HOME}") or "$" in rest
+                          or not raw.startswith((prefix, '"' + prefix))):
+        return None
+    if prefix == "~" and not raw.startswith("~"):
+        return None
+    if args:
+        if hook_names is None:
+            _, _, hook_names = plugin_wiring()
+        root = plugins_root or plugin_layout()[0]
+        if any(hook_argument(word, hook_names, root) for word in args):
+            return None
+    if prefix in ("~", "$HOME", "${HOME}"):
+        return f"{HOME}/{rest}"
+    if not os.path.isabs(target):
+        relative = os.path.normpath(target)
+        if relative.startswith(".claude/hooks/"):
+            return os.path.join(HOME, relative)
+    return target
+
+
+def is_harness_command(command, plugin_commands, hook_names=None):
+    if not isinstance(command, str):
+        return False
+    if command in plugin_commands:
+        return True
+    target = script_target(command, hook_names)
+    return target is not None and managed_path(target, plugin_layout()[0])
+
+
+def plugin_wiring():
+    root, plugins = plugin_layout()
     merged = {}
-    for p in PLUGINS:
-        hj = f"{PLUG}/{p}/hooks/hooks.json"
+    plugin_commands = {}
+    hook_names = set()
+    for p in plugins:
+        hj = f"{root}/{p}/hooks/hooks.json"
         if not os.path.exists(hj): continue
         for event, blocks in json.load(open(hj)).get("hooks", {}).items():
+            commands = plugin_commands.setdefault(event, set())
             for blk in blocks:
-                nb = {k: v for k, v in blk.items() if k != "hooks"}
-                nb["hooks"] = [dict(h, command=h["command"].replace(
-                    "${CLAUDE_PLUGIN_ROOT}/hooks/", f"{HOME}/.claude/hooks/").replace(
-                    "${CLAUDE_PLUGIN_ROOT}/", f"{PLUG}/{p}/")) for h in blk.get("hooks", [])]
+                nb = dict(blk, hooks=[])
+                for h in blk.get("hooks", []):
+                    name = hook_name(h["command"])
+                    if name:
+                        hook_names.add(name)
+                    command = expand_command(h["command"], f"{root}/{p}")
+                    commands.add(command)
+                    nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
-    final = dict(live.get("hooks", {}))     # keep live-only events (SessionEnd ...)
-    final.update(merged)                      # plugin union authoritative for shared events
+    return merged, plugin_commands, hook_names
+
+
+def build_settings():
+    merged, plugin_commands, hook_names = plugin_wiring()
+    live = json.load(open(LIVE_SETTINGS))
+    final = dict(live.get("hooks", {}))
+    for event, blocks in merged.items():
+        external = []
+        for block in final.get(event, []):
+            kept = [h for h in block.get("hooks", [])
+                    if not is_harness_command(h.get("command"), plugin_commands[event], hook_names)]
+            if kept:
+                external.append(dict(block, hooks=kept))
+        final[event] = blocks + external
     new = dict(live); new["hooks"] = final
     return new, sorted(set(live.get("hooks", {})) - set(merged))
 
-def main():
-    gate()
-    bk = f"{HOME}/sanada_backup_persistent/hooks_sync_{TS}"
-    if not DRY:
-        os.makedirs(bk, exist_ok=True)
-        shutil.copy2(LIVE_SETTINGS, f"{bk}/settings.json")
-        shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", dirs_exist_ok=True)
-    print(f"backup -> {bk}{' (dry-run, skipped)' if DRY else ''}")
 
-    for f in HOOK_FILES:
+def main():
+    dry, ts, _ = _parse_argv(sys.argv[1:])
+    try:
+        root, plugins = plugin_layout()
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(2)
+    hook_files = [f for p in plugins for ext in ("sh", "py")
+                  for f in glob.glob(f"{root}/{p}/hooks/*.{ext}")]
+    hook_files.append(f"{root}/harness-core/lib/portable.sh")
+    gate(hook_files)
+    bk = f"{HOME}/sanada_backup_persistent/hooks_sync_{ts}"
+    if not dry:
+        try:
+            os.makedirs(bk)
+        except FileExistsError:
+            bk = tempfile.mkdtemp(prefix=os.path.basename(bk) + "_", dir=os.path.dirname(bk))
+        shutil.copy2(LIVE_SETTINGS, f"{bk}/settings.json")
+        shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", symlinks=True)
+    print(f"backup -> {bk}{' (dry-run, skipped)' if dry else ''}")
+
+    for f in hook_files:
         dst = f"{LIVE_HOOKS}/{os.path.basename(f)}"
         # skip if src and dst are the same file (hardlink/symlink/identical path)
         if os.path.exists(dst) and os.path.samefile(f, dst): continue
-        if not DRY: shutil.copy2(f, dst)
-    print(f"{'would copy' if DRY else 'copied'} {len(HOOK_FILES)} hook files -> {LIVE_HOOKS}")
+        if dry: continue
+        if os.path.islink(dst):
+            # Replace the link itself, never write through it to a different or missing target.
+            with tempfile.TemporaryDirectory(dir=LIVE_HOOKS) as stage:
+                os.replace(shutil.copy2(f, stage), dst)
+        else:
+            shutil.copy2(f, dst)
+    print(f"{'would copy' if dry else 'copied'} {len(hook_files)} hook files -> {LIVE_HOOKS}")
 
     new, preserved = build_settings()
-    if not DRY:
+    if not dry:
         json.dump(new, open(LIVE_SETTINGS, "w"), indent=2)
-    print(f"{'would write' if DRY else 'wrote'} settings.json  (preserved live-only events: {preserved})")
-    print("done." + ("  run check_hook_wiring_drift.py to confirm." if not DRY else ""))
+    print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")
+    print("done." + ("  run check_hook_wiring_drift.py to confirm." if not dry else ""))
 
 if __name__ == "__main__":
     main()
