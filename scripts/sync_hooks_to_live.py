@@ -144,6 +144,16 @@ HOOK_ENTRYPOINT_RE = re.compile(
 )
 
 
+CHECKOUT_ENTRY_RE = re.compile(r"/plugins/harness-[^/]+/(?:bin|hooks)/([^/]+)$")
+MANAGED_SHAPE_RE = re.compile(r"(?:^|/)(?:\.claude/hooks(?:/|$)|plugins/harness-)")
+
+
+def checkout_entry(target):
+    """Name the entry point if target sits in any harness checkout, even a deleted one."""
+    match = CHECKOUT_ENTRY_RE.search(os.path.realpath(target)) if os.path.isabs(target) else None
+    return match.group(1) if match else None
+
+
 def hook_name(command):
     # Plugin dispatchers mention ~/.local/bin/harness-hook before the actual script.
     match = PLUGIN_ENTRY_RE.search(command) or HOOK_SCRIPT_RE.search(command) or HOOK_ENTRYPOINT_RE.search(command)
@@ -173,6 +183,8 @@ def hook_argument(word, hook_names, plugins_root):
     prefix, _, rest = path.partition("/")
     if prefix in ("~", "$HOME", "${HOME}"):
         path = f"{HOME}/{rest}"
+    if ("$" in path or path.startswith("~")) and MANAGED_SHAPE_RE.search(os.path.normpath(path)):
+        return True  # Only the shell can expand this, so do not assume it is external.
     if os.path.isabs(path):
         return managed_path(path, plugins_root)
     return bool(re.match(r"(?:\.\./)*(?:\.claude/hooks(?:/|$)|plugins/harness-)", os.path.normpath(path)))
@@ -185,6 +197,7 @@ def script_target(command, hook_names=None, plugins_root=None):
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
+    assignments = []
     try:
         while True:
             start = lexer.instream.tell()
@@ -193,6 +206,7 @@ def script_target(command, hook_names=None, plugins_root=None):
                 return None
             if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", target):
                 break
+            assignments.append(target)
         if target in ("bash", "sh"):
             start = lexer.instream.tell()
             target = lexer.get_token()
@@ -213,18 +227,20 @@ def script_target(command, hook_names=None, plugins_root=None):
         return None
     if prefix == "~" and not raw.startswith("~"):
         return None
-    if args:
+    if prefix in ("~", "$HOME", "${HOME}"):
+        target = f"{HOME}/{rest}"
+    elif not os.path.isabs(target):
+        relative = os.path.normpath(target)
+        if relative.startswith(".claude/hooks/"):
+            target = os.path.join(HOME, relative)
+    if args or assignments:
         if hook_names is None:
             _, _, hook_names = plugin_wiring()
         root = plugins_root or plugin_layout()[0]
-        if any(hook_argument(word, hook_names, root) for word in args):
+        # An assignment matters only when it hands a hook to some other program.
+        words = args if managed_path(target, root) else args + assignments
+        if any(hook_argument(word, hook_names, root) for word in words):
             return None
-    if prefix in ("~", "$HOME", "${HOME}"):
-        return f"{HOME}/{rest}"
-    if not os.path.isabs(target):
-        relative = os.path.normpath(target)
-        if relative.startswith(".claude/hooks/"):
-            return os.path.join(HOME, relative)
     return target
 
 
@@ -234,7 +250,13 @@ def is_harness_command(command, plugin_commands, hook_names=None):
     if command in plugin_commands:
         return True
     target = script_target(command, hook_names)
-    return target is not None and managed_path(target, plugin_layout()[0])
+    if target is None:
+        return False
+    if managed_path(target, plugin_layout()[0]):
+        return True
+    # Another clone's copy of an entry point declared here would run beside ours.
+    entry = checkout_entry(target)
+    return entry is not None and entry in plugin_commands.values()
 
 
 def plugin_wiring():
@@ -246,7 +268,7 @@ def plugin_wiring():
         hj = f"{root}/{p}/hooks/hooks.json"
         if not os.path.exists(hj): continue
         for event, blocks in json.load(open(hj)).get("hooks", {}).items():
-            commands = plugin_commands.setdefault(event, set())
+            commands = plugin_commands.setdefault(event, {})
             for blk in blocks:
                 nb = dict(blk, hooks=[])
                 for h in blk.get("hooks", []):
@@ -254,7 +276,7 @@ def plugin_wiring():
                     if name:
                         hook_names.add(name)
                     command = expand_command(h["command"], f"{root}/{p}")
-                    commands.add(command)
+                    commands[command] = name
                     nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
     return merged, plugin_commands, hook_names

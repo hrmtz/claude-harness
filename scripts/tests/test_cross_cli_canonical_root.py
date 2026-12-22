@@ -486,6 +486,89 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertIn(declared, [h["command"] for b in after["UserPromptSubmit"] for h in b["hooks"]])
             check(1)
 
+    def test_claude_sync_replaces_another_clone_and_reports_opaque_hook_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            primary, linked = self.make_fixture(root)
+            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            home = root / "home"
+            env = {**os.environ, "HOME": str(home)}
+            live = home / ".claude"
+            (live / "hooks").mkdir(parents=True)
+            settings = live / "settings.json"
+
+            def deploy(hooks):
+                settings.write_text(json.dumps({"hooks": hooks}))
+                run("python3", sync, cwd=linked, env=env)
+                return json.loads(settings.read_text())["hooks"]
+
+            def drift(hooks):
+                settings.write_text(json.dumps({"hooks": hooks}))
+                return subprocess.run(
+                    ["python3", str(ROOT / "scripts/check_hook_wiring_drift.py"),
+                     "--plugins", str(primary / "plugins")],
+                    env=env, capture_output=True, text=True,
+                )
+
+            def entry(command):
+                return {"hooks": [{"type": "command", "command": command}]}
+
+            canonical = deploy({})
+            name = "install-cache-safe-entrypoints"
+            existing = root / "other clone"
+            shutil.copytree(primary / "plugins", existing / "plugins", symlinks=True)
+            for event, command in (
+                ("SessionStart", f'"{root}/deleted/plugins/harness-core/bin/{name}"'),
+                ("SessionStart", f'"{existing}/plugins/harness-core/bin/{name}"'),
+                ("SessionStart", f"~/old/plugins/harness-core/bin/{name}"),
+                ("UserPromptSubmit", f'bash "{existing}/plugins/harness-core/hooks/admission_reminder.sh"'),
+            ):
+                with self.subTest(clone=command):
+                    both = {**canonical, event: [entry(command)] + canonical[event]}
+                    checked = drift(both)
+                    self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                    self.assertIn("DUPLICATE", checked.stdout)
+                    self.assertNotIn("IN SYNC", checked.stdout)
+                    self.assertEqual(deploy(both), canonical)
+                    self.assertEqual(drift(canonical).returncode, 0)
+
+            # Same names outside a harness checkout, or undeclared here, stay in place.
+            for event, command, code in (
+                ("SessionStart", f"/opt/tool/bin/{name}", 0),
+                ("SessionStart", "/opt/tool/plugins/harness-core/bin/other-tool", 1),
+                ("Stop", f"/opt/clone/plugins/harness-core/bin/{name}", 1),
+                ("UserPromptSubmit", "/opt/tool/wrap /srv/$USER/data ~other/notes", 0),
+                ("UserPromptSubmit", "CONFIG=/srv/$USER/tool.json /opt/tool/wrap --hook", 0),
+                ("UserPromptSubmit", "/opt/tool/wrap /srv/project/.claude/hooks/lib.sh", 0),
+            ):
+                with self.subTest(external=command):
+                    expected = {**canonical, event: canonical[event] + [entry(command)]}
+                    self.assertEqual(deploy(expected), expected)
+                    checked = drift(expected)
+                    self.assertEqual(checked.returncode, code, checked.stdout + checked.stderr)
+
+            opaque = [
+                "/opt/tool/wrap /home/$USER/.claude/hooks/lib.sh",
+                "/opt/tool/wrap --file=/home/${USER}/.claude/hooks/lib.sh",
+                "/opt/tool/wrap ~someone/.claude/hooks/lib.sh",
+                "/opt/tool/wrap /home/$USER/clone/plugins/harness-core/hooks/lib.sh",
+                f"HOOK={live}/hooks/admission_reminder.sh /opt/tool/wrap",
+                "HOOK=$HOME/.claude/hooks/lib.sh /opt/tool/wrap --hook",
+                'MODE=x HOOK="/home/$USER/.claude/hooks/lib.sh" bash /opt/tool/wrap',
+                "HOOK=~someone/.claude/hooks/lib.sh /opt/tool/wrap",
+            ]
+            for command in opaque:
+                with self.subTest(opaque=command):
+                    expected = {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [entry(command)]}
+                    self.assertEqual(deploy(expected), expected)
+                    checked = drift(expected)
+                    self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
+                    self.assertIn("UNRESOLVED (unparsed command):\n  [UserPromptSubmit] 1", checked.stdout)
+
+            # An assignment in front of the hook itself is still the owner's normal form.
+            own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/admission_reminder.sh")
+            self.assertEqual(deploy({"UserPromptSubmit": [own]}), canonical)
+
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

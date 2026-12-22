@@ -1,5 +1,6 @@
 #!/bin/bash
-# Nightly local observer for Claude hook wiring drift (gh #186).
+# Nightly local observer for Claude hook wiring drift (gh #186) and for stale
+# agy plugin copies (gh #407). It reports only and never reinstalls anything.
 
 set -u
 
@@ -10,20 +11,29 @@ DISCORD_CHANNEL="${HARNESS_HOOK_DRIFT_DISCORD_CHANNEL:-claude-harness}"
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
 mkdir -p "$(dirname "$LOG")"
-printf 'hook-wiring-drift start=%s\n' "$(date -Iseconds)"
-python3 "$CHECKER"
-status=$?
-printf 'hook-wiring-drift end=%s status=%s\n' "$(date -Iseconds)" "$status"
+worst=0
 
-if [ "$status" -ne 0 ] && [ -n "$DISCORD_CHANNEL" ] && command -v discord-bot >/dev/null 2>&1; then
-    if [ "$status" -eq 1 ]; then
-        summary="hook wiring DRIFT detected"
-    else
-        summary="hook wiring checker ERROR"
+run_check() {
+    local tag="$1" label="$2" checker="$3" status summary
+    printf '%s start=%s\n' "$tag" "$(date -Iseconds)"
+    python3 "$checker"
+    status=$?
+    printf '%s end=%s status=%s\n' "$tag" "$(date -Iseconds)" "$status"
+    [ "$status" -le "$worst" ] || worst=$status
+
+    if [ "$status" -ne 0 ] && [ -n "$DISCORD_CHANNEL" ] && command -v discord-bot >/dev/null 2>&1; then
+        if [ "$status" -eq 1 ]; then
+            summary="$label DRIFT detected"
+        else
+            summary="$label checker ERROR"
+        fi
+        timeout 15 discord-bot post "$DISCORD_CHANNEL" \
+            "⚠️ $summary on $(hostname -s 2>/dev/null || printf host) — run scripts/$(basename "$checker"); see $LOG" \
+            >/dev/null 2>&1 || true
     fi
-    timeout 15 discord-bot post "$DISCORD_CHANNEL" \
-        "⚠️ $summary on $(hostname -s 2>/dev/null || printf host) — run scripts/check_hook_wiring_drift.py; see $LOG" \
-        >/dev/null 2>&1 || true
-fi
+}
 
-exit "$status"
+run_check hook-wiring-drift "hook wiring" "$CHECKER"
+run_check agy-plugin-drift "agy plugin hooks" "$REPO/scripts/check_agy_plugin_drift.py"
+
+exit "$worst"
