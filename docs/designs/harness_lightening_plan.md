@@ -4,7 +4,7 @@ Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on
 Status: plan only, revision 3. Nothing here is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
-findings). Section 6 lists each finding and what changed. The main changes:
+findings). The main changes:
 the sync tool is repaired before any hook is unregistered; no guard that can
 deny is moved out of the global set; the two credential scrubbers are not
 merged; nothing with a live import or a pinned hash is deleted; the fallback
