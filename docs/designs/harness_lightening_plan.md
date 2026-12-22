@@ -2,7 +2,7 @@
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
 Status: plan only, revision 5, with the stage 7 amendment of 2026-12-23
-(design, revision 4, 7a shadow / 7b switch, under review). Nothing here is implemented.
+(design, revision 5, slice 7a, under review). Nothing here is implemented.
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:
@@ -51,9 +51,9 @@ The plan, in order:
    process start per event and matcher instead of one chain per hook;
    `sanada_autobackup.sh` keeps its own registration. First step: the
    whole `bash_command_guard.sh` is ported and run as a shadow with no live
-   change (7a), then switched on Claude and Codex after zero mismatches
-   (7b); the prototype there decides the language and whether a resident
-   pair is ever needed (section 3, stage 7).
+   change (7a, the slice this amendment designs), then switched on Claude
+   and Codex in a separate slice (7b); the prototype decides the language
+   and whether a resident pair is ever needed (section 3, stage 7).
 
 Recommended execution: stages 0 to 3, then measure load on chichibu again and
 decide the rest from that figure. Stage 4 is independent of runtime. Stage 7
@@ -462,103 +462,117 @@ Replace both with parameter expansion.
 
 ### Stage 7 — One entry per event, one compiled check library
 
-Status: design, amendment of 2026-12-23, revision 4 after ultramagi round 2
+Status: design, amendment of 2026-12-23, revision 5 after ultramagi round 3
 (log: `docs/designs/harness_lightening_stage7_rounds.md`). It replaces the
 section "Held — one process per event" (see "Held, superseded" below).
 Owner decisions it follows: #479, the lead's briefing of 2026-12-23, and the
 scope decisions relayed by the lead on 2026-12-23 (`req-471f8cd3`,
-`req-78926ac6`).
+`req-78926ac6`, `req-a555705a`).
 Nothing is built before the design passes review; the first build is the
 prototype in 7.2.
 
-#### 7.0 Delivery: 7a shadow, 7b switch
+#### 7.0 This slice: 7a, the shadow
 
-Decision of 2026-12-23 (cinder-wren, relayed by the lead after round 2):
-the guard is moved whole, in two steps. The earlier Phase 1 split (only the
-text-only rules ported, the rest kept in a second registration) is
-withdrawn; it caused round 2's causes 2, 4, 6 and 7.
+Decisions of 2026-12-23 (cinder-wren, relayed by the lead after rounds 2
+and 3): the guard moves whole, in steps. **This document's buildable scope
+is 7a only.** 7b (switching Claude and Codex to one registration) is its own
+slice; its entry mechanics are decided first by an executable prototype
+(G12), not by prose here. Later stages follow in 7.13.
 
-| | 7a: shadow | 7b: switch |
-|---|---|---|
-| Live wiring | **not changed at all** | Claude and Codex: the guard's one registration becomes one entry line (no split, no skip flag) |
-| What is ported | the whole decision of `bash_command_guard.sh`, its four embedded Python scanners included, into the library and one binary | nothing more |
-| Kimi, Grok, agy | unchanged | unchanged (today's script, today's wiring) |
-| `branch_policy_guard.sh` and other checks | unchanged | unchanged; later stages |
-| Decided here | the language (7.3), from the prototype's measurements (7.2) | — |
-| Entry condition | the design passes review | 7a's shadow shows zero decision mismatches over at least 2,000 real calls on chichibu, and the open items of 7b below are closed |
+| | 7a (this slice) |
+|---|---|
+| Live wiring | **not changed at all**: no settings, no `hooks.json`, no installed script, nothing under `~/.local/bin` or `~/.claude/hooks` |
+| What is ported | the whole decision of `bash_command_guard.sh`, its four embedded Python scanners included, into the library and one binary |
+| Live code change | one: the hook-log directory variable in `lib.sh` (below), unset = today's behaviour |
+| Kimi, Grok, agy, `branch_policy_guard.sh`, all other hooks | unchanged |
+| Decided here | the language (7.3), from the prototype's measurements (7.2) |
+| Exit | every deny rule and scanner path exercised at least 20 times with zero mismatches; the lead then opens the 7b slice |
 
 **What 7a ports.** Everything the guard decides on: the `SCRUBBED` and
 `DEOBF` derivations, every `guard_match` rule, the credential-value scan on
 the command and on body files, symlink target classification (the logic of
 `credential_file_read_guard.sh --classify-path`, which the guard calls), the
 `sops exec-env` target checks, the execution-output risks (`$TMUX`,
-`systemctl`, `pkill -f`), the agy, Grok and Codex output shapes, and every
-fail-closed path (`guard_scan_failed`, `refuse_tool`). agy is detected as
-`lib.sh` `is_agy_hook` detects it, from the environment **and** from the
-payload (round 2 cause 1).
+`systemctl`, `pkill -f`), `guard_heredocs.py` which the scanners import, the
+agy, Grok and Codex output shapes, and every fail-closed path
+(`guard_scan_failed`, `refuse_tool`). agy is detected as `lib.sh`
+`is_agy_hook` detects it, from the environment **and** from the payload.
 
-**The shadow (7a).** Nothing live calls the new binary. A batch runner on
-chichibu (and on yoichi, for the BSD and ugrep side of the oracle) reads the
-Bash tool calls the CLIs already recorded: Claude transcripts under
-`~/.claude/projects/` and Codex sessions under `~/.codex/sessions/`. For each
-call it feeds the same hook input, in the call's recorded working
-directory, to today's `bash_command_guard.sh` and to the binary, one after
-the other, and compares:
+**The one live code change: `HARNESS_HOOK_LOG_DIR`.** Today `lib.sh` sets
+`LOG_DIR="$CLAUDE_HOME/state/hook_logs"` and `hook_log` appends to
+`$LOG_DIR/hooks.log`; nothing can redirect it, so replaying today's guard
+would write the live log (round 3 cause A). The change: `LOG_DIR` is
+`${HARNESS_HOOK_LOG_DIR:-$CLAUDE_HOME/state/hook_logs}`. Unset, every line
+of behaviour is today's; `HOME` is never changed, so decisions that depend
+on `~` stay the same. The change is its own pull request with its own codex
+review, and its tests prove that with the variable unset the log path, the
+`mkdir`, every guard decision on the guard test set and the bytes written
+are identical to before (gate G13). No live hook sets the variable; only
+the shadow runner does. A mount namespace is not used: the variable is
+enough, and a namespace would be Linux-only and change more than the log.
 
-- decision (allow, deny, ask), the reason text after normalization, and the
-  output shape for the call's CLI;
-- per call it appends one record to `~/.claude/state/harness-check/shadow.jsonl`:
-  SHA-256 of the hook input, CLI, both decisions, the binary's rule ID, a
-  hash of each reason, and match or mismatch. **No command text, no reason
-  text, no path** is written: commands can hold credentials. A mismatch is
-  found again through the session ID and tool-use ID, also in the record,
-  in the CLI's own transcript, which the scrubbers already cover.
+**The shadow runner.** Nothing live calls the binary. A batch runner reads
+the Bash tool calls the CLIs already recorded, rebuilds each call's hook
+input, feeds it to today's `bash_command_guard.sh` and to the binary one
+after the other, and compares them.
 
-The shadow is used for nothing else: it never answers a CLI. Both sides run
-with the hook log redirected to a scratch file, so `hooks.log` and every
-other live state file stay untouched (gate G11). Both see the same file
-system at replay time; this is not the file system of the original call,
-so file-reading rules are compared on equal footing but on today's files.
-Inputs the scrubbers have redacted reach both sides redacted; the
-credential-value rule is therefore also covered by G4's corpora.
+- **Sources and the input contract.** Claude: each `tool_use` of tool `Bash`
+  in `~/.claude/projects/*/*.jsonl` gives `tool_input.command`, the
+  record's `cwd` and `session_id`; the hook input is rebuilt as Claude sends
+  it (`hook_event_name`, `tool_name`, `tool_input`, `cwd`,
+  `transcript_path`, `session_id`). Codex: sessions under
+  `~/.codex/sessions/` record the command inside the exec call, not the
+  hook input; the runner rebuilds Codex's hook input from the command and
+  `cwd`, and those calls count as rebuilt, not as recorded hook input. The
+  rebuild is a function of the runner with its own test against hook inputs
+  captured by a test hook in a scratch `HOME`; a call whose fields cannot be
+  rebuilt is skipped and counted.
+- **Isolation.** Both sides run with `HARNESS_HOOK_LOG_DIR` pointing at a
+  scratch directory, the real `HOME`, and the call's recorded working
+  directory when it still exists (else skipped and counted). Neither side
+  writes anywhere else: the guard writes only through `hook_log`
+  (`bash_command_guard.sh` and `lib.sh` were searched for writes; G11
+  checks it on every run).
+- **Load.** `nice -n 19` and `ionice -c 3` (idle class; on macOS
+  `taskpolicy -b`), at most 5 calls per second, one call at a time. The
+  runner reads the 1-minute load average before each call and stops when it
+  exceeds 20 on chichibu. During every run a probe times today's guard
+  once a minute on a fixed allowed sample, with the scratch log directory,
+  exactly as a live hook would run it; if it takes more than 1 s (a third
+  of the guard's 3 s watchdog) the runner stops and the run is void.
+- **The record.** One line per call in
+  `~/.local/state/harness-check-shadow/shadow.jsonl`, outside `~/.claude`:
+  SHA-256 of the rebuilt hook input, source (recorded or rebuilt), CLI,
+  both decisions (allow, deny, ask), the binary's rule ID, the IDs of the
+  scanner paths taken, a hash of each normalized reason, and match or
+  mismatch. **No command text, no reason text, no path, no session or
+  tool-use ID.** A mismatch is found again by recomputing hashes over the
+  transcripts, which stay where the CLI wrote them and are not copied.
+- **Hosts.** chichibu (GNU grep) and yoichi (BSD grep and ugrep). A
+  decision that differs between the two hosts with today's script is a
+  host difference of today's guard; the binary must reproduce each host's
+  decision on that host, and the difference is filed as an issue, never
+  accepted as a looser rule.
 
-The prototype (7.2) measures, on the same inputs: process IDs, parallel
-wait (wall time as the CLI would see it) and summed peak memory per call,
-today's guard against the binary.
+**Exit gate (replaces "2,000 calls").** For every deny rule ID and every
+scanner path ID of the library (a generated list, gate G1): at least 20
+exercising inputs, with zero mismatches over all of them and over every
+real call replayed. Rules that real traffic does not reach are filled, in
+this order, from the G4 corpora (the guard tests, `fp_corpus`, `pi_corpus`,
+the hippocampus-mcp#297 sets) and then from synthetic inputs. Synthetic
+inputs have the real data shape: a hook input rebuilt by the same function,
+a command built from a real command of the same CLI with only the token the
+rule matches substituted, and a working directory that exists. The count
+per rule and source (real, corpus, synthetic) is part of the shadow's
+report; a rule below 20 blocks the exit.
 
-**7b.** On Claude and Codex the guard's registration is replaced by the
-entry line of 7.4 for `core.pre.bash.guard`, with the registered timeout of
-today and, on Claude, `onFailure: block`. The script stays the full guard
-for Kimi, Grok, agy, sessions started before the switch, and rollback.
-While those CLIs keep it, the rules exist twice; gate G10 keeps the two in
-step, and the shadow keeps running on Claude and Codex transcripts against
-the script after the switch. That exception ends when the last of the three
-CLIs moves.
+**What the prototype measures (7.2).** On the same inputs, today's guard
+against the binary: process IDs, parallel wait (wall time as the CLI would
+see it) and summed peak memory per call, in a Go and a Rust build.
 
-Open items that must be closed in the design before 7b (lead's condition):
-
-- **A deny path independent of the binary on Codex** (round 2 cause 3).
-  Answered in 7.4: the entry line, not the binary, owns the deadline. It
-  reads the binary's answer with `read -t`; when the time is up it kills the
-  binary and denies, whatever state the binary is in (hung, `SIGSTOP`ped,
-  runtime wedged). Its deadline is 2 s before the CLI's, so the deny is
-  written before Codex kills the registration. What remains is a CLI kill
-  of the shell itself, which today's guard has too. Gate G12 proves it.
-- **agy and Grok reading the shared `hooks.json`.** agy converts the same
-  manifest; Grok can run Claude-compatible settings. On both, the entry
-  line's first test, made in the binary from environment and payload as in
-  7a, answers in their shape; on failure the shell tail gives the combined
-  deny of 7.4 (gate G7, G12).
-
-**Process count.** 7b replaces, per Bash call on Claude and Codex, the
-guard's chain (the prefix, the dispatcher, `lib.sh`, one `grep` pipeline per
-`guard_match`, up to four `python3` starts, `perl`, `sed`, `head`) with one
-shell, one supervisor and one worker. The figure is measured in 7a, not
-assumed here.
-
-Sections 7.1–7.13 describe the whole stage. Where they name more than the
-guard, Kimi, Grok, agy wiring or option B, they describe later stages, each
-reviewed again before it is built.
+Sections 7.1–7.13 describe the whole stage. Where they name an entry line,
+CLI wiring, option B or checks other than the guard, they describe later
+slices, each reviewed again before it is built.
 
 #### 7.1 What changes
 
@@ -611,24 +625,17 @@ a port is admissible, not this prose.
 ```mermaid
 flowchart TD
   subgraph S7A["7a: shadow, live wiring unchanged"]
-    TR["recorded Bash calls: Claude transcripts, Codex sessions"] --> RUN["batch runner (chichibu, yoichi)"]
-    RUN -->|"same input, same cwd"| OLD["today's bash_command_guard.sh"]
-    RUN -->|"same input, same cwd"| NEW["harness-check (whole guard ported)"]
-    OLD --> CMP{"decision, reason hash, shape equal?"}
+    TR["recorded Bash calls: Claude transcripts, Codex sessions (read in place)"] --> RB["rebuild hook input (tested function)"]
+    SYN["G4 corpora, fp_corpus, synthetic inputs of real shape"] --> RB
+    RB --> RUN["runner: nice 19, idle I/O, <= 5 calls/s, stop at load > 20 or slow live probe"]
+    RUN -->|"HARNESS_HOOK_LOG_DIR=scratch, real HOME, recorded cwd"| OLD["today's bash_command_guard.sh"]
+    RUN -->|"same input"| NEW["harness-check (whole guard ported)"]
+    OLD --> CMP{"decision and reason hash equal?"}
     NEW --> CMP
-    CMP --> REC["shadow.jsonl: input hash, decisions, rule ID; no command text"]
+    CMP --> REC["~/.local/state/harness-check-shadow: input hash, decisions, rule and scanner IDs; no text"]
   end
-  REC -->|"0 mismatches over 2,000+ real calls"| SW["7b switch"]
-  subgraph S7B["7b: Claude and Codex"]
-    CLI["one Bash call"] -->|"one registration (onFailure: block on Claude)"| E["harness-check-entry (bash)"]
-    E -->|"binary absent"| FULL["today's full guard, same input"]
-    E -->|"stdin via here-string"| HC["supervisor + worker"]
-    HC -->|"answer + COMPLETE length"| E
-    E -->|"complete, length ok"| OUT["print the answer"]
-    E -->|"read -t timeout, short, missing line"| DENY["deny: exit 2, or combined JSON on agy/Grok signals"]
-  end
-  K["Kimi, Grok, agy"] -->|"today's wiring"| FULL2["today's full guard"]
-  HC -.->|"later, only if A is not enough (7.2)"| PAIR["option B (7.7)"]
+  REC -->|"every deny rule and scanner path >= 20 times, 0 mismatches"| S7B["7b slice: entry prototype (G12) first"]
+  LIVE["live CLIs, all five"] -->|"today's wiring, unchanged"| TODAY["today's guard"]
 ```
 
 #### 7.2 Two options and the prototype that chooses
@@ -653,8 +660,9 @@ baseline sample, a denied credential read, a heredoc, an 8 KiB command, a
 `sops exec-env` call, a body file):
 
 1. the current bash guard through today's wiring, prefix included;
-2. the 7b entry: `harness-check-entry` and the binary (option A, worker
-   included), run by hand with the same hook input, no live wiring;
+2. the binary (option A, supervisor and worker), run by hand with the
+   same hook input, no live wiring; the cost of the entry line itself is
+   measured in the 7b slice;
 3. only if variant 2 is not enough: the resident pair (option B) and its
    client in place of the one-shot binary.
 
@@ -726,69 +734,19 @@ Those tools stop parsing script names out of command text and compare entry
 IDs, with event, matcher, timeout and `onFailure`, as stage 1's triples
 with counts. They change in the same pull request as the first entry.
 
-**The entry line (7b).** The registration runs one small bash file,
-`plugins/harness-core/bin/harness-check-entry`, as
-`bash "${CLAUDE_PLUGIN_ROOT}/bin/harness-check-entry" core.pre.bash.guard <deadline>`;
-the CLI's shell `exec`s it, so it is the hook process. Only bash builtins
-besides the binary. Shape:
-
-```bash
-id=$1 deadline=$2                       # deadline = registered timeout - 2 s
-IFS= read -r -d '' in                   # whole hook input; builtin, no process
-agy=0
-[ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] && agy=1
-case $in in *'"toolCall"'*|*'"hookEventName"'*) agy=1 ;; esac   # may be agy (lib.sh prefilter)
-[ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" ] && agy=1       # JSON-deny chassis
-deny() {
-  if [ "$agy" = 1 ]; then printf '%s\n' "$COMBINED_DENY_JSON"; exit 0; fi
-  echo "harness-check failed; refusing tool execution" >&2; exit 2
-}
-B="$HOME/.local/bin/harness-check"; [ -x "$B" ] || B="$HOME/.claude/hooks/harness-check"
-[ -x "$B" ] || exec bash "${CLAUDE_PLUGIN_ROOT}/hooks/bash_command_guard.sh" <<<"$in"
-exec 3< <(exec "$B" entry "$id" --caller-ppid "$PPID" <<<"$in" 2>>"$HOME/.claude/state/hook_logs/harness-check.err")
-IFS= read -r -t "$deadline" -u 3 first || deny          # "PID <n>", written first
-IFS= read -r -d '' -t "$deadline" -u 3 out; rc=$?
-[ "$rc" -gt 128 ] && { kill -9 "${first#PID }" 2>/dev/null; deny; }   # timed out
-body=${out%$'\n'HARNESS-CHECK-COMPLETE *}
-[ "$body" != "$out" ] || deny                           # no completion line
-n=${out##*HARNESS-CHECK-COMPLETE }; n=${n%$'\n'}
-LC_ALL=C; [ "${#body}" = "$n" ] || deny                 # truncated or padded
-printf '%s\n' "$body"; exit 0
-```
-
-- **Deadline owned by the shell.** The binary's own deadline still applies,
-  but the deny no longer depends on it: whatever the binary does (hang,
-  `SIGSTOP`, runtime wedge, Go's `SIGALRM` handling), `read -t` returns and
-  the shell denies 2 s before the CLI's timeout. This is the deny path
-  independent of the supervisor that 7b requires on Codex (round 2
-  cause 3). Gate G12.
-- **Binary absent.** The entry runs today's full guard on the same input:
-  the one-process-per-hook fallback, which also covers a host whose
-  checkout (Codex reads `hooks.json` from it) is ahead of its binary.
-- **Completion line.** It carries the answer's byte length. The supervisor
-  writes it only after it has parsed and re-serialized the worker's answer;
-  the shell checks the length, so a truncated, padded or empty answer
-  denies (round 2 x2-3).
-- **Deny shape on failure.** Claude and Codex: stderr and exit 2. When the
-  environment or the payload prefilter says agy, or the environment says
-  Grok: `COMBINED_DENY_JSON`, one object that carries both
-  `hookSpecificOutput.permissionDecision: "deny"` and `decision: "deny"`,
-  with exit 0. The prefilter can be triggered by command text on Claude or
-  Codex, so the combined object must also be a deny there; gate G12 proves
-  it on each of Claude, Codex, agy and Grok before 7b, and 7b does not ship
-  if any of them does not deny on it.
-- The binary's deliberate deny is a JSON answer in the CLI's shape plus the
-  completion line and exit 0, the contract `lib.sh` `emit_deny` uses today,
-  with agy detected from environment and payload as `is_agy_hook` does.
-- The binary's stderr goes to a log, never to the CLI: on exit 2 Claude
-  would feed it to the model.
-- On Claude the entry carries `onFailure: "block"`, as both
-  `credential_file_read_guard.sh` registrations do today (#364). The test in
-  `test_audit0803_guard_holes.py` that asserts this by script name is
-  changed to assert it per entry ID.
-- The entry ID is a fixed safe token, so no matcher text reaches the shell.
-- If `harness-check-entry` itself is missing, the CLI's shell fails to start
-  it; this is the exposure today's guard has when its script is missing.
+**The entry line (7b slice, not designed here).** Round 3 showed that the
+entry's mechanics cannot be settled in prose: two `read -t` calls make two
+deadlines (measured 5.4–5.5 s against a 5 s timeout); `${CLAUDE_PLUGIN_ROOT}`
+is expanded away in live Claude settings and is a versioned cache folder on
+Codex that can disappear under a running session, while today's line goes
+through the cache-safe dispatcher; `harness-core/hooks/hooks.json` is also
+read by the Kimi and Grok renderers and converted by agy; the failure deny
+on agy and Grok is not yet defined. The 7b slice starts with an executable
+prototype of the entry (gate G12) that settles these against real CLIs,
+and only then a design of the switch. What 7a fixes for that slice: the
+binary's deliberate answer is JSON in the CLI's shape plus a completion
+line and exit 0 (the `lib.sh` `emit_deny` contract), its stderr goes to a
+log, and it detects agy from environment and payload.
 
 **Binary locations.** Deploy installs one verified binary at
 `~/.local/bin/harness-check` and `~/.claude/hooks/harness-check`, and for
@@ -796,8 +754,7 @@ agy into each installed plugin's `bin/`. With `~/.local/bin` missing (stage
 6), the second copy still denies. agy keeps today's per-hook wiring until
 gate G7 shows its converter installs and runs the binary. 7a installs
 nothing into live paths (the shadow runs the binary from a scratch
-directory). 7b installs only the two `~/` copies, on hosts that run Claude
-or Codex.
+directory). Where 7b installs it is decided in the 7b slice.
 
 **Stubs.** Each ported script keeps its path as a stub of a few lines: it
 runs `harness-check run-one <check-id> "$@"` with the same capture and
@@ -813,8 +770,8 @@ sessions and the binary-absent path still run it.
 |---|---|
 | Claude | `sync_hooks_to_live.py` writes the generated entries; stage 1's record removes the per-hook registrations they replace |
 | Codex | reads `hooks.json` natively and runs each line with `$SHELL -lc`; the login shell per entry is counted in the measurement |
-| Kimi, Grok | 7a, 7b: unchanged (the overlay and installers keep naming `bash_command_guard.sh`, which runs in full). Grok, when it runs Claude-compatible settings, also meets the 7b entry, which answers in Grok's shape (G12). Later: the installers write the generated entries for the checks the overlay selects, stamped with the chassis; Kimi's expected-count check counts generated entries |
-| agy | 7a: unchanged. 7b: the converted manifest runs the entry, which detects agy from environment and payload and answers in agy's shape, or runs today's full guard if the binary is absent (G7, G12). Later: per-hook wiring until agy is ported, then the converted entries |
+| Kimi, Grok | 7a: unchanged (the overlay and installers keep naming `bash_command_guard.sh`, which runs in full). The 7b slice must keep them unchanged too, although they read `harness-core/hooks/hooks.json` (G12). Later: the installers write the generated entries for the checks the overlay selects, stamped with the chassis; Kimi's expected-count check counts generated entries |
+| agy | 7a: unchanged. 7b: decided in its slice (G12). Later: per-hook wiring until agy is ported, then the converted entries |
 
 #### 7.5 Inside the binary
 
@@ -851,7 +808,7 @@ The policy is one package of the library; nothing else chooses an outcome.
 | check exceeds its budget | deny | logged; not retried | pass |
 | worker dies | isolate for checks not started; started ones as "error" | same | same |
 | supervisor fails or hangs, binary wrong architecture, partial, padded or unterminated answer, deadline of the entry line passed | entry line denies (7.4) | not run, logged by the entry line's error log | entry line passes |
-| binary absent | today's script runs on the same input (7b: the guard) | same | same |
+| binary absent | decided in the 7b slice (G12); 7a has no live entry | same | same |
 | CLI kills the entry at its timeout | Claude: `onFailure: block`; Codex, Kimi, Grok, agy: the tool runs, as today for any killed hook | not run | not run |
 
 The last row is the residual that the entry line's own deadline (2 s
@@ -989,10 +946,10 @@ Enumerable detail lives in these checks, not in this document.
 - **G1, admission.** A check may enter an entry only if: it is ported; its
   script path has a stub; every direct caller and importer found by a
   repository-wide search is served by the stub or migrated in the same pull
-  request; it is not on the "stays" list of 7.1. 7b form: the only
-  admissible check is the whole guard; every rule and fail-closed path of
-  the script has a rule ID in the library (a generated list, compared both
-  ways).
+  request; it is not on the "stays" list of 7.1. 7a form: the only
+  ported check is the whole guard; every rule, scanner path and fail-closed
+  path of the script has an ID in the library (a generated list, compared
+  both ways), and that list is what the 7a exit gate counts.
 - **G2, wiring.** For each CLI, the generated registrations equal the
   expected ones by entry ID, event, matcher, timeout and `onFailure`, with
   counts; every deny-capable Claude entry has `onFailure: block`. 7b
@@ -1024,36 +981,43 @@ Enumerable detail lives in these checks, not in this document.
   packages do not read process environment or directory.
 - **G7, agy.** The converted manifest runs the binary from the installed
   plugin directory, and a guarded `run_command` is denied with the binary
-  missing. 7b form: the converted manifest runs `harness-check-entry`; a
-  guarded `run_command` is denied with the binary present, absent, killed
-  and hung, and with `ANTIGRAVITY_CONVERSATION_ID` unset (payload-only
-  agy).
+  missing. Not used by 7a; the 7b and agy slices define their form.
 - **G8, killed hook.** Per CLI, an entry killed at its timeout: Claude
   blocks; for the others the result is recorded, not assumed.
 - **G9, deploy order.** A deploy whose binary is missing or fails
   verification writes no entry.
 - **G10, two copies in step (7b until the last CLI moves).** Any pull
   request that changes `bash_command_guard.sh`, `lib.sh`,
-  `credential_patterns.sh`, `credential_file_read_guard.sh` or the library's
-  guard package runs G4; it fails if any decision differs.
-- **G11, 7a changes nothing live.** Before and after a 7a deploy and a
-  shadow run: the live settings of every CLI, every plugin's `hooks.json`,
-  the installed hook scripts, `~/.local/bin` and `~/.claude/hooks` are
-  byte-identical, and under `~/.claude/state/` only
-  `harness-check/shadow.jsonl` changed; the shadow record holds no field
-  other than those 7.0 lists.
-- **G12, the entry line (before 7b).** On bash 3.2 (macOS) and bash 5:
-  the binary hung, `SIGSTOP`ped, killed, absent, writing no PID line,
-  truncated, padded or without the completion line all deny before the
-  registered timeout; stdin reaches the binary and the fallback script
-  intact; `COMBINED_DENY_JSON` is a deny on Claude, Codex, agy and Grok,
-  each recorded from a real run.
+  `credential_patterns.sh`, `credential_file_read_guard.sh`,
+  `guard_heredocs.py` or the library's guard package runs G4; it fails if
+  any decision differs.
+- **G11, 7a changes nothing live.** Every shadow run is traced (`strace -f`
+  on chichibu, `fs_usage` on yoichi): an open for writing, a rename, an
+  unlink or a `mkdir` by any process of the run outside the scratch log
+  directory and `~/.local/state/harness-check-shadow/` voids the run and
+  fails the gate. Before and after 7a's deploy, the live settings of every
+  CLI, every plugin's `hooks.json`, the installed hook scripts,
+  `~/.local/bin` and `~/.claude/hooks` are byte-identical. The record's
+  fields are checked against the list in 7.0 on every line. The live-guard
+  probe of 7.0 stayed under 1 s for the whole run.
+- **G12, the entry prototype (7b slice).** Built and run before the 7b
+  design: on bash 3.2 and bash 5, under Claude, Codex, agy and Grok, the
+  binary hung, `SIGSTOP`ped, killed, absent, truncated, padded or silent
+  all deny within the CLI's timeout as one total deadline; the entry runs
+  from a path that survives a Codex plugin cache cleanup and a Claude
+  settings sync; the failure deny shape is a deny on every CLI that can
+  meet it.
+- **G13, the log-directory variable.** With `HARNESS_HOOK_LOG_DIR` unset,
+  `lib.sh` creates and writes exactly today's path, and the guard test set
+  gives byte-identical decisions and log lines before and after the change;
+  with it set, nothing is written under `~/.claude/state/hook_logs`. Its
+  pull request has its own codex review.
 
 #### 7.12 Acceptance tests
 
 Run in scratch `HOME` and temporary directories, never against live
-settings. G1–G12 pass, and (7a and 7b run T1, T2, T8, T19 and T20 for the
-guard entry on Claude and Codex):
+settings. G1–G13 pass, and (7a runs T1, T8 and T19 for the ported guard;
+the others belong to later slices):
 
 - **T1, the held condition.** G5 for every check of every entry, on Claude,
   Codex, Kimi, Grok and agy (7b: Claude and Codex).
@@ -1077,12 +1041,10 @@ guard entry on Claude and Codex):
 - **T8.** Measurement: process IDs, wall time and summed RSS per Bash call,
   old and new run alternately on chichibu (stage 0 procedure).
 
-- **T19 (7a).** G11, and the shadow over at least 2,000 real chichibu
-  calls reports zero decision mismatches before 7b starts.
-- **T20 (7b).** With the binary missing, killed, hung or answering without
-  the completion line, every deny sample of today's guard test set is
-  denied on Claude and Codex, and `bash_command_guard.sh` itself is
-  byte-identical to before.
+- **T19 (7a exit).** G11 and G13 pass, and the shadow report shows every
+  deny rule and scanner path exercised at least 20 times with zero
+  mismatches, with the count per rule and source (real, corpus, synthetic).
+- **T20 (7b slice).** Defined with the 7b design, after G12.
 
 Whether every CLI has the same protections today (the former T19–T21) is
 tracked in #489, outside this stage's acceptance.
@@ -1122,17 +1084,18 @@ the fabricated user turn guard twice, each with its prefix and body, plus
 the `git` calls the ported checks keep. The target set in section 1 is
 written against measured figures once stage 0 has them.
 
-7b's saving is the guard's chain (prefix, dispatcher, `lib.sh`, one `grep`
-pipeline per `guard_match`, up to four `python3` starts) replaced by one
-shell and the binary's two processes. 7a measures it; 7b does not start if
-the "enough" rule of 7.2 fails.
+7b's saving would be the guard's chain (prefix, dispatcher, `lib.sh`, one
+`grep` pipeline per `guard_match`, up to four `python3` starts) replaced by
+the entry and the binary's two processes. 7a measures the binary's side;
+the 7b slice is not opened if the "enough" rule of 7.2 fails.
 
 **Rollback.**
 
-- 7a: nothing live to roll back; stop the shadow runner.
-- 7b: revert the pull request that changed `hooks.json` and redeploy
-  Claude and Codex; the guard's registration returns to the full script,
-  which never stopped carrying every rule. Kimi, Grok and agy need nothing.
+- 7a: stop the shadow runner and delete its state directory. The
+  `HARNESS_HOOK_LOG_DIR` change is reverted alone if needed; unset, it is
+  today's behaviour.
+- 7b: defined in its slice; the full script never stops carrying every
+  rule, so a revert of the wiring restores today's guard.
 - Runtime, no deploy: write `isolate` to the mode file (each check in its own
   process) or create the latch (option B off).
 - One check: its pull request is reverted alone (one check per pull
@@ -1145,14 +1108,15 @@ with no check moved; then the prototype; then ports one per pull request,
 the bash guard first. Stage 3 stays live until the guard's port deploys, and
 its old-versus-new comparison is reused by G4.
 
-**Stages after 7b** (each designed and reviewed before it is built; until
+**Slices after 7a** (each designed and reviewed before it is built; until
 it ships, today's script keeps protecting what it covers):
 
-| Stage | Content | Protected until then by |
+| Slice | Content | Protected until then by |
 |---|---|---|
+| 7b | Claude and Codex switched to one registration for the guard; entry prototype (G12) first | today's guard, unchanged |
 | 7c | `branch_policy_guard.sh`, then the other PreToolUse/PostToolUse candidates, one per pull request | their own registrations, unchanged |
 | 7d | Kimi and Grok wiring (generated entries, installers, overlay) | today's installers and scripts, unchanged |
-| 7e | agy wiring (binary in the plugin `bin/`, converted entries) | the 7b entry's binary-absent fallback to today's guard |
+| 7e | agy wiring (binary in the plugin `bin/`, converted entries) | today's converted manifest |
 | — | option B | built only if the measurement of 7.2 says so |
 
 **Relation to stages 2, 6 and #118.** Stage 2's deletions stand; a ported

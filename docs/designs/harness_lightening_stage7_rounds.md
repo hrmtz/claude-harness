@@ -184,3 +184,17 @@ altitude checkpoint applies.
 | F | G10 does not watch `guard_heredocs.py`, which every scanner imports | x3-13 |
 
 Causes C, D and E concern 7b only. 7a's problems are A and B.
+
+## Revision 5 — slice 7a only (decision of 2026-12-23, `req-a555705a`)
+
+cinder-wren approved option 1: PR #480 narrows to 7a; 7b becomes its own
+slice whose entry mechanics are settled by an executable prototype (G12)
+first. One more round is approved as a requirement revision, within the
+global cap of 16 launches (round 4 uses 13–16).
+
+| Round-3 cause | Change in revision 5 |
+|---|---|
+| A 7a not live-free | `HARNESS_HOOK_LOG_DIR` in `lib.sh`, unset = today, `HOME` unchanged, own PR with codex review and G13; runner under `nice -n 19`, `ionice -c 3`, at most 5 calls/s, stops at load > 20 or when a live-guard probe exceeds 1 s; record moved to `~/.local/state/harness-check-shadow/` and stripped of session and tool-use IDs; every run traced for writes (G11) |
+| B shadow inputs | input rebuild contract per CLI with its own test, Codex calls marked rebuilt; "2,000 calls" replaced by at least 20 exercising inputs per deny rule and scanner path, filled from G4 corpora, `fp_corpus` and real-shape synthetic inputs; a host difference is filed, never accepted as looser |
+| C, D, E 7b entry mechanics | out of this slice; listed in 7.4 for the 7b slice and gated by the G12 prototype |
+| F `guard_heredocs.py` | ported with the scanners; G10 watches it |
