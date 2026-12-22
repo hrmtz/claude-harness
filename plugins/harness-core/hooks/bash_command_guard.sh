@@ -1506,11 +1506,16 @@ _META_RAW_SHAPE='^([^[:cntrl:](){}]|'$'\t'')*$'
 if guard_match "$DEOBF" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)' \
    && ! guard_match "$DEOBF" '[|;&`]|\$\(|-exec' \
    && ! guard_match "$CMD" '[|;&`]|\$\(|-exec' \
-   && [[ "$CMD" =~ $_META_RAW_SHAPE ]]; then
+   && [[ "$CMD" =~ $_META_RAW_SHAPE ]] \
+   && guard_match "$CMD" '^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:,@%+-]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)'; then
+    # the raw command must start with the verb too: DEOBF drops quotes, so
+    # `X="a ls" cat f` reads as `X=a ls cat f` there.
     META_ALLOW=1
 fi
 # find: every option must be a metadata predicate (-files0-from, -fprint, -ok … read or write).
+# `\` and `$` can spell an option the token check cannot see (`\-ex\ec`, `$'\x2dexec'`).
 if [ "$META_ALLOW" -eq 1 ] && guard_match "$DEOBF" '(^|[[:space:]])find([[:space:]]|$)'; then
+    [[ "$CMD" == *[\\\$]* ]] && META_ALLOW=0
     read -ra _meta_toks <<< "$DEOBF"
     for _tok in "${_meta_toks[@]}"; do
         case "$_tok" in

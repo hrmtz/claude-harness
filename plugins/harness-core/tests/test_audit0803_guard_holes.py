@@ -336,6 +336,12 @@ class MultiLineAllow(unittest.TestCase):
             f"find . -name {CRED_NAME} -execdir cat {{}} +",
             f"find -files0-from {CRED_NAME}",
             f"find . -name {CRED_NAME} -ok cat {{}} ;",
+            f"find . -name {CRED_NAME} \\-ex\\ec cat $'\\x7b\\x7d' +",
+            f"find . -name {CRED_NAME} $'\\x2dex\\x65c' cat $'\\x7b\\x7d' +",
+            f"find \\-files0-from {CRED_NAME}",
+            f'X="a ls" cat {CRED_NAME}',
+            f"X=a\\ ls cat {CRED_NAME}",
+            f"${{PAGER:-ls}} {CRED_NAME}",
         ):
             with self.subTest(command=command):
                 self.assertEqual(bash(command), "deny")
@@ -350,6 +356,9 @@ class MultiLineAllow(unittest.TestCase):
             f"ls\t{CRED_NAME}",
             f"find . -name {CRED_NAME} -type f",
             f"find . -maxdepth 2 -name {CRED_NAME} -mtime -7 -print",
+            f"LC_ALL=C ls {CRED_NAME}",
+            f"env LC_ALL=C ls {CRED_NAME}",
+            f'test -f "$HOME/{CRED_NAME}"',
             f"echo 読み込み {CRED_NAME}",
             # ordinary multi-line commands with no credential reference
             "cd /tmp\nls",
@@ -399,6 +408,8 @@ class SymlinkAlias(unittest.TestCase):
         # process substitution runs a reader inside an allowed verb
         self.assertEqual(bash(f"ls <(cat {self.alias} >/dev/stderr)"), "deny")
         self.assertEqual(bash(f"echo x >(cat {self.alias} >/dev/stderr)"), "deny")
+        # the verb is read from the raw command, not the quote-stripped one
+        self.assertEqual(bash(f'X="a ls" cat {self.alias}'), "deny")
 
     def test_bash_through_symlink_is_denied(self):
         self.assertEqual(bash(f"cat {self.alias}"), "deny")
