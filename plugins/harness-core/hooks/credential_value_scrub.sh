@@ -185,7 +185,7 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
         # runs the follow-up with the outcome. Earlier echoes are redacted right now.
         run_detached python3 -I "$SCRUBBER" --deferred "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" \
             || SCRUB_STATE=failed
-        python3 -I "$SCRUBBER" "$JSONL" "${SCRUB_RULES[@]}" 2>/dev/null
+        python3 -I "$SCRUBBER" --now "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" 2>/dev/null
     else
         python3 -I "$SCRUBBER" ${TOOL_ID:+--result "$TOOL_ID"} "$JSONL" "${SCRUB_RULES[@]}" \
             || SCRUB_STATE=failed

@@ -148,8 +148,12 @@ def filter_rows(data, program, count):
     return rows
 
 
-def rewrite(path, normal, compact):
-    """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed."""
+def rewrite(path, normal, compact, complete_only=False):
+    """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
+
+    With complete_only, leave an unterminated last row alone: redacting the first
+    half of a value would hide the second half from every later pass.
+    """
     changed = 0
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
         fd = stream.fileno()
@@ -173,7 +177,7 @@ def rewrite(path, normal, compact):
                 if before == after:
                     continue
                 # Do not redact just the prefix of a value that grew while sed read it.
-                if index == len(rows) - 1 and os.fstat(fd).st_size > end:
+                if index == len(rows) - 1 and (complete_only or os.fstat(fd).st_size > end):
                     break
                 # Some short DSNs are smaller than the normal two-marker replacement.
                 if len(after) > len(before):
@@ -205,17 +209,17 @@ def rewrite(path, normal, compact):
     return changed
 
 
-def sed_rewrite(path, rules):
+def sed_rewrite(path, rules, complete_only=True):
     normal, compact = (";".join(rules[i::2]) for i in (0, 1))
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
-                   lambda data, count: filter_rows(data, compact, count))
+                   lambda data, count: filter_rows(data, compact, count), complete_only)
 
 
 def main(argv):
     mode = call_id = None
     if argv[0] == "--report":
         return int(report_failures(argv[1]))
-    if argv[0] in ("--pending", "--result", "--deferred"):
+    if argv[0] in ("--pending", "--now", "--result", "--deferred"):
         mode, call_id, *argv = argv
     path, *rules = argv
     if mode == "--pending":
@@ -225,12 +229,14 @@ def main(argv):
         return PENDING
     confirmed, error = False, "no confirmed redactions"
     try:
-        if mode:
+        if mode == "--now":
+            confirmed = sed_rewrite(path, rules) > 0
+        elif mode:
             find = wait_for_result if mode == "--deferred" else lambda *a: find_result(*a)[0]
             confirmed = redact_result(path, call_id, "value", find(path, call_id),
                                       lambda: sed_rewrite(path, rules))
         else:
-            confirmed = sed_rewrite(path, rules) > 0
+            confirmed = sed_rewrite(path, rules, complete_only=False) > 0
     except Exception as failure:
         error = type(failure).__name__
     if mode == "--deferred":

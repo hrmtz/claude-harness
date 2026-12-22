@@ -110,6 +110,23 @@ class DeferredScrubTest(unittest.TestCase):
                 self.assertIn("sanitized", self.hook(name))
                 self.assertNotIn(VALUE, self.path.read_text())
 
+    def test_half_written_result_is_left_for_the_deferred_pass(self):
+        row = json.dumps({"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": CALL, "output": TEXT}}) + "\n"
+        cut = row.index(VALUE) + 18
+        for name in BOTH:
+            with self.subTest(name=name):
+                (self.state / "incidents.log").unlink(missing_ok=True)
+                self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + row[:cut])
+                with self.path.open("a") as writer:
+                    self.assertIn("background pass", self.hook(name))
+                    self.assertTrue(self.path.read_text().endswith(row[:cut]))
+                    writer.write(row[cut:])
+                self.assertIn("transcript_sanitized=yes", self.incidents())
+                echo, result = map(json.loads, self.path.read_text().splitlines())
+                clean = TEXT.replace(VALUE, "<REDACTED>")
+                self.assertEqual((echo["echo"], result["payload"]["output"]), (clean, clean))
+
     def fail_deferred_pass(self):
         use, result = rows(text="the value was stored elsewhere")
         self.path.write_text(use)
@@ -210,10 +227,19 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertEqual([json.loads(row) for row in self.path.read_bytes().splitlines()],
                          [{"n": int(digits), "s": "<REDACTED>"}, {"s": "<REDACTED>"}])
         # Keys keep their name, so two of them cannot collapse into one.
-        self.path.write_bytes(b'{"' + digits + b'":1,"<REDACTED>":2}\n')
-        with self.assertRaises(ValueError):
-            cs.redact_jsonl(self.path, [digits])
-        self.assertEqual(json.loads(self.path.read_bytes()), {digits.decode(): 1, "<REDACTED>": 2})
+        for key in (digits, b"\\u0031" + digits[1:]):
+            self.path.write_bytes(b'{"' + key + b'":1,"<REDACTED>":2}\n')
+            with self.assertRaises(ValueError):
+                cs.redact_jsonl(self.path, [digits])
+            self.assertEqual(json.loads(self.path.read_bytes()),
+                             {digits.decode(): 1, "<REDACTED>": 2})
+
+    def test_hash_rewrite_takes_the_longest_literal_first(self):
+        short = b"q7Z" * 5
+        self.path.write_bytes(b'{"a":"' + short + b'-suffix","b":"' + short + b'"}\n')
+        self.assertEqual(cs.redact_jsonl(self.path, [short, short + b"-suffix"]), 1)
+        self.assertEqual(json.loads(self.path.read_bytes()),
+                         {"a": "<REDACTED>", "b": "<REDACTED>"})
 
     def test_hash_rewrite_decodes_every_escape_spelling(self):
         literal = b"FiX7&/a+ZQ" * 3

@@ -456,6 +456,8 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
     """
     if not literals:
         return 0
+    # Longest first: a literal inside another must not split the longer one.
+    literals = sorted(literals, key=len, reverse=True)
     marker = GENERIC_REDACT_MARKER.encode()
     skipped = False
 
@@ -468,14 +470,18 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
         return data
 
     def redact_token(match: re.Match[bytes]) -> bytes:
-        token = match[1]
-        if token is None or not (b"\\" in token or has_literal(token)):
-            return match[0]  # an object key, or nothing to decode
+        nonlocal skipped
+        token = match[0]
+        if not (b"\\" in token or has_literal(token)):
+            return token
         try:
             value = json.loads(token)
         except ValueError:  # raw bytes that are not UTF-8
             return replace(token)
         clean, count = redact_string(value, literals)
+        if match[1] is None:  # an object key keeps its name
+            skipped |= bool(count)
+            return token
         if not count:
             return token
         # Lone surrogates have no UTF-8 form; backslashreplace spells the same
@@ -497,7 +503,7 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes]) -> int:
             skipped |= has_literal(rows[index])
         return rows
 
-    changed = credential_value_scrub.rewrite(transcript_path, redact, redact)
+    changed = credential_value_scrub.rewrite(transcript_path, redact, redact, complete_only=True)
     if skipped:
         raise ValueError("a literal remains in a key or a number")
     return changed
