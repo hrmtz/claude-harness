@@ -42,6 +42,10 @@ UNQUOTED_EXPANSION = re.compile(r"""[$]['"]|[*?]|\[(?=[^\s\[();<>|&])""")
 HEREDOC_STDIN = re.compile(r" \x00stdin(\d+)\x00 ")
 CONTROL_TOKENS = {";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "(", ")"}
 RESERVED_PREFIXES = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
+FILE_ACTIONS = {
+    "find": {"-exec", "-execdir", "-ok", "-okdir"},
+    "fd": {"-x", "--exec", "-X", "--exec-batch"},
+}
 RUNNER_VALUE_OPTIONS = {
     "arch": {"-arch", "-d", "-e"},
     "caffeinate": {"-t", "-w"},
@@ -55,7 +59,7 @@ RUNNER_VALUE_OPTIONS = {
 }
 WRAPPERS = {
     "builtin", "command", "env", "exec", "flock", "nice", "nohup", "setsid", "stdbuf",
-    "sudo", "time", "timeout", "xargs", "find", *RUNNER_VALUE_OPTIONS,
+    "sudo", "time", "timeout", "xargs", *RUNNER_VALUE_OPTIONS,
 }
 SHELLS = {"ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "posh", "sh", "tcsh", "yash", "zsh"}
 SCRIPT_READERS = SHELLS | {"source", "."}
@@ -352,6 +356,30 @@ def _producer_words(words: list[str]) -> list[str]:
 
 
 def _split_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
+    if FILE_ACTIONS.keys().isdisjoint(map(os.path.basename, tokens)):
+        yield from _shell_segments(tokens)
+        return
+    # shlex removes the escapes on find's parentheses and semicolons. Keep
+    # checking its expression across those boundaries and inspect every action.
+    actions = None
+    for segment, pipe in _shell_segments(tokens):
+        yield segment, pipe
+        if not segment[0].startswith("-") and segment[0] != "!":
+            args = _unwrap(segment, exec_name=True)
+            actions = FILE_ACTIONS.get(os.path.basename(args[0])) if args else None
+        if not actions:
+            continue
+        # Each action receives filenames like an xargs command. Reuse that
+        # classification on its argv, including any wrapped executable.
+        start = None
+        for index, word in enumerate([*segment, "+"]):
+            if word in actions or word == "+":
+                if start is not None:
+                    yield ["xargs", "--", *segment[start:index]], pipe
+                start = index + 1 if word in actions else None
+
+
+def _shell_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
     current: list[str] = []
     pipe = None
     skip_redirect_target = False
@@ -456,11 +484,6 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                     index += 2
                 else:
                     index += 1
-        elif base == "find":
-            while index < len(tokens) and tokens[index] not in {"-exec", "-execdir", "-ok", "-okdir"}:
-                index += 1
-            index += 1
-            supplied_args = True
         elif base in RUNNER_VALUE_OPTIONS:
             while index < len(tokens) and tokens[index].startswith("-"):
                 option = tokens[index]
@@ -477,7 +500,7 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                 char.isspace() for char in tokens[index]
             ):
                 # These runners accept a shell command as a single argument.
-                return ["eval", *tokens[index:]]
+                return ["parallel" if base == "parallel" else "eval", *tokens[index:]]
         elif base == "xargs":
             supplied_args = True
             value_options = {
@@ -603,6 +626,12 @@ def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
     if not args:
         return False
     executable = os.path.basename(args[0])
+    if executable == "parallel":
+        # Check the template with the same argument-supply rule as xargs,
+        # including wrappers. Keep the original shell-string scan as well.
+        if len(args) > 1 and command_is_target("xargs -- " + args[1], depth + 1, deadline):
+            return True
+        executable = "eval"
     if executable in {"eval", "source", "."}:
         # A substitution can read code or a script path from stdin. shlex splits
         # an unquoted $(...) at the opening parenthesis, leaving the dollar here.
