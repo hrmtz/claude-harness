@@ -30,6 +30,47 @@ if [[ "$OSTYPE" == darwin* ]]; then
   done
 fi
 echo "Host 1: $OSTYPE / $BASH_VERSION / $("$mux" -V)"
+# Exercise the Darwin proof on Linux CI too, with a fixed process tree.
+python3 -IB - "$bin/../lib/darwin_process.py" <<'PY'
+import importlib.util
+import os
+import sys
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("darwin_process", sys.argv[1])
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
+os.environ.update(TMUX="/private/fixture,20,0", TMUX_PANE="%4")
+host.process_parent = {40: (30, False), 30: (20, False), 20: (1, True)}.__getitem__
+os.getsid = lambda pid: pid
+
+
+def check(expected, *listings):
+    with patch.object(host.subprocess, "check_output", side_effect=listings) as listing:
+        try:
+            actual = host.prove_pane(40)
+        except ValueError:
+            actual = None
+        assert actual == expected, (expected, actual)
+        assert listing.call_count == len(listings), listing.call_count
+
+
+valid, other = "20 %4 30 0\n", "20 %5 31 0\n"
+caller = ("%4", 1, 30)
+check(caller, valid)
+check(caller, "20 \n", valid)
+check(caller, *([valid + "20 \n"] * 3))
+check(None, *([other + "20 %4\n"] * 3))
+check(None, *([valid + "20 %4\n"] * 3))
+check(None, *([valid + "20 %5 30\n"] * 3))
+check(None, valid + "20 \n", other)
+check(None, other)
+check(None, "21 %5 31 0\n" + valid)
+check(None, "20 broken 31 0\n" + valid)
+os.environ["TMUX_PANE"] = "%5"
+check(None, valid + other)
+print("PASS 11/11 Darwin pane proof, bounded retries, snapshot isolation and refusals")
+PY
 cat >"$home/tools/formation-qwen" <<'SH'
 #!/bin/bash
 set -eu
