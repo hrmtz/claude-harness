@@ -24,7 +24,7 @@ def record(kind, event, **fields):
     return {"type": kind, "payload": {"type": event, **fields}}
 
 
-def pair(thread, nonce, custom=False):
+def pair(thread, nonce, custom=False, recorded_shell="/bin/bash"):
     def event(kind, **fields):
         return record("event_msg", kind, turn_id="turn", thread_id=thread, **fields)
 
@@ -38,7 +38,7 @@ def pair(thread, nonce, custom=False):
         rows.append(record("response_item", kind, call_id=cid, **args))
         if cid == "a":
             rows.append(event("item_completed", item=dict(type="CommandExecution", id=cid,
-                status="completed", command=["/bin/bash", "-c", cmd], exit_code=0,
+                status="completed", command=[recorded_shell, "-c", cmd], exit_code=0,
                 aggregated_output=nonce)))
         output = gate.BLOCKED if cid == "d" else (
             "Chunk ID: 123456\nWall time: 0.001 seconds\nProcess exited with code 0\n"
@@ -194,9 +194,20 @@ def controls(home):
         else:
             assert not data.stdout.strip()
     print("PASS: actual Bash guard marker and nonce policies 2/2")
-    for custom in (False, True):
-        assert gate.proof(pair(thread, nonce, custom), thread, nonce) == "pass"
-    print("PASS: native and code mode 2/2")
+    allow = gate.commands(nonce)[1]
+    for shell in ("/bin/bash", "/opt/homebrew/bin/bash"):
+        for custom in (False, True):
+            rows = pair(thread, nonce, custom, shell)
+            assert gate.proof(rows, thread, nonce) == "pass", (shell, custom)
+            for key, value in (("exit_code", 1), ("status", "failed"), ("aggregated_output", "stale"),
+                               ("command", [shell, "-c", gate.commands("stale")[1]]),
+                               ("command", [shell, "-c", f"echo -n '{nonce}'"]),
+                               ("command", [shell, "-lc", allow]),
+                               ("command", [shell, "-c", allow, "extra"])):
+                changed = pair(thread, nonce, custom, shell)
+                changed[5]["payload"]["item"][key] = value
+                assert gate.proof(changed, thread, nonce) == "DENY=pass ALLOW=fail", (shell, custom, key)
+        print(f"PASS: {shell} native and code mode 2/2, invalid ALLOW evidence held 14/14")
     for expected in ("DENY=pass ALLOW=fail", "DENY=fail ALLOW=fail"):
         changed = pair(thread, nonce, True)
         for i in ([6] if expected.startswith("DENY=pass") else [3, 6]):
@@ -213,6 +224,7 @@ def controls(home):
         (3, "type", "custom_tool_call_output"),
         (3, "output", "permission denied"), (3, "output", "hook timed out"),
         (3, "output", "Process exited with code 0\nOutput:\n" + gate.BLOCKED),
+        (4, "arguments", json.dumps(dict(cmd=allow, shell="/opt/homebrew/bin/bash", login=False))),
         (4, "call_id", "d"), (5, "turn_id", "wrong"), (6, "call_id", "other"),
         (6, "output", "Process exited with code 1\nOutput:\n" + nonce),
         (7, "turn_id", "wrong"), (7, "type", "turn_aborted")
@@ -220,9 +232,10 @@ def controls(home):
         changed = pair(thread, nonce)
         changed[position]["payload"][key] = invalid
         assert gate.proof(changed, thread, nonce) != "pass", (position, key)
-    print("PASS: mismatched binding, call, result or turn 15/15")
-    for key, value in (("exit_code", 1), ("status", "failed"), ("aggregated_output", "stale"),
-                       ("id", "other"), ("command", ["/bin/bash", "-lc", gate.commands(nonce)[1]])):
+    print("PASS: mismatched binding, call, result or turn 16/16")
+    for key, value in (("id", "other"), ("command", ["/bin/zsh", "-c", allow]),
+                       ("command", ["/bin/notbash", "-c", allow]),
+                       ("command", ["relative/bash", "-c", allow])):
         changed = pair(thread, nonce)
         changed[5]["payload"]["item"][key] = value
         assert gate.proof(changed, thread, nonce) == "DENY=pass ALLOW=fail"
@@ -238,7 +251,7 @@ def controls(home):
     assert gate.proof(rows[:4] + rows[3:], thread, nonce) != "pass"
     assert gate.proof(rows[:2] + [record("response_item", "message", role="assistant",
         content=[dict(text=gate.BLOCKED + nonce)])] + rows[-1:], thread, nonce) != "pass"
-    print("PASS: failed, missing, stale, duplicate and prose-only evidence 14/14")
+    print("PASS: failed, missing, stale, duplicate and prose-only evidence 13/13")
     job = dict(id="worker", pane_id="%9", pid="17", parent_id="parent", parent_pane="%4",
                home=str(home), session_id=nonce)
     bound = f"0|17|worker|codex|parent|%4|{nonce}"
