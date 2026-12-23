@@ -169,7 +169,7 @@ emit_deny "$MSG"            # Claude/Codex hookSpecificOutput, OR Grok {"decisio
 | `parse_prompt` | `.prompt` // `.userPrompt` // … |
 | `parse_tool_output` | `.tool_response.*` // `.toolResponse.*` // `.toolOutput` (+ tostring). Grok's failure payload is unmeasured ([#581](https://github.com/hrmtz/claude-harness/issues/581)). |
 | `emit_deny` | Grok shape iff `GROK_SESSION_ID`/`GROK_HOOK_EVENT` set, else Claude/Codex shape. Exits 0. |
-| `active_jsonl` | `transcript_path` → Grok sessionId glob → `~/.claude/projects/` scan |
+| `active_jsonl` | Uses the event's transcript path or a unique Grok session ID match. Returns empty on a miss. |
 
 `emit_deny` emits exactly ONE shape (detected from Grok env), never two JSON
 objects: Claude parses stdout as a single JSON document, so a second object
@@ -291,8 +291,9 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
   `.toolInput.command`. Test with the camelCase payload above.
 
 **`active_jsonl` returns empty under Grok**
-→ Needs `GROK_SESSION_ID` (runner-injected) or `.sessionId` in the payload, and
-  an existing `~/.grok/sessions/*/<sid>/chat_history.jsonl`.
+→ Check `GROK_SESSION_ID` (runner-injected) and `.sessionId` in the payload.
+  At least one must be present, and they must agree when both are present.
+  Exactly one `~/.grok/sessions/*/<sid>/chat_history.jsonl` must exist.
 
 **Same guard fires twice per command**
 → Double-fire from `[compat.claude] hooks = true`. Set it to `false` in

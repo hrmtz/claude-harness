@@ -167,6 +167,58 @@ class DeferredScrubTest(unittest.TestCase):
                                            error=error, tool_input={"command": TEXT}), "")
                 self.assertEqual(self.path.read_text(), before)
 
+    def test_failure_shares_registry_warning_with_success(self):
+        self.path.touch()
+        (self.state / "salt.bin").unlink()
+        message = self.hook("credential_scrub.sh", hook_event_name="PostToolUseFailure",
+                            error="ordinary failure")
+        reply = json.loads(message)["hookSpecificOutput"]
+        self.assertEqual(reply["hookEventName"], "PostToolUseFailure")
+        self.assertIn("no salt", reply["additionalContext"])
+        (self.state / "salt.bin").write_bytes(os.urandom(32))
+        (self.state / "manifest/test.scrub.json").unlink()
+        self.assertEqual(self.hook("credential_scrub.sh"), "")
+        log = (self.state.parent / "hook_logs/hooks.log").read_text()
+        self.assertIn("no salt", log)
+        self.assertIn("no manifests", log)
+
+    def test_subagent_cannot_consume_the_main_registry_warning(self):
+        self.path.touch()
+        (self.state / "salt.bin").unlink()
+        for fields in ({"agent_id": "agent-a"}, {}, {"agent_id": "agent-b"}):
+            with self.subTest(**fields):
+                self.assertIn("no salt", self.hook("credential_scrub.sh", **fields))
+                self.assertEqual(self.hook("credential_scrub.sh", **fields), "")
+        self.assertEqual(self.incidents(expected=3).count("no salt"), 3)
+        self.assertEqual((self.state.parent / "hook_logs/hooks.log").read_text().count("no salt"), 6)
+
+    def test_deferred_registry_loss_still_redacts_known_match(self):
+        (self.state / "salt.bin").unlink()
+        self.path.write_text("".join(rows()))
+        job = dict(transcript=str(self.path), call_id=CALL, session_id="s",
+                   literals=[VALUE], key_names=["TEST_KEY"])
+        result = subprocess.run([sys.executable, self.hooks / "credential_scrub.py", "--deferred"],
+                                input=json.dumps(job), text=True, capture_output=True, check=True,
+                                env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, timeout=10)
+        self.assertIn("no salt", result.stdout)
+        self.assertNotIn(VALUE, result.stdout + result.stderr)
+        self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("no salt", (self.state.parent / "hook_logs/hooks.log").read_text())
+        self.assertEqual(self.hook("credential_scrub.sh"), "")
+
+    def test_detached_pass_cannot_consume_the_visible_warning(self):
+        use, result = rows()
+        self.path.write_text(use)
+        self.assertIn("background pass", self.hook("credential_scrub.sh"))
+        (self.state / "salt.bin").unlink()
+        with self.path.open("a") as writer:
+            writer.write(result)
+        self.settle()
+        self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("no salt", (self.state.parent / "hook_logs/hooks.log").read_text())
+        self.assertIn("no salt", self.hook("credential_scrub.sh"))
+        self.assertEqual(self.hook("credential_scrub.sh"), "")
+
     def test_both_scrubbers_confirm_the_same_result(self):
         use, result = rows()
         self.path.write_text(use)
@@ -335,6 +387,27 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertNotIn(VALUE, self.path.read_text())
         self.assertIn("confirmed an in-place redaction", self.hook("credential_value_scrub.sh", "clean"))
         self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
+
+    def test_missing_transcript_never_scrubs_another_session(self):
+        self.path = self.home / ".claude/projects/p/a.jsonl"
+        self.path.parent.mkdir(parents=True)
+        other = self.path.with_name("b.jsonl")
+        original = "".join(rows()).encode()
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.path.unlink(missing_ok=True)
+                other.write_bytes(original)
+                reply = self.hook(name, session_id="a")
+                self.assertTrue(other.read_bytes() == original, "rewrote session B")
+                self.assertIn("scan FAILED", reply)
+                self.assertNotIn("sanitized", reply)
+
+                # The same match must be redacted once A exists, even if B is newer.
+                self.path.write_bytes(original)
+                os.utime(self.path, (1, 1))
+                self.assertIn("sanitized", self.hook(name, session_id="a"))
+                self.assertNotIn(VALUE, self.path.read_text())
+                self.assertTrue(other.read_bytes() == original, "rewrote session B")
 
     def test_subagent_transcript(self):
         self.path.write_text("{}\n")

@@ -49,6 +49,10 @@ message_usage() {
     resolve) args='<request_id> <summary>' ;;
     review-request) args='<reviewer_id> <subject>' ;;
     verdict) args='<review_id> <PASS|BLOCK> <summary>' ;;
+    reparent) printf '%s\n' 'usage: formation [--operator] reparent <old> <new> <worker_id>...' \
+      '       formation reparent --approve <old> <new> <worker_id>...' \
+      '       formation [--operator] reparent --apply|--cancel <handoff_id>'
+      return 0 ;;
     *) return 1 ;;
   esac
   printf 'usage: formation %s %s\nUse -- immediately before option-like text.\n' "$1" "$args"
@@ -85,7 +89,7 @@ registry_init() {
 
 # Remote registration validates the stores before initializing the registry.
 if [[ "${BASH_SOURCE[0]}" != "$0" ||
-      ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account &&
+      ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account && "${1:-}" != reparent &&
         ( "${1:-}" != msg || -z "${FORMATION_REMOTE_DIR:-}" ) ) ]]; then
   registry_init
 fi
@@ -145,6 +149,7 @@ registry_row_json() {
 # Call under registry.lock. Only a missing remote registry means no reservations.
 registry_check_remote_id() {
   local reserved
+  formation_route_ready "$1" || return $?
   [[ -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ]] || return 0
   if [[ ! -f "$REMOTE_REGISTRY" || ! -r "$REMOTE_REGISTRY" ]] ||
      ! reserved="$(jq -Rnr --arg id "$1" "$FORMATION_REMOTE_ROWS_JQ"' | any(.[]; .id == $id)' \
@@ -199,15 +204,16 @@ registry_add_unique() {
     echo "formation: registry row generation failed" >&2
     return 2
   fi
-  (
-    h_flock -x 202 || exit 2
-    registry_check_available "$1" "$2" || exit 2
+  # A subshell queued on the lock could append after a killed spawner's cleanup.
+  {
+    h_flock -x 202 || return 2
+    registry_check_available "$1" "$2" || return 2
     # Qwen pulls mail automatically. Don't replay a previous holder's mail.
     if [[ "${6:-}" == qwen ]]; then
-      mailbox_mark_read "$1" "" "pane-${2#%}" || exit 2
+      mailbox_mark_read "$1" "" "pane-${2#%}" || return 2
     fi
     printf '%s\n' "$row" >> "$REGISTRY"
-  ) 202>"$REGISTRY_LOCK"
+  } 202>"$REGISTRY_LOCK"
 }
 
 registry_get() {
@@ -712,6 +718,12 @@ Parent (lead) commands:
                                           (falls back to last pane line if no report yet)
   formation repair-parent <worker_id>     Repair one legacy null parent route from the
                                           verified current caller pane's locked identity
+  formation reparent [--approve] <old> <new> <worker_id>...
+                                          Move direct children, open ASKs and unread mail.
+                                          The old parent can approve for later application.
+                                          Outside tmux use --operator before reparent.
+  formation reparent --apply <handoff_id> Apply or resume a recorded handoff.
+  formation reparent --cancel <handoff_id> Revoke an unused approval.
   formation inbox                         Read unread reports addressed to self
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows
@@ -1109,6 +1121,7 @@ cmd_remote_close() {
   result="$(
     exec 202>>"$REGISTRY_LOCK" || exit 2
     h_flock -x 202 10 || exit 2
+    formation_route_ready "$1" || exit $?
     if [[ -f "$REMOTE_REGISTRY" ]] && ! row="$(remote_latest "$1")"; then
       exit 2
     fi
@@ -1663,7 +1676,7 @@ resolve_cross_cli_guard() {
 }
 
 codex_cache_preflight() {
-  local safe_launcher="${CODEX_CACHE_SAFE_BIN:-}"
+  local safe_launcher="${CODEX_CACHE_SAFE_BIN:-}" rc
   if [[ -z "$safe_launcher" ]]; then
     safe_launcher="$(command -v codex-cache-safe 2>/dev/null || true)"
   fi
@@ -1676,7 +1689,11 @@ codex_cache_preflight() {
     return 1
   }
   echo "formation: waiting for Codex plugin inventory (cache preflight)" >&2
-  CODEX_CACHE_SAFE_CHECK_ONLY=1 "$safe_launcher" || return
+  CODEX_CACHE_SAFE_CHECK_ONLY=1 "$safe_launcher" || {
+    rc=$?
+    echo "formation: Codex cache preflight failed (exit $rc). No worker started." >&2
+    return "$rc"
+  }
   CODEX_LAUNCH_BIN="$safe_launcher"
 }
 
@@ -2248,13 +2265,22 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   fi
 
   if [[ -n "$launch_channel" ]]; then
+    [[ -r "$LIB_DIR/wait_for_spawn.sh" ]] || {
+      echo "formation: missing lib/wait_for_spawn.sh, cannot start $cli" >&2
+      return 1
+    }
     # A long line can overflow the tty before zsh starts reading (#510, #550).
-    # Keep login startup, then let Bash parse its own %q words with the fresh pane id.
-    pane_id="$(tmux "${pane_args[@]}" /bin/bash -c '
-      "$1" wait-for "$2" || exit 1
-      exec "$SHELL" -lic "$3" formation "$4" "$TMUX_PANE"
-    ' _ "$(command -v tmux)" "$launch_channel" \
-      '/bin/bash -c "$1" formation "$2"; exec "$SHELL" -l' "$guard_command $launch_command")" || return
+    # Bash can ignore INT while waiting for a successful foreground command.
+    # The pane owns rollback on any spawner exit, including SIGKILL (#596).
+    if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+      trap 'exit 129' HUP
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    fi
+    local launch_home="$FORMATION_HOME"
+    [[ "$launch_home" == /* ]] || launch_home="$PWD/$launch_home"
+    pane_id="$(tmux "${pane_args[@]}" /bin/bash "$LIB_DIR/wait_for_spawn.sh" \
+      "$(command -v tmux)" "$launch_channel" "$$" "$launch_home" "$guard_command $launch_command")" || return
   fi
 
   # Set once at pane creation. Header/self-routing read the locked value so
@@ -2330,11 +2356,14 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     if [[ "$cli" == agy ]]; then
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
     fi
-    # Release only the pane whose identity and registry row are now established.
-    if ! tmux wait-for -S "$launch_channel"; then
+    # Record successful release on the server even if the waiting client wakes late.
+    if ! tmux wait-for -S "$launch_channel" \; \
+         set-option -pt "$pane_id" @formation_released_session "$spawn_id"; then
       echo "formation: could not release $cli worker '$name' in pane $pane_id" >&2
       launch_rc=1
-    elif [[ "$cli" == claude ]]; then
+    fi
+    if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then trap - HUP INT TERM; fi
+    if [[ "$launch_rc" == 0 && "$cli" == claude ]]; then
       tmux_wait_prompt "$pane_id" || true
       # Claude's textarea can swallow a single Enter.
       tmux_send_submit "$pane_id" "$seed" || {
@@ -2463,6 +2492,7 @@ cmd_msg() {
     "$SCRIPT_DIR/formation-remote.sh" msg "$worker_id" "$text"
     return $?
   fi
+  formation_route_lock || return $?
   mailbox_require_identity || return $?
   if [[ "$MAILBOX_CALLER_CONTEXT" != worker &&
         -n "${FORMATION_PARENT:-}${FORMATION_PARENT_PANE:-}${FORMATION_SESSION_ID:-}" ]]; then
@@ -2475,6 +2505,7 @@ cmd_msg() {
     return 8
   fi
   local from; from="$(self_id)"
+  formation_route_ready "$from" || return $?
   if is_credential_like "$text"; then
     refuse_credential msg "$from" "to=$worker_id"
     exit 3
@@ -3113,6 +3144,18 @@ cmd_status() {
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
 }
 
+cmd_reparent() {
+  mailbox_require_identity || return $?
+  remote_require_stores || return $?
+  local actor="$MAILBOX_CALLER_WORKER"
+  case "$MAILBOX_CALLER_CONTEXT:${MAILBOX_OPERATOR_FLAG:-}" in
+    operator:1) actor="" ;;
+    worker:|pane:) ;;
+    *) echo 'formation: reparent requires a proven locked pane or an outside --operator' >&2; return 8 ;;
+  esac
+  python3 -I "$LIB_DIR/reparent.py" "$FORMATION_HOME" "$actor" "$MAILBOX_CALLER_PANE" "$@"
+}
+
 cmd_repair_parent() {
   mailbox_require_identity || return $?
   [[ $# -eq 1 ]] || {
@@ -3705,6 +3748,21 @@ cmd_requests_compact() {
 # without spawning tmux panes).
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   cmd="${1:-help}"; shift || true
+  # A parent lookup and its delivery, or an inbox read and its cursor advance,
+  # must stay on the same side of a handoff. Never pin a lock in a follower.
+  case "$cmd:${1:-}" in
+    inbox:--follow) ;;
+    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|registry-prune:*)
+      formation_route_lock || exit $?
+      if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
+        actor="$(mailbox_require_identity && self_id)" || exit 8
+        case "$cmd" in
+          registry-prune) formation_route_ready "*" ;;
+          reap|repair-parent) formation_route_ready "$actor" "${!#}" ;;
+          *) formation_route_ready "$actor" ;;
+        esac
+      fi ;;
+  esac
   case "$cmd" in
     spawn)  cmd_spawn  "$@" ;;
     claude-account) cmd_claude_account "$@" ;;
@@ -3716,6 +3774,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     registry-check) cmd_registry_check "$@" ;;
     registry-prune) cmd_registry_prune "$@" ;;
     repair-parent) cmd_repair_parent "$@" ;;
+    reparent) cmd_reparent "$@" ;;
     inbox)  cmd_inbox  "$@" ;;
     remote-check) cmd_remote_check "$@" ;;
     reap)   cmd_reap   "$@" ;;

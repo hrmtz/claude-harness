@@ -15,6 +15,7 @@ on:
       - "scripts/ops/stage1/**"
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
+      - "plugins/harness-core/bin/harness-hook"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/lib/**"
       - "plugins/harness-formation/bin/**"
@@ -116,6 +117,7 @@ jobs:
           python3 plugins/harness-core/tests/test_credential_scrub_build.py
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
           bash plugins/harness-core/tests/test_lib_agy_compat.sh
+          bash plugins/harness-core/tests/test_lib_grok_compat.sh
           python3 plugins/harness-core/tests/test_agy_hooks.py
           python3 plugins/harness-core/tests/test_sanada_autobackup.py
           python3 plugins/harness-core/tests/test_temporal_anchor.py

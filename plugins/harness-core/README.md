@@ -22,9 +22,9 @@ After adding it to an already running server, detach and reattach once if the
 current client was created before the feature was declared. In WezTerm, the
 configured mouse modifier may still be required when opening a link.
 
-### 1. `credential_value_scrub.sh` — PostToolUse
+### 1. `credential_value_scrub.sh` — PostToolUse and PostToolUseFailure
 
-Scans output from Bash, Grep, Task, Agent, WebFetch and MCP tools. Direct Read,
+Scans output from Bash, Monitor, Grep, Task, Agent, WebFetch and MCP tools. Direct Read,
 Edit and Write stay outside this matcher because ordinary source and test
 fixtures can resemble credentials. The separate manifest scrubber still checks
 those events for known values.
@@ -73,6 +73,25 @@ CI-friendly override. Every detected leak is recorded first in the local,
 append-only `~/.claude/state/credential_scrub/incidents.log`, even when GitHub
 filing is not configured or is unavailable. Neither record includes a credential
 value.
+
+### Delayed task output in Claude Code
+
+`credential_notification_scrub.py` checks new transcript rows at `Stop` and
+`SessionEnd`. It sends Monitor events to both existing scrubbers. A cursor
+under `~/.claude/state/credential_scrub/notifications/` records the file
+identity and byte offset. Complete rows are checked immediately while a
+partial last row waits for the next pass. A missing registry warns once
+per session and logs each skipped scan. A skip alone advances the cursor.
+Matches and failed rewrites are checked again.
+
+A `Read` of `<session_id>/tasks/<task_id>.output` also runs the pattern
+scrubber with the original Read call ID. Other reads keep their existing
+manifest checks.
+
+Plaintext can remain on disk until the turn ends and the rewrite finishes.
+The model can receive the original text. The task output file is unchanged.
+An abrupt exit before either hook completes can leave transcript copies
+unredacted.
 
 ### Periodic transcript scan
 

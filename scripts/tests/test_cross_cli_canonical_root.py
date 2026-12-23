@@ -418,7 +418,6 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 "</dev/null >/dev/null 2>&1 & disown; exit 0"
             )
             session = {"hooks": [{"type": "command", "command": session_end}]}
-            settings.write_text(json.dumps({"hooks": {"SessionEnd": [session]}}))
 
             def deploy():
                 run("python3", sync, cwd=linked, env=env)
@@ -436,11 +435,14 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertNotIn("IN SYNC", result.stdout)
                     self.assertNotIn("--stale", result.stdout)
 
+            settings.write_text(json.dumps({"hooks": {}}))
+            managed_end = deploy()["SessionEnd"]
+            settings.write_text(json.dumps({"hooks": {"SessionEnd": [session]}}))
             canonical = deploy()
-            self.assertEqual(canonical["SessionEnd"], [session])
+            self.assertEqual(canonical["SessionEnd"], [*managed_end, session])
             check(0)
             changed = {"hooks": [{"type": "command", "command": session_end + " "}]}
-            settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [changed]}}))
+            settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [*managed_end, changed]}}))
             check(1, "SessionEnd")
             wrapper = root / "libexec/wrap"
             reminder = live / "hooks/admission_reminder.sh"

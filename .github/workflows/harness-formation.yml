@@ -52,6 +52,8 @@ on:
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
+      - "plugins/harness-core/hooks/credential_notification_scrub.py"
+      - "plugins/harness-core/tests/test_credential_notification_scrub.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -69,6 +71,7 @@ on:
       - "plugins/harness-core/hooks/context_lifecycle.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_advisor.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
+      - "plugins/harness-core/hooks/hook_compat.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_advisor.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_guard.py"
       - "plugins/harness-core/tests/test_monitor_shell_guard.py"
@@ -100,6 +103,7 @@ on:
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/bin/codex-cache-safe"
       - "plugins/harness-core/bin/install-cache-safe-entrypoints"
+      - "plugins/harness-core/lib/codex_cache_safe.py"
       - "plugins/harness-core/lib/codex_local_inventory.sh"
       - "plugins/harness-core/.codex-plugin/plugin.json"
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
@@ -196,6 +200,8 @@ on:
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
+      - "plugins/harness-core/hooks/credential_notification_scrub.py"
+      - "plugins/harness-core/tests/test_credential_notification_scrub.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -213,6 +219,7 @@ on:
       - "plugins/harness-core/hooks/context_lifecycle.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_advisor.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
+      - "plugins/harness-core/hooks/hook_compat.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_advisor.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_guard.py"
       - "plugins/harness-core/tests/test_monitor_shell_guard.py"
@@ -244,6 +251,7 @@ on:
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/bin/codex-cache-safe"
       - "plugins/harness-core/bin/install-cache-safe-entrypoints"
+      - "plugins/harness-core/lib/codex_cache_safe.py"
       - "plugins/harness-core/lib/codex_local_inventory.sh"
       - "plugins/harness-core/.codex-plugin/plugin.json"
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
@@ -406,6 +414,7 @@ jobs:
           python3 plugins/harness-core/tests/test_credential_assignments.py
           python3 -m unittest discover -s plugins/harness-core/tests -p 'test_value_scrub_*.py'
           python3 plugins/harness-core/tests/test_scrub_deferred.py
+          python3 -m pytest -q plugins/harness-core/tests/test_credential_notification_scrub.py
       - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
       - name: Test hash scrub coverage and performance on large payloads
@@ -442,6 +451,11 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
+      - name: Test interrupted local spawns and offline CLI placements (private tmux)
+        run: |
+          python3 plugins/harness-formation/tests/test_probe_spawn_claude_real.py
+          python3 -I plugins/harness-formation/tests/test_interrupted_spawn.py
+          /bin/bash plugins/harness-formation/tests/test_host_portable.sh
       - name: Test remote Kimi, Grok and agy workers (private tmux, fake SSH)
         run: |
           bash plugins/harness-formation/tests/test_remote_cli.sh
@@ -458,6 +472,10 @@ jobs:
         run: |
           bash plugins/harness-formation/tests/test_parent_route_repair.sh
           bash plugins/harness-formation/tests/test_parent_route_repair_real_tmux.sh
+      - name: Test live worker handoff (private tmux, fake SSH)
+        run: |
+          python3 plugins/harness-formation/tests/test_reparent.py
+          bash plugins/harness-formation/tests/test_reparent_remote.sh
       - name: Check documented CLI dispatch
         run: python3 plugins/harness-formation/tests/test_docs_match_dispatch.py
       - name: Test integration audit

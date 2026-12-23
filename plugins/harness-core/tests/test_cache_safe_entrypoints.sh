@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+unset CODEX_HOME CODEX_CACHE_SAFE_TIMEOUT_SECONDS ANTIGRAVITY_CONVERSATION_ID
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CORE_ROOT="$(cd "$HERE/.." && pwd)"
@@ -14,6 +15,7 @@ mkdir -p "$TEST_HOME" "$FAKE_BIN"
 printf '%s\n' \
   '#!/bin/bash' \
   'if [[ "$*" == "plugin marketplace list --json" ]]; then' \
+  '  touch "${CODEX_HOME:-$HOME/.codex}/probe" || exit 1' \
   '  jq -cn "{marketplaces:[{name:\"claude-harness\"}]}"' \
   '  exit 0' \
   'fi' \
@@ -42,6 +44,15 @@ jq -e --arg source "$CORE_ROOT" \
   "$TEST_HOME/.codex/plugins/harness-local-inventory.json" >/dev/null
 "$TEST_HOME/.local/bin/harness-hook" --identity |
   grep -Fxq 'claude-harness/harness-hook/v1'
+
+snapshot="$TEST_HOME/.codex/plugins/harness-local-inventory.json"
+ln "$snapshot" "$FIXTURE/original"
+HOME="$TEST_HOME" PATH="$TEST_HOME/.local/bin:/usr/bin:/bin" \
+  TEST_CORE_SOURCE="$CORE_ROOT" CODEX_THREAD_ID=test "$INSTALLER"
+test "$snapshot" -ef "$FIXTURE/original"
+test ! -e "$TEST_HOME/.codex/probe"
+test ! -e "$TEST_HOME/.codex/plugins/cache"
+echo "SessionStart preserves snapshot 1/1, isolated probe 1/1, no cache created 1/1"
 
 REGULAR_HOME="$FIXTURE/regular-home"
 mkdir -p "$REGULAR_HOME/.local/bin"

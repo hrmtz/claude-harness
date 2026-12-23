@@ -6,6 +6,15 @@
         "hooks": [
           {
             "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
+            "timeout": 40
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
             "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/stall_autocontinue.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/stall_autocontinue.sh",
             "timeout": 10
           }
@@ -44,6 +53,17 @@
             "type": "command",
             "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
             "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
+            "timeout": 40
           }
         ]
       }
@@ -176,6 +196,16 @@
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
+            "timeout": 10
+          }
+        ]
+      },
       {
         "matcher": "*",
         "hooks": [
