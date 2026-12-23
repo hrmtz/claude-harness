@@ -2,7 +2,8 @@
 """Offline Stage 7b. Execute from a clean, committed checkout with python3 -IB."""
 import argparse
 import collections
-from contextlib import contextmanager
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -11,14 +12,16 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import replay_checkpoint
 from evidence import CLIS, ID, Invalid, count, counters, encode, parse, require, sha
 from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
-from sandbox import PROTO, REPO, Sandbox, git
+from sandbox import PROTO, REPO, Sandbox, StaticParser, git
 from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, OTHER, SOURCES, SYMLINK_SKIPPED,
                           UNMATCHED, UNOBSERVED, extract)
 
@@ -42,10 +45,14 @@ def exchange(proc, value):
     return parse(result)
 
 
+def confirmed(row, reason, old_reason):
+    return row["old"]["decision"] in ("deny", "refuse") and (reason is None or reason == old_reason)
+
+
 def confirm_block(st, row, candidate, old_reason):
     """Only the old side decides eligibility. A new-side difference must remain visible."""
     reason, paired = candidate
-    if row["old"]["decision"] not in ("deny", "refuse") or (reason is not None and reason != old_reason):
+    if not confirmed(row, reason, old_reason):
         st["replayed"] -= 1
         st["excluded"]["blocked-unresolved"] += 1
         return False
@@ -57,7 +64,105 @@ def confirm_block(st, row, candidate, old_reason):
     return True
 
 
-def replay(box, calls, stats):
+def run_shards(box, calls, pending, workers, journal, progress):
+    require(workers > 0 and calls, "worker-count")
+    workers = min(workers, len(calls))
+    proofs = replay_checkpoint.load(journal, calls)
+    lock = threading.Lock()
+    cancelled = threading.Event()
+    last = [time.monotonic()] * workers
+    totals = [0] * workers
+
+    def shard(i, proc):
+        start, stop = (len(calls) * j // workers for j in (i, i + 1))
+        controls = rules = None
+        sent = 0
+        for seq in range(start, stop):
+            if cancelled.is_set():
+                return
+            call = calls[seq]
+            spec = expectation(seq, call, *request(call))
+            cached = proofs[seq] is not None
+            if controls is None:
+                # A provisional first call can drop out. Rebind to the first retained one.
+                reply = exchange(proc, {"controls": call, "cached": cached})
+                ids = reply["rules"]
+                require(isinstance(ids, list) and ids and all(ID.fullmatch(k) for k in ids)
+                        and len(ids) == len(set(ids)) and (rules is None or rules == ids), "rules")
+                rules = ids
+                planted = dict.fromkeys(("stdout", "stderr", "exit"), list(spec[0]))
+                require(reply["controls"] == {"planted": planted, "dropped": "rejected",
+                                              "duplicated": "rejected"}, "controls")
+                with lock:
+                    print("controls OK shard", i + 1, flush=True)
+                last[i] = time.monotonic()
+            try:
+                proof = proofs[seq] if cached else exchange(proc, [seq, call])
+                row, _ = validate(spec, proof, rules)
+            except Exception:
+                if not cancelled.is_set():
+                    print("invalid comparison", call[0], sha(call[1].encode()), spec[0][2], file=sys.stderr)
+                raise
+            candidate = pending.get(call[1]) if call[0] == "codex" else None
+            keep = candidate is None or confirmed(row, candidate[0], proof[3])
+            if keep:
+                require(all(row[side]["decision"] != "timeout" for side in ("old", "new")), "worker-timeout")
+                if controls is None:
+                    controls = reply["controls"]
+            proofs[seq] = spec[0], proof
+            sent += not cached
+            with lock:
+                if journal is not None and not cached and (keep or row["match"] == "equal"):
+                    replay_checkpoint.append(journal, seq, proof)
+                if keep:
+                    count(progress, collections.Counter(), call[0], row["new"]["decision"], (), row["match"])
+                else:
+                    progress[call[0]]["excluded"] += 1
+                totals[i] += 1
+                total = sum(totals)
+                if totals[i] in (1, stop - start) or totals[i] % 500 == 0:
+                    print("shard", i + 1, "replayed", totals[i], "/", stop - start, flush=True)
+                if total in (1, len(calls)) or total % 500 == 0:
+                    print("replayed", total, "/", len(calls), flush=True)
+                last[i] = time.monotonic()
+        done = exchange(proc, None)
+        require(done == {"completed": sent, "tmp_deleted": True} and type(done["completed"]) is int
+                and done["tmp_deleted"] is True and
+                not proc.stdout.read(1) and proc.wait() == 0, "worker-exit")
+        return rules, controls
+
+    with ExitStack() as stack, ThreadPoolExecutor(max_workers=workers) as pool:
+        procs, futures = [], []
+        try:
+            for i in range(workers):
+                proc = stack.enter_context(box.worker())
+                procs.append(proc)
+                futures.append(pool.submit(shard, i, proc))
+            active = set(futures)
+            while active:
+                finished, active = wait(active, timeout=1, return_when=FIRST_EXCEPTION)
+                for future in finished:
+                    future.result()
+                # A control runs three pairs with three 10-second invocations each.
+                require(all(time.monotonic() - last[i] < 120 for i, f in enumerate(futures) if f in active),
+                        "worker-timeout")
+        except BaseException:
+            cancelled.set()
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.terminate()
+            _, stuck = wait(futures, timeout=5)
+            for proc, future in zip(procs, futures):
+                if future in stuck and proc.poll() is None:
+                    proc.kill()
+            raise
+    starts = [f.result() for f in futures]
+    rules = starts[0][0]
+    require(all(ids == rules for ids, _ in starts), "rule-drift")
+    return proofs, rules, next((control for _, control in starts if control), None)
+
+
+def replay(box, calls, stats, workers=1, journal=None, progress=None):
     expected, records = [], []
     fs = {cli: dict.fromkeys(("fs-dependent", *PROBES), 0) for cli in CLIS}
     per_cli = {cli: counters() for cli in CLIS}
@@ -66,51 +171,34 @@ def replay(box, calls, stats):
     blocked = {"codex": counters()}
     matches = {cli: collections.Counter() for cli in CLIS}
     chain = hashlib.sha256()
-    with box.worker() as proc:
-        for n, call in enumerate(calls):
-            spec = expectation(n, call, *request(call))
-            if not records:
-                # If a provisional first call is excluded, bind controls to the next one.
-                start = exchange(proc, {"controls": call})
-                rules = start["rules"]
-                require(rules and all(ID.fullmatch(k) for k in rules) and len(rules) == len(set(rules)), "rules")
-                hits = collections.Counter(dict.fromkeys(rules, 0))
-                planted = dict.fromkeys(("stdout", "stderr", "exit"), list(spec[0]))
-                require(start["controls"] == {"planted": planted, "dropped": "rejected",
-                                              "duplicated": "rejected"}, "controls")
-                print("controls OK", flush=True)
-            try:
-                proof = exchange(proc, call)
-                row, flags = validate(spec, proof, rules)
-            except Exception:
-                print("invalid comparison", *spec[0], file=sys.stderr)
-                raise
-            cli, match = row["cli"], row["match"]
-            if cli == "codex" and row["tool_use_id"] in pending:
-                candidate = pending.pop(row["tool_use_id"])
-                if not confirm_block(stats[cli], row, candidate, proof[3]):
-                    require(row["match"] == "equal", "dropped-candidate-difference")
-                    continue
-                count(blocked, collections.Counter(), cli, row["new"]["decision"], (), match)
-            expected.append(spec[0])
-            records.append(row)
-            chain.update(bytes.fromhex(proof[2]))
-            matches[cli][match] += 1
-            count(per_cli, hits, cli, row["new"]["decision"], row["rule_ids"], match)
-            count(old_per_cli, collections.Counter(), cli, row["old"]["decision"], (), match)
-            fs[cli]["fs-dependent"] += any(flags.values())
-            for k in flags:
-                fs[cli][k] += flags[k]
-            if len(records) == 1 or (n + 1) % 500 == 0:
-                print("replayed", len(records), "/", len(calls), flush=True)
-        done = exchange(proc, None)
-        require(done == {"completed": len(calls), "tmp_deleted": True} and
-                not proc.stdout.read(1) and proc.wait() == 0, "worker-exit")
+    if progress is None:
+        progress = {cli: collections.Counter() for cli in CLIS}
+    for cli, st in stats.items():
+        progress[cli].update(found=st["found"], excluded=sum(st["excluded"].values()))
+    proofs, rules, controls = run_shards(box, calls, pending, workers, journal, progress)
+    hits = collections.Counter(dict.fromkeys(rules, 0))
+    for identity, (row, flags, seal, reason) in proofs:
+        cli, match = row["cli"], row["match"]
+        if cli == "codex" and row["tool_use_id"] in pending:
+            candidate = pending.pop(row["tool_use_id"])
+            if not confirm_block(stats[cli], row, candidate, reason):
+                require(match == "equal", "dropped-candidate-difference")
+                continue
+            count(blocked, collections.Counter(), cli, row["new"]["decision"], (), match)
+        expected.append(identity)
+        records.append(row)
+        chain.update(bytes.fromhex(seal))
+        matches[cli][match] += 1
+        count(per_cli, hits, cli, row["new"]["decision"], row["rule_ids"], match)
+        count(old_per_cli, collections.Counter(), cli, row["old"]["decision"], (), match)
+        fs[cli]["fs-dependent"] += any(flags.values())
+        for k in flags:
+            fs[cli][k] += flags[k]
     require(not pending, "missing-block-candidate")
     failures = check_run(stats, expected, records)
     return records, {"per_cli": per_cli, "old_per_cli": old_per_cli, "classes": matches,
                      "rules": hits, "denominators": stats, "files": fs, "codex_blocked": blocked["codex"],
-                     "unexplained": failures, "controls": start["controls"],
+                     "unexplained": failures, "controls": controls,
                      "tmp_deleted": True, "bindings_sha256": chain.hexdigest()}
 
 
@@ -123,10 +211,18 @@ def check_tree(tree, dev):
 def frozen_tree(scratch, dev):
     require(re.fullmatch("[a-f0-9]{40}", dev) and git("resolve-dev", "rev-parse", dev + "^{commit}") == dev,
             "dev-commit")
-    # A linked PR checkout still shares its git-common-dir with the live repo.
-    # Register the frozen worktree only in a disposable local object borrower.
-    private, tree = scratch / "git", scratch / "frozen"
-    git("frozen-clone", "clone", "--bare", "--local", "--shared", "--no-tags", REPO, private)
+    # The runbook has already copied all objects into its private bare clone.
+    # A direct invocation from a development checkout needs its own copy.
+    common = Path(git("runner-common", "rev-parse", "--path-format=absolute", "--git-common-dir"))
+    private, tree = REPO.parent / "repo.git", scratch / "frozen"
+    if REPO.name != "runner" or common != private:
+        private = scratch / "repo.git"
+        git("frozen-clone", "clone", "--bare", "--no-hardlinks", "--dissociate", "--no-tags", REPO, private)
+    require(private.parent.stat().st_mode & 0o777 == 0o700 and private.parent.stat().st_uid == os.getuid()
+            and private.resolve() == private and not os.path.lexists(private / "objects/info/alternates")
+            and git("private-bare", "-C", private, "rev-parse", "--is-bare-repository") == "true"
+            and git("private-dir", "-C", private, "rev-parse", "--absolute-git-dir") == str(private),
+            "private-clone")
     git("frozen-add", "-C", private, "worktree", "add", "--detach", tree, dev)
     try:
         check_tree(tree, dev)
@@ -179,44 +275,91 @@ def save(out, records, real, gate, started):
     return manifest["pass"]
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dev", required=True, help="frozen dev commit, 40 hex digits")
-    parser.add_argument("--build", type=Path, required=True, help="build.sh output")
-    parser.add_argument("--fixture", type=Path, required=True, help="pinned synthetic #297 fixture")
-    parser.add_argument("--log-root", type=Path, default=Path.home(), help="local home layout holding session logs")
-    parser.add_argument("--out", type=Path, required=True, help="new directory outside the repository")
-    args = parser.parse_args()
-    os.umask(0o077)
-    check_checkout()
-    home = Path.home()
-    output = args.out.resolve()
-    require(args.log_root.is_absolute() and args.log_root.is_dir() and not args.log_root.is_symlink(), "log-root")
-    require(not output.is_relative_to(REPO) and not any(output.is_relative_to(root / p)
-            for root in (home.resolve(), args.log_root.resolve())
-            for p in (".claude", ".codex", ".kimi-code", ".kimi", ".grok", ".gemini", ".agy", ".local")),
-            "unsafe-output")
-    require(not git("runner-status", "status", "--porcelain", "--", PROTO), "uncommitted-runner")
-    output.mkdir(mode=0o700)
-    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+def count_only(home):
     with replay_scratch() as scratch:
-        with frozen_tree(scratch, args.dev) as tree:
+        calls, stats = extract(home, lambda items: StaticParser(scratch).static_commands(items), progress=True)
+    print("selected", len(calls))
+    print("| CLI | found | excluded | selected |")
+    print("|---|---:|---:|---:|")
+    for cli in CLIS:
+        st = stats[cli]
+        print(f"| {cli} | {st['found']} | {sum(st['excluded'].values())} | {st['replayed']} |")
+    # All other request fields are fixed by CLI or derived from the three IDs.
+    print("distinct-input", len({(cli, cwd, cmd) for cli, _, _, cwd, cmd, _ in calls}))
+    return 0
+
+
+def run(args, output, progress):
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with ExitStack() as checkpoints:
+        with replay_scratch() as scratch, frozen_tree(scratch, args.dev) as tree:
             box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
             print("snapshotting logs", flush=True)
             calls, stats = extract(args.log_root, box.static_commands, progress=True)
             fields = (CUT_EDGE, ALL_CUT, UNMATCHED, UNOBSERVED, DEFINITION, OTHER, SYMLINK_SKIPPED)
             print(*(f"{k} {sum(s[k] for s in stats.values())}" for k in fields), flush=True)
             print("selected", len(calls), flush=True)
-            records, real = replay(box, calls, stats)
+            path = args.resume or output.with_name(output.name + ".scratch")
+            journal = checkpoints.enter_context(replay_checkpoint.checkpoint(
+                path, args.resume is not None, box.baseline, stats))
+            records, real = replay(box, calls, stats, args.workers, journal, progress)
             del calls
             print("worker tmp deleted, replay complete", flush=True)
             gate = box.corpus(args.fixture)
             require(box.baseline["head"] == git("runner-head", "rev-parse", "HEAD") and
                     not git("runner-status", "status", "--porcelain", "--", PROTO), "runner-changed")
-    passed = save(output, records, real, gate, started)
+        with tempfile.TemporaryDirectory(dir=output.parent) as staged:
+            passed = save(Path(staged), records, real, gate, started)
+            os.replace(staged, output)
     print("7a", gate["totals"]["comparisons"], "byte-equal", gate["totals"]["byte_equal"],
           "7b", len(records), "unexplained", len(real["unexplained"]), "scratch deleted")
     return 0 if passed else 1
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dev", help="frozen dev commit, 40 hex digits")
+    parser.add_argument("--build", type=Path, help="build.sh output")
+    parser.add_argument("--fixture", type=Path, help="pinned synthetic #297 fixture")
+    parser.add_argument("--log-root", type=Path, default=Path.home(), help="local home layout holding session logs")
+    parser.add_argument("--out", type=Path, help="new directory outside the repository")
+    parser.add_argument("--workers", type=int, default=1, metavar="P", help="parallel containers (default 1)")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--resume", type=Path, metavar="SCRATCH", help="reuse verified checkpoints")
+    modes.add_argument("--count-only", action="store_true", help="count selected inputs without running guards")
+    args = parser.parse_args()
+    if args.workers < 1:
+        parser.error("--workers must be positive")
+    if not args.count_only and not all((args.dev, args.build, args.fixture, args.out)):
+        parser.error("replay requires --dev, --build, --fixture and --out")
+    os.umask(0o077)
+    check_checkout()
+    require(args.log_root.is_absolute() and args.log_root.is_dir() and not args.log_root.is_symlink(), "log-root")
+    require(not git("runner-status", "status", "--porcelain", "--", PROTO), "uncommitted-runner")
+    if args.count_only:
+        return count_only(args.log_root)
+    home = Path.home()
+    output = args.out.resolve()
+    require(not output.is_relative_to(REPO) and not any(output.is_relative_to(root / p)
+            for root in (home.resolve(), args.log_root.resolve())
+            for p in (".claude", ".codex", ".kimi-code", ".kimi", ".grok", ".gemini", ".agy", ".local")),
+            "unsafe-output")
+    output.mkdir(mode=0o700)
+    progress = {cli: collections.Counter() for cli in CLIS}
+    try:
+        return run(args, output, progress)
+    except InterruptedError:
+        with (output / "coverage.partial.md").open("x") as stream:
+            print("# PARTIAL offline replay (interrupted, invalid)\n", file=stream)
+            print("| CLI | found | replayed | excluded | remaining | allow | deny | refuse | differences |",
+                  file=stream)
+            print("|---|" + "---:|" * 8, file=stream)
+            for cli, counts in progress.items():
+                left = counts["found"] - counts["calls"] - counts["excluded"]
+                print(f"| {cli} | {counts['found']} | {counts['calls']} | {counts['excluded']} | {left} | "
+                      f"{counts['allow']} | {counts['deny']} | {counts['refuse']} | {counts['mismatches']} |",
+                      file=stream)
+        raise
 
 
 if __name__ == "__main__":

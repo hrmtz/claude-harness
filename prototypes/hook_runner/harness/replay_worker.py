@@ -217,20 +217,27 @@ def serve():
     pins = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
     allowed = {(v["old"][2], v["new"][2]): v["reason"] for v in pins.values()
                if v["reason"] in MATCHES[1:3]}
-    count = 0
+    count, previous, tested = 0, -1, False
     while True:
-        call = receive()
-        if call is None:
+        packet = receive()
+        if packet is None:
             break
-        if not count or isinstance(call, dict):
-            require(isinstance(call, dict) and set(call) == {"controls"}, "control-input")
-            first = call["controls"]
+        if isinstance(packet, dict):
+            require(set(packet) == {"controls", "cached"} and type(packet["cached"]) is bool, "control-input")
+            first = packet["controls"]
             send({"controls": controls(first, rules, allowed), "rules": rules})
-            call = receive()
+            tested = True
+            if packet["cached"]:
+                continue
+            seq, call = receive()
             require(call == first, "control-input")
-        send(run_pair(count, call, rules, allowed))
+        else:
+            seq, call = packet
+        require(tested and type(seq) is int and seq > previous, "control-input")
+        send(run_pair(seq, call, rules, allowed))
+        previous = seq
         count += 1
-    require(count and not ROOT.exists() and not sys.stdin.buffer.read(1), "incomplete")
+    require(tested and not ROOT.exists() and not sys.stdin.buffer.read(1), "incomplete")
     send({"completed": count, "tmp_deleted": True})
 
 

@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -17,6 +18,8 @@ import bindings
 import codex_blocks
 import ere_lines
 import faults
+import replay as runner
+import replay_checkpoint
 import sandbox
 import session_logs
 from evidence import CLIS, Invalid, check_explain, counters, decision, encode, parse, sha
@@ -95,6 +98,25 @@ class Logs(unittest.TestCase):
         info = stats["claude"]
         self.assertEqual((info["api_request_copies"], info["api_request_different"], info["api_request_cd"]),
                          (3, 3, 2))
+
+    def test_count_only_ignores_ids_but_preserves_cli_cwd_and_command(self):
+        self.write(".claude/projects/a.jsonl", claude(), claude(), dict(claude(UID + "b"), sessionId="s2"),
+                   claude(UID + "c", cwd="/other"), claude(UID + "d", command="different"))
+        self.write(".codex/sessions/rollout-1.jsonl", {"type": "session_meta", "payload": {"id": SID, "cwd": CWD}},
+                   *[{"type": "response_item", "payload": {"type": "function_call", "name": "exec_command",
+                      "arguments": {"cmd": CMD}, "call_id": "call_" + k, "turn_id": k}} for k in ("a", "b")])
+        with (mock.patch("replay.Sandbox", side_effect=AssertionError), mock.patch("replay.check_checkout"),
+              mock.patch("replay.git", return_value=""), contextlib.redirect_stdout(io.StringIO()) as printed,
+              mock.patch.object(sys, "argv", ["replay.py", "--count-only", "--log-root", str(self.home)])):
+            self.assertEqual(runner.main(), 0)
+        output = printed.getvalue()
+        self.assertIn("selected 6\n", output)
+        self.assertIn("distinct-input 4\n", output)
+        self.assertIn("| claude | 5 | 1 | 4 |", output)
+        self.assertIn("| codex | 2 | 0 | 2 |", output)
+        self.assertIn("| agy | 0 | 0 | 0 |", output)
+        for private in (CMD, UID, SID, CWD, "different"):
+            self.assertNotIn(private, output)
 
     def test_sample_compares_only_commands_for_each_tool_id(self):
         hook = parse(request(CALL)[0])
@@ -781,6 +803,167 @@ class Logs(unittest.TestCase):
         self.write(".claude/projects/a.jsonl", claude()).write_bytes(b"{")
         with self.assertRaises(Invalid):
             extract(self.home)
+
+
+class Shards(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        clis = ["claude", "claude", "codex", "codex", "codex", "codex", "kimi", "grok", "agy", "agy", "agy"]
+        self.calls = [(cli, f"call_{i}", *CALL[2:]) for i, cli in enumerate(clis)]
+        self.stats = {cli: dict(found=clis.count(cli), replayed=clis.count(cli), excluded=dict.fromkeys(EXCLUSIONS, 0))
+                      for cli in CLIS}
+        self.stats["codex"].update(blocked_recovered=0, blocked_replay_ids=[], hook_pairs=0, hook_command_equal=0,
+                                   blocked_pending={"call_2": (None, None), "call_3": (sha(b"reason"), True),
+                                                    "call_5": (None, False)})
+        self.workers = []
+        self.fault = None
+        self.barrier = None
+
+    @contextlib.contextmanager
+    def worker(self):
+        proc = mock.Mock(index=len(self.workers), seqs=[], probes=[])
+        proc.wait.return_value, proc.stdout.read.return_value = 0, b""
+        self.workers.append(proc)
+        yield proc
+
+    def proof(self, seq):
+        call = self.calls[seq]
+        spec = expectation(seq, call, *request(call))
+        old = (2, b"", b"reason\n") if seq in (3, 4, 5) else OK
+        if seq == 6 and self.fault == "timeout":
+            old = (2, b"", b"guard run timed out or its watchdog could not start")
+        new = OK if seq == 4 else old
+        return compare(*spec, old, new, ["Rule"], dict(FILES, Body=seq == 3), {}, False)
+
+    def exchange(self, proc, packet):
+        if packet is None:
+            return {"completed": len(proc.seqs), "tmp_deleted": not (proc.index == 2 and self.fault == "exit")}
+        if isinstance(packet, dict):
+            call = packet["controls"]
+            if self.barrier and not proc.probes:
+                self.barrier.wait(5)
+            proc.probes.append(call[1])
+            planted = dict.fromkeys(("stdout", "stderr", "exit"), list(expectation(0, call, *request(call))[0]))
+            if proc.index == 2 and self.fault == "controls":
+                planted.pop("exit")
+            return {"rules": ["Rule"], "controls": {"planted": planted, "dropped": "rejected",
+                                                     "duplicated": "rejected"}}
+        seq, call = packet
+        self.assertTrue(proc.probes)
+        self.assertEqual(call, self.calls[seq])
+        proc.seqs.append(seq)
+        if seq == 6 and self.fault == "worker":
+            raise Invalid("worker-failed")
+        return self.proof(seq)
+
+    def measure(self, p, journal=None):
+        self.workers.clear()
+        with (mock.patch("replay.exchange", self.exchange), contextlib.redirect_stdout(io.StringIO()) as log,
+              contextlib.redirect_stderr(io.StringIO())):
+            result = replay(self, self.calls, copy.deepcopy(self.stats), p, journal)
+        self.assertIn("replayed 11 / 11", log.getvalue())
+        self.assertNotIn("call_", log.getvalue())
+        return result
+
+    def test_contiguous_shards_are_byte_identical_across_provisional_blocks(self):
+        serial = self.measure(1)
+        self.barrier = threading.Barrier(4)
+        parallel = self.measure(4)
+        self.assertEqual(encode(serial), encode(parallel))
+        self.assertEqual([p.seqs for p in self.workers], [[0, 1], [2, 3, 4], [5, 6, 7], [8, 9, 10]])
+        self.assertTrue(all(p.probes for p in self.workers))
+        self.assertEqual(self.workers[1].probes, ["call_2", "call_3"])
+        stats = parallel[1]["denominators"]["codex"]
+        self.assertEqual(stats["blocked_replay_ids"], ["call_3", "call_5"])
+        self.assertEqual((stats["excluded"]["blocked-unresolved"], stats["hook_pairs"],
+                          stats["hook_command_equal"]), (1, 2, 1))
+        self.assertNotIn("blocked_pending", stats)
+        self.assertEqual(parallel[1]["files"]["codex"]["Body"], 1)
+
+    def test_one_failed_shard_invalidates_the_replay(self):
+        for self.fault, code in (("controls", "controls"), ("exit", "worker-exit"),
+                                 ("worker", "worker-failed"), ("timeout", "worker-timeout")):
+            with self.subTest(fault=self.fault), self.assertRaisesRegex(Invalid, "^" + code + "$"):
+                self.measure(4)
+        with self.assertRaisesRegex(Invalid, "worker-count"):
+            self.measure(0)
+
+    def test_private_runner_and_frozen_tree_survive_live_checkout_and_gc(self):
+        origin, live = self.root / "origin", self.root / "live"
+        private, work = self.root / "repo.git", self.root / "runner"
+
+        def git(root, *args):
+            return subprocess.check_output(["git", "-C", root, "-c", "user.name=Test", "-c",
+                                            "user.email=test@example.org", "-c", "commit.gpgSign=false",
+                                            *args], stderr=subprocess.PIPE, text=True).strip()
+
+        git(self.root, "init", "-b", "fixture", origin)
+        git(origin, "commit", "--allow-empty", "-m", "base")
+        git(self.root, "clone", "--no-hardlinks", origin, live)
+        git(origin, "commit", "--allow-empty", "-m", "only in origin")
+        head = git(origin, "rev-parse", "HEAD")
+        git(live, "checkout", "--detach")
+        git(live, "commit", "--allow-empty", "-m", "only in live")
+        dev = git(live, "rev-parse", "HEAD")
+        refs = git(live, "show-ref")
+        trees = git(live, "worktree", "list", "--porcelain")
+        # Exercise the actual runbook copy and missing-object fetch.
+        guide = (Path(__file__).resolve().parents[1] / "REPLAY_CHICHIBU.md").read_text()
+        prepare = guide[guide.index("upstream=$("):guide.index('test "$(readlink -f plugins/')]
+        subprocess.run(["/bin/bash", "-euc", prepare], check=True, capture_output=True, cwd=self.root,
+                       env=dict(os.environ, live=str(live), private=str(private), work=str(work), head=head, dev=dev))
+        self.assertEqual(git(live, "show-ref"), refs)
+        self.assertEqual(git(live, "worktree", "list", "--porcelain"), trees)
+        self.assertFalse((live / ".git/FETCH_HEAD").exists())
+        self.assertFalse((private / "objects/info/alternates").exists())
+        obj = Path("objects", dev[:2], dev[2:])
+        self.assertFalse((private / obj).samefile(live / ".git" / obj))
+        with (mock.patch("replay.REPO", work), mock.patch("sandbox.REPO", work),
+              runner.frozen_tree(self.root, dev) as frozen):
+            self.assertEqual(git(frozen, "rev-parse", "--path-format=absolute", "--git-common-dir"), str(private))
+            self.assertEqual(git(live, "worktree", "list", "--porcelain"), trees)
+            git(live, "checkout", "fixture")
+            git(live, "reflog", "expire", "--expire=now", "--all")
+            git(live, "gc", "--prune=now")
+            with self.assertRaises(subprocess.CalledProcessError):
+                git(live, "cat-file", "-e", dev)
+            self.assertEqual(git(work, "rev-parse", "HEAD"), head)
+            self.assertEqual(git(frozen, "rev-parse", "HEAD"), dev)
+            self.assertEqual(encode(self.measure(1)), encode(self.measure(4)))
+        self.assertFalse(frozen.exists())
+        self.assertEqual(git(live, "show-ref"), refs)
+
+    def test_resume_verifies_snapshot_dev_and_seals_and_skips_only_completed_sequences(self):
+        serial = self.measure(1)
+        path = self.root / "scratch"
+        baseline = {"dev": "a" * 40, "head": "b" * 40}
+        stats = {"snapshot": {"file": sha(b"log")}}
+        saved = [9, 3, 1, 2, 0, 6]
+        with self.assertRaises(InterruptedError), replay_checkpoint.checkpoint(path, False, baseline, stats) as stream:
+            for seq in saved:
+                replay_checkpoint.append(stream, seq, self.proof(seq))
+            raise InterruptedError
+        self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+        journal = path / "completed.jsonl"
+        raw = journal.read_bytes()
+        for private in (CMD, SID, "/checkout", "tool_use_id", "call_", "reason"):
+            self.assertNotIn(private.encode(), raw)
+        for base, snapshot in [(dict(baseline, dev="c" * 40), stats), (baseline, {"snapshot": {}})]:
+            with self.assertRaisesRegex(Invalid, "checkpoint-drift"), replay_checkpoint.checkpoint(
+                    path, True, base, snapshot):
+                self.fail("invalid checkpoint accepted")
+        for broken in (raw[:-1], raw + raw.splitlines(keepends=True)[1],
+                       raw.replace(self.proof(9)[2].encode(), b"0" * 64)):
+            journal.write_bytes(broken)
+            with self.assertRaises(Invalid), replay_checkpoint.checkpoint(path, True, baseline, stats) as stream:
+                self.measure(4, stream)
+        journal.write_bytes(raw)
+        with replay_checkpoint.checkpoint(path, True, baseline, stats) as stream:
+            self.assertEqual(encode(self.measure(4, stream)), encode(serial))
+            self.assertEqual([n for p in self.workers for n in p.seqs], [4, 5, 7, 8, 10])
+        self.assertFalse(path.exists())
 
 
 class Comparator(unittest.TestCase):
