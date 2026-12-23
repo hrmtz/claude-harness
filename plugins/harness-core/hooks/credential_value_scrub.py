@@ -324,6 +324,93 @@ def filter_rows(data, program, count):
     return rows
 
 
+def notification_parts(row):
+    # A Read result or a discussion of the markup is not a delivered event.
+    if not isinstance(row, dict):
+        return
+    kind = row.get("type")
+    if kind == "queue-operation":
+        yield row.get("content")
+    elif kind == "attachment" and isinstance(row.get("attachment"), dict):
+        yield row["attachment"].get("prompt")
+    elif isinstance(row.get("message"), dict):
+        content = row["message"].get("content")
+        if kind == "user":
+            yield content
+        elif kind == "api-request-blob" and isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    yield part.get("text")
+
+
+def notification_texts(line):
+    """Yield the delivered task notifications in one transcript row (#539)."""
+    if b"task-notification" not in line:
+        return
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return
+    for text in notification_parts(row):
+        if not isinstance(text, str):
+            continue
+        start = text.find("<task-notification>")
+        if start < 0 or (start and not text.startswith("<system-reminder>")):
+            continue
+        if "<event>" in text[start:]:
+            yield text[start:].removesuffix("</system-reminder>").strip()
+
+
+def tail_marker(path):
+    """Where the rows not yet rechecked start, once a sweep has redacted a trigger.
+
+    A sweep finds copies through the notification rows. After those are redacted,
+    a row appended later (or left unchecked by an interrupted rewrite) can only be
+    found by scanning it, so every later sweep feeds the rows after this offset to
+    both detectors and then moves it to the end it checked (#593). The marker is
+    never removed; it holds an offset, never a value.
+    """
+    digest = hashlib.sha256(os.fsencode(os.fspath(path))).hexdigest()
+    return Path.home() / f".claude/state/credential_scrub/notifications/{digest}.tail"
+
+
+def write_mark(marker, offset, info):
+    # Offset, then the size and inode it was taken from, so a damaged marker shows.
+    temporary = marker.with_name(f"{marker.name}.{os.getpid()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    with os.fdopen(os.open(temporary, flags, 0o600), "w") as file:
+        file.write(f"{offset} {info.st_size} {info.st_ino}")
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, marker)
+
+
+def marked_offset(text, info):
+    """The offset in a tail marker, or None if the marker does not fit this transcript."""
+    parts = text.split()
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return None
+    offset, size, inode = map(int, parts)
+    return offset if inode == info.st_ino and offset <= size <= info.st_size else None
+
+
+def mark_tail(path, offset, info):
+    # Never move the marker forward: only a sweep that read the rows may do that.
+    # An OSError keeps the triggers: the sweep reports a failure and retries later.
+    marker = tail_marker(path)
+    marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW), "r") as file:
+            previous = marked_offset(file.read(), info)
+        offset = min(offset, 0 if previous is None else previous)
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        offset = 0  # unreadable: the next sweep rechecks every row
+    write_mark(marker, offset, info)
+    return marker
+
+
 def is_json(row):
     try:
         json.loads(row)
@@ -339,9 +426,13 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     so tail="skip" leaves a match in an incomplete last row to a later pass, and
     tail="wait" gives that row a moment to finish, then raises.
     """
-    if tail == "redact" and NOTIFICATION_SWEEP == os.fspath(path):
+    # A sweep finds copies through the notification row, so write that row last: an
+    # interrupted rewrite then leaves the trigger for the next sweep (#593).
+    last = {} if NOTIFICATION_SWEEP == os.fspath(path) else None
+    if tail == "redact" and last is not None:
         tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
+    marker = None
     with regular_file(path, write=True) as stream:
         fd = stream.fileno()
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -386,9 +477,24 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                     after = after.rjust(len(before))
                 else:
                     after = after.ljust(len(before))
+                if last is not None and any(notification_texts(before)):
+                    last[start] = before, after
+                    continue
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
                 changed += 1
+            if last and stream.tell() >= end and not unfinished and os.fstat(fd).st_size == end:
+                # Every row is scanned. A trigger is written only while no row is
+                # unscanned, so a lost marker still leaves one to the next sweep;
+                # rows appended meanwhile are scanned below before the rest.
+                marker = marker or mark_tail(path, end, os.fstat(fd))
+                for start in list(last):
+                    if os.fstat(fd).st_size != end:
+                        break
+                    before, after = last.pop(start)
+                    if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
+                        raise OSError("cannot safely update transcript row")
+                    changed += 1
             if stream.tell() >= end and (unfinished or os.fstat(fd).st_size > end):
                 # Revisit the unfinished row as well as new rows. Coalesce bursts
                 # within 1.275s of total backoff under the 10s hook timeout.
