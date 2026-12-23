@@ -204,15 +204,16 @@ registry_add_unique() {
     echo "formation: registry row generation failed" >&2
     return 2
   fi
-  (
-    h_flock -x 202 || exit 2
-    registry_check_available "$1" "$2" || exit 2
+  # A subshell queued on the lock could append after a killed spawner's cleanup.
+  {
+    h_flock -x 202 || return 2
+    registry_check_available "$1" "$2" || return 2
     # Qwen pulls mail automatically. Don't replay a previous holder's mail.
     if [[ "${6:-}" == qwen ]]; then
-      mailbox_mark_read "$1" "" "pane-${2#%}" || exit 2
+      mailbox_mark_read "$1" "" "pane-${2#%}" || return 2
     fi
     printf '%s\n' "$row" >> "$REGISTRY"
-  ) 202>"$REGISTRY_LOCK"
+  } 202>"$REGISTRY_LOCK"
 }
 
 registry_get() {
@@ -2264,13 +2265,22 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   fi
 
   if [[ -n "$launch_channel" ]]; then
+    [[ -r "$LIB_DIR/wait_for_spawn.sh" ]] || {
+      echo "formation: missing lib/wait_for_spawn.sh, cannot start $cli" >&2
+      return 1
+    }
     # A long line can overflow the tty before zsh starts reading (#510, #550).
-    # Keep login startup, then let Bash parse its own %q words with the fresh pane id.
-    pane_id="$(tmux "${pane_args[@]}" /bin/bash -c '
-      "$1" wait-for "$2" || exit 1
-      exec "$SHELL" -lic "$3" formation "$4" "$TMUX_PANE"
-    ' _ "$(command -v tmux)" "$launch_channel" \
-      '/bin/bash -c "$1" formation "$2"; exec "$SHELL" -l' "$guard_command $launch_command")" || return
+    # Bash can ignore INT while waiting for a successful foreground command.
+    # The pane owns rollback on any spawner exit, including SIGKILL (#596).
+    if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+      trap 'exit 129' HUP
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    fi
+    local launch_home="$FORMATION_HOME"
+    [[ "$launch_home" == /* ]] || launch_home="$PWD/$launch_home"
+    pane_id="$(tmux "${pane_args[@]}" /bin/bash "$LIB_DIR/wait_for_spawn.sh" \
+      "$(command -v tmux)" "$launch_channel" "$$" "$launch_home" "$guard_command $launch_command")" || return
   fi
 
   # Set once at pane creation. Header/self-routing read the locked value so
@@ -2346,11 +2356,14 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     if [[ "$cli" == agy ]]; then
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
     fi
-    # Release only the pane whose identity and registry row are now established.
-    if ! tmux wait-for -S "$launch_channel"; then
+    # Record successful release on the server even if the waiting client wakes late.
+    if ! tmux wait-for -S "$launch_channel" \; \
+         set-option -pt "$pane_id" @formation_released_session "$spawn_id"; then
       echo "formation: could not release $cli worker '$name' in pane $pane_id" >&2
       launch_rc=1
-    elif [[ "$cli" == claude ]]; then
+    fi
+    if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then trap - HUP INT TERM; fi
+    if [[ "$launch_rc" == 0 && "$cli" == claude ]]; then
       tmux_wait_prompt "$pane_id" || true
       # Claude's textarea can swallow a single Enter.
       tmux_send_submit "$pane_id" "$seed" || {

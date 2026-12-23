@@ -451,6 +451,11 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
+      - name: Test interrupted local spawns and offline CLI placements (private tmux)
+        run: |
+          python3 plugins/harness-formation/tests/test_probe_spawn_claude_real.py
+          python3 -I plugins/harness-formation/tests/test_interrupted_spawn.py
+          /bin/bash plugins/harness-formation/tests/test_host_portable.sh
       - name: Test remote Kimi, Grok and agy workers (private tmux, fake SSH)
         run: |
           bash plugins/harness-formation/tests/test_remote_cli.sh
