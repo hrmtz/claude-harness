@@ -181,17 +181,24 @@ scanning `~/.claude/projects/` when running inside Codex.
                           "permissionDecisionReason": "reason text" } }
 ```
 
-**`ask` is not supported (#693).** Codex 0.179.0 treats a PreToolUse
+**Codex does not support `ask` (#693).** Codex 0.179.0 treats a PreToolUse
 `"permissionDecision": "ask"` as no decision and runs the tool: `codex exec`
 4/4 (approval policy `never` and `on-request`), the interactive TUI 4/4 (it shows
 "Hook failed: PreToolUse hook returned unsupported permissionDecision:ask"); no
 approval prompt appears. Until a Codex release honours `ask`, an `ask` gives no
-protection on Codex. Kimi 2.10.2 and agy 1.6.2 also run the tool on `ask`;
-Claude Code prompts and Grok refuses the call. Python guards answer through
-`hook_compat.permission`, which turns `ask` into `deny` on Codex, Kimi and agy and
-adds how to proceed: the parent agent or the owner runs the call. The output form
-follows the same host (top-level `decision` for agy and Grok, `hookSpecificOutput`
-otherwise). `hook_compat.host` decides the host in this order:
+protection on Codex. Kimi 2.10.2 and agy 1.6.2 can also run the tool on `ask`.
+Claude Code prompts for approval.
+
+[Grok 1.0.116 handles `ask` by mode](https://github.com/hrmtz/claude-harness/issues/693#issuecomment-8005793135).
+The interactive TUI shows the reason and asks for approval,
+[even with `--always-approve`](https://github.com/hrmtz/claude-harness/issues/693#issuecomment-8006093673).
+A non-interactive run cancels the call because it cannot obtain approval.
+`deny` blocks the call in both modes.
+
+Python guards use `hook_compat.permission` to turn `ask` into `deny` on Codex,
+Kimi and agy. The reason tells the parent agent or owner how to proceed.
+The selected host determines the output form (top-level `decision` for agy and
+Grok, `hookSpecificOutput` otherwise). `hook_compat.host` checks these signals in order.
 
 1. an explicit `HARNESS_CHASSIS` stamp (`install-kimi-hooks.sh`, `install-grok-hooks.sh`);
 2. the payload: Kimi's `client_type: "kimi_code_cli"`, Codex's `turn_id`, agy's
@@ -202,6 +209,12 @@ otherwise). `hook_compat.host` decides the host in this order:
 3. only for a payload that matches no CLI: `GROK_SESSION_ID`/`GROK_HOOK_EVENT`,
    then `ANTIGRAVITY_CONVERSATION_ID` (every shell those CLIs start inherits them),
    then `PLUGIN_ROOT`.
+
+Grok 1.0.116 sends both `toolName`/`toolInput` and `tool_name`/`hook_event_name`
+on PreToolUse. With `HARNESS_CHASSIS=grok` the hook returns a top-level
+`decision`. Without a stamp or `PLUGIN_ROOT`, that mixed payload selects
+Claude Code and the hook returns `hookSpecificOutput`. Grok accepts both
+forms and preserves `ask` in each.
 
 The standard Kimi and Grok hook sets (`plugins/cross_cli_hooks.json`) do not
 register the fabricated-user-turn guard, so there the conversion matters only for
