@@ -173,6 +173,15 @@ Blocks dangerous Bash commands **before** they run, with a deny response and an 
 
 Returns `permissionDecision: deny` via `hookSpecificOutput`. The user / Claude sees the block reason and rewrites the command.
 
+Claude Code's [PowerShell tool](https://code.claude.com/docs/en/tools-reference#powershell-tool)
+uses a different command language. `powershell_guard.sh` refuses every call to
+that tool, including read-only commands. Use Bash for POSIX commands. On hosts
+without Bash this can leave Claude Code without a shell tool.
+
+[Code Mode](https://code.claude.com/docs/en/code-mode#permission-checks)
+documents that nested Bash calls reach the regular Bash hooks. The harness
+does not inspect JavaScript in the outer `REPL` call.
+
 ### 3. `admission_reminder.sh` — UserPromptSubmit
 
 When the **user prompt OR the last 3 assistant turns** contain certain admission keywords, injects a reflexive procedure into context as `additionalContext`.
@@ -202,6 +211,9 @@ If you don't want to use the plugin marketplace, add to `~/.claude/settings.json
     "PreToolUse": [{
       "matcher": "Bash",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/bash_command_guard.sh", "timeout": 5 }]
+    }, {
+      "matcher": "PowerShell",
+      "hooks": [{ "type": "command", "shell": "bash", "command": "bash ~/.claude/hooks/powershell_guard.sh", "onFailure": "block", "timeout": 5 }]
     }],
     "PostToolUse": [{
       "matcher": "Bash|Grep|Task|Agent|WebFetch|mcp__.*",

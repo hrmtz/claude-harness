@@ -161,6 +161,18 @@
             "timeout": 8
           }
         ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "onFailure": "block",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/powershell_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/powershell_guard.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [

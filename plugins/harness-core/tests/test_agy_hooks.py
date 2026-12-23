@@ -80,7 +80,10 @@ class AntigravityHooks(unittest.TestCase):
                                 payload["toolCall"].update(name="write_file", args={"Path": "notes.txt", "Content": "ok"})
                             result = subprocess.run(["sh", "-c", command], cwd=plugin, env=self.env,
                                                     input=json.dumps(payload), text=True,
-                                                    capture_output=True, timeout=10, check=True)
+                                                    capture_output=True, timeout=10)
+                            # Direct invocation also reaches the unconditional PowerShell refusal.
+                            expected = 2 if command.endswith("hooks/powershell_guard.sh") else 0
+                            self.assertEqual(result.returncode, expected, result.stderr)
                             self.assertEqual(result.stdout, "")
 
     def test_large_file_write_and_malformed_input(self):
