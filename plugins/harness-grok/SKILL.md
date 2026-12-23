@@ -136,12 +136,10 @@ emit_allow() {
 
 ```bash
 active_jsonl() {
-  # 1. HOOK_INPUT の .transcript_path（Claude/Codex）
-  # 2. HOOK_INPUT の .transcriptPath（将来互換）
-  # 3. Grok: GROK_SESSION_ID + GROK_WORKSPACE_ROOT から組み立て
-  #    候補: $HOME/.grok/sessions/<url-encoded-workspace>/<sessionId>/chat_history.jsonl
-  #    workspace の encode: Python urllib.parse.quote(workspace, safe='') 等で検証すること
-  # 4. fallback: ~/.claude/projects/*/*.jsonl（既存）
+  # Use the event's existing transcript_path or transcriptPath when supplied.
+  # Grok omits both. Resolve GROK_SESSION_ID or .sessionId, requiring agreement.
+  # Require one match at $HOME/.grok/sessions/*/<sessionId>/chat_history.jsonl.
+  # Return empty on a miss. Never choose a session by modification time.
 }
 ```
 
@@ -410,4 +408,4 @@ Notes: ...
 
 - **最小 diff で Phase 1 を閉じる**。Read/Write・formation・Workflow Skill は伸ばさない。
 - deny 理由の文言は `HOOK_OUTPUT_DESIGN.md` 準拠（retreat-counter、blocked 禁止）。
-- `transcript_path` の Grok 組み立ては **実際の `~/.grok/sessions/` を ls して encode 規則を確認**してから書く。推測でパスを決めない。
+- Use a temporary home for Grok transcript tests. Glob only the encoded workspace directory.

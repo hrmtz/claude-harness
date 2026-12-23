@@ -72,16 +72,18 @@ is_agy_hook() {
 # ----------------------------------------
 # Active session jsonl path resolver
 # ----------------------------------------
-# Prefers transcript_path from hook JSON context (works for both Claude Code and
-# Codex). For Grok, which has no transcript_path, resolves the session's
-# chat_history.jsonl by its unique sessionId. For Kimi, resolves the session's
-# wire.jsonl by its session_id (== the session directory name). Falls back to
-# scanning ~/.claude/projects/ for Claude Code sessions that don't set HOOK_INPUT.
+# Return only this session's file. An empty result lets the scrubbers report a
+# failed scan. The newest file in ~/.claude/projects can belong to someone else.
 active_jsonl() {
     if [ -n "${HOOK_INPUT:-}" ]; then
         local tp
-        tp=$(printf '%s' "$HOOK_INPUT" | jq -r '.transcript_path // .transcriptPath // empty' 2>/dev/null)
-        if [ -n "$tp" ] && [ -f "$tp" ]; then
+        # Shell command substitution drops NULs and trailing newlines.
+        tp=$(printf '%s' "$HOOK_INPUT" | jq -er '
+            (.transcript_path // .transcriptPath // "") | strings
+            | select(index("\u0000") == null and (endswith("\n") | not))
+        ' 2>/dev/null) || return 0
+        if [ -n "$tp" ]; then
+            [ -f "$tp" ] || return 0
             # Claude sends the parent transcript for a subagent's tool call, but
             # the call is recorded in the subagent's own file.
             local agent
@@ -90,39 +92,34 @@ active_jsonl() {
                 && [ -f "${tp%.jsonl}/subagents/agent-$agent.jsonl" ]; then
                 tp="${tp%.jsonl}/subagents/agent-$agent.jsonl"
             fi
-            echo "$tp"
+            printf '%s\n' "$tp"
             return 0
         fi
     fi
-    # A missing agy transcript must never redirect a scrub to a Claude session.
     is_agy_hook && return 0
-    # Kimi: transcript lives at $KIMI_CODE_HOME/sessions/<wd>/<session_id>/
-    # agents/main/wire.jsonl. The payload's .session_id is the session directory
-    # name (verified 2026-07-21), so we glob it across workspace dirs rather than
-    # re-deriving Kimi's wd_<name>_<hash> encoding.
-    if [ -n "${HOOK_INPUT:-}" ]; then
-        local ksid kj
-        ksid=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // empty' 2>/dev/null)
-        if [ -n "$ksid" ]; then
-            kj=$(ls -t "${KIMI_CODE_HOME:-$HOME/.kimi-code}"/sessions/*/"$ksid"/agents/main/wire.jsonl 2>/dev/null | head -1)
-            [ -n "$kj" ] && { echo "$kj"; return 0; }
-        fi
+
+    # Kimi and Grok omit the path. A null Codex path or an inherited Grok ID
+    # must never route a Claude or Codex event to one of their sessions.
+    local session sid
+    session=$(printf '%s' "${HOOK_INPUT:-"{}"}" | jq -er --arg grok "${GROK_SESSION_ID:-}" '
+        def sid: strings | select(length > 0 and (test("[^A-Za-z0-9_-]") | not));
+        if has("transcript_path") or has("transcriptPath") or has("tool_response")
+           or has("tool_use_id") or has("turn_id") or (has("session_id") and has("sessionId")) then empty
+        elif has("session_id") or has("hook_event_name") or has("tool_output") then
+            .session_id | sid | "kimi:" + .
+        else
+            (.sessionId // $grok) | sid | select($grok == "" or . == $grok) | "grok:" + .
+        end' 2>/dev/null) || return 0
+    sid="${session#*:}"
+
+    # Only the encoded workspace is unknown. Reject duplicate matches.
+    case "$session" in
+        kimi:*) set -- "${KIMI_CODE_HOME:-$HOME/.kimi-code}"/sessions/*/"$sid"/agents/main/wire.jsonl ;;
+        grok:*) set -- "$HOME"/.grok/sessions/*/"$sid"/chat_history.jsonl ;;
+    esac
+    if [ "$#" -eq 1 ] && [ -f "$1" ]; then
+        printf '%s\n' "$1"
     fi
-    # Grok: transcript lives at ~/.grok/sessions/<pct-encoded-workspace>/<sid>/
-    # chat_history.jsonl. The sessionId is a UUID (globally unique), so we glob it
-    # across the percent-encoded workspace dirs rather than re-deriving Grok's path
-    # encoding — robust to whatever quote()-variant Grok uses. sid comes from the
-    # runner-injected GROK_SESSION_ID env, or the payload's .sessionId as fallback.
-    local sid="${GROK_SESSION_ID:-}"
-    if [ -z "$sid" ] && [ -n "${HOOK_INPUT:-}" ]; then
-        sid=$(printf '%s' "$HOOK_INPUT" | jq -r '.sessionId // empty' 2>/dev/null)
-    fi
-    if [ -n "$sid" ]; then
-        local gj
-        gj=$(ls -t "$HOME"/.grok/sessions/*/"$sid"/chat_history.jsonl 2>/dev/null | head -1)
-        [ -n "$gj" ] && { echo "$gj"; return 0; }
-    fi
-    ls -t "$CLAUDE_HOME"/projects/*/[a-z0-9-]*.jsonl 2>/dev/null | head -1
 }
 
 # ----------------------------------------

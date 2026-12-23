@@ -16,7 +16,8 @@ Empirically verified on 0.28.1 (2026-07-21):
   (not `.tool_response`) — absorbed by `lib.sh parse_tool_output`.
 - There is no `transcript_path`; the session log is
   `$KIMI_CODE_HOME/sessions/<wd>/<session_id>/agents/main/wire.jsonl` where the
-  payload's `session_id` IS the directory name — resolved by `lib.sh active_jsonl`.
+  payload's `session_id` is the directory name. `lib.sh active_jsonl` requires
+  exactly one matching file across workspaces and returns empty otherwise.
 - Kimi honors the Claude JSON contract **including the extra `hookEventName`
   field**: `{"hookSpecificOutput":{"permissionDecision":"deny",...}}` blocks,
   and `{"hookSpecificOutput":{"additionalContext":...}}` injects context on

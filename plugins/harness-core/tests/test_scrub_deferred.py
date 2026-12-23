@@ -388,6 +388,27 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertIn("confirmed an in-place redaction", self.hook("credential_value_scrub.sh", "clean"))
         self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
 
+    def test_missing_transcript_never_scrubs_another_session(self):
+        self.path = self.home / ".claude/projects/p/a.jsonl"
+        self.path.parent.mkdir(parents=True)
+        other = self.path.with_name("b.jsonl")
+        original = "".join(rows()).encode()
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.path.unlink(missing_ok=True)
+                other.write_bytes(original)
+                reply = self.hook(name, session_id="a")
+                self.assertTrue(other.read_bytes() == original, "rewrote session B")
+                self.assertIn("scan FAILED", reply)
+                self.assertNotIn("sanitized", reply)
+
+                # The same match must be redacted once A exists, even if B is newer.
+                self.path.write_bytes(original)
+                os.utime(self.path, (1, 1))
+                self.assertIn("sanitized", self.hook(name, session_id="a"))
+                self.assertNotIn(VALUE, self.path.read_text())
+                self.assertTrue(other.read_bytes() == original, "rewrote session B")
+
     def test_subagent_transcript(self):
         self.path.write_text("{}\n")
         child = self.home / "sess/subagents/agent-a1.jsonl"
