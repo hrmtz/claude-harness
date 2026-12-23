@@ -388,6 +388,15 @@ class Logs(unittest.TestCase):
             self.assertIs(session_logs.decode_row(prefix + b'{"x":', "agy", path, False, True),
                           session_logs.LAST_CUT)
 
+    def test_brain_bom_after_file_start(self):
+        path = Path(".gemini/antigravity-cli/brain/window.jsonl")
+        bom = b"\xef\xbb\xbf"
+        for raw, expected in ((bom + b'{"x":"ab"}', "ab"), (b'{"x":"a' + bom + b'b"}', "a\ufeffb")):
+            row = session_logs.decode_row(raw, "agy", path, first=False, last=False)
+            self.assertEqual(row, {"x": expected})
+        with self.assertRaisesRegex(Invalid, "kind=brain site=decode position=mid$"):
+            session_logs.decode_row(b'{"x":' + bom + b'1}', "agy", path, first=False, last=False)
+
     def test_brain_bom_first_row_and_single_prefix(self):
         self.write(".claude/projects/ok.jsonl", claude())
         log = self.write(".gemini/antigravity-cli/brain/window.jsonl")

@@ -178,9 +178,10 @@ logs only, the reader recognizes two disjoint exclusions.
   A multi-row window with cuts and no intact row is fatal.
 
 A UTF-8 BOM on the first row rules out a missing start. A second BOM
-or junk before the opening delimiter then invalidates the row. Without
-a BOM, leading junk such as a NUL byte before a corrupt object can mimic
-a clipped start. Such exclusions count under `unobserved-candidate`.
+or junk before the opening delimiter then invalidates the row. An agy
+brain file containing only a BOM or a BOM followed by LF is fatal.
+Without a BOM, leading junk such as a NUL byte before a corrupt object
+can mimic a clipped start. Such exclusions count under `unobserved-candidate`.
 
 Each fragment contributes once to `unobserved-candidate`. Its call
 count is unknown. Invalid interior UTF-8, malformed interior rows and
