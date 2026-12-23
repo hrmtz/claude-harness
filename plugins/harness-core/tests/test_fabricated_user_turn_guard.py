@@ -328,6 +328,38 @@ def test_compound_commands_in_outward_only_quarantine(monkeypatch, tmp_path):
             assert not failures, failures
 
 
+def test_comments_cannot_quote_following_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    outward = [
+        "# don't skip this\ngit push\n# won't retry",
+        "echo hi # don't skip this\ngit push # won't retry",
+        "# it's a loop\nwhile :; do\n  git push\n  break\ndone\n# that's it",
+        'true;# "start\ngh api x\n# end"',
+        "x=$(echo hi # don't\ngit push\n# won't\n)",
+        "x=$(echo hi # don't\n)\ngit push\n# won't\n(echo done)",
+        "echo ok # note; git push",  # Preserve the original reading too.
+    ]
+    benign = [
+        "# don't skip this\ngit status\n# won't retry",
+        "echo hi # don't skip this\ngit status # won't retry",
+        "x=$(echo hi # don't\ngit status\n# won't\n)",
+        "x=$(echo $(printf ok)#suffix)\necho done",
+        'echo "# start\ngit push\n# end"',
+        "echo word#'start\ngit push\nend'",
+        "echo \\#'start\ngit push\nend'",
+        "echo word\\ #'start\ngit push\nend'",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", outward[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(outward):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in benign:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+        print(f"{tool} comments {len(outward)}/{len(outward)}, benign {len(benign)}/{len(benign)}")
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.
