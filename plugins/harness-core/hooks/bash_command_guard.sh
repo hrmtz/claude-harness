@@ -24,18 +24,75 @@
 # group) cannot take the watcher down and leave a hung body running.
 if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     # The watchdog may outlive a broken guard, lib.sh or jq. agy requires
-    # a successful JSON denial even on this path.
-    if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
-        agy_guard_exit() {
-            if [ "$?" -ne 0 ]; then
-                printf '%s\n' '{"decision":"deny","reason":"Bash guard failed or timed out."}'
-                exit 0
-            fi
-        }
-        trap agy_guard_exit EXIT
-    fi
+    # a successful JSON denial even on this path (exit 2 reads as allow there).
+    _guard_in=""
+    agy_guard_exit() {
+        local rc=$?
+        [ -z "$_guard_in" ] || rm -f -- "$_guard_in" 2>/dev/null
+        if [ "$rc" -ne 0 ] && [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
+            printf '%s\n' '{"decision":"deny","reason":"Bash guard failed or timed out."}'
+            exit 0
+        fi
+    }
+    trap agy_guard_exit EXIT
+    # #495: agy is also detected from the payload (lib.sh is_agy_hook). The
+    # payload is copied to a file before the body starts, so a refusal here can
+    # check it without the body. Same test as is_agy_hook, plus the single-object
+    # validation of read_guard_input; anything unreadable, unparsable or slower
+    # than 1s is not agy and keeps the exit 2 refusal.
+    guard_payload_is_agy() {
+        [ -n "$_guard_in" ] || return 1
+        local check n=0
+        # Own process group, so a timeout kills the check with all it started.
+        set -m
+        (
+            p=$(<"$_guard_in") || exit 1
+            case "$p" in *'"toolCall"'*|*'"hookEventName"'*) ;; *) exit 1 ;; esac
+            printf '%s' "$p" | jq -e -s 'length == 1 and (.[0] | type == "object")
+                and (.[0] | has("toolCall") or (has("conversationId") and has("hookEventName")))' \
+                >/dev/null 2>&1
+        ) >/dev/null 2>&1 &
+        check=$!
+        set +m
+        # Polled, not a timer process: a timer cancelled while it forks its
+        # sleep can leave the sleep behind. bash reaps the check on exit, so
+        # kill -0 fails once it is done. A broken /bin/sleep only shortens the wait.
+        while kill -0 "$check" 2>/dev/null && [ "$n" -lt 20 ]; do
+            /bin/sleep 0.05 2>/dev/null
+            n=$((n + 1))
+        done
+        if kill -0 "$check" 2>/dev/null; then
+            kill -KILL -- "-$check" 2>/dev/null
+            wait "$check" 2>/dev/null
+            return 1
+        fi
+        wait "$check" 2>/dev/null
+    }
+    # Refuse in the caller's protocol: agy deny JSON + exit 0, else stderr + exit 2.
+    # The stderr line names the cause next to agy's generic reason, as before;
+    # refuse_tool's shape (reason = message) has none.
+    guard_refuse() {
+        if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || guard_payload_is_agy; then
+            [ "$1" = "$2" ] || printf '%s\n' "$1" >&2
+            # $2 is a fixed text with no JSON escapes; jq may be what failed.
+            printf '{"decision":"deny","reason":"%s"}\n' "$2"
+            exit 0
+        fi
+        printf '%s\n' "$1" >&2
+        exit 2
+    }
+    _guard_in=$(mktemp "${TMPDIR:-/tmp}/bash_command_guard.XXXXXX") || _guard_in=""
+    [ -n "$_guard_in" ] || guard_refuse \
+        "bash command guard run timed out or its watchdog could not start; refusing tool execution" \
+        "Bash guard failed or timed out."
     set -m
-    BASH_COMMAND_GUARD_INNER=$$ "$BASH" "$0" "$@" <&0 &
+    # The copy runs inside the watched group, so a stdin that never ends is
+    # still refused at the deadline. 125 = the copy failed (read_guard_input's
+    # "input acquisition failed").
+    (
+        head -c 4194305 >"$_guard_in" || exit 125
+        BASH_COMMAND_GUARD_INNER=$$ exec "$BASH" "$0" "$@" <"$_guard_in"
+    ) <&0 &
     _guard_run=$!
     (
         trap 'kill -KILL "$_guard_sleeper" 2>/dev/null; exit 0' TERM
@@ -52,17 +109,19 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     if ! kill -TERM "$_guard_watcher" 2>/dev/null; then
         wait "$_guard_watcher" 2>/dev/null
         kill -KILL -- "-$_guard_run" 2>/dev/null
-        printf '%s\n' "bash command guard run timed out or its watchdog could not start; refusing tool execution" >&2
-        exit 2
+        guard_refuse "bash command guard run timed out or its watchdog could not start; refusing tool execution" \
+            "Bash guard failed or timed out."
     fi
     wait "$_guard_watcher" 2>/dev/null
     # Only 0 (allow, or deny JSON already printed) and 2 (refuse) are verdicts;
     # any other status would read as a non-blocking hook error and allow.
     case "$_guard_rc" in
         0|2) exit "$_guard_rc" ;;
+        125) guard_refuse "bash command guard input acquisition failed; refusing tool execution" \
+            "bash command guard input acquisition failed; refusing tool execution" ;;
     esac
-    printf '%s\n' "bash command guard run failed (status $_guard_rc); refusing tool execution" >&2
-    exit 2
+    guard_refuse "bash command guard run failed (status $_guard_rc); refusing tool execution" \
+        "Bash guard failed or timed out."
 fi
 
 GUARD_HOOKS="$(dirname "$0")"

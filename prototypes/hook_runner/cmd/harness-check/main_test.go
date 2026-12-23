@@ -82,3 +82,44 @@ func TestFailClosed(t *testing.T) {
 		}
 	}
 }
+
+// #495: a timeout or crash answers in agy's protocol when agy is known from the
+// payload alone, as the bash watchdog does; anything else keeps exit 2.
+func TestAgyPayloadWatchdog(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "harness-check")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	const agyDeny = `{"decision":"deny","reason":"Bash guard failed or timed out."}` + "\n"
+	const agy = `{"conversationId":"c","hookEventName":"PreToolUse","stepIdx":1,"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`
+	const plain = `{"tool_name":"Bash","tool_input":{"command":"ls"}}`
+	for _, c := range []struct {
+		name, payload, fault, env string
+		code                      int
+		out                       string
+	}{
+		{"agy payload timeout", agy, "pattern match=hang", "", 0, agyDeny},
+		{"agy env timeout", plain, "pattern match=hang", "c", 0, agyDeny},
+		{"agy payload crash", agy, "input=die", "", 0,
+			`{"decision":"deny","reason":"bash command guard internal step failed; refusing tool execution"}` + "\n"},
+		{"plain timeout", plain, "pattern match=hang", "", 2, ""},
+		{"grok-like timeout", `{"hookEventName":"PreToolUse","tool_input":{"command":"ls"}}`, "pattern match=hang", "", 2, ""},
+		{"unparsable timeout", `{"toolCall":`, "input=hang", "", 2, ""},
+		{"agy payload, jq hangs", agy, "input=hang;jq=hang", "", 2, ""},
+		{"agy payload, head hangs", agy, "input=hang;head=hang", "", 2, ""},
+	} {
+		cmd := exec.Command(bin, "bash-guard")
+		cmd.Env = append(os.Environ(), "HARNESS_CHECK_FAULT="+c.fault, "ANTIGRAVITY_CONVERSATION_ID="+c.env)
+		cmd.Stdin = strings.NewReader(c.payload)
+		var out, errb strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errb
+		err := cmd.Run()
+		code := 0
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		}
+		if code != c.code || out.String() != c.out || (c.code == 2) != strings.Contains(errb.String(), "refusing tool execution") {
+			t.Errorf("%s: code=%d out=%q err=%q", c.name, code, out.String(), errb.String())
+		}
+	}
+}

@@ -203,6 +203,25 @@ func isAgy(env Env, text string, obj map[string]any) bool {
 	return hasCall || (hasConv && hasEvent)
 }
 
+// PayloadIsAgy is the bash watchdog's guard_payload_is_agy (#495): the outer
+// refusal answers in agy's protocol when the environment or the copied payload
+// says agy. The payload must parse as read_guard_input's single object. A
+// broken jq or head (the tools that check and copy it there) means not agy.
+func PayloadIsAgy(raw []byte, env Env) bool {
+	if env.AgyConversationID != "" {
+		return true
+	}
+	if env.Faults["jq"] != "" || env.Faults["head"] != "" {
+		return false
+	}
+	if len(raw) > InputLimit+1 {
+		raw = raw[:InputLimit+1]
+	}
+	text := hookInput(raw)
+	obj, err := parsePayload(text)
+	return err == nil && isAgy(env, text, obj)
+}
+
 // commandStrict is lib.sh parse_tool_command_strict, then $(...) capture.
 func commandStrict(obj map[string]any) (string, error) {
 	var values []any

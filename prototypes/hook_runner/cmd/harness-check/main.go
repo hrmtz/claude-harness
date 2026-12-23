@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"harnesscheck/guard"
@@ -54,19 +55,27 @@ func main() {
 		Faults:            guard.ParseFaults(os.Getenv("HARNESS_CHECK_FAULT")),
 	}
 	done := make(chan guard.Result, 1)
+	// The payload as the watchdog copied it (#495): a refusal checks it for agy.
+	var read atomic.Pointer[[]byte]
+	payload := func() []byte {
+		if raw := read.Load(); raw != nil {
+			return *raw
+		}
+		return nil
+	}
 	go func() {
 		defer func() {
 			if p := recover(); p != nil {
-				done <- failed(env, fmt.Sprint(p))
+				done <- failed(env, payload())
 			}
 		}()
 		fault()
 		raw, err := io.ReadAll(io.LimitReader(os.Stdin, guard.InputLimit+1))
+		read.Store(&raw)
 		if err != nil {
-			// refuse_tool: no payload to look at, so agy is known only from the environment.
 			const msg = "bash command guard input acquisition failed; refusing tool execution"
 			r := guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal}, Stderr: msg + "\n", Exit: 2}
-			if env.AgyConversationID != "" {
+			if guard.PayloadIsAgy(raw, env) {
 				r = guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal},
 					Stdout: `{"decision":"deny","reason":"` + msg + `"}` + "\n"}
 			}
@@ -80,7 +89,7 @@ func main() {
 	case res = <-done:
 	case <-time.After(deadline):
 		res = guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDTimeout}, Stderr: timeoutMsg + "\n", Exit: 2}
-		if env.AgyConversationID != "" {
+		if guard.PayloadIsAgy(payload(), env) {
 			res = guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDTimeout}, Stdout: agyTimeoutMsg + "\n"}
 		}
 	}
@@ -98,8 +107,8 @@ func main() {
 }
 
 // failed is the outer watchdog's answer for a crashed guard run.
-func failed(env guard.Env, why string) guard.Result {
-	if env.AgyConversationID != "" {
+func failed(env guard.Env, raw []byte) guard.Result {
+	if guard.PayloadIsAgy(raw, env) {
 		return guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal}, Stdout: agyTimeoutMsg + "\n"}
 	}
 	return guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal},

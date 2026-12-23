@@ -69,12 +69,15 @@ def classify(stub_dir):
         elif name == "jq":
             if hang:
                 faults["input"] = "hang"
+                faults["jq"] = "hang"  # the watchdog's agy check cannot run either
             else:
                 faults["jq"] = "fail"
         elif name == "head" and 'case "$*"' in body:  # fails only on the body file
             faults["body-file read"] = "fail"
         elif name in ("dirname", "head", "wc"):
             faults["input"] = "hang" if hang else "die"
+            if name == "head":  # the watchdog copies the payload with head
+                faults["head"] = faults["input"]
         elif name == "date":
             faults["log"] = "hang" if hang else ""
         elif name == "sleep":

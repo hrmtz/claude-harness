@@ -53,10 +53,14 @@ class GuardScannerFailClosed(unittest.TestCase):
         self.shim = self.tmp / "shim"
         self.shim.mkdir()
 
-    def run_guard(self, command, cwd=None):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
+    def run_guard(self, command, cwd=None, payload=None, agy_env=False):
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GROK_") and k != "ANTIGRAVITY_CONVERSATION_ID"}
         env["PATH"] = f"{self.shim}:{env['PATH']}"
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+        if agy_env:
+            env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
+        if payload is None:
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
         # Own session, so anything the guard leaves running can be found.
         # Output goes to files: a leftover holding a pipe would make the run
         # wait for it, and it would be gone by the time ps looks.
@@ -334,6 +338,65 @@ printf '%s\\n' "$script" | exec "$REAL" "$@"''')
 esac
 exec "{shutil.which("grep")}" "$@"''')
         self.assert_refused(command, "credential value scan")
+
+    AGY_DENY = '{"decision":"deny","reason":"Bash guard failed or timed out."}\n'
+
+    @staticmethod
+    def agy_payload(command):
+        return json.dumps({"conversationId": "c", "hookEventName": "PreToolUse", "stepIdx": 1,
+                           "toolCall": {"name": "run_command", "args": {"CommandLine": command}}})
+
+    def hang_pattern_grep(self):
+        real_grep = shutil.which("grep")
+        write_exe(self.shim / "grep", f'case "$1" in -qE) exec sleep 30 ;; esac\nexec "{real_grep}" "$@"')
+
+    def test_agy_timeout_denies_in_agy_protocol(self):
+        # #495: agy reads exit 2 as allow. A timeout must answer with agy's
+        # deny JSON whether agy is known from the payload or the environment.
+        self.hang_pattern_grep()
+        for name, payload, agy_env in (
+            ("payload only", self.agy_payload("ls"), False),
+            ("env marker", None, True),
+            ("env marker and payload", self.agy_payload("ls"), True),
+        ):
+            with self.subTest(name):
+                start = time.monotonic()
+                r = self.run_guard("ls", None, payload, agy_env)
+                self.assertEqual((r.returncode, r.stdout), (0, self.AGY_DENY), r.stderr)
+                self.assertIn("run timed out", r.stderr)
+                self.assertLess(time.monotonic() - start, 4.8)
+                self.assert_no_strays()
+
+    def test_agy_crashed_body_denies_in_agy_protocol(self):
+        # A body that dies (status 137 here) is refused in agy's protocol too.
+        write_exe(self.shim / "dirname", "kill -KILL $PPID")
+        r = self.run_guard("ls", payload=self.agy_payload("ls"))
+        self.assertEqual((r.returncode, r.stdout), (0, self.AGY_DENY), r.stderr)
+        self.assertIn("run failed (status 137)", r.stderr)
+        self.assert_no_strays()
+
+    def test_non_agy_timeout_still_exits_2(self):
+        # hookEventName alone (Grok uses it too) is not agy.
+        self.hang_pattern_grep()
+        for payload in (None, json.dumps({"hookEventName": "PreToolUse", "tool_input": {"command": "ls"}})):
+            with self.subTest(payload=payload):
+                r = self.run_guard("ls", payload=payload)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+                self.assertIn("run timed out", r.stderr)
+                self.assert_no_strays()
+
+    def test_unparsable_payload_timeout_fails_closed(self):
+        # The outer check cannot parse the payload (jq hangs, so the body and
+        # the check both time out): it is not guessed to be agy.
+        write_exe(self.shim / "jq", "exec sleep 30")
+        for payload in (self.agy_payload("ls"), '{"toolCall":'):
+            with self.subTest(payload=payload):
+                start = time.monotonic()
+                r = self.run_guard("ls", payload=payload)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+                self.assertIn("run timed out", r.stderr)
+                self.assertLess(time.monotonic() - start, 4.8)
+                self.assert_no_strays()
 
     def test_ordinary_commands_still_allowed(self):
         for command in ("ls -la", "git status", "echo hello", "python3 -V",
