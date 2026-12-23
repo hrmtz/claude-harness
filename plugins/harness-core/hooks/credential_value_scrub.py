@@ -7,6 +7,7 @@ outside the hook timeout, rewrites the transcript and records the outcome throug
 credential_leak_followup.sh.
 """
 
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -25,7 +26,8 @@ RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
 SCAN_TIMEOUT = 7  # leave time to warn before the CLI's 10-second hook timeout
 SCAN_LIMIT = 180  # bound the scanner and all of its grep/sed children
 STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
-CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
+HOOK_ID_FIELDS = ("tool_use_id", "toolUseId", "tool_call_id", "toolCallId")
+CALL_ID_FIELDS = HOOK_ID_FIELDS + ("call_id",)  # Codex response items
 
 
 def nodes(value):
@@ -33,6 +35,11 @@ def nodes(value):
     for item in (value.values() if isinstance(value, dict)
                  else value if isinstance(value, list) else ()):
         yield from nodes(item)
+
+
+def hook_call_id(payload):
+    return next((payload[k] for k in HOOK_ID_FIELDS
+                 if isinstance(payload.get(k), str) and payload[k]), "")
 
 
 def result_parts(row, call_id):
@@ -48,9 +55,87 @@ def result_parts(row, call_id):
     return own or None
 
 
+@contextmanager
+def regular_file(path, write=False):
+    """Pin each directory below the transcript root before opening a saved result."""
+    path = Path(path)
+    with ExitStack() as stack:
+        parent = None
+        if path.parent.name == "tool-results":
+            for directory in (path.parent.parent, "tool-results"):
+                parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                 dir_fd=parent)
+                stack.callback(os.close, parent)
+            path = path.name
+        flags = (os.O_RDWR if write else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path, flags, dir_fd=parent)
+        stream = stack.enter_context(os.fdopen(fd, "r+b" if write else "rb"))
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or (parent is not None and info.st_nlink != 1)):
+            raise ValueError("expected a private regular file")
+        yield stream
+
+
+def session_root(path):
+    transcript = Path(path)
+    if transcript.parent.name == "subagents":
+        return transcript.parent.parent
+    return transcript.with_suffix("")
+
+
+def saved_output(path, session, parts, saved=None):
+    """Only a structured path or the CLI's header can name this call's file."""
+    refs = {saved} if saved else set()
+    for part in parts:
+        if isinstance(part, dict):
+            for key in ("persistedOutputPath", "persisted_output_path"):
+                if part.get(key):
+                    refs.add(part[key])
+    for text in nodes(parts):
+        if isinstance(text, str) and text.startswith("<persisted-output>"):
+            header = text.partition("\n")[2].partition("\n")[0]
+            refs.add(header.partition("Full output saved to: ")[2].strip())
+    if not refs:
+        return None
+    if len(refs) != 1:
+        raise ValueError("conflicting saved output references")
+    target = Path(refs.pop())
+    root = session_root(path)
+    if (not target.is_absolute() or ".." in target.parts or root.name != session
+            or target.parent != root / "tool-results"):
+        raise ValueError("invalid saved output reference")
+    return str(target)
+
+
+def hook_output(raw, path):
+    """Include a file named by this call even if the preview contains no match."""
+    if not path or not raw:
+        return None, ""
+    marker = b"persisted" if isinstance(raw, bytes) else "persisted"
+    if marker not in raw and not (session_root(path) / "tool-results").is_dir():
+        return None, ""
+    payload = json.loads(raw)
+    call = hook_call_id(payload)
+    if not call:
+        return None, ""
+    session = payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId")
+    try:
+        parts = [payload.get(key) for key in ("tool_response", "tool_output", "toolResponse", "toolOutput")]
+        saved = saved_output(path, session, parts)
+        if not saved and session_root(path).name == session:
+            saved = saved_output(path, session, find_result(path, call)[0] or [])
+        if saved:
+            with regular_file(saved) as stream:
+                return saved, stream.read().decode("utf-8")
+    except (OSError, ValueError, TypeError):
+        return "", ""  # Still scrub inline matches, but never claim success.
+    return None, ""
+
+
 def find_result(path, call_id, offset=0):
     """Return (result_parts or None, offset of the first row not read completely)."""
-    with open(path, "rb") as stream:
+    with regular_file(path) as stream:
         if os.fstat(stream.fileno()).st_size < offset:
             offset = 0
         stream.seek(offset)
@@ -136,15 +221,33 @@ def redacted_by_other(path, call_id, source):
     return False
 
 
-def redact_result(path, call_id, source, before, redact):
-    """Run redact, then tell whether this very result lost a value. A change anywhere
-    else proves nothing: the CLI may have stored this result in a side file."""
-    redact()
+def redact_result(path, call_id, source, redact, session, saved=None, *, before=None, deferred=False):
+    """Count changes only if this result was redacted. A preview cannot prove it."""
+    early = 0
+    if deferred:
+        if saved:
+            try:
+                early = redact(saved_output(path, session, [], saved), "redact")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Try again after the row arrives.
+        before = wait_for_result(path, call_id)
+    try:
+        changed = redact(path, "wait")
+    finally:
+        # Even an unfinished transcript tail must not prevent a safe file rewrite.
+        if before and saved != "":
+            target = saved_output(path, session, before, saved)
+            if target:
+                count = early + redact(target, "redact")
     after = find_result(path, call_id)[0]
-    if not before or not after or any(isinstance(node, str) and node.startswith("<persisted-output>")
-                                      for node in nodes(before)):
-        return False
-    return after != before or redacted_by_other(path, call_id, source)
+    if not before or not after or saved == "":
+        return 0
+    if target:
+        if count:
+            return changed + count
+    elif after != before:
+        return changed or 1
+    return int(redacted_by_other(path, call_id, source))
 
 
 def finish_deferred(path, call_id, source, confirmed, env=None):
@@ -174,7 +277,7 @@ def is_json(row):
     return True
 
 
-def rewrite(path, normal, compact, tail="redact"):
+def rewrite(path, normal, compact, tail="redact", *, whole=False):
     """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
 
     Redacting the first half of a value hides the second half from every later pass,
@@ -184,21 +287,19 @@ def rewrite(path, normal, compact, tail="redact"):
     if tail == "redact" and NOTIFICATION_SWEEP == os.fspath(path):
         tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
-    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
+    with regular_file(path, write=True) as stream:
         fd = stream.fileno()
         fcntl.flock(fd, fcntl.LOCK_EX)
         snapshot = os.fstat(fd)
-        if not stat.S_ISREG(snapshot.st_mode):
-            raise ValueError("expected a regular transcript")
         end = snapshot.st_size
         rechecks = 0
         while stream.tell() < end:
             unfinished = False
             offset = stream.tell()
-            data = b"".join(stream.readlines(1024 * 1024))[:end - offset]
+            data = stream.read(end - offset) if whole else b"".join(stream.readlines(1024 * 1024))[:end - offset]
             if not data:
                 raise OSError("transcript truncated during scrub")
-            rows = data.split(b"\n")
+            rows = [data] if whole else data.split(b"\n")
             filtered = normal(data, len(rows))
             shorter = None
             for index, (before, after) in enumerate(zip(rows, filtered)):
@@ -219,7 +320,7 @@ def rewrite(path, normal, compact, tail="redact"):
                 if len(after) > len(before) or os.pread(fd, len(before), start) != before:
                     raise OSError("cannot safely update transcript row")
                 # Pad before an unfinished record so a split escape or UTF-8 sequence stays intact.
-                if index == len(rows) - 1 or before.endswith(b"\r"):
+                if not whole and (index == len(rows) - 1 or before.endswith(b"\r")):
                     after = after.rjust(len(before))
                 else:
                     after = after.ljust(len(before))
@@ -244,6 +345,13 @@ def rewrite(path, normal, compact, tail="redact"):
 def sed_rewrite(path, rules, tail):
     # BSD sed truncates long script lines when adjacent rules share a line.
     normal, compact = ("\n".join(rules[i::2]) for i in (0, 1))
+    if Path(path).parent.name == "tool-results":
+        # As in a transcript string, one match can span a whole PEM or a YAML line break.
+        def stored(data, program):
+            text = json.dumps(data.decode("utf-8"), ensure_ascii=False).encode()
+            return [json.loads(filter_rows(text, program, 1)[0]).encode()]
+        return rewrite(path, lambda data, _: stored(data, normal),
+                       lambda data, _: stored(data, compact), whole=True)
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
                    lambda data, count: filter_rows(data, compact, count), tail)
 
@@ -275,6 +383,14 @@ def finish_slow_scan(worker, transcript):
 def supervise(shell, hook, transcript):
     """A detached parent reaps the scanner even after the hook has replied."""
     payload = sys.stdin.buffer.read()
+    os.environ.pop("LEAK_SAVED_OUTPUT", None)
+    saved, text = hook_output(payload, transcript)
+    if saved is not None:
+        os.environ["LEAK_SAVED_OUTPUT"] = saved
+    if text:
+        event = json.loads(payload)
+        event["tool_output"] = [event.get("tool_output"), text]
+        payload = json.dumps(event).encode()
     reader, writer = os.pipe()
     if os.fork():
         os.close(writer)
@@ -295,7 +411,7 @@ def supervise(shell, hook, transcript):
         finish_slow_scan(worker, transcript)
         return 0
     sys.stderr.buffer.write(errors)
-    if worker.returncode == 0:
+    if worker.returncode == 0 and (reply or saved != ""):
         sys.stdout.buffer.write(reply.partition(b"\n")[2])
         sys.stdout.buffer.flush()
         os.write(writer, b"1")
@@ -321,9 +437,11 @@ def main(argv):
         if mode == "--now":
             confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
-            find = wait_for_result if mode == "--deferred" else lambda *a: find_result(*a)[0]
-            confirmed = redact_result(path, call_id, "value", find(path, call_id),
-                                      lambda: sed_rewrite(path, rules, "wait"))
+            confirmed = bool(redact_result(
+                path, call_id, "value", lambda p, tail: sed_rewrite(p, rules, tail),
+                os.getenv("LEAK_SESSION_ID"), os.getenv("LEAK_SAVED_OUTPUT"),
+                before=find_result(path, call_id)[0] if mode == "--result" else None,
+                deferred=mode == "--deferred"))
         else:
             confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:

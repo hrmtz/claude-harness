@@ -321,6 +321,130 @@ class DeferredScrubTest(unittest.TestCase):
                 self.assertIn("sanitized", self.hook(name))
                 self.assertNotIn(VALUE, self.path.read_text())
 
+    def test_tool_use_id_in_both_payload_and_row(self):
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.forget_incidents()
+                use, result = rows()
+                self.path.write_text(use)
+                reply = self.hook(name, tool_use_id="", toolUseId=CALL)
+                with self.path.open("a") as out:
+                    out.write(result.replace("tool_use_id", "toolUseId"))
+                self.assertIn("background pass", reply)
+                self.assertIn("transcript_sanitized=yes", self.incidents())
+                self.assertNotIn(VALUE, self.path.read_text())
+
+    def test_hard_linked_transcript_keeps_both_names_scrubbed(self):
+        self.path.touch()
+        backup = self.home / "linked.jsonl"
+        os.link(self.path, backup)
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.path.write_text("".join(rows()))
+                self.assertIn("sanitized", self.hook(name))
+                self.assertTrue(self.path.samefile(backup))
+                self.assertNotIn(VALUE, backup.read_text())
+
+    def saved_result(self, target, preview="preview", call=CALL):
+        return {"type": "tool_result", "tool_use_id": call, "content": (
+            f"<persisted-output>\nOutput too large (28KB). Full output saved to: {target}\n\n"
+            f"Preview (first 2KB):\n{preview}\n</persisted-output>")}
+
+    def test_saved_result_belongs_to_just_one_call(self):
+        directory = self.home / "sess/tool-results"
+        directory.mkdir(parents=True)
+        target, other = directory / "one.txt", directory / "two.txt"
+        other.write_text(TEXT)
+        row = json.dumps({"message": {"content": [
+            self.saved_result(target), self.saved_result(other, call="other")]}}) + "\n"
+        for name in BOTH:
+            for late in (False, True):
+                with self.subTest(name=name, late=late):
+                    self.forget_incidents()
+                    target.write_text("plain\n" + TEXT)
+                    before = target.stat()
+                    self.path.write_text(rows()[0] + ("" if late else row))
+                    reply = self.hook(name, TEXT if late else "preview", session_id="sess")
+                    if late:
+                        with self.path.open("a") as out:
+                            out.write(row)
+                        self.assertIn("background pass", reply)
+                    else:
+                        self.assertIn("sanitized", reply)
+                    self.assertIn("transcript_sanitized=yes", self.incidents())
+                    self.assertTrue(os.path.samestat(before, target.stat()))
+                    self.assertEqual(before.st_size, target.stat().st_size)
+                    self.assertNotIn(VALUE, target.read_text())
+                    self.assertIn("<REDACTED>", target.read_text())
+                    self.assertEqual(other.read_text(), TEXT)
+
+    def test_only_payload_names_file_and_only_file_contains_match(self):
+        target = self.home / "sess/tool-results/output.txt"
+        target.parent.mkdir(parents=True)
+        for name in BOTH:
+            with self.subTest(name=name):
+                target.write_text("apiKey:\n  " + VALUE)
+                self.path.write_text(rows(text="Output saved")[1])
+                reply = self.hook(name, session_id="sess",
+                                  tool_response={"persistedOutputPath": str(target)})
+                self.assertIn("sanitized", reply)
+                self.assertNotIn(VALUE, target.read_text())
+
+    def test_subagent_payload_is_scrubbed_before_the_row_arrives(self):
+        target = self.home / "sess/tool-results/output.txt"
+        target.parent.mkdir(parents=True)
+        self.path.touch()
+        child = self.home / "sess/subagents/agent-a1.jsonl"
+        child.parent.mkdir()
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.forget_incidents()
+                target.write_text(TEXT)
+                child.write_text(rows()[0])
+                reply = self.hook(name, session_id="sess", agent_id="a1",
+                                  tool_response={"persistedOutputPath": str(target)})
+                self.assertIn("background pass", reply)
+                for _ in range(100):
+                    if VALUE not in target.read_text():
+                        break
+                    time.sleep(0.05)
+                with child.open("a") as out:
+                    out.write(json.dumps(self.saved_result(target)) + "\n")
+                self.assertNotIn(VALUE, target.read_text())
+                self.assertIn("transcript_sanitized=yes", self.incidents())
+                self.assertEqual(self.path.read_bytes(), b"")
+
+    def test_unsafe_saved_outputs_never_confirm_a_redacted_preview(self):
+        directory = self.home / "sess/tool-results"
+        directory.mkdir(parents=True)
+        other = self.home / "other/tool-results/data.txt"
+        other.parent.mkdir(parents=True)
+        other.write_text(TEXT)
+        link, hard, fifo = (directory / name for name in ("link", "hard", "pipe"))
+        link.symlink_to(other)
+        original = self.home / "original"
+        original.write_text(TEXT)
+        os.link(original, hard)
+        os.mkfifo(fifo)
+        paths = [other, link, hard, fifo, directory / "../../other/tool-results/data.txt"]
+        for target in paths:
+            for name in BOTH:
+                with self.subTest(name=name, target=target.name):
+                    self.path.write_text(json.dumps(self.saved_result(target, TEXT)) + "\n")
+                    self.assertNotIn("sanitized", self.hook(name, session_id="sess"))
+                    self.assertNotIn(VALUE, self.path.read_text())
+                    self.assertEqual(other.read_text(), TEXT)
+                    self.assertEqual(original.read_text(), TEXT)
+        for ancestor in (directory, directory.parent):
+            ancestor.rename(ancestor.with_name("old"))
+            ancestor.symlink_to(other.parent if ancestor == directory else other.parent.parent)
+            for name in BOTH:
+                with self.subTest(name=name, ancestor=ancestor.name):
+                    self.path.write_text(json.dumps(self.saved_result(directory / other.name, TEXT)) + "\n")
+                    self.assertNotIn("sanitized", self.hook(name, session_id="sess"))
+                    self.assertNotIn(VALUE, self.path.read_text())
+                    self.assertEqual(other.read_text(), TEXT)
+
     def test_only_the_result_row_can_confirm(self):
         notes = ("the value is stored elsewhere", "an older <REDACTED> value",
                  "<persisted-output>\nsaved to a file, preview: " + TEXT)
@@ -472,6 +596,8 @@ class DeferredScrubTest(unittest.TestCase):
                 ({"event": {"type": "tool.result", "toolCallId": "c"}}, True),
                 ({"event": {"type": "tool.call", "toolCallId": "c"}}, False),
                 ({"type": "tool_result", "tool_call_id": "c"}, True),
+                ({"type": "tool_result", "toolUseId": "c"}, True),
+                ({"type": "tool_result", "toolUseId": "other", "content": "c"}, False),
                 ({"type": "tool_result", "tool_call_id": "other", "content": "c"}, False)):
             with self.subTest(row=row):
                 self.path.write_text(json.dumps(row) + "\n")
