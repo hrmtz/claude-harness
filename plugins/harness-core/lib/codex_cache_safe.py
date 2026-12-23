@@ -19,7 +19,7 @@ import time
 
 def refuse(message):
     print(f"codex-cache-safe: {message} "
-          "Stop. Report this block to your own parent. Deploy owner: fm-orch. "
+          "Stop. Report this block to your own parent. Deploy owner: fm-orch on yoichi. "
           "Do not bypass the launcher or repair the cache.", file=sys.stderr)
     raise SystemExit(70)
 

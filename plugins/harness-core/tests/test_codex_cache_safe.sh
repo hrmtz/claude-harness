@@ -214,7 +214,7 @@ TEST_QUERY_LOG="$FIXTURE/early-query" TEST_DELETE_PATH="$CACHE/1.0.0" \
 readonly_check "missing at preflight" 70 "missing generation" check
 readonly_check "Formation missing" 70 "missing generation" blocked_spawn
 grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
-grep -Fq 'Stop. Report this block to your own parent. Deploy owner: fm-orch.' "$FIXTURE/err"
+grep -Fq 'Stop. Report this block to your own parent. Deploy owner: fm-orch on yoichi.' "$FIXTURE/err"
 echo "cross-fleet stop and escalation 1/1"
 [[ ! -e "$FIXTURE/early-query" && ! -e "$EXEC_LOG" ]] || fail $LINENO
 

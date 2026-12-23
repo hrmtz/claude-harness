@@ -393,6 +393,7 @@ class Deploy(unittest.TestCase):
         print("missing, wrong and failed owner probe held 3/3, fresh gate retry 1/1, live probe held 1/1")
 
     def test_failed_restart(self):
+        old_spawn = json.loads((self.fleets[0] / "formation/registry.jsonl").read_text())["session_id"]
         self.quiet()
         self.phase("switch")
         self.probe()
@@ -407,10 +408,15 @@ class Deploy(unittest.TestCase):
         self.assertIn("respawned=1/2", self.phase("report", 3))
         self.stop(0)
         self.add_worker(0)
+        registry = self.fleets[0] / "formation/registry.jsonl"
+        row = json.loads(registry.read_text())
+        write(registry, dict(row, session_id=old_spawn))
+        self.assertIn("missing=1 failed=0 unknown=1", self.phase("report", 3))
+        write(registry, row)
         self.phase("report")
         self.add_worker(2, "extra")
         self.assertIn("unknown=1", self.phase("report", 3))
-        print("failed ALLOW, wrong thread, stale proof and extra worker held 4/4, live verified 2/2")
+        print("failed ALLOW, wrong thread, stale proof, reused ID and extra worker held 5/5, live verified 2/2")
 
     def test_exception(self):
         thread = Path(self.data["jobs"][0]["files"][0]).stem[-36:]
@@ -426,6 +432,9 @@ class Deploy(unittest.TestCase):
         self.phase("switch")
         self.probe()
         self.assertIn("exception-control-required", self.phase("reopen", 3))
+        # The tail window begins partway through an old record, less than 1 MiB into the log.
+        with Path(self.data["jobs"][0]["files"][0]).open("a") as stream:
+            stream.write(json.dumps({"type": "response_item", "payload": {"text": "x" * (8 * 1024 * 1024)}}) + "\n")
         self.receipt(0, self.state()["challenges"][thread])
         self.phase("reopen")
         self.add_worker(1)

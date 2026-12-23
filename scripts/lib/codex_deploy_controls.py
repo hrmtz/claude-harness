@@ -91,9 +91,10 @@ def paired(row, since, nonce=None):
             return False
         if nonce:
             # A named long-running exception may already have a very large log.
-            stream.seek(max(stream.tell(), os.fstat(stream.fileno()).st_size - 8 * 1024 * 1024))
-            if stream.tell() > 1024 * 1024:
-                stream.readline()
+            tail = os.fstat(stream.fileno()).st_size - 8 * 1024 * 1024
+            if tail > stream.tell():
+                stream.seek(tail - 1)
+                stream.readline(8 * 1024 * 1024 + 1)
         elif not row["released"]:
             return False
         first = True

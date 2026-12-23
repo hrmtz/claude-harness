@@ -114,9 +114,10 @@ def report(state, rows):
     for row in rows:
         if row["error"] or row in exceptions:
             continue
-        prior = stops.pop(identity(row), None)
+        prior = stops.get(identity(row))
         if prior is not None and all(row["thread"] != old["thread"] and row["spawn"] != old["spawn"]
                 and (row["pid"], row["start"]) != (old["pid"], old["start"]) for old in original):
+            del stops[identity(row)]
             print(f"worker={row['worker']} prior={prior['thread']} replacement={row['thread']}")
             fresh.append(row)
     passed = controls.verify(fresh, state["reopened_at"])

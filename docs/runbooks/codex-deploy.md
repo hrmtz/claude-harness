@@ -1,14 +1,22 @@
 # First Codex hook deployment on a shared host (#528)
 
-**Deploy owner is fm-orch.** This manual procedure needs the lead's approval
-for the exact release and host. Run from an operator shell outside Codex.
-Keep work and launches closed across **all** fleets through the final decision.
-A host whose owners cannot enforce this pause waits. The
-[design and limits](../designs/CODEX_HOOK_TRUST_528.md#step-1-pause-publish-and-repair)
-apply even when every hook appears active.
+**fm-orch on yoichi coordinates deployment.** Get the lead's approval
+for the exact release and host. Restart the Codex workers under their
+own parents. Claude workers stay up. An exception needs an explicit
+thread ID and proof in that same thread.
 
-Never put #601 (`d313cb8`) live by itself. The checkout move activates
-its launch checks immediately. Every new Codex start can be refused until
+Use an operator shell outside Codex. Keep ordinary work and admission
+closed across **all** fleets from the pause through the final decision.
+Only the planned probe and gated replacements may start during recovery.
+If a parent is itself a Codex worker, arrange a surviving parent and verify
+the new routes before inventory. The deployer never types into panes,
+reaps children or approves hooks. Each parent owns those decisions.
+Budget downtime for handoffs, checkout, publication, manual trust review,
+restarts and any recovery. See the [cache measurements](../designs/CODEX_HOOK_TRUST_528.md).
+
+**Freeze pulls on live checkouts.** Never put #601 (`d313cb8`) live by
+itself. The checkout move activates its launch checks immediately.
+Every new Codex start can be refused until
 publication. Include #604 and this deployer in the same reviewed target.
 Before the **first remote deployment** require a reviewed, merged fix for
 [#611](https://github.com/hrmtz/claude-harness/issues/611) in the release on
@@ -18,7 +26,7 @@ recovery have passed on a private fixture. An open issue, a draft or a
 sender-only change does not satisfy this condition.
 
 On any launcher exit 70, **stop, report the block to your own parent and name
-fm-orch as the deploy owner**. Include the host, pane and generation ID.
+fm-orch on yoichi as the deploy owner**. Include the host, pane and generation ID.
 The parent coordinates with fm-orch. Never bypass the launcher, run a
 plugin add, remove a generation or try to publish from a worker.
 
@@ -26,7 +34,7 @@ plugin add, remove a generation or try to publish from a worker.
 
 Use the machine's normal deploy account and its local Formation stores.
 Run one host through release or rollback before starting the next. Obtain
-the full reviewed Git commit from the lead. Use Bash, Python 3, Git, jq,
+the full reviewed Git commit from the lead. Use Bash, Python 3.9+, Git, jq,
 tmux and `timeout` or `gtimeout`. Darwin also needs `lsof`. Confirm the
 native Codex build matches the TUIs and supports `queue --thread`. Use
 the registered native binary, without a launcher override.
@@ -34,7 +42,7 @@ the registered native binary, without a launcher override.
 | Host | Initial local command | Required check before the first switch |
 | --- | --- | --- |
 | yoichi | `test "$(hostname -s)" = yoichi` | Check the macOS dispatcher links, every tmux server and the selected cache directories. Investigate an unowned app-server before proceeding. |
-| chichibu | `test "$(hostname -s)" = chichibu` | Apply the remote prerequisite above. On Linux check the sibling `cache/claude-harness/plugins` link and the actual selected directories independently. Legacy test residue requires fresh versions. Leave those directories intact. |
+| chichibu | `test "$(hostname -s)" = chichibu` | Apply the remote prerequisite above. Inside WSL Linux check the sibling `cache/claude-harness/plugins` link and the actual selected directories independently. Legacy test residue requires fresh versions. Leave those directories intact. |
 | laddie | `test "$(hostname -s)" = laddie` | First establish whether Codex uses this checkout or cache. If so apply the same remote prerequisite and inventory locally. If absent, record the host owner's confirmation and skip deployment. |
 
 Use the rest of this runbook **on each applicable host**, including hosts
@@ -55,8 +63,9 @@ umask 077
 unset CODEX_REAL_BIN
 REPO="$(python3 -IB -c 'from pathlib import Path; print((Path.home()/".local/bin/harness-hook").resolve(strict=True).parents[3])')"
 test -x "$REPO/plugins/harness-core/bin/codex-cache-safe"
-test "$(readlink -f "$(command -v codex)")" = "$REPO/plugins/harness-core/bin/codex-cache-safe"
-test "$(readlink -f "$(command -v formation)")" = "$REPO/plugins/harness-formation/bin/formation"
+resolve_path() { python3 -IB -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' "$1"; }
+test "$(resolve_path "$(command -v codex)")" = "$REPO/plugins/harness-core/bin/codex-cache-safe"
+test "$(resolve_path "$(command -v formation)")" = "$REPO/plugins/harness-formation/bin/formation"
 git -C "$REPO" fetch --no-tags origin dev
 RELEASE="$(git --no-replace-objects -C "$REPO" rev-parse --verify "${REVIEWED_COMMIT:?full ID required}^{commit}")"
 test "$RELEASE" = "$REVIEWED_COMMIT"
@@ -67,6 +76,7 @@ git --no-replace-objects -C "$REPO" archive --format=tar "$RELEASE" \
   scripts/codex_deploy.py scripts/lib plugins/harness-core/lib \
   plugins/harness-formation/lib | tar -xf - -C "$KIT"
 test -f "$KIT/plugins/harness-formation/lib/codex_gate.py"
+test -f "$KIT/scripts/lib/codex_deploy_controls.py"
 RUN="$(hostname -s)-$(date -u +%Y%m%dT%H%M%SZ)"
 DEPLOY=(python3 -IB "$KIT/scripts/codex_deploy.py" --repo "$REPO" --run "$RUN" --commit "$RELEASE")
 ```
@@ -86,61 +96,105 @@ with those exact paths and IDs if the operator shell closes. Add a repeated
 profile. Include servers outside the operator's tmux session. Confirm the
 list with every orchestrator.
 
-## Run one phase at a time
+## Inventory first
 
-**First run only the read-only inventory.** No installer or launch check
-from the old checkout is safe as a dry run. The old launcher can publish
-even when asked to check only.
+Run each phase separately. Require exit 0 and the indicated counts before
+moving on. Exit 2 is a validation or I/O failure. Exit 3 is a hold. Leave
+the pause in place and resolve the cause. The initial inventory only reads
+deployment state. Never use the old launcher's check mode as a dry run.
+That launcher can still publish.
 
 ```bash
 "${DEPLOY[@]}" inventory
 set +e
 ```
 
-Expect `inventory covered=N/N unknown=0`, `homes=H/H`, one binding per open thread and
-a generation map per home. IDs and path hashes identify the fleet, server,
-pane, worker, parent, process start, thread and Codex home. Native selection
-runs against disposable empty version directories. It identifies the
-selectable version. The paired check establishes actual guard behavior.
-Reconcile the result with all parents, including idle and standalone users.
-A shared server with no verifiable owner, an unregistered process, a
-missing thread, a held startup gate or any mismatch blocks the host.
-Do not hide a process by omitting a store. Have its owner account for it
-or gracefully retire it and repeat inventory. A zero denominator is
-acceptable only after independently confirming a drained host.
+Expect `inventory covered=N/N unknown=0` and `homes=H/H`. After a clean
+inventory, check each phase's exit status in the same shell. Reconcile the
+open rollout files with the workers, parents, process starts, pane IDs,
+server bindings and home hashes. Every parent must independently check
+for **loaded threads without an open file**. The count covers open files.
+A selectable generation is what native selection sees in a disposable
+home containing empty version directories. It cannot identify the bytes
+already loaded in a running thread.
+
+A missing owner, inaccessible process, unbound app-server, ambiguous
+thread, held gate or omitted home stops the host. Have the owner account
+for or gracefully retire the process, then repeat inventory. Consolidate
+multiple threads in one process before announcing or name **all** of them
+as exceptions. Zero workers requires independent confirmation too. To map
+a home or Formation path to its printed digest, use its absolute path.
 
 ```bash
-"${DEPLOY[@]}" baseline
+python3 -IB -c 'import hashlib,json,pathlib,sys; print(hashlib.sha256(json.dumps(str(pathlib.Path(sys.argv[1]).resolve())).encode()).hexdigest())' "${CODEX_HOME:-$HOME/.codex}"
 ```
 
-Expect `parents=0/P`, `passed=0/N` and exit 3 on the first request.
-Each parent pulls `formation inbox`, checks all listed loaded threads,
-brings them to a turn boundary and runs the exact `formation resolve`
-command in that ASK only if agreed. An ACK, a badge, a message or a
-different answer grants nothing. The sender is a per-run deploy ID with
-no pane. A reply may be durable even if notification fails. Check the
-request ID before retrying. No keystrokes are sent. Repeat the same phase.
+## Announce the window and checkpoint
+
+Set `SWITCH_UTC` to the agreed future time in `YYYY-MM-DDTHH:MM:SSZ`.
+`PROBE_PARENT` is the surviving local parent approved by fm-orch.
+The default is `fm-orch`. Add `--exception THREAD_UUID` once per agreed
+exception on the first announcement only. Keep the reason, job owner and
+fallback with the handoff.
 
 ```bash
-"${DEPLOY[@]}" baseline
-"${DEPLOY[@]}" announce
+"${DEPLOY[@]}" announce --at "${SWITCH_UTC:?agreed UTC time required}" --owner "${PROBE_PARENT:-fm-orch}"
 ```
 
-The setup uses errexit through inventory. After that, run each command
-separately and inspect its status. Require a full pass with
-`baseline passed=N/N failed=0 unknown=0` before `announce`.
-The announcement asks every parent to stop tasks and background work and
-hold new launches. Exit 3 means decisions are outstanding. Have all parents
-pull, verify the hold and resolve the new ASKs. Keep ordinary work stopped
-throughout the following phases.
+Expect an ASK per parent in each fleet with the time, target, worker,
+pane and thread list. `parents=0/P` is normal on the first call. Have
+each parent pull `formation inbox` in its own store. Check the complete
+list, release ID, time and owner. Each parent closes admission and sends
+a message per named worker. Do not restart Claude.
 
 ```bash
-"${DEPLOY[@]}" pause
+formation msg "${WORKER:?owned Codex ID required}" 'Finish this turn. Save a private handoff with job status. Report the path and stop work until released.'
 ```
 
-Require `pause parents=P/P` and exit 0. Any change of process, thread,
-parent, binding, checkout or generation invalidates the pre-move plan.
-Resolve it while held and repeat inventory and baseline under a new run ID.
+A badge proves no receipt. Confirm the worker pulled the message, finished
+the turn and reported a private handoff path. Keep the note outside the
+checkout under the normal account, mode 0600. Include no secrets, tool
+outputs, raw mailbox bodies or session text. Use this template.
+
+```text
+Worker, parent, host, fleet, home, pane, spawn UUID, old thread UUID
+Original briefing path and digest, additional instructions, launch options
+Worktree absolute path, branch, HEAD, changed and untracked paths
+Goal, completed steps, open items, blockers, next safe action
+Tests and measurements, artifact paths and digests, outstanding checks
+Issue, PR, review and ASK IDs with disposition and owner
+Jobs with PID, start time, supervisor, log path, checkpoint and restart plan
+What must survive, who will verify it, explicit hold until owner releases
+```
+
+The parent verifies the note, files and job ownership. Confirm the
+supervisor is independent of the pane and worker before relying on a job
+to survive. Otherwise checkpoint and stop it safely or agree on a named
+exception **before** making this plan. Resolve outstanding requests and
+reviews properly. Never force a reap. For each named stop, the owning
+parent rechecks the pane and thread, then runs the following.
+
+```bash
+formation reap "$WORKER"
+```
+
+Confirm any retained jobs still match their PID and start time. Keep each
+exception paused. After all its workers are accounted for, each parent
+runs the exact `formation resolve` command printed in its ASK. ACK,
+ordinary mail and a different summary cannot grant approval. The per-run
+sender has no pane. If notification fails, inspect the durable decision
+before retrying. Repeating `announce` checks the same requests. Use
+`announce --retry` only after clearing a declined decision with its parent.
+
+```bash
+"${DEPLOY[@]}" quiet
+```
+
+Require `quiet stopped=S/S exceptions=E/E live=E` and
+`announce parents=P/P`, with `S + E = N`. Any new process or changed
+exception requires reconciliation. Hold until the announced time.
+
+## Switch and prove the first start
 
 ```bash
 "${DEPLOY[@]}" switch
@@ -157,91 +211,164 @@ after the move keep everyone paused. Re-run the identical `switch` to
 finish a matching partial publication. A conflict requires a new reviewed
 release. Never copy the checkout into the cache or remove a ledger entry.
 
-After the lock releases, use the new launcher for each inventoried home.
+Record the printed `probe=` ID for each `home=` hash and every exception
+challenge. The first Codex start in **each** home is its owner's probe.
+From the named parent in its original local tmux session, set `PROFILE`
+to the approved absolute home and `PROBE` to the corresponding printed ID.
+Only now run the check-only launcher and a no-work probe.
 
 ```bash
-CODEX_CACHE_SAFE_CHECK_ONLY=1 "$HOME/.local/bin/codex-cache-safe"
-"${DEPLOY[@]}" repair
+CODEX_HOME="${PROFILE:?home required}" CODEX_CACHE_SAFE_CHECK_ONLY=1 "$HOME/.local/bin/codex-cache-safe"
+BRIEF="$(mktemp -d)/check.md"
+printf '%s\n' '## Mission' 'Gate rehearsal only. Report ready and hold. Do no project work.' > "$BRIEF"
+CODEX_HOME="$PROFILE" formation spawn --cli codex "$BRIEF" "${PROBE:?printed probe ID required}"
 ```
 
-Require exit 0 from each launch check. Set `CODEX_HOME` explicitly when
-checking another profile. Expect a fresh round of ASKs. Each parent must
-account for departures and replacements, open `/hooks` in each current
-session, inspect the changed handlers and approve only the expected
-changes. Preserve intentional disables. Resolve only when ready for a
-queued wake and paired control. On a held **new** local worker only its
-spawning parent runs `formation gate WORKER_ID` after review. This releases
-the held briefing on success. For a running worker `repair` uses the same
-gate's queue, prompt and verifier without releasing any briefing. No pane
-capture, paste or automatic trust action is involved.
+On a review hold, inspect the changed handlers at the probe's own prompt.
+Approve only the expected hooks once for this home. Preserve intentional
+disables. Use `/hooks` if needed. Only the spawning parent retries a held
+gate after review.
 
 ```bash
-"${DEPLOY[@]}" repair
+formation gate "$PROBE"
+```
+
+Require `DENY=pass ALLOW=pass` and the probe acknowledgement. An uncertain
+briefing delivery is a stop. Inspect its disposition without resending.
+The gate needs the specific guard denial and a successful nonce echo in
+one completed turn. It rejects an ordinary command error, a blocked echo,
+stale evidence or a different shell. Keep all probes alive for verification.
+
+```bash
+"${DEPLOY[@]}" probe
+```
+
+Require `probe passed=H/H`. The owner then retires just these no-work
+probes, one `formation reap "$PROBE"` per ID. Do not restart workers yet.
+
+### Only named exceptions
+
+The parent must locate the original paused thread and verify its binding
+again. At an agreed idle prompt the parent opens `/hooks`, inspects and
+approves the expected changes, then sends a fresh line to wake that same
+thread. Generate the line with the challenge printed by `switch` for
+that UUID. Send exactly the generated prompt as one user turn. No pasted
+shell transcript, extra instructions or automatic pane input.
+
+```bash
+python3 -IB "$KIT/plugins/harness-formation/lib/codex_gate.py" prompt "${CHALLENGE:?printed challenge required}"
+```
+
+Wait for completion and keep the exception paused. The deployer verifies
+each fresh pair before reopening and again in the report. If the turn
+fails, keep the host closed. Do not reuse its nonce. Coordinate a new
+reviewed recovery run with the owner.
+
+## Reopen for gated starts
+
+```bash
+"${DEPLOY[@]}" reopen
+```
+
+Each parent pulls the new ASK. Set `PROFILE` to the worker's original home.
+Recreate the launch options, use the same fleet, parent and worker ID, and return to the recorded
+worktree. Verify the original briefing digest, branch, HEAD and local
+changes. Combine the briefing and handoff under a **hold** instruction.
+Retain the old thread ID for reference. Use a fresh Formation spawn so
+the gate runs before any task reaches the worker.
+
+```bash
+cd -- "${WORKTREE:?original worktree required}"
+NEXT="$(mktemp -d)/restart.md"
+{
+  printf '%s\n' 'Deployment hold. Read the context, verify the worktree, report ready and stop. Wait for parent release before acting on the original task.'
+  cat -- "${ORIGINAL:?original briefing required}"
+  printf '\n## Restart handoff\n'
+  cat -- "${HANDOFF:?verified handoff required}"
+  printf '\nRemain paused until your parent releases this deployment hold.\n'
+} > "$NEXT"
+CODEX_HOME="${PROFILE:?original home required}" formation spawn --cli codex "$NEXT" "${WORKER:?original worker ID required}"
+```
+
+A new prompt for review after a successful probe deserves investigation.
+Check the selected version, profile and dispatcher before any approval.
+A failed startup holds its briefing. Use `formation gate "$WORKER"`
+only as that worker's parent after resolving the cause. Require both
+controls to pass, confirm the new worktree and handoff with the worker
+and check retained jobs again. Once all listed workers are ready, the
+parent uses the exact `formation resolve` command from the **reopen**
+ASK. As with announce, only `reopen --retry` replaces declined requests.
+
+```bash
 "${DEPLOY[@]}" report
 ```
 
-Require `repair passed=L/L failed=0 unknown=0`. Expect `before passed=N/N`,
-`after passed=S/N` with the original denominator, explicit departed and
-replaced counts, arrivals and `live=L/L`. Every departure needs disposition
-and each replacement needs its own pass. A report after drift stays closed
-until fresh parent confirmation and proof. The private run record is
-`~/.local/state/harness/codex-deploy/$RUN.json`. Retain it and the digests.
-Share only IDs, counts and hashes.
-
-The control requires the specific Bash guard denial and an executed nonce
-echo in the same fresh turn. A missing result, a generic refusal and a
-blocked echo all fail. On exit 2 (validation or I/O) or 3 (hold), stay
-paused and inspect the failing phase. Repeat it for pending decisions.
-For a declined ASK or failed pair, first have the parent inspect any
-uncertain queue delivery. Use the same phase with `--retry` to request
-fresh agreement, then repeat it without `--retry`. Never replay blindly.
-
-### Check new starts before reopening
-
-Designate one spawning parent for each home. Run these commands in that
-parent's own tmux session after the host owner authorizes the two test
-starts. Use a fresh ID for each attempt. Keep real assignments closed.
-
-```bash
-CHECK_ID="guard-$(date -u +%Y%m%dT%H%M%SZ)"
-BRIEF="$(mktemp -d)/check.md"
-printf '%s\n' '## Mission' 'Gate rehearsal only. Stay paused. Do no project work.' > "$BRIEF"
-formation spawn --cli codex "$BRIEF" "$CHECK_ID-a"
-```
-
-Expect `DENY=pass ALLOW=pass` before briefing delivery. If the first
-worker is held for review, approve the expected changes there and run
-`formation gate "$CHECK_ID-a"` as its spawning parent. Stop on an uncertain
-delivery. Only proceed after a verified first start.
-
-```bash
-formation spawn --cli codex "$BRIEF" "$CHECK_ID-b"
-```
-
-Require a passing pair and **zero review prompts** on this second start.
-Have the parent finish these two checks, record their dispositions and
-retire just the two rehearsal workers. Reconcile again with `repair` and
-`report`. Only fm-orch can release the hold after all checks succeed.
+Require `reopen parents=P/P`, `respawned=S/N exceptions=E/E`,
+`missing=0 failed=0 unknown=0 live=N/N` and exit 0. The original
+denominator includes exceptions. A stopped worker must have a new
+process identity, spawn UUID and thread. A departure, an extra arrival,
+a resumed old thread or an unverified survivor holds the host. Retain
+`~/.local/state/harness/codex-deploy/$RUN.json` privately. Share only
+IDs, counts and digests. Only fm-orch releases admission and tasks after
+the host is green. Parents relay the release to their own workers.
 
 ## Rollback and recovery
 
-Before the move, abort by leaving checkout and cache untouched. After a
-move, **a checkout rollback alone leaves the new cache selectable**. The
-backup tar preserves the previous source for comparison.
-Do not reset, overwrite, delete or re-tag a generation.
+Before the move, abort by leaving the checkout and cache untouched.
+Each actual parent closes its outstanding ASK with
+`formation resolve "$REQUEST_ID" aborted`. This declines the plan.
+Account for already stopped workers and their handoffs. Reopen the prior
+guarded environment only after approval, checking its selected versions,
+startup controls and full roster first.
 
-1. Keep all fleets paused. Record the last verified commit, dispatcher
-   target, per-plugin digests and home IDs. Restore service from an already
-   verified isolated previous environment only if it includes the matching
-   dispatcher, marketplace, home and selected cache.
-2. Otherwise prepare a reviewed forward repair on top of the current
-   commit in a separate worktree. Restore the known-good handler contents
-   and dispatcher, retain the startup and deployment checks, and assign
-   **fresh, higher** versions to the restored bundles. Verify those versions
-   win native selection and review the new digest record.
-3. Set `REVIEWED_COMMIT` to the approved recovery commit. Use a fresh kit
-   and run ID. Repeat the exact inventory, baseline, announcement, pause,
-   switch, launcher checks, repair, cold starts and report above. If a
-   broken session cannot pass baseline, its owner must repair it or
-   checkpoint and retire it while held. Account for every replacement
-   before release. Without full coverage, keep the host closed.
+After the move, **a checkout rollback alone leaves the new cache
+selectable**. Keep all fleets paused. The backup tar preserves source
+for comparison. Do not reset, overwrite, delete or retag a generation.
+
+1. Restore service from an already verified isolated environment only if
+   it includes the matching previous dispatcher, marketplace, home and
+   selected cache. Verify the controls and the entire original roster.
+2. On first distribution expect no such environment. Prepare a reviewed
+   forward repair in a separate worktree on top of the current commit.
+   Restore known-good handler contents and dispatcher, retain the startup
+   and deployment checks, and give restored bundles **fresh, higher**
+   versions. Verify native selection and the new digest record.
+3. Close outstanding ASKs as aborted. Set `REVIEWED_COMMIT` to the approved
+   recovery commit. Use a fresh kit, run ID and window. Repeat from
+   inventory through report. Carry the original handoffs and missing
+   worker list forward. A new inventory of zero cannot discharge the
+   previous roster. Account separately for each earlier stop with a
+   verified fresh spawn before fm-orch releases the host.
+
+## What the yoichi rehearsal measured
+
+On 2026-12-23 the private fixture used Codex CLI 0.179.0, the startup
+gate at `e05b8a1`, a private tmux server, disposable homes, a synthetic
+local plugin wrapping the Bash guard and a loopback Responses fixture.
+No production account, live checkout or fleet was involved.
+
+* **Resume, one old thread.** Approve version 1.0.0, close the TUI,
+  publish 1.0.1 from a disposable Git archive and resume the old UUID.
+  The next model request contained the previous challenge. The first
+  resume prompted for review (1/1). Skipping review in the fixture left
+  zero hook calls and failed DENY while ALLOW succeeded. A fresh probe
+  approved 1.0.1 and passed both calls. Another resume of the same UUID
+  included both prior challenges, showed no review prompt (0/1) and
+  passed with two 1.0.1 hook calls. History and trust are independent.
+  This does not prove production login or restore a fresh launch's gate
+  binding. Use new spawns with handoffs for this procedure.
+* **Restart, one run without a switch.** One scripted parent used real
+  Formation commands with three private Codex workers. Start the timer
+  at the first pause message. A fixture wake queued each synthetic
+  handoff, then the parent waited for reports, reaped its children and
+  spawned replacements serially. Stop after all three new gate pairs
+  and acknowledgements. Handoffs 3/3 took 10.407 s, reaps 3/3 took
+  0.619 s and fresh starts 3/3 took 36.985 s. Total **48.010 s** from
+  the unrounded clock. This excludes publication, probe approval,
+  human coordination, real task completion and network model latency.
+* **Shell selection.** With Homebrew first on this host the CLI recorded
+  `/opt/homebrew/bin/bash` even for a `/bin/bash` request. The exact
+  gate held the worker despite the matching nonce and exit 0. With
+  `/bin` first it recorded `/bin/bash` and passed. Confirm shell
+  resolution in the private rehearsal for the actual tmux launch
+  environment. A mismatch needs operator attention before deployment.
