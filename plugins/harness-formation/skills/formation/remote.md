@@ -428,9 +428,13 @@ by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
 whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).
 `FORMATION_REMOTE_SSH` selects a substitute transport for tests.
 The ingest checks the parent server PID and uses the socket recorded on
-host 1, including custom `-L` and `-S` sockets. After rollout, re-register
-workers whose registrations lack this binding from the parent pane using
-fresh IDs. Until then, pull with `formation inbox` if signaling fails.
+host 1, including custom `-L` and `-S` sockets. Before rollout, run
+`formation registry-backfill` on host 1 with the updated CLI. Include
+every custom socket with a separate `--socket /absolute/path`. Check
+the skipped IDs and counts, then repeat with `--apply`. This preserves
+worker IDs and checks the local parent's pane lock and server for the
+latest active registration. See the [upgrade steps](../../README.md#registering-an-existing-pane).
+Pull with `formation inbox` if signaling fails.
 
 - Exit 0 or 4 means the row is in the mailbox. Exit 4 means signaling failed.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.

@@ -179,10 +179,32 @@ to queue mail offline.
 
 A relay uses its worker's registration. An outside `--operator reparent`
 requires one live server across the affected registrations. Legacy rows
-without socket metadata need an explicit tmux context. After rollout,
-re-register older remote workers from the parent pane with fresh IDs.
-Until then, an SSH report or ASK can return exit 4 because the parent server
-cannot be verified. The row is already in the mailbox. Do not resend it.
+without socket metadata need an explicit tmux context. If an SSH report
+or ASK returns exit 4 because the parent server cannot be verified, the
+row is already in the mailbox. Pull with `formation inbox`. Do not resend it.
+
+**One-time upgrade for existing registrations (#677).** Before switching to
+server-bound delivery, use the updated CLI on host 1. Keep the worker IDs.
+Run `formation registry-backfill` to preview counts and skipped IDs, then
+repeat the same command with `--apply` after checking the list.
+
+The search covers the caller's socket, registered sockets and the user's
+tmux directory under `TMUX_TMPDIR` (default `/tmp`), including named servers.
+**Pass `--socket /absolute/path` for every other custom socket on both runs.**
+An omitted server cannot be checked for duplicate locks. A stale caller PID
+or an unresponsive socket stops the run before any registry changes.
+Each local worker ID must appear in exactly one live pane's own
+`@formation_identity_locked` option, at the registered pane number.
+For each remote ID, the check uses the local `parent_pane` and `parent_id`
+of the latest row if it is active.
+Ambiguous, stale, partial and inactive registrations stay unchanged.
+
+When there are matches, `--apply` holds `registry.lock`, backs up both
+registries under `~/sanada_backup_persistent/`, prints `backup=`, rechecks
+the panes and fills only missing socket/PID pairs. An `.absent` marker
+records a missing file. To roll back, pause writers and restore both
+originals from that directory under the same lock. Check for newer
+registrations before restoring.
 
 Use `formation register` inside a tmux pane that Formation did not spawn, or
 inside a surviving pane after an approved registry reset, when managed-worker
