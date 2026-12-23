@@ -20,6 +20,7 @@ import database
 import recover
 import run
 import schedule
+import scrub
 
 PUBLIC = "age1" + "a" * 58
 FP = hashlib.sha256(PUBLIC.encode()).hexdigest()
@@ -56,6 +57,7 @@ class FixtureCursor(sqlite3.Cursor):
             return super().execute("SELECT count(*) FROM personal.sqlite_master WHERE name=?",
                                    (params[0].split(".")[1],))
         sql = sql.replace("extract(epoch FROM added_at)::text", "added_at")
+        sql = sql.replace("extract(epoch FROM rebuilt_at)::text", "rebuilt_at")
         sql = sql.replace("= ANY(%s)", "IN (SELECT value FROM json_each(?))")
         sql = sql.replace("SELECT unnest(%s::text[]), %s", "SELECT value, ?2 FROM json_each(?1) WHERE true")
         sql = sql.replace("%(id)s", ":id").replace("%s", "?")
@@ -89,6 +91,9 @@ class Cases(unittest.TestCase):
         (dest / "sha256").write_text("digest")
         (dest / "window").write_text(database.window())
         (dest / "counts.json").write_text(json.dumps(TOTALS))
+        (dest / "topics").write_text("topics")
+        (dest / "exclusions").write_text("exclusions")
+        (dest / "smoke-ok").write_text("2")
         (dest / "isolated.json").write_text(json.dumps(["other", 2, name + "_recovery"]))
         (dest / "restored-ok").write_text(run.restore_receipt(dest))
         return dest
@@ -105,12 +110,16 @@ class Cases(unittest.TestCase):
             INSERT INTO personal.conversation_inject_excluded_paths (path_prefix, reason)
                 VALUES ('/home/test/first/', 'original'), ('/home/test/second/', 'original'),
                        ('/Users/test/second/', 'other owner');
+            CREATE TABLE personal.topic_clusters (
+                cluster_id INTEGER PRIMARY KEY, label, n_member_topics, n_member_convs, method, rescue_threshold, rebuilt_at);
             CREATE TABLE personal.conversations (
-                conv_id TEXT PRIMARY KEY, platform TEXT, source_host TEXT, project_slug TEXT, msg_count INT);
+                conv_id TEXT PRIMARY KEY, platform TEXT, source_host TEXT, project_slug TEXT, msg_count INT,
+                topic_cluster_id INTEGER REFERENCES topic_clusters(cluster_id) ON DELETE SET NULL,
+                topic_cluster_sim, scored_at, dominant_topic);
             CREATE TABLE personal.messages (
                 id INTEGER PRIMARY KEY, conv_id TEXT REFERENCES conversations(conv_id),
                 msg_id TEXT, role TEXT, content TEXT, seq INT, dense BLOB);
-            INSERT INTO personal.conversations VALUES ('local', 'codex', 'chichibu', 'local', 1);
+            INSERT INTO personal.conversations VALUES ('local', 'codex', 'chichibu', 'local', 1, NULL, NULL, 1, 'local');
             INSERT INTO personal.messages VALUES (1, 'local', 'm', 'user', 'fixture', 0, 1);
         """)
         return conn
@@ -146,6 +155,8 @@ class Cases(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as report:
             before = database.read_counts(conn)
             (dest / "counts.json").write_text(json.dumps(before))
+            (dest / "topics").write_text(database.topic_state(conn.cursor()))
+            (dest / "exclusions").write_text(database.exclusion_state(conn.cursor()))
             with conn, conn.cursor() as cur:
                 recover.rehearse(cur, dest)
                 self.assertEqual(database.counts(cur), before)
@@ -164,18 +175,28 @@ class Cases(unittest.TestCase):
             with patch.object(database, "baseline", return_value=TOTALS), \
                     self.assertRaisesRegex(SystemExit, "stale-snapshot"), conn, conn.cursor() as cur:
                 database.prefixes(cur, fetch, True, dest)
+            with self.assertRaisesRegex(SystemExit, "stale-snapshot"), conn, conn.cursor() as cur:
+                cur.execute("UPDATE personal.conversation_inject_excluded_paths SET reason='drift'")
+                database.prefixes(cur, fetch, True, dest)
+            with conn:
+                conn.execute("INSERT INTO personal.messages VALUES (3, 'local', 'next', 'user', 'fixture', 1, 1)")
+            before = database.read_counts(conn)
             with conn, conn.cursor() as cur:
                 database.prefixes(cur, fetch, True, dest)
                 self.assertEqual(database.prefixes(cur, fetch, False, dest), "policy")
             self.assertIn("added=1 inserted=2", report.getvalue())
             self.assertNotIn("/Users/", report.getvalue())
             with conn:
-                conn.execute("INSERT INTO personal.conversations VALUES (?, 'claude_code', 'yoichi', 'new', 1)",
+                conn.execute("INSERT INTO personal.conversations VALUES "
+                             "(?, 'claude_code', 'yoichi', 'new', 1, NULL, NULL, 1, 'mac')",
                              (recover.PROBE,))
                 conn.execute("INSERT INTO personal.messages VALUES (2, ?, 'm', 'user', 'fixture', 0, 1)",
                              (recover.PROBE,))
             checkpoint.write_text("{}")
+            (state / "reconcile").touch()
             recover.revert(conn, dest, fetch, False)
+            recover.revert(conn, dest, fetch, False)
+            self.assertEqual(len(list(dest.glob("prior-plan-*/reverse-plan"))), 1)
             dump.assert_not_called()
             self.assertTrue(checkpoint.exists())
             with conn:
@@ -194,9 +215,37 @@ class Cases(unittest.TestCase):
             self.assertEqual(conn.execute("SELECT reason FROM personal.conversation_inject_excluded_paths "
                                           "WHERE path_prefix='/Users/test/second/'").fetchone(), ("other owner",))
             self.assertFalse(checkpoint.exists())
+            self.assertFalse((state / "reconcile").exists())
+            self.assertEqual(len(list(dest.glob("before-reverse-*/reconcile"))), 1)
             self.assertEqual(len(list(dest.glob("before-reverse-*/yoichi-claude.json"))), 1)
             self.assertTrue((dest / "reverted").is_file())
             self.assertFalse((self.conf / "snapshot").exists())
+
+    def test_mixed_topic_alone_blocks_dry_run_and_apply(self):
+        conn = self.fixture_db()
+        dest = self.point()
+        (dest / "topics").write_text(database.topic_state(conn.cursor()))
+        fetch = MagicMock(BACKUP_TARGET="BACKUP_TARGET")
+        fetch.database_target.return_value = TARGET
+        conn.execute("INSERT INTO personal.conversations VALUES "
+                     "(?, 'claude_code', 'yoichi', 'new', 1, NULL, NULL, 1, 'mac')", (recover.PROBE,))
+        conn.execute("INSERT INTO personal.messages VALUES (2, ?, 'm', 'user', 'fixture', 0, 1)", (recover.PROBE,))
+        maintenance = MagicMock(assert_not_frozen=MagicMock())
+        with patch.dict(sys.modules, {"hippocampus.maintenance": maintenance}), patch.dict(os.environ), \
+                patch.multiple(recover, CONF=self.conf, STATE=self.home / "state"), \
+                patch.object(recover, "dump") as dump, contextlib.redirect_stdout(io.StringIO()):
+            recover.revert(conn, dest, fetch, False)
+            with conn:
+                conn.execute("INSERT INTO personal.topic_clusters VALUES (7, 'mac', 2, 2, 'fixture', 0.7, 5)")
+                conn.execute("UPDATE personal.conversations SET topic_cluster_id=7, topic_cluster_sim=1")
+            for apply in (False, True):
+                with self.assertRaisesRegex(SystemExit, "reconcile-derived"):
+                    recover.revert(conn, dest, fetch, apply)
+            dump.assert_not_called()
+            self.assertEqual(conn.execute("SELECT count(*) FROM personal.conversations "
+                                          "WHERE topic_cluster_id=7").fetchone(), (2,))
+            self.assertFalse((dest / "reverting").exists())
+            self.assertFalse((dest / "reverted").exists())
 
     def test_protected_only_forwards_last_fixed_code(self):
         file = self.conf / "writer.enc.yaml"
@@ -291,7 +340,9 @@ class Cases(unittest.TestCase):
             self.assertEqual(result["RCLONE_CONFIG"], "/dev/null")
 
     def test_cron_and_plist(self):
-        new = schedule.cron_plan(CRON)
+        backup = schedule.cron_plan(CRON, "backup")
+        self.assertEqual(backup.splitlines()[-1], CRON.splitlines()[-1])
+        new = schedule.cron_plan(backup, "ingest")
         self.assertTrue(new.startswith(b"# unchanged\n30 3 * * * unrelated\n"))
         self.assertEqual(new.count(b"run.py backup "), 5)
         self.assertIn(b"0 3,13,19 * * * ", new)
@@ -300,13 +351,15 @@ class Cases(unittest.TestCase):
         redirect = b" >> $HOME/logs/personal-memory-ingest.log 2>&1\n"
         separate = CRON.split(b"0 3,13,19")[0] + b"".join(
             f"0 {hour} * * * ".encode() + ingest + redirect for hour in (3, 13, 19))
-        self.assertTrue(schedule.cron_plan(separate).endswith(
+        backup = schedule.cron_plan(separate, "backup")
+        self.assertEqual(backup.splitlines()[-3:], separate.splitlines()[-3:])
+        self.assertTrue(schedule.cron_plan(backup, "ingest").endswith(
             b"".join(f"0 {hour} * * * /usr/bin/python3 {schedule.RUN} cron".encode() + redirect
                      for hour in (3, 13, 19))))
         for invalid in (new, CRON + CRON, CRON.replace(b"13,19", b"13"), b"HIPPOCAMPUS_MAC_INGEST=1\n" + CRON,
                         CRON.replace(b"codex\n", b"codex && other\n")):
             with self.assertRaises(SystemExit):
-                schedule.cron_plan(invalid)
+                schedule.cron_plan(invalid, "backup")
         plist = plistlib.loads(schedule.launch_agent())
         self.assertEqual(plist["ProgramArguments"], [str(schedule.RUN), "backup", "all"])
         self.assertEqual(plist["StartCalendarInterval"], {"Hour": 4, "Minute": 30})
@@ -317,7 +370,8 @@ class Cases(unittest.TestCase):
         path = b'  PATH = /opt/agent-session-backup:/usr/bin\n'
         old = first + CRON.replace(b"45 4", path + b"45 4").replace(b" 2>&1", b" # fixture-comment")
         with contextlib.redirect_stdout(io.StringIO()) as report:
-            new = schedule.cron_plan(old, report=True)
+            backup = schedule.cron_plan(old, "backup", report=True)
+            new = schedule.cron_plan(backup, "ingest", report=True)
         self.assertTrue(new.startswith(first))
         self.assertLess(new.index(b"backup claude"), new.index(path))
         self.assertLess(new.index(path), new.index(b"backup codex"))
@@ -329,7 +383,7 @@ class Cases(unittest.TestCase):
         self.assertNotIn("fixture-comment", report.getvalue())
         self.assertNotIn("unrelated", report.getvalue())
         with self.assertRaisesRegex(SystemExit, "cron-environment"):
-            schedule.cron_plan(b"  EMBED_PROVIDER = other\n" + old)
+            schedule.cron_plan(b"  EMBED_PROVIDER = other\n" + old, "backup")
 
     def test_db_window_covers_midnight_and_stops_before_each_primary_run(self):
         def budget(hour, minute=0, scheduled=False):
@@ -348,10 +402,11 @@ class Cases(unittest.TestCase):
 
     def test_mac_scope_blocks_manual_and_scheduled_imports_before_protected_inputs(self):
         with patch.object(sp, "run") as probe, patch.object(run, "protected") as protected:
-            for result in (sp.CompletedProcess([], 78), sp.CompletedProcess([], 0, b"other\n")):
+            for result in (sp.CompletedProcess([], 78, stderr=b"backup error=mac-scope-507\n"),
+                           sp.CompletedProcess([], 0, b"other\n")):
                 probe.return_value = result
                 for action in ("smoke", "inventory", "full", "cron", "reclassify"):
-                    with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
+                    with self.assertRaisesRegex(SystemExit, "mac-scope-507" if result.returncode else "scope-probe"):
                         run.database({}, action)
             protected.assert_not_called()
             self.assertEqual(probe.call_args.args[0][-1], "--check-scope")
@@ -372,7 +427,7 @@ class Cases(unittest.TestCase):
                    HIPPOCAMPUS_SOURCE_HOST="chichibu", HIPPOCAMPUS_MAC_INGEST="1",
                    HIPPOCAMPUS_BACKUP_IDENTITY_FILE="stale")
 
-        def night(start, local_rc=0, mac_rc=0):
+        def night(start, local_rc=0, mac_rc=0, withdrawn=False):
             jobs = []
 
             def execute(args, **kwargs):
@@ -398,14 +453,16 @@ class Cases(unittest.TestCase):
                 return sp.CompletedProcess(args, mac_rc)
 
             with patch.object(sp, "run", side_effect=execute), contextlib.redirect_stderr(io.StringIO()) as log:
-                if local_rc or mac_rc or not start:
+                if local_rc or mac_rc or (not start and not withdrawn):
                     with self.assertRaises((SystemExit, FileNotFoundError)):
                         run.main("cron")
                 else:
                     run.main("cron")
             self.assertEqual(jobs, ["local", "mac"] if start else ["local"])
-            self.assertEqual("mac=skipped reason=reader" in log.getvalue(), not start)
-            self.assertEqual("stage1-cron=failed" in log.getvalue(), bool(local_rc or mac_rc or not start))
+            self.assertEqual("mac=skipped reason=reader" in log.getvalue(), not start and not withdrawn)
+            self.assertEqual("mac=skipped reason=scope" in log.getvalue(), withdrawn)
+            self.assertEqual("stage1-cron=failed" in log.getvalue(),
+                             bool(local_rc or mac_rc or (not start and not withdrawn)))
 
         with patch.multiple(run, CONF=self.conf, CREDS=creds, READER=reader, BACKUPS=self.home), \
                 patch.dict(os.environ, env, clear=True), patch.object(run, "pins", return_value=PINS) as pins, \
@@ -427,7 +484,9 @@ class Cases(unittest.TestCase):
             self.assertEqual(alert.call_count, 4)
             pins.return_value = PINS
             scope.side_effect = SystemExit("STOP mac-scope-507")
-            night(False)
+            night(False, withdrawn=True)
+            self.assertEqual(alert.call_count, 4)
+            night(False, withdrawn=True, local_rc=7)
             self.assertEqual(alert.call_count, 5)
             scope.side_effect = None
             for file in (reader, self.conf / "binding", self.conf / "profile.json"):
@@ -450,74 +509,130 @@ class Cases(unittest.TestCase):
             self.assertEqual(child.call_args.kwargs["stdout"], sp.PIPE)
             self.assertIsNone(child.call_args.kwargs.get("stderr"))
 
-    def test_cron_refuses_drift_and_undo_restores_exact_bytes(self):
+    def test_out_of_scope_profile_cannot_bind_verify_back_up_or_schedule(self):
+        self.assertEqual(run.HOSTS, ("chichibu", "yoichi", "laddie"))
+        (self.conf / "profile.json").write_text('{"host":"retired"}')
+        with patch.object(run, "CONF", self.conf), patch.object(schedule, "CONF", self.conf), \
+                patch.object(sp, "run") as process, patch.dict(os.environ, {}):
+            for args in (("bind", "owner"), ("backup", "all"), ("verify", "yoichi", "0")):
+                with self.assertRaisesRegex(SystemExit, "STOP host"):
+                    run.main(*args)
+            with self.assertRaisesRegex(SystemExit, "STOP host"):
+                schedule.main("plan")
+            with self.assertRaisesRegex(SystemExit, "independent-receiver"):
+                run.verify({"host": "chichibu"}, {}, "retired", "0")
+            process.assert_not_called()
+
+    def test_independent_cron_phases_recheck_after_preflight_under_shared_lock(self):
         (self.conf / "profile.json").write_text('{"host":"chichibu"}')
         (self.conf / "manual-ok").touch()
-        point = self.point()
-        (self.conf / "snapshot").write_text(point.name)
         ingest = self.home / "ingest"
-        ingest.write_text("STOP previous-install\n")
-        with patch.multiple(schedule, BACKUPS=self.home, CONF=self.conf, LOG=self.home / "log", INGEST_LOG=ingest), \
-                patch.object(schedule, "pins", return_value=PINS), patch.object(schedule, "mac_scope") as scope, \
-                patch.object(sys, "platform", "linux"), patch.object(schedule, "installed") as current, \
-                patch.object(sp, "run") as command, contextlib.redirect_stdout(io.StringIO()):
-            for bad in [TABLE.replace(CAPACITY, b""), TABLE.replace(b"PATH=", b"SHELL="),
-                        b"# relocated\n" + TABLE, TABLE + b"MAILTO=other\n"]:
-                current.return_value = bad
+        table = TABLE
+        lock = self.home / ".local/state/harness/crontab.lock"
+        writes = []
+
+        def replace(args, **kw):
+            nonlocal table
+            self.assertEqual(args, ["crontab", "-"])
+            with lock.open("a") as other, self.assertRaises(BlockingIOError):
+                schedule.fcntl.flock(other, schedule.fcntl.LOCK_EX | schedule.fcntl.LOCK_NB)
+            table = kw["input"]
+            writes.append(table)
+
+        with patch.multiple(schedule, CRON_LOCK=lock, BACKUPS=self.home, CONF=self.conf,
+                            LOG=self.home / "log", INGEST_LOG=ingest), \
+                patch.object(schedule, "pins", return_value=PINS) as pins, patch.object(schedule, "mac_scope") as scope, \
+                patch.object(sys, "platform", "linux"), patch.object(schedule, "installed", side_effect=lambda _: table), \
+                patch.object(sp, "run", side_effect=replace), contextlib.redirect_stdout(io.StringIO()):
+            backup = schedule.cron_plan(TABLE, "backup")
+            both = schedule.cron_plan(backup, "ingest")
+            with self.assertRaisesRegex(SystemExit, "restore-evidence"):
+                schedule.main("plan", "backup")
+            for host in ("yoichi", "laddie"):
+                (self.conf / ("verified-" + host)).touch()
+            for table in (TABLE.replace(CAPACITY, b""), TABLE.replace(b"PATH=", b"SHELL="),
+                          b"# relocated\n" + TABLE, TABLE + b"MAILTO=other\n", TABLE + b"* * * * * crontab -\n"):
                 with self.assertRaises(SystemExit):
-                    schedule.main("plan")
-            current.return_value = TABLE
+                    schedule.main("plan", "backup")
+            table = TABLE
+            schedule.main("plan", "backup")
+            with self.assertRaisesRegex(SystemExit, "exclusive-crontab-window"):
+                schedule.main("install", "backup")
+            with patch.object(schedule, "installed", side_effect=[TABLE, TABLE + b"# changed\n"]), \
+                    self.assertRaisesRegex(SystemExit, "schedule-drift"):
+                schedule.main("install", "backup", "--exclusive")
+            with lock.open("a") as other, self.assertRaises(BlockingIOError):
+                schedule.fcntl.flock(other, schedule.fcntl.LOCK_EX | schedule.fcntl.LOCK_NB)
+                schedule.main("install", "backup", "--exclusive")
+            self.assertFalse(writes)
+            schedule.main("install", "backup", "--exclusive")
+            self.assertEqual(table, backup)
+            with self.assertRaisesRegex(SystemExit, "scheduled-evidence"):
+                schedule.main("first", "backup")
+            with schedule.LOG.open("a") as stream:
+                for source in run.SOURCES:
+                    print(source, "2026-12-23T20:00:00Z backup: total=1 uploaded=1 skipped=0 failed=0 "
+                          "bytes=16 unmatched=0 excluded=0 symlinks=0", file=stream)
+            schedule.main("first", "backup")
+            pins.assert_not_called()
+            scope.assert_not_called()
+            self.assertFalse((self.conf / "schedule").exists())
+            self.assertFalse(ingest.exists())
+            point = self.point()
+            (self.conf / "snapshot").write_text(point.name)
+            ingest.write_text("STOP previous-install\n")
             scope.side_effect = SystemExit("STOP mac-scope-507")
             with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
-                schedule.main("plan")
+                schedule.main("plan", "ingest")
             self.assertFalse((self.conf / "schedule").exists())
             scope.side_effect = None
-            schedule.main("plan")
+            schedule.main("plan", "ingest")
             dest = self.home / (self.conf / "schedule").read_text()
             self.assertEqual(stat.S_IMODE((dest / ".keep").stat().st_mode), 0o600)
-            current.return_value = TABLE + b"# drift\n"
-            with self.assertRaises(SystemExit):
-                schedule.main("install")
-            command.assert_not_called()
-            current.return_value = TABLE
-            command.side_effect = sp.CalledProcessError(1, "fixture")
-            with self.assertRaises(sp.CalledProcessError):
-                schedule.main("install")
-            command.side_effect = None
-            new = schedule.cron_plan(TABLE)
-            current.side_effect = [TABLE, new]
-            schedule.main("install")
-            self.assertEqual(command.call_args.kwargs["input"], new)
-            current.side_effect = None
-            current.return_value = new
+
+            def edit():
+                nonlocal table
+                table += b"# unrelated edit during scope check\n"
+
+            scope.side_effect = edit
+            with self.assertRaisesRegex(SystemExit, "schedule-drift"):
+                schedule.main("install", "ingest", "--exclusive")
+            self.assertEqual(writes, [backup])
+            table = backup
+            scope.side_effect = None
+            schedule.main("install", "ingest", "--exclusive")
+            self.assertEqual(table, both)
             with self.assertRaisesRegex(SystemExit, "scheduled-evidence"):
-                schedule.main("first")
+                schedule.main("first", "ingest")
             with ingest.open("a") as stream:
                 print("stage1-local=exit-0\ningest-lock=acquired\nstage1-mac=ok", file=stream)
                 for host in ("laddie", "yoichi"):
                     for source in run.SOURCES:
                         print(f"backup host={host} source={source} staged=0 pending=0 failed=0", file=stream)
-            with schedule.LOG.open("a") as stream:
-                for source in run.SOURCES:
-                    print(source, "2026-12-23T20:00:00Z backup: total=1 uploaded=1 skipped=0 failed=0 "
-                          "bytes=16 unmatched=0 excluded=0 symlinks=0", file=stream)
-            schedule.main("first")
+            schedule.main("first", "ingest")
             with ingest.open("a") as stream:
                 print("backup host=yoichi source=claude staged=0 pending=0 failed=0", file=stream)
             with self.assertRaisesRegex(SystemExit, "scheduled-evidence"):
-                schedule.main("first")
+                schedule.main("first", "ingest")
             with ingest.open("a") as stream:
                 print("stage1-cron=failed", file=stream)
             with self.assertRaisesRegex(SystemExit, "scheduled-failure"):
-                schedule.main("first")
+                schedule.main("first", "ingest")
             (dest / ".keep").unlink()
             with self.assertRaisesRegex(SystemExit, "retention"):
-                schedule.main("undo")
+                schedule.main("undo", "ingest", "--exclusive")
             run.keep(dest, create=True)
-            current.side_effect = [new, TABLE]
-            schedule.main("undo")
-            self.assertEqual(command.call_args.kwargs["input"], TABLE)
+            with patch.object(schedule, "installed", side_effect=[both, both + b"# edits\n"]), \
+                    self.assertRaisesRegex(SystemExit, "schedule-drift"):
+                schedule.main("undo", "ingest", "--exclusive")
+            self.assertEqual(writes, [backup, both])
+            schedule.main("undo", "ingest", "--exclusive")
+            self.assertEqual(table, backup)
             self.assertFalse((self.conf / "schedule").exists())
+            schedule.main("check", "backup")
+            schedule.main("undo", "backup", "--exclusive")
+            self.assertEqual(writes, [backup, both, backup, TABLE])
+            self.assertFalse((self.conf / "backup-schedule").exists())
 
     def test_smoke_rejects_pending_and_missing_pair(self):
         class Fetch:
@@ -547,6 +662,19 @@ class Cases(unittest.TestCase):
                               for h in Fetch.HOSTS for s in run.SOURCES] + ["deferred=2\n"]
             process.returncode = 75
             self.assertIsNone(database.run_fetch(Fetch, limit=1))
+            process.stdout[0] = good.replace("pending=0", "pending=1")
+            for cycle in range(1, 6):
+                if cycle == 3:
+                    with self.assertRaisesRegex(SystemExit, "persistent-pending"):
+                        database.run_fetch(Fetch, limit=1, schedule=self.home)
+                else:
+                    self.assertIsNone(database.run_fetch(Fetch, limit=1, schedule=self.home))
+            process.stdout[0] = good
+            database.run_fetch(Fetch, limit=1, schedule=self.home)
+            self.assertEqual(json.loads((self.home / "pending.json").read_bytes()), {})
+            process.stdout[0] = good.replace("failed=0", "failed=1")
+            with self.assertRaisesRegex(SystemExit, "incomplete"):
+                database.run_fetch(Fetch, limit=1, schedule=self.home)
 
     def test_manual_ingest_uses_repo_defaults_without_leaking_them_to_fetch(self):
         hippo = self.home / "repo"
@@ -602,9 +730,11 @@ class Cases(unittest.TestCase):
                     database.main("cron", started)
             child.assert_not_called()
             self.assertFalse(started.exists())
-            database.main("cron", started)
+            with patch.object(database, "db_seconds", return_value=40) as budget:
+                database.main("cron", started)
+                self.assertTrue(budget.call_args.args[1])
             self.assertTrue(started.exists())
-            child.assert_called_once_with(fetch)
+            child.assert_called_once_with(fetch, limit=10, schedule=point)
             self.assertEqual(os.environ["BACKUP_TARGET"], TARGET)
             self.assertEqual(os.environ["BACKUP_POLICY"], "policy")
             fetch.database_target.return_value = json.dumps(["other", 42, "db"])
@@ -644,22 +774,27 @@ class Cases(unittest.TestCase):
             database.inventory(fetch, point)
             self.assertIn("changed=10 pending=0 bytes=2000 projected_seconds=90 window_seconds=36 batch_limit=2",
                           report.getvalue())
-            counts.side_effect = [smoke, partial, partial, partial, full, full]
+            counts.side_effect = [smoke, partial, partial, partial, partial, full, full]
             child.side_effect = [None, 1, 0]
             database.ingest(fetch, None, point, "full", False)
             self.assertFalse((point / "full-ok").exists())
             self.assertIn("full=paused next=resume", report.getvalue())
-            with self.assertRaisesRegex(SystemExit, "resume-required"):
+            with self.assertRaisesRegex(SystemExit, "inventory-required"):
                 database.ingest(fetch, None, point, "full", False)
+            database.inventory(fetch, point)
+            with patch.object(database, "window", return_value="next"), \
+                    self.assertRaisesRegex(SystemExit, "inventory-required"):
+                database.ingest(fetch, None, point, "full", True)
             database.ingest(fetch, None, point, "full", True)
             self.assertEqual(child.call_count, 3)
-            self.assertEqual(child.call_args_list[0].kwargs, {"limit": 2})
-            self.assertEqual(child.call_args_list[-1].kwargs, {})
+            self.assertEqual(child.call_args_list[0].kwargs, {"limit": 2, "pin": point / "smoke.json"})
+            self.assertEqual(child.call_args_list[-1].kwargs, {"replay": True, "pin": point / "smoke.json"})
             self.assertTrue((point / "full-ok").is_file())
             coverage.assert_called_once()
 
     def test_smoke_resume_replays_only_the_committed_pin(self):
         point = self.point()
+        (point / "smoke-ok").unlink()
         (point / "gate-ok").touch()
         state = self.home / "state"
         state.mkdir()
@@ -690,6 +825,8 @@ class Cases(unittest.TestCase):
         fetch.database_target.side_effect = [json.dumps(["other", 1, "postgres"]),
                                               json.dumps(["other", 2, point.name + "_recovery"])]
         with patch.dict(sys.modules, {"psycopg2": pg}), patch.object(recover, "SOCKET", socket), \
+                patch.object(recover, "topic_state", return_value="topics"), \
+                patch.object(recover, "exclusion_state", return_value="exclusions"), \
                 patch.object(recover, "counts", return_value=TOTALS), patch.object(sp, "run") as command, \
                 patch.object(run, "db_seconds", return_value=1234), patch.object(recover.stat, "S_ISSOCK", return_value=True), \
                 patch.object(recover, "rehearse", side_effect=RuntimeError("reverse")):
@@ -706,6 +843,8 @@ class Cases(unittest.TestCase):
     @unittest.skipUnless(hasattr(hashlib, "file_digest"), "ingest venv requires Python 3.11+")
     def test_snapshot_and_recovery_are_separate(self):
         pg, extensions, cur = MagicMock(), MagicMock(), MagicMock()
+        cur.fetchall.return_value = []
+        pg.connect.return_value.cursor.return_value.__enter__.return_value.fetchall.return_value = []
         fetch = MagicMock()
         fetch.database_target.return_value = TARGET
         extensions.parse_dsn.return_value = dict(dbname="original", user="fixture", password="synthetic-only",
@@ -714,7 +853,8 @@ class Cases(unittest.TestCase):
         cur.fetchone.return_value = (1, "snapshot-id")
         totals = TOTALS
         toc = b"".join(b"TABLE DATA personal " + name + b" owner\n"
-                       for name in (b"conversations", b"messages", b"conversation_inject_excluded_paths"))
+                       for name in (b"conversations", b"messages", b"conversation_inject_excluded_paths",
+                                    b"topic_clusters"))
 
         def execute(args, **kwargs):
             self.assertNotIn("synthetic-only", str(args))
@@ -760,7 +900,7 @@ class Cases(unittest.TestCase):
             recover.restore(dest, fetch, totals)
             rehearsal.assert_called_once()
             self.assertEqual(database.recovery_point(), dest)
-            for field in ("window", "counts.json", "target.json", "isolated.json"):
+            for field in ("window", "counts.json", "target.json", "isolated.json", "topics", "exclusions"):
                 path = dest / field
                 original = path.read_bytes()
                 path.write_bytes(original + b" ")
@@ -783,6 +923,117 @@ class Cases(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 database.recovery_point(restored=False)
             cmd.assert_not_called()
+
+    def test_active_dispatcher_requires_fix_both_merged_and_live(self):
+        repo = self.home.resolve() / "fixture"
+        dispatcher = repo / "plugins/harness-core/bin/harness-hook"
+        dispatcher.parent.mkdir(parents=True)
+        dispatcher.touch(mode=0o700)
+        link = self.home / ".local/bin/harness-hook"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(dispatcher)
+        head = "1" * 40
+        with patch.object(scrub, "HOME", self.home), patch.object(sp, "check_output", return_value=head), \
+                patch.object(sp, "run") as git:
+            self.assertEqual(scrub.active()[0], head)
+            for call, (commit, ref) in zip(git.call_args_list, ((scrub.FIX, head), (scrub.MERGE, "origin/dev"))):
+                self.assertEqual(call.args[0][-4:], ["merge-base", "--is-ancestor", commit, ref])
+            for n in range(3):
+                git.side_effect = [None] * n + [sp.CalledProcessError(1, "git")]
+                with self.assertRaises(sp.CalledProcessError):
+                    scrub.active()
+
+    def test_candidate_checks_are_exact_and_busy_wires_defer(self):
+        hooks = run.HERE.parents[2] / "plugins/harness-core/hooks"
+        with patch.object(sys, "path", [str(hooks), *sys.path]):
+            import credential_scrub as cs
+            value = b"SenderOnlySyntheticValue"
+            salt = b"0" * 32
+            algorithm = "sha256-hmac"
+            lookup = {len(value): {cs.compute_hmac(value, salt, algorithm): ["TEST"]}}
+            with patch.object(cs, "load_salt", return_value=salt), \
+                    patch.object(cs, "load_manifests", return_value=(lookup, algorithm)):
+                scanner = scrub.rules(hooks)
+            self.assertTrue(scrub.clean(b'{"data":"ordinary"}', scanner))
+            self.assertTrue(scrub.clean(b'{\n  "data":"ordinary"\n}', scanner, jsonl=False))
+            self.assertFalse(scrub.clean(b'{"data":"SenderOnlySynthetic\\u0056alue"}', scanner))
+            self.assertFalse(scrub.clean(b'{"data":"ordinary"}', (cs, scanner[1], b"ordinary")))
+            with patch.object(cs, "scan_output", return_value=([], False)):
+                self.assertFalse(scrub.clean(b'{"data":"ordinary"}', scanner))
+        wire = self.home.resolve() / "wire.jsonl"
+        wire.write_bytes(b"{}\n")
+        self.assertIsNone(scrub.snapshot(wire, wire.stat().st_mtime_ns, 3))
+        os.utime(wire, (1, 1))
+        stamp = wire.stat().st_mtime_ns
+        with patch.object(sp, "run") as probe:
+            probe.return_value = sp.CompletedProcess([], 0, b"busy", b"")
+            self.assertIsNone(scrub.snapshot(wire, stamp, 3))
+            probe.return_value = sp.CompletedProcess([], 1, b"", b"")
+            with wire.open("rb") as writer, self.assertRaises(BlockingIOError):
+                scrub.fcntl.flock(writer, scrub.fcntl.LOCK_EX)
+                scrub.snapshot(wire, stamp, 3)
+            self.assertEqual(scrub.snapshot(wire, stamp, 3), b"{}\n")
+            self.assertIsNone(scrub.snapshot(wire, stamp + 1, 3))
+
+    @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
+    def test_only_verified_new_bytes_get_an_encrypted_receipt(self):
+        home = self.home.resolve()
+        key = home / "reader"
+        sp.run(["age-keygen", "-o", key], capture_output=True, check=True)
+        public = sp.check_output(["age-keygen", "-y", key], text=True).strip()
+        profile = dict(host="yoichi", base="r2:fixture/agent-sessions-enc", recipients=public)
+        fake = home / "rclone"
+        fake.write_text(FAKE_RCLONE)
+        fake.chmod(0o700)
+        env = dict(HOME=str(home), PATH=str(home) + ":" + run.PATH, RCLONE_CONFIG="/dev/null")
+        for source in run.SOURCES:
+            tsv = home / ".local/state/agent-session-backup/yoichi" / source / "manifest.tsv"
+            tsv.parent.mkdir(parents=True)
+            tsv.touch()
+        path = "project/session.jsonl"
+        file = home / run.SOURCES["claude"] / path
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b'{"data":"old"}\n')
+        os.utime(file, (1, 1))
+        tsv = home / ".local/state/agent-session-backup/yoichi/claude/manifest.tsv"
+        tsv.write_text(f"{path}\t{file.stat().st_mtime_ns}\t{file.stat().st_size}\n")
+        (self.conf / "manual-ok").touch()
+        head = "a" * 40
+        def checked():
+            receipt = home / "objects/agent-sessions-enc/yoichi/_scrub.age"
+            with key.open("rb") as stream:
+                data = sp.run(["age", "-d", "-i", "-", receipt], stdin=stream, capture_output=True, check=True)
+            self.assertNotIn(b"project", data.stdout)
+            self.assertNotIn(b"data", data.stdout)
+            return json.loads(data.stdout)["checked"]
+        with patch.multiple(scrub, HOME=home, CONF=self.conf), patch.object(scrub, "active", return_value=(head, None)), \
+                patch.object(scrub, "rules"), patch.object(scrub, "clean") as clean, \
+                contextlib.redirect_stdout(io.StringIO()):
+            scrub.publish(profile, env, enroll=head)
+            self.assertEqual(len(checked()), 1)
+            scrub.publish(profile, env)
+            clean.assert_not_called()
+            file.write_bytes(b'{"data":"new"}\n')
+            os.utime(file, (1, 1))
+            with self.assertRaisesRegex(SystemExit, "scrub-enrollment"):
+                scrub.publish(profile, env, enroll=head)
+            clean.return_value = False
+            scrub.publish(profile, env)
+            self.assertEqual(checked(), [])
+            clean.return_value = True
+            scrub.publish(profile, env)
+            expected = hashlib.sha256(f"yoichi\0claude\0{path}\0".encode() + file.read_bytes()).hexdigest()
+            self.assertEqual(checked(), [expected])
+            # Even a newly provisioned sender cannot grandfather a post-backup edit.
+            (self.conf / "scrubbed.json").unlink()
+            os.utime(self.conf / "manual-ok", (1, 1))
+            clean.return_value = False
+            scrub.publish(profile, env, enroll=head)
+            self.assertEqual(checked(), [])
+            with (self.conf / "scrub.lock").open("a") as lock:
+                scrub.fcntl.flock(lock, scrub.fcntl.LOCK_EX)
+                with self.assertRaises(BlockingIOError):
+                    scrub.publish(profile, env)
 
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_synthetic_backup_and_independent_restore(self):
@@ -827,7 +1078,14 @@ class Cases(unittest.TestCase):
         invoke("bind", "owner", ok=False, stop=b"grant-empty")
         (self.home / "empty-grant").unlink()
         invoke("bind", "owner")
+        wire = self.home / ".kimi-code/sessions/fixture/wire.jsonl"
+        os.utime(wire, ns=(10**9, 10**9))
         self.assertEqual(invoke("backup", "all").count(b"failed=0"), 5)
+        self.assertEqual(invoke("backup", "all").count(b"uploaded=0"), 5)
+        wire.write_bytes(wire.read_bytes().replace(b"only", b"edit"))
+        os.utime(wire, ns=(10**9, 1_500_000_000))
+        self.assertIn(b"uploaded=1", invoke("backup", "kimi"))
+        (self.conf / "scrubbed.json").write_text("[]")
         self.assertEqual(invoke("backup", "all").count(b"uploaded=0"), 5)
         target = receiver / self.conf.relative_to(self.home)
         encrypted(target / "writer.enc.yaml", *("RCLONE_CONFIG_R2_" + k for k in run.R2_KEYS), recipient=public)

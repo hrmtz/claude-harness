@@ -99,7 +99,8 @@ if path.endswith((".db", ".sqlite", ".sqlite3")):
     else:
         mtime = max(mtime, wal.st_mtime_ns)
         size += wal.st_size
-print(mtime // 10**9, size)
+# An in-place scrub can preserve length within one second. Keep legacy TSVs compatible.
+print(mtime if os.environ.get("HARNESS_JSONL_BACKUP_MTIME_NS") == "1" else mtime // 10**9, size)
 ' "$f"); then
     failed=$((failed+1)); continue
   fi
