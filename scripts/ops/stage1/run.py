@@ -19,6 +19,7 @@ CONF = HOME / ".config/agent-session-backup/stage1"
 CREDS = HOME / "projects/creds-migration/secrets-template"
 HIPPO = HOME / "projects/hippocampus-mcp"
 STAGE = HOME / ".local/share/agent-session-backup/hippocampus-stage1"
+BACKUPS = HOME / "sanada_backup_persistent"
 CRON = ["/bin/bash", str(HIPPO / "scripts/cron_ingest.sh")]
 DATABASE = [str(HIPPO / ".venv/bin/python3"), str(HERE / "database.py")]
 JST = timezone(timedelta(hours=9))
@@ -95,7 +96,7 @@ def grant(mode):
     return CREDS / "r2.enc.yaml" if mode == "existing" else CONF / "writer.enc.yaml"
 
 
-def protected(profile, files, command, *, stderr=sp.DEVNULL, budget=None):
+def protected(profile, files, command, *, stderr=sp.PIPE, budget=None):
     # Keep each consumer a single quoted argument even when files are nested.
     for file in reversed(files):
         fields, keys = metadata(file)
@@ -108,8 +109,13 @@ def protected(profile, files, command, *, stderr=sp.DEVNULL, budget=None):
     if budget is not None:
         command = ["/usr/bin/timeout", "--kill-after=30s", str(budget), *command]
     clean = dict(HOME=str(HOME), PATH=PATH, SOPS_AGE_KEY_FILE=str(HOME / ".config/sops/age/keys.txt"))
-    rc = sp.run(command, env=clean, stderr=stderr).returncode
-    require(rc == 0, f"operation-exit={rc}")
+    result = sp.run(command, env=clean, stderr=stderr)
+    if result.returncode:
+        # Only an inner require() code may cross the captured stderr boundary.
+        lines = (result.stderr or b"").splitlines()
+        if lines and re.fullmatch(rb"STOP [a-z0-9-]+", lines[-1]):
+            raise SystemExit(lines[-1].decode("ascii"))
+        raise SystemExit(f"STOP operation-exit={result.returncode}")
 
 
 def rclone_env(profile, mode):
@@ -215,6 +221,7 @@ def verify(profile, env, sender, since, *sources):
         if source == "claude":
             paths = [p for p in paths if re.fullmatch(r"[^/]+/[^/]+\.jsonl\.age", p)]
             require("_history/history.jsonl.age" in files, "history")
+            decrypt_check(env, prefix + "/_history/history.jsonl.age", files["_history/history.jsonl.age"])
         require(paths, "empty-prefix")
         # The smallest encrypted file can be an empty log.
         path = min((p for p in paths if files[p] >= 1024), key=files.get, default=max(paths, key=files.get))
@@ -253,18 +260,48 @@ def db_seconds(now, scheduled):
     cutoff = midnight + timedelta(hours=next_run, minutes=-31)
     seconds = int((cutoff - now).total_seconds())
     require(seconds > 0, "db-window")
-    return seconds
+    return min(seconds, 90 * 60) if scheduled else seconds
+
+
+def pins():
+    def git(root, *args):
+        return sp.check_output(["git", "-C", root, *args], stderr=sp.DEVNULL, text=True).strip()
+
+    helpers = HERE.parents[2]
+    for root in (helpers, STAGE):
+        require(git(root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+                and not git(root, "status", "--porcelain"), "pin-drift")
+    hip = git(STAGE, "rev-parse", "HEAD")
+    git(HIPPO, "diff", "--quiet", hip, "--", "config/diary_formation.env", "pyproject.toml",
+        "src/hippocampus/config.py", "migrations", "packages/mafutsu-embed")
+    git(HIPPO, "diff", "--quiet", "HEAD", "--", "scripts/cron_ingest.sh")
+    return [git(helpers, "rev-parse", "HEAD"), hip, git(HIPPO, "rev-parse", "HEAD")]
+
+
+def keep(dest, *, create=False):
+    marker = dest / ".keep"
+    if create:
+        marker.touch(mode=0o600, exist_ok=False)
+    require(not dest.is_symlink() and dest.is_dir() and dest.stat().st_uid == os.getuid()
+            and not dest.stat().st_mode & 0o077 and not marker.is_symlink() and marker.is_file()
+            and marker.stat().st_uid == os.getuid() and stat.S_IMODE(marker.stat().st_mode) == 0o600,
+            "retention")
 
 
 def database(profile, action, *args):
+    if action in ("restore", "close"):
+        seconds = db_seconds(datetime.now(JST), False)
+        sp.run(["/usr/bin/timeout", "--kill-after=30s", str(seconds), *DATABASE, action, *args],
+               env={"HOME": str(HOME), "PATH": PATH}, check=True)
+        return
     files = [CREDS / "hippocampus.enc.yaml"]
-    if action in ("smoke", "full", "cron"):
+    if action in ("smoke", "full", "cron", "reclassify"):
         files.append(CREDS / "llm.enc.yaml")
-    if action in ("gate", "smoke", "full", "cron"):
+    if action in ("gate", "smoke", "inventory", "full", "cron", "reclassify"):
         files.append(READER)
     scheduled = action == "cron"
     protected(profile, files, [*DATABASE, action, *args], budget=db_seconds(datetime.now(JST), scheduled),
-              stderr=None if scheduled else sp.DEVNULL)
+              stderr=None if scheduled else sp.PIPE)
 
 
 def cron():
@@ -275,7 +312,15 @@ def cron():
     env.pop(IDENTITY, None)
     env["HIPPOCAMPUS_MAC_INGEST"] = "0"
     local = sp.run(CRON, env=env).returncode
+    print(f"stage1-local=exit-{local}", flush=True)
     os.umask(0o077)
+    try:
+        dest = BACKUPS / (CONF / "schedule").read_text()
+        keep(dest)
+        require(pins() == json.loads((dest / "pins.json").read_bytes()), "pin-drift")
+    except (Exception, SystemExit):
+        print("mac=skipped reason=pin-drift", file=sys.stderr, flush=True)
+        raise
     with tempfile.TemporaryDirectory() as tmp:
         started = Path(tmp) / "started"
         try:
@@ -284,6 +329,7 @@ def cron():
             grant((CONF / "binding").read_text())
             database(profile, "cron", str(started))
             require(started.exists(), "reader-start")
+            print("stage1-mac=ok", flush=True)
         except (Exception, SystemExit):
             if not started.exists():
                 print("mac=skipped reason=reader", file=sys.stderr, flush=True)
@@ -292,10 +338,26 @@ def cron():
         raise SystemExit(local)
 
 
+def alert():
+    try:
+        result = sp.run(["discord-bot", "post", "hippocampus-mcp", "Stage 1 scheduled ingest failed"],
+                        env={"HOME": str(HOME), "PATH": PATH}, capture_output=True, timeout=15)
+        if result.returncode == 0:
+            return
+    except (OSError, sp.TimeoutExpired):
+        pass
+    print("stage1-alert=failed", file=sys.stderr, flush=True)
+
+
 def main(action, *args):
     if action == "cron":
         require(not args and sys.platform == "linux", "coordinator")
-        return cron()
+        try:
+            return cron()
+        except (Exception, SystemExit):
+            print("stage1-cron=failed", file=sys.stderr, flush=True)
+            alert()
+            raise
     os.umask(0o077)
     os.environ["PATH"] = PATH
     if action == "configure":
@@ -321,7 +383,7 @@ def main(action, *args):
         if action in ("verify", "oracle"):
             files.append(READER)
         return protected(profile, files, [str(HERE / "run.py"), "_" + action, *args],
-                         stderr=None if action == "backup" else sp.DEVNULL)
+                         stderr=None if action == "backup" else sp.PIPE)
     if action.startswith("_"):
         env = rclone_env(profile, mode)
         if action == "_backup":
@@ -348,9 +410,14 @@ def main(action, *args):
                     and lines[-1].endswith("Claude prompt history R2 backup complete"), "dated-run")
             print("dated-object=present")
             return
-    require(profile["host"] == "chichibu" and not args, "coordinator")
-    require(action in ("seed", "gate", "snapshot", "counts", "smoke", "full"), "action")
-    database(profile, action)
+    require(profile["host"] == "chichibu", "coordinator")
+    require(action in ("seed", "gate", "snapshot", "retire", "restore", "close", "counts", "smoke", "inventory",
+                       "full", "reclassify", "revert"), "action")
+    require((not args and action != "close")
+            or (action == "close" and len(args) == 1 and re.fullmatch(r"logs_stage1_\d{8}_\d{6}", args[0]))
+            or (action in ("smoke", "full") and args == ("--resume",))
+            or (action == "revert" and args == ("--apply",)), "arguments")
+    database(profile, action, *args)
 
 
 if __name__ == "__main__":

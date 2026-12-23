@@ -17,7 +17,8 @@ case "$(uname -s)" in
     for tool in perl plutil launchctl; do command -v "$tool"; done
     if ! command -v rclone; then command -v brew; echo 'rclone=absent'; exit 0; fi ;;
   Linux)
-    for tool in rclone pg_dump pg_restore; do command -v "$tool"; done
+    for tool in rclone pg_dump pg_restore createdb dropdb; do command -v "$tool"; done
+    /usr/bin/python3 -I -c 'import sys; assert sys.version_info >= (3, 9)'
     [[ -x "/usr/bin/timeout" && -x "/usr/bin/flock" ]]
     h="$HOME/projects/hippocampus-mcp"
     [[ -x $h/.venv/bin/hippocampus && -r $h/config/diary_formation.env ]]

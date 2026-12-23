@@ -5,18 +5,19 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import stat
 import subprocess as sp
 import sys
 import time
 
-from run import CONF, HERE, HOME, INGEST_HOURS, PATH, require
+from run import BACKUPS, CONF, HERE, HOME, INGEST_HOURS, PATH, SOURCES, keep, pins, require
 
 RUN = HERE / "run.py"
 LABEL = "org.agent-session-backup.stage1"
 PLIST = HOME / "Library/LaunchAgents" / (LABEL + ".plist")
 DOMAIN = f"gui/{os.getuid()}"
 LOG = HOME / ".local/log/agent-session-backup-stage1.log"
-BACKUPS = HOME / "sanada_backup_persistent"
+INGEST_LOG = HOME / "logs/personal-memory-ingest.log"
 
 
 def launch_agent():
@@ -56,7 +57,7 @@ def cron_plan(original, *, report=False):
             if match[2] == "codex":
                 jobs.extend([(0, 5, "grok"), (15, 5, "kimi"), (30, 5, "agy")])
             for m, h, name in jobs:
-                job = f"{m} {h} * * * {RUN} backup {name} >>{LOG} 2>&1"
+                job = f"{m} {h} * * * /usr/bin/python3 {RUN} backup {name} >>{LOG} 2>&1"
                 after.append(job)
                 output.append(job + "\n")
             continue
@@ -66,7 +67,7 @@ def cron_plan(original, *, report=False):
         log = match[3] or f" >>{HOME}/logs/personal-memory-ingest.log"
         if not log.endswith("2>&1"):
             log += " 2>&1"
-        job = f"0 {hour} * * * {RUN} cron{log}"
+        job = f"0 {hour} * * * /usr/bin/python3 {RUN} cron{log}"
         after.append(job)
         output.append(job + "\n")
     require(sorted(backups) == [(30, 4, "claude"), (45, 4, "codex")] and
@@ -75,6 +76,59 @@ def cron_plan(original, *, report=False):
     if report:
         print("before", *before, "after", *after, sep="\n")
     return "".join(output).encode()
+
+
+def inspect(current):
+    lines = current.decode().splitlines()
+    require(lines and re.match(r"\s*PATH\s*=", lines[0]) and
+            not any(re.match(r"\s*[^\s=#]+\s*=", line) for line in lines[1:]), "cron-environment")
+    active = [line.partition("#")[0] for line in lines]
+    calls = [line for line in active if "backup_claude_sessions_r2.sh" in line]
+    require(len(calls) == 1 and calls[0].split()[:5] == ["30", "3", "*", "*", "*"]
+            and "projects/capacity-oracle-mcp/scripts/backup_claude_sessions_r2.sh" in calls[0],
+            "capacity-job")
+    print("retention-jobs=" + str(sum("sanada_backup_retention" in line for line in active)))
+    after = cron_plan(current, report=True)
+    print("cron=original mac-flag=absent capacity=03:30")
+    return after
+
+
+def position(path):
+    st = path.lstat()
+    require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid(), "log-owner")
+    return [st.st_dev, st.st_ino, st.st_size]
+
+
+def first_run(dest):
+    def lines(path, saved):
+        dev, inode, size = position(path)
+        require([dev, inode] == saved[:2] and size >= saved[2], "log-rotated")
+        with path.open("rb") as stream:
+            stream.seek(saved[2])
+            for line in stream:
+                require(not line.startswith((b"STOP ", b"mac=skipped", b"stage1-cron=failed")),
+                        "scheduled-failure")
+                yield line.rstrip()
+
+    ingest, backup = json.loads((dest / "logs.json").read_bytes())
+    pairs, sources = set(), set()
+    local = mac = locks = 0
+    for line in lines(INGEST_LOG, ingest):
+        local += line == b"stage1-local=exit-0"
+        mac += line == b"stage1-mac=ok"
+        locks += line == b"ingest-lock=acquired"
+        if line.startswith(b"backup host="):
+            match = re.fullmatch(rb"backup host=(yoichi|laddie) source=(\w+) staged=\d+ pending=0 failed=0", line)
+            require(match, "scheduled-fetch")
+            pairs.add(tuple(value.decode() for value in match.groups()))
+    for line in lines(LOG, backup):
+        match = re.fullmatch(rb"(\w+) [\dTZ:-]+ backup: total=\d+ uploaded=\d+ skipped=\d+ failed=0 "
+                             rb"bytes=\d+ unmatched=\d+ excluded=\d+ symlinks=\d+", line)
+        if match:
+            sources.add(match[1].decode())
+    require(local == mac == locks > 0 and pairs == {(h, s) for h in ("yoichi", "laddie") for s in SOURCES}
+            and sources == SOURCES.keys(), "scheduled-evidence")
+    print(f"local={local} mac={mac} pairs=10 backups=5 failures=0")
 
 
 def loaded():
@@ -93,13 +147,7 @@ def main(action):
     if action == "inspect":
         require(sys.platform == "linux", "platform")
         current = installed(False)
-        cron_plan(current, report=True)
-        calls = [line for line in current.decode().splitlines() if not line.lstrip().startswith("#")
-                 and "backup_claude_sessions_r2.sh" in line]
-        require(len(calls) == 1 and calls[0].split()[:5] == ["30", "3", "*", "*", "*"]
-                and "projects/capacity-oracle-mcp/scripts/backup_claude_sessions_r2.sh" in calls[0],
-                "capacity-job")
-        print("cron=original mac-flag=absent capacity=03:30")
+        inspect(current)
         return
     host = json.loads((CONF / "profile.json").read_text())["host"]
     mac = host != "chichibu"
@@ -112,26 +160,46 @@ def main(action):
             require(not current and not PLIST.exists() and not loaded(), "existing-agent")
             sp.run(["launchctl", "print", DOMAIN], check=True, capture_output=True)
         else:
-            require((BACKUPS / (CONF / "snapshot").read_text() / "full-ok").is_file(), "backfill")
+            point = BACKUPS / (CONF / "snapshot").read_text()
+            keep(point)
+            require((point / "full-ok").is_file() and not (point / "reverting").exists()
+                    and (point / "restored-ok").is_file(), "backfill")
+            after = inspect(current)
+            versions = pins()
+            require(versions == json.loads((point / "pins.json").read_bytes()), "pin-drift")
         dest = BACKUPS / time.strftime("logs_schedule_%Y%m%d_%H%M%S")
         dest.mkdir(mode=0o700, parents=True)
+        keep(dest, create=True)
         (dest / "before").write_bytes(current)
-        (dest / "after").write_bytes(launch_agent() if mac else cron_plan(current, report=True))
+        (dest / "after").write_bytes(launch_agent() if mac else after)
         if mac:
             sp.run(["plutil", "-lint", "--", dest / "after"], check=True, capture_output=True)
+        else:
+            (dest / "pins.json").write_text(json.dumps(versions))
+            (dest / "point").write_text(point.name)
+            (dest / "target.json").write_bytes((point / "target.json").read_bytes())
+            (dest / "policy").write_text(json.loads((point / "seed.json").read_bytes())["policy"])
         with marker.open("x") as file:
             file.write(dest.name)
         print("plan=ok", dest.name)
         return
     dest = BACKUPS / marker.read_text()
+    keep(dest)
     before, after = (dest / "before").read_bytes(), (dest / "after").read_bytes()
     require(after == (launch_agent() if mac else cron_plan(before)), "plan-changed")
-    require(action in ("install", "check", "undo"), "action")
+    require(action in ("install", "check", "undo", "cancel") or (not mac and action == "first"), "action")
+    if action == "cancel":
+        require(current == before and (not mac or not loaded()), "schedule-drift")
+        marker.rename(dest / "retired")
+        print("schedule=original")
+        return
     if action == "install":
         require(current == before, "schedule-drift")
         LOG.parent.mkdir(parents=True, exist_ok=True)
-        with LOG.open("x"):
-            pass
+        if not LOG.exists():
+            LOG.touch(mode=0o600, exist_ok=False)
+        position(LOG)
+        require(stat.S_IMODE(LOG.lstat().st_mode) == 0o600, "log-mode")
         if mac:
             require(not loaded(), "already-loaded")
             PLIST.parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +207,9 @@ def main(action):
                 plist.write(after)
             sp.run(["launchctl", "bootstrap", DOMAIN, PLIST], check=True, capture_output=True)
         else:
+            require(pins() == json.loads((dest / "pins.json").read_bytes()), "pin-drift")
+            if not (dest / "logs.json").exists():
+                (dest / "logs.json").write_text(json.dumps([position(INGEST_LOG), position(LOG)]))
             sp.run(["crontab", "-"], input=after, check=True, capture_output=True)
     elif action == "undo":
         require(current == after, "schedule-drift")
@@ -152,6 +223,12 @@ def main(action):
     require(installed(mac) == (after if enabled else before), "schedule-verify")
     if mac:
         require(loaded() == enabled, "launchd-state")
+    if action == "undo":
+        marker.rename(dest / "retired")
+    if action == "first":
+        first_run(dest)
+        if not (dest / "accepted").exists():
+            (dest / "accepted").touch(exist_ok=False)
     print("schedule=" + ("installed" if enabled else "original"))
 
 
