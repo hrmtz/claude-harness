@@ -115,7 +115,7 @@ for ((i=0; i<4096; i++)); do
   else
     key="${line%%=*}"
     case "$key" in
-      verb|worker|host|pane|msg_id|token|len) ;;
+      verb|worker|host|pane|msg_id|token|to|len) ;;
       *) refuse 2 header ;;
     esac
     [[ "$line" == *=* && -z "${fields[$key]+x}" ]] || refuse 2 "$key"
@@ -125,7 +125,12 @@ for ((i=0; i<4096; i++)); do
 done
 (( i < 4096 )) || refuse 2 header
 verb="${fields[verb]:-}"
-[[ "$verb" =~ ^(report|done|inbox|ask|heartbeat)$ ]] || refuse 2 verb
+[[ "$verb" =~ ^(report|done|inbox|ask|heartbeat|msg)$ ]] || refuse 2 verb
+if [[ "$verb" == msg ]]; then
+  [[ "${fields[to]:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || refuse 2 to
+elif [[ -n "${fields[to]+x}" ]]; then
+  refuse 2 header
+fi
 worker="${fields[worker]:-}"
 [[ "$worker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ && ! "$worker" =~ ^pane-[0-9]+$ ]] || refuse 2 worker
 [[ "${fields[host]:-}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || refuse 2 host
@@ -146,8 +151,8 @@ fi
 IFS= read -r -d '' normalized < <(printf '%s' "$body" | jq -Rsj '., "\u0000"') || refuse 2 body
 [[ "$normalized" == "$body" ]] || refuse 2 body
 
-for key in worker pane msg_id; do
-  [[ "${fields[$key]}" != *"${fields[token]}"* ]] || refuse 2 "$key"
+for key in worker pane msg_id to; do
+  [[ "${fields[$key]:-}" != *"${fields[token]}"* ]] || refuse 2 "$key"
 done
 # sshd has no local pane ancestor. Dropping TMUX inside a pane is insufficient (#400).
 mailbox_prove_caller_pane || refuse 8 identity
@@ -171,14 +176,19 @@ route="$(
   # Same parser as remote-close and the reservation check: one bad row refuses
   # everyone rather than reviving an earlier active row.
   jq -Rner --arg id "$worker" --arg host "${fields[host]}" --arg pane "${fields[pane]}" \
-    --arg hash "${digest%% *}" --arg verb "$verb" "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
+    --arg hash "${digest%% *}" --arg verb "$verb" --arg to "${fields[to]:-}" "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
+      | . as $rows
       | map(select(.id == $id)) | last
       | select($verb == "report" or $verb == "done" or eligible)
       | select($verb != "heartbeat" or heartbeat_enabled)
       | select(.state == "active" and .host == $host and .pane_id == $pane
                and .token_sha256 == $hash and (.parent_id | type == "string"
                and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z")))
-      | [.parent_id, ((.parent_pane | strings | select(test("^%[0-9]+\\z"))) // ""),
+      | [(if $verb == "msg" then
+            $rows | map(select(.id == $to)) | last
+            | if eligible and .host == $host then .id else "" end
+          else .parent_id end),
+         ((.parent_pane | strings | select(test("^%[0-9]+\\z"))) // ""),
          (if $verb == "inbox" then .mail_floor else 0 end), (.session_id // "")]
       | join("|")' "$remote_registry"
 )" || {
@@ -186,7 +196,8 @@ route="$(
   [[ $? != 75 ]] || refuse 75 busy
   refuse 8 identity
 }
-IFS='|' read -r parent parent_pane mail_floor session <<<"$route"
+IFS='|' read -r recipient parent_pane mail_floor session <<<"$route"
+[[ -n "$recipient" ]] || refuse 2 recipient
 if [[ "$verb" == heartbeat ]]; then
   [[ "$body" == alive ]] || refuse 2 body
   tick="${fields[msg_id]#*.}"
@@ -201,7 +212,7 @@ if [[ "$verb" == inbox ]]; then
   exit 0
 fi
 if [[ "$body" == *"${fields[token]}"* ]] || (set +o pipefail; is_credential_like "$body"); then
-  refuse_credential remote-ingest "$worker" "to=$parent" >&2
+  refuse_credential remote-ingest "$worker" "to=$recipient" >&2
   refuse 3 body
 fi
 reply=ok
@@ -216,7 +227,7 @@ ask_failed() {
   exit 1
 }
 if [[ "$verb" == ask ]]; then
-  created="$(request_create "$worker" "$parent" "$body" RUNNING "${fields[msg_id]}")" || {
+  created="$(request_create "$worker" "$recipient" "$body" RUNNING "${fields[msg_id]}")" || {
     [[ $? == 1 ]] && refuse 2 request
     ask_failed
   }
@@ -224,7 +235,7 @@ if [[ "$verb" == ask ]]; then
     ask_failed
   current="$(request_current_one "$request_id" 10)" || ask_failed
   [[ -n "$current" ]] || ask_failed
-  match="$(jq -r --arg worker "$worker" --arg parent "$parent" --arg q "$body" --arg mid "${fields[msg_id]}" '
+  match="$(jq -r --arg worker "$worker" --arg parent "$recipient" --arg q "$body" --arg mid "${fields[msg_id]}" '
     .worker_id == $worker and .parent_id == $parent and .question == $q and .msg_id == $mid
   ' <<<"$current")" || ask_failed
   [[ "$match" == true ]] || ask_failed 2
@@ -240,7 +251,7 @@ if result="$(
   fi
   kind=""
   [[ "$verb" != "done" ]] || kind="done"
-  mailbox_append "$worker" "$parent" "$body" "$session" 0 "${fields[msg_id]}" "$kind"
+  mailbox_append "$worker" "$recipient" "$body" "$session" 0 "${fields[msg_id]}" "$kind"
 )"; then
   read -r seq dup <<<"$result"
 else
@@ -267,8 +278,8 @@ should_signal() {
   [[ "$verb" == ask ]] &&
     request_current_one "$request_id" 10 | jq -se 'length == 1 and .[0].closed == false' >/dev/null
 }
-if should_signal && [[ "$(mailbox_resolve_formation_pane_identity "$parent_pane")" == "$parent" ]]; then
-  if mailbox_signal_durable_row "$parent" "$parent_pane" "$seq" "$worker" "$formation_dir" >&2; then
+if [[ "$verb" != msg ]] && should_signal && [[ "$(mailbox_resolve_formation_pane_identity "$parent_pane")" == "$recipient" ]]; then
+  if mailbox_signal_durable_row "$recipient" "$parent_pane" "$seq" "$worker" "$formation_dir" >&2; then
     signal=sent
   else
     signal=failed rc=4

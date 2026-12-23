@@ -131,6 +131,19 @@ class ClaudeAccounts(unittest.TestCase):
         self.cli("claude-account", "sync-mcp", "acct-b", rc=2)
         self.assertTrue(dest.read_text() == "invalid")
 
+    def test_spawn_help_before_preflight_or_registry(self):
+        for flags in (("--help",), ("-h",), ("--host", "fixture", "--help")):
+            with self.subTest(flags=flags):
+                out, err = self.cli("spawn", *flags)
+                self.assertIn("usage: formation spawn", out)
+                self.assertIn("--host", out)
+                self.assertIn("--account", out)
+                self.assertEqual(err, "")
+        self.cli("spawn", rc=2)
+        self.cli("spawn", "--hepl", rc=2)
+        self.assertFalse((self.home / "attempted").exists())
+        self.assertFalse((self.home / ".formation").exists())
+
     def test_spawn_refuses_before_preflight_or_registry(self):
         def refused(*flags):
             self.cli("spawn", *flags, "brief.md", "test", rc=2)

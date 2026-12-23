@@ -14,6 +14,7 @@ ingest="${FORMATION_REMOTE_INGEST_CMD:-}"
 transport="${FORMATION_REMOTE_SSH:-ssh}"
 watch="${FORMATION_REMOTE_WATCHDOG_S:-30}"
 verb="${1:-}"
+recipient=''
 if [[ "$verb" == heartbeat-loop ]]; then
   [[ $# == 3 && "$dir" == /* && "$2" =~ ^[0-9a-f-]{36}$ && "$3" =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
   state="$dir/s/$2"
@@ -33,9 +34,13 @@ elif [[ "$verb" == heartbeat && $# == 3 && -n "$dir" && "$3" =~ ^[1-9][0-9]{0,14
   : # One tick of the launcher's loop.
 elif [[ "$verb" == inbox && $# == 1 && -n "$dir" ]]; then
   : # The proven spawn supplies the cursor below.
+elif [[ "$verb" == msg && $# == 3 && -n "$dir" && "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ &&
+        ${#3} -ge 1 && ${#3} -le 65536 ]]; then
+  printf -v recipient 'to=%s\n' "$2"
+  set -- msg "$3"
 elif [[ $# != 2 || ! "$verb" =~ ^(report|done|ask)$ || ${#2} -lt 1 || ${#2} -gt 65536 ||
         ( "$verb" == ask && -z "$dir" ) ]]; then
-  echo 'usage: formation-remote.sh report|done|ask "<text>" | inbox' >&2
+  echo 'usage: formation-remote.sh report|done|ask "<text>" | msg <id> "<text>" | inbox' >&2
   exit 2
 fi
 # Follow the same session rule as mailbox_prove_caller_pane on host 1.
@@ -193,8 +198,8 @@ else
   msg_id="$(date +%s)-$$-$nonce"
 fi
 frame() {
-  printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\nlen=%s\n\n%s' \
-    "$1" "$worker" "$FORMATION_HOST_LABEL" "$pane" "$msg_id" "$token" "${#2}" "$2"
+  printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\n%slen=%s\n\n%s' \
+    "$1" "$worker" "$FORMATION_HOST_LABEL" "$pane" "$msg_id" "$token" "$recipient" "${#2}" "$2"
 }
 if [[ -z "$dir" ]]; then
   frame "$@" >"$work/frame"

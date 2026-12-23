@@ -151,12 +151,17 @@ read_open() {
 }
 
 open_pane() {
-  local body created='' pane
+  local body created='' pane account="$1" selection
   local id parent host cli back ingest client tmux cwd spawn token blen
   declare +x token body
   read_open
   [[ ! -e "$claim" && ! -L "$claim" && ! -e "$state" && ! -L "$state" &&
      ! -e "$briefing" && ! -L "$briefing" ]] || refuse exists
+  if [[ -n "$account" ]]; then
+    [[ "$cli" == claude ]] || refuse account
+    selection="$(python3 -I "${helper%/*}/../lib/claude_accounts.py" --resolve worker "$account")" || refuse account
+    [[ "$selection" == "$account:" || "$selection" == "$account:/"* ]] || refuse account
+  fi
   mkdir -p "$D/w" "$D/s" "$D/b" || refuse io
   set -C
   exec 9>"$claim" || refuse io
@@ -167,6 +172,9 @@ open_pane() {
   fi
   exec 9>&-
   mkdir "$state" || rollback
+  if [[ -n "$account" ]]; then
+    printf '%s\n' "${selection#*:}" >"$state/claude-dir" || rollback
+  fi
   printf '%s\n' "$token" >"$state/token" || rollback
   unset token
   printf '%s' "$body" >"$briefing" || rollback
@@ -191,7 +199,7 @@ open_pane() {
 }
 
 launch_pane() {
-  local LC_ALL=C header body len
+  local LC_ALL=C header body len config_dir
   owns_claim || refuse owner
   [[ ! -e "$state/expired" ]] || refuse expired
   [[ ! -e "$state/go" ]] || refuse launched
@@ -199,6 +207,15 @@ launch_pane() {
   [[ "$header" =~ ^len=([1-9][0-9]{0,4})$ ]] || refuse len
   len="${BASH_REMATCH[1]}"
   [[ "$len" -le 65536 && "${#body}" == "$len" && "$body" != *$'\n'* ]] || refuse command
+  # Apply the pin after login startup, which can override the tmux environment.
+  if [[ -f "$state/claude-dir" ]]; then
+    IFS= read -r config_dir <"$state/claude-dir" || refuse account
+    if [[ -n "$config_dir" ]]; then
+      printf -v body 'export CLAUDE_CONFIG_DIR=%q || exit 1\n%s' "$config_dir" "$body"
+    else
+      body=$'unset CLAUDE_CONFIG_DIR || exit 1\n'"$body"
+    fi
+  fi
   # Keep the login PATH but parse bash %q words independently of zsh startup options.
   # shellcheck disable=SC2016
   printf 'if [ -n "${ZSH_VERSION-}" ]; then
@@ -266,7 +283,7 @@ if [[ "$verb" != run ]]; then
   exec 2>/dev/null
 fi
 case "$verb" in
-  open) [[ $# == 1 ]] || refuse arguments ;;
+  open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
   run|run-check|launch|close)
     [[ $# == 3 ]] || refuse arguments
     id="$2" spawn="$3"
@@ -287,7 +304,7 @@ if [[ "$inside" == 0 ]]; then
   esac
 else
   case "$verb" in
-    open) open_pane ;;
+    open) open_pane "${2:-}" ;;
     launch) launch_pane ;;
     run-check)
       owns_claim || exit 2

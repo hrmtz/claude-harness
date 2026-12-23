@@ -31,6 +31,8 @@ Apple Silicon では Homebrew の tmux（3.2 以上）を想定しています�
 
 Mac 本体のターミナルで、SSH と同じユーザーとして操作します。使う CLI の行だけ実行してください。`spawn --host` は Claude Code と Codex CLI に対応しています。
 
+Claude の `--account <label>` を使う場合は、Mac 上の [アカウント設定](../../../docs/claude_accounts.md) に対象のラベルとログインを用意します。helper は Mac 上の Python 3 と `plugins/harness-formation/lib/claude_accounts.py` で確認します。指定を省くとログインシェルの環境を引き継ぎます。
+
 ```bash
 cd "$HOME/projects/claude-harness"
 /opt/homebrew/bin/brew install --cask claude-code
