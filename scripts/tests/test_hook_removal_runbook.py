@@ -34,14 +34,16 @@ class RunbookCheck(unittest.TestCase):
         self.check.write_text(match.group(1) + "\n")
         self.home = self.tmp / "home"
         self.home.mkdir()
+        self.work = self.tmp / "W"  # the runbook's empty work directory outside any repository
+        self.work.mkdir()
 
-    def run_check(self, *args, repo="/r/a", path_dir=None, preexec=None, codex_home=None):
+    def run_check(self, *args, repo="/r/a", path_dir=None, preexec=None, codex_home=None, cwd=None):
         env = {"HOME": str(self.home), "REPO": repo, "PYTHONDONTWRITEBYTECODE": "1",
                "PATH": f"{path_dir}:/usr/bin:/bin" if path_dir else "/usr/bin:/bin"}
         if codex_home:
             env["CODEX_HOME"] = str(codex_home)
         return subprocess.run([sys.executable, "-B", "-I", str(self.check), *map(str, args)], env=env,
-                              capture_output=True, text=True, preexec_fn=preexec)
+                              capture_output=True, text=True, preexec_fn=preexec, cwd=cwd or self.work)
 
     def make_codex(self, extra_plugin_cached=True):
         repo, ch = self.tmp / "repo", self.tmp / "codex"
@@ -110,6 +112,35 @@ class RunbookCheck(unittest.TestCase):
             plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
                                   codex_home=env_home)
             self.assertIn("STOP: CODEX_HOME is", plan.stderr)
+
+    def test_codex_plan_stops_outside_a_clean_work_directory(self):
+        ch, _ = self.make_codex()
+        expect = ("claude-harness/harness-core", "claude-harness/harness-formation")
+        # A trusted project that enables harness-rails while the user config keeps it as is.
+        project = self.tmp / "project"
+        (project / ".codex").mkdir(parents=True)
+        (project / ".codex/config.toml").write_text('[plugins."harness-rails@claude-harness"]\nenabled = true\n')
+        (project / "sub").mkdir()
+        repo = self.tmp / "repo2"
+        (repo / ".git").mkdir(parents=True)
+        busy = self.tmp / "busy"
+        busy.mkdir()
+        (busy / "file").write_text("x")
+        for cwd, reason in ((project, "project config"), (project / "sub", "project config"),
+                            (repo, "inside the repository"), (busy, "is not empty")):
+            plan = self.run_check("codex-plan", ch, *expect, codex_home=ch, cwd=cwd)
+            self.assertNotEqual(plan.returncode, 0, cwd)
+            self.assertIn(reason, plan.stderr)
+        self.assertEqual(self.run_check("codex-plan", ch, *expect, codex_home=ch).returncode, 0)
+
+    def test_codex_plan_stops_on_a_symlinked_cache(self):
+        ch, _ = self.make_codex()
+        real = self.tmp / "real-cache"
+        (ch / "plugins/cache").rename(real)
+        (ch / "plugins/cache").symlink_to(real)
+        plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
+                              codex_home=ch)
+        self.assertIn("plugins/cache is a symlink", plan.stderr)
 
     def test_codex_plan_stops_without_inventory(self):
         ch, _ = self.make_codex()

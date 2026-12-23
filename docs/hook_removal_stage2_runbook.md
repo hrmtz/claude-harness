@@ -121,6 +121,7 @@ cat > "$D/check.py" <<'EOF'
   note D WORD                     write D/NOTE with WORD and the sha256 of D/after, and read it back
   compare FMT WIDER NARROWER NAME...  NARROWER == WIDER without exactly the NAMEd registrations
   codex-plan CODEX_HOME [MARKET/PLUGIN ...]  the plugins the launcher would publish are exactly these (reads files only)
+                                  also: the cwd is an empty directory outside any repository and project config
   codex-state CODEX_HOME PLUGIN_ID OLD NEW  no explicit enabled setting in [hooks.state] moves to another hook
   tree-hash PATH...               one sha256 over every entry under PATHs: type, mode, size, mtime, content, link target
   version PLUGIN_DIR              print the version in PLUGIN_DIR/.codex-plugin/plugin.json
@@ -297,6 +298,19 @@ CURATED = ("openai-curated", "openai-curated-remote")
 def codex_config(codex_home):
     if os.environ.get("CODEX_HOME") != codex_home:  # the launcher and codex read the environment, not $CH
         stop(f"CODEX_HOME is {os.environ.get('CODEX_HOME')!r}, not {codex_home!r}: export CODEX_HOME=\"$CH\"")
+    # The launcher's codex queries inherit the cwd, and Codex applies a trusted project's .codex/config.toml.
+    cwd, own = Path.cwd(), Path(codex_home, "config.toml").resolve()
+    for d in (cwd, *cwd.parents):
+        if (d / ".git").exists():
+            stop(f"{cwd} is inside the repository {d}: cd \"$W\"")
+        project = d / ".codex" / "config.toml"
+        if project.exists() and project.resolve() != own:
+            stop(f"{project} is project config that Codex would apply in {cwd}: cd \"$W\"")
+    if any(cwd.iterdir()):
+        stop(f"{cwd} is not empty: cd \"$W\"")
+    for part in ("plugins", "plugins/cache", "plugins/cache/claude-harness"):
+        if Path(codex_home, part).is_symlink():  # the hash and the listing would not see the real cache
+            stop(f"{codex_home}/{part} is a symlink: settle where the cache lives first")
     return tomllib.loads(Path(codex_home, "config.toml").read_text(encoding="utf-8"))
 
 
@@ -556,13 +570,27 @@ Two things change with a new generation besides the two entries:
   `check.py codex-state` stops if any explicit `enabled` setting of the two
   plugins would change hooks. Settle such a setting by hand first.
 
-Fix the profile first. The launcher and `codex` read `CODEX_HOME` from the
-environment, so export it, check that it is the profile your Codex sessions
-use, and keep this shell for the launcher and the new sessions below:
+Fix the profile and the working directory first, for removal and
+rollback alike. The launcher and `codex` read `CODEX_HOME` from the
+environment, so export it as an absolute path and check that it is the
+profile your Codex sessions use. They also apply the project config of a
+trusted repository they run in (for example a `.codex/config.toml` that
+enables `harness-rails` while your user config disables it), which the
+checks below do not read; so everything from here on runs in a new, empty
+directory `W` outside any repository and outside `HOME`. Keep this shell,
+`CODEX_HOME` and `W` for the checks, the launcher, the review and the
+probe:
 
 ```bash
-CH=${CODEX_HOME:-$HOME/.codex} && export CODEX_HOME="$CH" && echo "CODEX_HOME=$CODEX_HOME"
+CH=$(cd "${CODEX_HOME:-$HOME/.codex}" && pwd -P) && export CODEX_HOME="$CH" \
+  && W=$(cd "$(mktemp -d /tmp/stage2-codex.XXXXXX)" && pwd -P) && cd "$W" \
+  && echo "CODEX_HOME=$CODEX_HOME W=$W"
 ```
+
+`codex-plan` and `codex-state` stop if `CODEX_HOME` is not exported as
+`$CH`, if the current directory is not empty, is inside a repository or
+below a `.codex/config.toml` other than `$CH`'s, or if the plugin cache is
+reached through a symlink. If `cd "$W"` fails, stop.
 
 Then the read-only checks:
 
@@ -570,9 +598,10 @@ Then the read-only checks:
 D=$(mktemp -d ~/sanada_backup_persistent/hook_removal_codex_$(date +%Y%m%d_%H%M%S)_XXXXXX) && echo "D=$D"
 # write check.py into $D
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"; echo "hash exit $?"
-find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d | sort > "$D/cache.before"
+find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw" && sort "$D/cache.raw" > "$D/cache.before" && echo "listed $(wc -l < "$D/cache.before") generations"
 CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | sort -t. -k4 | tail -1) && echo "current harness-core $CC"
 CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | sort -t. -k4 | tail -1) && echo "current harness-formation $CF"
+grep -Fqx "$CH/plugins/cache/claude-harness/harness-core/$CC" "$D/cache.before" && grep -Fqx "$CH/plugins/cache/claude-harness/harness-formation/$CF" "$D/cache.before" && echo "CURRENT LISTED"
 python3 -B -I "$D/check.py" codex-plan "$CH" claude-harness/harness-core claude-harness/harness-formation 2>&1 | tee "$D/plan.before"
 python3 -B -I "$D/check.py" codex-state "$CH" harness-core@claude-harness "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json" 2>&1 | tee "$D/state.before"
 python3 -B -I "$D/check.py" codex-state "$CH" harness-formation@claude-harness "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json" 2>&1 | tee -a "$D/state.before"
@@ -596,19 +625,26 @@ Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
   missing or malformed saved inventory, or a row that cannot be read must be
   settled first.
 - both `codex-state` lines read `STATE OK`.
-- `$CC` and `$CF` are the current generations (the cached versions with the
-  latest `+codex.` timestamp), and each `diff` shows the target entry only.
+- `listed N generations` and `CURRENT LISTED` were printed: the listing
+  worked and holds both current generations. `$CC` and `$CF` are the
+  current generations (the cached versions with the latest `+codex.`
+  timestamp), and each `diff` shows the target entry only.
 - the `grep` printed nothing: neither `$CH/config.toml` (the real
   `CODEX_HOME`'s) nor `$CH/hooks.json` names either hook. A match there is an
   inline registration from the old installer
   ([`codex_hooks.md`](codex_hooks.md)), outside the plugin cache: stop and
   migrate it on its own. Do not delete inline registrations in bulk.
 
-Then, the one step that writes, in the same shell (`CODEX_HOME` exported):
+Then, the one step that writes, in the same shell (`CODEX_HOME` exported,
+still in `W`). The launcher rewrites the saved inventory, so it is backed up
+into `D` first and the launcher runs only if the copy matches:
 
 ```bash
-CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe; echo "launcher exit $?"
-find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d | sort > "$D/cache.after"
+cp -p "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
+  && cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
+  && [ "$PWD" = "$W" ] && [ "$CODEX_HOME" = "$CH" ] && echo "INVENTORY SAVED, IN $W" \
+  && CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe && echo "LAUNCHER OK"
+find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw.after" && sort "$D/cache.raw.after" > "$D/cache.after" && echo "listed $(wc -l < "$D/cache.after") generations"
 diff "$D/cache.before" "$D/cache.after"
 python3 -B -I "$D/check.py" codex-plan "$CH" 2>&1 | tee "$D/plan.after"
 VC=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-core") && echo "harness-core $VC"
@@ -617,7 +653,8 @@ diff "$CH/plugins/cache/claude-harness/harness-core/$VC/hooks/hooks.json" "$REPO
 diff "$CH/plugins/cache/claude-harness/harness-formation/$VF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 ```
 
-The launcher exits 0. It also takes its lock file
+`INVENTORY SAVED` and `LAUNCHER OK` are printed; without both, stop. The
+launcher also takes its lock file
 `plugins/cache/.harness-generation.lock` and rewrites
 `plugins/harness-local-inventory.json`. The cache listing gains exactly the
 two new generation directories (`$VC` and `$VF`, the versions in the
@@ -627,8 +664,8 @@ checkout now), the second `codex-plan` (no expected plugins) ends with
 Then approve the new definitions and prove the protections run. Until this
 is done, do not use Codex on this host for anything else.
 
-1. **Review.** From the same shell, start a new Codex session in a
-   directory outside any repository: `codex`, a new thread, never
+1. **Review.** From the same shell, still in `W`, start a new Codex
+   session: `codex`, a new thread, never
    `codex resume` and never an open session. Codex shows the hook review
    for the changed definitions; do not skip it. Every pending hook must
    belong to `harness-core@claude-harness` or
@@ -640,7 +677,8 @@ is done, do not use Codex on this host for anything else.
    (`$CH/plugins/cache/claude-harness/<plugin>/<version>`). If all are,
    approve them. If any pending hook belongs to another plugin or is not in the
    checkout, approve none: quit and stop.
-2. **Nothing pending.** Quit and start another new session the same way.
+2. **Nothing pending.** Quit and start another new session the same way,
+   in `W`.
    No hook review is pending. In `/hooks`, neither target is listed under
    UserPromptSubmit, and each `kept:` line of `state.before` still holds:
    the same key under `[hooks.state]` in `$CH/config.toml` has the same
@@ -773,7 +811,8 @@ replace.
      `cp -p "$F" "$R/after" && cmp "$F" "$R/after" && python3 -B -I "$R/check.py" note "$R" RESTORED`.
 
 3. **Codex.** Repeat the whole Codex section with the reverted checkout, in
-   a new `D`: the exported profile, the read-only checks, the launcher, the
+   a new `D` and a new `W`: the exported profile and work directory, the
+   read-only checks, the inventory backup, the launcher, the
    review, the second session and the probe. `codex-plan` must expect
    exactly `claude-harness/harness-core` and `claude-harness/harness-formation`,
    and `codex-state` must print `STATE OK` for both: an `enabled` setting
