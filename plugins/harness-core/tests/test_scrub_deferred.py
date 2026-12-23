@@ -333,6 +333,8 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertNotIn("sanitized", message)
         self.assertIn("transcript_sanitized=yes", self.incidents())
         self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("confirmed an in-place redaction", self.hook("credential_value_scrub.sh", "clean"))
+        self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
 
     def test_subagent_transcript(self):
         self.path.write_text("{}\n")

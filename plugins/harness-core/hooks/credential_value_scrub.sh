@@ -3,14 +3,29 @@
 # in-place sanitize active jsonl if leak detected.
 # Defense in depth #1: catches silent leaks even if Claude doesn't notice.
 
-source "$(dirname "$0")/lib.sh"
-
 # Shell functions see HOOK_INPUT directly. Exporting a large event breaks exec.
 set +a
 export -n HOOK_INPUT OUTPUT input serialized common_input
 HOOK_INPUT=$(cat)
 
-SCRUBBER="$(dirname "$0")/credential_value_scrub.py"
+HERE=$(dirname "$0")
+SCRUBBER="$HERE/credential_value_scrub.py"
+FAILED_MSG="⚠️  credential scan FAILED. The scan did not complete and a value may remain in the transcript. Check it before continuing."
+
+# Neither jq nor the shared context helper is available on every failure path.
+scan_failed() {
+    local event=PostToolUse logs="$HOME/.claude/state/hook_logs"
+    (umask 077; mkdir -p "$logs"; printf '[credential_value_scrub] scan FAILED: %s\n' "$1" >> "$logs/hooks.log")
+    if [[ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" || "$HOOK_INPUT" == *'"toolCall"'* ||
+          ( "$HOOK_INPUT" == *'"conversationId"'* && "$HOOK_INPUT" == *'"hookEventName"'* ) ]]; then
+        printf '{"overwriteResult":"%s"}\n' "$FAILED_MSG"
+    else
+        [[ "$HOOK_INPUT" =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"PostToolUseFailure\" ]] &&
+            event=PostToolUseFailure
+        printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$event" "$FAILED_MSG"
+    fi
+    exit 0
+}
 
 emit_scrub_context() {
     local event=PostToolUse
@@ -21,28 +36,34 @@ emit_scrub_context() {
 }
 
 if [[ ${1:-} != --scan ]]; then
+    command -v jq >/dev/null && command -v python3 >/dev/null || scan_failed "missing jq or python3"
+    [ -f "$HERE/lib.sh" ] && source "$HERE/lib.sh" || scan_failed "missing lib.sh"
     normalize_hook_surrogates
     JSONL=$(active_jsonl)
-    [ -z "$JSONL" ] && exit 0
+    if [ -z "$JSONL" ]; then
+        OUTPUT=$(parse_tool_output) || scan_failed "cannot parse tool output"
+        [ -z "$OUTPUT" ] || scan_failed "no transcript"
+        exit 0
+    fi
 
     # Keep earlier notices in the parent even if this scan times out.
     NOTICE=""
     if compgen -G "$HOME/.claude/state/credential_scrub/deferred/*" >/dev/null \
-        && ! python3 -I "$SCRUBBER" --report "$JSONL"; then
+        && ! NOTICE=$(python3 -I "$SCRUBBER" --report "$JSONL"); then
         NOTICE="⚠️  an earlier credential match could not be confirmed as redacted: the deferred transcript rewrite FAILED and the value may still be in $JSONL. Check it before continuing. "
     fi
 
     # The scanner has its own session so it can finish after the CLI's reply deadline.
     if ! MSG=$(printf '%s' "$HOOK_INPUT" | python3 -I "$SCRUBBER" --supervise "$BASH" "$0" "$JSONL"); then
         hook_log "credential_value_scrub" "scan FAILED or exceeded the reply deadline"
-        MSG="⚠️  credential scan FAILED. The scan did not complete and a value may remain in the transcript. Check it before continuing."
+        MSG="$FAILED_MSG"
     fi
     [ -z "$NOTICE$MSG" ] || emit_scrub_context "$NOTICE$MSG"
     exit 0
 fi
 
 JSONL=$2
-source "$(dirname "$0")/credential_patterns.sh" || exit 1
+source "$HERE/lib.sh" && source "$HERE/credential_patterns.sh" || exit 1
 command -v grep >/dev/null && command -v sed >/dev/null || exit 1
 OUTPUT=$(parse_tool_output) || exit 1
 [ -n "$OUTPUT" ] || exit 0
@@ -299,5 +320,6 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
         hook_log "credential_value_scrub" "in-place rewrite confirmed for $JSONL"
         MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}." ;;
     esac
-    printf '%s' "$MSG"
+    # The supervisor uses the first line for a late notice, never as context.
+    printf '%s\n%s' "$SCRUB_STATE" "$MSG"
 fi
