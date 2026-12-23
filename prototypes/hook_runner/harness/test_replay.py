@@ -21,7 +21,7 @@ import sandbox
 import session_logs
 from evidence import CLIS, Invalid, check_explain, counters, decision, encode, parse, sha
 from replay import check_checkout, confirm_block, replay, replay_scratch, save
-from prove_candidates import prove
+from prove_candidates import observe_file, prove
 from sandbox import Sandbox, image_tag
 from verify_outputs import checksums, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
@@ -364,10 +364,34 @@ class Logs(unittest.TestCase):
         agy = stats["agy"]
         self.assertEqual((agy[CUT_EDGE], agy[ALL_CUT], agy[UNOBSERVED_CANDIDATE]), (0, 2, 2))
 
+    def test_single_row_brain_with_one_cut_including_run_four(self):
+        self.write(".claude/projects/ok.jsonl", claude())
+        # Run 4 had one row, 100–999 bytes, no NUL, missing opener and intact closing brace.
+        tail = b"x" * 180 + b'"}'
+        for index, row in enumerate((tail, tail + b"\n", b'{"incomplete"', b'{"x":"partial\n',
+                                     b'{"x":"\xe3\x81', b'{"x":')):
+            self.write(f".gemini/antigravity-cli/brain/a/{index}.jsonl").write_bytes(row)
+        calls, stats = extract(self.home)
+        self.assertEqual(calls, [CALL])
+        agy = stats["agy"]
+        self.assertEqual((agy[CUT_EDGE], agy[ALL_CUT], agy[UNOBSERVED_CANDIDATE]), (0, 6, 6))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(prove(self.home, stats)["agy"][ALL_CUT], 6)
+
+    def test_brain_bom_has_no_effect_on_json_or_clip_shape(self):
+        path = Path(".gemini/antigravity-cli/brain/window.jsonl")
+        for prefix in (b"", b"\xef\xbb\xbf"):
+            for row in (b'{"x":1,,}', b'{"x":bad', b'[1,}'):
+                with self.assertRaisesRegex(Invalid, "kind=brain .*position=single$"):
+                    session_logs.decode_row(prefix + row, "agy", path, True, True)
+            self.assertEqual(session_logs.decode_row(prefix + b"{}", "agy", path, True, True), {})
+            self.assertIs(session_logs.decode_row(prefix + b'{"x":', "agy", path, False, True),
+                          session_logs.LAST_CUT)
+
     def test_wholly_corrupt_files_and_interior_utf8_are_fatal(self):
         self.write(".claude/projects/ok.jsonl", claude())
         brain = ".gemini/antigravity-cli/brain/window.jsonl"
-        for data in (b'{"incomplete"', b' [1,\n', b'tail"}\n', b'fragment\n{"cut"',
+        for data in (b'{"x":1,,}', b' [1,\n', b'[1,}', b'{"x":"missing}', b'{"x":bad', b'fragment\n{"cut"',
                      b'{}\n{"a":1,,"b":2}\n', b'{}\n{"a":1,,\xe3\x81', b'{}\n{"a":bad',
                      b'tail"}\n{"cut"', b'tail"}\n\n{"cut"', b'tail"}\n\n',
                      b'\n{"cut"', b'no terminator\n{}\n', b'{}\n[broken',
@@ -376,9 +400,37 @@ class Logs(unittest.TestCase):
             with self.subTest(case=data):
                 log = self.write(brain)
                 log.write_bytes(data)
-                with self.assertRaisesRegex(Invalid, "^malformed-log$"):
+                with self.assertRaisesRegex(Invalid, "^malformed-log cli=agy "):
                     extract(self.home)
                 log.unlink()
+
+    def test_malformed_log_diagnostics_are_fixed_labels_only(self):
+        brain = ".gemini/antigravity-cli/brain/private-name.jsonl"
+        for site, position, data in (
+                ("decode", "mid", b'{}\nprivate\n{}'),
+                ("strict-json", "single", b'{"x":1,"x":2}'),
+                ("edge-utf8", "first", b'bad\x80utf}\n{}'),
+                ("single-shape", "single", b'{"x":}'),
+                ("edge-shape", "first", b'private\n{}'),
+                ("last-syntax", "last", b'{}\n{"x":1,,}'),
+                ("last-syntax", "single", b'{"x":1,,'),
+                ("last-complete", "last", b'{}\n{}\xe3'),
+                ("no-intact-row", "first", b'tail}\n\n'),
+                ("no-intact-row", "last", b'tail}\n{"x":')):
+            with self.subTest(site=site, position=position):
+                log = self.write(brain)
+                log.write_bytes(data)
+                expected = f"malformed-log cli=agy kind=brain site={site} position={position}"
+                with self.assertRaises(Invalid) as error:
+                    extract(self.home)
+                self.assertEqual(str(error.exception), expected)
+                with self.assertRaises(Invalid) as error:
+                    observe_file(session_logs.CandidateProof(), "agy", Path(brain), log, sha(data), len(data))
+                self.assertEqual(str(error.exception), expected)
+                log.unlink()
+        log = self.write(".claude/projects/changed.jsonl")
+        log.write_bytes(b"bad")
+        self.assertFalse(observe_file(session_logs.CandidateProof(), "claude", Path("x"), log, sha(b"{}\n"), 3))
 
     def test_only_brain_window_edges_tolerate_corrupt_json(self):
         self.write(".claude/projects/ok.jsonl", claude())
@@ -390,6 +442,8 @@ class Logs(unittest.TestCase):
                            (".agy/sessions/brain/x.jsonl", b'{}\ncut'),
                            (".claude/projects/brain/b.jsonl", b'cut\n{}\n'),
                            (".claude/projects/brain/b.jsonl", b'fragment'),
+                           (".claude/projects/brain/b.jsonl", b'cut"}\n'),
+                           (".gemini/antigravity-cli/transcripts/b.jsonl", b'{"x":'),
                            (".gemini/antigravity-cli/transcripts/b.jsonl", b'fragment'),
                            (".codex/sessions/rollout-x.jsonl", b'{}\n{'),
                            (".kimi-code/sessions/x/wire.jsonl", b'cut\n{}\n'),
@@ -398,8 +452,10 @@ class Logs(unittest.TestCase):
                 log = self.write(path)
                 log.write_bytes(data)
                 with contextlib.redirect_stdout(io.StringIO()) as progress, self.assertRaisesRegex(
-                        Invalid, "^malformed-log$"):
+                        Invalid, r"^malformed-log cli=(claude|codex|kimi|grok|agy) kind=(brain|plain) "
+                                 r"site=[a-z0-9-]+ position=(first|mid|last|single)$") as issue:
                     extract(self.home, progress=True)
+                self.assertIn("kind=brain " if path == brain else "kind=plain ", str(issue.exception))
                 self.assertEqual(progress.getvalue(), "snapshot files 2 vanished-before-snapshot 0\n")
                 log.unlink()
 
@@ -585,7 +641,7 @@ class Logs(unittest.TestCase):
                          {"id": OVERSIZE})
 
     def test_verify_report_rederives_records_and_tables(self):
-        self.write(".gemini/antigravity-cli/brain/single.jsonl").write_bytes(b"fragment")
+        self.write(".gemini/antigravity-cli/brain/single.jsonl").write_bytes(b'tail"}')
         self.write(".kimi/sessions/a/wire.jsonl", {"name": "Bash"})
         self.write(".claude/projects/a.jsonl", claude(),
                    {"attachment": {"hookEvent": "PostToolUse", "toolUseID": "call_unobserved"}})
@@ -625,6 +681,7 @@ class Logs(unittest.TestCase):
         self.assertIn(b"| replayed | unrecognized-candidate |", original["coverage.md"])
         self.assertIn(UNMATCHED.encode(), original["coverage.md"])
         self.assertIn(UNOBSERVED.encode(), original["coverage.md"])
+        self.assertIn(b"one or both ends", original["coverage.md"])
         for key in (DEFINITION, OTHER, ALL_CUT, SYMLINK_SKIPPED, "Codex shell-ID proof is vacuous (0 records)"):
             self.assertIn(key.encode(), original["coverage.md"])
         self.assertIn(b"700,000", original["coverage.md"])
@@ -637,7 +694,7 @@ class Logs(unittest.TestCase):
         verify(failed)
         for fault in ("missing", "alter", "drop", "duplicate", "schema", "match", "summary", "table",
                       "snapshot", "candidate", "source", "unmatched", "hook", "cut", "anchor",
-                      ALL_CUT, NO_ID, SYMLINK_SKIPPED, OTHER, "snapshot_bytes"):
+                      ALL_CUT, NO_ID, SYMLINK_SKIPPED, OTHER, "snapshot_bytes", "sum", "bound", "non-agy"):
             with self.subTest(fault=fault):
                 files = original.copy()
                 summary = parse(files["summary.json"])
@@ -670,6 +727,11 @@ class Logs(unittest.TestCase):
                     summary["replay"]["denominators"]["claude"][UNOBSERVED] = 0
                 elif fault == "cut":
                     summary["replay"]["denominators"]["claude"][CUT_EDGE] = 1
+                elif fault in ("sum", "bound", "non-agy"):
+                    info = summary["replay"]["denominators"]["claude" if fault == "non-agy" else "agy"]
+                    info[UNOBSERVED_CANDIDATE] += 1
+                    if fault != "sum":
+                        info[ALL_CUT] += 1
                 elif fault in (ALL_CUT, NO_ID, SYMLINK_SKIPPED):
                     summary["replay"]["denominators"]["agy"][fault] = -1
                 elif fault == "table":
