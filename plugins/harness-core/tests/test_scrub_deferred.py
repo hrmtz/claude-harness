@@ -476,6 +476,13 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertIn("FAILED", self.hook("credential_value_scrub.sh", "clean"))
         self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
 
+    def ready_recheck(self):
+        requests = list((self.state / "deferred").glob("*.retry"))
+        self.assertEqual(len(requests), 1)
+        request, = requests
+        os.utime(request, (time.time() - 10,) * 2)
+        return request
+
     def time_out(self, *names):
         program = self.hooks / "credential_value_scrub.py"
         timeout = 2 if len(names) > 1 else 0
@@ -484,9 +491,7 @@ class DeferredScrubTest(unittest.TestCase):
         for name in names:
             self.assertIn("background pass", self.hook(name, session_id="sess"))
         self.assertEqual(self.incidents(len(names)).count("transcript_sanitized=unconfirmed"), len(names))
-        requests = list((self.state / "deferred").glob("*.retry"))
-        self.assertEqual(len(requests), 1)
-        request, = requests
+        request = self.ready_recheck()
         self.assertEqual(request.stat().st_mode & 0o777, 0o600)
         job = json.loads(request.read_text())
         self.assertEqual((job["session_id"], job["transcript"], job["call_id"]),
@@ -528,14 +533,21 @@ class DeferredScrubTest(unittest.TestCase):
             reply = self.hook(name, session_id="sess", tool_response={"persistedOutputPath": str(target)})
             self.assertIn("scan FAILED", reply)
         self.settle()
+        request, = (self.state / "deferred").glob("*.retry")
+        os.utime(request, None)
+        self.next_session(BOTH[1])
+        self.assertTrue(request.exists(), "a parallel hook consumed the fresh request")
         self.assertFalse((self.state / "incidents.log").exists())
         target.write_text(TEXT)
+        self.ready_recheck()
         with ThreadPoolExecutor(2) as pool:
             futures = [pool.submit(self.hook, name, "clean", session_id="sess", tool_use_id="next")
                        for name in BOTH]
             for future in futures:
                 future.result()
-        self.assertIn("transcript_sanitized=yes", self.incidents())
+        incidents = self.incidents()
+        self.assertEqual(incidents.count("one-shot recheck"), 1)
+        self.assertIn("transcript_sanitized=yes", incidents)
         self.assertNotIn(VALUE, target.read_text())
         self.assertFalse(list((self.state / "deferred").glob("*.retry")))
 
@@ -563,6 +575,7 @@ class DeferredScrubTest(unittest.TestCase):
                 self.assertNotIn(VALUE, self.path.read_text())
                 self.assertNotIn("sanitized", reply)
                 target.write_text(TEXT)
+                self.ready_recheck()
                 self.next_session(name)
                 self.assertNotIn(VALUE, target.read_text())
 

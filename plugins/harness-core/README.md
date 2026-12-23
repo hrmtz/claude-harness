@@ -45,11 +45,13 @@ saved files or follow links there. Changing a preview alone cannot confirm
 redaction of the saved output.
 
 If the result row is still missing after ten minutes, or the named file
-does not yet exist, the next scrubber invocation on this host starts one
-recheck in the background. A private request records the session, transcript
-path and file identity, call ID and optional saved filename. It contains no
-tool output or matched values. The recheck reads only the matching result
-and its referenced file, then records the outcome in `incidents.log`.
+does not yet exist, the first scrubber invocation on this host at least
+five seconds later starts one background recheck. The private request
+records the session, transcript path and file identity, call ID and optional
+saved filename. It contains no tool output or matched values. The recheck
+scans only the matching result and its referenced file for credentials,
+then records the outcome in `incidents.log`.
+The timeout entry is provisional. The recheck entry gives the final outcome.
 Requests older than 24 hours fail once without opening the transcript.
 
 If the value scan takes more than seven seconds, the hook warns that a value

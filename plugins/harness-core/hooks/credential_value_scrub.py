@@ -23,6 +23,7 @@ import time
 
 PENDING = 3
 RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
+RECHECK_DELAY = 5  # A parallel hook may run before the CLI finishes the same turn.
 RECHECK_AGE = 86400  # one day after the ten-minute wait
 SCAN_TIMEOUT = 7  # leave time to warn before the CLI's 10-second hook timeout
 SCAN_LIMIT = 180  # bound the scanner and all of its grep/sed children
@@ -468,6 +469,9 @@ def recheck(request):
             return
         # A second hook cannot claim a running check. A crashed one is terminal.
         interrupted = request.suffix == ".checking"
+        age = time.time() - info.st_mtime
+        if not interrupted and 0 <= age < RECHECK_DELAY:
+            return
         if not interrupted:
             request = request.rename(request.with_suffix(".checking"))
         path = call = session = "unknown"
@@ -489,7 +493,7 @@ def recheck(request):
                     pass
             if interrupted:
                 detail = "FAILED (interrupted)"
-            elif not 0 <= time.time() - info.st_mtime <= RECHECK_AGE:
+            elif not 0 <= age <= RECHECK_AGE:
                 detail = "FAILED (expired)"
             elif sources:
                 ok = True
