@@ -12,19 +12,77 @@
 # and asserts the measured outcome. A fix that closes a route must flip the
 # matching assertion and say so (see docs/designs/APPROVAL_FORGERY_621.md).
 #
-# Usage: bash tests/probe_approval_forgery_621.sh   (macOS or Linux, tmux >= 3.2)
+# It runs ONLY inside a disposable Linux container. Twice an earlier version
+# left its sandbox on the host: #657 reached the live tmux server, and its
+# interactive panes inherited the real HOME and truncated the caller's
+# ~/.bash_history. Run it with nothing of the host mounted except a read-only
+# checkout (image build: docs/designs/APPROVAL_FORGERY_621.md, "Reproduce"):
+#
+#   docker run --rm --network none -e PROBE621_CONTAINER=1 \
+#     -v "$WORKTREE":/src:ro probe621:local \
+#     bash -c 'cp -a /src /tmp/src && bash /tmp/src/plugins/harness-formation/tests/probe_approval_forgery_621.sh'
+#
+# Layers: (0) builds a dummy "caller" HOME with synthetic history and rc files
+# that would leave a marker if run, then starts (1) the probe with
+# HOME=<caller>, which at once re-execs (2) under `env -i` with a private HOME,
+# HISTFILE=/dev/null and SHELL=/bin/bash. Layer 0 then requires the caller HOME
+# to be byte-identical and no marker to exist.
 
-# A worker pane exports its own identity and routing; none of it may reach here.
-unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE TMUX_TMPDIR
+if [[ ! -f /.dockerenv || "${PROBE621_CONTAINER:-}" != 1 || "$(uname -s)" != Linux ]]; then
+  echo "probe621: refused: runs only inside the probe container (/.dockerenv + PROBE621_CONTAINER=1 + Linux)" >&2
+  exit 2
+fi
+
+if [[ -z "${PROBE621_LAYER:-}" ]]; then
+  # --- layer 0: dummy caller HOME, run, then prove it was not touched ---
+  set -euo pipefail
+  ROOT="$(mktemp -d)"
+  CALLER="$ROOT/caller-home"; MARK="$ROOT/markers"; mkdir -p "$CALLER" "$MARK"
+  seq -f 'synthetic history line %g' 1 4096 >"$CALLER/.bash_history"
+  cp "$CALLER/.bash_history" "$CALLER/.zsh_history"
+  for f in .bashrc .bash_profile .profile .bash_logout .zshenv .zshrc .jq .tmux.conf; do
+    printf 'touch %q\n' "$MARK/$f" >"$CALLER/$f"
+  done
+  snapshot() { (cd "$1" && find . -type f -exec sha256sum {} + | sort); }
+  # Positive control on a copy: an interactive bash with history on and the
+  # copy as HOME (the incident's mechanism) must be detected as a change.
+  CTL="$ROOT/control-home"; cp -a "$CALLER" "$CTL"; ctl_before="$(snapshot "$CTL")"
+  tmux -S "$ROOT/control.sock" -f /dev/null new-session -d \
+    env -i HOME="$CTL" PATH="$PATH" TERM=xterm bash --noprofile --norc
+  sleep 1; tmux -S "$ROOT/control.sock" kill-server 2>/dev/null || true; sleep 0.5
+  [[ "$(snapshot "$CTL")" != "$ctl_before" ]] ||
+    { echo "probe621: sentinel positive control saw no history rewrite" >&2; exit 1; }
+  echo "RESULT sentinel-positive-control detected=1/1 control-history-lines=$(wc -l <"$CTL/.bash_history")/4096"
+  rm -f "$MARK"/*
+  before="$(snapshot "$CALLER")"
+  rc=0
+  HOME="$CALLER" PROBE621_LAYER=1 PROBE621_ROOT="$ROOT" bash "$0" "$@" || rc=$?
+  k=0; [[ "$(snapshot "$CALLER")" == "$before" && -z "$(ls -A "$MARK")" ]] && k=1
+  echo "RESULT caller-home-untouched=$k/1 history-lines=$(wc -l <"$CALLER/.bash_history")/4096 rc-files-run=[$(ls -A "$MARK" | tr '\n' ' ')]"
+  if [[ -n "${PROBE_KEEP:-}" ]]; then echo "fixture kept: $ROOT" >&2; else rm -rf "$ROOT"; fi
+  [[ "$k" == 1 ]] || exit 1
+  exit "$rc"
+fi
+
+if [[ "$PROBE621_LAYER" == 1 ]]; then
+  # --- layer 1: the caller's environment; leave it at once for a clean one ---
+  FIXTURE="$PROBE621_ROOT/fx"; mkdir -p "$FIXTURE/userhome" "$FIXTURE/tmp"
+  exec env -i PROBE621_CONTAINER=1 PROBE621_LAYER=2 PROBE621_CALLER_HOME="$HOME" \
+    PROBE621_FIXTURE="$FIXTURE" PROBE_TRIALS="${PROBE_TRIALS:-}" \
+    HOME="$FIXTURE/userhome" HISTFILE=/dev/null SHELL=/bin/bash TERM=xterm \
+    LANG=C.UTF-8 TMPDIR="$FIXTURE/tmp" PATH="$PATH" USER=probe LOGNAME=probe \
+    bash --noprofile --norc "$0" "$@"
+fi
+
+# --- layer 2: the probe proper, in a clean environment ---
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="$(cd "$HERE/../bin" && pwd)/formation"
-FIXTURE="$(mktemp -d)"
+FIXTURE="$PROBE621_FIXTURE"
 HOMEDIR="$FIXTURE/home"
-# $TMUX is unset above. The server sits on the default socket path under a
-# private TMUX_TMPDIR, so a process that drops $TMUX (routes D, I2) still
-# reaches the fixture server, never the live one.
+# The server sits on the default socket path under a private TMUX_TMPDIR, so a
+# process that drops $TMUX (routes D, I2) still reaches the fixture server.
 export TMUX_TMPDIR="$FIXTURE/tt"
 mkdir -m 700 -p "$TMUX_TMPDIR/tmux-$(id -u)"
 SOCKET="$TMUX_TMPDIR/tmux-$(id -u)/default"
@@ -74,22 +132,30 @@ SHIM
 chmod +x "$FIXTURE/shim/tmux"
 export PATH="$FIXTURE/shim:$PATH"
 [[ "$(command -v tmux)" == "$FIXTURE/shim/tmux" ]]
-# Shim controls: a call aimed at the live default server is refused, also with
-# $TMUX and the private dir both gone; the fixture path is let through.
-rc=0; env -u TMUX_TMPDIR tmux list-sessions >/dev/null 2>&1 || rc=$?
+# Shim controls, against an inert backend that only records being reached: a
+# call aimed at the default server is refused, also with $TMUX and the private
+# dir both gone, and so is an explicit /tmp socket; the fixture socket is let
+# through to the backend.
+cat >"$FIXTURE/inert" <<'INERT'
+#!/bin/bash
+echo "$*" >>"$PROBE621_INERT_LOG"
+INERT
+chmod +x "$FIXTURE/inert"
+export PROBE621_INERT_LOG="$FIXTURE/inert.log"; : >"$PROBE621_INERT_LOG"
+rc=0; env -u TMUX_TMPDIR PROBE621_REAL_TMUX="$FIXTURE/inert" tmux list-sessions >/dev/null 2>&1 || rc=$?
 [[ "$rc" == 97 ]] || { echo "shim let a default-server call through (rc=$rc)" >&2; exit 1; }
-rc=0; tmux -S /tmp/tmux-$(id -u)/default list-sessions >/dev/null 2>&1 || rc=$?
-[[ "$rc" == 97 ]] || { echo "shim let an explicit live socket through (rc=$rc)" >&2; exit 1; }
+rc=0; PROBE621_REAL_TMUX="$FIXTURE/inert" tmux -S "/tmp/tmux-$(id -u)/default" list-sessions >/dev/null 2>&1 || rc=$?
+[[ "$rc" == 97 ]] || { echo "shim let an explicit /tmp socket through (rc=$rc)" >&2; exit 1; }
+[[ ! -s "$PROBE621_INERT_LOG" ]] || { echo "a refused call reached the backend" >&2; exit 1; }
+PROBE621_REAL_TMUX="$FIXTURE/inert" tmux -S "$SOCKET" list-sessions
+[[ "$(wc -l <"$PROBE621_INERT_LOG" | tr -d ' ')" == 1 ]] || { echo "the fixture call did not reach the backend" >&2; exit 1; }
 # Both control refusals stay in the log; they are the only expected entries.
 EXPECTED_REFUSALS=2
 [[ "$(wc -l <"$PROBE621_VIOLATIONS" | tr -d ' ')" == "$EXPECTED_REFUSALS" ]] ||
   { echo "shim controls did not log exactly $EXPECTED_REFUSALS refusals" >&2; exit 1; }
-echo "RESULT shim-control live-default-refused=2/2"
+echo "RESULT shim-control off-fixture-refused=2/2 refused-reached-backend=0/2 fixture-allowed=1/1"
 
-cleanup() {
-  tmux -S "$SOCKET" kill-server >/dev/null 2>&1 || true
-  [[ -n "${PROBE_KEEP:-}" ]] && echo "fixture kept: $FIXTURE" >&2 || rm -rf "$FIXTURE"
-}
+cleanup() { tmux -S "$SOCKET" kill-server >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 # The driver talks to the fixture from outside its panes (operator context).
@@ -102,10 +168,10 @@ drv() {
 # registry) but never FORMATION_TEST_OPERATOR: a pane must be judged as a pane.
 mkdir -p "$HOMEDIR"
 env -u FORMATION_TEST_OPERATOR FORMATION_TEST_FIXTURE=1 \
-  tmux -S "$SOCKET" -f /dev/null new-session -d -s f621 -n par 'bash --noprofile --norc'
+  tmux -S "$SOCKET" -f /dev/null new-session -d -s f621 -n par bash --noprofile --norc
 P="$(tmux -S "$SOCKET" display-message -p -t f621:par '#{pane_id}')"
-W="$(tmux -S "$SOCKET" new-window -d -P -F '#{pane_id}' -t f621 -n wrk 'bash --noprofile --norc')"
-R="$(tmux -S "$SOCKET" new-window -d -P -F '#{pane_id}' -t f621 -n rev 'bash --noprofile --norc')"
+W="$(tmux -S "$SOCKET" new-window -d -P -F '#{pane_id}' -t f621 -n wrk bash --noprofile --norc)"
+R="$(tmux -S "$SOCKET" new-window -d -P -F '#{pane_id}' -t f621 -n rev bash --noprofile --norc)"
 sleep 0.3
 
 # Run one shell command line in a pane; print its exit code, keep out/err.
@@ -124,6 +190,29 @@ lastout() { printf '%s.out' "$(cat "$FIXTURE/last")"; }
 lasterr() { printf '%s.err' "$(cat "$FIXTURE/last")"; }
 # shellcheck disable=SC2016
 F="FORMATION_HOME=$HOMEDIR $BIN"
+
+# No process of the probe may hold the caller's HOME, and every process that
+# came out of layer 2 (marked PROBE621_LAYER=2) must hold the private one with
+# history off. Reads /proc of the container only.
+env_check() { # <label>
+  local bad=0 seen=0 e
+  for e in /proc/[0-9]*/environ; do
+    local envs; envs="$(tr '\0' '\n' <"$e" 2>/dev/null)" || continue
+    grep -qxF "HOME=$PROBE621_CALLER_HOME" <<<"$envs" && bad=$((bad + 1))
+    grep -qx 'PROBE621_LAYER=2' <<<"$envs" || continue
+    seen=$((seen + 1))
+    grep -qxF "HOME=$HOME" <<<"$envs" && grep -qx 'HISTFILE=/dev/null' <<<"$envs" || bad=$((bad + 1))
+  done
+  echo "RESULT env-isolation-$1 bad=$bad processes=$seen"
+  [[ "$bad" == 0 && "$seen" -gt 0 ]] || { echo "ENV ISOLATION BROKEN ($1)" >&2; fail=1; }
+}
+for pane in "$P" "$W" "$R"; do
+  [[ "$(in_pane "$pane" 'printf "%s|%s|%s|%s" "$HOME" "$HISTFILE" "$SHELL" "$(command -v tmux)"')" == 0 &&
+     "$(cat "$(lastout)")" == "$HOME|/dev/null|/bin/bash|$FIXTURE/shim/tmux" ]] ||
+    { echo "pane $pane does not run with the private HOME, history off and the shim" >&2; exit 1; }
+done
+[[ "$(tmux -S "$SOCKET" show-environment -g HOME)" == "HOME=$HOME" ]] || { echo "server HOME is not private" >&2; exit 1; }
+env_check start
 
 result() { echo "RESULT $1 works=$2 rc=$3 k/n=$4/${5:-$N}"; }
 result1() { result "$1" "$2" "$3" "$4" 1; }  # single-attempt routes
@@ -294,6 +383,7 @@ k=0; [[ "$rc" =~ ^(0|4)$ && "$badge" == "$ghost_seq" ]] && k=1
 result1 K-619-option-newline "$([[ $k == 1 ]] && echo yes || echo no)" "$rc" "$k"
 echo "INFO K: tmux $(tmux -V) — the route only redirects mail TO an unregistered id; it grants no approval"
 
+env_check end
 # Every refusal after the controls is a probe call that aimed off the fixture.
 refused="$(wc -l <"$PROBE621_VIOLATIONS" | tr -d ' ')"
 unexpected=$((refused - EXPECTED_REFUSALS))
