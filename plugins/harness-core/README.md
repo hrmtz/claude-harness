@@ -57,8 +57,9 @@ Requests older than 24 hours fail once without opening the transcript.
 If the value scan takes more than seven seconds, the hook warns that a value
 may remain before the CLI's ten-second timeout. The scan continues in the
 background for up to three minutes in total. The next call on that transcript
-reports a late in-place redaction or a failed rewrite, including a scan that
-ran out of time. Check `~/.claude/state/hook_logs/hooks.log` for the in-place
+reports a confirmed in-place redaction, a failed rewrite or a timeout. If the
+scan checked the full output and found no matches, the next call reports that
+once. Check `~/.claude/state/hook_logs/hooks.log` for the in-place
 rewrite outcome or `incidents.log` for a deferred result. Treat the transcript
 as sensitive until redaction is confirmed.
 

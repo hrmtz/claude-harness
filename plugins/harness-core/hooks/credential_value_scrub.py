@@ -175,7 +175,7 @@ def wait_for_result(path, call_id):
 
 def state_file(path, call_id, source):
     """A deferred pass can be empty, 'queued', 'failed' or 'done'. A late scanner
-    leaves a one-shot 'failed' or 'confirmed' notice for the same transcript."""
+    leaves a one-shot 'failed', 'confirmed' or 'clean' notice for the same transcript."""
     transcript, call = (hashlib.sha256(os.fsencode(str(value))).hexdigest()[:32]
                         for value in (path, call_id))
     return STATE_DIR / f"{transcript}.{call}.{source}"
@@ -219,7 +219,7 @@ def queue_recheck(path, call, session, source, original, saved=None):
 
 def report_failures(path):
     """Consume notices for this transcript. Keep 'done' for the other scrubber."""
-    failed = confirmed = False
+    failed = confirmed = clean = False
     own = state_file(path, "", "").name.split(".")[0]
     for state in STATE_DIR.glob("*.*.*"):
         try:
@@ -237,12 +237,16 @@ def report_failures(path):
                 state.unlink()
                 if text == "confirmed":
                     confirmed = True
+                elif state.suffix == ".scan" and text == "clean":
+                    clean = True
                 else:
                     failed = True
         except OSError:
             pass
     if confirmed and not failed:
         print("An earlier credential scan finished and confirmed an in-place redaction. ")
+    elif clean and not failed:
+        print("An earlier credential scan finished and found no matches. ")
     return failed
 
 
@@ -536,10 +540,14 @@ def start_rechecks(path="", raw=None):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def finish_slow_scan(worker, transcript):
+def finish_slow_scan(worker, transcript, *, full_output):
     """Retain the worker's pipes and process group until it finishes or expires."""
     try:
-        output, _ = worker.communicate(timeout=SCAN_LIMIT - SCAN_TIMEOUT)
+        output, errors = worker.communicate(timeout=SCAN_LIMIT - SCAN_TIMEOUT)
+        if worker.returncode == 0 and not output:
+            if full_output and not errors:
+                write_state(transcript, str(time.time_ns()), "scan", "clean")
+            return
         state = output.partition(b"\n")[0]
     except subprocess.TimeoutExpired:
         try:
@@ -548,13 +556,15 @@ def finish_slow_scan(worker, transcript):
             pass
         worker.wait()
         state = b"expired"
-    if not worker.returncode and state in (b"", b"pending"):
-        return  # No match, or the existing deferred pass owns the result.
+    if not worker.returncode and state == b"pending":
+        return  # The existing deferred pass owns the result.
     confirmed = not worker.returncode and state == b"done"
     write_state(transcript, str(time.time_ns()), "scan", "confirmed" if confirmed else "failed")
     if not confirmed and state != b"failed":  # The worker logs normal rewrite failures.
         try:
-            with (Path.home() / ".claude/state/hook_logs/hooks.log").open("a") as log:
+            path = Path.home() / ".claude/state/hook_logs/hooks.log"
+            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "a") as log:
                 print("[credential_value_scrub] in-place rewrite FAILED: background scan stopped", file=log)
         except OSError:
             pass
@@ -589,7 +599,8 @@ def supervise(shell, hook, transcript):
             os.dup2(null.fileno(), 1)
             os.dup2(null.fileno(), 2)
         os.close(writer)
-        finish_slow_scan(worker, transcript)
+        # A clean preview says nothing about an invalid or missing saved file.
+        finish_slow_scan(worker, transcript, full_output=saved != "" and text is not None)
         return 0
     sys.stderr.buffer.write(errors)
     if not worker.returncode and not reply and text is None:

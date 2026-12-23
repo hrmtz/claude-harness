@@ -55,7 +55,7 @@ if [[ ${1:-} != --scan ]]; then
 
     # The scanner has its own session so it can finish after the CLI's reply deadline.
     if ! MSG=$(printf '%s' "$HOOK_INPUT" | python3 -I "$SCRUBBER" --supervise "$BASH" "$0" "$JSONL"); then
-        hook_log "credential_value_scrub" "scan FAILED or exceeded the reply deadline"
+        (umask 077; hook_log "credential_value_scrub" "scan FAILED or exceeded the reply deadline")
         MSG="$FAILED_MSG"
     fi
     [ -z "$NOTICE$MSG" ] || emit_scrub_context "$NOTICE$MSG"
