@@ -120,6 +120,13 @@ def test_unreadable_or_invalid_input_refuses():
             "non-string content": json.dumps({**good, "tool_input": {"file_path": fp, "content": 5}}),
             "missing content": json.dumps({**good, "tool_input": {"file_path": fp}}),
             "non-string path": json.dumps({**good, "tool_input": {"file_path": [fp], "content": ok}}),
+            # #664 r2: a malformed tool name is not "not my tool".
+            "empty object": "{}",
+            "tool name missing": json.dumps({k: v for k, v in good.items() if k != "tool_name"}),
+            "tool name empty": json.dumps({**good, "tool_name": ""}),
+            "tool name null": json.dumps({**good, "tool_name": None}),
+            "tool name number": json.dumps({**good, "tool_name": 5}),
+            "tool name array": json.dumps({**good, "tool_name": ["Write"]}),
         }.items():
             cases.append((f"{hook} {name}", "deny", run(hook, payload)))
         fd = os.open(tempfile.gettempdir(), os.O_RDONLY)  # read() on a directory fails

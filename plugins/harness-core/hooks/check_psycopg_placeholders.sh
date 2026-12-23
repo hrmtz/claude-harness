@@ -42,7 +42,7 @@ GUARD_NAME="psycopg placeholder check"
 READ_CAP=262144
 read_write_guard_input "$READ_CAP"
 if ! is_agy_hook; then
-  tool=$(_hook_input | jq -r '.tool_use_name // .tool_name // ""' 2>/dev/null) ||
+  tool=$(parse_tool_name_strict) ||
     refuse_tool "$GUARD_NAME could not read the tool name; refusing tool execution"
 fi
 

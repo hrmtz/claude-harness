@@ -69,7 +69,7 @@ is_patch=0
 
 # Bash 3.2 parses the Markdown backticks inside a $(...) heredoc as shell syntax.
 find_negative_claims() {
-    CONTENT="$content" IS_PATCH="$is_patch" python3 - <<'PY' 2>/dev/null || true
+    CONTENT="$content" IS_PATCH="$is_patch" python3 -I - <<'PY' 2>/dev/null || true
 import os, re
 
 src = os.environ.get("CONTENT", "")

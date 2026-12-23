@@ -198,12 +198,24 @@ parse_tool_command_strict() {
 }
 
 parse_tool_name() {
-    _hook_input | jq -r '
-        .tool_use_name // .tool_name // .toolName // .payload.name //
+    _parse_tool_name false
+}
+
+# Strict: the name must be one non-empty string. A missing, empty, null, numeric or
+# array name fails, so a guard cannot read a malformed event as "not my tool" (#664).
+parse_tool_name_strict() {
+    _parse_tool_name true
+}
+
+_parse_tool_name() {
+    _hook_input | jq -r --argjson strict "$1" '
+        [.tool_use_name // .tool_name // .toolName // .payload.name //
         (.toolCall.name | strings | {
             run_command:"Bash", view_file:"Read", read_file:"Read", grep_search:"Grep",
             write_to_file:"Write", write_file:"Write", replace_file_content:"Edit", edit_file:"Edit"
-        }[.] // .) // empty' 2>/dev/null
+        }[.] // .) // empty]
+        | if $strict and (length != 1 or (.[0] | type) != "string" or .[0] == "")
+          then error("missing or invalid tool name") else .[] end' 2>/dev/null
 }
 
 # Read/Write/Edit target path. Grok's read_file uses `.path`; search_replace and
