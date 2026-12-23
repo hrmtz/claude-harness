@@ -1,5 +1,10 @@
-# Daily encrypted backup of the hippocampus jsonl SSOT to R2 (local cron).
-# 04:30 JST. flock prevents overlap with a still-running prior/initial run. Incremental.
-# Install idempotently:
-#   (crontab -l 2>/dev/null | grep -v hippocampus_jsonl_backup; grep -v '^#' scripts/hippocampus_backup.crontab) | crontab -
-30 4 * * * HARNESS_JSONL_BACKUP_DEST="rclone-remote:path/jsonl" HARNESS_JSONL_BACKUP_RECIPIENT="age1..." /usr/bin/flock -n /tmp/hippocampus_backup.lock bash "$HOME/projects/claude-harness/scripts/backup_jsonl_to_r2.sh" >> "$HOME/.local/log/hippocampus_backup.log" 2>&1 # hippocampus_jsonl_backup
+# Template only. Use the host's local time and keep only sources present on it.
+# Replace /ABS/session-writer.enc.yaml with a flat SOPS environment mapping.
+# Supply HARNESS_JSONL_BACKUP_DEST (base), HARNESS_JSONL_BACKUP_RECIPIENT and rclone settings.
+# Each source locks its own state and logs its own run counts.
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+30 4 * * * sops exec-env /ABS/session-writer.enc.yaml 'umask 077; mkdir -p "$HOME/.local/log" && "$HOME/projects/claude-harness/scripts/agent-session-backup" claude >>"$HOME/.local/log/agent-session-backup-claude.log" 2>&1' # hippocampus_jsonl_backup
+45 4 * * * sops exec-env /ABS/session-writer.enc.yaml 'umask 077; mkdir -p "$HOME/.local/log" && "$HOME/projects/claude-harness/scripts/agent-session-backup" codex >>"$HOME/.local/log/agent-session-backup-codex.log" 2>&1' # hippocampus_jsonl_backup
+00 5 * * * sops exec-env /ABS/session-writer.enc.yaml 'umask 077; mkdir -p "$HOME/.local/log" && "$HOME/projects/claude-harness/scripts/agent-session-backup" grok >>"$HOME/.local/log/agent-session-backup-grok.log" 2>&1' # hippocampus_jsonl_backup
+15 5 * * * sops exec-env /ABS/session-writer.enc.yaml 'umask 077; mkdir -p "$HOME/.local/log" && "$HOME/projects/claude-harness/scripts/agent-session-backup" kimi >>"$HOME/.local/log/agent-session-backup-kimi.log" 2>&1' # hippocampus_jsonl_backup
+30 5 * * * sops exec-env /ABS/session-writer.enc.yaml 'umask 077; mkdir -p "$HOME/.local/log" && "$HOME/projects/claude-harness/scripts/agent-session-backup" agy >>"$HOME/.local/log/agent-session-backup-agy.log" 2>&1' # hippocampus_jsonl_backup

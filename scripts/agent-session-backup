@@ -1,0 +1,46 @@
+#!/bin/bash
+# The caller supplies the destination base and public age recipients.
+set -euo pipefail
+usage() {
+  echo "usage: agent-session-backup <claude|codex|grok|kimi|agy> [--full]" >&2
+  exit 2
+}
+
+source_name=${1:-}
+glob='*.jsonl'
+case "$source_name" in
+  claude) src="$HOME/.claude/projects" ;;
+  codex)  src="$HOME/.codex/sessions" ;;
+  grok)   src="$HOME/.grok/sessions"; glob='*' ;;
+  kimi)   src="$HOME/.kimi-code"; glob='@(sessions/*|session_index.jsonl)' ;;
+  agy)    src="$HOME/.gemini/antigravity-cli"; glob='!(builtin/*|cache/*|updater/*)' ;;
+  *) usage ;;
+esac
+shift
+[[ $# == 0 || ( $# == 1 && $1 == --full ) ]] || usage
+if [[ -z ${HARNESS_JSONL_BACKUP_DEST:-} ]]; then
+  echo "error: set HARNESS_JSONL_BACKUP_DEST to the destination base" >&2
+  exit 2
+fi
+
+host=${HARNESS_JSONL_BACKUP_HOST:-$(hostname -s)}
+if [[ ! $host =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  echo "error: invalid backup host" >&2
+  exit 2
+fi
+case ${HARNESS_JSONL_BACKUP_LEGACY:-0} in
+  0) suffix="$host/$source_name" ;;
+  1) [[ $host == chichibu ]] || {
+       echo "error: legacy prefix is for chichibu only. Set HARNESS_JSONL_BACKUP_HOST=chichibu there." >&2
+       exit 2
+     }
+     suffix="$source_name" ;;
+  *) echo "error: HARNESS_JSONL_BACKUP_LEGACY must be 0 or 1" >&2; exit 2 ;;
+esac
+
+export HARNESS_JSONL_BACKUP_SRC="$src" HARNESS_JSONL_BACKUP_GLOB="$glob"
+export HARNESS_JSONL_BACKUP_DEST="${HARNESS_JSONL_BACKUP_DEST%/}/$suffix"
+export HARNESS_JSONL_BACKUP_STATE="${HARNESS_JSONL_BACKUP_STATE:-$HOME/.local/state/agent-session-backup/$suffix}"
+export HARNESS_JSONL_BACKUP_LOG="${HARNESS_JSONL_BACKUP_LOG:-$HOME/.local/log/agent-session-backup-$source_name.log}"
+dir=$(python3 -I -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]}")
+exec "$dir/backup_jsonl_to_r2.sh" "$@"

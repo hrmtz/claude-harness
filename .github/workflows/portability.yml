@@ -11,6 +11,7 @@ on:
     paths: &portability_paths
       - "**/*.sh"  # The idiom check covers all tracked shell scripts.
       - "scripts/portable_idioms.allowlist"
+      - "scripts/agent-session-backup"
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
       - "plugins/harness-core/bin/harness-cross-cli"
@@ -59,6 +60,8 @@ jobs:
             cmp "$canonical" "$copy"
           done
           bash scripts/check_portable_idioms.sh
+      - name: Test session backups with synthetic files and local transfers
+        run: /bin/bash scripts/test_backup_jsonl_config.sh
       - name: Test Formation host 2 with system Bash and a private tmux server
         run: |
           if ! command -v tmux >/dev/null; then
