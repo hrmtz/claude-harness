@@ -29,6 +29,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -255,12 +256,17 @@ def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
     edits = list(_wire_edits(path, literals))
     if not edits:
         return 0
-    lease = hasattr(fcntl, "F_SETLEASE")
+    # macOS exposes F_SETLEASE but rejects Linux write leases.
+    lease = sys.platform == "linux" and hasattr(fcntl, "F_SETLEASE")
     if not lease:
+        # cron's PATH can omit /usr/sbin on macOS.
+        lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
         # lsof returns 1 with no diagnostics when no process holds the file.
-        probe = subprocess.run(["lsof", "-nP", "-t", "--", str(path)], capture_output=True, timeout=5)
+        probe = subprocess.run([lsof, "-nP", "-t", "--", str(path)], capture_output=True, timeout=5)
+        if probe.returncode == 0 and probe.stdout:
+            raise BlockingIOError("wire busy")
         if probe.returncode != 1 or probe.stdout or probe.stderr:
-            raise BlockingIOError("wire busy or ownership unknown")
+            raise OSError("wire ownership unknown")
     if lease:
         previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
     try:
@@ -288,6 +294,36 @@ def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
         if lease:
             signal.signal(signal.SIGIO, previous)
     return sum(edit[3] for edit in edits)
+
+
+@contextmanager
+def _incident_file(path: Path):
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, 0o600), "ab") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise OSError("unsafe incident file")
+        yield stream
+
+
+def _report_redact_error(path: Path) -> None:
+    # The timer has no interactive hook. Record one local incident per wire.
+    session = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
+    try:
+        cs.STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with _incident_file(cs.STATE_DIR / f"kimi-redact-{session}") as marker:
+            fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.fstat(marker.fileno()).st_size:
+                return
+            with _incident_file(cs.STATE_DIR / "incidents.log") as log:
+                log.write((
+                    f"[{time.strftime('%Y-%m-%d_%H:%M:%S')}] source=kimi_scrub detail=redact_error "
+                    f"replacements=unconfirmed session={session} transcript_sanitized=unconfirmed\n"
+                ).encode())
+            # A failed append must leave the next timer run free to retry.
+            marker.write(b"1")
+    except OSError as exc:
+        cs.hook_log(f"kimi_scrub incident error: {type(exc).__name__}")
 
 
 def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
@@ -318,6 +354,7 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
         return 0, False
     except Exception as exc:
         cs.hook_log(f"kimi_scrub redact error on {path}: {type(exc).__name__}")
+        _report_redact_error(path)
         return 0, False
 
     if replaced > 0:

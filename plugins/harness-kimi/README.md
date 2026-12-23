@@ -71,8 +71,12 @@ cd /path/to/your/project
 状態ファイルを利用できない場合は再開位置を残せないため、時間枠を設けず全件を試す。
 
 更新から既定の 120 秒を過ぎても、Linux の書き込みリースを取得できない
-ファイルは書き換えない。リース API がない環境では `lsof` で開いている
-プロセスを確認し、判定不能なら保留する。伏字化は JSON 文字列の元の
+ファイルは書き換えない。macOS などリースを使えない環境では `lsof` で
+開いているプロセスがないことを確認し、`flock` で排他ロックを取る。
+使用中なら保留し、利用状況を判定できない場合や伏字化に失敗した場合は
+同じ `wire.jsonl` パスにつき一度だけ
+`~/.claude/state/credential_scrub/incidents.log` に `source=kimi_scrub` を記録する。
+失敗したファイルは次回も処理対象になる。伏字化は JSON 文字列の元の
 バイト範囲内で行い、inode と追記位置を維持する。
 `python3 tests/test_kimi_scrub.py` は一時ディレクトリの合成データを使う。
 実環境の停止スイッチ `~/.kimi-code/harness-scrub.disabled` は変更不要。

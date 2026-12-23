@@ -37,7 +37,6 @@ class TestKimiScrub(unittest.TestCase):
         # Patch credential_scrub to use temp paths.
         cs.SALT_FILE = cls.salt_file
         cs.HOOK_LOG = cls.hook_log
-        cs.STATE_DIR = cls.tmp / "credential_scrub"
 
     @classmethod
     def tearDownClass(cls):
@@ -48,6 +47,7 @@ class TestKimiScrub(unittest.TestCase):
         self.manifest_dir = root / "manifest"
         self.manifest_dir.mkdir(parents=True)
         cs.MANIFEST_DIR = self.manifest_dir
+        cs.STATE_DIR = root / "credential_scrub"
         ks.KIMI_SESSIONS = root / "sessions"
         ks.KILL_SWITCH = root / "disabled"
         ks.STATE_FILE = root / "guard" / "scrub.state"
@@ -388,6 +388,85 @@ class TestKimiScrub(unittest.TestCase):
         self.assertEqual(ks.scrub_file(wire), (2, True))
         self.assertTrue(wire.read_bytes().endswith(appended))
 
+    def test_macos_probes_and_redacts_even_with_lease_constants(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        idle = SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+        with mock.patch.object(ks.sys, "platform", "darwin"), \
+             mock.patch.object(ks.fcntl, "F_SETLEASE", 1, create=True), \
+             mock.patch.object(ks.fcntl, "fcntl", side_effect=PermissionError) as lease, \
+             mock.patch.object(ks.fcntl, "flock", wraps=ks.fcntl.flock) as lock, \
+             mock.patch.object(ks.subprocess, "run", return_value=idle) as probe:
+            self.assertEqual(ks.scrub_file(wire), (2, True))
+        lease.assert_not_called()
+        probe.assert_called_once_with(["/usr/sbin/lsof", "-nP", "-t", "--", str(wire)],
+                                      capture_output=True, timeout=5)
+        lock.assert_called_once_with(mock.ANY, ks.fcntl.LOCK_EX | ks.fcntl.LOCK_NB)
+        self.assertFalse(literal in wire.read_text())
+        self.assertEqual(wire.read_text().count(cs.GENERIC_REDACT_MARKER), 2)
+
+    def test_linux_acquires_and_checks_write_lease(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        with mock.patch.object(ks.sys, "platform", "linux"), \
+             mock.patch.multiple(ks.fcntl, F_SETLEASE=1, F_GETLEASE=2, create=True), \
+             mock.patch.object(ks.fcntl, "fcntl", return_value=ks.fcntl.F_WRLCK) as lease, \
+             mock.patch.object(ks.subprocess, "run") as probe:
+            self.assertEqual(ks.scrub_file(wire), (2, True))
+            self.assertEqual(lease.call_args_list, [
+                mock.call(mock.ANY, ks.fcntl.F_SETLEASE, ks.fcntl.F_WRLCK),
+                mock.call(mock.ANY, ks.fcntl.F_GETLEASE),
+                mock.call(mock.ANY, ks.fcntl.F_GETLEASE),
+            ])
+        probe.assert_not_called()
+        self.assertFalse(literal in wire.read_text())
+
+    def test_failed_linux_lease_never_writes_and_reports_once_per_wire(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        log = cs.STATE_DIR / "incidents.log"
+        with mock.patch.object(ks.sys, "platform", "linux"), \
+             mock.patch.object(ks.fcntl, "F_SETLEASE", 1, create=True), \
+             mock.patch.object(ks.fcntl, "fcntl", side_effect=PermissionError(literal)) as lease, \
+             mock.patch.object(ks.os, "pwrite") as write, \
+             mock.patch.object(ks.subprocess, "run") as probe:
+            for _ in range(3):
+                ks.main()
+            self.assertEqual(lease.call_count, 3)
+            self.assertTrue(literal in wire.read_text())
+            self.assertEqual(len(log.read_text().splitlines()), 1)
+            self._session(literal, "session_b")
+            ks.main()
+        write.assert_not_called()
+        probe.assert_not_called()
+        rows = log.read_text().splitlines()
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertIn("source=kimi_scrub detail=redact_error", row)
+            self.assertIn("transcript_sanitized=unconfirmed", row)
+            self.assertNotIn(literal, row)
+            self.assertNotIn(str(ks.KIMI_SESSIONS), row)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    def test_failed_incident_append_retries_without_following_symlink(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        cs.STATE_DIR.mkdir()
+        log = cs.STATE_DIR / "incidents.log"
+        target = cs.STATE_DIR / "unrelated"
+        target.touch()
+        log.symlink_to(target)
+        with mock.patch.object(ks, "_redact_idle", side_effect=OSError):
+            self.assertEqual(ks.scrub_file(wire), (0, False))
+            self.assertEqual(target.stat().st_size, 0)
+            log.unlink()
+            self.assertEqual(ks.scrub_file(wire), (0, False))
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+
     def test_nonlease_probe_defers_busy_or_unknown_writer(self):
         literal = os.urandom(20).hex()
         self._make_manifest(literal.encode())
@@ -395,9 +474,14 @@ class TestKimiScrub(unittest.TestCase):
         portable = SimpleNamespace(flock=ks.fcntl.flock, LOCK_EX=ks.fcntl.LOCK_EX,
                                    LOCK_NB=ks.fcntl.LOCK_NB)
         with mock.patch.object(ks, "fcntl", portable), mock.patch.object(ks.subprocess, "run") as probe:
-            for rc, out, err in [(0, b"123", b""), (1, b"", b"warning"), (2, b"", b"")]:
+            log = cs.STATE_DIR / "incidents.log"
+            probe.return_value = SimpleNamespace(returncode=0, stdout=b"123", stderr=b"")
+            self.assertEqual(ks.scrub_file(wire), (0, False))
+            self.assertFalse(log.exists())
+            for rc, out, err in [(1, b"", b"warning"), (2, b"", b"")]:
                 probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=err)
                 self.assertEqual(ks.scrub_file(wire), (0, False))
+            self.assertEqual(len(log.read_text().splitlines()), 1)
             probe.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
             self.assertEqual(ks.scrub_file(wire), (2, True))
 
