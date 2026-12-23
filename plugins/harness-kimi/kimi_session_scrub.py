@@ -326,7 +326,7 @@ def _notice_marker(path: Path | None) -> Path:
     return directory / f"kimi-redact-{session}"
 
 
-def _clear_redact_error(path: Path) -> None:
+def _clear_notice(path: Path | None = None) -> None:
     try:
         _notice_marker(path).unlink(missing_ok=True)
     except OSError as exc:
@@ -381,7 +381,7 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
 
     if not hits:
         if scan_complete:
-            _clear_redact_error(path)
+            _clear_notice(path)
         return 0, scan_complete
 
     if time.time() - before.st_mtime < QUIESCENCE_SECONDS:
@@ -399,7 +399,7 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
         return 0, False
 
     if replaced > 0:
-        _clear_redact_error(path)
+        _clear_notice(path)
         key_names = sorted({k for _, names in hits for k in names})
         cs.hook_log(
             f"kimi_scrub redacted path={path} matches={len(hits)} "
@@ -512,6 +512,7 @@ def main() -> int:
     if not rules:
         _report_once()
         return 0
+    _clear_notice()
     try:
         STATE_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK

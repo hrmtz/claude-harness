@@ -80,8 +80,8 @@ cd /path/to/your/project
 `source=kimi_scrub` 行に残す。salt や有効なマニフェストがなく照合できない場合は
 `registry_unavailable` を全体で3日に一度、利用状況の判定や伏字化に失敗した場合は
 `redact_error` を `wire.jsonl` のパスごとに3日に一度記録する。
-処理は次回も再試行する。成功したファイルは `kimi_warnings/` 内の通知マーカーを
-削除し、次に失敗したときはすぐに記録する。
+処理は次回も再試行する。照合ルールの読み込みやファイルの処理に成功したら、
+`kimi_warnings/` 内の該当する通知マーカーを削除し、次の失敗をすぐに記録する。
 
 `python3 tests/test_kimi_scrub.py` は一時ディレクトリの合成データを使う。
 実環境の停止スイッチ `~/.kimi-code/harness-scrub.disabled` は変更不要。

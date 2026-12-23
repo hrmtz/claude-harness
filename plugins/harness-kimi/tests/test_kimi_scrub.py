@@ -355,6 +355,19 @@ class TestKimiScrub(unittest.TestCase):
         self.assertFalse(literal in wire.read_text())
         self.assertFalse((cs.STATE_DIR / "incidents.log").exists())
 
+    def test_registry_recovery_rearms_notice_within_period(self):
+        self._session("ordinary")
+        log = cs.STATE_DIR / "incidents.log"
+        ks.main()
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        manifest = self._make_manifest(os.urandom(20).hex().encode())
+        ks.main()
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        manifest.rename(self.manifest_dir / "disabled")
+        ks.main()
+        ks.main()
+        self.assertEqual(log.read_text().count("detail=registry_unavailable scan=skipped"), 2)
+
     def test_redaction_preserves_raw_numbers_keys_and_row_boundaries(self):
         literal = os.urandom(20).hex()
         self._make_manifest(literal.encode())
