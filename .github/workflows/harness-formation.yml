@@ -109,6 +109,10 @@ on:
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
+      - "scripts/codex_deploy.py"
+      - "scripts/lib/codex_deploy_*.py"
+      - "scripts/tests/test_codex_deploy.py"
+      - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
@@ -257,6 +261,10 @@ on:
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
+      - "scripts/codex_deploy.py"
+      - "scripts/lib/codex_deploy_*.py"
+      - "scripts/tests/test_codex_deploy.py"
+      - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
@@ -381,6 +389,7 @@ jobs:
       - name: Test bounded Codex preflight and mailbox delivery with local fixtures
         run: |
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
+          python3 -IB scripts/tests/test_codex_deploy.py
           bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
           bash plugins/harness-core/tests/test_harness_hook_resolution.sh
           python3 scripts/tests/test_cross_cli_canonical_root.py

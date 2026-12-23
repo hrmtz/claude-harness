@@ -18,22 +18,32 @@ import time
 
 def refuse(message):
     print(f"codex-cache-safe: {message}", file=sys.stderr)
+    print("Stop. Report this block to your own parent. Deploy owner: fm-orch. "
+          "Do not bypass the launcher or repair the cache.", file=sys.stderr)
     raise SystemExit(70)
 
 
 if not os.environ.get("HOME"):
     refuse("HOME is required")
 HOME = Path(os.environ["HOME"])
-CODEX = Path(os.environ.get("CODEX_HOME") or HOME / ".codex").absolute()
-PLUGINS = CODEX / "plugins"
-CACHE = PLUGINS / "cache"
-SNAPSHOT = PLUGINS / "harness-local-inventory.json"
 STATE = HOME / ".local/state/harness"
 DEPLOY = STATE / "codex-deploy.lock"
 LEDGER = STATE / "codex-generations"
 READER = Path(__file__).with_name("codex_local_inventory.sh")
 CURATED = ("openai-curated", "openai-curated-remote")
 RECOVERY = "See docs/codex_plugins.md#recover-a-stale-generation"
+
+
+def select_home(home):
+    # The host deployer serially visits every home under the same deploy lock.
+    global CODEX, PLUGINS, CACHE, SNAPSHOT
+    CODEX = Path(home).absolute()
+    PLUGINS = CODEX / "plugins"
+    CACHE = PLUGINS / "cache"
+    SNAPSHOT = PLUGINS / "harness-local-inventory.json"
+
+
+select_home(os.environ.get("CODEX_HOME") or HOME / ".codex")
 
 
 def plain(path):
@@ -145,7 +155,7 @@ def snapshot():
     return result
 
 
-def inventory(real, phase):
+def inventory(real, phase, pending=()):
     # Even a list can mutate CODEX_HOME. Let Codex select among empty version
     # directories. Never link any cached generation or copy user credentials.
     with tempfile.TemporaryDirectory(prefix="codex-inventory-") as tmp:
@@ -162,6 +172,9 @@ def inventory(real, phase):
                     for generation in plugin.iterdir():
                         if not generation.is_symlink() and generation.is_dir():
                             (view / generation.relative_to(CODEX)).mkdir(parents=True)
+        for market, name, generation in pending:
+            (view / "plugins/cache" / segment(market) / segment(name) / segment(generation)).mkdir(
+                parents=True, exist_ok=True)
         result = subprocess.run(["bash", READER, real], env=dict(os.environ, CODEX_HOME=tmp),
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     if result.returncode == 64:
@@ -283,7 +296,7 @@ def preflight(real):
         try:
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
-            refuse("host deploy lock held; retry after deployment")
+            refuse("host deploy lock held")
     for market, name, source in snapshot().values():
         # Keep tolerating an uninstalled plugin whose checkout was removed.
         if source.exists():
@@ -293,7 +306,8 @@ def preflight(real):
             verify(market, name, source, active)
 
 
-def stage_archive(source, commit, stage):
+def archive_bundle(source, commit, stage):
+    """Extract the named Git tree independently of the registered working tree."""
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
         refuse("--publish expects a full commit ID, never a working tree")
 
@@ -328,9 +342,14 @@ def stage_archive(source, commit, stage):
                 refuse(f"unsupported Git archive entry: {member.name}")
     if tree_entries(stage) != entries:
         refuse("staging tree differs from the Git archive manifest")
-    if tree_entries(source, source=True) != entries:
-        refuse("registered source differs from the Git archive (modified or untracked files)")
     return digest(entries)
+
+
+def stage_archive(source, commit, stage):
+    checksum = archive_bundle(source, commit, stage)
+    if digest(tree_entries(source, source=True)) != checksum:
+        refuse("registered source differs from the Git archive (modified or untracked files)")
+    return checksum
 
 
 def rename_exclusive(source, target):
@@ -347,6 +366,34 @@ def rename_exclusive(source, target):
         raise OSError(ctypes.get_errno(), "cannot publish without overwriting", target)
 
 
+def check_destination(market, name, expected, checksum):
+    target, record = locations(market, name, expected)
+    if record.exists() and record.read_text().strip() != checksum:
+        refuse(f"{name}@{market} {expected}: recorded version has different bytes")
+    if target.exists() and (not target.is_dir() or digest(tree_entries(target)) != checksum):
+        refuse(f"{name}@{market} {expected}: existing generation has different bytes")
+    return target, record
+
+
+def install_bundle(market, name, stage, checksum, commit):
+    require_deploy_lock()
+    expected = version(stage, name)
+    if digest(tree_entries(stage)) != checksum:
+        refuse("staged generation changed")
+    target, record = check_destination(market, name, expected, checksum)
+    if target.exists():
+        refuse(f"{name}@{market} {expected}: generation already exists")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not record.exists():
+        record.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=record.parent) as record_dir:
+            staged = Path(record_dir) / record.name
+            staged.write_text(checksum + "\n")
+            rename_exclusive(staged, record)
+    rename_exclusive(stage, target)
+    print(f"published {name}@{market} {expected} commit={commit} sha256={checksum}")
+
+
 def publish(plugin_id, commit):
     require_deploy_lock()
     lock_cache()
@@ -358,23 +405,17 @@ def publish(plugin_id, commit):
         stage = Path(temp) / "tree"
         stage.mkdir()
         checksum = stage_archive(plain(source), commit, stage)
-        expected = version(stage, name)
-        target, record = locations(market, name, expected)
-        if record.exists() and record.read_text().strip() != checksum:
-            refuse(f"{plugin_id} {expected}: recorded version has different bytes")
-        if target.exists():
-            if not target.is_dir() or digest(tree_entries(target)) != checksum:
-                refuse(f"{plugin_id} {expected}: existing generation has different bytes")
-            refuse(f"{plugin_id} {expected}: generation already exists")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not record.exists():
-            record.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=record.parent) as record_dir:
-                staged = Path(record_dir) / record.name
-                staged.write_text(checksum + "\n")
-                rename_exclusive(staged, record)
-        rename_exclusive(stage, target)
-        print(f"published {plugin_id} {expected} commit={commit} sha256={checksum}")
+        install_bundle(market, name, stage, checksum, commit)
+
+
+def native_binary():
+    default = HOME / ".local/libexec/claude-harness-codex-real"
+    if not os.access(default, os.X_OK):
+        default = HOME / ".codex/packages/standalone/current/bin/codex"
+    real = os.environ.get("CODEX_REAL_BIN") or str(default)
+    if not os.access(real, os.X_OK):
+        refuse(f"real Codex binary not found at {real}")
+    return real
 
 
 def launch(args):
@@ -390,12 +431,7 @@ def launch(args):
         publish(args[1], args[2])
         return
 
-    default = HOME / ".local/libexec/claude-harness-codex-real"
-    if not os.access(default, os.X_OK):
-        default = HOME / ".codex/packages/standalone/current/bin/codex"
-    real = os.environ.get("CODEX_REAL_BIN") or str(default)
-    if not os.access(real, os.X_OK):
-        refuse(f"real Codex binary not found at {real}")
+    real = native_binary()
     if check_only or arg not in ("-V", "--version", "help", "completion", "doctor", "update", "features"):
         lock_cache(not check_only and arg == "plugin" and args[1:2] != ["help"])
         preflight(real)

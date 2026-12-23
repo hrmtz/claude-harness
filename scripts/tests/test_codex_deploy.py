@@ -1,0 +1,458 @@
+"""Step 1 with disposable Git, two fleets, real ASK/mailbox stores and synthetic rollouts."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import uuid
+
+
+HERE = Path(__file__).resolve()
+ROOT = HERE.parents[2]
+LIB = ROOT / "plugins/harness-formation/lib"
+GUARD = ROOT / "plugins/harness-core/lib/codex_cache_safe.py"
+NAMES = ("harness-core", "harness-formation")
+MARKET = "claude-harness"
+OLD = "0.1.0+codex.20261201000000"
+NEW = "0.1.0+codex.20261202000000"
+PRIVATE = "SYNTHETIC-DO-NOT-PRINT"
+
+
+def write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data) + "\n")
+
+
+def native():
+    # Substitute for the native selector and queue, never for proof().
+    home = Path(os.environ["CODEX_HOME"])
+    config = json.loads((Path.home() / "fixture.json").read_text())
+    args = sys.argv[2:]
+    source = dict(sourceType="local")
+    if args == ["plugin", "marketplace", "list", "--json"]:
+        print(json.dumps(dict(marketplaces=[dict(name=MARKET, marketplaceSource=source)])))
+    elif args == ["plugin", "list", "--json", "--marketplace", MARKET]:
+        rows = []
+        for name in NAMES:
+            directory = home / "plugins/cache" / MARKET / name
+            version = max(path.name for path in directory.iterdir() if path.is_dir())
+            rows.append(dict(pluginId=name + "@" + MARKET, name=name, marketplaceName=MARKET,
+                             marketplaceSource=source, installed=True, enabled=True,
+                             source=dict(path=str(Path.home() / "repo/plugins" / name)), version=version))
+        print(json.dumps(dict(installed=rows)))
+    else:
+        sys.path.insert(0, str(LIB.parent / "tests"))
+        import test_codex_gate as fixture
+        thread, prompt = args[2], args[4]
+        nonce = prompt.split()[3].rstrip(".")
+        assert args == ["queue", "--thread", thread, "--message", fixture.gate.prompt(nonce)]
+        rows = fixture.pair(thread, nonce)
+        if config.get("deny_fails"):
+            rows[3]["payload"]["output"] = PRIVATE
+        if config.get("allow_fails"):
+            rows[6]["payload"]["output"] = PRIVATE
+        with (home / f"sessions/rollout-fixture-{thread}.jsonl").open("a") as stream:
+            for row in rows:
+                stream.write(json.dumps(row) + "\n")
+        with (Path.home() / "queued").open("a") as stream:
+            stream.write(thread + "\n")
+        if config.get("queue_error"):
+            sys.exit(1)
+
+
+def driver():
+    assert os.environ["FORMATION_TEST_FIXTURE"] == "1" and "TMUX" not in os.environ
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import codex_deploy as app
+    data = json.loads((Path.home() / "fixture.json").read_text())
+    jobs = data["jobs"]
+    parents = {job["pid"]: job["pid"] - 1 for job in jobs}
+    parents.update({job["pid"] - 1: 100 for job in jobs})
+
+    def listing(*args, **kwargs):
+        assert args[3:5] == ("list-panes", "-a")
+        assert "pane_current_command" not in args[-1] and "capture" not in args[-1]
+        return "\n".join(data["panes"])
+
+    if data.get("stop_after_publish"):
+        install = app.cache.install_bundle
+
+        def interrupted(*args):
+            install(*args)
+            raise OSError
+
+        app.cache.install_bundle = interrupted
+
+    with mock.patch.object(app.host, "processes", return_value=(parents, jobs)), \
+            mock.patch.object(app.host, "run", listing):
+        sys.exit(app.main(sys.argv[2:]))
+
+
+class Deploy(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        self.repo = self.home / "repo"
+        self.repo.mkdir()
+        self.store = self.home / ".local/state/harness"
+        self.profile = self.home / "codex"
+        self.cache = self.profile / "plugins/cache" / MARKET
+        self.fleets = [self.home / "east", self.home / "west"]
+        self.env = dict(PATH=os.environ["PATH"], HOME=str(self.home), CODEX_HOME=str(self.profile),
+                        FORMATION_TEST_FIXTURE="1", FORMATION_HOME=str(self.fleets[0]),
+                        GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
+        self.git("-c", "init.defaultBranch=dev", "init")
+        write(self.repo / ".gitignore", "__pycache__/\n*.pyc\n")
+        for name in ("harness-hook", "codex-cache-safe"):
+            binary = self.repo / "plugins/harness-core/bin" / name
+            write(binary, "#!/bin/bash\nexit 99\n")
+            binary.chmod(0o755)
+            link = self.home / ".local/bin" / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(binary)
+        fake = self.home / ".local/libexec/claude-harness-codex-real"
+        import shlex
+        write(fake, "#!/bin/bash\nexec " + shlex.join([sys.executable, "-IB", str(HERE), "native"]) +
+              ' "$@"\n')
+        fake.chmod(0o755)
+        inventory = []
+        for name in NAMES:
+            source = self.repo / "plugins" / name
+            inventory.append(dict(plugin_name=name, plugin_id=name + "@" + MARKET,
+                                  marketplace=MARKET, source_path=str(source)))
+            write(source / ".codex-plugin/plugin.json", dict(name=name, version=OLD))
+            write(source / "hook", "old")
+            shutil.copytree(source, self.cache / name / OLD)
+        write(self.profile / "plugins/harness-local-inventory.json", inventory)
+        self.original = self.commit("original")
+        for folder in ("scripts/lib", "plugins/harness-core/lib", "plugins/harness-formation/lib"):
+            shutil.copytree(ROOT / folder, self.repo / folder,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"))
+        shutil.copy2(ROOT / "scripts/codex_deploy.py", self.repo / "scripts")
+        for name in NAMES:
+            source = self.repo / "plugins" / name
+            write(source / ".codex-plugin/plugin.json", dict(name=name, version=NEW))
+            write(source / "hook", "new")
+        self.target = self.commit("reviewed")
+        self.git("checkout", "--detach", self.original)
+        write(self.repo / "plugins/harness-core/__pycache__/live.pyc", "ignored")
+        self.data = dict(jobs=[], panes=[])
+        self.add_worker(0)
+        self.add_worker(1)
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-C", self.repo, "-c", "user.name=fixture",
+            "-c", "user.email=fixture@example.invalid", *args], env=self.env,
+            stderr=subprocess.DEVNULL, text=True).strip()
+
+    def commit(self, label):
+        self.git("add", ".")
+        self.git("commit", "-m", label)
+        return self.git("rev-parse", "HEAD")
+
+    def add_worker(self, i):
+        fleet = self.fleets[i]
+        worker, parent = f"worker-{i}", f"parent-{i}"
+        pane, route, pid = f"%{i + 10}", f"%{i + 20}", 301 + 10 * i
+        spawn, thread = str(uuid.uuid4()), str(uuid.uuid4())
+        path = self.profile / "sessions" / f"rollout-fixture-{thread}.jsonl"
+        write(path, dict(type="session_meta", payload=dict(id=thread, source="cli", prompt=PRIVATE)))
+        write(fleet / "formation/registry.jsonl", dict(id=worker, session_id=spawn, pane_id=pane,
+              cli="codex", parent_id=parent, parent_pane=route, session_name="demo", briefing=PRIVATE))
+        self.data["panes"] += [f"100|{pane}|{pid-1}|0|{worker}|codex|{parent}|{route}|",
+                               f"100|{route}|{pid+1}|0|{parent}|claude|||"]
+        self.data["jobs"].append(dict(pid=pid, binary="claude-harness-codex-real",
+            start=pid * 100, home=str(self.profile), fleet=str(fleet), socket="/private/fixture",
+            mode="embedded", files=[str(path)], error=""))
+
+    def phase(self, phase, expected=0, *options):
+        write(self.home / "fixture.json", self.data)
+        command = [sys.executable, "-IB", HERE, "driver", phase, "--repo", self.repo,
+                   "--run", "fixture", "--commit", self.target, *options]
+        if phase == "switch":
+            command = [sys.executable, "-IB", GUARD, "launch", "--with-deploy-lock", *command]
+        call = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, env=self.env, timeout=40, cwd=self.home)
+        self.assertNotIn(PRIVATE, call.stdout)
+        self.assertNotIn(str(self.home), call.stdout)
+        self.assertEqual(call.returncode, expected, (phase, call.stdout))
+        return call.stdout
+
+    def resolve(self, indices=(0, 1), *, action="resolve", wrong=False):
+        for i in indices:
+            fleet = self.fleets[i]
+            event = json.loads((fleet / "requests/events.jsonl").read_text().splitlines()[-1])
+            expected = event["question"].split()[-1]
+            subprocess.run(["/bin/bash", "-euc", 'source "$1/requests.sh"; request_transition "$2" "$3" "$4" "$5"',
+                            "fixture", LIB, event["request_id"], action, event["parent_id"],
+                            "rejected" if wrong else expected], check=True, stdout=subprocess.DEVNULL,
+                           env=dict(self.env, FORMATION_HOME=str(fleet)))
+
+    def queued(self):
+        path = self.home / "queued"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def baseline(self):
+        self.assertIn("passed=0/2", self.phase("baseline", 3))
+        self.resolve()
+        self.assertIn("passed=2/2", self.phase("baseline"))
+
+    def pause(self):
+        self.baseline()
+        self.phase("announce", 3)
+        self.resolve()
+        self.assertIn("parents=2/2", self.phase("pause"))
+
+    def test_inventory(self):
+        self.assertIn("covered=2/2", self.phase("inventory"))
+        self.assertFalse(self.store.exists())
+        self.assertFalse((self.fleets[0] / "requests").exists())
+        self.data["jobs"].append(dict(pid=700, binary="codex", error="unreadable-process", files=[]))
+        self.assertIn("covered=2/3", self.phase("inventory", 3))
+        self.assertIn("inventory-gap", self.phase("baseline", 3))
+        self.assertEqual(self.queued(), 0)
+        self.data["jobs"].pop()
+        self.data["jobs"][1]["mode"] = "shared"
+        self.assertIn("shared-server-unverified", self.phase("inventory", 3))
+        self.data["jobs"][1]["mode"] = "embedded"
+        write(self.profile / "plugins/harness-local-inventory.json", [])
+        self.assertIn("covered=0/2 unknown=2", self.phase("inventory", 3))
+        print("inventory two fleets 2/2, unowned and shared held 2/2, missing generations 2/2, read-only 2/2")
+
+    def test_two_homes(self):
+        second = self.home / "other-profile"
+        shutil.copytree(self.profile, second)
+        job = self.data["jobs"][1]
+        job.update(home=str(second), files=[str(second / "sessions" / Path(job["files"][0]).name)])
+        self.assertIn("homes=2/2", self.phase("inventory"))
+        self.pause()
+        self.assertEqual(self.phase("switch").count("published harness-"), 4)
+        self.phase("repair", 3)
+        self.resolve()
+        self.phase("repair")
+        self.assertIn("live=2/2", self.phase("report"))
+        print("independent homes 2/2, shared ledger, verified publications 4/4, live proof 2/2")
+
+    def test_kit_and_version(self):
+        self.git("checkout", "--detach", self.target)
+        write(self.repo / "scripts/codex_deploy.py", "old tool")
+        self.target = self.commit("wrong tool")
+        self.git("checkout", "--detach", self.original)
+        self.assertIn("wrong-release-kit", self.phase("baseline", 3))
+        self.assertFalse((self.fleets[0] / "requests").exists())
+        self.git("checkout", "--detach", self.target + "^")
+        write(self.repo / "plugins/harness-core/.codex-plugin/plugin.json", dict(name=NAMES[0], version=OLD))
+        self.target = self.commit("changed bytes under existing version")
+        self.git("checkout", "--detach", self.original)
+        self.pause()
+        self.assertIn("version-reuse", self.phase("switch", 3))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        print("unreviewed kit refused before ASK 1/1, reused source version refused before move 1/1")
+
+    def test_uncertain_queue(self):
+        self.phase("baseline", 3)
+        self.resolve()
+        self.data["queue_error"] = True
+        self.assertIn("failed=2", self.phase("baseline", 3))
+        self.data["queue_error"] = False
+        self.phase("baseline", 3)
+        self.assertEqual(self.queued(), 2)
+        print("uncertain deliveries held 2/2, implicit requeues 0/2")
+
+    def test_protocol(self):
+        self.phase("announce", 3)
+        self.phase("baseline", 3)
+        self.resolve((0,))
+        self.phase("baseline", 3)
+        self.assertEqual(self.queued(), 0)
+        self.assertEqual(len((self.fleets[0] / "mailbox/log.jsonl").read_text().splitlines()), 1)
+        self.resolve((1,))
+        self.phase("baseline")
+        self.phase("baseline")
+        self.assertEqual(self.queued(), 2)
+        self.phase("pause", 3)
+        self.phase("announce", 3)
+        self.resolve((0,))
+        self.assertIn("parents=1/2", self.phase("pause", 3))
+        self.phase("switch", 3)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        self.resolve((1,))
+        self.phase("pause")
+        self.phase("repair", 3)
+        self.assertEqual(self.phase("switch").count("published harness-"), 2)
+        self.assertIn("already published", self.phase("switch"))
+        for name in NAMES:
+            self.assertTrue((self.cache / name / OLD).exists())
+            self.assertEqual((self.cache / name / NEW / "hook").read_text(), "new")
+            self.assertFalse((self.cache / name / NEW / "__pycache__").exists())
+        self.assertIn("after passed=0/2", self.phase("report", 3))
+        self.phase("repair", 3)
+        self.assertEqual(self.queued(), 2)
+        self.resolve()
+        self.phase("repair")
+        self.phase("repair")
+        self.assertEqual(self.queued(), 4)
+        self.assertIn("before passed=2/2 after passed=2/2", self.phase("report"))
+        print("baseline 2/2, paused 2/2, archive-only publication 2/2, repair 2/2, replay duplicates 0/4")
+
+    def test_ack_and_failed_proof(self):
+        self.phase("baseline", 3)
+        self.resolve((0,), action="ack")
+        self.resolve((1,), wrong=True)
+        self.assertIn("parents=0/2", self.phase("baseline", 3))
+        self.assertEqual(self.queued(), 0)
+        self.phase("baseline", 3, "--retry")
+        self.resolve()
+        self.data["deny_fails"] = True
+        self.assertIn("failed=2", self.phase("baseline", 3))
+        self.phase("announce", 3)
+        self.phase("baseline", 3)
+        self.assertEqual(self.queued(), 2)
+        self.data["deny_fails"] = False
+        self.phase("baseline", 3, "--retry")
+        self.resolve()
+        self.assertIn("first_failed=2 retries=2", self.phase("baseline"))
+        self.assertEqual(self.queued(), 4)
+        print("ACK and wrong consent held 2/2, failed DENY held 2/2, authorized retests 2/2")
+
+    def test_changed_binding(self):
+        self.pause()
+        self.data["jobs"][0]["start"] += 1
+        self.assertIn("roster-changed", self.phase("switch", 3))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        self.data["jobs"][0]["start"] -= 1
+        self.data["panes"][0] = self.data["panes"][0].replace("parent-0", "other")
+        self.assertIn("owner-mismatch", self.phase("inventory", 3))
+        self.data["panes"][0] = self.data["panes"][0].replace("other", "parent-0") + str(uuid.uuid4())
+        self.assertIn("startup-gate-held", self.phase("inventory", 3))
+        print("reused PID, changed parent, held startup rejected 3/3")
+
+    def test_conflict(self):
+        self.pause()
+        # A mismatch on the last plugin must block the first rename and checkout move.
+        record = self.store / "codex-generations" / MARKET / NAMES[1] / (NEW + ".sha256")
+        write(record, "f" * 64)
+        self.assertIn("different bytes", self.phase("switch", 2))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        self.assertFalse((self.cache / NAMES[0] / NEW).exists())
+        self.assertEqual(record.read_text(), "f" * 64)
+        print("conflicting ledger held 1/1, checkout unchanged 1/1, accidental publication 0/2")
+
+    def test_interrupted_publication(self):
+        self.pause()
+        self.data["stop_after_publish"] = True
+        self.phase("switch", 2)
+        first = self.cache / NAMES[0] / NEW
+        inode = first.stat().st_ino
+        self.assertFalse((self.cache / NAMES[1] / NEW).exists())
+        self.phase("repair", 3)
+        self.data["stop_after_publish"] = False
+        self.assertEqual(self.phase("switch").count("published harness-"), 1)
+        self.assertEqual(first.stat().st_ino, inode)
+        self.assertTrue((self.cache / NAMES[1] / NEW).is_dir())
+        print("partial publication retained 1/1, only missing generation resumed 1/1")
+
+    def test_repair_and_replacement(self):
+        self.pause()
+        self.phase("switch")
+        self.phase("repair", 3)
+        self.resolve()
+        self.data["allow_fails"] = True
+        self.assertIn("failed=2", self.phase("repair", 3))
+        self.assertIn("live=0/2", self.phase("report", 3))
+        self.data["allow_fails"] = False
+        self.phase("repair", 3, "--retry")
+        self.resolve()
+        self.phase("repair")
+        self.phase("report")
+        self.data["jobs"].pop(1)
+        del self.data["panes"][2:]
+        self.assertIn("departed=1 replaced=0", self.phase("report", 3))
+        self.add_worker(1)
+        self.assertIn("departed=1 replaced=1 arrivals=0/1", self.phase("report", 3))
+        self.phase("repair", 3)
+        self.resolve()
+        self.phase("repair")
+        report = self.phase("report")
+        self.assertIn("after passed=1/2 departed=1 replaced=1 arrivals=1/1 live=2/2", report)
+        self.assertEqual(self.queued(), 7)
+        print("failed ALLOW held 2/2, original survivor 1/2, replacement 1/1, live verified 2/2")
+
+
+class Discovery(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        sys.path[:0] = [str(ROOT / "scripts/lib"), str(LIB)]
+        import codex_deploy_host
+        cls.host = codex_deploy_host
+
+    def test_process_table(self):
+        table = (b"31 30 501 S /opt/claude-harness-codex-real\n32 1 501 S /bin/codex\n"
+                 b"33 1 501 S /bin/codex\n34 1 502 S /bin/codex\n35 1 501 S /bin/codex-code-mode-host")
+        data = {31: [b"codex", b"--no-daemon", PRIVATE.encode()],
+                32: [b"codex", b"app-server", b"daemon", b"pid-update-loop"],
+                33: [b"codex", b"app-server", b"--listen", PRIVATE.encode()]}
+
+        def args(pid):
+            return len(data[pid]), b"\0".join(data[pid] + [
+                b"HOME=/home/demo", b"CODEX_HOME=/profiles/test", b"FORMATION_HOME=/fleet",
+                b"TMUX=/mux,100,0", b"EXTRA=" + PRIVATE.encode(), b""])
+
+        with mock.patch.object(self.host, "run", return_value=table), \
+                mock.patch.object(self.host.sys, "platform", "darwin"), \
+                mock.patch.object(self.host.os, "getuid", return_value=501), \
+                mock.patch.object(self.host.darwin_process, "process_args", args), \
+                mock.patch.object(self.host, "start", return_value=123), \
+                mock.patch.object(self.host, "rollout_fds", return_value={31: [], 33: [], 34: []}):
+            _, jobs = self.host.processes()
+        self.assertEqual([job["pid"] for job in jobs], [31, 33, 34])
+        self.assertEqual(jobs[0]["mode"], "embedded")
+        self.assertEqual(jobs[1]["mode"], "shared")
+        self.assertEqual(jobs[2]["error"], "unreadable-process")
+        self.assertNotIn(PRIVATE, json.dumps(jobs))
+        print("embedded, shared and foreign processes 3/3, supervisors excluded 2/2, private fields 0/3")
+
+    def test_private_tmux(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            socket = str(Path(tmp) / "tmux")
+            env = dict(HOME=tmp, PATH=os.environ["PATH"], FORMATION_HOME=tmp, FORMATION_TEST_FIXTURE="1")
+
+            def mux(*args):
+                return subprocess.check_output(["tmux", "-f", "/dev/null", "-S", socket, *args],
+                                               text=True, env=env, timeout=5).strip()
+
+            pane = mux("new-session", "-d", "-P", "-F", "#{pane_id}", "sleep 60")
+            try:
+                route = mux("new-window", "-d", "-P", "-F", "#{pane_id}", "sleep 60")
+                mux("set-option", "-pt", route, "@formation_identity_locked", "parent")
+                for option, value in (("identity_locked", "worker"), ("cli", "codex"),
+                                      ("parent_id", "parent"), ("parent_pane", route)):
+                    mux("set-option", "-pt", pane, "@formation_" + option, value)
+                with mock.patch.dict(os.environ, env, clear=True):
+                    panes = self.host.read_panes([socket])
+                info = panes[socket, pane]
+                self.assertEqual(info["worker"], "worker")
+                pid = info["root"]
+                registry = [dict(worker="worker", parent="parent", pane=pane, route=route,
+                                 fleet=tmp, spawn=str(uuid.uuid4()))]
+                job = dict(pid=pid, socket=socket, fleet=tmp, mode="embedded")
+                self.assertEqual(self.host.bind(job, {pid: info["server"]}, panes, registry), "")
+                self.assertEqual(self.host.bind(job, {pid: 1}, panes, registry), "unowned")
+                print("private tmux locked route and process ancestry 2/2")
+            finally:
+                mux("kill-server")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["native"]:
+        native()
+    elif sys.argv[1:2] == ["driver"]:
+        driver()
+    else:
+        unittest.main()
