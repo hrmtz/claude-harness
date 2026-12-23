@@ -63,6 +63,7 @@ WRAPPERS = {
 }
 SHELLS = {"ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "posh", "sh", "tcsh", "yash", "zsh"}
 SCRIPT_READERS = SHELLS | {"source", "."}
+RUNNER_TARGETS = {"git", "gh", "formation", "mailbox-send", "discord-bot"}
 GH_MUTATIONS = {
     "issue": {
         "close", "comment", "create", "delete", "develop", "edit", "lock",
@@ -409,9 +410,28 @@ def _shell_command_option(token: str) -> bool:
     return "c" in token and bool(re.fullmatch(r"-[a-zA-Z]+", token))
 
 
-def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
+def _check_parallel_words(words: list[str]) -> None:
+    # An unknown option can consume the apparent command. Inspect every
+    # candidate once, including arguments inside a quoted command template.
+    shell = command_flag = False
+    for word in words:
+        if ("\x00" in word or "`" in word or DOLLAR_EXPANSION.search(word)
+                or UNQUOTED_EXPANSION.search(word)):
+            raise GuardError("nonliteral parallel input")
+        for part in _tokenize(word) if re.search(r"""[\s'"\\();|&<>]""", word) else (word,):
+            name = os.path.basename(part)
+            if name in RUNNER_TARGETS:
+                raise GuardError("parallel supplies target arguments")
+            shell |= name in SHELLS
+            command_flag |= _shell_command_option(part)
+    if shell and command_flag:
+        raise GuardError("parallel supplies shell arguments")
+
+
+def _unwrap(tokens: list[str], *, exec_name: bool = False, pipe: list[str] | None = None) -> list[str]:
     index = 0
     supplied_args = False
+    checked_parallel = False
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
     while index < len(tokens):
         while index < len(tokens) and assignment.fullmatch(tokens[index]):
@@ -435,7 +455,7 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
         if base not in WRAPPERS:
             # A runner can supply the subcommand at runtime, even through another wrapper.
             if supplied_args:
-                if base in {"git", "gh", "formation", "mailbox-send", "discord-bot"}:
+                if base in RUNNER_TARGETS:
                     raise GuardError("runner supplies target arguments")
                 if base in SHELLS and any(_shell_command_option(t) for t in tokens[index + 1:]):
                     raise GuardError("runner supplies shell arguments")
@@ -485,6 +505,12 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                 else:
                     index += 1
         elif base in RUNNER_VALUE_OPTIONS:
+            if base == "parallel" and not checked_parallel:
+                words = tokens[index:]
+                if pipe is not None:
+                    words.append(_literal_script(_pipe_source(_producer_words(pipe))))
+                _check_parallel_words(words)
+                checked_parallel = True
             options = index
             while index < len(tokens) and tokens[index].startswith("-"):
                 option = tokens[index]
@@ -581,7 +607,7 @@ def _gh_words(args: list[str]) -> tuple[str | None, str | None]:
 
 
 def _segment_is_target(segment: list[str], pipe: list[str] | None, depth: int, deadline: float) -> bool:
-    args = _unwrap(segment)
+    args = _unwrap(segment, pipe=pipe)
     if _args_are_targeted(args, depth, deadline):
         return True
 
@@ -597,7 +623,7 @@ def _segment_is_target(segment: list[str], pipe: list[str] | None, depth: int, d
                 here_strings.append(next(words, None))
             else:
                 segment.append(word)
-    effective = _unwrap(segment, exec_name=True)
+    effective = _unwrap(segment, exec_name=True, pipe=pipe)
     if effective != args and _args_are_targeted(effective, depth, deadline):
         return True
     parallel_stdin = effective == ["parallel"]
