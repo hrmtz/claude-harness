@@ -228,12 +228,13 @@ def unswept_bytes(path, info):
     except (OSError, ValueError):
         pending = info.st_size
     if state_file(path, ".late").exists():
-        pending = max(pending, 1)
+        return info.st_size  # a late sweep's outcome is still to be reported
     return pending
 
 
 def partial_tail(path, info):
-    """The start of an unterminated last row, or None when the file ends in a newline."""
+    """The start of an unfinished last row, or None when the file ends in a newline or
+    its last row is complete JSON (the sweep reads that one, as in notifications())."""
     if not info.st_size:
         return None
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -245,9 +246,12 @@ def partial_tail(path, info):
             size = min(start, 1 << 20)
             head = os.pread(fd, size, start - size)
             if b"\n" in head:
-                return start - size + head.rfind(b"\n") + 1
+                start = start - size + head.rfind(b"\n") + 1
+                break
             start -= size
-        return 0
+        if is_json(os.pread(fd, info.st_size - start, start)):
+            return None
+        return start
     finally:
         os.close(fd)
 
@@ -287,7 +291,12 @@ def earlier_transcripts(current):
             pending = unswept_bytes(entry.path, info)
             if not pending:
                 continue
-            tail = partial_tail(entry.path, info)
+            try:
+                tail = partial_tail(entry.path, info)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                tail = None  # the sweep reports what it cannot read
             if tail is not None and info.st_size - pending >= tail:
                 # Only a row the stopped session never finished is left: the sweep
                 # cannot check it, so say so once instead of retrying forever.

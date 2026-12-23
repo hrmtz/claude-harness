@@ -1004,3 +1004,38 @@ def test_session_start_on_a_clean_project_says_nothing(session, tmp_path):
     output = start(session, transcript(folder, [], 2))
     assert "systemMessage" not in output or "no salt" in output["systemMessage"]
     assert clean.read_text() == original
+
+
+def test_session_start_unreadable_file_does_not_stop_the_others(session, tmp_path):
+    folder = project(tmp_path)
+    locked = transcript(folder, notification(TEXT), 1)
+    readable = transcript(folder, notification(TEXT), 2)
+    locked.chmod(0)
+    try:
+        message = start(session, transcript(folder, [], 3))["systemMessage"]
+    finally:
+        locked.chmod(0o600)
+    assert VALUE not in readable.read_text()
+    assert "failed" in message or os.geteuid() == 0
+
+
+def test_session_start_reads_a_complete_last_row_without_newline(session, tmp_path):
+    folder = project(tmp_path)
+    earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    earlier.write_text(lines(notification(TEXT)).rstrip("\n"))  # complete JSON, no final newline
+    message = start(session, transcript(folder, [], 2)).get("systemMessage", "")
+    assert VALUE not in earlier.read_text() and "unfinished last row" not in message
+
+
+def test_session_start_late_record_outranks_an_unfinished_row(session, tmp_path):
+    folder = project(tmp_path)
+    row = lines([echo(TEXT)])
+    earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    earlier.write_text(lines(notification("build complete")) + row[: row.index(VALUE) + 4])
+    current = transcript(folder, [], 2)
+    start(session, current)  # cursor before the unfinished row, reported once
+    state = tmp_path / STATE / "notifications"
+    digest = hashlib.sha256(os.fsencode(str(earlier))).hexdigest()
+    (state / f"{digest}.late").write_text("? run\n")  # a late sweep never reported back
+    message = start(session, current).get("systemMessage", "")
+    assert "stopped early" in message
