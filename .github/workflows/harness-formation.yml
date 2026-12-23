@@ -58,6 +58,13 @@ on:
       - "plugins/harness-core/tests/test_scan_session_creds.py"
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
+      - "scripts/measure_hook_cost.py"
+      - "scripts/tests/test_measure_hook_cost.py"
+      - "scripts/count_advisory_injections.py"
+      - "scripts/issue218_verdict.py"
+      - "scripts/stage0_chichibu.sh"
+      - "scripts/tests/test_stage0_tools.py"
+      - "docs/designs/harness_lightening_stage0_results.md"
       - "plugins/harness-core/hooks/context_lifecycle.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_advisor.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
@@ -178,6 +185,13 @@ on:
       - "plugins/harness-core/tests/test_scan_session_creds.py"
       - "scripts/sanada_backup_retention.py"
       - "scripts/tests/test_sanada_backup_retention.py"
+      - "scripts/measure_hook_cost.py"
+      - "scripts/tests/test_measure_hook_cost.py"
+      - "scripts/count_advisory_injections.py"
+      - "scripts/issue218_verdict.py"
+      - "scripts/stage0_chichibu.sh"
+      - "scripts/tests/test_stage0_tools.py"
+      - "docs/designs/harness_lightening_stage0_results.md"
       - "plugins/harness-core/hooks/context_lifecycle.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_advisor.py"
       - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
@@ -272,6 +286,10 @@ jobs:
         run: python3 scripts/tests/test_sanada_backup_retention.py
       - name: Install token lifecycle test dependencies
         run: python3 -m pip install pytest jsonschema pyyaml
+      - name: Test hook cost measurement and stage 0 tools
+        run: |
+          python3 scripts/tests/test_measure_hook_cost.py
+          python3 scripts/tests/test_stage0_tools.py
       - name: Test Kimi wire redaction with synthetic sessions
         run: python3 plugins/harness-kimi/tests/test_kimi_scrub.py
       - name: Test Jev finding verification offline
