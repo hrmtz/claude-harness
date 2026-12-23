@@ -55,6 +55,14 @@ def main():
         args.extend(["--type", tool["type"]])
     for glob in split_globs(tool.get("glob", "")):
         args.extend(["--glob", glob])
+    # agy lists already delimit each glob, including patterns with spaces.
+    includes = event.get("toolCall", {}).get("args", {}).get("Includes", [])
+    if isinstance(includes, str):
+        includes = list(split_globs(includes))
+    if not isinstance(includes, list) or not all(isinstance(g, str) for g in includes):
+        sys.exit(1)
+    for glob in includes:
+        args.extend(["--glob", glob])
 
     data = bytearray()
     count = 0

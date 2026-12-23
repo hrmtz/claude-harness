@@ -533,6 +533,25 @@ class GrepCoverage(unittest.TestCase):
                 self.assertEqual(self.grep(glob=glob), "deny")
         self.assertEqual(self.grep(glob="*.json !*.json"), "allow")
 
+    def test_agy_grep_includes(self):
+        def search(includes):
+            args = {"SearchPath": ".", "Query": "X", "Includes": includes}
+            result = run_hook(READ_GUARD, {"cwd": str(self.root),
+                                           "toolCall": {"name": "grep_search", "args": args}})
+            return json.loads(result.stdout)["decision"] if result.stdout else "allow"
+
+        (self.root / CRED_NAME).touch()
+        for includes in (["*.py"], "*.py", ["* notes"]):
+            with self.subTest(includes=includes, ignored=False):
+                self.assertEqual(search(includes), "allow")
+        # A positive include can override the ignore rule (#462).
+        (self.root / ".ignore").write_text(CRED_NAME + "\n")
+        self.assertEqual(search([]), "allow")
+        self.assertEqual(search(["*.py"]), "allow")
+        for includes in (["*"], ["*.py", "*"], "*", "*.py,*", False, None, ["*.py", 1]):
+            with self.subTest(includes=includes):
+                self.assertEqual(search(includes), "deny")
+
     def test_grep_mirrors_global_excludes(self):
         # The built-in Grep passes no --no-ignore, so it skips excluded files too.
         # A positive glob or an explicit path overrides the excludes in both.
