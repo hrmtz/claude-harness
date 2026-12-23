@@ -62,11 +62,16 @@ if [ "$mtime_before" = "$mtime_after" ]; then
 fi
 
 # Baseline env snapshot for ambient-collision detection
-BASELINE_ENV=$(mktemp "${TMPDIR:-/tmp}/credential_scrub_baseline.XXXXXX") || exit 1
-trap 'rm -f "$BASELINE_ENV"' EXIT
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/credential_scrub_build.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT
+BASELINE_ENV="$work/baseline"
+snapshot="$work/${SOPS_FILE##*/}"
+report="$work/report"
 compgen -e > "$BASELINE_ENV" || exit 1
 
-if ! shape=$(python3 "$BUILD_PY" --classify "$SOPS_FILE" --baseline-env-file "$BASELINE_ENV") \
+if ! shape=$(python3 "$BUILD_PY" --classify "$SOPS_FILE" --baseline-env-file "$BASELINE_ENV" \
+    --snapshot "$snapshot") \
     || [ "$shape" != flat ]; then
     echo "cannot safely export the edited file; manifest not regenerated" >&2
     exit 1
@@ -74,6 +79,8 @@ fi
 
 cmd=(python3 "$BUILD_PY"
      --source-file "$SOPS_FILE"
+     --snapshot "$snapshot"
+     --report-file "$report"
      --algorithm "$ALGORITHM"
      --baseline-env-file "$BASELINE_ENV")
 
@@ -81,12 +88,18 @@ inner=$(printf '%q ' "${cmd[@]}")
 inner="${inner% }"
 
 # A failed export can put decrypted values on either stream (#156).
-if sops exec-env "$SOPS_FILE" "$inner" >/dev/null 2>&1; then
-    echo "manifest regenerated for $(basename "$SOPS_FILE")"
+rc=0
+status=
+sops exec-env "$snapshot" "$inner" >/dev/null 2>&1 || rc=$?
+if [ -s "$report" ] && { IFS= read -r status && IFS= read -r gaps; } < "$report" \
+    && [ "$rc" = 0 ] && [[ "$status" == [0-9]*" hashed, "* ]]; then
+    echo "manifest regenerated for $(basename "$SOPS_FILE") — $status"
+    [ -z "$gaps" ] || echo "NO HMAC COVERAGE for skipped keys — $gaps" >&2
     exit 0
 else
-    rc=$?
+    [ "$rc" != 0 ] || rc=1
     echo "manifest regeneration FAILED for $(basename "$SOPS_FILE") (rc=$rc)" >&2
+    [ -z "$status" ] || echo "$status" >&2
     echo "→ sops file is rotated but Layer-2 scrubber is now STALE for new value(s)" >&2
     echo "→ Investigate logs at ~/.claude/state/hook_logs/hooks.log + rerun manually" >&2
     exit "$rc"

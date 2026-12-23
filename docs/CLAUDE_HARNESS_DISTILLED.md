@@ -175,9 +175,9 @@ ALLOWLIST_REGEX='<REDACTED|placeholder|example|changeme|<your-key>|YOUR_'
 
 **重要な学び**: hook は backward-only damage control (既に書かれた jsonl の sanitize)。**rotate を省略しない**。会話ログは外部 backup や cache に既に流れている可能性があるので、admission 検出後は必ず key を rotate する。
 
-### 2.6 admission_reminder hook (defense in depth #2)
+### 2.6 漏洩時の対応
 
-ユーザーが `<leaked-value>` のような admission keyword を含む prompt を送ると、 `UserPromptSubmit` hook が反射的に sanitize 手順 + rotate 指示を context に注入する。Claude が忘れても hook が思い出させる構造。
+Stage 2 で `admission_reminder.sh` の登録を解除した。ユーザーが漏洩を報告しても `UserPromptSubmit` で復旧手順は自動挿入されない。ログの処理結果を確認し、漏洩したキーを必ずローテーションする。
 
 ---
 
@@ -380,7 +380,7 @@ graph TB
     end
 
     subgraph structural["structural layer (本体)"]
-        hooks[hooks<br/>credential_value_scrub<br/>admission_reminder<br/>bash_command_guard]
+        hooks[hooks<br/>credential_value_scrub<br/>bash_command_guard]
         wrapper[wrappers<br/>sops exec-env<br/>deploy_all.sh]
         skills[skills<br/>formation<br/>schedule]
     end
@@ -464,7 +464,7 @@ Claude Code のような agent CLI は今後も性能が上がっていくが、
 ├── hooks/
 │   ├── lib.sh                   # 共通 util
 │   ├── credential_value_scrub.sh    # PostToolUse: jsonl 内 value 検出 + sed REDACT
-│   ├── admission_reminder.sh        # UserPromptSubmit: admission keyword で手順注入
+│   ├── admission_reminder.sh        # Stage 2 で登録解除。スクリプトは保持
 │   └── bash_command_guard.sh        # PreToolUse: 危険 command の早期 block
 ├── skills/
 │   ├── formation/               # tmux pane worker spawn

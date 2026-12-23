@@ -142,8 +142,13 @@ read_open() {
   [[ "$parent" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
      "$host" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$cli" =~ ^(claude|codex|kimi|grok|agy)$ &&
      "$back" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{0,252}$ && "$tmux" == "$mux" &&
-     "$token" =~ ^[0-9a-f]{64}$ && "$blen" =~ ^[1-9][0-9]{0,5}$ &&
-     "$blen" -le 262144 && "${#body}" == "$blen" ]] || refuse frame
+     "$token" =~ ^[0-9a-f]{64}$ && "${#body}" == "$blen" ]] || refuse frame
+  # Zero length is the Codex gate handshake. Either end of an old/new pair refuses it.
+  if [[ "$cli" == codex ]]; then
+    [[ "$blen" == 0 ]] || refuse frame
+  else
+    [[ "$blen" =~ ^[1-9][0-9]{0,5}$ && "$blen" -le 262144 ]] || refuse frame
+  fi
   valid_path "$ingest" || refuse path
   valid_path "$client" || refuse path
   valid_path "$briefing" || refuse path
@@ -209,8 +214,10 @@ open_pane() {
   if [[ "$cli" == kimi ]]; then : >"$state/unseeded" || rollback; fi
   printf '%s\n' "$token" >"$state/token" || rollback
   unset token
-  printf '%s' "$body" >"$briefing" || rollback
-  [[ "$(wc -c <"$briefing")" -eq "$blen" ]] || rollback
+  if [[ "$cli" != codex ]]; then
+    printf '%s' "$body" >"$briefing" || rollback
+    [[ "$(wc -c <"$briefing")" -eq "$blen" ]] || rollback
+  fi
 
   set --
   if [[ -n "$cwd" ]]; then set -- -c "$cwd"; fi
@@ -226,6 +233,12 @@ open_pane() {
   printf '%s\n' "$created" >"$state/pane" || rollback
   mux_call set-option -p -t "$pane" @formation_identity_locked "$id" || rollback
   mux_call set-option -p -t "$pane" @harness_chassis "$cli" || rollback
+  if [[ "$cli" == codex ]]; then
+    mux_call set-option -p -t "$pane" @formation_cli codex \; \
+      set-option -p -t "$pane" @formation_parent_id "$parent" \; \
+      set-option -p -t "$pane" @formation_host "$host" \; \
+      set-option -p -t "$pane" @formation_gate "$spawn" || rollback
+  fi
   trap '' PIPE
   printf 'ok verb=open spawn=%s pane=%s briefing=%s\n' "$spawn" "$pane" "$briefing" || rollback
 }
@@ -331,7 +344,7 @@ seed_pane() {
     [[ "$1" != load-buffer ]] || mux_in=/dev/stdin
     mux_call "$@"
   }
-  if tmux_wait_prompt "$pane"; then
+  if tmux_wait_prompt "$pane" kimi; then
     reason=unsubmitted
     if tmux_send_kimi_bootstrap "$pane" "$body"; then reason=''; fi
   fi
@@ -354,8 +367,11 @@ if [[ "$verb" != run ]]; then
 fi
 case "$verb" in
   open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
-  run|run-check|launch|seed|close)
-    [[ $# == 3 ]] || refuse arguments
+  run|run-check|launch|seed|close|gate|deliver)
+    case "$verb:$#" in
+      gate:7|deliver:8|run:3|run-check:3|launch:3|seed:3|close:3) ;;
+      *) refuse arguments ;;
+    esac
     id="$2" spawn="$3"
     paths ;;
   *) verb=unknown; refuse arguments ;;
@@ -371,6 +387,9 @@ if [[ "$inside" == 0 ]]; then
     run-check) refuse arguments ;;
     launch) locked "$@" || exit $?; wait_started ;;
     seed) seed_pane ;;
+    gate|deliver)
+      owns_claim || refuse owner
+      exec python3 -IB "${helper%/*}/../lib/remote_codex_gate.py" "$verb" "$D" "$mux" "${@:2}" ;;
     *) locked "$@" ;;
   esac
 else

@@ -32,6 +32,15 @@ set -euo pipefail
 if [[ "$*" == "plugin marketplace list --json" ]]; then
   # A real CLI may create per-invocation files even for a list.
   touch "$CODEX_HOME/cli-probe"
+  if [[ -n "${TEST_GIT_MANIFEST:-}" ]]; then
+    # Codex resolves every registered Git marketplace before listing any of them.
+    file=".tmp/marketplaces/extra/$TEST_GIT_MANIFEST"
+    [[ -f "$CODEX_HOME/$file" && ! "$CODEX_HOME/$file" -ef "$HOME/.codex/$file" ]] || exit 7
+    [[ ! -e "$CODEX_HOME/.tmp/marketplaces/extra/plugins" ]] || exit 7
+    cmp "$HOME/.codex/$file" "$CODEX_HOME/$file"
+    echo '{"marketplaces":[{"name":"test-market"},{"name":"extra","marketplaceSource":{"sourceType":"git"}}]}'
+    exit 0
+  fi
   case "${TEST_MARKETS:-}" in
     malformed) echo '{"marketplaces":[{"name":null}]}' ;;
     wrong-source) echo '{"marketplaces":[{"name":"test-market","marketplaceSource":{"sourceType":"local"}}]}' ;;
@@ -42,6 +51,10 @@ if [[ "$*" == "plugin marketplace list --json" ]]; then
   exit 0
 fi
 if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; then
+  if [[ "${4:-} ${5:-}" == "--marketplace extra" ]]; then
+    echo '{"installed":[]}'
+    exit 0
+  fi
   if [[ -d "${TEST_REMOVED:-}" ]]; then
     echo '{"installed":[]}'
     exit 0
@@ -204,12 +217,18 @@ printf '#!/bin/bash\n' >"$SOURCE/run"
 chmod +x "$SOURCE/run"
 COMMIT="$(commit_source)"
 
+# A gate must refuse before opening the message channel, even if the fd is absent.
+thread=11111111-1111-4111-8111-111111111111
+handoff=(--formation-queue "$thread" 9)
+readonly_check "gate missing generation" 70 "missing generation" "$WRAPPER" "${handoff[@]}"
 TEST_QUERY_LOG="$FIXTURE/early-query" TEST_DELETE_PATH="$CACHE/1.0.0" \
   TEST_DELETE_DEST="$FIXTURE/deleted-during-first-list" \
   readonly_check "missing at launch" 70 "missing generation" "$WRAPPER" exec blocked
 readonly_check "missing at preflight" 70 "missing generation" check
 readonly_check "Formation missing" 70 "missing generation" blocked_spawn
 grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
+grep -Fq 'Stop. Report this block to your own parent. Deploy owner: fm-orch on yoichi.' "$FIXTURE/err"
+echo "cross-fleet stop and escalation 1/1"
 [[ ! -e "$FIXTURE/early-query" && ! -e "$EXEC_LOG" ]] || fail $LINENO
 
 readonly_check "missing HOME" 70 "HOME is required" env -u HOME "$WRAPPER"
@@ -224,6 +243,7 @@ refused "different descriptor under a held lock" "requires the host deploy lock"
   8<"$STATE/codex-deploy.lock"
 refused "two deploys" "already held" "$WRAPPER" --with-deploy-lock "$WRAPPER" --with-deploy-lock true
 refused "launch during deploy" "host deploy lock held" "$WRAPPER" --with-deploy-lock "$WRAPPER" exec blocked
+refused "gate during deploy" "host deploy lock held" "$WRAPPER" --with-deploy-lock "$WRAPPER" "${handoff[@]}"
 
 for residue in .pytest_cache __pycache__ leftover.pyc stray.txt; do
   case "$residue" in
@@ -295,8 +315,34 @@ readonly_check "cached symlink" 70 "symlink refused" check
 mv "$CACHE/1.1.0" "$FIXTURE/generation-link"
 mv "$FIXTURE/real-generation" "$CACHE/1.1.0"
 readonly_check "matching preflight" 0 "" check
+extra="$TEST_HOME/.codex/.tmp/marketplaces/extra"
+mkdir -p "$extra/plugins"
+for manifest in .agents/plugins/marketplace.json .claude-plugin/marketplace.json; do
+  TEST_GIT_MANIFEST="$manifest" readonly_check "missing Git manifest" 70 "could not read" check
+  mkdir -p "$(dirname "$extra/$manifest")"
+  printf '%s\n' '{"name":"extra","plugins":[]}' >"$extra/$manifest"
+  TEST_GIT_MANIFEST="$manifest" readonly_check "unrelated Git marketplace $manifest" 0 "" check
+  mv "$extra/$manifest" "$extra/$manifest.saved"
+  ln -s "$extra/$manifest.saved" "$extra/$manifest"
+  TEST_GIT_MANIFEST="$manifest" readonly_check "linked Git manifest" 70 "could not read" check
+done
 readonly_check "Formation match" 0 "" formation_check
+CODEX_CACHE_SAFE_CHECK_ONLY=1 readonly_check "gate check only" 0 "" "$WRAPPER" "${handoff[@]}"
 [[ ! -e "$EXEC_LOG" ]] || fail $LINENO
+gate_handoff() {
+  python3 -IB - "$HERE/../../harness-formation/lib" "$WRAPPER" "$thread" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import codex_gate
+job = dict(launcher=sys.argv[2], home=os.path.join(os.environ["HOME"], ".codex"))
+with codex_gate.ready_queue(job, sys.argv[3]) as ready:
+    codex_gate.enqueue(ready, "probe 528")
+PY
+}
+TEST_EXEC_LOG="$FIXTURE/handoff" readonly_check "gate matching generation" 0 "" gate_handoff
+[[ "$(<"$FIXTURE/handoff")" == "queue --thread $thread --message probe 528" ]] || fail $LINENO
+TEST_EXEC_LOG="$FIXTURE/queue" readonly_check "ordinary queue" 0 "" "$WRAPPER" queue --thread "$thread" --message "probe 528"
+cmp "$FIXTURE/handoff" "$FIXTURE/queue"
 readonly_check "matching launch" 0 "" "$WRAPPER" exec "safe fixture"
 grep -Fxq 'exec safe fixture' "$EXEC_LOG"
 
@@ -337,6 +383,7 @@ mv "$SOURCE/.DS_Store" "$FIXTURE/.DS_Store"
 printf 'cache drift\n' >>"$CACHE/1.1.0/run"
 readonly_check "same version at launch" 70 "different bytes" "$WRAPPER" exec blocked
 readonly_check "same version at preflight" 70 "different bytes" check
+readonly_check "gate generation drift" 70 "different bytes" "$WRAPPER" "${handoff[@]}"
 readonly_check "Formation drift" 70 "different bytes" blocked_spawn
 grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
 refused "replace drifted target" "different bytes" publish "$COMMIT"

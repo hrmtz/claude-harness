@@ -109,6 +109,11 @@ on:
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
+      - "scripts/codex_deploy.py"
+      - "scripts/lib/codex_deploy_cli.version"
+      - "scripts/lib/codex_deploy_*.py"
+      - "scripts/tests/test_codex_deploy.py"
+      - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
@@ -131,6 +136,7 @@ on:
       - "uninstall-kimi-hooks.sh"
       - "plugins/cross_cli_hooks.json"
       - "scripts/lib/cross_cli_externals.py"
+      - "scripts/lib/kimi_python.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/lib/resolve_harness_root.sh"
       - "scripts/tests/test_render_kimi_hooks.py"
@@ -257,6 +263,11 @@ on:
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
+      - "scripts/codex_deploy.py"
+      - "scripts/lib/codex_deploy_cli.version"
+      - "scripts/lib/codex_deploy_*.py"
+      - "scripts/tests/test_codex_deploy.py"
+      - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
@@ -279,6 +290,7 @@ on:
       - "uninstall-kimi-hooks.sh"
       - "plugins/cross_cli_hooks.json"
       - "scripts/lib/cross_cli_externals.py"
+      - "scripts/lib/kimi_python.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/lib/resolve_harness_root.sh"
       - "scripts/tests/test_render_kimi_hooks.py"
@@ -365,6 +377,7 @@ jobs:
           bash plugins/harness-formation/tests/test_lease_state_runbook.sh
           bash plugins/harness-formation/tests/test_requests_compact.sh
           bash plugins/harness-formation/tests/test_codex_identity_leak.sh
+          python3 plugins/harness-formation/tests/test_codex_gate.py
           python3 plugins/harness-formation/tests/test_grok_compact.py
           bash plugins/harness-formation/tests/test_worker_memory.sh
           bash scripts/check_cross_cli_hooks.sh
@@ -387,6 +400,8 @@ jobs:
           python3 scripts/tests/test_render_kimi_hooks.py
           python3 scripts/tests/test_hook_removal_runbook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
+      - name: Test Codex restart and deployment with two private fleets
+        run: python3 -IB scripts/tests/test_codex_deploy.py
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
       - name: Test structural stall watcher
@@ -397,7 +412,7 @@ jobs:
           python3 plugins/harness-kimi/tests/test_kimi_agents_load.py
   guards-and-panes:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - *python-deps

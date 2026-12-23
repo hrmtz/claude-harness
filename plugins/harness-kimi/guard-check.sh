@@ -53,9 +53,7 @@ builtin_hooks() {
         "$RAILS_HOOKS/pipeline_preflight_gate.sh"
         "$RAILS_HOOKS/phase_review_gate.sh"
     )
-    HINT_HOOKS=(
-        "$CORE_HOOKS/long_task_advisor.sh"
-    )
+    HINT_HOOKS=()
 }
 
 # Hook set comes from the cross-CLI overlay (gh #55) so Claude/Codex/Kimi stay
@@ -156,7 +154,8 @@ for hook in "${GATE_HOOKS[@]}"; do
 done
 
 # ── hints (never blocks) ──
-for hook in "${HINT_HOOKS[@]}"; do
+# Bash 3.2 treats an empty array as unset under nounset.
+for hook in "${HINT_HOOKS[@]:-}"; do
     [[ ! -f "$hook" ]] && continue
     out=$(run_hook "$hook" "$PAYLOAD")
     hint=$(extract_hint "$out")

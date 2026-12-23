@@ -90,6 +90,27 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
         )
         return primary.resolve(), linked.resolve()
 
+    def make_sync_fixture(self, root: Path) -> tuple[Path, Path, Path]:
+        """Give the sync tests their own dispatcher in the canonical checkout."""
+        primary, linked = self.make_fixture(root)
+        sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+        hooks = primary / "plugins/harness-core/hooks"
+        (hooks / "sync_fixture.sh").write_text("#!/bin/sh\nexit 0\n")
+        manifest = hooks / "hooks.json"
+        payload = json.loads(manifest.read_text())
+        command = (
+            'test -x "${HOME}/.local/bin/harness-hook" && '
+            "grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+            '"${HOME}/.local/bin/harness-hook" 2>/dev/null || '
+            'exec bash "${CLAUDE_PLUGIN_ROOT}/hooks/sync_fixture.sh"; '
+            'exec "${HOME}/.local/bin/harness-hook" harness-core hooks/sync_fixture.sh'
+        )
+        payload["hooks"].setdefault("UserPromptSubmit", []).append({
+            "hooks": [{"type": "command", "command": command, "timeout": 5}],
+        })
+        manifest.write_text(json.dumps(payload))
+        return primary, linked, sync
+
     def fake_cli_env(self, root: Path, home: Path) -> dict[str, str]:
         fake_bin = root / "fake-bin"
         fake_bin.mkdir()
@@ -217,8 +238,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
     def test_claude_sync_preserves_external_hooks_in_shared_events(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            primary, linked = self.make_fixture(root)
-            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            primary, linked, sync = self.make_sync_fixture(root)
             home = root / "home"
             env = {**os.environ, "HOME": str(home)}
             live = home / ".claude"
@@ -231,7 +251,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             ]
             stale = {
                 "type": "command",
-                "command": f'MODE=check LABEL="two words" sh "{live}/hooks/admission_reminder.sh" --old',
+                "command": f'MODE=check LABEL="two words" sh "{live}/hooks/sync_fixture.sh" --old',
             }
             old_bin = {"type": "command", "command": f'"{primary}/plugins/harness-core/bin/old"'}
             prompt = {"type": "prompt", "prompt": "Check this action"}
@@ -253,7 +273,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertEqual(hooks["UserPromptSubmit"][-3:], [{"hooks": [stale]}, *external])
             self.assertIn({"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
-            self.assertIn(f"{live}/hooks/admission_reminder.sh".encode(), first)
+            self.assertIn(f"{live}/hooks/sync_fixture.sh".encode(), first)
             run("python3", sync, cwd=linked, env=env)
             self.assertEqual(settings.read_bytes(), first)
 
@@ -272,8 +292,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
     def test_claude_sync_resolves_aliases_and_reports_uncertain_commands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            primary, linked = self.make_fixture(root)
-            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            primary, linked, sync = self.make_sync_fixture(root)
             home = root / "home"
             env = {**os.environ, "HOME": str(home)}
             live = home / ".claude"
@@ -284,7 +303,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             manifest = primary / "plugins/harness-core/hooks/hooks.json"
             blocks = json.loads(manifest.read_text())["hooks"]["UserPromptSubmit"]
             dispatcher = next(h["command"] for b in blocks for h in b["hooks"]
-                              if "admission_reminder.sh" in h["command"])
+                              if "sync_fixture.sh" in h["command"])
 
             def sync_prompts(*entries):
                 settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": entries}}))
@@ -301,21 +320,25 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     env=env, text=True, capture_output=True,
                 )
 
-            linked_script = alias / "admission_reminder.sh"
-            linked_script.symlink_to(root / "missing/admission_reminder.sh")
+            linked_script = alias / "sync_fixture.sh"
+            linked_script.symlink_to(root / "missing/sync_fixture.sh")
             canonical = sync_prompts(stale(linked_script))
             self.assertFalse(linked_script.is_symlink())
             self.assertEqual(linked_script.read_bytes(), (manifest.parent / linked_script.name).read_bytes())
-            reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
-                         if "admission_reminder.sh" in h["command"]]
+            fixture_commands = [
+                h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
+                if "sync_fixture.sh" in h["command"]
+            ]
             # Sync names Claude's chassis on every command it writes (#495).
-            self.assertEqual(reminders, ["export HARNESS_CHASSIS=claude; " + dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live)),
-                                         stale(linked_script)["hooks"][0]["command"]])
+            self.assertEqual(fixture_commands, [
+                "export HARNESS_CHASSIS=claude; " + dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live)),
+                stale(linked_script)["hooks"][0]["command"],
+            ])
             self.assertEqual(canonical["UserPromptSubmit"][-1], stale(linked_script))
             canonical["UserPromptSubmit"].pop()
 
             removed = {"hooks": [{
-                "type": "command", "command": dispatcher.replace("admission_reminder.sh", "removed_hook.sh"),
+                "type": "command", "command": dispatcher.replace("sync_fixture.sh", "removed_hook.sh"),
             }]}
             qwen = {"matcher": "*", "hooks": [
                 {"type": "command", "command": "/opt/tools/qwen4-auto --hook", "timeout": 3}
@@ -331,7 +354,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             for kind, path in (
                 ("directory", linked_script),
                 ("file", file_alias),
-                ("relative", Path(".claude/hooks/admission_reminder.sh")),
+                ("relative", Path(".claude/hooks/sync_fixture.sh")),
             ):
                 with self.subTest(alias=kind):
                     prompts = [stale(path)] + canonical["UserPromptSubmit"]
@@ -340,36 +363,36 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     checked = drift(duplicate)
                     self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
                     self.assertIn("DUPLICATE", checked.stdout)
-                    self.assertIn("[UserPromptSubmit] admission_reminder.sh (live=2, plugin=1)", checked.stdout)
+                    self.assertIn("[UserPromptSubmit] sync_fixture.sh (live=2, plugin=1)", checked.stdout)
                     self.assertNotIn("ORPHAN", checked.stdout)
                     self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
                     self.assertNotIn("IN SYNC", checked.stdout)
 
             with self.subTest(path="relative"):
-                relative = {"type": "command", "command": "bash .claude/hooks/admission_reminder.sh --stale"}
+                relative = {"type": "command", "command": "bash .claude/hooks/sync_fixture.sh --stale"}
                 kept = {"hooks": [relative]}
                 self.assertEqual(sync_prompts(kept),
                                  {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [kept]})
 
             home_paths = [
-                "bash ~/.claude/hooks/admission_reminder.sh --stale",
-                "bash $HOME/.claude/hooks/admission_reminder.sh --stale",
-                'bash "$HOME/.claude/hooks/admission_reminder.sh" --stale',
-                'bash "${HOME}"/.claude/hooks/admission_reminder.sh --stale',
-                'MODE="two words" sh ${HOME}/.claude/hooks/admission_reminder.sh --stale',
+                "bash ~/.claude/hooks/sync_fixture.sh --stale",
+                "bash $HOME/.claude/hooks/sync_fixture.sh --stale",
+                'bash "$HOME/.claude/hooks/sync_fixture.sh" --stale',
+                'bash "${HOME}"/.claude/hooks/sync_fixture.sh --stale',
+                'MODE="two words" sh ${HOME}/.claude/hooks/sync_fixture.sh --stale',
             ]
             kept = {"hooks": [{"type": "command", "command": c} for c in home_paths]}
             self.assertEqual(sync_prompts(kept),
                              {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [kept]})
 
             for command in (
-                "bash ../../.claude/hooks/admission_reminder.sh --stale",
-                "bash ../.claude/hooks/admission_reminder.sh --stale",
-                "bash ./../../.claude/hooks/admission_reminder.sh --stale",
-                "bash plugins/harness-core/hooks/admission_reminder.sh --stale",
+                "bash ../../.claude/hooks/sync_fixture.sh --stale",
+                "bash ../.claude/hooks/sync_fixture.sh --stale",
+                "bash ./../../.claude/hooks/sync_fixture.sh --stale",
+                "bash plugins/harness-core/hooks/sync_fixture.sh --stale",
                 "./tools/qwen4-auto --stale",
-                "bash admission_reminder.sh --stale",
-                'MODE=check bash "../.claude/hooks/admission_reminder.sh" --stale',
+                "bash sync_fixture.sh --stale",
+                'MODE=check bash "../.claude/hooks/sync_fixture.sh" --stale',
             ):
                 with self.subTest(command=command):
                     entry = {"hooks": [{"type": "command", "command": command}]}
@@ -396,8 +419,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
     def test_claude_sync_preserves_unparsed_commands_and_retired_dispatchers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            primary, linked = self.make_fixture(root)
-            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            primary, linked, sync = self.make_sync_fixture(root)
             home = root / "home"
             env = {**os.environ, "HOME": str(home)}
             live = home / ".claude"
@@ -411,8 +433,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             manifest.write_text(json.dumps(payload))
             (manifest.parent / "custom-check.sh").write_text("#!/bin/sh\nexit 0\n")
             blocks = payload["hooks"]["UserPromptSubmit"]
-            block = next(b for b in blocks if any("admission_reminder.sh" in h["command"] for h in b["hooks"]))
-            hook = next(h for h in block["hooks"] if "admission_reminder.sh" in h["command"])
+            block = next(b for b in blocks if any("sync_fixture.sh" in h["command"] for h in b["hooks"]))
+            hook = next(h for h in block["hooks"] if "sync_fixture.sh" in h["command"])
             # As sync writes it: Claude's chassis is named on every command (#495).
             declared = "export HARNESS_CHASSIS=claude; " + hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(live))
             session_end = (
@@ -447,54 +469,54 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             settings.write_text(json.dumps({"hooks": {**canonical, "SessionEnd": [*managed_end, changed]}}))
             check(1, "SessionEnd")
             wrapper = root / "libexec/wrap"
-            reminder = live / "hooks/admission_reminder.sh"
+            fixture_script = live / "hooks/sync_fixture.sh"
             commands = [
-                "bash /home/$USER/.claude/hooks/admission_reminder.sh --stale",
-                'bash "/home/$USER/.claude/hooks/admission_reminder.sh" --stale',
-                'bash "/home/${USER}/.claude/hooks/admission_reminder.sh" --stale',
-                "bash /home/$LOGNAME/.claude/hooks/admission_reminder.sh --stale",
-                "bash '$HOME/.claude/hooks/admission_reminder.sh' --stale",
-                r"bash \$HOME/.claude/hooks/admission_reminder.sh --stale",
-                "bash '${HOME}/.claude/hooks/admission_reminder.sh' --stale",
-                r'bash "\$HOME/.claude/hooks/admission_reminder.sh" --stale',
+                "bash /home/$USER/.claude/hooks/sync_fixture.sh --stale",
+                'bash "/home/$USER/.claude/hooks/sync_fixture.sh" --stale',
+                'bash "/home/${USER}/.claude/hooks/sync_fixture.sh" --stale',
+                "bash /home/$LOGNAME/.claude/hooks/sync_fixture.sh --stale",
+                "bash '$HOME/.claude/hooks/sync_fixture.sh' --stale",
+                r"bash \$HOME/.claude/hooks/sync_fixture.sh --stale",
+                "bash '${HOME}/.claude/hooks/sync_fixture.sh' --stale",
+                r'bash "\$HOME/.claude/hooks/sync_fixture.sh" --stale',
                 'bash "$HOME/.claude/hooks/$USER.sh" --stale',
-                'bash "~/.claude/hooks/admission_reminder.sh" --stale',
+                'bash "~/.claude/hooks/sync_fixture.sh" --stale',
                 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/removed_hook.sh" --stale',
-                f"{wrapper} {reminder} --stale",
-                f"bash {wrapper} {reminder} --stale",
-                f"/usr/bin/nice {reminder} --stale",
-                f"bash /usr/bin/timeout 5 {reminder} --stale",
+                f"{wrapper} {fixture_script} --stale",
+                f"bash {wrapper} {fixture_script} --stale",
+                f"/usr/bin/nice {fixture_script} --stale",
+                f"bash /usr/bin/timeout 5 {fixture_script} --stale",
                 f'{wrapper} --shell bash "{live}/hooks/data"',
                 f'{wrapper} --file="{primary}/plugins/harness-core/lib/portable.sh"',
-                f"{wrapper} /unrelated/path/admission_reminder.sh --stale",
+                f"{wrapper} /unrelated/path/sync_fixture.sh --stale",
                 f"{wrapper} credential_file_read_guard.sh --stale",
                 f"{wrapper} --file=/other/custom-check.sh --stale",
-                f"bash {reminder} .claude/hooks/removed.sh --stale",
+                f"bash {fixture_script} .claude/hooks/removed.sh --stale",
                 f'{wrapper} --hook "${{CLAUDE_PLUGIN_ROOT}}"',
-                "bash -c '../../.claude/hooks/admission_reminder.sh --stale'",
+                "bash -c '../../.claude/hooks/sync_fixture.sh --stale'",
                 "bash -c '../tools/qwen4-auto --hook'",
-                "bash -c 'bash .claude/hooks/admission_reminder.sh --stale'",
+                "bash -c 'bash .claude/hooks/sync_fixture.sh --stale'",
                 "sh -c './tools/qwen4-auto --hook'",
-                "bash -c 'bash ../../.claude/hooks/admission_reminder.sh --stale'",
-                "bash -c 'echo ../../.claude/hooks/admission_reminder.sh'",
-                "bash --rcfile /dev/null ../../.claude/hooks/admission_reminder.sh --stale",
-                "bash --rcfile /dev/null .claude/hooks/admission_reminder.sh --stale",
+                "bash -c 'bash ../../.claude/hooks/sync_fixture.sh --stale'",
+                "bash -c 'echo ../../.claude/hooks/sync_fixture.sh'",
+                "bash --rcfile /dev/null ../../.claude/hooks/sync_fixture.sh --stale",
+                "bash --rcfile /dev/null .claude/hooks/sync_fixture.sh --stale",
                 "bash --rcfile /dev/null work/sub/tool.sh",
-                "timeout 5 ../../.claude/hooks/admission_reminder.sh --stale",
-                "env -i bash ../../.claude/hooks/admission_reminder.sh --stale",
-                "command bash ../../.claude/hooks/admission_reminder.sh --stale",
-                "exec bash .claude/hooks/admission_reminder.sh --stale",
+                "timeout 5 ../../.claude/hooks/sync_fixture.sh --stale",
+                "env -i bash ../../.claude/hooks/sync_fixture.sh --stale",
+                "command bash ../../.claude/hooks/sync_fixture.sh --stale",
+                "exec bash .claude/hooks/sync_fixture.sh --stale",
                 'bash -lc "echo ready"',
                 "python3 -m other_tool",
                 "python3 other.py --stale",
                 "/usr/bin/env MODE=check python3.12 ../tools/other.py --stale",
                 "env node ./tools/other.js --stale",
-                "bash -e .claude/hooks/admission_reminder.sh",
-                "bash .claude/hooks/admission_reminder.sh|cat",
-                "bash .claude/hooks/admission_reminder.sh;echo ok",
-                "bash .claude/hooks/admission_reminder.sh&&echo ok",
-                "bash .claude/hooks/admission_reminder.sh >/dev/null",
-                "bash .claude/hooks/admission_reminder.sh\necho ok",
+                "bash -e .claude/hooks/sync_fixture.sh",
+                "bash .claude/hooks/sync_fixture.sh|cat",
+                "bash .claude/hooks/sync_fixture.sh;echo ok",
+                "bash .claude/hooks/sync_fixture.sh&&echo ok",
+                "bash .claude/hooks/sync_fixture.sh >/dev/null",
+                "bash .claude/hooks/sync_fixture.sh\necho ok",
                 'bash "unterminated',
                 session_end,
                 declared.replace("test ", "test  ", 1),
@@ -522,8 +544,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
     def test_claude_sync_keeps_another_clone_and_reports_opaque_hook_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            primary, linked = self.make_fixture(root)
-            sync = shutil.copy2(ROOT / "scripts/sync_hooks_to_live.py", linked / "scripts")
+            primary, linked, sync = self.make_sync_fixture(root)
             home = root / "home"
             env = {**os.environ, "HOME": str(home)}
             live = home / ".claude"
@@ -554,7 +575,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 ("SessionStart", f'"{root}/deleted/plugins/harness-core/bin/{name}"'),
                 ("SessionStart", f'"{existing}/plugins/harness-core/bin/{name}"'),
                 ("SessionStart", f"~/old/plugins/harness-core/bin/{name}"),
-                ("UserPromptSubmit", f'bash "{existing}/plugins/harness-core/hooks/admission_reminder.sh"'),
+                ("UserPromptSubmit", f'bash "{existing}/plugins/harness-core/hooks/sync_fixture.sh"'),
             ):
                 with self.subTest(clone=command):
                     both = {**canonical, event: [entry(command)] + canonical[event]}
@@ -587,7 +608,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 "/opt/tool/wrap --file=/home/${USER}/.claude/hooks/lib.sh",
                 "/opt/tool/wrap ~someone/.claude/hooks/lib.sh",
                 "/opt/tool/wrap /home/$USER/clone/plugins/harness-core/hooks/lib.sh",
-                f"HOOK={live}/hooks/admission_reminder.sh /opt/tool/wrap",
+                f"HOOK={live}/hooks/sync_fixture.sh /opt/tool/wrap",
                 "HOOK=$HOME/.claude/hooks/lib.sh /opt/tool/wrap --hook",
                 'MODE=x HOOK="/home/$USER/.claude/hooks/lib.sh" bash /opt/tool/wrap',
                 "HOOK=~someone/.claude/hooks/lib.sh /opt/tool/wrap",
@@ -601,7 +622,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertIn("UNRESOLVED (unparsed command):\n  [UserPromptSubmit] 1", checked.stdout)
 
             # A hand-written form of a declared hook is not what sync writes, so it stays.
-            own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/admission_reminder.sh")
+            own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/sync_fixture.sh")
             self.assertEqual(deploy({"UserPromptSubmit": [own]}),
                              {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [own]})
 

@@ -74,7 +74,7 @@ Grok uses JSON (not Claude's settings.json wrapper, not Codex TOML):
         "hooks": [ { "type": "command", "command": "bash /abs/path/scrub.sh", "timeout": 10 } ] }
     ],
     "UserPromptSubmit": [
-      { "hooks": [ { "type": "command", "command": "bash /abs/path/admission.sh", "timeout": 5 } ] }
+      { "hooks": [ { "type": "command", "command": "python3 /abs/path/secret_delivery_prompt.py", "timeout": 5 } ] }
     ]
   }
 }
@@ -240,9 +240,8 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | `pg_rotation_propagation_guard.sh` | PreToolUse / Bash | rotation→propagation gate |
 | `pipeline_preflight_gate.sh` | PreToolUse / Bash | blocks via `exit 2` (Grok honors as deny); reason on stderr scrollback |
 | `phase_review_gate.sh` | PreToolUse / Bash | same `exit 2` block path |
-| `long_task_advisor.sh` | PreToolUse / Bash | advisory (Grok may ignore PreToolUse additionalContext) |
 | `credential_value_scrub.sh` | PostToolUse and PostToolUseFailure / Bash, Monitor, monitor, Grep, Task, Agent, WebFetch and MCP | Registered on both events. Failure redaction is unverified. `active_jsonl` resolves Grok `chat_history.jsonl` by sessionId. |
-| `admission_reminder.sh` | UserPromptSubmit | context injection — **Verifier must confirm** Grok honors passive-event stdout |
+| `secret_delivery_prompt.py` | UserPromptSubmit | Checks for explicit delivery authorization in the prompt. |
 
 ---
 
@@ -264,13 +263,9 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 
 実機で要確認の残点。Verifier は §Verification record の該当行で pass/fail を記録すること。
 
-1. **`UserPromptSubmit` の `additionalContext` 注入 — Grok が honor するか未確認。**
-   `admission_reminder.sh` は Claude 形式の `hookSpecificOutput.additionalContext`
-   を stdout に出すが、Grok user guide は passive event の stdout を無視すると明記している。
-   wiring 自体は入っている（overlay + installer）。注入が効かない場合は Phase 1 の
-   機能退化であり、block 系には影響しない。Verifier: プロンプトに admission keyword を
-   含め、次ターン context に reminder が載るか確認（§Verification record の
-   `admission keyword → inject` 行）。
+1. **`UserPromptSubmit` の出力。** 下記の Phase 1 検証記録は旧構成での結果。
+   Stage 2 で `admission_reminder.sh` の登録を解除したため、現在の overlay では
+   キーワードによるリマインダーの注入を検証対象から外す。
 
 2. **Read/Write guard — Phase 1.5。** `parse_tool_file_path` / `parse_tool_content` は
    `lib.sh` に準備済みだが、`credential_file_read_guard.sh` 等の matcher は

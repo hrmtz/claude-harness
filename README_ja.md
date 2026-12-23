@@ -8,7 +8,7 @@
 
 | Plugin | 内容 | trigger |
 |---|---|---|
-| **harness-core** | defense-in-depth の hook 群 (`hooks/hooks.json` が authoritative)。看板の trio: credential 値 scrub (PostToolUse) + 危険 bash command guard (PreToolUse) + admission keyword reminder (UserPromptSubmit); 加えて branch-policy / rotation-propagation / 真田 auto-backup guard、session-context rail、Stop/SubagentStop の security-review 深度 gate | 全 Bash 呼び出し・全 user prompt・全 session stop |
+| **harness-core** | [登録済み hook](plugins/harness-core/hooks/hooks.json) がシェルコマンド・ファイル読み取りの制御、認証情報のマスク、明示的な配送指示の確認、ブランチ・ローテーションの検査、真田バックアップ、セッション情報の提供、セキュリティレビュー深度の確認を行う。 | 全 Bash 呼び出し・全 user prompt・全 session stop |
 | **harness-magi** | 多視点 preflight の Claude 側 contract mirror。Claude-native structural runner が ship するまでは fail-closed。MELCHIOR/BALTHASAR/CASPAR fan-out と cross-family review の実動系は `harness-magi-codex` companion を使う | walltime ≥ 2h / ≥ 100M row DML / 非可逆 cutover / 新 layer build / ≥ $10 確実消費 / >1h sleep-loop script |
 | **harness-rails** | 長時間 op の operational safety rail: pre-flight algorithm fitness CLI (working set vs RAM ceiling 計算)、in-flight heartbeat + cron watcher (stale + ETA overrun 検知)、Discord 通知 + opt-in gh issue emit。auto-kill / auto-revert は禁止 (人間介入必須)。23h sunk-cost incident で「memory に書いた philosophy が rail 化されてないと fire しない」教訓から構造化 | walltime > 1h の長時間 op、watcher は cron `*/1 * * * *` |
 | **harness-formation** | tmux pane で Claude Code、Codex、Kimi、Grok の worker を起動・管理。append-only jsonl mailbox にセッション固有 ID を付与して同一コードネーム別セッションの identity drift を防止。auto-relay daemon + credential-safe body guard 内蔵 | 数時間単位の walltime が必要で live observability や mid-flight redirection が要るタスク |

@@ -32,6 +32,21 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
+Kimi Code CLI 2.10.2 can expose `TowerExec` when
+`KIMI_CODE_EXPERIMENTAL_TOWER` is set. The Kimi-only `external` entry in
+`plugins/cross_cli_hooks.json` denies every `TowerExec` call at `PreToolUse`
+([#545](https://github.com/hrmtz/claude-harness/issues/545)). Its JavaScript
+payload falls outside the Bash guards and sandbox isolation remains unverified.
+The hook discards the input and returns a fixed reason. Existing installations
+need to rerun `install-kimi-hooks.sh` and start a new Kimi session.
+
+Install, uninstall, and the Kimi drift check search only absolute directories
+on `PATH`. They look for a `python3` or versioned Python 3 executable with
+the standard library's `tomllib` (Python 3.11 or later). An older `python3`
+can come first. If no interpreter qualifies or the configuration fails
+validation, the command reports the error before creating a backup or
+writing the configuration.
+
 The overlay registers both credential scrubbers on `PostToolUse` and
 `PostToolUseFailure`. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
 lists the failure event for failed or blocked tools. The scrubbers read
@@ -101,16 +116,15 @@ a DEBUG trap in the same file — still pure bash.
 | 0th (model) | `AGENTS.md` | behavioral rules; Kimi often refuses dangerous patterns before even calling Bash |
 | 1st (preventive) | `guard-env.sh` via `BASH_ENV` | runs guards before every `bash -c`, catches absolute-path invocations |
 | fallback | `guarded-bash-dir/bash` PATH shim | catches PATH-resolved `bash` (kept for defense in depth) |
-| shared core | `guard-check.sh` | hook runner used by both layers: insurance → gates → hints |
+| shared core | `guard-check.sh` | runs backups and gates for both legacy layers |
 | 2nd (detective) | `kimi_wire_watcher.py` — [#53](https://github.com/hrmtz/claude-harness/issues/53) | post-hoc cron watcher; re-runs the gate over executed commands, alerts on gaps |
 | long term | native hooks request to MoonshotAI — [#54](https://github.com/hrmtz/claude-harness/issues/54) | feature parity without any of this |
 
-Which guards run is selected by `plugins/cross_cli_hooks.json` (`kimi`
-section) — the same cross-CLI overlay that drives Codex, with events/timeouts
-SSOT in each plugin's `hooks/hooks.json`. As of #55 the kimi set is:
-sanada_autobackup (insurance), bash_command_guard, branch_policy_guard,
-pg_rotation_propagation_guard, pipeline_preflight_gate, phase_review_gate
-(gates), long_task_advisor (hint).
+The native installer reads `kimi.hooks` in `plugins/cross_cli_hooks.json`.
+The legacy runner falls back to its built-in list when the older `kimi.gates`
+key is absent. That list runs `sanada_autobackup`, then `bash_command_guard`,
+`branch_policy_guard`, `pg_rotation_propagation_guard`, `pipeline_preflight_gate`
+and `phase_review_gate`. It has no built-in hints.
 
 ## guard-env.sh constraints
 

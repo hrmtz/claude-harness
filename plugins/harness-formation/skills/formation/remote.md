@@ -8,6 +8,22 @@ sections cover `formation spawn --host`, `formation remote-register`,
 
 From a named parent pane on host 1, run
 `formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] <briefing.md> <id>`.
+
+For Codex, host 1 keeps both the briefing and the bootstrap until the
+[worker's hook check](recovery.md#codex-hook-check-528) passes. Host 2
+opens a pane without a briefing copy. Its Codex thread must show the
+specific guard denial and a successful nonce echo in one completed turn.
+Host 2 verifies that the pane's Codex process has that rollout open, then
+checks the binding and evidence again before creating the copy and queuing
+the bootstrap. Keep the original file unchanged until delivery.
+
+On failure the pane stays open and the original parent on host 1 receives
+one `[APPROVAL]` per attempt. Review `/hooks` in the named pane on host 2.
+From the spawning parent pane on host 1, run `formation gate <id>` to
+request a fresh pair on that same thread. If delivery is unconfirmed,
+inspect the queue and worker before taking further action. **Do not resend.**
+An interrupted handoff disables automatic and manual retries for that spawn.
+
 Host 1 owns the registry and mailbox. The parent needs a verified locked or
 legacy pane identity and the canonical mailbox, request and review stores.
 The id is required, starts with a letter or digit and contains at most 64 ASCII letters,
@@ -70,8 +86,20 @@ The launcher uses `/bin/zsh -l`, falling back to `/bin/bash -l`. It keeps the
 login PATH and resets zsh options before running the CLI so arguments such
 as `--model '=sh'` reach the CLI literally.
 
-The helper copies the checked briefing (1–262144 bytes, no NUL) and opens
-a waiting pane in `formation-<id>`. Host 1 registers it before releasing the
+For remote Codex, update **both** ends to the reviewed
+[#611](https://github.com/hrmtz/claude-harness/issues/611) implementation.
+A mixed pair rejects the Codex open frame. Host 2 needs Python 3.9+ in
+the SSH and login environments, `../lib/codex_gate.py` and
+`../lib/remote_codex_gate.py` beside the helper, and a deployed
+[`codex-cache-safe`](../../../../docs/codex_plugins.md) on the login PATH
+or in the sibling `harness-core/bin` directory. Linux needs access to the
+worker's `/proc/<pid>/fd`. macOS uses `/usr/sbin/lsof`. Follow the
+[shared-host deployment procedure](../../../../docs/runbooks/codex-deploy.md)
+before enabling remote starts.
+
+The helper opens a waiting pane in `formation-<id>`. It copies the checked
+briefing (1–262144 bytes, no NUL) at open for other CLIs and after the gate
+for Codex. Host 1 registers the pane before releasing the
 launcher. Only Kimi receives prompt keystrokes. All CLIs default to permission
 bypass. Claude accepts `--sandbox` for normal approvals. Codex runs with
 `--no-daemon` and refuses `--sandbox`. Use `--model` for either and `--effort`
@@ -335,14 +363,19 @@ follower forgets past alerts and checks the current receipts again.
 #### Spawn timeouts and cleanup
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
-seconds, default 20). Launch gets 15 additional seconds and the Kimi paste gets 60. Host 1 sets the
+seconds, default 20). Launch gets 15 additional seconds and the Kimi paste gets 60.
+The Codex check gets 60 additional seconds. A retry allows another 60 for
+thread discovery and 110 for the queue preflight. The delivery call gets
+110 additional seconds. Host 2 rejects proofs aged 60 seconds or more at
+the final check. Host 1 sets the
 helper's lock wait to the configured timeout minus three seconds, clamped
 to 1–20 seconds. Each tmux call in the helper has a five-second limit.
 A launcher still waiting for a command after 120 seconds removes its token
 before opening a login shell.
 
 Exit 0 confirms registration and survival for three seconds after the
-launcher signaled startup. Check the parent inbox for the worker's ACK.
+launcher signaled startup. For Codex it also confirms that the paired
+check passed and the queue accepted the bootstrap. Check the parent inbox for the worker's ACK.
 Exit 75 means the outcome is unknown, including when the login shell took
 more than ten seconds to signal startup. Check the worker before retrying.
 

@@ -33,6 +33,8 @@ Mac 本体のターミナルで、SSH と同じユーザーとして操作しま
 
 Claude の `--account <label>` を使う場合は、Mac 上の [アカウント設定](../../../docs/claude_accounts.md) に対象のラベルとログインを用意します。helper は Mac 上の Python 3 と `plugins/harness-formation/lib/claude_accounts.py` で確認します。指定を省くとログインシェルの環境を引き継ぎます。
 
+Codex では両ホストに [#611 の対応版](../skills/formation/remote.md#prepare-host-2) が必要です。Mac では SSH とログインシェルから Python 3.9 以降を使えるようにし、helper と同じツリーの `lib/codex_gate.py` と `lib/remote_codex_gate.py`、`/usr/sbin/lsof`、[配布手順](../../../docs/runbooks/codex-deploy.md)に沿って検証した `codex-cache-safe` を用意します。検査で止まった場合は Mac 側の該当 pane で `/hooks` を確認してから、1 台目の元の親 pane で `formation gate <id>` を実行します。送達結果が不明な場合は再送しないでください。
+
 ```bash
 cd "$HOME/projects/claude-harness"
 /opt/homebrew/bin/brew install --cask claude-code

@@ -280,11 +280,15 @@ It does not touch the mailbox, whose retention is separate.
   mailbox entry, a `msg` text, or a briefing file. Re-phrase around a SOPS
   decrypt command. Check `~/.formation/mailbox/refuse.log` to confirm which
   channel tripped it.
-- **Worker pane stuck at claude login prompt**: spawn waited 30s for the `│ >`
-  prompt and timed out. Manually complete login in the pane and re-send the
-  briefing with `tmux load-buffer -b b0 <briefing> && tmux paste-buffer -p -d -b b0 -t <pane>`
-  followed by a short sleep and `tmux send-keys -t <pane> Enter` (the `-p`
-  bracketed paste avoids the early-submit / search-mode failure modes).
+- **Claude or Kimi seed submission failed**. Local spawn closes the new pane
+  if a startup dialog blocks the editor or no supported prompt appears within
+  30 seconds. Run the CLI interactively in the worker directory with the same
+  account. Review any folder trust, login or approval request yourself, then
+  retry `formation spawn`. For Claude, you can also spawn from a trusted
+  directory and give the worker absolute paths. Claude workers disable prompt
+  suggestions for that session so the launcher can recognize the empty editor.
+  If the error reports `rc=11`, the seed may already have reached the worker.
+  Check for work in progress before retrying.
 - **Parent `formation inbox` empty but worker claims it reported**: check
   `FORMATION_PARENT` is set in the worker's pane env (`tmux show-environment
   -t <pane>`). If missing, the worker sent to `lead` (default) — read that
@@ -370,3 +374,39 @@ It does not touch the mailbox, whose retention is separate.
   not anchored its mailbox high-water yet. Tail
   `/tmp/formation_relay_<worker_id>.log` to confirm events are firing. If the
   log shows `mode=polling`, install `inotify-tools` for lower-latency delivery.
+
+## Codex hook check (#528)
+
+`formation spawn --cli codex` registers the worker and releases the
+launch barrier before checking the new thread. This includes
+[`--host` workers](remote.md#spawn-a-worker-on-host-2). The only initial prompt is
+a harmless guard probe and a nonce echo. Formation reads the Codex CLI
+thread index and the matching rollout under `CODEX_HOME`. Both results must
+belong to that turn and arrive within 60 seconds. Missing or ambiguous
+evidence, an approval screen, or either failed control holds the briefing.
+The pane stays open, `spawn` returns nonzero and the parent gets one
+`[APPROVAL]` row for that attempt. For a remote worker the alert names
+the host and its pane. Run the retry on host 1, even when host 2 uses the
+same pane number.
+
+Both a retry probe and the briefing go through the cache-safe launcher.
+If it refuses a queue preflight or times out waiting for the generation
+lock or inventory, the briefing stays pending. Check the deployment and
+the launcher version. Once the cache is ready, retry from the original
+parent with `formation gate <worker_id>`. An older launcher that lacks
+`--formation-queue` also leaves the briefing pending.
+
+1. In the named worker pane, review `/hooks`. Check the installed bundle
+   and approve only expected changes. Leave the worker in that thread.
+2. From the original parent pane, run `formation gate <worker_id>`.
+   Each retry queues a fresh pair. A pass queues the original bootstrap
+   and starts the local mailbox relay for local workers. Wait for the
+   worker's report to confirm receipt. Queue acceptance alone does not
+   confirm a read.
+3. If the pane, parent, thread or briefing changed, resolve the mismatch
+   before proceeding. For an unconfirmed enqueue inspect the queue and
+   worker first. Do not resend the briefing or paste into the pane.
+
+The check uses Codex CLI 0.179.0's `state_5.sqlite`, rollout format and
+`codex queue --thread`. Unsupported formats fail closed. This check covers
+new spawns. A manual `remote-register` does not check a running thread.

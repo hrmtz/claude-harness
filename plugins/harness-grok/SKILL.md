@@ -155,24 +155,11 @@ active_jsonl() {
 
 **ファイル**: `plugins/cross_cli_hooks.json`
 
-`grok` セクションを追加。初期セットは **codex セクションと同じ**（Bash/PostToolUse/UserPromptSubmit のみ）:
+登録対象と順序は `plugins/cross_cli_hooks.json` の `grok` セクションで確認する。
+Claude と Codex が読む各プラグインの `hooks/hooks.json` からイベント、matcher、timeout を引く。
 
-```json
-"grok": {
-  "note": "Native Grok hooks via ~/.grok/hooks/harness.json. Bash-shaped PreToolUse/PostToolUse/UserPromptSubmit only; Read/Write matchers deferred to Phase 1.5.",
-  "hooks": [
-    "harness-core/hooks/sanada_autobackup.sh",
-    "harness-core/hooks/bash_command_guard.sh",
-    "harness-core/hooks/branch_policy_guard.sh",
-    "harness-core/hooks/pg_rotation_propagation_guard.sh",
-    "harness-rails/hooks/pipeline_preflight_gate.sh",
-    "harness-rails/hooks/phase_review_gate.sh",
-    "harness-core/hooks/long_task_advisor.sh",
-    "harness-core/hooks/credential_value_scrub.sh",
-    "harness-core/hooks/admission_reminder.sh"
-  ],
-  "external": []
-}
+```bash
+jq '.grok' plugins/cross_cli_hooks.json
 ```
 
 **ファイル**: `scripts/check_cross_cli_hooks.sh`
@@ -238,15 +225,13 @@ emit_deny "$MSG"   # hookSpecificOutput + decision の両方
 
 **PostToolUse / 注入系**（動作確認のみ、変更少なめ）:
 
-- `admission_reminder.sh` — 既に `parse_prompt` 経由で動く
+- `secret_delivery_prompt.py` — UserPromptSubmit の登録を確認
 - `credential_value_scrub.sh` — `parse_tool_command` + `active_jsonl` 依存
-- `long_task_advisor.sh` — `parse_tool_command` 置換
 
 **Phase 1.5（別 PR 可）**: Read/Write 系
 
 - `credential_file_read_guard.sh`
 - `check_zsh_reserved_vars.sh`
-- `check_early_check_timer.sh`
 - `ssh_fanout_canonical_check.sh`
 
 Grok の `read_file` / `search_replace` の `toolInput` フィールド名を **実 hook payload で1回ログ取得**してから実装すること（skill に値をハードコードしない）。
@@ -324,9 +309,9 @@ Grok セッション内で以下を**実際に**試す（permission_mode が alw
 
 scrollback に hook annotation が出ること（Grok UI 既定）。
 
-### 6.3 UserPromptSubmit 注入
+### 6.3 UserPromptSubmit の登録
 
-プロンプトに `credential leak` を含めて submit → 次ターン context に admission reminder が載ること。
+`harness.json` の `UserPromptSubmit` で `secret_delivery_prompt.py` が 1 件だけ登録され、Stage 2 で解除したリマインダーが含まれないことを確認する。
 
 ### 6.4 PostToolUse scrub
 
@@ -365,7 +350,7 @@ bash scripts/check_cross_cli_hooks.sh --live
 - [ ] /hooks に harness.json 表示
 - [ ] sops -d → deny
 - [ ] benign echo → pass
-- [ ] admission keyword → inject
+- [ ] UserPromptSubmit の登録が overlay と一致
 - [ ] fake sk-ant → scrubbed in chat_history.jsonl
 - [ ] check_cross_cli_hooks.sh --live
 - [ ] 二重発火なし

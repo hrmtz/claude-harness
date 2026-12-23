@@ -17,7 +17,7 @@ tmux() {
       if [[ "$PASTE_COUNT" -ge 2 ]]; then
         printf 'Session: session_retry_succeeded\n'
       else
-        printf 'Session:\nNo session yet\n'
+        printf 'Session:\nNo session yet\n│ >\n'
       fi
       ;;
   esac
@@ -44,27 +44,34 @@ tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed"
 shown='❯ Formation bootstrap. test seed'
 tmux() {
   case "$1" in
-    capture-pane) printf '%s\n' "$shown" ;;
+    capture-pane) printf '%s\n' "${displayed:-│ >}" ;;
     load-buffer) cat >/dev/null ;;
+    paste-buffer) displayed="$shown" ;;
   esac
 }
+displayed=''
 tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed" || {
   echo "FAIL: submitted message without a Session line was not confirmed" >&2
   exit 1
 }
 shown='│ > Formation bootstrap. test seed'
+displayed=''
 if tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed"; then
   echo "FAIL: unsent draft was confirmed" >&2
   exit 1
 fi
 
-# One failed capture must not end the wait before the prompt is drawn.
+# Kimi 2.10.2 draws an indented box. Retry failed captures until it appears.
 captures="$(mktemp)"
 trap 'rm -f "$LOG" "$captures"' EXIT
-tmux() { echo >>"$captures"; [[ "$(wc -l <"$captures")" -ge 3 ]] && echo '│ >'; }
-if ! tmux_wait_prompt %42 || [[ "$(wc -l <"$captures")" -ne 3 ]]; then
+tmux() { echo >>"$captures"; [[ "$(wc -l <"$captures")" -ge 3 ]] && printf ' │ >%154s│\n' ''; }
+if ! tmux_wait_prompt %42 kimi || [[ "$(wc -l <"$captures")" -ne 3 ]]; then
   echo "FAIL: prompt wait gave up on a failed capture" >&2
   exit 1
 fi
+tmux() { echo '   ❯ Trust and continue'; }
+rc=0
+_tmux_bootstrap_ready %42 kimi || rc=$?
+[[ "$rc" == 2 ]] || { echo "FAIL: Kimi trust choice was not refused" >&2; exit 1; }
 
-echo "test_kimi_seed_submit: 5 passed, 0 failed"
+echo "test_kimi_seed_submit: 6/6 passed"

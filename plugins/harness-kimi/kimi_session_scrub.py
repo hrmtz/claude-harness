@@ -21,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -44,6 +45,8 @@ STATE_FILE = KIMI_SESSIONS.parent / "harness-guard" / "scrub.state"
 QUIESCENCE_SECONDS = float(os.environ.get("HARNESS_KIMI_SCRUB_QUIESCENCE", "120"))
 # Soft limit between wires. Leave room for the last scan in the minute.
 RUN_BUDGET_SECONDS = 15.0
+# The one-minute timer gets about 360 chances to retry a busy wire.
+BUSY_GRACE_SECONDS = 6 * 3600
 NOTICE_PERIOD_SECONDS = 3 * 86400
 
 CORE_HOOKS = Path(__file__).resolve().parents[1] / "harness-core" / "hooks"
@@ -135,12 +138,20 @@ def _extract_record_corpus(record: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _read_corpus(path: Path) -> tuple[bytes, bool]:
-    """Return the scan corpus and whether every non-blank row parsed."""
+def _read_wire(path: Path) -> tuple[os.stat_result, bytes]:
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise OSError("not a regular wire")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), encoding="utf-8", errors="surrogateescape") as f:
-        lines = f.readlines()
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        return before, stream.read()
 
+
+def _read_corpus(path: Path, raw: bytes | None = None) -> tuple[bytes, bool]:
+    """Return the scan corpus and whether every non-blank row parsed."""
+    if raw is None:
+        _, raw = _read_wire(path)
+    lines = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
     complete = True
     parts: list[str] = []
     for line in lines:
@@ -186,7 +197,7 @@ def scan_rules():
 
 
 class ScanProgress(cs.ScanCursor):
-    """A resume position is valid only for this wire stamp and these rules."""
+    """Resume only when the wire contents, file stamp and scan rules match."""
 
     def __init__(self, key: bytes, pending: dict[bytes, bytes]):
         # Never expose the complete-file proof for an unfinished scan.
@@ -204,11 +215,11 @@ class ScanProgress(cs.ScanCursor):
         return cursor + b":" + hmac.digest(self.key, cursor, "sha256").hex().encode()
 
 
-def scan_file(path: Path, rules=None, progress=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
+def scan_file(path: Path, rules=None, progress=None, raw=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
     rules = rules or scan_rules()
     if not rules:
         return [], False
-    content, parsed = _read_corpus(path)
+    content, parsed = _read_corpus(path, raw)
     hits, complete = cs.scan_output(content, *rules, progress)
     if not parsed:
         cs.hook_log("kimi_scrub incomplete_json")
@@ -251,15 +262,48 @@ def _wire_edits(path: Path, literals: list[bytes]):
                 consumed = end
 
 
+_LSOF_MOUNT_WARNING = re.compile(
+    rb"lsof: WARNING: can't stat\(\) [\w.+-]+ file system(?: /[^\x00]*)?"
+)
+
+
+def _only_mount_warnings(stderr: bytes) -> bool:
+    # Darwin's readmnt() can add two indented lines in this order after each warning.
+    lines = iter(stderr.splitlines())
+    line = next(lines, None)
+    while line is not None:
+        if not _LSOF_MOUNT_WARNING.fullmatch(line):
+            return False
+        line = next(lines, None)
+        if line == b"      Output information may be incomplete.":
+            line = next(lines, None)
+            if line and re.fullmatch(rb'      assuming "dev=[0-9a-f]+" from mount table', line):
+                line = next(lines, None)
+    return True
+
+
 def _check_wire_owner(path: Path, fd: int) -> None:
+    # lsof -t cannot distinguish our locked descriptor from another local writer.
+    with os.scandir("/dev/fd") as entries:
+        descriptors = (int(entry.name) for entry in entries if entry.name.isdigit())
+        local = {other for other in descriptors if os.path.sameopenfile(fd, other)}
+    if fd not in local:
+        raise OSError("wire ownership unknown")
+    if local != {fd}:
+        raise BlockingIOError("wire busy")
+
     # cron's PATH can omit /usr/sbin on macOS.
     lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
-    probe = subprocess.run([lsof, "-nP", "-Fpf", "--", str(path)], capture_output=True, timeout=5)
-    if probe.returncode or probe.stderr or not re.fullmatch(rb"(?:p\d+\n(?:f\d+\n)+)+", probe.stdout):
+    probe = subprocess.run([lsof, "-nP", "-t", "-p", f"^{os.getpid()}", "--", str(path)],
+                           capture_output=True, timeout=5)
+    # A failed process inspection can also exit 1 with empty stdout.
+    if not _only_mount_warnings(probe.stderr):
         raise OSError("wire ownership unknown")
-    # A second descriptor in this same process can also be a writer.
-    if probe.stdout != f"p{os.getpid()}\nf{fd}\n".encode():
+    if probe.returncode == 1 and not probe.stdout:
+        return
+    if probe.returncode in (0, 1) and re.fullmatch(rb"\d+(?:\n\d+)*\n?", probe.stdout):
         raise BlockingIOError("wire busy")
+    raise OSError("wire ownership unknown")
 
 
 def _check_wire_stamp(path: Path, fd: int, before) -> None:
@@ -316,40 +360,48 @@ def _incident_file(path: Path):
         yield stream
 
 
-def _notice_marker(path: Path | None) -> Path:
+def _notice_marker(path: Path | None, *, busy: bool = False) -> Path:
     directory = cs.STATE_DIR / "kimi_warnings"
     if cs.STATE_DIR.is_symlink() or directory.is_symlink():
         raise OSError("unsafe notice directory")
     if path is None:
         return directory / "kimi-registry"
     session = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
-    return directory / f"kimi-redact-{session}"
+    kind = "busy" if busy else "redact"
+    return directory / f"kimi-{kind}-{session}"
 
 
 def _clear_notice(path: Path | None = None) -> None:
     try:
         _notice_marker(path).unlink(missing_ok=True)
+        if path is not None:
+            _notice_marker(path, busy=True).unlink(missing_ok=True)
     except OSError as exc:
         cs.hook_log(f"kimi_scrub marker cleanup error: {type(exc).__name__}")
 
 
-def _report_once(path: Path | None = None) -> None:
+def _report_once(path: Path | None = None, *, busy: bool = False) -> None:
     # The timer has no interactive hook. Registry failures affect all wires.
     try:
-        notice = _notice_marker(path)
+        notice = _notice_marker(path, busy=busy)
         cs.STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         notice.parent.mkdir(mode=0o700, exist_ok=True)
-        cutoff = time.time() - NOTICE_PERIOD_SECONDS
+        now = time.time()
+        cutoff = now - NOTICE_PERIOD_SECONDS
         with _incident_file(notice) as marker:
             fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
             info = os.fstat(marker.fileno())
+            # An empty busy marker dates the first deferral, even for a very old wire.
+            if busy and not info.st_size and now - info.st_mtime < BUSY_GRACE_SECONDS:
+                return
             if info.st_size and info.st_mtime > cutoff:
                 return
             if path is None:
                 detail = "registry_unavailable scan=skipped"
             else:
-                session = notice.name.removeprefix("kimi-redact-")
-                detail = f"redact_error replacements=unconfirmed session={session} transcript_sanitized=unconfirmed"
+                session = notice.name.rsplit("-", 1)[1]
+                reason = "wire_busy" if busy else "redact_error"
+                detail = f"{reason} replacements=unconfirmed session={session} transcript_sanitized=unconfirmed"
             timestamp = time.strftime("%Y-%m-%d_%H:%M:%S")
             with _incident_file(cs.STATE_DIR / "incidents.log") as log:
                 log.write(f"[{timestamp}] source=kimi_scrub detail={detail}\n".encode())
@@ -357,7 +409,9 @@ def _report_once(path: Path | None = None) -> None:
             marker.write(b"1")
         for old in notice.parent.iterdir():
             try:
-                if re.fullmatch(r"kimi-redact-[0-9a-f]{32}", old.name) and old.lstat().st_mtime <= cutoff:
+                # Let busy wires due together report before pruning resets their grace period.
+                expiry = cutoff - BUSY_GRACE_SECONDS if old.name.startswith("kimi-busy-") else cutoff
+                if re.fullmatch(r"kimi-(?:redact|busy)-[0-9a-f]{32}", old.name) and old.lstat().st_mtime <= expiry:
                     old.unlink()
             except OSError:
                 pass
@@ -365,16 +419,14 @@ def _report_once(path: Path | None = None) -> None:
         cs.hook_log(f"kimi_scrub incident error: {type(exc).__name__}")
 
 
-def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
+def scrub_file(path: Path, rules=None, progress=None, snapshot=None) -> tuple[int, bool]:
     """Scan a single Kimi wire.jsonl and redact any matched credential literals.
 
     Returns (replaced_count, scan_complete).
     """
     try:
-        before = path.lstat()
-        if not stat.S_ISREG(before.st_mode):
-            return 0, False
-        hits, scan_complete = scan_file(path, rules, progress)
+        before, raw = snapshot or _read_wire(path)
+        hits, scan_complete = scan_file(path, rules, progress, raw)
     except Exception as exc:
         cs.hook_log(f"kimi_scrub scan error on {path}: {type(exc).__name__}")
         return 0, False
@@ -385,6 +437,7 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
         return 0, scan_complete
 
     if time.time() - before.st_mtime < QUIESCENCE_SECONDS:
+        _report_once(path, busy=True)
         return 0, False
 
     literals = [w for w, _ in hits]
@@ -392,6 +445,7 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
         replaced = _redact_idle(path, before, literals)
     except BlockingIOError:
         cs.hook_log(f"kimi_scrub deferred busy wire {path}")
+        _report_once(path, busy=True)
         return 0, False
     except Exception as exc:
         cs.hook_log(f"kimi_scrub redact error on {path}: {type(exc).__name__}")
@@ -448,15 +502,20 @@ def _scan_sessions(rules, state) -> int:
         index = (start_at + offset) % len(wires)
         wire = wires[index]
         try:
-            before = _stamp(wire.lstat())
-            tag = scope.copy()
-            tag.update(repr(before).encode())
-            key = tag.hexdigest().encode()
-            if key in known:
-                retained.add(key)
-                skipped += 1
-                continue
-            progress = ScanProgress(key, pending) if state else None
+            info, raw = _read_wire(wire)
+            before = _stamp(info)
+            progress = None
+            if state:
+                tag = scope.copy()
+                tag.update(repr(before).encode())
+                # Same-tick rewrites can preserve the stamp. Authenticate the exact bytes we scan.
+                tag.update(raw)
+                key = tag.hexdigest().encode()
+                if key in known:
+                    retained.add(key)
+                    skipped += 1
+                    continue
+                progress = ScanProgress(key, pending)
             # Without writable state there is no way to resume. After the
             # cutoff, keep valid proofs even for wires later in the list.
             if state and files_scanned and time.monotonic() - start >= RUN_BUDGET_SECONDS:
@@ -467,7 +526,7 @@ def _scan_sessions(rules, state) -> int:
                 deferred += 1
                 continue
             files_scanned += 1
-            replaced, scan_complete = scrub_file(wire, rules, progress)
+            replaced, scan_complete = scrub_file(wire, rules, progress, (info, raw))
             total_replaced += replaced
             if not scan_complete:
                 incomplete += 1

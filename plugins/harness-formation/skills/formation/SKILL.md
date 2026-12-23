@@ -129,7 +129,14 @@ directory when its case applies:
 - **Placement defaults to a new tmux window** (isolates the worker's SessionStart
   window-rename from the parent — the ember-tanuki incident); pass `--split` for
   the old split-pane behavior. Claude and Kimi receive a pasted bootstrap.
-  Codex and Grok receive it as a positional prompt. agy uses `-i`.
+  Grok receives a positional prompt. agy uses `-i`.
+- **Local and remote Codex workers start with a hook check** (#528, #611). The parent queues the
+  bootstrap only after a guard denial and a successful nonce echo in that
+  thread. Failure exits nonzero and leaves the pane open. On a
+  `class=codex-hooks` alert, review the worker's `/hooks` and approve only
+  expected changes. From the original parent run `formation gate <worker_id>`
+  to retry a held briefing. See [recovery](recovery.md#codex-hook-check-528)
+  and [remote setup](remote.md#prepare-host-2).
 - Registers the worker in `~/.formation/formation/registry.jsonl`.
 - `--exclusive-input` is an explicit promise that no human or other sender
   will type into this worker's prompt concurrently. It records
@@ -143,7 +150,7 @@ directory when its case applies:
   `formation whoami [--pane]` is the supported way for an agent to ask who it
   is; do not read `$TMUX_PANE` or `$FORMATION_SELF`. Workers never prefix
   `FORMATION_SELF=` by hand. Exit 8 and its recovery: [recovery.md](recovery.md#identity-gate-335).
-- A mailbox relay daemon starts with each worker and sets a badge with zero
+- A mailbox relay daemon starts after admission and sets a badge with zero
   prompt keystrokes; the worker pulls the body with `formation inbox`
   ([delivery mechanics](recovery.md#delivery-mechanics)).
 

@@ -741,6 +741,7 @@ else:
 PY
 printf '%s\n' "\${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" >"$FIXTURE/launch.budget"
 printf '%s\n' "\$@" >"$FIXTURE/launch.args"
+echo 'Hooks need review'
 sleep 300
 SH
 printf '%s\n' '#!/bin/bash' 'exit 0' >"$FIXTURE/cache-safe"
@@ -761,7 +762,11 @@ grep -Fxq -- '--dangerously-bypass-approvals-and-sandbox' "$FIXTURE/launch.args"
 grep -Fxq "$FIXTURE/cache-safe" "$FIXTURE/launch.args"
 grep -Fxq '120' "$FIXTURE/launch.budget"
 grep -Fxq 'bounded' "$FIXTURE/launch.memory"
-grep -Fq 'Subagents return results only to you' "$FIXTURE/launch.args"
+grep -Fq 'Formation hook check ' "$FIXTURE/launch.args"
+refute grep -Fq 'brief.md' "$FIXTURE/launch.args"
+[[ "$(rc_of spawn)" == 1 ]]
+last_row | jq -e '.from == "formation-relay" and .to == "lead-now" and
+  (.body | startswith("[APPROVAL]") and contains("review-required"))' >/dev/null
 
 # The supported Codex launch must still route a report from its pane (#370).
 spawn_pane="$(jq -er 'select(.id == "spawned-codex") | .pane_id' "$REGISTRY")"

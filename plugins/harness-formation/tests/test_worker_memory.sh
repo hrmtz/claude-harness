@@ -85,6 +85,7 @@ chmod +x "$work/tmux"
 resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
+codex_start_gate() { [[ -s "$work/launch" ]]; }
 start_mailbox_relay() { :; }
 tmux_send_submit() {
   [[ "$1" == %99 && "$2" == "Formation bootstrap."*"Briefing: $briefing"* && -s "$work/launch" ]] || return 1
@@ -127,6 +128,7 @@ tmux() {
         printf '%s\n' "$4" >"$work/launch"
       fi ;;
     kill-pane) echo "$3" >"$work/killed" ;;
+    display-message) [[ "${!#}" != '#{pane_pid}' ]] || echo 17 ;;
     capture-pane) echo '│ >' ;;
   esac
 }
@@ -175,7 +177,7 @@ for cli in codex kimi claude; do
   case "$cli" in
     codex)
       [[ ${#argv[@]} == 4 && "${argv[*]:1:2}" == '--no-daemon --dangerously-bypass-approvals-and-sandbox' ]]
-      [[ "${argv[3]}" == "Formation bootstrap."*"formation report"* ]]
+      [[ "${argv[3]}" == "Formation hook check "* && "${argv[3]}" != *"brief.md"* ]]
       cp "$work/argv" "$work/codex.argv" ;;
     kimi) [[ ${#argv[@]} == 2 && "${argv[1]}" == -y ]] ;;
   esac
@@ -276,13 +278,15 @@ cmd_claude_account init acct-b "$second" --role orchestrator >/dev/null
 check_account acct-b "$second" --orchestrator --model opus
 check_account acct-a unset --orchestrator --model opus --account acct-a
 
-# Codex resolves the model window itself. Keep both -c options before the bootstrap.
+# Codex resolves the model window itself. Keep both -c options before the fresh probe.
 mapfile -d '' -t base <"$work/codex.argv"
 cmd_spawn --cli codex --model 'test model; false' --effort high --compact-window 1000000 \
   "$work/brief.md" fixture 2>"$work/err"
 EXPECTED_MIB=8192 bash "$work/launch"
+mapfile -d '' -t current <"$work/argv"
+[[ "${current[9]}" == "Formation hook check "* && "${current[9]}" != "${base[3]}" ]]
 printf '%s\0' "${base[@]:0:3}" -m 'test model; false' -c model_reasoning_effort=high \
-  -c model_auto_compact_token_limit=1000000 "${base[3]}" | cmp - "$work/argv"
+  -c model_auto_compact_token_limit=1000000 "${current[9]}" | cmp - "$work/argv"
 grep -Fq 'window=1000000 tokens (source=--compact-window)' "$work/err"
 grep -Fq '90%' "$work/err"
 registry_remove fixture
@@ -490,6 +494,11 @@ for submit_rc in "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
   (failed_submit="$submit_rc" cmd_spawn --cli claude "$work/brief.md" fixture) 2>"$work/err" || rc=$?
   [[ "$rc" == "$submit_rc" && "$(<"$work/killed")" == %99 && ! -s "$REGISTRY" ]]
   grep -Fq "seed submission failed (rc=$submit_rc)" "$work/err"
+  if [[ "$rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
+    grep -Fq 'may already have been delivered' "$work/err"
+  else
+    grep -Fq 'review any folder trust' "$work/err"
+  fi
   rm "$work/launch"
 done
 echo 'PASS: 2/2 Claude seed failures preserved the submit status and removed the failed worker'

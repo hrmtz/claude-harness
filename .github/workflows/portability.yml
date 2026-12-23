@@ -86,7 +86,10 @@ jobs:
           fi
           /bin/bash plugins/harness-formation/tests/test_remote_portable.sh
       - name: Test local Formation with system Bash and a private tmux server
-        run: /bin/bash plugins/harness-formation/tests/test_host_portable.sh
+        run: |
+          /bin/bash plugins/harness-formation/tests/test_wake_submit.sh
+          /bin/bash plugins/harness-formation/tests/test_kimi_seed_submit.sh
+          /bin/bash plugins/harness-formation/tests/test_host_portable.sh
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH

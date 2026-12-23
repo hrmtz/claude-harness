@@ -120,10 +120,14 @@ PYEOF
     # overlay tuple. Marker-only comparison misses legacy duplicates (#199).
     KIMI_CONFIG="${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml"
     if [[ -f "$KIMI_CONFIG" ]]; then
-        if ! python3 "$HARNESS_DIR/scripts/lib/render_kimi_hooks.py" \
-            check "$OVERLAY" "$HARNESS_DIR" "$KIMI_CONFIG"; then
-            err "kimi config.toml owned hook registry differs from overlay (run install-kimi-hooks.sh)"
-        fi
+        bash "$INVOKED_HARNESS_DIR/scripts/lib/kimi_python.sh" \
+            "$HARNESS_DIR/scripts/lib/render_kimi_hooks.py" \
+            check "$OVERLAY" "$HARNESS_DIR" "$KIMI_CONFIG"
+        case $? in
+            0) ;;
+            1) err "kimi config.toml owned hook registry differs from overlay (run install-kimi-hooks.sh)" ;;
+            *) err "unable to inspect $KIMI_CONFIG for Kimi hooks" ;;
+        esac
     else
         echo "skip: $KIMI_CONFIG not present"
     fi

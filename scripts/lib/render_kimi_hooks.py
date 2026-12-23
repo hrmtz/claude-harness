@@ -4,15 +4,27 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import stat
 import sys
-import tomllib
+import tempfile
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    if __name__ != "__main__":
+        raise
+    # Direct CLI callers can also arrive through an older python3.
+    os.execv("/bin/bash", ["bash", str(Path(__file__).with_name("kimi_python.sh")), *sys.argv])
 
 import chassis_stamp
-from cross_cli_externals import plugin_hooks
+from cross_cli_externals import plugin_hooks, resolve
 
 
 MARK_BEGIN = (
@@ -50,6 +62,7 @@ def toml_str(value: str) -> str:
 
 def entries(overlay_path: Path, harness_dir: Path) -> list[dict[str, object]]:
     result = plugin_hooks(overlay_path, "kimi", harness_dir)
+    result.extend(resolve(str(overlay_path), "kimi", shlex.quote(str(harness_dir))))
     for hook in result:
         if hook["event"] in LIFECYCLE or not hook["matcher"]:
             hook["matcher"] = None
@@ -119,7 +132,23 @@ def _validate_markers(text: str) -> tuple[int | None, int | None]:
         return None, None
     if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
         raise ValueError("expected zero or one ordered harness-kimi marker pair")
+    try:
+        tomllib.loads(text[:begins[0]])
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError("harness-kimi marker inside a TOML value") from exc
     return begins[0], ends[0]
+
+
+def _settings(text: str) -> dict:
+    document = tomllib.loads(text)
+    hooks = document.pop("hooks", [])
+    if not isinstance(hooks, list) or any(not isinstance(h, dict) for h in hooks):
+        raise ValueError("expected an array of [[hooks]] tables")
+    for hook in hooks:
+        extra = set(hook) - {"event", "matcher", "command", "timeout"}
+        if extra:
+            raise ValueError(f"[[hooks]] entry has forbidden fields {extra}")
+    return document
 
 
 def _single_hook(section: str) -> dict[str, object] | None:
@@ -162,7 +191,7 @@ def remove_owned_sections(
 def merge_config(
     old: str, expected: list[dict[str, object]]
 ) -> tuple[str, int]:
-    tomllib.loads(old)
+    settings = _settings(old)
     begin, end = _validate_markers(old)
     owned = {identity(hook) for hook in expected}
     # Installs written before a matcher was widened carry the same hook under
@@ -203,7 +232,58 @@ def merge_config(
     new = prefix + ("\n\n" if prefix else "") + block
     if suffix:
         new += suffix
+    if _settings(new) != settings:
+        raise ValueError("refusing to change settings outside [[hooks]]")
+    begin, end = _validate_markers(new)
+    if begin is None:
+        raise ValueError("missing generated harness-kimi marker pair")
+    managed = tomllib.loads(new[begin + len(MARK_BEGIN) : end]).get("hooks", [])
+    if len(managed) != len(expected):
+        raise ValueError(f"generated Kimi hook count {len(managed)} != expected {len(expected)}")
     return new, removed_pre + removed_post
+
+
+def uninstall_config(old: str) -> str:
+    settings = _settings(old)
+    begin, end = _validate_markers(old)
+    if begin is None:
+        raise ValueError("missing harness-kimi marker pair")
+    prefix = old[:begin].rstrip("\n")
+    suffix = old[end + len(MARK_END) :].lstrip("\n")
+    new = (prefix + "\n" + suffix).rstrip("\n") + "\n"
+    if _settings(new) != settings:
+        raise ValueError("refusing to change settings outside [[hooks]]")
+    return new
+
+
+def write_config(target: Path, text: str, action: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    output = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=target.parent,
+        prefix=".config.toml.harness.", delete=False,
+    )
+    try:
+        with output:
+            output.write(text)
+            output.flush()
+            if target.exists():
+                os.fchmod(output.fileno(), stat.S_IMODE(target.stat().st_mode))
+            os.fsync(output.fileno())
+        if target.exists():
+            backup = Path.home() / "sanada_backup_persistent" / (
+                f"kimi_hooks_{action}_{datetime.now():%Y%m%d_%H%M%S_%f}"
+            )
+            backup.mkdir(mode=0o700, parents=True)
+            shutil.copy2(target, backup / "config.toml")
+            print(f"backup: {backup}/config.toml")
+        directory = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.replace(output.name, target)
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        Path(output.name).unlink(missing_ok=True)
 
 
 def verify_config(
@@ -246,36 +326,44 @@ def verify_config(
 
 
 def main() -> int:
-    if len(sys.argv) != 5 or sys.argv[1] not in {"merge", "check"}:
+    if not (
+        (len(sys.argv) == 5 and sys.argv[1] in {"merge", "install", "check"})
+        or (len(sys.argv) == 3 and sys.argv[1] == "uninstall")
+    ):
         print(
-            "usage: render_kimi_hooks.py merge|check OVERLAY HARNESS CONFIG_OR_OUTPUT",
+            "usage: render_kimi_hooks.py merge|install|check OVERLAY HARNESS CONFIG\n"
+            "       render_kimi_hooks.py uninstall CONFIG",
             file=sys.stderr,
         )
         return 64
     mode = sys.argv[1]
-    overlay_path = Path(sys.argv[2])
-    harness_dir = Path(sys.argv[3])
-    config_path = Path(sys.argv[4])
+    config = Path(sys.argv[-1])
     try:
-        expected = entries(overlay_path, harness_dir)
-        if mode == "merge":
-            new, removed = merge_config(
-                config_path.read_text(encoding="utf-8"), expected
-            )
-            print(new, end="")
+        target = config.resolve(strict=config.is_symlink())
+        if mode == "install" and not target.exists():
+            old = ""
+        else:
+            old = target.read_text(encoding="utf-8")
+        if mode == "uninstall":
+            write_config(target, uninstall_config(old), mode)
+            print(f"removed harness-kimi hook block from {config}")
+            return 0
+        expected = entries(Path(sys.argv[2]), Path(sys.argv[3]))
+        if mode in {"merge", "install"}:
+            new, removed = merge_config(old, expected)
+            if mode == "install":
+                write_config(target, new, mode)
+                print(f"wrote {config} (kimi hook set: {len(expected)} hooks)")
+            else:
+                print(new, end="")
             if removed:
                 print(f"migrated_legacy_hooks={removed}", file=sys.stderr)
             return 0
-        problems = verify_config(
-            config_path.read_text(encoding="utf-8"), expected
-        )
-    except (
-        OSError,
-        UnicodeError,
-        ValueError,
-        json.JSONDecodeError,
-        tomllib.TOMLDecodeError,
-    ) as exc:
+        problems = verify_config(old, expected)
+    except tomllib.TOMLDecodeError as exc:
+        print(f"error: invalid TOML in {config}: {exc}", file=sys.stderr)
+        return 2
+    except (OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     for problem in problems:

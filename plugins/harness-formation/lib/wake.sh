@@ -17,15 +17,44 @@ _exit_copy_mode() {
   fi
 }
 
+# Only initial bootstraps supply a CLI. A stale editor can sit behind a dialog,
+# and a standalone ❯ can also be a shell prompt after Claude exits.
+_tmux_bootstrap_ready() {
+  local pane_id="$1" cli="$2" action="${3:-paste}" screen
+  [[ -n "$cli" ]] || return 0
+  screen="$(tmux capture-pane -p -t "$pane_id")" || return 1
+  # Claude Code uses a non-breaking space after ❯.
+  screen="${screen//$'\302\240'/ }"
+  case "$screen" in
+    *'No, exit'*|*'Yes, I trust'*|*'Do you trust'*|*'Quick safety check'*|*'Trust and continue'*|\
+    *'requires approval'*|*'Approval request'*|*'Approval required'*|*'Do you want to '*|\
+    *'Approve this action'*|*'Confirm execution'*|*'Confirm this action'*|\
+    *[Ee]'nter to confirm'*|*[Ee]'nter to select'*|*[Ee]'nter to continue'*|*[Ee]'sc to cancel'*) return 2 ;;
+  esac
+  local choice=$'(^|\n)[[:blank:]]*(❯|›)[[:blank:]]*([0-9]+[.)]|Yes|No|Approve|Allow|Deny|Reject|Cancel)'
+  [[ ! "$screen" =~ $choice ]] || return 2
+
+  local box=$'(^|\n)[[:blank:]]*│ >([[:blank:]]|\n|$)'
+  [[ "$screen" =~ $box ]] && return 0
+  if [[ "$action" == enter ]]; then
+    [[ "$screen" == *'❯ Formation bootstrap.'* || "$screen" == *'❯ [Pasted text'* ]] && return 0
+    [[ "$cli" == kimi && "$screen" == *'Session: session_'* ]] && return 0
+  fi
+  local editor=$'(^|\n)[[:blank:]]*───[^\n]*\n[[:blank:]]*❯[[:blank:]]*\n[[:blank:]]*───'
+  [[ "$cli" == claude && "$screen" =~ $editor ]]
+}
+
 # Textarea submission contract for Claude Code and Codex. Both can consume the
 # first Enter while committing a recent typed/pasted value, leaving the text
 # visible but unsubmitted. Wait for the render tick, press Enter, then retry
 # after a second delay. Keep this separate from shell-command launch Enter.
 _submit_enter_twice() {
-  local pane_id="$1"
+  local pane_id="$1" cli="${2:-}"
   sleep "${FORMATION_SUBMIT_SETTLE_S:-0.4}" || return
+  _tmux_bootstrap_ready "$pane_id" "$cli" enter || return
   tmux send-keys -t "$pane_id" Enter || return
   sleep "${FORMATION_SUBMIT_RETRY_S:-0.5}" || return
+  _tmux_bootstrap_ready "$pane_id" "$cli" enter || return
   tmux send-keys -t "$pane_id" Enter || return
 }
 
@@ -53,28 +82,30 @@ TMUX_SUBMIT_PASTED_UNCONFIRMED=11
 TMUX_SUBMIT_KIMI_UNCONFIRMED=12
 
 tmux_send_submit() {
-  local pane_id="$1" text="$2"
+  local pane_id="$1" text="$2" cli="${3:-}"
   local buf="njslyr-$$-$(date +%s%N)"
   # Leave copy-mode first, or the submit Enter below is eaten by it.
   _exit_copy_mode "$pane_id" || return "$TMUX_SUBMIT_NOT_PASTED"
   printf '%s' "$text" | tmux load-buffer -b "$buf" - ||
     return "$TMUX_SUBMIT_NOT_PASTED"
-  if ! tmux paste-buffer -t "$pane_id" -b "$buf" -p -d; then
+  if ! _tmux_bootstrap_ready "$pane_id" "$cli" ||
+     ! tmux paste-buffer -t "$pane_id" -b "$buf" -p -d; then
     tmux delete-buffer -b "$buf" 2>/dev/null || true
     return "$TMUX_SUBMIT_NOT_PASTED"
   fi
-  _submit_enter_twice "$pane_id" ||
+  _submit_enter_twice "$pane_id" "$cli" ||
     return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
 }
 
 # Wait up to 30 s for the input box that Claude Code and Kimi draw.
 tmux_wait_prompt() {
-  local pane_id="$1" end=$((SECONDS + 30)) screen
+  local pane_id="$1" cli="${2:-claude}" end=$((SECONDS + 30))
   # Bound the wall time. A stuck tmux can hold each capture for seconds.
   while (( SECONDS < end )); do
     sleep 1
-    screen="$(tmux capture-pane -p -t "$pane_id")" || continue
-    [[ "$screen" != *'│ >'* ]] || return 0
+    _tmux_bootstrap_ready "$pane_id" "$cli" && return 0
+    # Retry an unknown screen or failed capture, refuse a visible dialog immediately.
+    [[ $? == 1 ]] || return 2
   done
   return 1
 }
@@ -97,10 +128,10 @@ tmux_send_kimi_bootstrap() {
     if [[ "$attempt" -gt 1 && "$screen" == *"Formation bootstrap."* ]]; then
       # The seed may still be a visible draft. Retap submit without pasting a
       # duplicate; Enter on an already-cleared input box is harmless.
-      _submit_enter_twice "$pane_id" ||
+      _submit_enter_twice "$pane_id" kimi ||
         return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
     else
-      tmux_send_submit "$pane_id" "$text" || return
+      tmux_send_submit "$pane_id" "$text" kimi || return
     fi
 
     for check in $(seq 1 "$confirm_checks"); do
