@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""One approved operation per invocation. Never emit configuration, paths or child diagnostics."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+HOME = Path.home()
+CONF = HOME / ".config/agent-session-backup/stage1"
+CREDS = HOME / "projects/creds-migration/secrets-template"
+HIPPO = HOME / "projects/hippocampus-mcp"
+READER = CONF / "receiver.enc.yaml"
+IDENTITY = "HIPPOCAMPUS_BACKUP_IDENTITY_FILE"
+PATH = f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+SOURCES = {"claude": ".claude/projects", "codex": ".codex/sessions", "grok": ".grok/sessions",
+           "kimi": ".kimi-code/sessions", "agy": ".gemini/antigravity-cli"}
+R2_KEYS = ("ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "ENDPOINT")
+PUBLIC_KEY = r"age1[a-z0-9]{58,2048}"
+
+
+def require(ok, code):
+    if not ok:
+        raise SystemExit("STOP " + code)
+
+
+def metadata(file):
+    """Accept only the flat, encrypted scalar subset used by these SOPS files."""
+    require(file.is_absolute() and not file.is_symlink() and file.is_file(), "sops-target")
+    fields = set()
+    recipients = {}
+    in_meta = False
+    with file.open() as lines:
+        for line in lines:
+            if line.rstrip() == "sops:":
+                require(not in_meta, "duplicate-metadata")
+                in_meta = True
+            elif in_meta:
+                require(not line.strip() or line[0].isspace() or line.startswith("#"), "not-flat")
+                m = re.fullmatch(rf"\s*-?\s*recipient:\s*({PUBLIC_KEY})\s*", line)
+                if m:
+                    key = m[1]
+                    recipients[hashlib.sha256(key.encode()).hexdigest()] = key
+            elif line.strip() and not line.lstrip().startswith("#"):
+                m = re.fullmatch(r"([A-Za-z_][A-Za-z_0-9]*): +ENC\[[^\r\n\]]+\]\s*", line)
+                require(m and m[1] not in fields, "not-flat")
+                fields.add(m[1])
+    require(fields and recipients, "metadata")
+    return fields, recipients
+
+
+def configure(host, base, own, receiver, recovery, *peer):
+    require(re.fullmatch(r"[a-z0-9][a-z0-9-]*", host), "host")
+    require(re.fullmatch(r"r2:[a-z0-9.-]+/agent-sessions-enc", base), "base")
+    require((host == "chichibu") == (sys.platform == "linux"), "platform")
+    if host != "chichibu":
+        require(os.uname().nodename.split(".")[0].lower() == host, "host-mismatch")
+    keys = {}
+    for name in ("r2", "hippocampus", "llm"):
+        file = CREDS / (name + ".enc.yaml")
+        found = metadata(file)[1] if file.exists() else {}
+        keys.update(found)
+        print(name, "recipient" if own in found else "unavailable")
+    require({own, receiver, recovery, *peer} <= keys.keys(), "public-key-missing")
+    recipients = [keys[receiver], keys[recovery]]
+    if host == "chichibu":
+        recipients = (CONF.parent / "recipients").read_text().split()
+        require(own == receiver and len(peer) == 1, "legacy-reader")
+        print("legacy-local", keys[own] in recipients, "legacy-peer", keys[peer[0]] in recipients)
+    require(len(set(recipients)) >= 2 and all(re.fullmatch(PUBLIC_KEY, k)
+                                               for k in recipients), "recipients")
+    CONF.mkdir(mode=0o700, parents=True)
+    (CONF / ".sops.yaml").write_text(
+        "creation_rules:\n  - path_regex: '^(writer|receiver)\\.enc\\.yaml$'\n    age: " + keys[own] + "\n")
+    (CONF / "profile.json").write_text(json.dumps(
+        dict(host=host, base=base, own=own, recipients=" ".join(recipients))))
+    print("profile=ok")
+
+
+def grant(mode):
+    require(mode in ("existing", "owner"), "binding")
+    return CREDS / "r2.enc.yaml" if mode == "existing" else CONF / "writer.enc.yaml"
+
+
+def protected(profile, files, command):
+    # Keep each consumer a single quoted argument even when files are nested.
+    for file in reversed(files):
+        fields, keys = metadata(file)
+        require(profile["own"] in keys, "recipient")
+        if file.parent == CONF:
+            require(len(keys) == 1, "local-recipients")
+            expected = {IDENTITY} if file == READER else {"RCLONE_CONFIG_R2_" + k for k in R2_KEYS}
+            require(fields == expected, "local-fields")
+        command = ["sops", "exec-env", str(file), shlex.join(command)]
+    clean = dict(HOME=str(HOME), PATH=PATH, SOPS_AGE_KEY_FILE=str(HOME / ".config/sops/age/keys.txt"))
+    rc = sp.run(command, env=clean, stderr=sp.DEVNULL).returncode
+    require(rc == 0, f"operation-exit={rc}")
+
+
+def rclone_env(profile, mode):
+    if mode == "existing":
+        require(os.environ["PAPERS_R2_BUCKET"] == profile["base"].split("/")[0][3:], "bucket")
+    prefix = "PAPERS_R2_" if mode == "existing" else "RCLONE_CONFIG_R2_"
+    require(all(os.environ.get(prefix + k) for k in R2_KEYS), "grant-empty")
+    require(re.fullmatch(r"https://[A-Za-z0-9.-]+/?", os.environ[prefix + "ENDPOINT"]), "endpoint")
+    env = dict(HOME=str(HOME), PATH=PATH, RCLONE_CONFIG="/dev/null", RCLONE_CONFIG_R2_TYPE="s3",
+               RCLONE_CONFIG_R2_PROVIDER="Cloudflare", RCLONE_CONFIG_R2_REGION="auto",
+               RCLONE_CONFIG_R2_NO_CHECK_BUCKET="true")
+    env.update({"RCLONE_CONFIG_R2_" + k: os.environ[prefix + k] for k in R2_KEYS})
+    return env
+
+
+def identity():
+    path = Path(os.environ[IDENTITY])
+    st = path.lstat()
+    require(path.is_absolute() and stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid()
+            and stat.S_IMODE(st.st_mode) in (0o400, 0o600), "identity-unsafe")
+    return path
+
+
+def reader_check(profile):
+    own = metadata(READER)[1][profile["own"]]
+    groups = [[own]]
+    if profile["host"] == "chichibu":
+        groups.append(profile["recipients"].split())
+    for group in groups:
+        with tempfile.TemporaryDirectory() as tmp, identity().open("rb") as key:
+            cipher = Path(tmp) / "canary.age"
+            args = [arg for recipient in group for arg in ("-r", recipient)]
+            nonce = os.urandom(32)
+            sp.run(["age", *args, "-o", cipher], input=nonce, check=True, capture_output=True, env={"PATH": PATH})
+            result = sp.run(["age", "-d", "-i", "-", cipher], stdin=key, check=True,
+                            capture_output=True, env={"PATH": PATH})
+            require(result.stdout == nonce, "recipient-check")
+    print("reader=ok")
+
+
+def backup(profile, env, source):
+    host = profile["host"]
+    require(source in (*SOURCES, "all"), "source")
+    env.update(HARNESS_JSONL_BACKUP_HOST=host, HARNESS_JSONL_BACKUP_DEST=profile["base"],
+               HARNESS_JSONL_BACKUP_LEGACY=str(int(host == "chichibu")),
+               HARNESS_JSONL_BACKUP_RECIPIENT=profile["recipients"])
+    print(f"{host} started={int(time.time())}", flush=True)
+    for name in SOURCES if source == "all" else [source]:
+        root = HOME / SOURCES[name]
+        if host == "taketsuru" and name in ("grok", "kimi", "agy") and not root.exists():
+            print(name, "absent")
+            continue
+        require(root.is_dir() and not root.is_symlink(), "source-root")
+        cmd = [HERE.parents[1] / "agent-session-backup", name]
+        if host == "chichibu":
+            # The installed wrapper may still point to the pre-#523 script.
+            cmd = ["/usr/bin/flock", "-n", f"/tmp/agent-session-backup-{name}.lock", *cmd]
+        result = sp.run(cmd, env=env, capture_output=True)
+        summary = re.fullmatch(rb"[\dTZ:-]+ backup: total=(\d+) uploaded=(\d+) skipped=(\d+) failed=0 "
+                               rb"bytes=\d+ unmatched=\d+ excluded=\d+ symlinks=\d+\n", result.stdout)
+        require(result.returncode == 0 and summary, name + "-backup")
+        total, uploaded, skipped = map(int, summary.groups())
+        require(total == uploaded + skipped and total > 0, name + "-empty")
+        print(name, summary[0].decode().strip(), flush=True)
+    if source == "all" and not (CONF / "manual-ok").exists():
+        (CONF / "manual-ok").touch(exist_ok=False)
+
+
+def read_object(env, *args):
+    return sp.run(["rclone", *args], env=env, check=True, stdout=sp.PIPE, stderr=sp.DEVNULL).stdout
+
+
+def decrypt_check(env, remote, expected_size):
+    with tempfile.TemporaryDirectory() as tmp, identity().open("rb") as key, tempfile.TemporaryFile() as plain:
+        cipher = Path(tmp) / "object.age"
+        with cipher.open("xb") as out:
+            sp.run(["rclone", "cat", remote], stdout=out, stderr=sp.DEVNULL, env=env, check=True)
+        require(cipher.stat().st_size == expected_size, "size")
+        args = ["age", "-d", "-i", "-", str(cipher)]
+        sp.run(args, stdin=key, stdout=plain, stderr=sp.DEVNULL, check=True, env={"PATH": PATH})
+        require(plain.tell() > 0, "empty-restore")
+        # Damage only the throwaway local copy. The receiver must reject it.
+        with cipher.open("r+b") as out:
+            out.truncate(expected_size - 1)
+        key.seek(0)
+        bad = sp.run(args, stdin=key, stdout=sp.DEVNULL, stderr=sp.DEVNULL, env={"PATH": PATH})
+        require(bad.returncode != 0, "truncation-accepted")
+
+
+def verify(profile, env, sender, since, *sources):
+    require(sender != profile["host"] and re.fullmatch(r"[a-z0-9-]+", sender), "independent-receiver")
+    require(not sources or set(sources) <= SOURCES.keys(), "source")
+    root = profile["base"] + ("" if sender == "chichibu" else "/" + sender)
+    for source in sources or SOURCES:
+        prefix = f"{root}/{source}"
+        report = json.loads(read_object(env, "cat", prefix + "/_manifest.json"))
+        require(report["updated_epoch"] >= int(since) and report["failed"] == 0
+                and report["total_files"] == report["uploaded_this_run"] + report["skipped"] > 0, "manifest")
+        rows = json.loads(read_object(env, "lsjson", "--recursive", "--files-only", "--hash", prefix))
+        files = {r["Path"]: r["Size"] for r in rows if r["Path"].endswith(".age")}
+        require(len(files) >= report["total_files"], "short-list")
+        paths = [p for p in files if not p.startswith("_history/") and files[p] > 0]
+        if source == "claude":
+            paths = [p for p in paths if re.fullmatch(r"[^/]+/[^/]+\.jsonl\.age", p)]
+            require("_history/history.jsonl.age" in files, "history")
+        require(paths, "empty-prefix")
+        # The smallest encrypted file can be an empty log.
+        path = min((p for p in paths if files[p] >= 1024), key=files.get, default=max(paths, key=files.get))
+        require(all(p not in ("", ".", "..") for p in path.split("/")), "object-path")
+        decrypt_check(env, prefix + "/" + path, files[path])
+        print(sender, source, "listed", len(files), "restore=ok truncated=rejected", flush=True)
+
+
+def oracle(profile, env, mode, project):
+    root = HOME / ".local/share/agent-session-backup/oracle"
+    require(re.fullmatch(r"-[A-Za-z0-9_-]+", project), "reader-target")
+    latest = (HOME / ".local/log/agent-session-backup-claude.log").read_text().splitlines()[-1]
+    require(" backup: total=" in latest and " failed=0 " in latest, "last-backup")
+    prefix = profile["base"] + "/claude"
+    for folder, suffix in [(project, ".jsonl.age"), ("_history", "history.jsonl.age")]:
+        directory = prefix + "/" + folder
+        rows = json.loads(read_object(env, "lsjson", "--files-only", directory))
+        file = min((r for r in rows if r["Name"].endswith(suffix) and r["Size"] >= 1024),
+                   key=lambda r: r["Size"])
+        require("/" not in file["Name"], "reader-path")
+        decrypt_check(env, directory + "/" + file["Name"], file["Size"])
+    with tempfile.TemporaryDirectory() as cache:
+        env.update(CAPACITY_HISTORY_CACHE_HOME=cache, CAPACITY_R2_SOPS_FILE=str(grant(mode)),
+                   CAPACITY_R2_AGE_IDENTITY=str(identity()), SOPS_AGE_KEY_FILE=os.environ["SOPS_AGE_KEY_FILE"],
+                   PATH=f"{HOME}/projects/capacity-oracle-mcp/.venv/bin:{PATH}")
+        sp.run([root / "scripts/import_r2_history.sh", "180", "--source", "encrypted"],
+               env=env, check=True, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+    print("project=ok history=ok encrypted-import=ok")
+
+
+def main(action, *args):
+    os.umask(0o077)
+    os.environ["PATH"] = PATH
+    if action == "configure":
+        return configure(*args)
+    profile = json.loads((CONF / "profile.json").read_text())
+    if action == "bind":
+        mode, = args
+        protected(profile, [grant(mode)], [str(HERE / "run.py"), "_bind", mode])
+        with (CONF / "binding").open("x") as out:
+            out.write(mode)
+        print("binding=ok")
+        return
+    if action == "_bind":
+        rclone_env(profile, args[0])
+        return
+    if action == "reader":
+        return protected(profile, [READER], [str(HERE / "run.py"), "_reader"])
+    if action == "_reader":
+        return reader_check(profile)
+    mode = (CONF / "binding").read_text()
+    if action in ("backup", "verify", "transfer", "dated", "oracle"):
+        files = [grant(mode)]
+        if action in ("verify", "oracle"):
+            files.append(READER)
+        return protected(profile, files, [str(HERE / "run.py"), "_" + action, *args])
+    if action.startswith("_"):
+        env = rclone_env(profile, mode)
+        if action == "_backup":
+            return backup(profile, env, *args)
+        if action == "_verify":
+            return verify(profile, env, *args)
+        if action == "_oracle":
+            return oracle(profile, env, mode, *args)
+        if action == "_transfer":
+            require(args[:-1] in (("cat",), ("lsjson", "--recursive", "--files-only", "--hash"))
+                    and args[-1].startswith(profile["base"] + "/")
+                    and all(p not in ("", ".", "..") for p in args[-1].split("/")), "read")
+            os.execvpe("rclone", ["rclone", *args], env)
+        if action == "_dated":
+            day, = args
+            require(re.fullmatch(r"\d{4}-\d{2}-\d{2}", day), "day")
+            path = profile["base"].split("/")[0] + "/claude-sessions/_encrypted-history/" + day
+            rows = json.loads(read_object(env, "lsjson", "--files-only", path))
+            require(any(r["Path"] == "history.jsonl.gz.enc" and r["Size"] > 0 for r in rows), "dated")
+            lines = (HOME / ".local/log/claude_session_backup.log").read_text().splitlines()
+            start = max(i for i, line in enumerate(lines) if line.startswith("[" + day)
+                        and line.endswith("Claude prompt history R2 backup start"))
+            require(f"encrypted prompt history: {path}/history.jsonl.gz.enc" in lines[start + 1:]
+                    and lines[-1].endswith("Claude prompt history R2 backup complete"), "dated-run")
+            print("dated-object=present")
+            return
+    require(profile["host"] == "chichibu" and not args, "coordinator")
+    files = [CREDS / "hippocampus.enc.yaml"]
+    if action in ("smoke", "full"):
+        files.append(CREDS / "llm.enc.yaml")
+    if action in ("gate", "smoke", "full", "cron"):
+        if action == "cron":
+            for file in (*files, CREDS / "llm.enc.yaml"):
+                metadata(file)
+            files = []
+        files.append(READER)
+    require(action in ("seed", "gate", "snapshot", "counts", "smoke", "full", "cron"), "action")
+    protected(profile, files, [str(HIPPO / ".venv/bin/python3"), str(HERE / "database.py"), action])
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except Exception as error:
+        sys.exit("STOP " + type(error).__name__)

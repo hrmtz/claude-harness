@@ -1,0 +1,4 @@
+#!/bin/bash
+# The fetcher's PATH points here so other cron jobs never inherit the bucket grant.
+set -eu
+exec "$(dirname "$0")/../run.py" transfer "$@"
