@@ -95,13 +95,15 @@ hh_gated() {
 }
 # Ask only where the host is known to prompt on ask (Claude Code); deny
 # everywhere else, including an unknown host (Codex and Kimi run the tool on ask,
-# #693). Grok reads a top-level decision. Live Claude Code and Codex hooks carry
-# no chassis stamp, so without one the buffered payload, when there is one ($2,
-# an fd), tells them apart: Codex and Kimi payloads carry turn_id / client_type.
+# #693). Grok reads a top-level decision; it is known only by its stamp, since
+# the GROK_* variables reach every process a Grok shell starts. Live Claude Code
+# and Codex hooks carry no chassis stamp, so without one the buffered payload,
+# when there is one ($2, an fd), tells them apart: Codex and Kimi payloads carry
+# turn_id / client_type.
 hh_decide() {
   local decision=deny chassis="${HARNESS_CHASSIS:-}"
   local reason="Harness could not $1, so no guard checked this tool input (#651)."
-  if [[ "$chassis" == grok || ( -z "$chassis" && -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" ) ]]; then
+  if [[ "$chassis" == grok ]]; then
     printf '{"decision":"deny","reason":"%s"}\n' "$reason"
     exit 0
   fi

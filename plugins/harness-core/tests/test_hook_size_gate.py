@@ -230,7 +230,10 @@ def tool_dir(tmp_path, *, python=None) -> str:
 # Without a payload the host is unknown unless stamped: deny, except a Claude stamp.
 FAILURE_HOSTS = (({}, "deny"), ({"PLUGIN_ROOT": "/p"}, "deny"), ({"HARNESS_CHASSIS": "codex"}, "deny"),
                  ({"HARNESS_CHASSIS": "kimi"}, "deny"), ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/p"}, "ask"),
-                 ({"HARNESS_CHASSIS": "grok"}, "deny"), ({"GROK_SESSION_ID": "g"}, "deny"))
+                 ({"HARNESS_CHASSIS": "grok"}, "deny"),
+                 # inherited Grok variables in a Claude Code or Codex process: their own form
+                 ({"GROK_SESSION_ID": "g", "GROK_HOOK_EVENT": "PreToolUse"}, "deny"),
+                 ({"GROK_SESSION_ID": "g", "PLUGIN_ROOT": "/p"}, "deny"))
 
 
 def explicit(out, want):
@@ -257,10 +260,11 @@ def test_without_python_a_large_input_is_decided(env, tmp_path):
     big = pre("Bash", {"command": "echo " + "a" * 70_000})
     path = tool_dir(tmp_path)
     for host, want in FAILURE_HOSTS:
-        if not host:
+        if not host or set(host) == {"GROK_SESSION_ID", "GROK_HOOK_EVENT"}:
             want = "ask"  # the buffered payload is Claude Code's
         code, out, _ = dispatch(dict(env, PATH=path), big, host=host)
         assert code == 0 and "measure a large input" in explicit(out, want), host
+        assert ("hookSpecificOutput" in out) == (host.get("HARNESS_CHASSIS") != "grok"), host
     # Unstamped payloads without PLUGIN_ROOT: Codex and Kimi carry their own keys.
     for extra, want in (({"turn_id": "t"}, "deny"), ({"client_type": "kimi_code_cli"}, "deny"), ({}, "ask")):
         code, out, _ = dispatch(dict(env, PATH=path), dict(big, **extra))
