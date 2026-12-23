@@ -89,6 +89,36 @@ expect_status 1 backup
 mv "$HOME/.local/bin/grep" "$TMP/failed-grep"
 echo "backup_jsonl config and incremental paths: PASS"
 
+(
+  export HARNESS_JSONL_BACKUP_SRC="$TMP/walk" HARNESS_JSONL_BACKUP_STATE="$TMP/walk-state"
+  export HARNESS_JSONL_BACKUP_LOG="$TMP/walk.log" HARNESS_JSONL_BACKUP_DEST="$STORE/walk"
+  fixture "$TMP/walk/readable.jsonl"
+  mkdir "$TMP/walk/locked" "$TMP/walk/gone"
+  chmod 000 "$TMP/walk/locked"
+  # Remove the second search root while find is visiting the first, without a timing race.
+  cat >"$HOME/.local/bin/find" <<'SH'
+#!/bin/bash
+root=$1
+shift
+exec /usr/bin/find "$root" "$root/gone" -path "$root" -exec rmdir "$root/gone" \; -o "$@"
+SH
+  chmod +x "$HOME/.local/bin/find"
+  expect_status 1 backup
+  mv "$HOME/.local/bin/find" "$TMP/walk-find"
+  if [[ ! -r $TMP/walk/locked ]]; then
+    grep -qF '/locked' "$TMP/walk.log" || fail "unreadable directory not logged"
+  fi
+  chmod 700 "$TMP/walk/locked"
+  grep -qF '/gone' "$TMP/walk.log" || fail "vanished directory not logged"
+  grep -qF 'uploaded=1 skipped=0 failed=1' "$TMP/walk.log" || fail "partial run summary"
+  [ -f "$STORE/walk/readable.jsonl.age" ] || fail "readable file lost on find error"
+  grep -qF '"failed":1' "$STORE/walk/_manifest.json" || fail "missing partial run counts"
+  # The cron template appends both streams to the same log.
+  backup >>"$TMP/walk.log" 2>&1
+  [ "$(grep -c 'uploaded=0 skipped=1 failed=0' "$TMP/walk.log")" -eq 1 ] || fail "expected one retry summary"
+)
+echo "backup_jsonl partial directory walk: PASS"
+
 unset HARNESS_JSONL_BACKUP_STATE
 expect_status 2 backup
 unset HARNESS_JSONL_BACKUP_SRC
@@ -101,6 +131,7 @@ HARNESS_JSONL_BACKUP_DEST= expect_status 2 "$wrapper" grok
 HARNESS_JSONL_BACKUP_RECIPIENT= expect_status 2 "$wrapper" grok
 HARNESS_JSONL_BACKUP_HOST=../bad expect_status 2 "$wrapper" grok
 HARNESS_JSONL_BACKUP_LEGACY=1 expect_status 2 "$wrapper" grok
+grep -qF 'HARNESS_JSONL_BACKUP_HOST=chichibu' "$TMP/err" || fail "missing legacy host hint"
 
 check_source() {
   local name=$1 root=$2 unmatched=$3 excluded=$4 rel
@@ -129,6 +160,8 @@ agy="$HOME/.gemini/antigravity-cli"
 fixture "$claude/other.txt"
 ln -s "$claude/other.txt" "$claude/link.jsonl"
 check_source claude "$claude" 1 0 "${paths[0]}" "${paths[1]}" _history/history.jsonl
+grep -qF 'symlinks=1' "$TMP/out" || fail "uncounted symlink"
+grep -qF '"symlinks":1' "$STORE/host-a/claude/_manifest.json" || fail "missing symlink count"
 check_source codex "$HOME/.codex/sessions" 0 0 "${paths[2]}" _history/history.jsonl _history/session_index.jsonl
 gdir=${paths[3]%/*}
 fixture "$grok/$gdir/summary.json.lock"
@@ -138,8 +171,9 @@ check_source kimi "$kimi" 1 0 "sessions/project/$uuid/state.json" \
   "sessions/project/$uuid/wires/0/wire.jsonl" session_index.jsonl
 mkdir -p "$agy"
 touch "$agy/antigravity-oauth-token-unified" "$agy/antigravity-oauth-token-unified-session"
+for rel in builtin/pkg/index.js cache/marketplace.json updater/version; do fixture "$agy/$rel"; done
 db="conversations/$uuid.db"
-check_source agy "$agy" 0 2 "brain/$uuid/steps.jsonl" settings.json "implicit/$uuid.pb" "$db"
+check_source agy "$agy" 3 2 "brain/$uuid/steps.jsonl" settings.json log/agy.log "implicit/$uuid.pb" "$db"
 check_run 3 3 "$wrapper" claude --full
 HARNESS_JSONL_BACKUP_HOST=host-b check_run 3 3 "$wrapper" claude
 [ -f "$STORE/host-b/claude/${paths[0]}.age" ] || fail "second host prefix"
@@ -174,6 +208,15 @@ HARNESS_JSONL_BACKUP_HOST=host-b check_run 3 3 "$wrapper" claude
   [ -f "$STORE/claude/${paths[0]}.age" ] || fail "legacy prefix"
   [ -f "$TMP/old-state/manifest.tsv" ] || fail "legacy state override"
   check_run 1 0 "$wrapper" claude
+
+  # Old direct cron calls set neither STATE nor LEGACY.
+  unset HARNESS_JSONL_BACKUP_STATE HARNESS_JSONL_BACKUP_LEGACY
+  old="$HOME/.local/state/hippocampus_backup"
+  mkdir -p "$old"
+  cp "$HOME/.local/state/agent-session-backup/claude/manifest.tsv" "$old/manifest.tsv"
+  ln -s missing "$HOME/.claude/history.jsonl"
+  check_run 1 0 backup
+  grep -qF 'symlinks=1' "$TMP/out" || fail "uncounted history symlink"
 )
 touch -t 202601010002 "$claude/${paths[0]}"
 FAIL_COPY="$STORE/host-a/claude/${paths[0]}.age" expect_status 1 "$wrapper" claude

@@ -10,7 +10,7 @@ Use Bash 3.2 or later, Python 3 with SQLite backup support, age and rclone. The 
 - `HARNESS_JSONL_BACKUP_RECIPIENT` holds one or more public age recipients separated by spaces or newlines. Include a recovery recipient and keep its identity separately. Any one matching identity can decrypt the files.
 - `HARNESS_JSONL_BACKUP_HOST` defaults to `hostname -s`. Use a unique, stable name for each sender.
 
-The wrapper reads no secret files. The [cron template](../scripts/hippocampus_backup.crontab) uses `sops exec-env` with a flat scalar mapping for these values and the rclone environment. Use a separate configuration for each host.
+The wrapper reads no secret files. The [cron template](../scripts/hippocampus_backup.crontab) uses `sops exec-env` with a flat scalar mapping for these values and the rclone environment. It appends the wrapper's stdout and stderr to each source's log. Use a separate configuration for each host.
 
 ```bash
 scripts/agent-session-backup claude
@@ -23,7 +23,7 @@ scripts/agent-session-backup grok --full
 | `codex` | `.codex/sessions` | All `*.jsonl`, plus `.codex/history.jsonl` and `.codex/session_index.jsonl` |
 | `grok` | `.grok/sessions` | All regular files, including chat history, summaries and the search DB |
 | `kimi` | `.kimi-code` | `sessions/*` recursively, including state and wires, plus `session_index.jsonl` |
-| `agy` | `.gemini/antigravity-cli` | All regular files, including brain logs, JSON, protobufs and databases |
+| `agy` | `.gemini/antigravity-cli` | Conversations, settings, logs and other regular files except the rebuildable top-level `builtin/`, `cache/` and `updater/` trees |
 
 The wrapper writes `<base>/<host>/<source>/<relative-path>.age`. Claude and Codex keep their existing session paths. If present, the sibling history and index files go under `_history/` in the source prefix. The scan never walks the rest of either CLI home.
 
@@ -31,10 +31,12 @@ The wrapper writes `<base>/<host>/<source>/<relative-path>.age`. Claude and Code
 
 ## Selection and incremental state
 
-The scan ignores symlinks and other non-regular files. The log and the unencrypted, counts-only `_manifest.json` distinguish unchanged files (`skipped`), regular files outside the selector (`unmatched`) and these filename exclusions (`excluded`).
+The scan counts symlinks without following them and skips other non-regular files. The log and the unencrypted, counts-only `_manifest.json` distinguish unchanged files (`skipped`), links (`symlinks`), regular files outside the selector (`unmatched`) and the following filename exclusions (`excluded`).
 
 - Known credential names include `antigravity-oauth-token-*`, `auth.json`, `oauth_creds.json`, `credentials`, `credentials.*`, `.credentials.*`, `.env`, `.env.*`, `.netrc`, `rclone.conf`, `*.key`, `*.pem`, `*.p12` and `*.sops.*`. Copying credentials to R2 widens exposure. Sign in again to reissue login tokens. Filename checks cannot remove secrets embedded in sessions.
 - `*.lock` files describe transient process state. SQLite `-wal`, `-shm` and `-journal` sidecars belong to the live database. Restore the snapshot alone.
+
+If `find` cannot complete the scan, the script logs its diagnostics and adds one to `failed`. It still processes the files listed, uploads the counts and exits 1. The next run skips files that were backed up successfully.
 
 For `.db`, `.sqlite` and `.sqlite3`, Python's SQLite online backup API opens the source read-only and copies committed pages, including WAL changes, into a private temporary directory. A snapshot failure leaves the file pending and returns a nonzero status. The script never falls back to uploading a raw live DB.
 
@@ -46,9 +48,9 @@ The three TSV columns are relative path, whole-second mtime and size in bytes. S
 
 The installed chichibu caller already supplies the final destination, source-specific state and log, and public recipients from `~/.config/agent-session-backup/recipients`. Its direct call continues to use the same TSV and object names without conversion.
 
-For the repository wrapper on `chichibu`, explicitly set `HARNESS_JSONL_BACKUP_LEGACY=1` and supply the same base and public recipients through the environment. This preserves `<base>/<source>` and `~/.local/state/agent-session-backup/<source>/manifest.tsv`. Keep unrelated historical archives outside the destination base.
+For the repository wrapper on `chichibu`, set both `HARNESS_JSONL_BACKUP_HOST=chichibu` and `HARNESS_JSONL_BACKUP_LEGACY=1`. This works even when `hostname -s` returns a different name. Supply the same base and public recipients to preserve `<base>/<source>` and `~/.local/state/agent-session-backup/<source>/manifest.tsv`. Keep unrelated historical archives outside the destination base.
 
-`bash scripts/backup_jsonl_to_r2.sh [--full]` still treats `HARNESS_JSONL_BACKUP_DEST` as the **final** destination. It defaults to Claude and `*.jsonl`. For a custom `HARNESS_JSONL_BACKUP_SRC`, set a dedicated `HARNESS_JSONL_BACKUP_STATE`. The direct Claude command accepts `HARNESS_JSONL_BACKUP_LEGACY=1` to reuse the original `~/.local/state/hippocampus_backup/manifest.tsv`. The optional `HARNESS_JSONL_BACKUP_GLOB` is a Bash extended glob over the full relative path. Quote `'*'` to select all regular files subject to the exclusions above.
+`bash scripts/backup_jsonl_to_r2.sh [--full]` still treats `HARNESS_JSONL_BACKUP_DEST` as the **final** destination. It defaults to Claude, `*.jsonl` and the original `~/.local/state/hippocampus_backup/manifest.tsv`. Only the wrapper uses `HARNESS_JSONL_BACKUP_LEGACY`. For a custom `HARNESS_JSONL_BACKUP_SRC`, set a dedicated `HARNESS_JSONL_BACKUP_STATE`. The optional `HARNESS_JSONL_BACKUP_GLOB` is a Bash extended glob over the full relative path. Quote `'*'` to select all regular files subject to the exclusions above.
 
 ## Recover on a separate host
 

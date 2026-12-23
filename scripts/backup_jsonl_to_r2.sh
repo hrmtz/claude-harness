@@ -29,10 +29,7 @@ if [[ -z $STATE ]]; then
     echo "error: set a separate HARNESS_JSONL_BACKUP_STATE for each custom source" >&2
     exit 2
   fi
-  STATE="$HOME/.local/state/hippocampus_backup/claude"
-  if [[ ${HARNESS_JSONL_BACKUP_LEGACY:-0} == 1 ]]; then
-    STATE="$HOME/.local/state/hippocampus_backup"
-  fi
+  STATE="$HOME/.local/state/hippocampus_backup"
 fi
 MANIFEST="$STATE/manifest.tsv"            # relpath \t mtime \t bytes
 read -r -a recipients <<<"${REC//$'\n'/ }"
@@ -46,10 +43,15 @@ FULL=0; [ "${1:-}" = "--full" ] && FULL=1
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-session-backup.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
-find "$SRC" -type f -print0 >"$TMP/files"
+total=0; uploaded=0; skipped=0; failed=0; bytes=0
+jsonl=0; unmatched=0; excluded=0; symlinks=0
+# Keep the readable part of an incomplete walk and report failure after the uploads.
+find "$SRC" \( -type f -o -type l \) -print0 >"$TMP/files" 2>>"$LOG" || failed=1
 # Include only known siblings. Walking entire CLI homes would collect unrelated files.
 add_history() {
-  if [[ -f $1 && ! -L $1 ]]; then
+  if [[ -L $1 ]]; then
+    symlinks=$((symlinks+1))
+  elif [[ -f $1 ]]; then
     if [[ -e $SRC/_history/${1##*/} ]]; then
       echo "error: session path conflicts with reserved _history path" >&2
       exit 1
@@ -63,9 +65,8 @@ case "$SRC" in
     add_history "$HOME/.codex/history.jsonl"
     add_history "$HOME/.codex/session_index.jsonl" ;;
 esac
-total=0; uploaded=0; skipped=0; failed=0; bytes=0
-jsonl=0; unmatched=0; excluded=0
 while IFS= read -r -d '' f <&3; do
+  if [[ -L $f ]]; then symlinks=$((symlinks+1)); continue; fi
   rel=${f#"$SRC"/}
   if [[ $rel == "$f" ]]; then rel="_history/${f##*/}"; fi
   if [[ $rel != $GLOB ]]; then unmatched=$((unmatched+1)); continue; fi
@@ -141,9 +142,14 @@ done 3< "$TMP/files"
 
 # manifest.json artifact (canonical_artifact_preservation): counts only, no secrets
 NOW=$(date +%s)
-printf '{"updated_epoch":%s,"total_jsonl":%s,"total_files":%s,"uploaded_this_run":%s,"skipped":%s,"failed":%s,"unmatched":%s,"excluded":%s,"recipients":%s}\n' \
-  "$NOW" "$jsonl" "$total" "$uploaded" "$skipped" "$failed" "$unmatched" "$excluded" "${#recipients[@]}" > "$TMP/_manifest.json"
-echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) backup: total=$total uploaded=$uploaded skipped=$skipped failed=$failed bytes=$bytes unmatched=$unmatched excluded=$excluded" | tee -a "$LOG"
+printf '{"updated_epoch":%s,"total_jsonl":%s,"total_files":%s,"uploaded_this_run":%s,"skipped":%s,"failed":%s,"unmatched":%s,"excluded":%s,"symlinks":%s,"recipients":%s}\n' \
+  "$NOW" "$jsonl" "$total" "$uploaded" "$skipped" "$failed" "$unmatched" "$excluded" "$symlinks" "${#recipients[@]}" > "$TMP/_manifest.json"
+summary="$(date -u +%Y-%m-%dT%H:%M:%SZ) backup: total=$total uploaded=$uploaded skipped=$skipped failed=$failed bytes=$bytes unmatched=$unmatched excluded=$excluded symlinks=$symlinks"
+echo "$summary" >>"$LOG"
+# Cron may already append stdout to this log. Bash -ef disagrees on macOS /dev/fd.
+if ! python3 -I -c 'import os, sys; sys.exit(not os.path.samefile(1, sys.argv[1]))' "$LOG"; then
+  echo "$summary"
+fi
 h_timeout 30 rclone copyto "$TMP/_manifest.json" "$DEST/_manifest.json" 2>>"$LOG" || {
   echo "error: failed to upload backup counts" >&2
   exit 1
