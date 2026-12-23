@@ -1440,3 +1440,37 @@ def test_session_start_a_long_unfinished_row_is_reported_once_and_skipped(sessio
     with long.open("a") as writer:
         writer.write("more")  # it changed: one more sweep and one more notice
     assert named in start(session, current).get("systemMessage", "")
+
+
+def long_row_file(folder):
+    path = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    path.write_text(lines(notification(TEXT)) + '{"type": "user", "message": "' + "y" * (70 << 10))
+    register(path, "dead")
+    return path
+
+
+def test_session_start_a_long_row_after_a_detector_failure_is_retried(session, tmp_path):
+    # A failed detector leaves the cursor short of the long row: that is not "only the
+    # unfinished row is left", so the next start sweeps the file again and redacts it.
+    hooks = tmp_path / "hooks"
+    (hooks / "credential_value_scrub.sh").rename(hooks / "value_real.sh")
+    (hooks / "credential_value_scrub.sh").write_text(
+        'if [ ! -e "$HOME/failed-once" ]; then : > "$HOME/failed-once"; exit 1; fi\n'
+        'exec bash "$(dirname "$0")/value_real.sh" "$@"\n')
+    folder = project(tmp_path)
+    long = long_row_file(folder)
+    current = transcript(folder, [], 2)
+    first = start(session, current)["systemMessage"]
+    assert "scan failed" in first and "unfinished last row" not in first  # cursor left behind
+    second = start(session, current)["systemMessage"]
+    assert VALUE not in long.read_text() and "unfinished last row" in second
+
+
+def test_session_start_a_late_record_outranks_a_long_unfinished_row(session, tmp_path):
+    folder = project(tmp_path)
+    long = long_row_file(folder)
+    current = transcript(folder, [], 2)
+    assert "unfinished last row" in start(session, current)["systemMessage"]
+    digest = hashlib.sha256(os.fsencode(str(long))).hexdigest()
+    (tmp_path / STATE / "notifications" / f"{digest}.late").write_text("? run\n")  # never reported back
+    assert "stopped early" in start(session, current).get("systemMessage", "")

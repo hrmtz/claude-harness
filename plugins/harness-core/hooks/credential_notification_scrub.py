@@ -368,20 +368,56 @@ def partial_tail(path, info):
         os.close(fd)
 
 
-def noted(path, info, kind):
-    """True when this file state was already reported for `kind`."""
-    try:
-        return state_file(path, kind).read_text() == f"{info.st_dev}:{info.st_ino}:{info.st_size}"
-    except OSError:
+def owes_only_last_row(path, info, start):
+    """True when `start` begins the unterminated last row and the sweep owes nothing
+    before it: no late record, and the cursor and tail marker are both there."""
+    if state_file(path, ".late").exists() or info.st_size - unswept_bytes(path, info) < start:
         return False
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if start and os.pread(fd, 1, start - 1) != b"\n":
+            return False
+        offset = start
+        while offset < info.st_size:  # the sweep has just read this row too
+            chunk = os.pread(fd, min(1 << 20, info.st_size - offset), offset)
+            if not chunk or b"\n" in chunk:
+                return False
+            offset += len(chunk)
+        return True
+    finally:
+        os.close(fd)
+
+
+def note_long_row(path, info, start):
+    try:
+        state_file(path, ".long").write_text(f"{info.st_dev}:{info.st_ino}:{info.st_size} {start}")
+    except OSError:
+        pass  # swept again next time
+
+
+def long_row_start(path, info):
+    """The start of a long unfinished last row a clean sweep verified in this file
+    state, or None."""
+    if state_file(path, ".late").exists():
+        return None
+    try:
+        mark, _, start = state_file(path, ".long").read_text().partition(" ")
+    except OSError:
+        return None
+    return int(start) if mark == f"{info.st_dev}:{info.st_ino}:{info.st_size}" and start.isdigit() else None
 
 
 def note_once(path, info, kind):
     """True once per file state, so a notice is not repeated at every start (#583)."""
-    if noted(path, info, kind):
-        return False
+    record = state_file(path, kind)
+    mark = f"{info.st_dev}:{info.st_ino}:{info.st_size}"
     try:
-        state_file(path, kind).write_text(f"{info.st_dev}:{info.st_ino}:{info.st_size}")
+        if record.read_text() == mark:
+            return False
+    except OSError:
+        pass
+    try:
+        record.write_text(mark)
     except OSError:
         pass  # reported again next time
     return True
@@ -437,8 +473,9 @@ def earlier_transcripts(current):
                 once(entry, info, "unreadable")  # and leave the slot to readable files
                 continue
             if tail == LONG_ROW:
-                if noted(entry.path, info, ".partial"):
-                    continue  # swept once in this state and reported; wait for a change
+                start = long_row_start(entry.path, info)
+                if start is not None and info.st_size - pending >= start:
+                    continue  # only that row is owed, already reported: wait for a change
             elif tail is not None and info.st_size - pending >= tail:
                 # Only a row the stopped session never finished is left: say so once
                 # instead of taking a place on every start.
@@ -517,9 +554,13 @@ def sweep_earlier(current):
                     report[kind].append(Path(path).name)  # on this start, not the next
             info = os.stat(path, follow_symlinks=False)
             tail, cursor = partial_tail(path, info), cursor_offset(path, info)
-            # A long unfinished row: its start is unknown, so a cursor left short of
-            # the end after the sweep means only that row is left.
-            stuck = cursor < info.st_size if tail == LONG_ROW else tail is not None and cursor >= tail
+            if tail == LONG_ROW:
+                # Its start is unknown: a clean sweep leaves the cursor there.
+                stuck = not skip.get("kind") and owes_only_last_row(path, info, cursor)
+                if stuck:
+                    note_long_row(path, info, cursor)
+            else:
+                stuck = tail is not None and cursor >= tail
             if stuck and note_once(path, info, ".partial"):
                 report["partial"].append(Path(path).name)  # reported on this start, not the next
         except FileNotFoundError:
