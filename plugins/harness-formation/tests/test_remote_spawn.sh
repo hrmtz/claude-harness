@@ -6,6 +6,7 @@ trap 'echo "FAIL: test_remote_spawn line $LINENO" >&2' ERR
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=remote_fixture.sh
 source "$(dirname "$0")/remote_fixture.sh"
+codex_fixture
 
 # F1, F3, F8. Sample the process trees of both fixture servers and the receiver.
 touch "$a/fixed"
@@ -49,7 +50,7 @@ wait_file "$a/sampling"
 model='tier#1 $HOME $(false) * "quoted"'
 expect 0 env FORMATION_REMOTE_SPAWN_TIMEOUT_S=1 "$cli" spawn --host fixture --cli codex \
   --model "$model" --effort '=high' "$brief" primary
-[[ "$(<"$a/waits")" == $'1\n1' ]]
+[[ "$(<"$a/waits")" == $'1\n1\n1\n1' && "$(<"$a/calls")" == $'open\nlaunch\ngate\ndeliver' ]]
 check_active primary codex
 touch "$a/stop"
 wait "$sampler"
@@ -75,7 +76,9 @@ done < <(find "$a" "$b" -type f -print0)
 mapfile -d '' -t words <"$b/primary.args"
 [[ "${#words[@]}" == 7 && "${words[0]}" == --no-daemon && "${words[1]}" == --dangerously-bypass-approvals-and-sandbox &&
    "${words[2]}" == -m && "${words[3]}" == "$model" && "${words[4]}" == -c && "${words[5]}" == model_reasoning_effort==high ]]
-seed="${words[6]}"
+[[ "${words[6]}" == "$(python3 -IB "$bin/../lib/codex_gate.py" prompt "$sid")" ]]
+[[ "$(wc -l <"$b/primary.deliveries")" == 1 ]]
+seed="$(<"$b/primary.seed")"
 for part in "'primary'" "'lead'" fixture "$data/b/$sid.md" "$client report" "$client done" 'Exit 4' 'Exit 75' 'do not resend' "$client inbox" "$client ask" 'after each report' 'while waiting' \
     "$client inbox --follow" 'Pull bodies outside Monitor' "$client inbox --from <seq>"; do
   [[ "$seed" == *"$part"* ]] || fail 'seed missing required content'
@@ -83,7 +86,7 @@ done
 [[ "$seed" != *'inbox/ask/msg are not available'* ]]
 rm "$a/fixed"
 : >"$a/mode"
-echo '1 PASS Codex, Japanese briefing, T=1, noisy SSH, CLI arguments, no inherited lock or token'
+echo '1 PASS Codex probe 1/1, Japanese briefing 1/1, T=1, noisy SSH, CLI arguments, no inherited lock or token'
 
 # The client must fail locally even with a genuine token in the environment.
 base=(env -i HOME="$b" PATH="$b/bin" TMPDIR="$b/tmp" TMUX_TMPDIR="$b" SHELL=/bin/bash LANG=C.UTF-8
@@ -293,6 +296,9 @@ for payload in '' ab abcd 'a\0b'; do
   refused open_worker invalid "$(uuid)" "$payload"
   [[ ! -e "$data/w/invalid" ]]
 done
+open_frame legacy "$(uuid)" | sed 's/^cli=claude$/cli=codex/' | refused call_helper open
+[[ ! -e "$data/w/legacy" ]]
+echo '6a PASS legacy Codex open carrying work refused 1/1'
 sid="$(uuid)"
 touch "$b/noise"
 open_worker frame "$sid" >"$out" 2>"$err"
@@ -623,10 +629,13 @@ wait_file "$data/s/$sid/exited"
 close_worker slow-profile
 no_worker slow-profile "$sid"
 mv "$b/bin/codex" "$b/hidden"
-spawn 2 missing --cli codex
-grep -q reason=cli_exited "$err"
-latest missing | jq -e '.state == "closed"' >/dev/null
-no_worker missing "$(opened_id)"
+spawn 1 missing --cli codex
+grep -q 'launch unconfirmed' "$err"
+latest missing | jq -e '.state == "active"' >/dev/null
+sid="$(opened_id)"
+[[ ! -e "$data/b/$sid.md" && -e "$data/s/$sid/pane" ]]
+close_worker missing
+no_worker missing "$sid"
 mv "$b/hidden" "$b/bin/codex"
 start "$cli" spawn --host fixture "$brief" killed
 wait_file "$b/killed.args"
@@ -698,6 +707,185 @@ mapfile -d '' -t words <"$b/boundary.args"
 close_worker boundary
 echo '10b PASS 262144-byte briefing and default Claude permission mode'
 
+# #611. Never infer delivery from a return code. Inspect the receiving queue and the copy.
+gate_alerts() {
+  jq -se --arg sid "$sid" --arg id "$id" --arg pane "$pane" --argjson count "$1" --arg why "${2:-}" '
+    map(select(.session_id == $sid and .from == "formation-relay")) |
+    length == $count and all(.[];
+      .to == "lead" and (.body | contains("[APPROVAL] worker=" + $id + " pane=" + $pane) and
+      contains("class=codex-hooks host=fixture") and contains("DENY") and contains("ALLOW") and
+      (contains("formation gate " + $id) or contains("Do not resend")) and
+      (test("PRIVATE-|brief.md|rollout-fixture|/b/") | not))) and
+    ($count == 0 or (last.body | contains($why)))' "$mailbox" >/dev/null
+}
+gate_state() {
+  sid="$(<"$data/w/$id")"
+  read -r _ pane <"$data/s/$sid/pane"
+  held="$FORMATION_HOME/formation/remote-codex-$sid"
+  latest "$id" | jq -e --arg sid "$sid" '.state == "active" and .session_id == $sid' >/dev/null
+  [[ "$(other_mux display-message -p -t "$pane" '#{pane_dead}')" == 0 ]]
+  mapfile -d '' -t words <"$b/$id.args"
+  [[ "${words[-1]}" == "$(python3 -IB "$bin/../lib/codex_gate.py" prompt "$sid")" ]]
+  if grep -qE 'Formation bootstrap|PRIVATE-|/b/[a-f0-9-]+\.md' "$data/s/$sid/run.sh"; then
+    fail 'work present in launch script'
+  fi
+}
+withheld() {
+  [[ ! -e "$data/b/$sid.md" && ! -e "$b/$id.seed" && ! -e "$b/$id.deliveries" &&
+     -f "$held" && ! -e "$held.sending" ]]
+  [[ "$(other_mux show-options -pqv -t "$pane" @formation_gate)" == "$sid" ]]
+  gate_alerts "$@"
+}
+delivered_once() {
+  wait_file "$b/$id.ack"
+  [[ "$(<"$b/$id.ack")" == 0 && "$(wc -l <"$b/$id.deliveries")" == 1 &&
+     "$(<"$b/$id.deliveries")" == "$(<"$data/s/$sid/thread")" ]]
+  cmp "$brief" "$data/b/$sid.md"
+  gate_alerts "$@"
+  expect 2 "$cli" gate "$id"
+  [[ ! -s "$a/calls" && "$(wc -l <"$b/$id.deliveries")" == 1 ]]
+  gate_alerts "$@"
+  close_worker "$id"
+  no_worker "$id" "$sid"
+  [[ ! -e "$held" && ! -e "$held.sending" ]]
+}
+for id in trusted-1 trusted-2 trusted-3; do
+  before="${EPOCHREALTIME/./}"
+  spawn 0 "$id" --cli codex
+  after="${EPOCHREALTIME/./}"
+  gate_state
+  delivered_once 0
+  echo "Codex $id spawn_ms=$(((after - before) / 1000))"
+done
+echo '12 PASS trusted 3/3 delivered, 0/3 alerts, 0/3 replays'
+printf 'PRIVATE-BRIEF\n作業内容\n\n' >"$brief"
+
+# Shorten only the observation deadline in a private copy for absent evidence.
+mkdir -p "$b/fast/bin" "$b/fast/lib"
+cp "$helper" "$b/fast/bin/"
+cp "$bin/../lib/remote_codex_gate.py" "$b/fast/lib/"
+sed 's/timeout=60, lookup=/timeout=2, lookup=/' "$bin/../lib/codex_gate.py" >"$b/fast/lib/codex_gate.py"
+jq --arg helper "$b/fast/bin/formation-remote-pane.sh" '.fixture.helper = $helper' "$a/config" >"$hosts"
+for id in untrusted disabled broken-allow duplicate wrong-turn missing-result stale incomplete; do
+  case "$id" in
+    untrusted) reason=review-required ;;
+    disabled|missing-result) reason='DENY=fail ALLOW=pass' ;;
+    broken-allow) reason='DENY=pass ALLOW=fail' ;;
+    stale|incomplete) reason='timeout' ;;
+    *) reason='invalid evidence' ;;
+  esac
+  spawn 1 "$id" --cli codex
+  gate_state
+  withheld 1 "$reason"
+  [[ "$(<"$a/calls")" == $'open\nlaunch\ngate' ]]
+  close_worker "$id"
+  no_worker "$id" "$sid"
+done
+cp "$a/config" "$hosts"
+echo '13 PASS untrusted, disabled, ALLOW, duplicate, wrong turn, missing, stale and timeout held 8/8, alerts 8/8, copies and deliveries 0/8'
+
+id=review
+spawn 1 "$id" --cli codex
+gate_state
+withheld 1 review-required
+foreign="$(tmux new-window -dP -F '#{pane_id}' 'sleep 600')"
+tmux set-option -p -t "$foreign" @formation_identity_locked other
+parent="$foreign" expect 2 "$cli" gate "$id"
+[[ ! -s "$a/calls" ]]
+tmux kill-pane -t "$foreign"
+withheld 1 review-required
+touch "$b/reviewed"
+wait_file "$b/cleared"
+jq '.fixture.ssh="different"' "$a/config" >"$hosts"
+expect 1 "$cli" gate "$id"
+[[ ! -s "$a/calls" ]]
+withheld 2 'changed binding'
+cp "$a/config" "$hosts"
+other_mux set-option -p -t "$pane" @formation_spawn_id "$(uuid)"
+expect 1 "$cli" gate "$id"
+withheld 3 changed-pane
+other_mux set-option -p -t "$pane" @formation_spawn_id "$sid"
+cp "$brief" "$a/original-brief"
+echo changed >>"$brief"
+expect 1 "$cli" gate "$id"
+withheld 4 'briefing changed'
+mv "$a/original-brief" "$brief"
+expect 0 "$cli" gate "$id"
+[[ "$(wc -l <"$b/$id.retries")" == 2 ]]
+attempts=("$data/s/$sid"/attempt-*)
+[[ "${#attempts[@]}" == 4 && -e "$data/s/$sid/attempt-$sid" ]]
+delivered_once 4
+echo '14 PASS review, parent, destination, pane and briefing 5/5, unique challenges 4/4, alerts 4/4, retry delivered 1/1'
+
+for id in drop-launch drop-gate double-gate wrong-host wrong-copy wrong-thread refuse-queue; do
+  echo "$id" >"$a/mode"
+  code=75 reason='gate unconfirmed'
+  case "$id" in
+    drop-launch) reason='launch unconfirmed' ;;
+    wrong-thread) code=1 reason='changed binding' ;;
+    refuse-queue) code=1 reason='preflight refused' ;;
+  esac
+  spawn "$code" "$id" --cli codex
+  gate_state
+  withheld 1 "$reason"
+  : >"$a/mode"
+  alerts=1
+  if [[ "$id" == refuse-queue ]]; then
+    expect 1 "$cli" gate "$id"
+    alerts=2
+    withheld "$alerts" 'preflight refused'
+  fi
+  rm -f "$b/refuse-queue"
+  expect 0 "$cli" gate "$id"
+  [[ "$(wc -l <"$b/$id.retries")" == 1 ]]
+  delivered_once "$alerts"
+done
+echo '15 PASS lost launch, lost or duplicate proof, other host, copy or thread and both preflight refusals held 8/8, alerts 8/8, fresh retries 7/7'
+
+for id in drop-deliver uncertain unbound-refusal; do
+  echo "$id" >"$a/mode"
+  spawn 75 "$id" --cli codex
+  gate_state
+  [[ ! -e "$held" && -f "$held.sending" ]]
+  : >"$a/mode"
+  delivered_once 1 'Do not resend'
+done
+echo '16 PASS lost receipt, ambiguous queue exit and unbound refusal 3/3, alerts 3/3, deliveries 3/3, replays 0/3'
+
+# Pause SSH after the gate has passed on host 2. A stale receipt must not be enough.
+for id in expired-proof moved-pane replaced-rollout interrupted-gate; do
+  rm -f "$a/paused" "$a/resume"
+  echo pause-gate >"$a/mode"
+  start "$cli" spawn --host fixture --cli codex "$brief" "$id"
+  wait_file "$a/paused"
+  gate_state
+  withheld 0
+  if (h_flock -x 205 0) 205<"$held"; then fail 'concurrent gate lock missing'; fi
+  # The server must remain available to other workers during the network wait.
+  (h_flock -x 202 0) 202>>"$lock"
+  case "$id" in
+    expired-proof)
+      read -r thread nonce _ <<<"$(<"$data/s/$sid/proof")"
+      printf '%s %s -1000\n' "$thread" "$nonce" >"$data/s/$sid/proof" ;;
+    moved-pane) other_mux set-option -p -t "$pane" @formation_host elsewhere ;;
+    replaced-rollout)
+      file="$b/profile/sessions/rollout-fixture-$(<"$data/s/$sid/thread").jsonl"
+      mv "$file" "$file.live"
+      cp "$file.live" "$file" ;;
+  esac
+  if [[ "$id" == interrupted-gate ]]; then
+    interrupt_spawn TERM
+    withheld 1 interrupted
+  else
+    touch "$a/resume"
+    finish 1
+    withheld 1 'changed binding'
+  fi
+  : >"$a/mode"
+  close_worker "$id"
+  no_worker "$id" "$sid"
+done
+echo '17 PASS stale proof, changed pane, foreign rollout and interrupted check held 4/4, alerts 4/4, copies and deliveries 0/4'
 grep -Fq 'spawn --host' "$bin/../skills/formation/SKILL.md"
 bash "$root/scripts/check_portable_idioms.sh"
 probe_root="$fixture/lint"

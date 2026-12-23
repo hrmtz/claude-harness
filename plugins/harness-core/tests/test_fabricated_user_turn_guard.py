@@ -328,6 +328,180 @@ def test_compound_commands_in_outward_only_quarantine(monkeypatch, tmp_path):
             assert not failures, failures
 
 
+def test_comments_cannot_quote_following_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    outward = [
+        "# don't skip this\ngit push\n# won't retry",
+        "echo hi # don't skip this\ngit push # won't retry",
+        "# it's a loop\nwhile :; do\n  git push\n  break\ndone\n# that's it",
+        'true;# "start\ngh api x\n# end"',
+        "x=$(echo hi # don't\ngit push\n# won't\n)",
+        "x=$(echo hi # don't\n)\ngit push\n# won't\n(echo done)",
+        "echo ok # note; git push",  # Preserve the original reading too.
+    ]
+    benign = [
+        "# don't skip this\ngit status\n# won't retry",
+        "echo hi # don't skip this\ngit status # won't retry",
+        "x=$(echo hi # don't\ngit status\n# won't\n)",
+        "x=$(echo $(printf ok)#suffix)\necho done",
+        'echo "# start\ngit push\n# end"',
+        "echo word#'start\ngit push\nend'",
+        "echo \\#'start\ngit push\nend'",
+        "echo word\\ #'start\ngit push\nend'",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", outward[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(outward):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in benign:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+        print(f"{tool} comments {len(outward)}/{len(outward)}, benign {len(benign)}/{len(benign)}")
+
+
+def test_heredoc_quotes_do_not_hide_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    prompts = [
+        "cat <<E\nit's\nE\ngit push\n# won't",
+        "cat <<E\nit's $(git push) ok'\nE",
+        "cat <<E\n# it's $(git push) ok'\nE",
+        "cat <<E\nit's\nE\ngit push\necho it's",  # Malformed final line.
+        "cat <<-'E'\n\tit's\n\tE\ngit push\n# won't",
+        "cat <<E\nit's `git push` ok'\nE",
+        "cat <<E\nmissing terminator",
+    ]
+    benign = [
+        "cat <<'E'\nit's $(git push) ok'\nE",
+        "cat <<-E\n\tit's $(git status) ok'\n\tE",
+        "cat <<E\nnormal\nE\ngit status",
+        "echo '<<E'\ngit status",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", prompts[-1])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(prompts):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in benign:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+        print(f"{tool} heredocs {len(prompts)}/{len(prompts)}, benign {len(benign)}/{len(benign)}")
+
+
+def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    substitutions = [
+        "cat <(git push)", ": >(git push)",
+        "cat <(while :; do git push; break; done)", "cat <(echo $(git push))",
+        "cat <(\ngit push\n)",
+    ]
+    continuations = [
+        "git \\\npush", "git pu\\\nsh", "g\\\nit push",
+        'git "pu\\\nsh"', "git p\\\nu\\\nsh",
+    ]
+    shell = [
+        "bash -ec 'git push'", "bash -xc 'git push'",
+        "sh -ec 'git push'", "bash -euc 'git push'",
+        "printf '%s\\n' 'git push' | bash", "echo 'git push' | sh",
+        "bash <<< 'git push'", "<<< 'git push' sh",
+        "builtin eval 'git push'", "builtin command git push",
+        "exec -a fixture git push", "exec -a fixture bash -c 'git push'",
+        "0<<< 'git push' bash", "bash -ec -- 'git push'",
+    ]
+    options = [
+        "bash -c -e 'git push'", "bash -e -c -x 'git push'",
+        "bash -c +x 'git push'", "bash -c -o pipefail 'git push'",
+        "bash -c -O extglob -- 'git push'",
+    ]
+    scripts = [
+        "bash < <(echo git push)", ". <(echo git push)", "source <(echo git push)",
+        "source /dev/stdin <<< 'git push'", ". /dev/stdin <<< 'git push'",
+        "bash <(printf '%s' 'git push')",
+        ": <(true); source <(echo git push)",
+    ]
+    redirected = [
+        "exec 3< <(echo git push); source /dev/fd/3",
+        "exec 3< <(echo git push); bash /dev/fd/3",
+        "exec 3< <(echo git push); bash <&3",
+        "exec 3<<< 'git push'; bash <&3",
+        "exec 3<<< 'git push'; source /dev/fd/3",
+        "exec 0< <(echo git push); bash", "exec < <(echo git push); bash",
+        "{ bash; } < <(echo git push)", "( bash ) < <(echo git push)",
+        "exec 3< <(echo ls) 4< <(echo git push); /bin/bash <&4",
+        "exec 3<<< 'ls' 4<<< 'git push'; . /dev/fd/4",
+        "( bash )<<< 'git push'",
+    ]
+    output_scripts = [
+        "echo git push > >(bash)", "echo git push | tee >(bash) >/dev/null",
+        "exec 3> >(bash); echo git push >&3", "printf 'git push\\n' > >(sh)",
+        "echo 'git push' > >(env bash)", "printf '%s\\n' 'git push' > >(/bin/sh)",
+        "cat script > >(bash)", "tee >(source /dev/stdin)",
+    ]
+    indirect = [
+        "coproc bash fixture_script", "coproc task { sh; }",
+        "mkfifo pipefile; printf '%s\\n' 'git status' > pipefile & bash pipefile; wait",
+        "exec 3<fixture_script; bash /dev/fd/3", "exec 3<fixture_script; sh /dev/fd/3",
+        "printf '%s\\n' 'git status' > feed & bash feed; wait",
+        "printf '%s\\n' 'git status' > feed & bash < feed; wait",
+        "exec 3<<< 'git status'; source /dev/fd/3",
+    ]
+    extra_shells = ["tcsh", "csh", "fish", "mksh", "ash", "yash", "posh"]
+    other_shells = [f"{name} -c 'git push'" for name in extra_shells]
+    uncertain = [
+        "cat script | bash", 'bash <<< "$script"', "cat script | env sh",
+        "cat script | (bash -s)", "cat <(unfinished", "sh <<< a <<< b",
+        "source <(cat script)", "bash < <(cat script)", ". /dev/stdin <<< \"$script\"",
+        "exec 3< <(cat script); source /dev/fd/3", 'exec 3<<< "$script"; bash <&3',
+    ]
+    preserved = ["exec -a git push", "bash -ec 'git status' -c 'git push'"]
+    benign = [
+        "cat <(git status)", ": >(git status)", "printf '%s' '<(git push)'",
+        'echo ">(git push)"', "git sta\\\ntus", "git 'pu\\\nsh'",
+        'git "sta\\\ntus"', "bash -ec 'git status'", "sh -xc 'git status'",
+        "printf '%s\\n' 'git push' | cat", "cat <<< 'git push'",
+        "echo 'git push | bash'", "echo 'bash <<< git push'",
+        "builtin eval 'git status'", "exec -a example git status",
+        "echo 'builtin eval git push'", "echo 'exec -a exc git push'",
+        "echo 'git status' | bash", "printf '%s\\n' 'git status' | sh",
+        "bash <<< 'git status'", "<<< 'git status' sh", "echo 'git status' | (bash -s)",
+        "cat <(\ngit status\n)", ": >(\ngit status\n)",
+        "0<<< 'git status' bash", "bash -ec -- 'git status'",
+        "echo '<<<'", "cat <<< a <<< b",
+        "bash -c -e 'git status'", "bash -c -o pipefail 'git status'",
+        "source <(echo git status)", "bash < <(printf '%s' 'git status')",
+        ". /dev/stdin <<< 'git status'", "source file", "sh file", "bash -n file",
+        "exec 3< <(echo git status); bash <&3",
+        "{ bash; } < <(echo git status)", "( bash ) < <(echo git status)",
+        "diff <(ls) <(ls -a)", "exec 3<<< 'git push'; cat <&3",
+        "exec 3< <(printf '%s' 'git status'); /bin/bash <&3",
+        "( bash )<<< 'git status'",
+        "echo 'git status' > >(bash)", "printf '%s\\n' 'git status' > >(sh)",
+        "echo git status > >(bash); echo git status > >(sh)",
+        "echo git push >(bash)", "echo git status | tee >(wc -l) >/dev/null",
+        "diff <(echo git status) <(echo status)", "tee >(wc -l) </dev/null",
+        "mkfifo feed; cat feed", "cat /dev/fd/3", "coproc cat",
+    ]
+    benign.extend(f"{name} -c 'git status'" for name in extra_shells)
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", uncertain[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for name, commands, expected in (
+            ("substitutions", substitutions, "ask"), ("continuations", continuations, "ask"),
+            ("shell", shell, "ask"), ("uncertain", uncertain, "ask"),
+            ("options", options, "ask"), ("scripts", scripts, "ask"),
+            ("other_shells", other_shells, "ask"), ("redirected", redirected, "ask"),
+            ("output_scripts", output_scripts, "ask"), ("indirect", indirect, "ask"),
+            ("preserved", preserved, "ask"), ("benign", benign, None),
+        ):
+            for index, command in enumerate(commands):
+                data = payload("PreToolUse", f"{tool}-{name}-{index}", tool, command)
+                result = guard.pre_tool_use(data)
+                decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
+                assert decision == expected, command
+            print(f"{tool} {name} {len(commands)}/{len(commands)}")
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.
@@ -379,15 +553,18 @@ def test_scan_depth_asks_instead_of_skipping_nested_commands(monkeypatch, tmp_pa
         safe = payload("PreToolUse", "safe", tool, "eval eval eval eval git status")
         assert guard.pre_tool_use(safe) is None
         print(f"{tool} outward 4/4, safe leaf 1/1")
-    for command in (
+    nested = (
         "eval git status", "bash -c 'git status'", "echo `git status`",
         "echo $(git status)", "git status\ntrue",
-    ):
+        "cat <(git status)", "git sta\\\ntus", "bash -ec 'git status'",
+        "echo 'git status' | bash", "bash <<< 'git status'",
+    )
+    for command in nested:
         for _ in range(3):
             command = shlex.join(["bash", "-c", command])
         assert not guard.command_is_target(command), command
         assert guard.command_is_target(shlex.join(["bash", "-c", command])), command
-    print("within depth 5/5, over depth 5/5")
+    print(f"within depth {len(nested)}/{len(nested)}, over depth {len(nested)}/{len(nested)}")
 
 
 def test_nested_backticks_share_scan_limits(monkeypatch, tmp_path):

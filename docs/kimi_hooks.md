@@ -32,6 +32,21 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
+Kimi Code CLI 2.10.2 can expose `TowerExec` when
+`KIMI_CODE_EXPERIMENTAL_TOWER` is set. The Kimi-only `external` entry in
+`plugins/cross_cli_hooks.json` denies every `TowerExec` call at `PreToolUse`
+([#545](https://github.com/hrmtz/claude-harness/issues/545)). Its JavaScript
+payload falls outside the Bash guards and sandbox isolation remains unverified.
+The hook discards the input and returns a fixed reason. Existing installations
+need to rerun `install-kimi-hooks.sh` and start a new Kimi session.
+
+Install, uninstall, and the Kimi drift check search only absolute directories
+on `PATH`. They look for a `python3` or versioned Python 3 executable with
+the standard library's `tomllib` (Python 3.11 or later). An older `python3`
+can come first. If no interpreter qualifies or the configuration fails
+validation, the command reports the error before creating a backup or
+writing the configuration.
+
 The overlay registers both credential scrubbers on `PostToolUse` and
 `PostToolUseFailure`. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
 lists the failure event for failed or blocked tools. The scrubbers read
