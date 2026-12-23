@@ -1,26 +1,33 @@
 """Aggregate-only view. Its bytes can be reproduced from the checked summary."""
 from evidence import CLIS, counters, require
-from session_logs import OVERSIZE, UNKNOWN_SHAPE, VANISHED
+from session_logs import OVERSIZE, UNKNOWN_SHAPE, UNRECOGNIZED, VANISHED
 
 
 def report(real, gate):
+    a, c = (real["denominators"][cli] for cli in ("claude", "codex"))
+    # Keep the exact table bytes for reports predating snapshots.
+    header = f" {UNRECOGNIZED} |" if "snapshot" in a else ""
+    separator = "---:|" if header else ""
     lines = ["# Offline Bash replay", "", "Frozen dev commit " + gate["baseline"]["dev"], "",
              "## Calls in local session logs", "",
-             "| CLI | files | found | replayed | no-command | no-cwd | unparseable | duplicate | blocked-unresolved | opaque_exec | fs-dependent | command matches / paired calls |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+             f"| CLI | files | found | replayed |{header} no-command | no-cwd | unparseable | duplicate | blocked-unresolved | opaque_exec | fs-dependent | command matches / paired calls |",
+             f"|---|---:|---:|---:|{separator}---:|---:|---:|---:|---:|---:|---:|---|"]
     for cli in CLIS:
         st = real["denominators"][cli]
         ex = st["excluded"]
         equal, pairs = st["hook_command_equal"], st["hook_pairs"]
         sample = f"{equal} / {pairs} ({equal / pairs:.1%})" if pairs else "n/a"
-        lines.append(f"| {cli} | {st['files']} | {st['found']} | {st['replayed']} | {ex['no-command']} | "
+        candidates = f" {st[UNRECOGNIZED]} |" if header else ""
+        lines.append(f"| {cli} | {st['files']} | {st['found']} | {st['replayed']} |{candidates} {ex['no-command']} | "
                      f"{ex['no-cwd']} | {ex['unparseable']} | {ex['duplicate']} | "
                      f"{ex['blocked-unresolved']} | {st['opaque_exec']} | "
                      f"{real['files'][cli]['fs-dependent']} | {sample} |")
-    a, c = (real["denominators"][cli] for cli in ("claude", "codex"))
     blocked = real["codex_blocked"]
     if "snapshot" in a:
-        lines += ["", f"`{VANISHED}` counts files that disappeared or changed and directories lost "
+        lines += ["", f"`{UNRECOGNIZED}` counts rows with a shell tool name or command field that yielded "
+                  "no call. Each row counts once, outside the call denominator. Tool definitions and echoes "
+                  "can also match. Explain every nonzero count before claiming coverage for that CLI.",
+                  "", f"`{VANISHED}` counts files that disappeared or changed and directories lost "
                   "during discovery. Their call counts are unknown and outside the call denominator. "
                   "The last two columns count excluded calls.",
                   "", f"| CLI | {VANISHED} | {OVERSIZE} | {UNKNOWN_SHAPE} |", "|---|---:|---:|---:|"]
@@ -28,7 +35,9 @@ def report(real, gate):
             st = real["denominators"][cli]
             lines.append(f"| {cli} | {st[VANISHED]} | {st['excluded'][OVERSIZE]} | "
                          f"{st['excluded'][UNKNOWN_SHAPE]} |")
-        lines += ["", f"Codex also skipped {c['oversize_context']} oversized context cells "
+        lines += ["", "The 4 MiB limit counts ASCII-escaped JSON bytes. A typical CJK character uses "
+                  f"six bytes, so about 700,000 such characters can trigger `{OVERSIZE}`. "
+                  f"Codex also skipped {c['oversize_context']} oversized context cells "
                   "without a target block notice. They are outside the blocked-call count."]
     lines += ["", f"Claude kept the assistant form over {a['api_request_copies']} api-request-blob "
               f"copies with the same tool_use ID. Of {a['api_request_different']} differing copies, "

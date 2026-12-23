@@ -79,8 +79,13 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   calls and its percent-encoded workspace directory. agy uses JSONL planner
   calls. Binary conversation stores and CLI diagnostic messages cannot
   reconstruct a hook. A named shell call without a supported record
-  shape counts as `unknown-record-shape`. A zero-file CLI has no
-  measured coverage.
+  shape counts as `unknown-record-shape` once per ID unless another
+  copy supplies a recognized call. A row without an ID cannot be paired.
+  Across all CLIs, `unrecognized-candidate` counts rows with a shell
+  tool name or a command field at any depth that yielded no call. This
+  warning is outside the call denominator. Check nonzero counts for
+  unsupported formats, schemas and echoes before relying on coverage.
+  A zero-file CLI has no measured coverage.
 - The host copies selected logs once into a private 0700 directory under
   `/tmp` before parsing any of them. It checks identity, link count, size
   and nanosecond change and modification times across the copy. A vanished

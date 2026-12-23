@@ -25,7 +25,7 @@ from sandbox import Sandbox, image_tag
 from verify_outputs import checksums, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
                            validate, validate_record)
-from session_logs import EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE, denominator, extract
+from session_logs import EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE, UNRECOGNIZED, denominator, extract
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 CWD = "/project/../checkout"
@@ -200,6 +200,43 @@ class Logs(unittest.TestCase):
         self.assertEqual(calls, [CALL])
         for cli in ("kimi", "grok", "agy"):
             self.assertEqual((stats[cli]["found"], stats[cli]["excluded"][UNKNOWN_SHAPE]), (1, 1))
+            self.assertEqual(stats[cli][UNRECOGNIZED], 0)
+
+    def test_unrecognized_candidates_are_rows_outside_call_counts(self):
+        paths = (".claude/projects/a.jsonl", ".codex/sessions/rollout-a.jsonl",
+                 ".kimi/sessions/a/wire.jsonl", ".grok/sessions/a/chat_history.jsonl",
+                 ".agy/sessions/a.jsonl")
+        self.write(".claude/projects/known.jsonl", claude())
+        for path, name, field in zip(paths, ("Bash", "functions.exec_command", "Shell",
+                                            "run_terminal_command", "run_command"),
+                                     ("command", "cmd", "command", "command", "CommandLine")):
+            self.write(path, {"unexpected": [{"tool": name}, {"tool": name}]},
+                       {"extra": {"args": {field: CMD}}}, [{"name": name, field: CMD}],
+                       {"content": "Prose mentions Bash and command.", "shell": "/bin/sh"},
+                       {"name": "read_file", "args": {"path": "file"}})
+        calls, stats = extract(self.home)
+        self.assertEqual(calls, [CALL])
+        for cli, st in stats.items():
+            self.assertEqual(st[UNRECOGNIZED], 3)
+            self.assertEqual(st["found"], int(cli == "claude"))
+            self.assertEqual(sum(st["excluded"].values()), 0)
+
+    def test_unknown_shape_id_deduplication_across_files_and_orders(self):
+        def echo(*ids):
+            return {"type": "other", "tool_calls": [
+                {"id": uid, "name": "run_command"} for uid in ids]}
+        def planner(uid):
+            return {"type": "PLANNER_RESPONSE", "source": "MODEL", "tool_calls": [
+                {"id": uid, "name": "run_command", "args": {"CommandLine": CMD, "Cwd": CWD}}]}
+        self.write(f".agy/sessions/a/{SID}.jsonl", echo("call_1", "call_unknown", "bad id"), planner("call_2"))
+        self.write(f".agy/sessions/b/{SID}.jsonl", planner("call_1"), echo("call_2", "call_unknown"),
+                   planner("bad id"), echo(None, None))
+        calls, stats = extract(self.home)
+        self.assertEqual({call[1] for call in calls}, {"call_1", "call_2"})
+        st = stats["agy"]
+        self.assertEqual((st["found"], st["replayed"], st["excluded"][UNKNOWN_SHAPE]), (6, 2, 3))
+        self.assertEqual(st["excluded"]["unparseable"], 1)
+        self.assertEqual((st["excluded"]["duplicate"], st[UNRECOGNIZED]), (0, 0))
 
     def test_file_uri_and_relative_workdir_do_not_accumulate(self):
         rows = [{"type": "session_meta", "payload": {"id": SID, "cwd": "/base"}}]
@@ -358,6 +395,13 @@ class Logs(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "static-controls"):
                 codex_blocks.parse_batches(cells, [], bad)
 
+    def test_parser_cap_includes_ascii_escapes(self):
+        cell = "\u3042" * 700_000
+        self.assertLess(len(cell.encode()), codex_blocks.BATCH_BYTES)
+        self.assertGreater(len(encode(cell)), codex_blocks.BATCH_BYTES)
+        self.assertEqual(codex_blocks.parse_batches({"id": (cell, True, True)}, [], self.fail),
+                         {"id": OVERSIZE})
+
     def test_verify_report_rederives_records_and_tables(self):
         self.write(".claude/projects/a.jsonl", claude())
         _, stats = extract(self.home)
@@ -390,8 +434,10 @@ class Logs(unittest.TestCase):
             self.assertTrue(save(out, [row], real, gate, "2026-01-01T00:00:00Z"))
         anchor = verify(out)
         original = {p.name: p.read_bytes() for p in out.iterdir()}
+        self.assertIn(b"| replayed | unrecognized-candidate |", original["coverage.md"])
+        self.assertIn(b"700,000", original["coverage.md"])
         for fault in ("missing", "alter", "drop", "duplicate", "schema", "match", "summary", "table",
-                      "snapshot", "anchor"):
+                      "snapshot", "candidate", "anchor"):
             with self.subTest(fault=fault):
                 files = original.copy()
                 summary = parse(files["summary.json"])
@@ -410,6 +456,8 @@ class Logs(unittest.TestCase):
                     summary["replay"]["per_cli"]["claude"]["allow"] = 0
                 elif fault == "snapshot":
                     summary["replay"]["denominators"]["claude"]["snapshot"].clear()
+                elif fault == "candidate":
+                    summary["replay"]["denominators"]["kimi"][UNRECOGNIZED] = -1
                 elif fault == "table":
                     files["coverage.md"] += b" "
                 else:

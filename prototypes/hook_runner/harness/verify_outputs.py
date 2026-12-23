@@ -14,7 +14,7 @@ from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from replay_report import report
 from replay_worker import PROBES, validate_record
 from sandbox import image_tag
-from session_logs import OVERSIZE, SOURCES, VANISHED, denominator
+from session_logs import OVERSIZE, SOURCES, UNRECOGNIZED, VANISHED, denominator
 
 NAMES = ("coverage.md", "records.jsonl", "summary.json")
 
@@ -81,7 +81,8 @@ def reconcile(m, raw):
             files = info["snapshot"]
             require(isinstance(files, dict) and len(files) == info["files"] and
                     all(HEX.fullmatch(key) and HEX.fullmatch(digest) for key, digest in files.items()) and
-                    type(info[VANISHED]) is int and info[VANISHED] >= 0, "snapshot-manifest")
+                    all(type(info[k]) is int and info[k] >= 0 for k in (VANISHED, UNRECOGNIZED)),
+                    "snapshot-manifest")
         require(type(codex["oversize_context"]) is int and
                 0 <= codex["oversize_context"] <= codex["opaque_exec"], "parser-context")
     recovered = set(codex["blocked_replay_ids"])

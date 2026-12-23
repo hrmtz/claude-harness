@@ -59,6 +59,17 @@ copying and directories lost during discovery count under
 including on failure. The static parser uses up to 256 cells and 4 MiB
 of JSON per container, including its probe, with the 256 MiB Node heap.
 
+Before and after replay, `ls -d /tmp/.stage7-logs-* 2>/dev/null` must
+print nothing. SIGKILL or an OOM kill can leave about 19 GB of raw copies.
+Keep any paths local. For a leftover, first confirm the owning run has
+ended and no other replay is in progress. Check the exact directory with
+`stat` and `findmnt`. Verify your UID, mode 0700, creation time matching
+the failed run, no symlink or mount, and only regular files named by
+64 hex digits or `SHA256SUMS`. If ownership or provenance is uncertain,
+leave it alone. Otherwise set `stale` to that single absolute directory
+and use `rm -rI --one-file-system -- "${stale:?}"` without sudo or a glob.
+Repeat the empty check. Never send file contents or paths back.
+
 Yoichi took about 24 minutes for 7,750 replays plus the gate. More calls
 can take longer. Within five minutes check for `snapshotting logs` and
 disk activity. After `snapshot files`, check for `selected N`,
@@ -74,10 +85,12 @@ printf '%s  %s\n' aa91df9b334af6b37d5562c457d9e845ca807406f4f3d1fda0bd972f47bce5
   "$build/harness-check-amd64" | sha256sum -c -
 base=$(mktemp -d /tmp/stage7b-report.XXXXXXXX)
 out=$base/report
+if ls -d /tmp/.stage7-logs-* 2>/dev/null; then exit 2; fi
 rc=0
 nice -n 19 ionice -c3 python3 -IB -u "$p/harness/replay.py" \
   --dev "$dev" --build "$build" --fixture "$fixture" --out "$out" \
   | tee "$base/progress" || rc=$?
+if ls -d /tmp/.stage7-logs-* 2>/dev/null; then exit 2; fi
 test "$rc" -le 1
 digest=$(awk '/^verified SHA256SUMS / {n++; digest=$3}
               END {if (n != 1) exit 1; print digest}' "$base/progress")
@@ -100,7 +113,9 @@ Exit 0 means both gates passed. Exit 1 retains unexplained differences.
 Exit 2 invalidates the run. For a failed subprocess, return only the
 `step`, `argv[0]` and `rc` diagnostic from stderr. Use the digest printed by the replay itself
 in `progress`. Keep it separate from the report files. Return only the
-aggregate tables in `coverage.md` and the exit status. If the lead needs
+aggregate tables in `coverage.md` and the exit status. Include
+`unrecognized-candidate` even for CLIs with zero calls. Investigate
+nonzero values locally before relying on that CLI's coverage. If the lead needs
 the digest, send it separately in the parent's Formation report.
 Keep `records.jsonl` (one hash-only
 record per replay), `summary.json` (counts, controls, IDs and hashes),

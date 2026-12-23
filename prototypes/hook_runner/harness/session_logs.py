@@ -32,6 +32,10 @@ TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_cal
                      r"|[a-fA-F0-9-]{16,64})")
 LEGACY_EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
 UNKNOWN_SHAPE = "unknown-record-shape"
+UNRECOGNIZED = "unrecognized-candidate"
+SHELL_NAME = re.compile(r"(?:functions\.)?(?:bash|shell|shell_command|exec_command|local_shell_call|"
+                        r"run_terminal_command|run_command)", re.I)
+COMMAND_FIELD = re.compile(r"(?:cmd|command|command_?line)", re.I)
 EXCLUSIONS = (*LEGACY_EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE)
 DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -182,6 +186,22 @@ def args(value):
     return value if isinstance(value, dict) else None
 
 
+def shell_candidate(row):
+    """Look for structural hints only. Never search prose or parse a guessed payload."""
+    pending = [row]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if any(COMMAND_FIELD.fullmatch(k) for k in value):
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and SHELL_NAME.fullmatch(value):
+            return True
+    return False
+
+
 def calls(cli, row):
     """Yield id, arguments, cwd override, and source preference within copies."""
     if cli == "claude":
@@ -295,10 +315,12 @@ def extract_snapshot(files, lost, recover):
     for cli, entries in files.items():
         excluded = dict.fromkeys(EXCLUSIONS, 0)
         stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
-                           VANISHED: lost[cli], "snapshot": {f.name: digest for _, f, _, digest in entries},
+                           VANISHED: lost[cli], UNRECOGNIZED: 0,
+                           "snapshot": {f.name: digest for _, f, _, digest in entries},
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
                            "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
         last, samples, best = {}, {}, {}
+        unknown, recognized = set(), set()
         code = CodeMode(st) if cli == "codex" else None
         blobs = []
         for path, dest, left, file_hash in entries:
@@ -332,6 +354,7 @@ def extract_snapshot(files, lost, recover):
                         # Do not turn a truncated log into a successful empty scan.
                         raise Invalid("malformed-log") from None
                     if not isinstance(row, dict):
+                        st[UNRECOGNIZED] += shell_candidate(row)
                         continue
                     if cli == "codex" and row.get("type") == "session_meta":
                         sid = string(obj(row.get("payload")).get("id"))
@@ -351,12 +374,19 @@ def extract_snapshot(files, lost, recover):
                         code.observe(row, p, sid, cwd or last.get(sid, ""), turn)
                     for uid, digest in sample(row):
                         samples.setdefault(uid, set()).add(digest)
-                    for uid, a, override, primary in calls(cli, row):
+                    found = list(calls(cli, row))
+                    if not found:
+                        st[UNRECOGNIZED] += shell_candidate(row)
+                    for uid, a, override, primary in found:
+                        if cli in ("kimi", "grok", "agy"):
+                            if string(uid):
+                                (unknown if a is None else recognized).add(uid)
+                            elif a is None:
+                                excluded[UNKNOWN_SHAPE] += 1
+                            if a is None:
+                                continue
                         st["found"] += 1
                         st["sidechain_calls"] += "subagents" in path.parts
-                        if cli in ("kimi", "grok", "agy") and a is None:
-                            excluded[UNKNOWN_SHAPE] += 1
-                            continue
                         if not TOOL_ID.fullmatch(string(uid)):
                             excluded["unparseable"] += 1
                             continue
@@ -382,6 +412,9 @@ def extract_snapshot(files, lost, recover):
                 require(actual.hexdigest() == file_hash, "snapshot-drift")
                 if code:
                     code.finish_file()
+        # An unsupported echo can precede or follow the usable copy in another file.
+        excluded[UNKNOWN_SHAPE] += len(unknown - recognized)
+        st["found"] += excluded[UNKNOWN_SHAPE]
         if cli == "claude":
             st.update(api_request_copies=0, api_request_different=0, api_request_cd=0)
             for uid, blob in blobs:
