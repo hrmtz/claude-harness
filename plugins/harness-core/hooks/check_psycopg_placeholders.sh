@@ -38,19 +38,26 @@
 set -uo pipefail
 
 source "$(dirname "$0")/lib.sh"
+GUARD_NAME="psycopg placeholder check"
 READ_CAP=262144
 read_write_guard_input "$READ_CAP"
 if ! is_agy_hook; then
-  tool=$(_hook_input | jq -r '.tool_use_name // .tool_name // ""' 2>/dev/null || echo "")
-  file_path=$(_hook_input | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
-  if [[ "$tool" == "Write" ]]; then
-    content=$(_hook_input | jq -r '.tool_input.content // ""' 2>/dev/null)
-  else
-    content=$(_hook_input | jq -r '.tool_input.new_string // ""' 2>/dev/null)
-  fi
+  tool=$(_hook_input | jq -r '.tool_use_name // .tool_name // ""' 2>/dev/null) ||
+    refuse_tool "$GUARD_NAME could not read the tool name; refusing tool execution"
 fi
 
 [[ "$tool" == "Write" || "$tool" == "Edit" ]] || exit 0
+
+# In scope: a path or content that fails to parse must not read as empty (#664).
+if ! is_agy_hook; then
+  field=new_string
+  [[ "$tool" == "Write" ]] && field=content
+  { file_path=$(_hook_input | jq -r '.tool_input.file_path |
+        if . == null or type == "string" then . // "" else error("non-string path") end' 2>/dev/null) &&
+    content=$(_hook_input | jq -r --arg f "$field" '.tool_input[$f] |
+        if type == "string" then . else error("missing or non-string content") end' 2>/dev/null); } ||
+    refuse_tool "$GUARD_NAME could not read the file path or content; refusing tool execution"
+fi
 
 # Scope: python, or shell scripts with embedded python heredocs (the #363 bugs lived in a
 # PYHELPER heredoc inside a .sh — restricting to *.py would have missed both).
@@ -60,16 +67,10 @@ fi
 
 [[ -n "$content" ]] || exit 0
 
-# agy can send a full file larger than the per-argument environment limit.
-if is_agy_hook; then
-  grep -qE 'execute(many)?\(' <<<"$content" || exit 0
-  scan_source() { python3 - --fd 3<<<"$content"; }
-else
-  grep -qE 'execute(many)?\(' <<<"$content" || exit 0
-  # Through fd 3, not the environment: Linux refuses one env string over 128 KiB, the
-  # python never ran and the guard allowed unchecked (#661).
-  scan_source() { python3 - --fd 3<<<"$content"; }
-fi
+guard_grep "$content" -E 'execute(many)?\(' || exit 0
+# Through fd 3, not the environment: Linux refuses one env string over 128 KiB, the
+# python never ran and the guard allowed unchecked (#661).
+scan_source() { python3 - 3<<<"$content"; }
 
 # In scope (Python/shell with execute) but over the read cap: too large to check within
 # the hook budget. Refuse instead of allowing it unchecked (#661).
@@ -87,11 +88,10 @@ find_placeholder_misuse() {
   scan_source <<'PY' 2>/dev/null
 import os, re, sys
 
-if sys.argv[1:]:
-    with os.fdopen(3) as stream:
-        src = stream.read()[:-1]  # strip the newline added by the here-string
-else:
-    src = os.environ.get("CONTENT", "")
+# UTF-8 explicitly: under LC_ALL=C a locale decode failed on non-ASCII text and the
+# guard allowed (#664). surrogateescape keeps undecodable bytes instead of raising.
+with open(3, encoding="utf-8", errors="surrogateescape") as stream:
+    src = stream.read()[:-1]  # strip the newline added by the here-string
 UTILITY = re.compile(r"^\s*(SET|SHOW|RESET|BEGIN|COMMIT|ROLLBACK|VACUUM|ANALYZE|DISCARD)\b", re.I)
 PSYCOPG_PARAM = re.compile(r"%(?:s|b|t|\([^)]+\)s)")
 
@@ -139,13 +139,13 @@ for m in CALL.finditer(src):
     elif bare_pct(q):
         out.append(f"L{line} [bare-%-with-params] {snip}")
 
-print("\n".join(out))
+sys.stdout.buffer.write(("\n".join(out) + "\n").encode("utf-8", "surrogateescape"))
 PY
 }
-if ! findings=$(find_placeholder_misuse); then
-  if is_agy_hook; then emit_deny "psycopg placeholder check failed."; fi
-  exit 0
-fi
+# A scan that did not finish (no python3, fd 3 unreadable, any exception) is unchecked:
+# refuse, never allow (#664).
+findings=$(find_placeholder_misuse) ||
+  refuse_tool "$GUARD_NAME failed; refusing tool execution"
 
 if [[ -n "${findings// }" ]]; then
   if is_agy_hook; then

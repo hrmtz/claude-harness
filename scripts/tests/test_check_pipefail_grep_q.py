@@ -32,6 +32,44 @@ def test_positive_idiom_under_pipefail_fails() -> None:
         assert p.returncode == 1, p.stdout
 
 
+PF = "set -o pipefail\n"
+# Spellings the first checker missed (#664 r1 item 6): name -> (body, line of the -q).
+MISSED = {
+    "pipe_newline": (PF + 'echo "$x" |\n  grep -q pat\n', 3),
+    "backslash": (PF + 'echo "$x" \\\n  | grep -q pat\n', 3),
+    "option_newline": (PF + 'echo "$x" | grep -E \\\n  -q pat\n', 3),
+    "heredoc_then_grep": (PF + "cat <<EOF |\nbody line\nEOF\ngrep -q pat\n", 5),
+    "env_assignment": (PF + 'echo "$x" | LC_ALL=C grep -q pat\n', 2),
+    "command_builtin": (PF + 'echo "$x" | command grep -q pat\n', 2),
+    "absolute_path": (PF + 'echo "$x" | /usr/bin/grep -q pat\n', 2),
+    "split_set_options": ('set -e -u -o pipefail\necho "$x" | grep -q pat\n', 2),
+    "set_after_command": ('cd /tmp; set -o pipefail\necho "$x" | grep -q pat\n', 2),
+    "dollar_paren_in_quotes": (PF + 'y="$(echo "$x" | grep -q pat && echo hit)"\n', 2),
+}
+
+
+def test_missed_spellings_are_caught() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, (body, line) in MISSED.items():
+            path = fixture(tmp, f"{name}.sh", body)
+            assert subprocess.run(["bash", "-n", path]).returncode == 0, name  # real shell
+            p = run(path)
+            assert p.returncode == 1 and f"{name}.sh:{line}:" in p.stdout, (name, p.stdout)
+
+
+def test_strings_comments_and_heredoc_bodies_are_not_code() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, body in {
+            "single_quoted": PF + "echo 'a | grep -q b'\n",
+            "double_quoted": PF + 'msg="use: cmd | grep -q pat"\n',
+            "trailing_comment": PF + "x=1  # was: echo | grep -q pat\n",
+            "heredoc_body": PF + "cat <<'EOF'\necho \"$x\" | grep -q pat\nEOF\n",
+            "multiline_quote": PF + "jq -r '\n  .a |\n  grep -q' f\n",
+        }.items():
+            p = run(fixture(tmp, f"{name}.sh", body))
+            assert p.returncode == 0, (name, p.stdout)
+
+
 def test_lib_sh_is_checked_without_its_own_pipefail() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p = run(fixture(tmp, "lib.sh", "f() { printf '%s' \"$1\" | grep -qE '^-'; }\n"))

@@ -99,6 +99,7 @@ on:
       - "scripts/check_pipefail_grep_q.py"
       - "scripts/tests/test_check_pipefail_grep_q.py"
       - "plugins/harness-core/tests/test_pipefail_sigpipe_guards.py"
+      - "plugins/harness-core/tests/test_write_lint_fail_closed.py"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
@@ -253,6 +254,7 @@ on:
       - "scripts/check_pipefail_grep_q.py"
       - "scripts/tests/test_check_pipefail_grep_q.py"
       - "plugins/harness-core/tests/test_pipefail_sigpipe_guards.py"
+      - "plugins/harness-core/tests/test_write_lint_fail_closed.py"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
@@ -452,6 +454,7 @@ jobs:
           python3 -m pytest -q scripts/tests/test_check_pipefail_grep_q.py
           python3 scripts/check_pipefail_grep_q.py
           python3 -m pytest -q plugins/harness-core/tests/test_pipefail_sigpipe_guards.py
+          python3 -m pytest -q plugins/harness-core/tests/test_write_lint_fail_closed.py
       - name: Test identity ownership core
         run: bash plugins/harness-core/tests/test_identity_owner.sh
       # The dispatch suite drives real tmux panes on purpose: #177 survived every

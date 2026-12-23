@@ -31,7 +31,7 @@ elif [[ -f "$here/portable.sh" ]]; then
     source "$here/portable.sh"
 fi
 
-FIRST_COMMIT=$(cd "$PROJ_ROOT" && git log --reverse --format=%ai 2>/dev/null | head -1 | awk '{print $1}')
+FIRST_COMMIT=$(cd "$PROJ_ROOT" && git log --reverse --format=%ai 2>/dev/null | awk 'NR == 1 {print $1}')
 LAST_COMMIT=$(cd "$PROJ_ROOT" && git log -1 --format=%ai 2>/dev/null | awk '{print $1}')
 
 # age 日数
@@ -55,7 +55,8 @@ RECENT_COMMITS=$(cd "$PROJ_ROOT" && git log --since "1 week ago" --oneline 2>/de
 MEM_DIR="${HARNESS_TEMPORAL_MEMORY_DIR:-}"
 RECENT_MEM=""
 if [ -n "$MEM_DIR" ] && [ -d "$MEM_DIR" ]; then
-    RECENT_MEM=$(ls -t "$MEM_DIR"/feedback_*.md 2>/dev/null | head -3 | while read f; do
+    # sed -n 1,3p (and awk above) read to the end, unlike head: no SIGPIPE (#664).
+    RECENT_MEM=$(ls -t "$MEM_DIR"/feedback_*.md 2>/dev/null | sed -n 1,3p | while read f; do
         basename=$(basename "$f" .md)
         if declare -F h_mtime >/dev/null; then
             mtime=$(h_mtime "$f" 2>/dev/null | jq -r 'strflocaltime("%Y-%m-%d")')

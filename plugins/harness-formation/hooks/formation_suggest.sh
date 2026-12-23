@@ -59,7 +59,7 @@ TRIGGERS='(裏の|他の|別の|違う|もう一人の)(claude|おまえ|お前|
 
 if grep -qiE "$TRIGGERS" <<<"$PROMPT"; then
   ts="$(date '+%Y-%m-%d %H:%M:%S')"
-  matched_phrase="$(grep -oiE "$TRIGGERS" <<<"$PROMPT" | head -1)"
+  matched_phrase="$(grep -oiE "$TRIGGERS" <<<"$PROMPT" | sed -n 1p)"  # not head: no SIGPIPE (#664)
   printf '%s\tmode=%s\tmatched=%q\tprompt_excerpt=%q\n' \
     "$ts" "$MODE" "$matched_phrase" "${PROMPT:0:120}" >> "$LOG"
 

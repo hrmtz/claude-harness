@@ -37,8 +37,9 @@ content=$(parse_tool_content)
 [[ -n "$content" ]] || exit 0
 
 if [[ "$tool" == "apply_patch" ]]; then
-  file_path=$(printf '%s\n' "$content" |
-    awk '/^\*\*\* (Add|Update) File: / { sub(/^\*\*\* (Add|Update) File: /, ""); print; exit }')
+  # awk reads the here-string itself: an early exit cannot SIGPIPE a producer (#664).
+  file_path=$(awk '/^\*\*\* (Add|Update) File: / { sub(/^\*\*\* (Add|Update) File: /, ""); print; exit }' \
+    <<<"$content")
   content=$(printf '%s\n' "$content" |
     sed -n 's/^+\([^+].*\)$/\1/p')
 fi

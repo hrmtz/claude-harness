@@ -178,7 +178,8 @@ mkdir -p "$state_dir" 2>/dev/null || exit 0
 grep -qxF "$cool_key" "$state_file" 2>/dev/null && exit 0
 echo "$cool_key" >> "$state_file" 2>/dev/null || true
 
-matched=$(echo "$findings" | head -3 | sed 's/\t/ /g' | sed 's/^/  /')
+# sed -n 1,3p reads to the end, unlike head: no SIGPIPE under pipefail (#664).
+matched=$(echo "$findings" | sed -n 1,3p | sed 's/\t/ /g' | sed 's/^/  /')
 msg="📉 negative-claim advisory: この文書は母数なしで「不在」を主張している:
 ${matched}
 負の主張 (読み手ゼロ / never called / 参照なし / 到達しない) は、検索が取りこぼした件数を併記できないなら書くな。検索は取りこぼした分だけ常に「不在」を過大評価する。
