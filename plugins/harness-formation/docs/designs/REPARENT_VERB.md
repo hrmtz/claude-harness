@@ -97,8 +97,11 @@ and Q even if a host-2 pane happens to have the same number.
 Freeze O's cursor and the mailbox snapshot under lock. A missing cursor
 means zero, including after a reap (`bin/formation:3466-3470`). Reject
 corrupt counters. Move rows with `from=W`, `to=O` and `seq > cursor[O]`.
-Do not cross a known worker session mismatch. Leave all other rows
-and both cursors intact. An open ASK moves even if its envelope was read.
+Do not cross a known worker session mismatch. Recheck each candidate
+with `is_credential_like` (`lib/redact.sh:11-36`) before saving preimages.
+Leave a matching row at O. Record only its sequence in the receipt's
+`skipped_credential_seqs`. Leave all other rows and both cursors intact.
+An open ASK moves even if its envelope was read.
 
 Replace `mailbox/log.jsonl` atomically. Remove the selected rows and
 append each once in original sequence order with `to=N`, a new `seq`
@@ -205,7 +208,8 @@ invalidate every registration. Use the durable replacement pattern in
    Use the saved selection. Accept only the bound before or after values.
    Repair a half-written pair of pane options. Skip a registry update
    already visible, find transferred mail by (H, old seq), repair a
-   lagging counter and skip each already moved request. Keep unrelated
+   lagging counter and skip each already moved request. Recheck saved
+   bodies against the mailbox policy before any replay. Keep unrelated
    changes. Never reopen a closed request. After a crash between receipt
    and marker removal only the marker needs clearing. A completed H
    returns the receipt without delivery. Refuse drift with 5. Reconcile

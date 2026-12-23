@@ -209,7 +209,9 @@ outside tmux runs `formation --operator reparent lead-a lead-b local-worker remo
 The old lead needs no live pane or registry row for operator recovery.
 
 The whole batch moves together. Each child's open ASKs and messages to
-the old id above its inbox cursor move to the new lead. New sequences
+the old id above its inbox cursor move to the new lead. A message that
+matches the current credential detector stays at the old address. Its
+sequence appears in `skipped_credential_seqs` in the receipt. New sequences
 make these messages visible past the successor's cursor. Read history and
 other children's mail stay put. The successor should run `formation inbox`
 and check open ASKs and a fresh report from each child. Host 2 keeps using

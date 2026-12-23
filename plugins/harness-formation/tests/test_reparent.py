@@ -260,6 +260,56 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.call("new", "inbox").count("fixture-100"), 1)
         self.assertEqual(self.call("old", "inbox").count("in flight"), 1)
 
+    def test_screen_unread_mail(self):
+        # A legacy or force-written row may predate the current mailbox policy.
+        # Put the match early in a long body to exercise grep's early exit.
+        canary = "fixture_" + "password=" + "synthetic-only"
+        blocked = message(102, "worker", canary + "\n" + "x" * 65536)
+        dump(self.log, load(self.log) + [blocked])
+        self.counter.write_text("102\n")
+        hid = self.receipt(self.call("old", "reparent", "--approve", "old", "new", "worker"))
+        self.fault(hid, "pending")
+        reply = self.call("new", "reparent", "--apply", hid)
+        self.assertIn("skipped_credential_seqs=102", reply)
+        self.assertTrue(canary not in reply)
+        self.assertEqual(self.call("old", "reparent", "--apply", hid), reply)
+        rows = load(self.log)
+        self.assertTrue([r for r in rows if r["seq"] == 102] == [blocked])
+        self.assertTrue([r["body"] for r in rows if r["to"] == "new"] == [PAYLOAD])
+        self.assertEqual(sum(canary in r["body"] for r in rows), 1)
+        saved = self.journal / hid
+        receipt = json.loads((saved / "plan.json").read_bytes())
+        self.assertEqual(receipt["skipped_credential_seqs"], [102])
+        self.assertEqual(receipt["moved"], 1)
+        self.assertTrue(all(canary.encode() not in p.read_bytes() for p in saved.iterdir()))
+        print("PASS 2/2 sensitive row retained and ordinary row delivered", flush=True)
+
+    def test_pipe_in_pane_option(self):
+        self.option("worker", "parent_id", "old|other")
+        args = ("reparent", "old", "new", "worker")
+        self.call("old", *args, code=5)
+        self.assertEqual(self.option("worker", "parent_id"), "old|other")
+        self.option("worker", "parent_id", "old")
+        self.option("sibling", "parent_id", "old|other")
+        self.call("old", *args)
+        self.assertEqual(self.option("worker", "parent_id"), "new")
+        self.assertEqual(self.option("sibling", "parent_id"), "old|other")
+        print("PASS 2/2 pipe in selected and unrelated parent options", flush=True)
+
+    def test_request_writer_rechecks_parent(self):
+        # Call the library directly with the actor from a stale pre-lock read.
+        stale = load(self.events)[0]["parent_id"]
+        self.call("old", "reparent", "old", "new", "worker")
+        command = ["/bin/bash", "-c", 'source "$1" && request_transition req-one ack "$2" accepted',
+                   "_", ROOT / "lib/requests.sh"]
+        before = self.events.read_bytes()
+        self.assertEqual(subprocess.run([*command, stale], env=self.env, capture_output=True).returncode, 5)
+        self.assertTrue(self.events.read_bytes() == before)
+        subprocess.run([*command, "new"], env=self.env, capture_output=True, check=True)
+        closed = load(self.events)[-1]
+        self.assertTrue(closed["closed"] and closed["actor"] == "new")
+        print("PASS 2/2 stale and current actors checked inside the request writer", flush=True)
+
     def state(self):
         return ([p.read_bytes() for p in (self.registry, self.remote, self.events,
                                          self.log, self.counter)],
@@ -441,6 +491,7 @@ echo done >"$HOME/returned"
     def test_recovery(self):
         stages = ["before.json", "pending", "option1", "option2", "registry.jsonl",
                   "remote_registry.jsonl", "log.jsonl", "log.jsonl.seq", "events.jsonl", "plan.json"]
+        recovered = 0
         for stage in stages:
             with self.subTest(stage=stage):
                 self.seed()
@@ -465,7 +516,10 @@ echo done >"$HOME/returned"
                 self.assertEqual(len(load(self.remote)), 2)
                 self.assertEqual(len(load(self.events)), 8)
                 self.check_delivery()
-        print("PASS 10/10 interrupted handoffs recovered twice without re-delivery", flush=True)
+                recovered += 1
+        outcome = "PASS" if recovered == len(stages) else "FAIL"
+        print(f"{outcome} {recovered}/{len(stages)} interrupted handoffs recovered twice without re-delivery",
+              flush=True)
 
 
 def fault(home, pane, hid, stage):

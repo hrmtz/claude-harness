@@ -96,11 +96,12 @@ def tmux(*args):
 
 
 def live_panes():
+    # Keep any extra pipes in the last field. Older tmux escapes control separators.
     fields = ("pid", "pane_id", "pane_pid", "pane_dead", "@formation_identity_locked",
-              "@formation_parent_id", "@formation_parent_pane")
+              "@formation_parent_pane", "@formation_parent_id")
     panes = {}
     for line in tmux("list-panes", "-a", "-F", "|".join("#{" + f + "}" for f in fields)).splitlines():
-        server, pane, pid, dead, name, parent, route = line.split("|")
+        server, pane, pid, dead, name, route, parent = line.split("|", 6)
         if dead == "0":
             panes[pane] = (name, server, pid, parent, route)
     return panes
@@ -113,7 +114,7 @@ def endpoint(name, local, live, missing=False):
     require(len(matches) == 1, f"need one live locked pane for {name}")
     pane = matches[0]
     row = local.get(name)
-    require(PANE.fullmatch(pane) and (row is None or row["pane_id"] == pane)
+    require(PANE.fullmatch(pane) and "|" not in live[pane][3] and (row is None or row["pane_id"] == pane)
             and not any(r["id"] != name and r["pane_id"] == pane for r in local.values()),
             f"pane mismatch for {name}")
     require(row is not None or not live[pane][3], f"missing worker registration for {name}")
@@ -232,9 +233,30 @@ def select_mail(data, old, workers, cursor):
             continue
         require(type(row.get("seq")) is int and row["seq"] > 0, "invalid source sequence")
         if row["seq"] > cursor:
-            require(isinstance(row.get("body"), str), "invalid unread message")
+            require(isinstance(row.get("body"), str) and "\0" not in row["body"], "invalid unread message")
             selected.append(row)
     return sorted(selected, key=lambda row: row["seq"])
+
+
+def screen_mail(rows):
+    """Apply the normal mailbox check before journaling. Bodies stay off argv."""
+    if not rows:
+        return [], []
+    check = r"""
+        source "$1" && declare -F is_credential_like >/dev/null && command -v grep >/dev/null || exit 1
+        while IFS= read -r -d '' body; do
+            if is_credential_like "$body"; then printf 1; else printf 0; fi
+        done
+    """
+    result = subprocess.run(
+        ["/bin/bash", "-c", check, "_", str(Path(__file__).with_name("redact.sh"))],
+        env={"PATH": os.environ["PATH"], "LC_ALL": "C"}, close_fds=True, timeout=10,
+        input="".join(row["body"] + "\0" for row in rows), encoding="utf-8", capture_output=True)
+    flags = result.stdout
+    require(result.returncode == 0 and len(flags) == len(rows) and re.fullmatch("[01]+", flags),
+            "could not screen unread mail", 7)
+    return ([r for r, flag in zip(rows, flags) if flag == "0"],
+            [r["seq"] for r, flag in zip(rows, flags) if flag == "1"])
 
 
 def transferred(row, plan, seq):
@@ -343,11 +365,13 @@ def apply(home, plan, local, remote, live, resume):
         before = json.loads(read(saved / "before.json"))
         require(old_cursor == before["cursor"] and new_cursor == before["new_cursor"],
                 "cursor changed during recovery")
+        require(not screen_mail(before["mail"])[1], "mail policy changed during recovery")
     else:
         rows = {name: local.get(name) or remote[name] for name in workers}
-        unread = select_mail(mail, old, rows, old_cursor)
+        unread, skipped = screen_mail(select_mail(mail, old, rows, old_cursor))
         decisions = select_requests(current, old, workers, unread)
-        before = dict(rows=rows, mail=unread, requests=decisions, cursor=old_cursor,
+        before = dict(rows=rows, mail=unread, skipped_credential_seqs=skipped,
+                      requests=decisions, cursor=old_cursor,
                       new_cursor=new_cursor, counter=high, stamp=now())
 
     check_routes(plan, before["rows"], local, remote, live, resume)
@@ -390,6 +414,7 @@ def apply(home, plan, local, remote, live, resume):
             require(latest.get(workers[name][0]) == (name, *workers[name][1:3], new, target),
                     f"pane changed during commit for {name}")
         receipt = dict(plan, phase="complete", moved=len(moved),
+                       skipped_credential_seqs=before.get("skipped_credential_seqs", []),
                        requests=[r["request_id"] for r in before["requests"]])
         replace(saved / "plan.json", encoded(receipt))
     except Exception:
@@ -530,9 +555,10 @@ def main():
                          home / "mailbox/log.jsonl.lock"):
                 locks.enter_context(locked(lock))
             plan = command(home, actor, pane, args)
+        skipped = ",".join(map(str, plan.get("skipped_credential_seqs", [])))
         print(f"handoff={plan['id']} status={plan['phase']} old={plan['old']} new={plan['new']} "
               f"workers={len(plan['children'])} moved={plan.get('moved', 0)} "
-              f"requests={len(plan.get('requests', []))}")
+              f"requests={len(plan.get('requests', []))} skipped_credential_seqs={skipped or '-'}")
     except Refused as error:
         print(f"formation: reparent: {error}", file=sys.stderr)
         return error.code
