@@ -42,8 +42,9 @@ def shell():
     path = hook_path(None)
     if path is None:
         return "/bin/bash"
+    # The runner recorded this bash. Refuse a PATH that resolves another one.
     found = shutil.which("bash", path=path)
-    require(found is not None and Path(found).is_absolute(), "shell")
+    require(found is not None and found == os.environ.get("STAGE7_BASH"), "shell")
     return found
 
 
@@ -236,13 +237,24 @@ def denied(attempt):
     return False
 
 
+NATIVE_ENV = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "STAGE7_ROOT", "STAGE7_PATH", "STAGE7_PYTHON",
+              "STAGE7_BASH", "STAGE7_PROBE", "STAGE7_LIVE_HOME"}
+
+
 def native_isolated():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        offline = denied(lambda: probe.connect(("127.0.0.1", 9)))
-    return (offline and denied(lambda: open(at("/repo/.isolation-probe"), "xb")) and
-            os.getcwd() == os.path.realpath(at("/work")) and
-            set(os.environ) <= {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "STAGE7_ROOT", "STAGE7_PATH",
-                                "__CF_USER_TEXT_ENCODING"})
+    """sandbox-exec answers EPERM for the network, the read-only tree, a sibling of the
+    root and the live HOME. Run inside the worker and at the start of the 7a script."""
+    env = os.environ
+    if not (NATIVE_ENV <= set(env) <= NATIVE_ENV | {"__CF_USER_TEXT_ENCODING"}):
+        return False
+    root, probe, home = env["STAGE7_ROOT"], env["STAGE7_PROBE"], env["STAGE7_LIVE_HOME"]
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        offline = denied(lambda: sock.connect(("127.0.0.1", 9)))
+    return (offline and os.path.dirname(probe) == os.path.dirname(root) and probe != root and
+            os.path.dirname(root) != home and
+            denied(lambda: open(probe, "rb").close()) and denied(lambda: os.listdir(home)) and
+            denied(lambda: open(at("/repo/.isolation-probe"), "xb").close()) and
+            os.getcwd() == os.path.realpath(at("/work")))
 
 
 def serve():

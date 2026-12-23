@@ -7,6 +7,10 @@ r=${STAGE7_ROOT:-}
 h="$r/runner/harness"
 # The harness interpreter. The guard under test still finds python3 on PATH.
 py=${STAGE7_PYTHON:-python3}
+if [[ -n $r ]]; then  # the native lane proves its sandbox before any guard runs
+    "$py" -IB -c 'import sys; sys.path.insert(0, sys.argv[1]); import replay_worker as w
+sys.exit(0 if w.native_isolated() else 1)' "$h" || { echo isolation >&2; exit 1; }
+fi
 mkdir -p "$r"/work/{home,tmp,bin,x}
 export HOME="$r/work/home" TMPDIR="$r/work/tmp" PYTHONDONTWRITEBYTECODE=1
 cp "$r/build/harness-check" "$r/work/bin/harness-check"

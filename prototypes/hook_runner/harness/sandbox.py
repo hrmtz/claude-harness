@@ -1,8 +1,11 @@
-"""Local Docker only. The session reader and synthetic corpus never share a mount."""
+"""Local Docker, or native Darwin under sandbox-exec (lane YD). The session reader
+and synthetic corpus never share a mount."""
 from contextlib import contextmanager
 import os
 from pathlib import Path
+import platform
 import re
+import shutil
 import subprocess
 import sys
 import uuid
@@ -129,16 +132,20 @@ class Sandbox(StaticParser):
         require((src / "vendor/modules.txt").is_file() and self.binary.is_file()
                 and not self.binary.is_symlink(), "incomplete-build")
 
-    @contextmanager
-    def worker(self):
+    def worker_launch(self):
         core = "plugins/harness-core"
         cmd = (self.docker + self.base + self.tmpfs("/work", 192) + self.mounts +
                bind(self.frozen / core / "hooks", "/repo/" + core + "/hooks") +
                bind(self.frozen / core / "lib/portable.sh", "/repo/" + core + "/lib/portable.sh") +
                ["-i", self.image, *self.priority, "python3", "-IB", "/runner/harness/replay_worker.py"])
+        return cmd, {"env": self.env}
+
+    @contextmanager
+    def worker(self):
+        cmd, options = self.worker_launch()
         try:
-            proc = subprocess.Popen(cmd, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE)
+            proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, **options)
         except OSError as error:
             failed("replay-worker", cmd[0], f"unavailable errno={error.errno}")
             raise Invalid("worker-start") from None
@@ -181,8 +188,195 @@ class Sandbox(StaticParser):
                    bind(self.build / "src", "/build/src") + bind(self.frozen, "/repo") +
                    [self.image, *self.priority, "bash", "/runner/harness/in_container.sh",
                     encode(self.baseline).decode()])
-            result = parse(self.call("7a-corpus", *cmd))
+            return self.check_corpus(parse(self.call("7a-corpus", *cmd)))
+
+    def check_corpus(self, result):
         require(result["baseline"] == self.baseline and result["totals"]["comparisons"] == 3705 and
                 result["totals"]["byte_equal"] == 3370 and sum(result["pins"].values()) == 335,
                 "corpus-summary")
         return result
+
+
+# Lane YD. Every version probe and the profile below read only these tools.
+USERLAND = {"bash": ["--version"], "jq": ["--version"], "python3": ["--version"], "grep": ["--version"],
+            "sed": ["--version"], "perl": ["-e", "print $^V"], "git": ["--version"], "go": ["version"]}
+SYSTEM_READ = ("/usr", "/bin", "/sbin", "/System", "/Library", "/opt/homebrew", "/private/etc",
+               "/private/var/db", "/dev")
+LOCALE = {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+
+
+def probe(argv, path):
+    """One line from a fixed version argv. A probe failure is recorded, never fatal by itself."""
+    try:
+        proc = subprocess.run(argv, capture_output=True, timeout=10, stdin=subprocess.DEVNULL,
+                              env={"PATH": path, "HOME": "/var/empty", **LOCALE})
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = (proc.stdout or proc.stderr).decode("utf-8", "replace").splitlines()
+    return {"rc": proc.returncode, "first_line": lines[0] if lines else ""}
+
+
+def resolve(bash, path):
+    """`command -v` inside the absolute bash the shell guard runs, with the guard's env keys."""
+    script = 'for t in "$@"; do command -v -- "$t" || echo; done'
+    try:
+        proc = subprocess.run([bash, "--noprofile", "--norc", "-c", script, "resolve", *USERLAND],
+                              capture_output=True, timeout=10, stdin=subprocess.DEVNULL,
+                              env={"PATH": path, "HOME": "/var/empty", "TMPDIR": "/var/empty", **LOCALE})
+    except (OSError, subprocess.TimeoutExpired):
+        raise Invalid("userland") from None
+    lines = proc.stdout.decode("utf-8", "replace").split("\n")
+    require(proc.returncode == 0 and len(lines) == len(USERLAND) + 1 and lines[-1] == "", "userland")
+    return dict(zip(USERLAND, lines))
+
+
+def userland(bash, path):
+    """OS, tool and locale facts for the baseline. Only paths, versions and hashes."""
+    tools = {}
+    for name, found in resolve(bash, path).items():
+        args = USERLAND[name]
+        if not found:
+            tools[name] = None
+            continue
+        require(found.startswith("/"), "userland")
+        real = os.path.realpath(found)
+        tools[name] = {"path": found, "realpath": real, "sha256": sha(Path(real).read_bytes()),
+                       "version": probe([found, *args], path)}
+    modules = None
+    if tools["python3"]:
+        # The guard's scanners import yaml (bash_command_guard.sh, sops classification).
+        code = ("import json, sys\ntry:\n import yaml; v = yaml.__version__\nexcept ImportError:\n v = None\n"
+                "print(json.dumps({'version': sys.version.split()[0], 'yaml': v}))")
+        modules = probe([tools["python3"]["path"], "-I", "-c", code], path)
+    sw = [probe(["/usr/bin/sw_vers", flag], path) for flag in ("-productName", "-productVersion", "-buildVersion")]
+    return {"os": {"sw_vers": sw, "machine": platform.machine(), "release": platform.release()},
+            "path": path, "path_sha256": sha(path.encode()),
+            "path_entries": [{"dir": d, "exists": os.path.isdir(d)} for d in path.split(":")],
+            "tools": tools, "python_modules": modules,
+            "harness_python": {"path": sys.executable, "version": sys.version.split()[0],
+                               "sha256": sha(Path(os.path.realpath(sys.executable)).read_bytes())},
+            "locale": {**LOCALE, "locale": probe(["/usr/bin/locale"], path)}}
+
+
+def sbpl(path):
+    # Interpreter prefixes contain "@" (python@3.12): any absolute path without a quote, backslash, LF or NUL.
+    require(path.startswith("/") and not any(c in path for c in '"\\\n\0'), "profile-path")
+    return '"' + path + '"'
+
+
+def profile(root, reads):
+    """Allowlist: deny by default, no network, writes only below work and out."""
+    reads = set(reads) | {root}
+    # /Users is a firmlink to the data volume; the sandbox may see either spelling.
+    reads = sorted(reads | {"/System/Volumes/Data" + r for r in reads if r.startswith("/Users/")})
+    writes = [root + d for d in ("/work", "/out")]
+    writes += ["/System/Volumes/Data" + w for w in writes if w.startswith("/Users/")]
+    parents = sorted({str(q) for r in reads for q in Path(r).parents} - set(reads))
+    return "\n".join([
+        "(version 1)",
+        "(deny default)",
+        "(deny network*)",
+        "(allow process-fork process-exec)",
+        "(allow signal (target same-sandbox))",
+        "(allow sysctl-read)",
+        '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
+        "(allow file-read* " + " ".join(f"(subpath {sbpl(r)})" for r in reads) + ")",
+        "(allow file-read-metadata " + " ".join(f"(literal {sbpl(q)})" for q in parents) + ")",
+        "(allow file-write* " + " ".join(f"(subpath {sbpl(w)})" for w in writes) +
+        ' (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/[0-9]+$"))',
+        '(allow file-ioctl (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/[0-9]+$"))',
+        ""])
+
+
+class NativeSandbox(Sandbox):
+    """Lane YD: the same plan below one new private root, under sandbox-exec, on the hook PATH."""
+    SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+    def __init__(self, frozen, build, dev, scratch, root, path):
+        # Codex code-mode parsing selects inputs and stays in the container,
+        # so YL and YD select identical prefixes. No guard runs there.
+        StaticParser.__init__(self, scratch)
+        require(sys.platform == "darwin" and platform.machine() == "arm64" and self.arch == "arm64", "platform")
+        require(os.environ.get("STAGE7_ROOT") == str(root) and os.environ.get("STAGE7_PATH") == path and
+                os.access(self.SANDBOX_EXEC, os.X_OK), "native-setup")
+        self.frozen, self.build, self.root, self.path = frozen, build, root, path
+        # A sibling of the root. Inside the sandbox, reading it must answer EPERM.
+        self.probe = root.parent / (root.name + ".outside")
+        self.binary = build / "harness-check-darwin-arm64"
+        self.check_build()
+        # The live hook execs `bash` by PATH search; the record must name that bash.
+        self.bash = shutil.which("bash", path=path)
+        require(self.bash is not None and self.bash.startswith("/"), "shell")
+        self.userland = userland(self.bash, path)
+        require(self.userland["tools"]["bash"] and self.userland["tools"]["bash"]["path"] == self.bash, "shell")
+        self.baseline = {"head": git("runner-head", "rev-parse", "HEAD"), "dev": dev,
+                         "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
+                         "binary_sha256": sha(self.binary.read_bytes()), "image": self.image, "arch": self.arch,
+                         "dockerfile_sha256": self.digest, "lane": "YD", "native_root": str(root),
+                         "userland": self.userland}
+        self.baseline["source_comparison"] = source_comparison(frozen, self.baseline["head"])
+
+    def environment(self):
+        work = str(self.root / "work")
+        return {"PATH": self.path, "HOME": work, "TMPDIR": work, **LOCALE, "STAGE7_ROOT": str(self.root),
+                "STAGE7_PATH": self.path, "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": self.bash,
+                "STAGE7_PROBE": str(self.probe), "STAGE7_LIVE_HOME": str(Path.home())}
+
+    def sandboxed(self, argv):
+        reads = [*SYSTEM_READ, *(d for d in self.path.split(":") if os.path.isdir(d)),
+                 sys.prefix, sys.base_prefix,
+                 *(os.path.dirname(t["realpath"]) for t in self.userland["tools"].values() if t)]
+        return [self.SANDBOX_EXEC, "-p", profile(str(self.root), reads), *argv]
+
+    @contextmanager
+    def tree(self, fixture=None):
+        """Fill the root as the container mounts do, then remove all of it."""
+        root = self.root
+        require(not os.path.lexists(root) and root.parent.is_dir() and not root.parent.is_symlink(),
+                "native-root")
+        require(not os.path.lexists(self.probe), "native-root")
+        root.mkdir(mode=0o700)
+        try:
+            self.probe.write_bytes(b"outside\n")
+            shutil.copytree(self.frozen, root / "repo", symlinks=True)
+            shutil.copytree(PROTO / "harness", root / "runner/harness", symlinks=True,
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            (root / "runner/guard").mkdir()
+            shutil.copyfile(PROTO / "guard/catalog.json", root / "runner/guard/catalog.json")
+            (root / "build").mkdir()
+            shutil.copyfile(self.binary, root / "build/harness-check")
+            os.chmod(root / "build/harness-check", 0o700)
+            require(sha((root / "build/harness-check").read_bytes()) == self.baseline["binary_sha256"],
+                    "binary-copy")
+            if fixture is not None:
+                shutil.copytree(self.build / "src", root / "build/src", symlinks=True)
+                (root / "hippo/scripts").mkdir(parents=True)
+                (root / "hippo/scripts/test_scrub_fixtures.py").write_bytes(fixture)
+            for name in ("work", "out"):
+                (root / name).mkdir(mode=0o700)
+            yield
+        finally:
+            shutil.rmtree(root)
+            if os.path.lexists(self.probe):
+                self.probe.unlink()
+            require(not os.path.lexists(root) and not os.path.lexists(self.probe), "native-root-retained")
+
+    def worker_launch(self):
+        argv = [sys.executable, "-IB", str(self.root / "runner/harness/replay_worker.py")]
+        return self.sandboxed(argv), {"env": self.environment(), "cwd": self.root / "work"}
+
+    @contextmanager
+    def worker(self):
+        with self.tree(), super().worker() as proc:
+            yield proc
+
+    def corpus(self, fixture):
+        self.check_build()
+        require(fixture.name == "test_scrub_fixtures.py" and fixture.is_file() and
+                not fixture.is_symlink(), "fixture-path")
+        data = fixture.read_bytes()
+        verify_fixture(data)
+        with self.tree(data):
+            argv = [self.bash, str(self.root / "runner/harness/in_container.sh"), encode(self.baseline).decode()]
+            raw = checked("7a-corpus", self.sandboxed(argv), env=self.environment(), cwd=self.root / "work")
+        return self.check_corpus(parse(raw))
