@@ -104,6 +104,38 @@ func decideCmd(t *testing.T, cmd string, env Env) Result {
 	return Decide(raw, env)
 }
 
+func TestCodexShellLaunches(t *testing.T) {
+	data, err := os.ReadFile("../../../plugins/harness-core/tests/codex_shell_launches.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string][]string
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []Kind{Deny, Allow} {
+		commands := cases[want.String()]
+		passed := 0
+		for _, command := range commands {
+			raw, _ := json.Marshal(map[string]any{"tool_name": "Bash", "turn_id": "test",
+				"tool_input": map[string]string{"command": command}})
+			got := Decide(raw, Env{})
+			if got.Kind != want || (want == Deny && !equalStrings(got.IDs, []string{IDExecStdin})) {
+				t.Errorf("%q: want %s, got %s %v", command, want, got.Kind, got.IDs)
+				continue
+			}
+			passed++
+		}
+		if len(commands) == 0 {
+			t.Fatalf("missing %s cases", want)
+		}
+		t.Logf("%s: %d/%d", want, passed, len(commands))
+	}
+	if decideCmd(t, "bash", Env{}).Kind != Allow {
+		t.Fatal("affected a non-Codex shell")
+	}
+}
+
 func TestDecideBasics(t *testing.T) {
 	for cmd, want := range map[string]Kind{
 		"git status":                  Allow,

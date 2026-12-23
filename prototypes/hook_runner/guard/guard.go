@@ -138,7 +138,8 @@ var stepIDs = map[string]string{
 
 // Messages of today's guard, byte for byte.
 const (
-	msgTmux = "$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …"
+	msgStdinShell = "Codex does not run PreToolUse on write_stdin. Pass a command with -c or run a script file."
+	msgTmux       = "$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …"
 	// The script passes "\n" inside double quotes: a literal backslash and n.
 	msgSystemctl  = `- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。`
 	msgPkill      = `- pkill/pgrep -f の literal pattern が同じ実行 command に再出現する。myscrip[t].py の bracket 形か PID file を使おう。\n次これで行こう。`
@@ -260,8 +261,13 @@ func Decide(raw []byte, env Env) (res Result) {
 		return Result{Kind: Deny, Reason: msg, IDs: []string{id}, Stdout: denyJSON(msg, agy, env)}
 	}
 
-	switch risk := execRisk(shellCmd, cmd, deobf, at); risk {
+	_, turn := obj["turn_id"]
+	codex := turn && obj["tool_name"] == "Bash" && (strings.Contains(deobf, "sh") ||
+		strings.Contains(cmd, "SHELL") || strings.Contains(cmd, "$0") || strings.Contains(cmd, "${0}"))
+	switch risk := execRisk(shellCmd, cmd, deobf, codex, at); risk {
 	case 0:
+	case 14:
+		return deny(msgStdinShell, IDExecStdin)
 	case 13:
 		return deny(msgTmux, IDExecTmux)
 	case 12:

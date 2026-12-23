@@ -65,10 +65,38 @@ Supported command-hook events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
 `PermissionRequest`, `PreCompact`, `PostCompact`, `SessionStart`,
 `SessionEnd`, `SubagentStart`, `SubagentStop`, and `Stop`.
 
-Tool matchers cover shell/unified exec as `Bash`, `apply_patch` (also aliased
-as `Edit` and `Write`), MCP tool names, and most local function tools.
+Tool matchers cover shell launches and `exec_command` as `Bash`, `apply_patch`
+(also aliased as `Edit` and `Write`), MCP tool names, and most local function tools.
 `spawn_agent` also matches `Agent`. Hosted tools such as `WebSearch` do not
 currently traverse the local tool-hook path.
+
+### Unified exec and stdin (#541)
+
+In non-interactive `codex --no-daemon exec` on macOS with codex-cli 0.179.0,
+`--sandbox read-only` and approval policies `never` and `on-request`, only
+the launch triggered `PreToolUse`. The TTY launch carried `tool_name: "Bash"`, a top-level
+`turn_id` and only `command` in `tool_input`. Sending input with `write_stdin`
+produced no further pre-hook event or visible approval request. The
+[Codex tool coverage guide](https://learn.chatgpt.com/docs/hooks#tool-coverage)
+also describes polling and delivery of the original command's `PostToolUse`.
+The results apply to 0.179.0 only. The interactive TUI, daemon mode,
+`workspace-write`, `--dangerously-bypass-approvals-and-sandbox`, and their
+approval flows were not measured.
+
+The launch event has no TTY flag, so the guard applies the same check with
+or without a TTY. It recognizes `bash`, `sh`, `dash`, `zsh`, `ksh`, `fish`, `ash`,
+`mksh`, `$SHELL` and `$0` in command position. If a shell would read commands
+from session input, the guard refuses the launch. Pass a complete command with
+`-c` or provide a script file. The guard also checks nested shell commands
+and `eval` up to the scanner's depth limit.
+Here-documents, literal script files and recognized producers such as
+`printf` can supply a script. An unknown pipeline source may still be refused.
+
+Long-running non-shell processes still use the usual checks. The launch
+check cannot determine how arbitrary programs use later input. Additional
+shells, implicit shell wrappers, REPLs, `script`, `tmux`, remote sessions
+and container consoles have no general protection from this check. See
+[#580](https://github.com/hrmtz/claude-harness/issues/580).
 
 ### Shell calls from code mode
 

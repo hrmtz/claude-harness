@@ -88,6 +88,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
+      - "plugins/harness-core/hooks/powershell_guard.sh"
       - "plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
@@ -105,6 +106,8 @@ on:
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
+      - "plugins/harness-core/tests/test_codex_shell_guard.py"
+      - "plugins/harness-core/tests/codex_shell_launches.json"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_tmux_isolation.py"
       - "plugins/harness-core/tests/test_credential_guard.sh"
@@ -228,6 +231,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
+      - "plugins/harness-core/hooks/powershell_guard.sh"
       - "plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
@@ -245,6 +249,8 @@ on:
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
+      - "plugins/harness-core/tests/test_codex_shell_guard.py"
+      - "plugins/harness-core/tests/codex_shell_launches.json"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_tmux_isolation.py"
       - "plugins/harness-core/tests/test_credential_guard.sh"
@@ -300,8 +306,7 @@ jobs:
           bash plugins/harness-magi-codex/tests/test_grok_provider.sh
   test:
     runs-on: ubuntu-latest
-    # The remote spawn tests wait out transport and registry lock deadlines.
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Test Discord argument validation with stubbed SOPS
@@ -310,7 +315,8 @@ jobs:
         run: python3 plugins/harness-core/tests/test_scan_session_creds.py
       - name: Test Sanada backup retention
         run: python3 scripts/tests/test_sanada_backup_retention.py
-      - name: Install token lifecycle test dependencies
+      - &python-deps
+        name: Install token lifecycle test dependencies
         run: python3 -m pip install pytest jsonschema pyyaml
       - name: Test hook cost measurement and stage 0 tools
         run: |
@@ -379,12 +385,19 @@ jobs:
         run: |
           bash plugins/harness-kimi/tests/test_formation_identity.sh
           python3 plugins/harness-kimi/tests/test_kimi_agents_load.py
+  guards-and-panes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - *python-deps
       - name: Test cross-CLI launch guard
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
         run: |
           bash plugins/harness-core/tests/test_credential_guard.sh
           python3 plugins/harness-core/tests/test_codex_hook_contract_smoke.py
+          python3 plugins/harness-core/tests/test_codex_shell_guard.py
           python3 plugins/harness-core/tests/test_tmux_isolation.py
       - name: Test credential assignment detection and JSONL redaction
         run: |
@@ -416,7 +429,8 @@ jobs:
       # unit suite because they call the core directly and skip the wrapper and
       # dispatcher that were broken. Requiring tmux here is what stops this gate
       # from degrading into a silent skip, which is the same failure shape.
-      - name: Install tmux and zsh for the real-pane suite
+      - &tmux-deps
+        name: Install tmux and zsh for the real-pane suite
         run: |
           if ! command -v tmux >/dev/null || ! command -v zsh >/dev/null; then
             sudo apt-get update -qq
@@ -426,20 +440,10 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
-      - name: Test remote mailbox ingest (private tmux, fake SSH)
-        run: bash plugins/harness-formation/tests/test_remote_ingest.sh
-      - name: Test remote dispatch (stub tmux and SSH)
-        run: bash plugins/harness-formation/tests/test_remote_dispatch.sh
-      - name: Test remote spawn (private tmux, fake SSH)
-        run: bash plugins/harness-formation/tests/test_remote_spawn.sh
       - name: Test remote Kimi, Grok and agy workers (private tmux, fake SSH)
         run: |
           bash plugins/harness-formation/tests/test_remote_cli.sh
           bash plugins/harness-formation/tests/test_remote_kimi.sh
-      - name: Test remote inbox and ask (private tmux, fake SSH)
-        run: bash plugins/harness-formation/tests/test_remote_inbox.sh
-      - name: Test remote heartbeat alerts in inbox --follow (private tmux)
-        run: bash plugins/harness-formation/tests/test_follow_heartbeats.sh
       - name: Test worker approval alerts (private tmux)
         run: bash plugins/harness-formation/tests/test_worker_approval.sh
       - name: Test mailbox without registration (real tmux)
@@ -456,3 +460,21 @@ jobs:
         run: python3 plugins/harness-formation/tests/test_docs_match_dispatch.py
       - name: Test integration audit
         run: python3 plugins/harness-formation/tests/test_integration_audit.py
+  # Spawn and inbox exercise real transport and registry lock deadlines.
+  remote-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - *python-deps
+      - *tmux-deps
+      - name: Test remote mailbox ingest (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_ingest.sh
+      - name: Test remote dispatch (stub tmux and SSH)
+        run: bash plugins/harness-formation/tests/test_remote_dispatch.sh
+      - name: Test remote spawn (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_spawn.sh
+      - name: Test remote inbox and ask (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_inbox.sh
+      - name: Test remote heartbeat alerts in inbox --follow (private tmux)
+        run: bash plugins/harness-formation/tests/test_follow_heartbeats.sh
