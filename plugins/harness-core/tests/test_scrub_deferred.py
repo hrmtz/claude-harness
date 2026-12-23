@@ -94,13 +94,15 @@ class DeferredScrubTest(unittest.TestCase):
         self.settle()
         (self.state / "incidents.log").unlink(missing_ok=True)
 
-    def incidents(self):
+    def incidents(self, expected=1):
+        # A late follow-up can finish a line before the current rewrite (#512).
+        self.settle()
         log = self.state / "incidents.log"
-        for _ in range(200):
-            if log.exists() and log.read_text().endswith("\n"):
-                return log.read_text()
-            time.sleep(0.05)
-        self.fail("no incident recorded")
+        self.assertTrue(log.is_file(), "no incident recorded")
+        text = log.read_text()
+        self.assertTrue(text.endswith("\n"), "incomplete incident record")
+        self.assertEqual(text.count("\n"), expected)
+        return text
 
     def test_result_written_after_the_hook_is_redacted(self):
         for name in BOTH:
@@ -130,11 +132,7 @@ class DeferredScrubTest(unittest.TestCase):
             self.assertIn("background pass", self.hook(name))
         with self.path.open("a") as writer:
             writer.write(result)
-        for _ in range(200):
-            if self.incidents().count("\n") == 2:
-                break
-            time.sleep(0.05)
-        self.assertEqual(self.incidents().count("transcript_sanitized=yes"), 2)
+        self.assertEqual(self.incidents(expected=2).count("transcript_sanitized=yes"), 2)
         self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
         self.assertNotIn(VALUE, self.path.read_text())
 
@@ -238,7 +236,7 @@ class DeferredScrubTest(unittest.TestCase):
                     self.forget_incidents()
                     use, result = rows(text=note)
                     self.path.write_text(use)
-                    self.hook(name)
+                    self.assertIn("background pass", self.hook(name))
                     with self.path.open("a") as writer:
                         writer.write(json.dumps({"echo": TEXT}) + "\n"
                                      + result.replace("<persisted", "\\u003cpersisted"))
@@ -247,6 +245,7 @@ class DeferredScrubTest(unittest.TestCase):
                     # The same holds when the row is there before the hook runs.
                     self.path.write_text(json.dumps({"echo": TEXT}) + "\n" + use + result)
                     self.assertNotIn("sanitized", self.hook(name))
+                    self.assertNotIn(VALUE, self.path.read_text())
 
     def test_killed_deferred_pass_is_reported(self):
         self.path.write_text(rows()[0])
