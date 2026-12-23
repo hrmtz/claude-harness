@@ -54,6 +54,8 @@ class AntigravityHooks(unittest.TestCase):
 
     def test_converted_commands_use_the_installed_copy_even_with_a_dispatcher(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
+        # Keep SessionStart from discovering an enclosing worktree through TMPDIR.
+        self.env["GIT_CEILING_DIRECTORIES"] = str(self.root.parent)
         dispatcher = self.root / ".local/bin/harness-hook"
         dispatcher.parent.mkdir(parents=True)
         dispatcher.write_text("#!/bin/sh\n# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1\necho stale\nexit 42\n")
