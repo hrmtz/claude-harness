@@ -331,7 +331,7 @@ seed_pane() {
     [[ "$1" != load-buffer ]] || mux_in=/dev/stdin
     mux_call "$@"
   }
-  if tmux_wait_prompt "$pane"; then
+  if tmux_wait_prompt "$pane" kimi; then
     reason=unsubmitted
     if tmux_send_kimi_bootstrap "$pane" "$body"; then reason=''; fi
   fi

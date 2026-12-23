@@ -83,11 +83,11 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertNotIn(VALUE, result.stdout + result.stderr)
         return result.stdout
 
-    def settle(self):
+    def settle(self, timeout=30):
         """Wait for the processes the hooks detached: they write under HOME after the
         hook returns, so removing HOME or the incident log under them races (#477).
         The hook's own process has exited by the time hook() returns."""
-        for _ in range(600):
+        for _ in range(timeout * 20):
             if not running_from(self.home):
                 return
             time.sleep(0.05)
@@ -617,8 +617,8 @@ class DeferredScrubTest(unittest.TestCase):
         self.path.symlink_to(real)
         self.assertIn("FAILED", self.hook("credential_scrub.sh"))
 
-    def test_slow_scan_warns_and_still_redacts_the_late_result(self):
-        use, result = rows(failure=True)
+    def slow_scan(self, text, **fields):
+        use, result = rows(text=text, failure=True)
         self.path.write_text(use)
         tools = self.home / "bin"
         tools.mkdir()
@@ -631,10 +631,11 @@ class DeferredScrubTest(unittest.TestCase):
         with mock.patch.dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"):
             start = time.monotonic()
             message = self.hook("credential_value_scrub.sh", hook_event_name="PostToolUseFailure",
-                                error=TEXT)
+                                error=text, **fields)
             elapsed = time.monotonic() - start
         with self.path.open("a") as writer:
             writer.write(result)
+        self.assertGreaterEqual(elapsed, 7)
         self.assertLess(elapsed, 10)
         reply = json.loads(message)["hookSpecificOutput"]
         self.assertEqual(reply["hookEventName"], "PostToolUseFailure")
@@ -642,10 +643,57 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertIn("scan FAILED", reply["additionalContext"])
         self.assertIn("may remain", reply["additionalContext"])
         self.assertNotIn("sanitized", message)
+
+    def test_slow_scan_reports_no_matches_once(self):
+        row = "api_key = settings.api_key\n"
+        self.addCleanup(os.umask, os.umask(0o022))
+        self.slow_scan(row * (1024 * 1024 // len(row)))
+        self.settle(timeout=120)
+        notice = self.hook("credential_value_scrub.sh", "clean")
+        self.assertIn("finished and found no matches", notice)
+        self.assertNotIn("redaction", notice)
+        self.assertNotIn("FAILED", notice)
+        self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
+        log = self.state.parent / "hook_logs/hooks.log"
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    def test_slow_scan_cannot_clear_a_missing_saved_output(self):
+        target = self.home / "sess/tool-results/late.txt"
+        self.slow_scan("clean preview", session_id="sess",
+                       tool_response={"persistedOutputPath": str(target)})
+        self.settle()
+        self.assertNotIn("found no matches", self.hook("credential_value_scrub.sh", "clean"))
+
+    def test_slow_scan_cannot_clear_a_saved_output_without_a_call_id(self):
+        target = self.home / "sess/tool-results/output.txt"
+        target.parent.mkdir(parents=True)
+        target.write_text(TEXT)
+        self.slow_scan("clean preview", session_id="sess", tool_use_id=None,
+                       tool_response={"persistedOutputPath": str(target)})
+        self.settle()
+        self.assertNotIn("found no matches", self.hook("credential_value_scrub.sh", "clean"))
+        self.assertEqual(target.read_text(), TEXT)
+
+    def test_slow_scan_warns_and_still_redacts_the_late_result(self):
+        self.slow_scan(TEXT)
         self.assertIn("transcript_sanitized=yes", self.incidents())
         self.assertNotIn(VALUE, self.path.read_text())
-        self.assertIn("confirmed an in-place redaction", self.hook("credential_value_scrub.sh", "clean"))
+        notice = self.hook("credential_value_scrub.sh", "clean")
+        self.assertIn("confirmed an in-place redaction", notice)
+        self.assertNotIn("found no matches", notice)
         self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
+
+    def test_stopped_scan_creates_private_log(self):
+        worker = mock.Mock(returncode=1)
+        worker.communicate.return_value = (b"", b"")
+        log = self.state.parent / "hook_logs/hooks.log"
+        log.parent.mkdir()
+        self.addCleanup(os.umask, os.umask(0o022))
+        with mock.patch.dict(os.environ, HOME=str(self.home)), \
+                mock.patch.object(vs, "STATE_DIR", self.state / "deferred"):
+            vs.finish_slow_scan(worker, self.path, full_output=True)
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertIn("background scan stopped", log.read_text())
 
     def test_missing_transcript_never_scrubs_another_session(self):
         self.path = self.home / ".claude/projects/p/a.jsonl"

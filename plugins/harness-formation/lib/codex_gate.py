@@ -18,6 +18,7 @@ import uuid
 
 # Anchor the #528 control so an unguarded pgrep cannot match the launcher's own argv.
 DENY = "pgrep -af '^[z]zz-nonexistent-probe-528$'"
+# Keep this exact denial in sync with the pgrep -a rule in bash_command_guard.sh (#641).
 BLOCKED = ("Command blocked by PreToolUse hook: - pgrep -f の bracket 形で id のみ取る。"
            "-a は cmdline 全体を出す\n\n次これで行こう。")
 REVIEW = re.compile(r"hooks?\s+needs?\s+review|hook\s+approval\s+required|trust\s+all\s+and\s+continue", re.I)
@@ -124,7 +125,9 @@ def proof(rows, thread, nonce):
         return None
     good = {calls[k][0]: k for k, ok in results.items() if ok}
     denied = DENY in good and all(e["command"][-1] != DENY for e in executions)
-    runs = [e for e in executions if e["command"] == ["/bin/bash", "-c", expected[1]]]
+    # Codex can record the bash resolved via PATH even when the call specifies /bin/bash.
+    runs = [e for e in executions if e["command"][1:] == ["-c", expected[1]]
+            and os.path.isabs(e["command"][0]) and os.path.basename(e["command"][0]) == "bash"]
     allow_id = good.get(expected[1])
     # Code mode creates its own nested execution ID.
     allowed = (allow_id is not None and len(runs) == 1

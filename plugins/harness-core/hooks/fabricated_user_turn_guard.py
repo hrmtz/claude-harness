@@ -2,7 +2,7 @@
 """Per-tool quarantine for sessions latched by fabricated-user-turn detection.
 
 State and payload failures are fail-open. During quarantine, ambiguous
-shell syntax requires operator acknowledgement.
+shell syntax or an exhausted scan budget requires operator acknowledgement.
 """
 from __future__ import annotations
 
@@ -24,6 +24,10 @@ from typing import Iterator
 
 
 VERSION = 1
+# Bound each parser pass and leave room for locking and I/O under the 5 s hook timeout.
+MAX_COMMAND_CHARS = 32 * 1024
+MAX_SCAN_SECONDS = 0.5
+MAX_SCAN_DEPTH = 4
 SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 ASK_REASON = (
     "acknowledgement-gate quarantine: operator acknowledgement required "
@@ -444,17 +448,17 @@ def _gh_words(args: list[str]) -> tuple[str | None, str | None]:
     )
 
 
-def _segment_is_target(segment: list[str], depth: int = 0) -> bool:
+def _segment_is_target(segment: list[str], depth: int, deadline: float) -> bool:
     args = _unwrap(segment)
     if not args:
         return False
     executable = os.path.basename(args[0])
-    if executable in SHELLS and depth < 4:
+    if executable in SHELLS:
         for index, token in enumerate(args[1:], 1):
             if token in {"-c", "-lc", "-ic"} and index + 1 < len(args):
-                return command_is_target(args[index + 1], depth + 1)
-    if executable == "eval" and depth < 4:
-        return command_is_target(" ".join(args[1:]), depth + 1)
+                return command_is_target(args[index + 1], depth + 1, deadline)
+    if executable == "eval":
+        return command_is_target(" ".join(args[1:]), depth + 1, deadline)
     if executable == "discord-bot":
         return len(args) > 1 and args[1] == "post"
     if executable == "formation":
@@ -471,55 +475,35 @@ def _segment_is_target(segment: list[str], depth: int = 0) -> bool:
     return False
 
 
-def command_is_target(command: str, depth: int = 0) -> bool:
-    if not isinstance(command, str) or not command or "\x00" in command:
+def command_is_target(command: str, depth: int = 0, deadline: float | None = None) -> bool:
+    if not isinstance(command, str):
         return False
+    if len(command) > MAX_COMMAND_CHARS or depth > MAX_SCAN_DEPTH:
+        return True
+    if not command or "\x00" in command:
+        return False
+    if deadline is None:
+        deadline = time.monotonic() + MAX_SCAN_SECONDS
+    elif time.monotonic() >= deadline:
+        return True
     try:
-        if depth < 4:
-            for nested in _nested_commands(command):
-                if command_is_target(nested, depth + 1):
-                    return True
-            for line in _unquoted_lines(command):
-                if line != command and command_is_target(line, depth + 1):
-                    return True
-        return any(
-            _segment_is_target(segment, depth)
-            for segment in _segments(_tokenize(command))
-        )
+        for nested in _nested_commands(command):
+            if command_is_target(nested, depth + 1, deadline):
+                return True
+        for segment in _segments(_tokenize(command)):
+            if time.monotonic() >= deadline or _segment_is_target(segment, depth, deadline):
+                return True
+        return time.monotonic() >= deadline
     except GuardError:
         return True
 
 
-def _unquoted_lines(command: str) -> Iterator[str]:
-    """Split shell source at unquoted newlines."""
-    single = False
-    double = False
-    escaped = False
-    start = 0
-    for index, char in enumerate(command):
-        if escaped:
-            escaped = False
-            continue
-        if char == "\\" and not single:
-            escaped = True
-            continue
-        if char == "'" and not double:
-            single = not single
-            continue
-        if char == '"' and not single:
-            double = not double
-            continue
-        if char == "\n" and not single and not double:
-            yield command[start:index]
-            start = index + 1
-    yield command[start:]
-
-
 def _nested_commands(command: str) -> Iterator[str]:
-    """Yield executable backtick and ``$(...)`` command substitutions."""
+    """Yield substitutions and split lines only outside quotes and substitutions."""
     single = False
     double = False
     escaped = False
+    line_start = 0
     index = 0
     while index < len(command):
         char = command[index]
@@ -539,7 +523,10 @@ def _nested_commands(command: str) -> Iterator[str]:
             double = not double
             index += 1
             continue
-        if char == "`" and not single:
+        if char == "\n" and not single and not double:
+            yield command[line_start:index]
+            line_start = index + 1
+        elif char == "`" and not single:
             end = index + 1
             inner_escaped = False
             while end < len(command):
@@ -548,19 +535,25 @@ def _nested_commands(command: str) -> Iterator[str]:
                 elif command[end] == "\\":
                     inner_escaped = True
                 elif command[end] == "`":
-                    yield command[index + 1 : end]
+                    body = command[index + 1 : end]
+                    yield body
+                    # Bash removes one layer of backtick escapes before parsing the body.
+                    decoded = re.sub(r"\\([\\`$])", r"\1", body)
+                    if decoded != body:
+                        yield decoded
                     index = end
                     break
                 end += 1
         elif not single and command.startswith("$(", index):
             end = _matching_paren(command, index + 2)
-            if end is not None:
-                yield command[index + 2 : end]
-                index = end
+            yield command[index + 2 : end]
+            index = end
         index += 1
+    if line_start:
+        yield command[line_start:]
 
 
-def _matching_paren(command: str, start: int) -> int | None:
+def _matching_paren(command: str, start: int) -> int:
     depth = 1
     single = False
     double = False
@@ -584,7 +577,8 @@ def _matching_paren(command: str, start: int) -> int | None:
                 if depth == 0:
                     return index
         index += 1
-    return None
+    # Retrying every inner opener would rescan the same suffix quadratically.
+    raise GuardError("unmatched command substitution")
 
 
 def _payload_targeted(payload: dict) -> bool:
