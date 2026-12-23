@@ -389,6 +389,35 @@ def test_heredoc_quotes_do_not_hide_commands(monkeypatch, tmp_path):
         print(f"{tool} heredocs {len(prompts)}/{len(prompts)}, benign {len(benign)}/{len(benign)}")
 
 
+def test_apostrophe_in_quoted_heredoc_data(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    messages = [
+        "cat <<'E'\nDon't retry\nE", 'cat <<"E"\nDon\'t retry\nE',
+        "cat <<\\E\nDon't retry\nE", "cat <<-'E'\n\tDon't retry\n\tE",
+        "git commit -F - <<'E'\nFix the worker's output\nE",
+        "git commit --file=- <<'E'\nCover the flag\n\nIt's safe.\nE\n",
+        "message=$(cat <<'E'\nDon't retry\nE\n)",
+        "git commit -m \"$(cat <<'E'\nDon't retry\nE\n)\"",
+        "cat <<'E'\nIt's the worker's output\nE",
+    ]
+    protected = [
+        "cat <<'E'\nDon't retry", "cat <<'E'\nDon't retry\nE\necho 'missing",
+        "cat <<'E'\nDon't retry\nE\ngit push", "cat <<'E'\nDon't retry\nE\ngh api x",
+        "cat <<'E'\nDon't retry\ngit push\nE", "sh <<'E'\nDon't retry\nE",
+        "cat <<E\nDon't retry\nE", "cat <<E\nDon't retry $(git push)\nE",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", protected[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for command in messages:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+        for i, command in enumerate(protected):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{i}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        print(f"{tool} messages {len(messages)}/{len(messages)}, protected {len(protected)}/{len(protected)}")
+
+
 def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     substitutions = [

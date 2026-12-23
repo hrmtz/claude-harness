@@ -740,17 +740,28 @@ def _check_dynamic_words(args: list[str]) -> None:
         raise GuardError("dynamic subcommand")
 
 
-def _heredoc_commands(command: str) -> Iterator[tuple[str, bool]]:
+def _quoted_message(command: str, shell: str, block: str) -> bool:
+    # The block includes its terminator. Only an unambiguous body can be edited.
+    body, _, _ = block.removesuffix("\n").rpartition("\n")
+    if body.count("'") != 1 or command.find(block) != command.rfind(block):
+        return False
+    # The splitter replaces the redirection with one space. With one document
+    # the first difference locates its opener, even in a command substitution.
+    opener = next((i for i, (a, b) in enumerate(zip(command, shell)) if a != b), len(shell))
+    return re.match(r"""<<-?[ \t]*['"\\]""", command[opener:]) is not None
+
+
+def _heredoc_commands(command: str) -> tuple[str, list[tuple[str, bool]]]:
     try:
         from guard_heredocs import command_substitutions, data_only, without_heredoc_data
 
         marked, data, programs = without_heredoc_data(command, mark_programs=True)
         if not data:
-            return
+            return command, []
         # The helper appends marked stdin bodies after sender-side substitutions.
         # The sender expands $(date) even when cat just copies the resulting text.
         shell, bodies = HEREDOC_STDIN.subn(" ", marked)
-        yield shell, True
+        sources = [(shell, True)]
         inert = set()
         if bodies and data_only(shell):
             inert.update(range(len(programs) - bodies, len(programs)))
@@ -761,8 +772,15 @@ def _heredoc_commands(command: str) -> Iterator[tuple[str, bool]]:
                 ids = HEREDOC_STDIN.findall(receiver)
                 if ids and data_only(HEREDOC_STDIN.sub(" ", receiver)):
                     inert.update(map(int, ids))
-        for index, program in enumerate(programs):
-            yield program, index not in inert
+        if len(data) == 1 and (not bodies or inert) and _quoted_message(command, shell, data[0]):
+            # Keep the raw checks. A prose apostrophe in literal data must not
+            # open a shell quote in either scan. Only the analysis copy changes.
+            command = command.replace(data[0], data[0].replace("'", "\u2019", 1), 1)
+            programs = tuple(
+                p.replace("'", "\u2019", 1) if i in inert else p for i, p in enumerate(programs)
+            )
+        sources.extend((program, i not in inert) for i, program in enumerate(programs))
+        return command, sources
     except (ImportError, ValueError) as exc:
         raise GuardError("ambiguous here-document") from exc
 
@@ -782,7 +800,7 @@ def command_is_target(
         return True
     try:
         if "<<" in command and "\n" in command:
-            sources = list(_heredoc_commands(command))
+            command, sources = _heredoc_commands(command)
             for source, executable in sources:
                 if command_is_target(source, depth + 1, deadline, mark_dynamic=mark_dynamic and executable):
                     return True
