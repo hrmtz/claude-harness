@@ -600,6 +600,60 @@ def test_an_append_at_any_step_of_the_rewrite_is_found_later(session, tmp_path, 
     assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
 
 
+def mixed_copies(tmp_path):
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    return known, TEXT + "\n" + known
+
+
+def settle(path, run, *values):
+    # A sweep may redact, the next confirms and moves the marker; one more checks.
+    for _ in range(3):
+        time.sleep(0.5)
+        run()
+    data = path.read_text()
+    assert not any(value in data for value in values) and all(map(json.loads, data.splitlines()))
+    return data
+
+
+def test_appends_while_the_sweep_waits_for_the_lock(session, tmp_path):
+    path, run = session
+    known, copy = mixed_copies(tmp_path)
+    shorten_wait(tmp_path)
+    path.write_text(lines(notification(copy)) + lines([echo(copy)]))
+    with path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        hook = start_hook(tmp_path, path)
+        for _ in range(5):
+            with path.open("a") as writer:
+                writer.write(lines([echo(copy)]))
+            time.sleep(0.3)
+        assert hook.wait(10) == 0
+    hook.stdout.close(), hook.stderr.close()
+    wait_clean(path, VALUE, known)
+    assert settle(path, run, VALUE, known).count("<REDACTED>") == 2 * 6 + 3 * 2
+
+
+def test_a_second_process_appends_during_the_whole_sweep(session, tmp_path):
+    path, run = session
+    known, copy = mixed_copies(tmp_path)
+    clean = lines([echo("x" * 1000)])
+    path.write_text(lines(notification(copy)) + clean * 2000 + lines([echo(copy)]))
+    appender = subprocess.Popen([sys.executable, "-c", (
+        "import sys, time\n"
+        "row = sys.argv[2].encode()\n"
+        "with open(sys.argv[1], 'ab', buffering=0) as out:\n"
+        "    for _ in range(400):\n"
+        "        out.write(row)\n"
+        "        time.sleep(0.01)\n"), str(path), lines([echo(copy)])])
+    try:
+        run(), run("SessionEnd")
+    finally:
+        assert appender.wait(30) == 0
+    data = settle(path, run, VALUE, known)
+    assert data.count("<REDACTED>") == 2 * 401 + 3 * 2
+
+
 def test_a_later_rewrite_never_moves_the_marker_forward(session, tmp_path, monkeypatch):
     # Rows after the marker may hold a value whose trigger is gone. A rewrite for
     # another value must not skip them; only a sweep that read them may.
