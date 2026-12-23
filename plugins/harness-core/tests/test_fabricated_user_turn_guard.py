@@ -409,9 +409,23 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
         "exec -a fixture git push", "exec -a fixture bash -c 'git push'",
         "0<<< 'git push' bash", "bash -ec -- 'git push'",
     ]
+    options = [
+        "bash -c -e 'git push'", "bash -e -c -x 'git push'",
+        "bash -c +x 'git push'", "bash -c -o pipefail 'git push'",
+        "bash -c -O extglob -- 'git push'",
+    ]
+    scripts = [
+        "bash < <(echo git push)", ". <(echo git push)", "source <(echo git push)",
+        "source /dev/stdin <<< 'git push'", ". /dev/stdin <<< 'git push'",
+        "bash <(printf '%s' 'git push')",
+        ": <(true); source <(echo git push)",
+    ]
+    extra_shells = ["tcsh", "csh", "fish", "mksh", "ash", "yash", "posh"]
+    other_shells = [f"{name} -c 'git push'" for name in extra_shells]
     uncertain = [
         "cat script | bash", 'bash <<< "$script"', "cat script | env sh",
         "cat script | (bash -s)", "cat <(unfinished", "sh <<< a <<< b",
+        "source <(cat script)", "bash < <(cat script)", ". /dev/stdin <<< \"$script\"",
     ]
     preserved = ["exec -a git push", "bash -ec 'git status' -c 'git push'"]
     benign = [
@@ -427,13 +441,19 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
         "cat <(\ngit status\n)", ": >(\ngit status\n)",
         "0<<< 'git status' bash", "bash -ec -- 'git status'",
         "echo '<<<'", "cat <<< a <<< b",
+        "bash -c -e 'git status'", "bash -c -o pipefail 'git status'",
+        "source <(echo git status)", "bash < <(printf '%s' 'git status')",
+        ". /dev/stdin <<< 'git status'", "source file", "sh file", "bash -n file",
     ]
+    benign.extend(f"{name} -c 'git status'" for name in extra_shells)
     assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", uncertain[0])) is None
     assert guard.arm_session(SESSION, FP1, "other_detector")
     for tool in ("Bash", "Monitor"):
         for name, commands, expected in (
             ("substitutions", substitutions, "ask"), ("continuations", continuations, "ask"),
             ("shell", shell, "ask"), ("uncertain", uncertain, "ask"),
+            ("options", options, "ask"), ("scripts", scripts, "ask"),
+            ("other_shells", other_shells, "ask"),
             ("preserved", preserved, "ask"), ("benign", benign, None),
         ):
             for index, command in enumerate(commands):

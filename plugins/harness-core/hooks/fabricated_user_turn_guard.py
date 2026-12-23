@@ -42,7 +42,8 @@ WRAPPERS = {
     "builtin", "command", "env", "exec", "flock", "nice", "nohup", "setsid", "stdbuf",
     "sudo", "time", "timeout", "xargs",
 }
-SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
+SHELLS = {"ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "posh", "sh", "tcsh", "yash", "zsh"}
+SCRIPT_READERS = SHELLS | {"source", "."}
 GH_MUTATIONS = {
     "issue": {
         "close", "comment", "create", "delete", "develop", "edit", "lock",
@@ -278,6 +279,17 @@ def _tokenize(command: str) -> list[str]:
 def _segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
     # Keep the original reading for quoted arguments such as git -C '()' push.
     yield from _split_segments(tokens)
+    if "<(" in tokens:
+        # Inspect each reader once, before redirection handling consumes the '<('.
+        start = 0
+        for index, token in enumerate(tokens):
+            if token == "<(":
+                for reader, _ in _split_segments(tokens[start:index]):
+                    yield reader, _process_producer(tokens, index + 1)
+            if token in CONTROL_TOKENS or (
+                not token.strip(SHELL_PUNCTUATION) and ("(" in token or ")" in token)
+            ):
+                start = index + 1
     # shlex coalesces adjacent operators, e.g. '()', '&&(' and '));'.
     expanded = []
     for token in tokens:
@@ -287,6 +299,21 @@ def _segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]
             expanded.append(token)
     if expanded != tokens:
         yield from _split_segments(expanded)
+
+
+def _process_producer(tokens: list[str], start: int) -> list[str]:
+    """Return a simple process substitution producer, or unknown input."""
+    words = []
+    for index in range(start, len(tokens)):
+        word = tokens[index]
+        if not word.strip(SHELL_PUNCTUATION):
+            if not word.startswith(")"):
+                return []
+            if len(words) > 2 and words[0] == "echo" and not words[1].startswith("-"):
+                return ["echo", " ".join(words[1:])]
+            return words
+        words.append(word)
+    return []
 
 
 def _split_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
@@ -475,7 +502,7 @@ def _segment_is_target(segment: list[str], pipe: list[str] | None, depth: int, d
     effective = _unwrap(segment, exec_name=True)
     if effective != args and _args_are_targeted(effective, depth, deadline):
         return True
-    if not effective or os.path.basename(effective[0]) not in SHELLS:
+    if not effective or os.path.basename(effective[0]) not in SCRIPT_READERS:
         return False
     if here_strings:
         if len(here_strings) != 1 or here_strings[0] is None:
@@ -500,13 +527,30 @@ def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
         return False
     executable = os.path.basename(args[0])
     if executable in SHELLS:
+        after_c = None
         for index, token in enumerate(args[1:], 1):
             if "c" in token and re.fullmatch(r"-[a-zA-Z]+", token) and index + 1 < len(args):
+                if after_c is None:
+                    after_c = index + 1
                 script = index + 1
                 if args[script] == "--" and script + 1 < len(args):
                     script += 1
                 if command_is_target(args[script], depth + 1, deadline):
                     return True
+        # Bash also accepts options between -c and the command string.
+        if after_c is not None:
+            script = after_c
+            while script < len(args) and args[script].startswith(("-", "+")):
+                option = args[script]
+                script += 1
+                if option == "--":
+                    break
+                if option in {"--rcfile", "--init-file"} or option.endswith(("o", "O")):
+                    script += 1
+            if script >= len(args):
+                raise GuardError("missing shell command")
+            if script != after_c:
+                return command_is_target(args[script], depth + 1, deadline)
     if executable == "eval":
         return command_is_target(" ".join(args[1:]), depth + 1, deadline)
     if executable == "discord-bot":
