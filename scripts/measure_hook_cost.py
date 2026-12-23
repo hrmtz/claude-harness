@@ -53,8 +53,8 @@ plan's criterion), and clearly when every paired difference is below zero.
 Exit 0 on success, 2 on unusable input, 3 if any trial was invalid, 4 if the
 temporary root could not be cleanly removed: a hook process group this run
 started still has a member (zombies do not count), or a process that left its
-group recreated a removed trial HOME or the directory. Only children this
-script started are ever signalled.
+group recreated a removed trial HOME or the directory; what this run did not
+make is left in place. Only children this script started are ever signalled.
 """
 
 from __future__ import annotations
@@ -107,6 +107,7 @@ SHIM_COMMANDS = (
 LIVE: dict = {}
 LIVE_LOCK = threading.Lock()
 GROUPS: list = []  # every hook process group started in this run
+PROC = "/proc"
 TRIALS_DONE: list = []  # one entry per completed trial, in order (shim and warm-up included)
 RECREATED: list = []  # numbers of the trials after which the temporary root was not empty
 
@@ -156,13 +157,27 @@ def stop_all() -> None:
 
 
 def group_alive(pgid: int) -> bool:
+    """False only when the group is gone, or (Linux) holds nothing but
+    zombies in two scans in a row. Anything else counts as alive: a live
+    task seen once, a member that cannot be read, or members that change
+    between scans (one may fork a successor and exit while it is scanned)."""
     try:
         os.killpg(pgid, 0)  # signal 0 only checks; nothing is sent
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    return not zombies_only(pgid)
+    if not os.path.isdir(f"{PROC}/self"):
+        return True  # no /proc: a zombie cannot be told apart
+    previous = None
+    for _ in range(3):
+        members = zombie_members(pgid)
+        if members is None:
+            return True
+        if members and members == previous:
+            return False
+        previous = members  # empty: signal 0 found a member the scan missed
+    return True
 
 
 def proc_stat(path: str):
@@ -177,42 +192,45 @@ def proc_stat(path: str):
         return False
 
 
-def zombies_only(pgid: int) -> bool:
-    """Linux: True when no task (thread) of any member of the group is more
-    than a zombie. Without a PID 1 that reaps orphans, exited members stay as
-    zombies and signal 0 still finds the group; a member whose main thread
-    exited shows Z while its other threads run. A member that cannot be read
-    counts as alive. Elsewhere (no /proc) False: the group counts as alive."""
-    if not os.path.isdir("/proc/self"):
-        return False
-    for name in os.listdir("/proc"):
+def zombie_members(pgid: int) -> frozenset | None:
+    """The PIDs of the group's members if every task (thread) of each is a
+    zombie, else None: a live task (a member whose main thread exited shows
+    Z while its other threads run) or anything that cannot be read."""
+    members = set()
+    for name in os.listdir(PROC):
         if not name.isdigit():
             continue
-        stat = proc_stat(f"/proc/{name}/stat")
+        stat = proc_stat(f"{PROC}/{name}/stat")
         if stat is False:
-            return False
+            return None
         if stat is None or stat[1] != pgid:
             continue
+        if stat[0] != b"Z":
+            return None
         try:
-            tasks = os.listdir(f"/proc/{name}/task")
+            tasks = os.listdir(f"{PROC}/{name}/task")
         except FileNotFoundError:
-            continue  # exited while scanned
+            continue  # reaped while scanned
         except OSError:
-            return False
+            return None
         for tid in tasks:
-            task = proc_stat(f"/proc/{name}/task/{tid}/stat")
+            task = proc_stat(f"{PROC}/{name}/task/{tid}/stat")
             if task is False or (task is not None and task[0] != b"Z"):
-                return False
-    return True
+                return None
+        members.add(int(name))
+    return frozenset(members)
 
 
 def remove_root(root: Path, completed: bool) -> str | None:
     """Remove the run's temporary root. None on success, else why not: a
     process group this run started still has a member, a removed trial
-    HOME came back, or the directory is still there. After a completed run
-    every trial removed its HOME, so the root must be empty: anything in it
-    fails the run before it is deleted. After an interrupted run the HOME
-    of the trial in progress is removed with it.
+    HOME came back, or the directory is still there.
+
+    After a completed run every trial removed its own HOME, so the root must
+    be empty and goes by rmdir alone: whatever is in it, or whatever appears
+    at its path afterwards, was not made by this run and is left in place.
+    After an interrupted run the root, with the HOME of the trial in
+    progress, is removed recursively.
     shortcut: a descendant that left its group outside a PID namespace and
     writes only after this check is not seen; run on Linux with a namespace
     when that matters."""
@@ -220,18 +238,19 @@ def remove_root(root: Path, completed: bool) -> str | None:
         running = [g for g in GROUPS if group_alive(g)]
     if completed:
         try:
-            root.rmdir()  # only if empty: nothing written after the checks is deleted unseen
+            root.rmdir()
         except FileNotFoundError:
             pass
         except OSError:
             if RECREATED[-1:] != [len(TRIALS_DONE)]:  # came back after the last trial's check
                 RECREATED.append(len(TRIALS_DONE))
-    shutil.rmtree(root, ignore_errors=True)
+    else:
+        shutil.rmtree(root, ignore_errors=True)
     if running:
         return f"{len(running)} hook process group(s) it started still run"
     if RECREATED:
         return (f"a removed trial HOME came back after trial(s) {', '.join(map(str, RECREATED))} "
-                "(a process that left its hook's process group writes into it)")
+                "(a process that left its hook's process group writes into it); left in place")
     if root.exists():
         return "it is still being written to by a process that left its hook's process group"
     return None

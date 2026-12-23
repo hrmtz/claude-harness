@@ -205,13 +205,34 @@ def no_git_env(**extra: str) -> dict:
 
 
 def alive(pid: int) -> bool:
-    """Running, not merely a zombie: without a reaping PID 1 an exited orphan stays one."""
+    """Running, not merely a zombie: without a reaping PID 1 an exited orphan
+    stays one. Linux: any task (thread) that is not a zombie counts."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = mhc.proc_stat(f"/proc/{pid}/stat")
-    return not (stat and stat[0] == b"Z")
+    if not os.path.isdir("/proc/self"):
+        return True
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except FileNotFoundError:
+        return False
+    states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
+    return any(st is False or (st is not None and st[0] != b"Z") for st in states)
+
+
+def fake_proc(root: Path, table: dict) -> None:
+    """A /proc stand-in: {pid: (state, pgrp, [task states])}."""
+    if root.exists():
+        shutil.rmtree(root)
+    (root / "self").mkdir(parents=True)
+    for pid, (state, pgrp, tasks) in table.items():
+        (root / str(pid) / "task").mkdir(parents=True)
+        (root / str(pid) / "stat").write_bytes(f"{pid} (x) {state} 1 {pgrp} 0".encode())
+        for i, task_state in enumerate(tasks):
+            (root / str(pid) / "task" / str(pid + i)).mkdir()
+            (root / str(pid) / "task" / str(pid + i) / "stat").write_bytes(
+                f"{pid + i} (x) {task_state} 1 {pgrp} 0".encode())
 
 
 def pid_ns() -> str:
@@ -560,13 +581,82 @@ class MeasureTest(unittest.TestCase):
                 mock.patch.object(mhc, "TRIALS_DONE", ["a"] * 3), mock.patch.object(mhc, "group_alive", come_back):
             why = mhc.remove_root(root, completed=True)
         self.assertIn("a removed trial HOME came back after trial(s) 3", why or "")
-        self.assertFalse(root.exists())
+        self.assertTrue((root / "trial.x").is_dir(), "what came back is not this run's to delete")
+        shutil.rmtree(root)
         # interrupted: the HOME of the trial in progress goes with the root, no finding
         root.mkdir()
         (root / "trial.y").mkdir()
         with mock.patch.object(mhc, "GROUPS", []), mock.patch.object(mhc, "RECREATED", []):
             self.assertIsNone(mhc.remove_root(root, completed=False))
         self.assertFalse(root.exists())
+
+    def test_a_tree_at_the_root_path_after_rmdir_is_kept_and_fails_the_run(self) -> None:
+        root = self.tmp / "root"
+        root.mkdir()
+        rmdir = Path.rmdir
+
+        def rmdir_then_replace(path):  # another process makes a new tree at the same path
+            rmdir(path)
+            (path / "trial.x").mkdir(parents=True)
+            (path / "trial.x/receipt").write_text("x")
+
+        with mock.patch.object(mhc, "GROUPS", []), mock.patch.object(mhc, "RECREATED", []), \
+                mock.patch.object(Path, "rmdir", rmdir_then_replace):
+            why = mhc.remove_root(root, completed=True)
+        self.assertIn("still being written to", why or "")
+        self.assertEqual((root / "trial.x/receipt").read_text(), "x")
+
+    def test_a_member_handing_over_while_scanned_counts_as_alive(self) -> None:
+        fake = self.tmp / "proc"
+        pgid = 4242
+
+        def scan(handover):
+            calls = []
+            real = mhc.proc_stat
+
+            def stat(path):
+                calls.append(path)
+                if len(calls) == 1 and handover == "after listing":
+                    # listed: only 100. Before its stat is read it forks 101 and exits.
+                    fake_proc(fake, {100: ("Z", pgid, ["Z"]), 101: ("S", pgid, ["S"])})
+                    return real(path)
+                got = real(path)
+                if len(calls) == 1 and handover == "after stat":
+                    # 100 was read alive; then it forks 101 and exits
+                    fake_proc(fake, {100: ("Z", pgid, ["Z"]), 101: ("S", pgid, ["S"])})
+                return got
+
+            fake_proc(fake, {100: ("S", pgid, ["S"])})
+            with mock.patch.object(mhc, "PROC", str(fake)), mock.patch.object(mhc, "proc_stat", stat), \
+                    mock.patch("os.killpg"):
+                return mhc.group_alive(pgid)
+
+        self.assertTrue(scan("after listing"))
+        self.assertTrue(scan("after stat"))
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch("os.killpg"):
+            fake_proc(fake, {100: ("Z", pgid, ["Z"]), 102: ("S", 7, ["S"])})
+            self.assertFalse(mhc.group_alive(pgid))  # zombies only, the same in two scans
+            fake_proc(fake, {100: ("Z", pgid, ["Z", "S"])})
+            self.assertTrue(mhc.group_alive(pgid))  # its main thread exited, another runs
+            fake_proc(fake, {102: ("S", 7, ["S"])})
+            self.assertTrue(mhc.group_alive(pgid))  # signal 0 found a member no scan sees
+        self.assertTrue(self.handover_chain(fake, pgid))  # never settles: counted as alive
+
+    def handover_chain(self, fake: Path, pgid: int) -> bool:
+        """Members that keep forking a successor and exiting: a new zombie set every scan."""
+        listdir = os.listdir
+        state = {"next": 100}
+
+        def changing(path):
+            if path == str(fake):
+                table = {pid: ("Z", pgid, ["Z"]) for pid in range(100, state["next"] + 1)}
+                fake_proc(fake, table)
+                state["next"] += 1
+            return listdir(path)
+
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch("os.killpg"), \
+                mock.patch.object(mhc.os, "listdir", changing):
+            return mhc.group_alive(pgid)
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "/proc tasks are Linux only")
     def test_a_member_whose_main_thread_exited_is_alive(self) -> None:
@@ -577,6 +667,7 @@ class MeasureTest(unittest.TestCase):
                 time.sleep(0.01)
             self.assertEqual(mhc.proc_stat(f"/proc/{proc.pid}/stat")[0], b"Z")
             self.assertTrue(mhc.group_alive(proc.pid))  # its second thread still runs
+            self.assertTrue(alive(proc.pid))
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
@@ -593,7 +684,7 @@ class MeasureTest(unittest.TestCase):
             self.assertEqual(Path(f"/proc/{proc.pid}/stat").read_bytes().split(b" (", 1)[1][:15],
                              "review-worker-\u3042".encode()[:15])
             self.assertTrue(mhc.group_alive(proc.pid))
-            self.assertTrue(mhc.zombies_only(-1))  # a scan over every process, this one included
+            self.assertEqual(mhc.zombie_members(-1), frozenset())  # a scan over every process, this one included
         finally:
             proc.kill()
             proc.wait()

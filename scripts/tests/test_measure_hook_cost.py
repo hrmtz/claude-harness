@@ -81,13 +81,20 @@ def kill_recorded(pidfile: Path) -> None:
 
 
 def alive(pid: int) -> bool:
-    """Running, not merely a zombie: without a reaping PID 1 an exited orphan stays one."""
+    """Running, not merely a zombie: without a reaping PID 1 an exited orphan
+    stays one. Linux: any task (thread) that is not a zombie counts."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = mhc.proc_stat(f"/proc/{pid}/stat")
-    return not (stat and stat[0] == b"Z")
+    if not os.path.isdir("/proc/self"):
+        return True
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except FileNotFoundError:
+        return False
+    states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
+    return any(st is False or (st is not None and st[0] != b"Z") for st in states)
 
 
 class MeasureHookCostTest(unittest.TestCase):
@@ -325,6 +332,21 @@ class MeasureHookCostTest(unittest.TestCase):
         with mock.patch("os.kill") as kill:
             kill_recorded(foreign)
         kill.assert_not_called()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc tasks are Linux only")
+    def test_alive_counts_a_thread_that_outlives_the_main_one(self) -> None:
+        code = ("import ctypes, threading, time\n"
+                "threading.Thread(target=time.sleep, args=(30,)).start()\n"
+                "time.sleep(0.1)\nctypes.CDLL(None).pthread_exit(None)\n")
+        proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline and mhc.proc_stat(f"/proc/{proc.pid}/stat")[0] != b"Z":
+                time.sleep(0.01)
+            self.assertTrue(alive(proc.pid))
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
 
     def test_spawn_failure_under_strace_is_a_failed_row(self) -> None:
         path = self.settings("f", {"PreToolUse": [hook(": x")]})
