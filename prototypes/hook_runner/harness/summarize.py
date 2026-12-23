@@ -240,6 +240,7 @@ def summarize(out, baseline):
     return {"baseline": evidence, "per_cli": stats, "old_per_cli": previous,
             "rules": hits, "pins": reasons, "totals": totals, "ere_lines": ere["lines"],
             "parsers": {"shell": jq, "ere": jq, "harness-check": "Go"},
+            "plan_sha256": sha(read(out / "cases.jsonl")),
             "comparison_excluded": 0, "ere_candidates": len(plan), "ere_included": ere["with_command"],
             "ere_excluded": len(plan) - ere["with_command"], "ere_by_reason": ere["exclusions"]}
 

@@ -5,18 +5,20 @@ set -euo pipefail
 umask 077
 r=${STAGE7_ROOT:-}
 h="$r/runner/harness"
+# The harness interpreter. The guard under test still finds python3 on PATH.
+py=${STAGE7_PYTHON:-python3}
 mkdir -p "$r"/work/{home,tmp,bin,x}
 export HOME="$r/work/home" TMPDIR="$r/work/tmp" PYTHONDONTWRITEBYTECODE=1
 cp "$r/build/harness-check" "$r/work/bin/harness-check"
 printf '%s\n' "$1" >"$r/out/baseline.json"
-python3 -IB "$h/gen_inputs.py" --repo "$r/repo" --hippo "$r/hippo" --fx "$r/work/fx" --out "$r/out/cases.jsonl" >&2
-python3 -IB "$h/run_diff.py" --cases "$r/out/cases.jsonl" --repo "$r/repo" --bin "$r/work/bin/harness-check" \
+"$py" -IB "$h/gen_inputs.py" --repo "$r/repo" --hippo "$r/hippo" --fx "$r/work/fx" --out "$r/out/cases.jsonl" >&2
+"$py" -IB "$h/run_diff.py" --cases "$r/out/cases.jsonl" --repo "$r/repo" --bin "$r/work/bin/harness-check" \
     --catalog "$r/runner/guard/catalog.json" --calls "$r/out/calls" >&2
 bash "$h/capture_tests.sh" >&2
-python3 -IB "$h/ere_lines.py" "$r/out/cases.jsonl" "$r/out/capture" "$r/work/ere_lines.txt" "$r/out/ere_excluded.tsv" \
+"$py" -IB "$h/ere_lines.py" "$r/out/cases.jsonl" "$r/out/capture" "$r/work/ere_lines.txt" "$r/out/ere_excluded.tsv" \
     "$r/out/ere_payloads.json" >&2
 ln -s "$r/repo/plugins" "$r/work/plugins"
 cp -R "$r/build/src" "$r/work/x/hook_runner"
 (cd "$r/work/x/hook_runner" && HC_ERE_LINES="$r/work/ere_lines.txt" CGO_ENABLED=0 GOFLAGS=-mod=vendor \
     GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./...) >"$r/out/go_test.txt" 2>&1
-python3 -IB "$h/summarize.py" "$1"
+"$py" -IB "$h/summarize.py" "$1"

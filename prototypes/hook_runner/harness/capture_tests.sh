@@ -61,13 +61,15 @@ cp -a "$r/repo" "$r/work/repo"
 hooks="$r/work/repo/plugins/harness-core/hooks"
 mv "$hooks/bash_command_guard.sh" "$hooks/bash_command_guard.real.sh"
 # The shim names the runner by absolute path. The prefix is empty in containers.
-sed "s#/runner/harness/#$h/#" "$h/capture_shim.sh" >"$hooks/bash_command_guard.sh"
+py=${STAGE7_PYTHON:-/usr/bin/python3}
+sed -e "s#/runner/harness/#$h/#" -e "s#^exec /usr/bin/python3 #exec $py #" "$h/capture_shim.sh" \
+    >"$hooks/bash_command_guard.sh"
 chmod +x "$hooks/bash_command_guard.sh"
 run_tests "$r/work/repo" "$r/work/logs/shim"
 
 # Detached writers commit their hash after the last byte.
 for _ in $(seq 60); do
-    if /usr/bin/python3 -IB - <<'PY'
+    if "$py" -IB - <<'PY'
 import os
 from pathlib import Path
 import sys
@@ -83,4 +85,4 @@ PY
 done
 cp -a "$r/work/capture" "$r/out/capture"
 rm -f "$r/out/capture/.current_test"
-python3 "$h/collect_capture.py" "$r/work/logs" "$r/out/capture_tests.json"
+"${STAGE7_PYTHON:-python3}" "$h/collect_capture.py" "$r/work/logs" "$r/out/capture_tests.json"
