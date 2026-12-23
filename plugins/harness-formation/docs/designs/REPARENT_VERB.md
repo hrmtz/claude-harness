@@ -1,26 +1,28 @@
 # Hand a running worker to a new parent (#538)
 
-**Proposal only.** Use the [interim handoff procedure](../../skills/formation/remote.md#hand-off-a-lead-with-remote-children-538)
-until the command ships. Source references below are relative to
+Use the [interim handoff procedure](../../skills/formation/remote.md#hand-off-a-lead-with-remote-children-538)
+on installations without this command. Source references below describe
+the original behavior relative to
 `plugins/harness-formation/` at [c66de05](https://github.com/hrmtz/claude-harness/tree/c66de051d07737845559ebc351d488030f104833/plugins/harness-formation).
 
-Move one direct child at a time on host 1. Repeat for each local or remote
-child in the handoff. Each move has its own receipt and can be reversed
-independently. A child spawned later, the successor's own parent and
+Move one or more named direct children in a single host-1 transaction.
+Validate the whole list before changing any child. A child spawned later,
+the successor's own parent and
 grandchildren stay where they are. The [manual swap](https://github.com/hrmtz/claude-harness/issues/538#issuecomment-7984275187)
 kept the old name on a different pane. Here both leads keep their names
-and panes. Only the child's route and its pending decisions move.
+and panes. The route, open ASKs and each selected child's unread mail move.
 
 ## Command and authority
 
-For a child `W`, old parent `O` in host-1 pane `P` and new parent `N` in
-host-1 pane `Q`, use these proposed commands.
+For children `W ...`, old parent `O` in host-1 pane `P` and new parent `N` in
+host-1 pane `Q`, use the following commands.
 
 | Command | Who may run it | Effect |
 | --- | --- | --- |
-| `formation reparent --approve W O N` | O or the operator | Verify the exact move, persist consent and print a handoff id H. No route changes. |
-| `formation reparent --apply W H` | O, the approved N or the operator | Apply or resume exactly that move. Print W, old and new routes, moved request ids and outcome. |
-| `formation reparent --cancel W H` | O or the operator | Revoke an unused approval. A move already in progress must be recovered first. |
+| `formation reparent O N W ...` | O or the operator | Approve and apply the named set immediately. |
+| `formation reparent --approve O N W ...` | O | Verify the exact move, persist consent and print a handoff id H. No route changes. |
+| `formation reparent --apply H` | O, the approved N or the operator | Apply or resume exactly that move. Print the routes, counts and outcome. |
+| `formation reparent --cancel H` | O or the operator | Revoke an unused approval. A move already in progress must be recovered first. |
 
 Run `mailbox_require_identity` in the invoking shell and `remote_require_stores`
 before creating state. Skip the default registry bootstrap for this verb
@@ -39,16 +41,19 @@ registry, requests and reviews even for the operator.
   recorded source still matches and neither O nor P has been reassigned.
 * **Operator** requires both `context=operator` and the explicit global
   `formation --operator reparent ...` form. Only this path may originate
-  a move when O is gone. The operator must apply an operator-issued
-  approval. It still verifies W and a live locked N. Dropping
+  a move when O's registry row and pane have disappeared. Use
+  `formation --operator reparent O N W ...` from a terminal outside tmux.
+  Read the old route from each child's own row. Never recreate O or
+  signal its former pane. Still verify every W and a live locked N.
+  Only the operator may resume an operator-initiated handoff. Dropping
   `TMUX` or setting the flag in a pane grants no authority
   (`bin/formation:24-29`, `lib/mailbox_delivery.sh:328-383`,
   `lib/mailbox_delivery.sh:391-431`). As with #335 this prevents accidental
   misattribution. A user who can directly edit the stores is trusted
   (`lib/mailbox_delivery.sh:177-184`).
-* New host-1 file `formation/reparent/W.json` under `$FORMATION_HOME`
-  (directory 0700, file 0600) holds one current record. Bind H (a fresh
-  UUID), approver, O/P, N/Q, W, host, pane, session id, local tmux server
+* New host-1 file `formation/reparent/H/plan.json` under `$FORMATION_HOME`
+  (directories 0700, files 0600) holds each record. Bind H (a fresh
+  UUID), approver, O/P, N/Q, each W, host, pane, session id, local tmux server
   and pane process ids, creation time and phase. Include the lead session
   ids where registered. Bind a remote worker to its registration UUID
   and host label. No bearer, question or message body belongs here.
@@ -83,9 +88,32 @@ and Q even if a host-2 pane happens to have the same number.
 | W's local tmux pane | `@formation_parent_id: O → N`, `@formation_parent_pane: P → Q`. Read back both. Relay approval checks and mail nudge compare both to the row. | `bin/formation:2194-2202`, `lib/mailbox_relay.sh:111-130`, `bin/formation-mail-nudge:283-307` |
 | Remote `formation/remote_registry.jsonl` | Require W's **last row** to be active. Append a full copy with `parent_id: O → N` and `parent_pane: P → Q`. Preserve `id`, `host`, `pane_id`, `session_id`, `token_sha256`, `state`, `registered`, `origin`, `mail_floor`, `heartbeat_interval_s`, `cli`, `account`, `model_family` and absent fields. No local W row. | `bin/formation:931-955`, `lib/mailbox_delivery.sh:190-195`, `bin/formation-remote-ingest:172-195` |
 | `requests/events.jsonl` | Take the latest valid snapshot per `request_id`. For every `worker_id=W`, `parent_id=O`, `closed=false`, `state=WAITING_PARENT`, append a full snapshot with `parent_id=N`, `event=reparent`, fresh `updated_at`. Keep request id, worker, question, `next_state`, state, closed flag, `created_at` and any `msg_id`. Preserve prior events. | `lib/requests.sh:34-54`, `lib/requests.sh:92-99`, `lib/requests.sh:142-169`, `bin/formation:3596-3616` |
-| Closed ASKs, other workers, `DONE_UNACKED` and existing reviews | Unchanged. Old DONEs remain bound to their original recipient. Existing reviews retain their manager. Drain them with O. New DONEs and new local review requests use the new route. | `lib/requests.sh:172-208`, `bin/formation:2674-2696`, `bin/formation:3512-3528`, `bin/formation:3666-3686` |
+| `DONE_UNACKED` | If an unread typed DONE moves, update its pending event's `parent_id` and `mailbox_seq`. Keep the original DONE id across moves. Already read DONEs, closed ASKs, unrelated requests and existing review managers stay put. | `lib/requests.sh:172-208`, `bin/formation:2674-2696`, `bin/formation:3512-3528`, `bin/formation:3666-3686` |
 | O, N and W identities | No row swaps. Preserve `id`, `pane_id`, `session_name`, `session_id`, `briefing`, `spawned`, `goal`, `account`, `task`, `cli`, `model_family`, `exclusive_input`. Keep `@formation_identity_locked`, `@formation_id`, chassis, titles, window names and both leads' parent options. | `bin/formation:124-142`, `bin/formation:1636-1639`, `bin/formation:2110-2116`, `bin/formation:2186-2206` |
-| Relays and mail | Keep each id/pane relay, `relay_state`, `relay_pid`, `relay_reason`, `relay_log`, `relay_updated`, `.relay_pid`, `.relay_ready`, `.relay_starting_pid`, badges, `mailbox/log.jsonl`, its `.seq` and `mailbox/cursor/<id>.txt`. No replay or cursor transfer. | `bin/formation:449-478`, `bin/formation:1683-1706`, `lib/mailbox_relay.sh:29-36`, `lib/mailbox_relay.sh:133-159`, `lib/mailbox.sh:8-15`, `lib/mailbox.sh:169-198` |
+| Relays and cursors | Keep each id/pane relay, `relay_state`, `relay_pid`, `relay_reason`, `relay_log`, `relay_updated`, `.relay_pid`, `.relay_ready`, `.relay_starting_pid`, and each `mailbox/cursor/<id>.txt`. No cursor transfer. A running relay observes fresh sequences as usual. | `bin/formation:449-478`, `bin/formation:1683-1706`, `lib/mailbox_relay.sh:29-36`, `lib/mailbox_relay.sh:133-159`, `lib/mailbox.sh:8-15`, `lib/mailbox.sh:169-198` |
+
+### Unread mail
+
+Freeze O's cursor and the mailbox snapshot under lock. A missing cursor
+means zero, including after a reap (`bin/formation:3466-3470`). Reject
+corrupt counters. Move rows with `from=W`, `to=O` and `seq > cursor[O]`.
+Do not cross a known worker session mismatch. Leave all other rows
+and both cursors intact. An open ASK moves even if its envelope was read.
+
+Replace `mailbox/log.jsonl` atomically. Remove the selected rows and
+append each once in original sequence order with `to=N`, a new `seq`
+above the log maximum, `mailbox/log.jsonl.seq` and N's cursor, and
+`reparented_from` recording H, the old recipient and sequence. Advance
+the sequence counter. Preserve the decoded body byte for byte, including
+trailing newlines, plus the timestamp, sender, session, kind, row id and
+any `msg_id`. Keeping only one live row per message preserves ingest
+deduplication (`lib/mailbox.sh:107-152`). For DONE identity carry the
+original sequence and recipient through reversals (`lib/requests.sh:175-185`).
+
+For example, O has read through 99 and N through 120. W sent 99 and
+100 to O. A sibling sent 101 to O. With no higher sequence, only 100
+moves, becoming 121 for N. O can still read 101. Resume uses H and
+the source sequence to recognize 121, even after another sender appends.
 
 ### What host 2 sees
 
@@ -123,13 +151,18 @@ launcher's `FORMATION_PARENT` and bootstrap text still name O. Keep
 
 ## Commit and recovery
 
-Use one foreground owner for the transaction. Acquire exclusive
-`formation/registry.lock`, then `requests/events.jsonl.lock`, in the
-registration order (`bin/formation:871-905`, `lib/requests.sh:12-20`).
-Bound each wait to ten seconds. Use `flock` semantics on both platforms
-(`lib/portable.sh:103-121`). Do not relock via a helper. Use the unlocked
-request snapshot. The move writes no mailbox rows and needs neither
-`transport.lock` nor the mailbox writer lock.
+The short-lived host-1 commands that admit parent traffic, read a local
+inbox, close decisions or retire a child hold a shared `flock` on the
+`formation/` directory across lookup and use. Remote ingest joins before
+looking up a report, ASK or DONE. A follower only reads metadata. Never
+hold this lock across the follow loop, SSH or relay startup.
+
+For a handoff, a single foreground owner takes that directory lock
+exclusively, then `formation/registry.lock`, `requests/events.jsonl.lock`
+and `mailbox/log.jsonl.lock`, each bounded to ten seconds. Keep the
+registration order (`bin/formation:871-905`, `bin/formation:1142-1164`,
+`lib/requests.sh:12-20`, `lib/mailbox.sh:89-105`). Use `flock` on both
+platforms (`lib/portable.sh:103-121`). Never reacquire an owned lock.
 
 **Keep lock descriptors private.** Open them non-inheritable in the
 foreground owner (Python 3 `fcntl.flock`, `close_fds=True` for bounded
@@ -149,72 +182,51 @@ newline and add the new snapshots together. A torn remote line would
 invalidate every registration. Use the durable replacement pattern in
 `lib/requests.sh:279-351`. There is no atomic rename across the three stores.
 
-1. **Prepare.** With the locks held revalidate the approved identities,
-   route, graph and child generation. Reject a closed last remote row.
-   Check W's local options against O/P. Snapshot all matching
-   open request ids at apply time. ASKs currently have no session field
-   (`lib/requests.sh:148-151`). Scope by W and O exactly and surface the
-   ids. Resolve any known earlier incarnation's ASKs before reuse.
-   Persist the target row, options including unset bits and affected
-   request preimages in a fresh private directory under
-   `~/sanada_backup_persistent/formation_reparent_<H>/`. Record its
-   path, the request ids and a fixed update
-   timestamp in the journal and change `approved → applying`. Before
-   this durable step a crash leaves the routes untouched. Retry prepares
-   fresh preimages. For `applying`, use the saved preimages from step 1
-   and resume at the first incomplete step.
-2. **Change W.** For a local child, recheck its lock and pane process,
-   set both parent options and verify them with `pane_option_snapshot`
-   (`bin/formation:218-266`, `bin/formation:381-405`). Replace just W's
-   row in the local registry. For a remote child publish the new active
-   snapshot in the remote registry. Never use the remote pane as a local
-   tmux target. Registry publication determines which parent receives
-   newly admitted reports. A crash between option writes leaves O
-   authoritative. Retry repairs only the still-old fields on the same
-   pane. After publication N is authoritative even if ASKs still need work.
-3. **Move decisions.** Publish the request snapshots above. Re-read
-   the route, live local options and each request. Persist
-   `applying → complete`, then unlock in reverse order. A crash after
-   either file replacement leaves that step visible. On the same
-   `--apply W H`, compare actual values to the recorded before and after
-   values. Skip completed steps, including a matching last remote row
-   or request snapshot. Never reopen a closed request, rewrite unrelated
-   changes or append duplicates. A completed H only returns its receipt.
-4. **On drift** stop with 5 and the journal path. If W or Q died or
-   changed identity, the operator must reconcile the specific preimages
-   and live registration under the same locks. Never write to a reused
-   pane or copy a whole old file over subsequent work. Keep failed moves
-   visible by W and H. Defer reap, prune, close and id reuse for W until
-   recovery. Lifecycle writers must check for an applying record under
-   the registry lock. Serialize local reap with this check **before** it
-   kills the pane (`bin/formation:2934-2978`, `bin/formation:3411-3470`).
+1. **Prepare.** Check the whole set under lock. Verify W's old route
+   and both local options. A closed latest remote row is final. Reduce
+   ASKs by request id and match W and O, even when O has no row. The
+   ASK schema has no session field (`lib/requests.sh:148-151`). Snapshot
+   the selected rows, options, decisions and unread mail privately under
+   `$FORMATION_HOME/formation/reparent/H/`. A crash before publishing
+   `formation/reparent/pending` leaves all routes untouched.
+2. **Apply.** Publish H and its participants in the pending marker.
+   Recheck each local pane's identity, set and read back its two parent
+   options (`bin/formation:218-266`, `bin/formation:381-405`). Never use
+   a host-2 pane as a local target. Publish the registry changes, then
+   the mailbox and sequence counter, then the full decision snapshots.
+   An interrupted operation keeps its marker. Affected senders, readers,
+   lifecycle commands and decision writers must wait for recovery. Other
+   workers can keep sending. Skip mailbox retention while pending.
+3. **Complete.** Verify the result, store the receipt and remove the
+   marker before releasing the locks in reverse order. The whole batch
+   becomes usable together. Ordinary write failures restore preimages
+   under lock. An unsuccessful rollback keeps the marker.
+4. **Resume.** Run `formation reparent --apply H` as an authorized actor.
+   Use the saved selection. Accept only the bound before or after values.
+   Repair a half-written pair of pane options. Skip a registry update
+   already visible, find transferred mail by (H, old seq), repair a
+   lagging counter and skip each already moved request. Keep unrelated
+   changes. Never reopen a closed request. After a crash between receipt
+   and marker removal only the marker needs clearing. A completed H
+   returns the receipt without delivery. Refuse drift with 5. Reconcile
+   changed identities against the private preimages before resuming.
+   Never target a reused pane or restore a whole stale store.
 
 ### Concurrent commands
 
-The current identity lookup and remote admission can precede a mailbox
-append (`lib/mailbox_delivery.sh:557-567`, `bin/formation-remote-ingest:159-170`).
-An already admitted report or DONE can still reach O. Drain both addresses.
-For ASKs the implementation needs two additional checks.
+The shared lock covers local parent resolution through append and remote
+admission through request and mailbox writes. The old lookup alone would
+allow stale delivery (`lib/mailbox_delivery.sh:557-567`,
+`bin/formation-remote-ingest:159-170`, `bin/formation:3545-3562`).
+An inbox pull must finish marking its cursor before unread selection.
+An ACK that wins first stays closed. If the handoff wins, O's ACK returns
+5 without a reply or nudge (`bin/formation:3594-3616`,
+`lib/requests.sh:211-245`). N sees open decisions even without a new
+badge (`bin/formation:3353-3383`).
 
-* While holding the request writer lock, `request_create` must check W's
-  current generation and parent again before creating state. Read the
-  atomically published route without reacquiring the registry lock. Refuse
-  a stale admission before appending an event. This covers local and
-  remote creation (`bin/formation:3545-3562`,
-  `bin/formation-remote-ingest:225-250`, `lib/requests.sh:101-162`).
-* Recheck `actor == current.parent_id` **inside** `request_transition` under
-  that same writer lock. The current CLI check precedes the lock. An ACK
-  that wins first stays closed. One that loses returns 5 without a reply
-  or nudge. While W's journal is `applying`, refuse new ASKs and ASK
-  transitions for W until recovery. Other children continue
-  (`bin/formation:3594-3616`, `lib/requests.sh:211-245`).
-
-Do not forward historical mail. A delayed ASK envelope can reach O
-after the semantic request moved. N sees the open decision on
-`formation inbox` even without a new badge (`bin/formation:3353-3383`).
-Keep the exact remote `(worker, msg_id)` lookup, question check and
-recipient/body conflict check. A retry can repair a missing envelope for
-an open ASK at N. An existing row to O conflicts with a retry to N
+Keep the remote `(worker, msg_id)` lookup and body and recipient checks.
+A retry finds a moved envelope at N or repairs a missing one. An already
+read envelope remains addressed to O and conflicts with a retry to N
 (ingest 2, client 75 after a lost reply). Reconcile by message or request
 id without resending (`lib/mailbox.sh:107-124`,
 `bin/formation-remote-ingest:216-263`, `bin/formation-remote.sh:301-304`,
@@ -232,8 +244,8 @@ dialog as announced (`lib/mailbox_relay.sh:99-109`). Verify a fresh report
 at N and check all moved request ids before retiring O.
 
 To undo a completed move, verify O is live again. N or the operator runs
-`formation reparent --approve W N O`, then an authorized actor applies
-the **new** H. Only still-open decisions move back. History, cursors and
+`formation reparent N O W ...` with the same worker list. Only still-open
+ASKs and currently unread mail move back. Read history, cursors and
 completed decisions stay intact. For a partial move resume H first.
 
 ## Acceptance tests for implementation
@@ -245,23 +257,27 @@ and `tests/remote_fixture.sh:121-216`. Drive real pane callers as in
 `tests/test_remote_inbox.sh:21-107`. No real model, remote host or live
 registry. Count positive and negative cases separately as passed/total.
 
-1. Move local and remote siblings one at a time. Assert pre-move delivery
-   to O, post-move delivery to N only, unchanged sibling and grandchild,
-   locks, window names, relay pids, history, cursors, floor and heartbeat.
+1. Move local and remote siblings together. Assert pre-move delivery
+   to O, post-move delivery to N only, unchanged unselected child,
+   grandchild, locks, window names, relay pids, cursors, floor and heartbeat.
    Match a fresh host-2 report sequence in N's inbox and verify Q's badge.
-2. Exercise O, approved N after O exits, and the explicit outside operator.
+2. Exercise O, approved N after O exits, and the explicit outside operator
+   with both O's registry row and pane gone.
    Refuse a third pane, stale approval, changed session, forged environment,
    in-pane operator flag, cycle, ambiguous or closed row and corrupt store.
    Compare preimages on refusal. Verify cancellation, repeat and reversal.
-3. Move multiple open ASKs, keep closed, unrelated and DONE records intact,
+3. Move multiple open ASKs, preserve closed and unrelated requests,
    compact requests, reject O's ACK/resolve (5), accept N's and pull the
    single reply on host 2. Reject O's remote-close (8), accept N's last.
    Reject both lead `msg` targets, preserve eligible peer delivery and
    manual report/done. Reject wrong host, pane, digest and ineligible peer.
-4. Pause an ASK after route lookup and an ACK after its first parent check.
+4. With cursors 99 and 120, move only W's unread 100, preserving the
+   sibling's 101 and the original read 99. Check byte equality, exactly
+   one delivery after an interrupted resume, remote retry and DONE identity.
+5. Pause an ASK after route lookup and an ACK after its first parent check.
    Exercise both lock orders, lost SSH receipts, same-id retries and a
    missing ASK envelope. Require one decision and no stale close or copy.
-5. Interrupt after each durable step and each option write. Resume twice,
+6. Interrupt after each durable step and each option write. Resume twice,
    compare event counts and verify no unrelated write was lost. Inject a
    failed rename and a recycled pane. A helper kept alive past its parent
    must hold no registry descriptor. Prove an independent exclusive lock
