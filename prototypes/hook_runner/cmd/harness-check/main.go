@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -54,8 +56,11 @@ func main() {
 		Home:              os.Getenv("HOME"),
 		Faults:            guard.ParseFaults(os.Getenv("HARNESS_CHECK_FAULT")),
 	}
+	// #495: agy as registered (see boundary), never guessed from the payload.
+	registered := env.AgyConversationID != "" || agyPluginCopy()
 	done := make(chan guard.Result, 1)
-	// The payload as the watchdog copied it (#495): a refusal checks it for agy.
+	// The payload as read so far, like the bash watchdog's input copy (#495):
+	// a refusal checks it for agy even when stdin never reaches EOF.
 	var read atomic.Pointer[[]byte]
 	payload := func() []byte {
 		if raw := read.Load(); raw != nil {
@@ -70,12 +75,29 @@ func main() {
 			}
 		}()
 		fault()
-		raw, err := io.ReadAll(io.LimitReader(os.Stdin, guard.InputLimit+1))
-		read.Store(&raw)
+		var raw []byte
+		var err error
+		in := io.LimitReader(os.Stdin, guard.InputLimit+1)
+		chunk := make([]byte, 32*1024)
+		for {
+			n, e := in.Read(chunk)
+			if n > 0 {
+				raw = append(raw, chunk[:n]...)
+				seen := raw[:len(raw):len(raw)] // later appends never touch this view
+				read.Store(&seen)
+			}
+			if e == io.EOF {
+				break
+			}
+			if e != nil {
+				err = e
+				break
+			}
+		}
 		if err != nil {
 			const msg = "bash command guard input acquisition failed; refusing tool execution"
 			r := guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal}, Stderr: msg + "\n", Exit: 2}
-			if guard.PayloadIsAgy(raw, env) {
+			if registered || guard.PayloadIsAgy(raw, env) {
 				r = guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDInternal},
 					Stdout: `{"decision":"deny","reason":"` + msg + `"}` + "\n"}
 			}
@@ -93,6 +115,7 @@ func main() {
 			res = guard.Result{Kind: guard.Refuse, IDs: []string{guard.IDTimeout}, Stdout: agyTimeoutMsg + "\n"}
 		}
 	}
+	res = boundary(res, registered, env.Faults["jq"] != "")
 	if mode == "explain" {
 		line, _ := json.Marshal(map[string]any{"kind": res.Kind.String(), "ids": res.IDs, "files": res.Files,
 			"reason": res.Reason, "stdout": res.Stdout, "stderr": res.Stderr, "exit": res.Exit})
@@ -104,6 +127,50 @@ func main() {
 	}
 	io.WriteString(os.Stderr, res.Stderr)
 	os.Exit(res.Exit)
+}
+
+// boundary is the bash watchdog's EXIT trap for a registered agy hook: any
+// nonzero exit, and stdout that is not one agy deny object, leave as agy's
+// deny with exit 0 (agy reads exit 2 as allow). Empty stdout with exit 0 is
+// agy's allow. Other callers are unchanged: an agy answer would read as allow
+// in Claude or Codex.
+// The bash trap checks stdout with jq, so a broken jq (noJq) fails the check.
+func boundary(res guard.Result, registered, noJq bool) guard.Result {
+	switch {
+	case !registered:
+		return res
+	case res.Exit != 0:
+		res.Kind, res.Stdout, res.Exit = guard.Refuse, agyTimeoutMsg+"\n", 0
+	case res.Stdout != "" && (noJq || !agyDecision(res.Stdout)):
+		res.Kind, res.Stdout = guard.Refuse, agyTimeoutMsg+"\n"
+		res.IDs = append(res.IDs, guard.IDInternal)
+		res.Stderr += "bash command guard answer is not an agy decision; refusing tool execution\n"
+	}
+	return res
+}
+
+// agyDecision: exactly one object {"decision":"deny","reason":<string>}.
+func agyDecision(out string) bool {
+	dec := json.NewDecoder(strings.NewReader(out))
+	var v map[string]any
+	if dec.Decode(&v) != nil || dec.More() || len(v) != 2 || v["decision"] != "deny" {
+		return false
+	}
+	_, ok := v["reason"].(string)
+	return ok
+}
+
+// agyPluginCopy: this program runs from the copy `agy plugin install` wrote
+// ($HOME/.gemini/config/plugins/harness-core/hooks), compared as physical paths.
+func agyPluginCopy() bool {
+	home := os.Getenv("HOME")
+	exe, err := os.Executable()
+	if home == "" || err != nil {
+		return false
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	want, err2 := filepath.EvalSymlinks(filepath.Join(home, ".gemini/config/plugins/harness-core/hooks"))
+	return err == nil && err2 == nil && filepath.Dir(exe) == want
 }
 
 // failed is the outer watchdog's answer for a crashed guard run.

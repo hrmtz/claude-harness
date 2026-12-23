@@ -23,72 +23,96 @@
 # The watcher gets its own process group too, so killing the hook (the outer
 # group) cannot take the watcher down and leave a hung body running.
 if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
-    # The watchdog may outlive a broken guard, lib.sh or jq. agy requires
-    # a successful JSON denial even on this path (exit 2 reads as allow there).
-    _guard_in=""
-    agy_guard_exit() {
-        local rc=$?
-        [ -z "$_guard_in" ] || /bin/rm -f -- "$_guard_in" 2>/dev/null
-        if [ "$rc" -ne 0 ] && [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
-            printf '%s\n' '{"decision":"deny","reason":"Bash guard failed or timed out."}'
-            exit 0
-        fi
-    }
-    trap agy_guard_exit EXIT
-    # #495: agy is also detected from the payload (lib.sh is_agy_hook). The
-    # payload is copied to a file before the body starts, so a refusal here can
-    # check it without the body. Same test as is_agy_hook, plus the single-object
-    # validation of read_guard_input; anything unreadable, unparsable or slower
-    # than 1s is not agy and keeps the exit 2 refusal.
-    guard_payload_is_agy() {
-        [ -n "$_guard_in" ] || return 1
-        local check n=0
-        # Own process group, so a timeout kills the check with all it started.
+    # #495: agy reads exit 2 as allow, so every refusal of this hook under agy
+    # must leave as deny JSON with exit 0. That happens once, at this outermost
+    # boundary: whatever fails inside (the body, lib.sh, jq, the watchdog, the
+    # input copy), a nonzero exit under agy becomes agy's deny, and so does
+    # nonempty stdout that is not one agy deny object. Empty stdout with exit 0
+    # is agy's allow and stays.
+    # agy is known from what registered the hook, never guessed from the
+    # payload: agy runs the copy `agy plugin install` wrote, so this file is
+    # exactly $HOME/.gemini/config/plugins/harness-core/hooks/ (docs/agy_hooks.md),
+    # or agy set ANTIGRAVITY_CONVERSATION_ID. Any other path keeps exit 2: an
+    # agy answer to Claude or Codex would read as allow there. A checkout copy
+    # fed an agy payload is still recognised from the input copy, as before.
+    _guard_in="" _guard_out="" _guard_reason="" _guard_agy=""
+    _guard_here=$(cd -P -- "${0%/*}" 2>/dev/null && pwd -P) || _guard_here=""
+    _guard_plugin=$(cd -P -- "${HOME:-/nonexistent}/.gemini/config/plugins/harness-core/hooks" 2>/dev/null && pwd -P) || _guard_plugin=""
+    if [ -n "$_guard_plugin" ] && [ "$_guard_here" = "$_guard_plugin" ]; then _guard_agy=1; fi
+    [ -z "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || _guard_agy=1
+    _guard_registered=$_guard_agy
+    # Runs "$@" in its own process group for at most 1s; polled, not a timer
+    # process (a timer cancelled while it forks its sleep can leave the sleep
+    # behind). bash reaps the job, so kill -0 fails once it is done. A broken
+    # /bin/sleep only shortens the wait. Status 1 on timeout.
+    guard_bounded() {
+        local job n=0
         set -m
-        (
-            p=$(<"$_guard_in") || exit 1
-            case "$p" in *'"toolCall"'*|*'"hookEventName"'*) ;; *) exit 1 ;; esac
-            printf '%s' "$p" | jq -e -s 'length == 1 and (.[0] | type == "object")
-                and (.[0] | has("toolCall") or (has("conversationId") and has("hookEventName")))' \
-                >/dev/null 2>&1
-        ) >/dev/null 2>&1 &
-        check=$!
+        ( "$@" ) >/dev/null 2>&1 &
+        job=$!
         set +m
-        # Polled, not a timer process: a timer cancelled while it forks its
-        # sleep can leave the sleep behind. bash reaps the check on exit, so
-        # kill -0 fails once it is done. A broken /bin/sleep only shortens the wait.
-        while kill -0 "$check" 2>/dev/null && [ "$n" -lt 20 ]; do
+        while kill -0 "$job" 2>/dev/null && [ "$n" -lt 20 ]; do
             /bin/sleep 0.05 2>/dev/null
             n=$((n + 1))
         done
-        if kill -0 "$check" 2>/dev/null; then
-            kill -KILL -- "-$check" 2>/dev/null
-            wait "$check" 2>/dev/null
+        if kill -0 "$job" 2>/dev/null; then
+            kill -KILL -- "-$job" 2>/dev/null
+            wait "$job" 2>/dev/null
             return 1
         fi
-        wait "$check" 2>/dev/null
+        wait "$job" 2>/dev/null
     }
-    # Refuse in the caller's protocol: agy deny JSON + exit 0, else stderr + exit 2.
-    # The stderr line names the cause next to agy's generic reason, as before;
+    # lib.sh is_agy_hook on the input copy, plus read_guard_input's
+    # single-object validation; unreadable or unparsable is not agy.
+    guard_payload_check() {
+        local p
+        p=$(<"$_guard_in") || return 1
+        case "$p" in *'"toolCall"'*|*'"hookEventName"'*) ;; *) return 1 ;; esac
+        printf '%s' "$p" | jq -e -s 'length == 1 and (.[0] | type == "object")
+            and (.[0] | has("toolCall") or (has("conversationId") and has("hookEventName")))'
+    }
+    guard_is_agy() {
+        if [ -z "$_guard_agy" ]; then
+            _guard_agy=0
+            [ -z "$_guard_in" ] || ! guard_bounded guard_payload_check || _guard_agy=1
+        fi
+        [ "$_guard_agy" = 1 ]
+    }
+    agy_guard_exit() {
+        local rc=$?
+        if [ "$rc" -ne 0 ] && guard_is_agy; then
+            # The reason is a fixed text with no JSON escapes; jq may be what failed.
+            printf '{"decision":"deny","reason":"%s"}\n' "${_guard_reason:-Bash guard failed or timed out.}"
+            rc=0
+        fi
+        [ -z "$_guard_in" ] || /bin/rm -f -- "$_guard_in" 2>/dev/null
+        [ -z "$_guard_out" ] || /bin/rm -f -- "$_guard_out" 2>/dev/null
+        exit "$rc"
+    }
+    trap agy_guard_exit EXIT
+    # Refuse: stderr + exit 2; the EXIT trap turns it into agy's deny with
+    # reason $2. Under agy the stderr line still names the cause, as before;
     # refuse_tool's shape (reason = message) has none.
     guard_refuse() {
-        if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || guard_payload_is_agy; then
-            [ "$1" = "$2" ] || printf '%s\n' "$1" >&2
-            # $2 is a fixed text with no JSON escapes; jq may be what failed.
-            printf '{"decision":"deny","reason":"%s"}\n' "$2"
-            exit 0
-        fi
-        printf '%s\n' "$1" >&2
+        _guard_reason=$2
+        if [ "$1" != "$2" ] || ! guard_is_agy; then printf '%s\n' "$1" >&2; fi
         exit 2
     }
-    # Absolute paths: these run outside the watchdog (mktemp) or after it (rm),
-    # where a hanging stand-in on PATH would outlast the hook kill.
+    # Absolute paths: these run outside the watchdog (mktemp) or after it (rm,
+    # cat), where a hanging stand-in on PATH would outlast the hook kill.
     _guard_in=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/bash_command_guard.XXXXXX" 2>/dev/null) || _guard_in=""
+    if [ -n "$_guard_registered" ]; then
+        # Registered agy: the body's stdout is held and checked before it leaves.
+        _guard_out=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/bash_command_guard.XXXXXX" 2>/dev/null) ||
+            guard_refuse "bash command guard output buffer failed; refusing tool execution" \
+                "Bash guard failed or timed out."
+        exec 3>&1 >"$_guard_out"
+    fi
     set -m
     # The copy runs inside the watched group, so a stdin that never ends is
-    # still refused at the deadline. 125 = the copy failed (read_guard_input's
-    # "input acquisition failed"). Without a temp file the body reads stdin
-    # itself, as before #495, and only the environment can mark agy here.
+    # still refused at the deadline; head writes as it reads, so a refusal
+    # sees what arrived. 125 = the copy failed (read_guard_input's "input
+    # acquisition failed"). Without a temp file the body reads stdin itself.
     (
         if [ -n "$_guard_in" ]; then
             head -c 4194305 >"$_guard_in" || exit 125
@@ -108,6 +132,7 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     set +m
     wait "$_guard_run" 2>/dev/null   # no "Killed" job notice on stderr
     _guard_rc=$?
+    [ -z "$_guard_out" ] || exec 1>&3 3>&-
     # A watcher already gone either fired or never started its timer.
     if ! kill -TERM "$_guard_watcher" 2>/dev/null; then
         wait "$_guard_watcher" 2>/dev/null
@@ -118,8 +143,19 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     wait "$_guard_watcher" 2>/dev/null
     # Only 0 (allow, or deny JSON already printed) and 2 (refuse) are verdicts;
     # any other status would read as a non-blocking hook error and allow.
+    # A 2 from the body (it printed its reason) becomes agy's deny in the trap.
     case "$_guard_rc" in
-        0|2) exit "$_guard_rc" ;;
+        0) if [ -s "$_guard_out" ]; then
+               guard_bounded jq -e -s 'length == 1 and (.[0] | type == "object" and
+                   keys == ["decision", "reason"] and .decision == "deny" and
+                   (.reason | type == "string"))' <"$_guard_out" ||
+                   guard_refuse "bash command guard answer is not an agy decision; refusing tool execution" \
+                       "Bash guard failed or timed out."
+               /bin/cat -- "$_guard_out" || guard_refuse "bash command guard answer could not be sent; refusing tool execution" \
+                   "Bash guard failed or timed out."
+           fi
+           exit 0 ;;
+        2) exit 2 ;;
         125) guard_refuse "bash command guard input acquisition failed; refusing tool execution" \
             "bash command guard input acquisition failed; refusing tool execution" ;;
     esac
