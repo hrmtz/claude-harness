@@ -105,7 +105,8 @@ done
 # Keep exact source/config references intact even beside a real assignment.
 # These exceptions apply only to the additional mixed-case label rule.
 sep="(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*[:=]${OPTION_SPACE}*(${ASSIGNMENT_QUOTE})?"
-reference='key:[[:blank:]]*[a-f0-9]{40}'
+digest='key:[[:blank:]]*[a-f0-9]{40}'
+reference=$digest
 reference+='|/etc/passwd:[[:blank:]]*[a-zA-Z0-9_-]+:x:[0-9]+:[0-9]+:[^:"\\]*:/[a-zA-Z0-9_./-]*:/[a-zA-Z0-9_./-]+'
 reference+='|[a-zA-Z_][a-zA-Z0-9_]*[[:blank:]]*=[[:blank:]]*(process\.env\.[a-zA-Z0-9_]+|[a-zA-Z_][a-zA-Z0-9_.]*\([^()"]*\))'
 reference+="|(((total|input|output|cached|completion|prompt)_)?tokens|token_count)${sep}[0-9]+"
@@ -132,6 +133,13 @@ common+="|([a-zA-Z0-9_-]+_(name|NAME)|secretName)${sep}([a-z]+[-_])*${date}([-_]
 common+="|--[a-z-]+-(file|path)=(${ASSIGNMENT_QUOTE})?[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*${FILE_EXT}"
 common+="|--([a-z]+-)*(key|cert)=(${ASSIGNMENT_QUOTE})?(\.{1,2})?(/[a-zA-Z0-9_.-]+)+${FILE_EXT}"
 reference+="|$common"
+# Every reference needs one of these markers. A path or timestamp alone
+# should not trigger the costly BSD regex scans on dense transcript rows.
+reference_hint='=[[:blank:]]*[a-zA-Z0-9_]+[.(]|/etc/passwd|[_-](file|path|url|endpoint)|-(key|cert)='
+reference_hint+='|tokens|token_(count|type)|_(name|NAME)|secretName|:[[:blank:]]*\\[^:=]*:'
+reference_hint+="|$digest|$key_name"
+printf '%s\n' "$OUTPUT" | grep -qE "$reference_hint"
+hint_status=$?
 bounded() {
     printf '%s' '(^|[^a-zA-Z0-9_-]|\\+[nrt])(('"$1"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
 }
@@ -140,10 +148,11 @@ bounded() {
 gap=$'\\\n'
 protect_rule() {
     local rule="s~$1~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
-    printf '%s' "$rule;$rule"  # Adjacent references can share the consumed boundary.
+    # Adjacent references can share the consumed boundary.
+    printf '\\~%s~{\n%s;%s\n}' "$reference_hint" "$rule" "$rule"
 }
 protected_output() {
-    if printf '%s\n' "$OUTPUT" | grep -qE "$1"; then
+    if [ "$hint_status" -ne 1 ] && printf '%s\n' "$OUTPUT" | grep -qE "$1"; then
         printf '%s\n' "$OUTPUT" | sed -E "$2" && return
     fi
     printf '%s\n' "$OUTPUT"
