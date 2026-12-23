@@ -76,6 +76,9 @@ case "${0##*/}" in
   agy) [[ "$1" == --no-server && "$5" == -i && "$#" == 6 ]] ;;
   claude)
     [[ "$1" == --name && "$2" == "formation-$FORMATION_SELF" ]]
+    while [[ $# -gt 1 && "$1" != --settings ]]; do shift; done
+    [[ "$1" == --settings ]]
+    jq -e '.promptSuggestionEnabled == false' <<<"$2" >/dev/null
     # Keep the paste brackets and both Enter bytes observable on the tty.
     stty raw -echo
     printf '\033[?2004h'
@@ -83,7 +86,7 @@ case "${0##*/}" in
       probe-claude-split) printf '│ >' ;;
       probe-trust|probe-approval)
         if [[ "$FORMATION_SELF" == probe-trust ]]; then
-          printf 'Quick safety check: do you trust this folder?\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n Enter to confirm · Esc to cancel'
+          printf 'Quick safety check: do you trust this folder?\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n enter to confirm · esc to cancel'
         else
           # A dialog can overlay an earlier input box.
           printf '│ >\r\nThis command requires approval\r\n❯ Yes\r\n  No'

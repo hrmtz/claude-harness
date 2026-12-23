@@ -285,7 +285,10 @@ It does not touch the mailbox, whose retention is separate.
   30 seconds. Run the CLI interactively in the worker directory with the same
   account. Review any folder trust, login or approval request yourself, then
   retry `formation spawn`. For Claude, you can also spawn from a trusted
-  directory and give the worker absolute paths.
+  directory and give the worker absolute paths. Claude workers disable prompt
+  suggestions for that session so the launcher can recognize the empty editor.
+  If the error reports `rc=11`, the seed may already have reached the worker.
+  Check for work in progress before retrying.
 - **Parent `formation inbox` empty but worker claims it reported**: check
   `FORMATION_PARENT` is set in the worker's pane env (`tmux show-environment
   -t <pane>`). If missing, the worker sent to `lead` (default) — read that

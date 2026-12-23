@@ -29,7 +29,7 @@ _tmux_bootstrap_ready() {
     *'No, exit'*|*'Yes, I trust'*|*'Do you trust'*|*'Quick safety check'*|*'Trust and continue'*|\
     *'requires approval'*|*'Approval request'*|*'Approval required'*|*'Do you want to '*|\
     *'Approve this action'*|*'Confirm execution'*|*'Confirm this action'*|\
-    *'Enter to confirm'*|*'Enter to select'*|*'Enter to continue'*|*'Esc to cancel'*) return 2 ;;
+    *[Ee]'nter to confirm'*|*[Ee]'nter to select'*|*[Ee]'nter to continue'*|*[Ee]'sc to cancel'*) return 2 ;;
   esac
   local choice=$'(^|\n)[[:blank:]]*(❯|›)[[:blank:]]*([0-9]+[.)]|Yes|No|Approve|Allow|Deny|Reject|Cancel)'
   [[ ! "$screen" =~ $choice ]] || return 2

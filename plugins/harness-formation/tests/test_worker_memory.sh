@@ -490,6 +490,11 @@ for submit_rc in "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
   (failed_submit="$submit_rc" cmd_spawn --cli claude "$work/brief.md" fixture) 2>"$work/err" || rc=$?
   [[ "$rc" == "$submit_rc" && "$(<"$work/killed")" == %99 && ! -s "$REGISTRY" ]]
   grep -Fq "seed submission failed (rc=$submit_rc)" "$work/err"
+  if [[ "$rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
+    grep -Fq 'may already have been delivered' "$work/err"
+  else
+    grep -Fq 'review any folder trust' "$work/err"
+  fi
   rm "$work/launch"
 done
 echo 'PASS: 2/2 Claude seed failures preserved the submit status and removed the failed worker'

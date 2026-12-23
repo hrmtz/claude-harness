@@ -2231,8 +2231,9 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # no guardrails" light. --append-system-prompt pins the same goal on the
     # model side — the statusline is human-only.
     local settings_json goal_prompt
+    # A "Try ..." suggestion and a typed draft look identical in capture-pane.
     settings_json="$(jq -cn --arg cmd "$SCRIPT_DIR/formation-statusline" \
-      '{statusLine:{type:"command",command:$cmd}}')"
+      '{statusLine:{type:"command",command:$cmd},promptSuggestionEnabled:false}')"
     if [[ "$bypass" == "1" ]] && install_bypass_theme "$claude_dir"; then
       settings_json="$(echo "$settings_json" | jq -c '. + {theme:"formation-bypass"}')"
     fi
@@ -2370,7 +2371,12 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
         launch_rc=$TMUX_SUBMIT_NOT_PASTED
       fi
       if [[ "$launch_rc" != 0 ]]; then
-        echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc). Run claude in the worker directory with the same account, review any folder trust, login or approval dialog, then retry." >&2
+        echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc)." >&2
+        if [[ "$launch_rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
+          echo "formation: the seed may already have been delivered. Check for worker activity before retrying." >&2
+        else
+          echo "formation: run claude in the worker directory with the same account, review any folder trust, login or approval dialog, then retry." >&2
+        fi
       fi
     fi
   elif [[ "$cli" == qwen ]]; then

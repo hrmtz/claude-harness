@@ -98,7 +98,9 @@ echo "test_wake_submit: 8/8 passed"
 # Advance the bounded wait without sleeping. A single glyph is also a shell prompt.
 sleep() { SECONDS=$((SECONDS + 10)); }
 prompt=$'──────────\n❯\302\240 \n──────────'
-dialog=$'❯ No, exit\n  Yes, I trust this folder\nEnter to confirm · Esc to cancel'
+dialog=$'❯ No, exit\n  Yes, I trust this folder\nenter to confirm · esc to cancel'
+# This empty-editor hint looks like a draft. Suppress it in the launch settings.
+suggestion=$'───── formation-x ─\n❯ Try "how does <filepath> work?"\n─────'
 tmux() {
   echo "$1" >>"$LOG"
   case "$1" in
@@ -115,13 +117,14 @@ block_at=0
 for shown in "$prompt" '│ >' $'│ > Try "help"   │'; do
   tmux_wait_prompt %42 claude || { echo 'FAIL: missed editor' >&2; exit 1; }
 done
-for shown in '❯' '❯ Trust and continue' "$dialog" "$prompt"$'\nDo you want to proceed?\n❯ 1. Yes' \
+for shown in '❯' '❯ Trust and continue' "$dialog" "$suggestion" "$prompt"$'\nDo you want to proceed?\n❯ 1. Yes' \
+             "$prompt"$'\nenter to confirm · esc to cancel' "$prompt"$'\nEnter to select' \
              $'│ >\nThis tool requires approval' $'│ >\nApproval required' 'starting'; do
   if tmux_wait_prompt %42 claude; then echo 'FAIL: unsafe editor match' >&2; exit 1; fi
 done
 shown="$prompt"
 if tmux_wait_prompt %42 kimi; then echo 'FAIL: Claude prompt matched Kimi' >&2; exit 1; fi
-echo 'PASS: 3/3 input boxes, 8/8 dialogs and unrelated screens'
+echo 'PASS: 3/3 input boxes, 11/11 dialogs and unrelated screens'
 
 # The screen can change during copy-mode cancellation, paste or either delay.
 for block_at in 1 2 3; do
