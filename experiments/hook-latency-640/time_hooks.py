@@ -229,6 +229,31 @@ def prepare(root: Path, quarantine: bool) -> None:
         state.unlink()
 
 
+def inside_results(out: str) -> bool:
+    """True if `out` resolves (symlinks included) to results/ or anything below it."""
+    results = (Path(__file__).resolve().parent / "results").resolve()
+    p = Path(out).resolve()
+    return p == results or results in p.parents
+
+
+def _results_rows() -> int:
+    """Self-check rows for inside_results; returns the number of rows checked."""
+    here = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as tmp:
+        link = Path(tmp) / "link"
+        link.symlink_to(here / "results")
+        rows = [
+            (str(here / "results" / "x.jsonl"), True),
+            (str(here / "results" / "sub" / "x.jsonl"), True),
+            (str(here / "results" / ".." / "results" / "x.jsonl"), True),
+            (str(link / "x.jsonl"), True),
+            (str(Path(tmp) / "run" / "x.jsonl"), False),
+        ]
+        for path, want in rows:
+            assert inside_results(path) == want, (path, want)
+    return len(rows)
+
+
 def self_check() -> int:
     for n in (1024, 102400):
         for name, make in BASH_SHAPES.items():
@@ -242,7 +267,8 @@ def self_check() -> int:
     assert decision(0, '{"hookSpecificOutput":{"permissionDecision":"ask"}}') == "ask"
     assert decision(0, '{"decision":"deny"}') == "deny"
     assert decision(0, '{\n  "hookSpecificOutput": {\n    "permissionDecision": "deny"\n  }\n}\n') == "deny"
-    print("self-check ok 11/11")
+    rows = _results_rows()
+    print(f"self-check ok {11 + rows}/{11 + rows}")
     return 0
 
 
@@ -262,7 +288,7 @@ def main() -> int:
         return self_check()
     if not a.out:
         ap.error("--out is required")
-    if Path(a.out).resolve().parent == (Path(__file__).resolve().parent / "results"):
+    if inside_results(a.out):
         ap.error("--out must not be inside results/ (committed evidence); use a new directory")
     sizes = [int(s) for s in a.sizes.split(",")]
     only = set(filter(None, a.only.split(",")))

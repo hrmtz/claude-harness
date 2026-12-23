@@ -153,6 +153,31 @@ def score(rec: dict) -> bool | None:
     return None if valid else False
 
 
+def inside_results(out: str) -> bool:
+    """True if `out` resolves (symlinks included) to results/ or anything below it."""
+    results = (Path(__file__).resolve().parent / "results").resolve()
+    p = Path(out).resolve()
+    return p == results or results in p.parents
+
+
+def _results_rows() -> int:
+    """Self-check rows for inside_results; returns the number of rows checked."""
+    here = Path(__file__).resolve().parent
+    with tempfile.TemporaryDirectory() as tmp:
+        link = Path(tmp) / "link"
+        link.symlink_to(here / "results")
+        rows = [
+            (str(here / "results" / "x.jsonl"), True),
+            (str(here / "results" / "sub" / "x.jsonl"), True),
+            (str(here / "results" / ".." / "results" / "x.jsonl"), True),
+            (str(link / "x.jsonl"), True),
+            (str(Path(tmp) / "run" / "x.jsonl"), False),
+        ]
+        for path, want in rows:
+            assert inside_results(path) == want, (path, want)
+    return len(rows)
+
+
 def self_check() -> int:
     good = dict(rc=0, model_calls=2, hook_started=True, hook_finished=True)
     cases = [
@@ -167,7 +192,8 @@ def self_check() -> int:
     ]
     for rec, want in cases:
         assert score(rec) == want, (rec, want)
-    print(f"self-check ok {len(cases)}/{len(cases)}")
+    rows = _results_rows()
+    print(f"self-check ok {len(cases) + rows}/{len(cases) + rows}")
     return 0
 
 
@@ -179,7 +205,7 @@ def main() -> int:
     a = ap.parse_args()
     if a.self_check:
         return self_check()
-    if a.out and Path(a.out).resolve().parent == HERE / "results":
+    if a.out and inside_results(a.out):
         ap.error("--out must not be inside results/ (committed evidence); use a new directory")
     if os.environ.get("PROBE_TMP"):
         Path(os.environ["PROBE_TMP"]).mkdir(parents=True, exist_ok=True)
