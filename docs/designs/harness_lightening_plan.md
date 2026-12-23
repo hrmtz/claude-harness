@@ -457,6 +457,7 @@ that regenerates the pinned contract and proves exit 0.
   `magi_protocol.py` still exits 0; `check_agents_md_drift.py` exits 0;
   `test_docs_match_dispatch.py` and `test_remote_spawn.sh` pass.
 - Rollback: restore the previous files.
+- Result: [`stage4/ledger.md`](stage4/ledger.md) (bytes, tokens, checks, removed-sentence ledger).
 
 ### Stage 5 — Delete what nothing runs or imports
 
