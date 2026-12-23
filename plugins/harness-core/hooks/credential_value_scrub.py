@@ -372,13 +372,29 @@ def tail_marker(path):
     return Path.home() / f".claude/state/credential_scrub/notifications/{digest}.{os.getpid()}.tail"
 
 
-def mark_tail(path, end):
+def write_mark(marker, offset, info):
+    # Offset, then the size and inode it was taken from, so a damaged marker shows.
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    with os.fdopen(os.open(marker, flags, 0o600), "w") as file:
+        file.write(f"{offset} {info.st_size} {info.st_ino}")
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def marked_offset(text, info):
+    """The offset in a tail marker, or None if the marker does not fit this transcript."""
+    parts = text.split()
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return None
+    offset, size, inode = map(int, parts)
+    return offset if inode == info.st_ino and offset <= size <= info.st_size else None
+
+
+def mark_tail(path, offset, info):
     # An OSError keeps the triggers: the sweep reports a failure and retries later.
     marker = tail_marker(path)
     marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    with os.fdopen(os.open(marker, flags, 0o600), "w") as file:
-        file.write(str(end))
+    write_mark(marker, offset, info)
     return marker
 
 
@@ -455,13 +471,17 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                     raise OSError("short transcript write")
                 changed += 1
             if last and stream.tell() >= end and not unfinished and os.fstat(fd).st_size == end:
-                # Every row is scanned. An append after this point is scanned below.
-                marker = marker or mark_tail(path, end)
-                for start, (before, after) in last.items():
+                # Every row is scanned. A trigger is written only while no row is
+                # unscanned, so a lost marker still leaves one to the next sweep;
+                # rows appended meanwhile are scanned below before the rest.
+                marker = marker or mark_tail(path, end, os.fstat(fd))
+                for start in list(last):
+                    if os.fstat(fd).st_size != end:
+                        break
+                    before, after = last.pop(start)
                     if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
                         raise OSError("cannot safely update transcript row")
                     changed += 1
-                last.clear()
             if stream.tell() >= end and (unfinished or os.fstat(fd).st_size > end):
                 # Revisit the unfinished row as well as new rows. Coalesce bursts
                 # within 1.275s of total backoff under the 10s hook timeout.
@@ -477,7 +497,7 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
         partial = last is not None and end and os.pread(fd, 1, end - 1) != b"\n"
         if partial:
             # A row still being written was not checked whole (#670): recheck it later.
-            mark_tail(path, end - len(rows[-1]))
+            mark_tail(path, end - len(rows[-1]), final)
     if marker and not partial:
         marker.unlink()  # Every appended row was rechecked.
     return changed

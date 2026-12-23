@@ -14,7 +14,7 @@ import stat
 import subprocess
 import sys
 
-from credential_value_scrub import is_json, nodes, notification_texts
+from credential_value_scrub import is_json, marked_offset, nodes, notification_texts, write_mark
 
 HERE = Path(__file__).resolve().parent
 VALUE = "credential_value_scrub.sh"
@@ -22,7 +22,8 @@ HASH = "credential_scrub.sh"
 FAILURE = "Task output credential scan failed. Check the transcript."
 BACKGROUND = "Task output credential scan is still running in the background."
 INTERRUPTED = "An earlier background task output credential scan stopped early. This scan rechecked it."
-RECHECKED = "Task output credential recheck state was unreadable. This scan rechecked the whole transcript."
+RECHECKED = ("Task output credential recheck state was unreadable or did not match the transcript. "
+             "This scan rechecked the whole transcript.")
 WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
@@ -71,10 +72,10 @@ def unchecked_tail(stream, path):
         markers, offsets = [], [""]  # Unreadable state: recheck every row.
     if not offsets:
         return "", [], 0, False
-    broken = not all(offset.isdigit() for offset in offsets)
-    start = 0 if broken else min(map(int, offsets))
-    if start > os.fstat(stream.fileno()).st_size:
-        start = 0  # The transcript was replaced.
+    info = os.fstat(stream.fileno())
+    offsets = [marked_offset(offset, info) for offset in offsets]
+    broken = None in offsets  # damaged, or from a replaced transcript
+    start = 0 if broken else min(offsets)
     while start:  # Start at the row that holds the offset.
         size = min(start, 1 << 20)
         head = os.pread(stream.fileno(), size, start - size)
@@ -128,10 +129,9 @@ def scrub_notifications(stream, offset, path, session):
                 os.kill(int(marker.name.split(".")[1]), 0)
             except ProcessLookupError:
                 # Its rewrite died. This sweep rechecked the rows up to `checked`.
-                if checked < os.fstat(stream.fileno()).st_size:
-                    flags = os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW
-                    with os.fdopen(os.open(marker, flags), "w") as file:
-                        file.write(str(checked))
+                info = os.fstat(stream.fileno())
+                if checked < info.st_size:
+                    write_mark(marker, checked, info)
                 else:
                     marker.unlink(missing_ok=True)
             except (OSError, ValueError):

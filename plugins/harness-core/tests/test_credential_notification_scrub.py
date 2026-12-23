@@ -499,10 +499,14 @@ def test_a_late_sweep_that_dies_is_reported(session, tmp_path):
     assert "stopped early" in message and VALUE not in path.read_text() and known not in path.read_text()
 
 
-@pytest.mark.parametrize("stop", ["killed after the last trigger", "append before the final check"])
-def test_an_append_after_the_last_trigger_is_rechecked(session, tmp_path, monkeypatch, stop):
-    # Once every trigger is redacted, only the tail marker leads the next sweep to
-    # the appended copy. Both detectors must find it there.
+@pytest.mark.parametrize("stop, marker", [("killed after the last trigger", "kept"),
+                                          ("killed after the last trigger", "lost"),
+                                          ("append before the final check", "kept")])
+def test_an_append_during_the_trigger_write_is_never_left_unchecked(session, tmp_path, monkeypatch,
+                                                                    stop, marker):
+    # A row appended while triggers are written is scanned before the next trigger
+    # goes, so even a lost marker leaves nothing behind. A row appended after the
+    # last trigger fails the final check; the marker leads the next sweep to it.
     path, run = session
     known = "qA8" * 12
     install_manifest(tmp_path, known)
@@ -524,12 +528,14 @@ def test_an_append_after_the_last_trigger_is_rechecked(session, tmp_path, monkey
             if not triggers and stop.startswith("killed"):
                 append()
             triggers.append(offset)
-        elif len(triggers) == 3:
-            raise OSError("simulated kill")  # before the appended row is rewritten
+        elif len(triggers) == 3 and stop.startswith("killed"):
+            raise OSError("simulated kill")  # the first write after the last trigger
         return real_write(fd, data, offset)
 
     def lstat(name):
-        if len(triggers) == 3 and stop.startswith("append") and not triggers.append(0):
+        if len(triggers) == 3:
+            if stop.startswith("killed"):
+                raise OSError("simulated kill")  # right after the last trigger
             append()
         return real_lstat(name)
 
@@ -540,8 +546,12 @@ def test_an_append_after_the_last_trigger_is_rechecked(session, tmp_path, monkey
     monkeypatch.setattr(scrub.os, "pwrite", real_write)
     monkeypatch.setattr(scrub.os, "lstat", real_lstat)
     data = path.read_text()
-    assert data.count(VALUE) == data.count(known) == 1 and data.count("<REDACTED>") == 8
-    assert list((tmp_path / STATE / "notifications").glob("*.tail"))
+    left = 0 if stop.startswith("killed") else 1
+    assert data.count(VALUE) == data.count(known) == left and data.count("<REDACTED>") == 8 + 2 * (1 - left)
+    markers = list((tmp_path / STATE / "notifications").glob("*.tail"))
+    assert len(markers) == 1
+    if marker == "lost":
+        markers[0].unlink()
     run("SessionEnd")
     data = path.read_text()
     assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
@@ -554,7 +564,8 @@ def dead_marker(tmp_path, path, offset):
     state = tmp_path / STATE / "notifications"
     state.mkdir(parents=True, exist_ok=True)
     marker = state / f"{hashlib.sha256(os.fsencode(str(path))).hexdigest()}.{child.pid}.tail"
-    marker.write_text(str(offset))
+    info = path.stat()
+    marker.write_text(f"{offset} {info.st_size} {info.st_ino}")
     return marker
 
 
@@ -568,7 +579,7 @@ def test_tail_recheck_keeps_partial_rows_and_reads_malformed_ones(session, tmp_p
     marker = dead_marker(tmp_path, path, len(clean) + 3)  # inside the malformed row
     run(), run()  # redact, then confirm without a retry
     assert VALUE not in path.read_text()[:len(clean) + len(malformed)]
-    assert marker.read_text() == str(len(clean) + len(malformed))  # the partial row is pending
+    assert marker.read_text().split()[0] == str(len(clean) + len(malformed))  # the partial row is pending
     with path.open("a") as writer:
         writer.write(partial[cut:])
     run(), run()
@@ -587,7 +598,8 @@ def test_tail_recheck_finds_the_start_of_a_long_row(session, tmp_path):
     assert all(map(json.loads, path.read_text().splitlines()))
 
 
-@pytest.mark.parametrize("state", ["empty", "text", "valid and corrupt", "unreadable"])
+@pytest.mark.parametrize("state", ["empty", "text", "valid and corrupt", "unreadable", "offset only",
+                                   "offset past its size", "other transcript"])
 def test_a_marker_that_cannot_be_read_means_a_full_recheck(session, tmp_path, state):
     path, run = session
     path.write_text(lines([echo(TEXT), echo("x")]))
@@ -596,7 +608,10 @@ def test_a_marker_that_cannot_be_read_means_a_full_recheck(session, tmp_path, st
         marker.unlink()
         marker.mkdir()
     else:
-        marker.write_text({"empty": "", "text": "x"}.get(state, ""))
+        size, inode = path.stat().st_size, path.stat().st_ino
+        marker.write_text({"empty": "", "text": "x", "offset only": str(size),  # an EOF that looks right
+                           "offset past its size": f"{size} {size - 1} {inode}",
+                           "other transcript": f"0 0 {inode + 1}"}.get(state, ""))
     if state == "valid and corrupt":
         dead_marker(tmp_path, path, path.stat().st_size)
     assert "unreadable" in run()["systemMessage"]
