@@ -193,6 +193,20 @@ class RunbookCheck(unittest.TestCase):
             finally:
                 target.chmod(0o700)
 
+    def test_codex_version_requires_a_newer_suffix(self):
+        ch, _ = self.make_codex()  # cached: harness-core 0.1.0+codex.1
+        ok = self.run_check("codex-version", ch, "harness-core", "0.1.0+codex.2")
+        self.assertIn("VERSION OK harness-core 0.1.0+codex.2 (to publish)", ok.stdout)
+        (ch / "plugins/cache/claude-harness/harness-core/0.1.0+codex.2").mkdir()
+        published = self.run_check("codex-version", ch, "harness-core", "0.1.0+codex.2")
+        self.assertIn("(published)", published.stdout)
+        # A revert without a bump brings back an older, cached version: Codex would keep the newer one.
+        old = self.run_check("codex-version", ch, "harness-core", "0.1.0+codex.1")
+        self.assertNotEqual(old.returncode, 0)
+        self.assertIn("is not newer than the cached 0.1.0+codex.2", old.stderr)
+        missing = self.run_check("codex-version", ch, "harness-magi", "0.1.0+codex.9")
+        self.assertIn("is not installed in this profile", missing.stderr)
+
     def test_tree_hash_sees_a_new_directory(self):
         ch, _ = self.make_codex()
         before = self.run_check("tree-hash", ch / "plugins").stdout

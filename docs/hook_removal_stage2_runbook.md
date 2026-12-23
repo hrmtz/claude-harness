@@ -63,25 +63,52 @@ changed definitions every hook of that generation fails on each call: that
 session runs its tools with the Bash guard, branch policy, Sanada and both
 scrubbers failing open (seen on yoichi on 2026-12-23,
 [#528](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)).
-So, on a host where Codex uses this checkout, before you run the block
-below:
+Any `codex` start publishes whatever is waiting, for any plugin, before you
+type anything. So, on a host where Codex uses this checkout, before any
+`codex` start and before the pull:
 
-1. **Has the checkout moved already?** If `git -C ~/projects/claude-harness
-   log -1` is already at or past the merge of step 1 (as on yoichi), the
-   next `codex` start may publish or may already have published: do not
-   start a Codex session for a probe. Run the block below and then the
-   Codex section first; it detects a published generation and goes
-   straight to the review, the second session and the probe.
-2. **Otherwise probe first.** In a new Codex session in an empty directory
-   outside any repository, ask Codex to run the probe of the Codex section
+1. **Codex pre-flight, files only.** In Bash, fix the profile and an empty
+   work directory as in the Codex section, create a directory `P`, write
+   `check.py` into it (the block of the [check.py](#checkpy) section with
+   `"$P/check.py"` for `"$D/check.py"`), and check what a `codex` start
+   would publish now, before the checkout moves. Back up the saved
+   inventory, which a `codex` start rewrites:
+
+   ```bash
+   mkdir -p ~/sanada_backup_persistent \
+     && CH=$(cd "${CODEX_HOME:-$HOME/.codex}" && pwd -P) && export CODEX_HOME="$CH" \
+     && W=$(cd "$(mktemp -d /tmp/stage2-codex.XXXXXX)" && pwd -P) && cd "$W" \
+     && P=$(mktemp -d ~/sanada_backup_persistent/hook_removal_preflight_$(date +%Y%m%d_%H%M%S)_XXXXXX) \
+     && echo "CODEX_HOME=$CODEX_HOME W=$W P=$P"
+   # write check.py into $P
+   python3 -B -I "$P/check.py" codex-plan "$CH" 2>&1 | tee "$P/plan"
+   cp -p "$CH/plugins/harness-local-inventory.json" "$P/inventory.before" \
+     && cmp "$CH/plugins/harness-local-inventory.json" "$P/inventory.before" && echo "INVENTORY SAVED"
+   ```
+
+   - `would publish: []` and `PLAN OK`, and `INVENTORY SAVED`: go on with
+     the probe (2).
+   - `would publish` lists exactly `claude-harness/harness-core` and/or
+     `claude-harness/harness-formation`, and the checkout is already at or
+     past the merge of step 1 (as on yoichi, see the host table): the
+     checkout has moved already. Start no Codex session for a probe: run the
+     start block below (the pinned one if the checkout is pinned) and then
+     the Codex section first, which publishes and approves.
+   - anything else (another plugin, or a STOP): a `codex` start would
+     publish something this runbook does not cover. Start no Codex session,
+     do not pull, and settle that plugin first.
+2. **Probe.** From the same shell, still in `W`, start a new Codex session
+   and ask Codex to run the probe of the Codex section
    (`cat /nonexistent/stage2-probe/.env`). The Bash guard must deny it, and
    no hook review may be pending. If a review is pending or the probe is not
    denied, the host is unprotected already: quit that session, run the
-   block below, and do the Codex section first.
+   start block below, and do the Codex section first.
 3. **From the pull until the Codex section is done** (its review, the
    second session and the probe), start no Codex session on this host, and
    make sure no scheduled job does. Do the Codex section first after the
    pull.
+
+The start block, for a checkout on `dev`:
 
 
 ```bash
@@ -93,6 +120,18 @@ below:
 
 Go on only if it prints `START OK`. Outside Bash nothing in it runs; a
 failed pull (for example a checkout not on a tracking branch) stops it too.
+
+For a checkout pinned on purpose at a commit that already contains step 1
+(detached `HEAD`, as yoichi at `ee2f842`), do not pull; check that the pin
+contains step 1 and has no local changes instead:
+
+```bash
+[ -n "$BASH_VERSION" ] && export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
+  && REPO=$(cd ~/projects/claude-harness && pwd -P) && export REPO \
+  && git -C "$REPO" merge-base --is-ancestor 8756249 HEAD \
+  && git -C "$REPO" diff --quiet HEAD && mkdir -p ~/sanada_backup_persistent \
+  && echo "START OK (pinned at $(git -C "$REPO" rev-parse --short HEAD)): REPO=$REPO"
+```
 
 ## Where each hook is registered
 
@@ -108,7 +147,7 @@ State by host (2026-12-23). Update this table, or note on #497, as each host and
 
 | Host | CLI | State | In this runbook |
 |---|---|---|---|
-| yoichi | Codex | removal already applied: moving the primary checkout from `537b0f3` to `ee2f842` on 2026-12-23 17:02 JST let the next `codex` start publish `harness-core 0.1.0+codex.20261223120000`, which has neither target (the previous generation `0.1.0+codex.20261215172927` has each once); the Bash guard is still registered once. The checkout stays at `ee2f842` | run the Codex section: it reports the generation as already published, skips the launcher and verifies only (review if pending, second session, probe). Rollback is the general one below: revert step 1 with a fresh version suffix later than `20261223120000` and publish it. Do not check out `537b0f3` again to get the old generation back: its versions are cached, so nothing is published, and Codex can keep selecting the newer cached generation, which the launcher reports as `did not converge` ([`codex_plugins.md`](codex_plugins.md#recover-a-stale-generation)); never edit or delete cache directories by hand |
+| yoichi | Codex | removal already applied, checkout pinned at `ee2f842`: `harness-core 0.1.0+codex.20261223120000` was cached by 11:54 JST and `harness-formation 0.2.0+codex.20261223120000` was published at 17:02 JST by the first `codex` start after the checkout moved from `537b0f3` (2026-12-23, [#528](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)). Neither new generation has a target; the previous core generation `0.1.0+codex.20261215172927` has `code_review_suggest.sh` once and the previous formation generation `0.2.0+codex.20261216043314` has `formation_suggest.sh` once. The Bash guard is still registered once | use the pinned start block, then run the Codex section: it reports the generations as already published, skips the launcher and verifies only (review if pending, second session, probe). Rollback is the general one below: revert step 1 with a fresh version suffix later than `20261223120000` and publish it. Do not check out `537b0f3` again to get the old generation back: its versions are cached, so nothing is published, and Codex can keep selecting the newer cached generation, which the launcher reports as `did not converge` ([`codex_plugins.md`](codex_plugins.md#recover-a-stale-generation)); never edit or delete cache directories by hand |
 | yoichi | Claude Code | not applied yet: both entries still registered | to do: the Claude section |
 | chichibu | Claude Code | not applied yet | to do: the Claude section |
 | chichibu | Codex | not applied yet | to do: the Codex section |
@@ -158,6 +197,7 @@ cat > "$D/check.py" <<'EOF'
   codex-plan CODEX_HOME [MARKET/PLUGIN ...]  the plugins the launcher would publish are exactly these (reads files only)
                                   also: the cwd is an empty directory outside any repository and project config
   codex-state CODEX_HOME PLUGIN_ID OLD NEW  no explicit enabled setting in [hooks.state] moves to another hook
+  codex-version CODEX_HOME PLUGIN VERSION  VERSION is newer than every cached generation of claude-harness/PLUGIN
   tree-hash PATH...               one sha256 over every entry under PATHs: type, mode, size, mtime, content, link target
   version PLUGIN_DIR              print the version in PLUGIN_DIR/.codex-plugin/plugin.json
 """
@@ -424,6 +464,21 @@ def codex_plan(codex_home, *expect):
     print("PLAN OK")
 
 
+def stamp(version):
+    return version.rpartition("+codex.")[2]
+
+
+def codex_version(codex_home, plugin, version):
+    root = Path(codex_home, "plugins/cache/claude-harness", plugin)
+    cached = sorted(p.name for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+    if not cached:
+        stop(f"no generation of claude-harness/{plugin} is cached: it is not installed in this profile")
+    newer = [v for v in cached if v != version and stamp(v) >= stamp(version)]
+    if newer:  # Codex keeps the newer generation; the launcher then stops with "did not converge"
+        stop(f"{plugin} {version} is not newer than the cached {', '.join(newer)}: use a fresh +codex. suffix")
+    print(f"VERSION OK {plugin} {version} ({'published' if version in cached else 'to publish'})")
+
+
 def hook_positions(path):
     # Codex names a plugin hook in [hooks.state] by position: <event in snake case>:<block>:<hook>.
     out = {}
@@ -484,7 +539,7 @@ def tree_hash(*paths):
 
 commands = {"plain": lambda f: (plain(f), print("PLAIN OK")), "mode": lambda f: print(format(stat.S_IMODE(plain(f).st_mode), "o")),
             "record": record, "verify": verify, "note": note, "compare": compare, "present": present, "codex-plan": codex_plan,
-            "codex-state": codex_state, "tree-hash": tree_hash, "version": lambda d: print(json.loads(Path(d, ".codex-plugin/plugin.json").read_text())["version"])}
+            "codex-state": codex_state, "codex-version": codex_version, "tree-hash": tree_hash, "version": lambda d: print(json.loads(Path(d, ".codex-plugin/plugin.json").read_text())["version"])}
 commands[sys.argv[1]](*sys.argv[2:])
 EOF
 ```
@@ -673,8 +728,12 @@ reached through a symlink. If `cd "$W"` fails, stop.
 Then the read-only checks. A host may have published the checkout's
 generation already: any `codex` start after the pull does that by itself
 (see "Before you start"). So the checks first find which of the two
-plugins still need a generation (`EXPECT`); the current generation (`$CC`,
-`$CF`) is the newest cached one other than the checkout's version.
+plugins still need a generation (`EXPECT`); the previous generation (`$CC`,
+`$CF`) is the newest cached one other than the checkout's version, or none
+in a profile that only ever had the checkout's. The checkout's version must
+be newer than every cached one (`codex-version`): Codex keeps selecting a
+newer cached generation, so an older or reused version would never take
+effect (the launcher reports `did not converge`).
 
 ```bash
 D=$(mktemp -d ~/sanada_backup_persistent/hook_removal_codex_$(date +%Y%m%d_%H%M%S)_XXXXXX) && echo "D=$D"
@@ -686,14 +745,17 @@ test -d "$CH/plugins/cache/claude-harness/harness-formation/$VF" || EXPECT="$EXP
 echo "to publish:${EXPECT:- none, already published}"
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"; echo "hash exit $?"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw" && sort "$D/cache.raw" > "$D/cache.before" && echo "listed $(wc -l < "$D/cache.before" | tr -d " ") generations"
-CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | grep -vFx "$VC" | sort -t. -k4 | tail -1) && echo "current harness-core $CC"
-CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | grep -vFx "$VF" | sort -t. -k4 | tail -1) && echo "current harness-formation $CF"
-grep -Fqx "$CH/plugins/cache/claude-harness/harness-core/$CC" "$D/cache.before" && grep -Fqx "$CH/plugins/cache/claude-harness/harness-formation/$CF" "$D/cache.before" && echo "CURRENT LISTED"
+CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | grep -vFx "$VC" | sort -t. -k4 | tail -1); echo "previous harness-core ${CC:-none}"
+CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | grep -vFx "$VF" | sort -t. -k4 | tail -1); echo "previous harness-formation ${CF:-none}"
+python3 -B -I "$D/check.py" codex-version "$CH" harness-core "$VC" && python3 -B -I "$D/check.py" codex-version "$CH" harness-formation "$VF"
+{ [ -z "$CC" ] || grep -Fqx "$CH/plugins/cache/claude-harness/harness-core/$CC" "$D/cache.before"; } \
+  && { [ -z "$CF" ] || grep -Fqx "$CH/plugins/cache/claude-harness/harness-formation/$CF" "$D/cache.before"; } && echo "PREVIOUS LISTED"
 python3 -B -I "$D/check.py" codex-plan "$CH" $EXPECT 2>&1 | tee "$D/plan.before"
-python3 -B -I "$D/check.py" codex-state "$CH" harness-core@claude-harness "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json" 2>&1 | tee "$D/state.before"
-python3 -B -I "$D/check.py" codex-state "$CH" harness-formation@claude-harness "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json" 2>&1 | tee -a "$D/state.before"
-diff "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
-diff "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
+: > "$D/state.before"
+[ -z "$CC" ] || python3 -B -I "$D/check.py" codex-state "$CH" harness-core@claude-harness "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json" 2>&1 | tee -a "$D/state.before"
+[ -z "$CF" ] || python3 -B -I "$D/check.py" codex-state "$CH" harness-formation@claude-harness "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json" 2>&1 | tee -a "$D/state.before"
+[ -z "$CC" ] || diff "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
+[ -z "$CF" ] || diff "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 grep -n -e code_review_suggest -e formation_suggest "$CH/config.toml" "$CH/hooks.json" 2>/dev/null
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.after"; echo "hash exit $?"
 test -s "$D/hash.before" && test -s "$D/hash.after" && cmp "$D/hash.before" "$D/hash.after" && cat "$D/hash.after" && echo "READ-ONLY OK"
@@ -712,12 +774,14 @@ Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
   published). Any other plugin that would get a generation, a
   missing or malformed saved inventory, or a row that cannot be read must be
   settled first.
-- both `codex-state` lines read `STATE OK`.
-- `listed N generations` and `CURRENT LISTED` were printed: the listing
-  worked and holds both current generations. `$CC` and `$CF` are the
-  current generations (the cached versions other than the checkout's with
-  the latest `+codex.` timestamp), and each `diff` shows the target entry
-  only.
+- both `codex-version` lines read `VERSION OK`.
+- each `codex-state` line that ran reads `STATE OK` (one per plugin with a
+  previous generation).
+- `listed N generations` and `PREVIOUS LISTED` were printed: the listing
+  worked and holds each previous generation. Each `diff` that ran shows the
+  target entry only. A plugin without a previous generation is already
+  published (`VERSION OK ... (published)`); the checks after the launcher
+  compare its generation with the checkout.
 - the `grep` printed nothing: neither `$CH/config.toml` (the real
   `CODEX_HOME`'s) nor `$CH/hooks.json` names either hook. A match there is an
   inline registration from the old installer
@@ -725,15 +789,16 @@ Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
   migrate it on its own. Do not delete inline registrations in bulk.
 
 Then, the one step that writes, in the same shell (`CODEX_HOME` exported,
-still in `W`). If `EXPECT` is empty (already published), skip the first
-command and run only the checks after it. The launcher rewrites the saved
-inventory, so it is backed up into `D` first and the launcher runs only if
-the copy matches:
+still in `W`). The launcher and every `codex` start rewrite the saved
+inventory, so it is backed up into `D` first, whether or not the launcher
+runs; the launcher runs only if `EXPECT` is not empty and the copy still
+matches:
 
 ```bash
 cp -p "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
   && cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
-  && [ "$PWD" = "$W" ] && [ "$CODEX_HOME" = "$CH" ] && echo "INVENTORY SAVED, IN $W" \
+  && [ "$PWD" = "$W" ] && [ "$CODEX_HOME" = "$CH" ] && echo "INVENTORY SAVED, IN $W"
+[ -n "$EXPECT" ] && cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
   && CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe && echo "LAUNCHER OK"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw.after" && sort "$D/cache.raw.after" > "$D/cache.after" && echo "listed $(wc -l < "$D/cache.after" | tr -d " ") generations"
 diff "$D/cache.before" "$D/cache.after"
@@ -742,8 +807,8 @@ diff "$CH/plugins/cache/claude-harness/harness-core/$VC/hooks/hooks.json" "$REPO
 diff "$CH/plugins/cache/claude-harness/harness-formation/$VF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 ```
 
-`INVENTORY SAVED` and `LAUNCHER OK` are printed (unless skipped); without
-both, stop. The
+`INVENTORY SAVED` is printed, and `LAUNCHER OK` if `EXPECT` was not empty;
+otherwise stop. Start no Codex session before `INVENTORY SAVED`. The
 launcher also takes its lock file
 `plugins/cache/.harness-generation.lock` and rewrites
 `plugins/harness-local-inventory.json`. The cache listing gains exactly the
@@ -819,14 +884,17 @@ replace.
    ```
 
    Without the bump, the revert brings back versions that are already
-   cached, and `codex-plan` in step 3 stops with `would publish: []`.
+   cached and older than the removal's, and `codex-version` in step 3 stops
+   (Codex would keep the removal generation; the launcher would report
+   `did not converge`).
 
    This brings back the manifest entries and the Kimi overlay entry. The
    hook files never left the tree before step 3; if step 3 has merged, revert
    it first, so the files are back before the entries. After the revert
    merges, pull it into the canonical checkout. That pull is a Codex
-   deployment as in "Before you start": probe before it, start no Codex
-   session after it until step 3 below is done, and do step 3 first.
+   deployment as in "Before you start": run the Codex pre-flight and the
+   probe before it, start no Codex session after it until step 3 below is
+   done, and do step 3 first.
 
 2. **Claude and Kimi.** Use only a `D` from a removal on this host whose
    `NOTE` reads `REPLACED`. Open a plain terminal, run the "Before you
@@ -912,15 +980,18 @@ replace.
 3. **Codex.** Repeat the whole Codex section with the reverted checkout, in
    a new `D` and a new `W`: the exported profile and work directory, the
    read-only checks, the inventory backup, the launcher, the
-   review, the second session and the probe. `codex-plan` must expect
-   exactly `claude-harness/harness-core` and `claude-harness/harness-formation`,
-   and `codex-state` must print `STATE OK` for both: an `enabled` setting
-   changed after the removal is compared again in this direction. The
-   current generation must differ from the checkout manifest by the
-   restored entry only. After the launcher, only the two new directories
-   appear (the fresh versions of the revert, which the `version` lines
-   print), and they match the checkout. In `/hooks` both hooks are listed
-   under UserPromptSubmit again, and the probe is denied.
+   review, the second session and the probe. Both `codex-version` lines
+   must read `VERSION OK`: the revert's fresh versions are newer than the
+   removal's (without the bump it stops here). `EXPECT` lists the plugins
+   whose revert version is not cached yet, normally both; one already
+   published (a `codex` start after the pull did it) is only verified. For
+   each plugin with a previous generation, `codex-state` must print
+   `STATE OK` (an `enabled` setting changed after the removal is compared
+   again in this direction) and that generation must differ from the
+   checkout manifest by the restored entry only. After the launcher, only
+   the directories of `EXPECT` appear, and every revert generation matches
+   the checkout. In `/hooks` both hooks are listed under UserPromptSubmit
+   again, and the probe is denied.
 
 agy and Grok need nothing. The hook files stay in `~/.claude/hooks/`
 throughout: sync never deletes them.
