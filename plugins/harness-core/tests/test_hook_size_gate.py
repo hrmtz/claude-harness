@@ -160,6 +160,27 @@ def test_other_events_and_unreadable_input(env):
     assert code == 0 and decision(out) == "ask"
 
 
+def test_inputs_that_break_parsing_are_decided(env):
+    lone = b'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo \\ud800'
+    lone += b"a" * 70_000 + b'"}}'
+    deep = b'{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":' + b"[" * 70_000 + b"]" * 70_000 + b"}"
+    for name, raw in (("lone surrogate", lone), ("deep nesting", deep)):
+        code, out, elapsed = dispatch(env, None, raw=raw)
+        assert code == 0 and decision(out) == "ask" and elapsed < 1, name
+
+
+def test_missing_or_unknown_event_gets_the_limit(env):
+    big = {"command": "echo " + "a" * 70_000}
+    grok = {"toolName": "run_terminal_command", "toolInput": big}  # Grok's camelCase payload
+    for payload, host in ((grok, {"GROK_SESSION_ID": "g", "GROK_HOOK_EVENT": "PreToolUse"}),
+                          (grok, {}),
+                          ({"hook_event_name": "SomethingNew", "tool_name": "Bash", "tool_input": big}, {})):
+        _, out, _ = dispatch(env, payload, host=host)
+        assert decision(out) == "ask", payload.get("hook_event_name")
+    _, out, _ = dispatch(env, dict(pre("Bash", big), hook_event_name="PostToolUse"))
+    assert out is None
+
+
 def test_ungated_hooks_are_untouched(env):
     big = pre("Bash", {"command": "echo " + "a" * 70_000})
     code, out, _ = dispatch(env, big, script="hooks/fat_output_advisor.sh")

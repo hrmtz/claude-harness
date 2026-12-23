@@ -52,35 +52,51 @@ def gated(plugins_root: Path = BIN.parent.parent) -> list[str]:
     return sorted(found - EXEMPT)
 
 
+# Events that are positively not a tool permission decision. Any other event,
+# including a missing or unknown one, gets the limit.
+OTHER_EVENTS = frozenset({"PostToolUse", "PostToolUseFailure", "Stop", "StopFailure", "SubagentStop",
+                          "SessionStart", "SessionEnd", "UserPromptSubmit", "PreCompact", "PostCompact",
+                          "Notification", "SubagentStart"})
+
+
 def tool_limit(tool: object) -> int:
     return FILE_LIMIT if tool in FILE_TOOLS else COMMAND_LIMIT
 
 
+UNREADABLE = "The hook input is over 64 KiB and could not be read, so no guard checked it (#651)."
+
+
 def decide(raw: bytes) -> str | None:
-    """The decision to print for an input over 64 KiB, or None to run the guard."""
+    """The decision to print for an input over 64 KiB, or None to run the guard.
+
+    Fails closed: any error while reading or measuring the input is decided too."""
     sys.path.insert(0, str(BIN.parent / "hooks"))
     import hook_compat
 
+    payload = {}
     try:
         payload = hook_compat.normalize(json.loads(raw))
-    except (ValueError, TypeError, AttributeError):
-        payload = None
-    if isinstance(payload, dict):
-        if payload.get("hook_event_name") != "PreToolUse":
+        if not isinstance(payload, dict):
+            payload = {}
+            return hook_compat.permission(payload, "ask", UNREADABLE)
+        event = (payload.get("hook_event_name") or payload.get("hookEventName")
+                 or os.environ.get("GROK_HOOK_EVENT"))
+        if event in OTHER_EVENTS:
             return None
-        tool = payload.get("tool_name")
+        tool = payload.get("tool_name", payload.get("toolName"))
         tool_input = payload.get("tool_input", payload.get("toolInput"))
-        size = len(json.dumps(tool_input, ensure_ascii=False, separators=(",", ":")).encode())
+        size = len(json.dumps(tool_input, ensure_ascii=False, separators=(",", ":"))
+                   .encode("utf-8", "surrogatepass"))
         limit = tool_limit(tool)
         if size <= limit:
             return None
         reason = (f"The {tool if isinstance(tool, str) else 'tool'} input is {size} bytes, over the "
                   f"{limit // 1024} KiB limit, so no guard checked it (#651). Split the command or "
                   "write the content in smaller parts.")
-    else:
-        payload = {}
-        reason = ("The hook input is over 64 KiB and could not be read, so no guard checked it "
-                  "(#651).")
+    except Exception:  # noqa: BLE001 - e.g. RecursionError on deep nesting: decide, never skip
+        reason = UNREADABLE
+        if not isinstance(payload, dict):
+            payload = {}
     return hook_compat.permission(payload, "ask", reason)
 
 
