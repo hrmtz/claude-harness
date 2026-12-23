@@ -2,9 +2,11 @@
 import argparse
 from collections import defaultdict
 from contextlib import nullcontext
+import errno
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -31,9 +33,9 @@ def inventory(extra, local, remote):
         paths.add(Path(os.environ["TMUX"].rsplit(",", 2)[0]))
     wanted = set(local)
     for row in [*local.values(), *remote.values()]:
-        socket = row.get("tmux_socket")
-        if isinstance(socket, str) and socket.startswith("/"):
-            paths.add(Path(socket))
+        recorded = row.get("tmux_socket")
+        if isinstance(recorded, str) and recorded.startswith("/"):
+            paths.add(Path(recorded))
         if row.get("state") == "active" and isinstance(row.get("parent_id"), str):
             wanted.add(row["parent_id"])
 
@@ -44,15 +46,20 @@ def inventory(extra, local, remote):
             require(path not in extra, "expected an owned --socket path", 8)
             continue
         pid = tmux_server.live_pid(str(path))
-        # A timeout on another server cannot establish uniqueness here.
-        require(pid, f"cannot verify tmux socket {str(path)!r}", 8)
+        if pid is None:
+            # Only a refused connection rules out a listener. A timeout cannot prove uniqueness.
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.setblocking(False)
+                if probe.connect_ex(str(path)) == errno.ECONNREFUSED:
+                    continue
+            raise Refused(f"cannot verify tmux socket {str(path)!r}", 8)
         if pid in seen:
             continue
         seen.add(pid)
-        socket, *lines = pane_read(path, "display-message", "-p", "#{socket_path}", ";",
-                                   "list-panes", "-a", "-F",
-                                   "#{pid}|#{pane_id}|#{pane_dead}|#{@formation_identity_locked}").splitlines()
-        require(lines and socket.startswith("/") and path.samefile(socket), "invalid tmux snapshot", 8)
+        address, *lines = pane_read(path, "display-message", "-p", "#{socket_path}", ";",
+                                    "list-panes", "-a", "-F",
+                                    "#{pid}|#{pane_id}|#{pane_dead}|#{@formation_identity_locked}").splitlines()
+        require(lines and address.startswith("/") and path.samefile(address), "invalid tmux snapshot", 8)
         for line in lines:
             actual, pane, dead, name = line.split("|", 3)
             require(actual == pid and PANE.fullmatch(pane) and dead in ("0", "1"),
@@ -60,7 +67,7 @@ def inventory(extra, local, remote):
             # Formats can inherit a window or session option. Only a pane lock counts.
             if dead == "0" and name in wanted and pane_read(
                     path, "show-options", "-pqvt", pane, "@formation_identity_locked") == name + "\n":
-                live[name].add((pane, socket, int(pid)))
+                live[name].add((pane, address, int(pid)))
     return live
 
 

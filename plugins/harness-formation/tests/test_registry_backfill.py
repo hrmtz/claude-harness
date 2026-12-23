@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -18,7 +19,11 @@ MUX = shutil.which("tmux")
 # Even a broken candidate search must never connect to another server.
 CLIENT = r"""#!/bin/bash
 set -eu
-[[ "$1" == -S && ( "$2" == "$HOME/tmux-$UID/default" || "$2" == "$HOME/other socket" ) ]] || exit 99
+[[ "$1" == -S ]] || exit 99
+case "$2" in
+  "$HOME/tmux-$UID/default"|"$HOME/tmux-$UID/stale"|"$HOME/other socket") ;;
+  *) exit 99 ;;
+esac
 [[ "$3" == show-options || ( "$3" == display-message && "$4" == -p ) ]] || exit 99
 if [[ "$3" == show-options && -f "$HOME/pause" && -d "$HOME/sanada_backup_persistent" ]]; then
   touch "$HOME/held"
@@ -154,6 +159,11 @@ class Backfill(unittest.TestCase):
 
     def test_pane_lock(self):
         self.assert_private()
+        pane = self.mux(self.owner, "new-window", "-dP", "-F", "#{pane_id}", "exec cat")
+        wrong = dict(self.parent, pane_id=pane)
+        self.local.write_text(json.dumps(wrong) + "\n")
+        self.assertIn("local id=parent reason=pane-mismatch", self.call("--apply"))
+        self.assertEqual(json.loads(self.local.read_bytes()), wrong)
         self.local.write_text(json.dumps(self.parent) + "\n")
         for scope in ("-g", "-w"):
             self.mux(self.other, "set-option", scope, "@formation_identity_locked", "parent")
@@ -163,7 +173,28 @@ class Backfill(unittest.TestCase):
         self.mux(self.other, "set-option", "-pt", "%0", "@formation_identity_locked", "parent")
         self.assertIn("reason=ambiguous", self.call("--socket", self.other, "--apply"))
         self.assertEqual(json.loads(self.local.read_bytes()), self.parent)
-        print("inherited lock ignored 2/2, true pane collision refused 1/1")
+        print("wrong local pane refused 1/1, inherited lock ignored 2/2, true pane collision refused 1/1")
+
+    def test_stale_socket(self):
+        self.assert_private()
+        stale = self.owner.with_name("stale")
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(str(stale))
+        self.assertTrue(stale.is_socket())
+        lost = dict(id="lost", pane_id="%0", tmux_socket=str(stale), tmux_server_pid=self.pid)
+        original = json.dumps(lost) + "  \n"
+        self.local.write_text(original + json.dumps(self.parent) + "\n")
+        self.remote.write_text(json.dumps(self.child) + "\n")
+        for args in ((), ("--apply",)):
+            report = self.call(*args)
+            self.assertIn("local id=lost reason=no-live-lock", report)
+            self.assertIn("local=1/2 remote=1/1 unmatched=1", report)
+        unchanged, updated = self.local.read_text().splitlines(keepends=True)
+        self.assertEqual(unchanged, original)
+        self.assertEqual(json.loads(updated), dict(self.parent, **self.binding))
+        self.assertEqual(json.loads(self.remote.read_bytes()), dict(self.child, **self.binding))
+        self.assertTrue(stale.is_socket())
+        print("stale socket row reported 2/2 and preserved 1/1, live bindings filled 2/2")
 
     def test_server_proof(self):
         self.assert_private()
