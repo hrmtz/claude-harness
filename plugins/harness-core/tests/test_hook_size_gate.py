@@ -231,8 +231,7 @@ def tool_dir(tmp_path, *, python=None) -> str:
 FAILURE_HOSTS = (({}, "deny"), ({"PLUGIN_ROOT": "/p"}, "deny"), ({"HARNESS_CHASSIS": "codex"}, "deny"),
                  ({"HARNESS_CHASSIS": "kimi"}, "deny"), ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/p"}, "ask"),
                  ({"HARNESS_CHASSIS": "grok"}, "deny"),
-                 # inherited Grok variables in a Claude Code or Codex process: their own form
-                 ({"GROK_SESSION_ID": "g", "GROK_HOOK_EVENT": "PreToolUse"}, "deny"),
+                 # inherited Grok variables with PLUGIN_ROOT (a Codex process): its own form
                  ({"GROK_SESSION_ID": "g", "PLUGIN_ROOT": "/p"}, "deny"))
 
 
@@ -260,7 +259,7 @@ def test_without_python_a_large_input_is_decided(env, tmp_path):
     big = pre("Bash", {"command": "echo " + "a" * 70_000})
     path = tool_dir(tmp_path)
     for host, want in FAILURE_HOSTS:
-        if not host or set(host) == {"GROK_SESSION_ID", "GROK_HOOK_EVENT"}:
+        if not host:
             want = "ask"  # the buffered payload is Claude Code's
         code, out, _ = dispatch(dict(env, PATH=path), big, host=host)
         assert code == 0 and "measure a large input" in explicit(out, want), host
@@ -269,6 +268,11 @@ def test_without_python_a_large_input_is_decided(env, tmp_path):
     for extra, want in (({"turn_id": "t"}, "deny"), ({"client_type": "kimi_code_cli"}, "deny"), ({}, "ask")):
         code, out, _ = dispatch(dict(env, PATH=path), dict(big, **extra))
         assert code == 0 and explicit(out, want), extra
+    # An unstamped Grok payload, with or without its variables: top-level deny.
+    grok = {"toolName": "run_terminal_command", "toolInput": big["tool_input"]}
+    for host in ({}, {"GROK_SESSION_ID": "g", "GROK_HOOK_EVENT": "PreToolUse"}):
+        code, out, _ = dispatch(dict(env, PATH=path), grok, host=host)
+        assert code == 0 and set(out) == {"decision", "reason"} and out["decision"] == "deny", host
 
 
 def test_a_crashing_gate_is_an_explicit_decision(env, tmp_path):
@@ -279,6 +283,19 @@ def test_a_crashing_gate_is_an_explicit_decision(env, tmp_path):
         folder.mkdir()
         code, out, _ = dispatch(dict(env, PATH=tool_dir(folder, python=script)), big)
         assert code == 0 and decision(out) == "ask", name
+
+
+def test_without_a_payload_inherited_grok_variables_refuse_on_stderr(env, tmp_path):
+    # No buffer, no stamp, GROK_* set: Claude Code, Codex or Grok. Status 2 blocks on all.
+    small = pre("Bash", {"command": "echo ok"})
+    result = subprocess.run(["bash", str(DISPATCHER), "harness-core", SUBARU], input=json.dumps(small),
+                            env=dict(env, TMPDIR=str(tmp_path / "missing"), GROK_SESSION_ID="g"),
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 2 and not result.stdout and "private buffer" in result.stderr
+    result = subprocess.run(["bash", str(DISPATCHER), "harness-core", SUBARU], input=json.dumps(small),
+                            env=dict(env, TMPDIR=str(tmp_path / "missing"), GROK_SESSION_ID="g",
+                                     HARNESS_CHASSIS="grok"), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and json.loads(result.stdout)["decision"] == "deny"
 
 
 def test_an_unreadable_input_is_an_explicit_decision(env, tmp_path):

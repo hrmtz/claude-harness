@@ -95,29 +95,43 @@ hh_gated() {
 }
 # Ask only where the host is known to prompt on ask (Claude Code); deny
 # everywhere else, including an unknown host (Codex and Kimi run the tool on ask,
-# #693). Grok reads a top-level decision; it is known only by its stamp, since
-# the GROK_* variables reach every process a Grok shell starts. Live Claude Code
-# and Codex hooks carry no chassis stamp, so without one the buffered payload,
-# when there is one ($2, an fd), tells them apart: Codex and Kimi payloads carry
-# turn_id / client_type.
+# #693). Grok reads a top-level decision. A chassis stamp decides first. Live
+# Claude Code and Codex hooks carry no stamp, so then the buffered payload, when
+# there is one ($2, an fd), decides: Codex and Kimi payloads carry turn_id /
+# client_type, Grok's has camelCase toolName and no tool_name. The GROK_*
+# variables reach every process a Grok shell starts, so without a payload they
+# leave the host undecided: refuse on stderr with status 2, which Claude Code,
+# Codex and Grok all treat as a block.
 hh_decide() {
-  local decision=deny chassis="${HARNESS_CHASSIS:-}"
+  local decision=deny form=hook chassis="${HARNESS_CHASSIS:-}" keys=
   local reason="Harness could not $1, so no guard checked this tool input (#651)."
-  if [[ "$chassis" == grok ]]; then
-    printf '{"decision":"deny","reason":"%s"}\n' "$reason"
-    exit 0
+  case "$chassis" in
+    grok) form=top ;;
+    claude) decision=ask ;;
+    codex|kimi) ;;
+    *)
+      if [[ -n "${2:-}" ]]; then
+        keys=$({ grep -o -e '"turn_id"' -e '"client_type"' -e '"toolName"' -e '"tool_name"' 2>/dev/null
+                 echo "rc=$?"; } <&"$2")
+      fi
+      if [[ "$keys" != *rc=[01]* ]]; then
+        if [[ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" && -z "${PLUGIN_ROOT:-}" ]]; then
+          printf '%s\n' "$reason" >&2
+          exit 2
+        fi
+      elif [[ "$keys" == *'"toolName"'* && "$keys" != *'"tool_name"'* ]]; then
+        form=top  # a Grok payload
+      elif [[ -z "${PLUGIN_ROOT:-}" && "$keys" != *'"turn_id"'* && "$keys" != *'"client_type"'* ]]; then
+        decision=ask  # a Claude Code payload
+      fi
+      ;;
+  esac
+  if [[ "$form" == top ]]; then
+    printf '{"decision":"%s","reason":"%s"}\n' "$decision" "$reason"
+  else
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' \
+      "$decision" "$reason"
   fi
-  if [[ "$chassis" == claude ]]; then
-    decision=ask
-  elif [[ -z "$chassis" && -z "${PLUGIN_ROOT:-}" && -n "${2:-}" ]]; then
-    if grep -q -e '"turn_id"' -e '"client_type"' <&"$2" 2>/dev/null; then
-      :  # Codex or Kimi
-    elif [[ $? -eq 1 ]]; then
-      decision=ask  # a Claude Code payload
-    fi
-  fi
-  printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' \
-    "$decision" "$reason"
   exit 0
 }
 if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_script"; then
