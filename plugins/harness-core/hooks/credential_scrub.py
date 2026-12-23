@@ -842,7 +842,7 @@ def main() -> int:
         # Concat with separator so candidate-run regex doesn't bridge fields
         tool_output = (tool_output + "\n" + augmented) if tool_output else augmented
 
-    saved, text = credential_value_scrub.hook_output(raw_input, transcript)
+    saved, text, kimi = credential_value_scrub.scrub_input(raw_input, transcript)
     if text:
         tool_output += "\n" + text
 
@@ -908,13 +908,17 @@ def main() -> int:
     call_id = call_id_from_raw(raw_input)
     replaced = 0
     try:
-        result = credential_value_scrub.find_result(transcript, call_id)[0] if call_id else None
-        pending = bool(call_id) and not result
+        result = credential_value_scrub.find_result(transcript, call_id)[0] if call_id and not kimi else None
+        pending = bool(call_id) and not result and not kimi
         if pending:
             defer_redaction(literals, transcript, call_id, key_names, session_id, saved)
 
         # Earlier echoes are redacted right now in either case.
-        if result:
+        if kimi:
+            literals.sort(key=len, reverse=True)
+            replaced = credential_value_scrub.scrub_kimi(
+                transcript, kimi, text, redact_string(text, literals)[0])
+        elif result:
             replaced = credential_value_scrub.redact_result(
                 transcript, call_id, "hash", lambda p, tail: redact_jsonl(Path(p), literals, tail),
                 session_id, saved, before=result)
