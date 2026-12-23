@@ -33,6 +33,7 @@ IDENT = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_call_)[a-zA-Z0-9_-]{1,148}"
                      r"|[a-fA-F0-9-]{16,64})")
 GROK_ID = re.compile(r"call-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9]{1,2}")
+TOOL_NAME_ERROR = re.compile(r"<tool_use_error>(?:Error: )?No such tool available: [^<\n]{1,64}</tool_use_error>")
 LEGACY_EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
 UNKNOWN_SHAPE = "unknown-record-shape"
 UNRECOGNIZED = "unrecognized-candidate"
@@ -293,9 +294,10 @@ class CandidateProof:
             uid = string(block.get("tool_use_id"))
             if uid and block.get("type") == "tool_result" and block.get("is_error") is True:
                 content = block.get("content")
-                phrase = "No such tool available"
-                if phrase in string(content) or any(phrase in string(part.get("text"))
-                                                    for part in items(content) if part.get("type") == "text"):
+                if isinstance(content, list) and len(content) == 1:
+                    part = obj(content[0])
+                    content = part.get("text") if part.get("type") == "text" else None
+                if TOOL_NAME_ERROR.fullmatch(string(content).strip()):
                     self.rejected.add(uid)
 
     def observe(self, cli, row):
@@ -315,7 +317,7 @@ class CandidateProof:
             if flow:
                 for entry in items(row.get("records")):
                     uid = string(entry.get("tool_use_id"))
-                    if uid and SHELL_NAME.fullmatch(string(entry.get("tool_name"))):
+                    if TOOL_ID.fullmatch(uid) and SHELL_NAME.fullmatch(string(entry.get("tool_name"))):
                         self.dataflow.add(uid)
             elif obj(row).get("type") == "user":
                 self.claude_result(obj(row.get("message")))
@@ -326,14 +328,15 @@ class CandidateProof:
             if isinstance(record, list):
                 pending.extend((v, None) for v in record)
             elif isinstance(record, str):
-                if cli == "claude" and not flow:
+                if cli == "claude" and not flow and TOOL_ID.fullmatch(record):
                     # Match exact string mentions in either file order without retaining text.
                     # A hash collision can only keep an ID unmatched.
                     self.outside_flow.add(hash(record))
                 hint = hint or bool(SHELL_NAME.fullmatch(record))
             elif isinstance(record, dict):
                 if flow and record.get("type") in ("tool_use", "call-started", "tool_result"):
-                    self.outside_flow.update(hash(record[k]) for k in CALL_IDS if string(record.get(k)))
+                    self.outside_flow.update(hash(record[k]) for k in CALL_IDS
+                                             if TOOL_ID.fullmatch(string(record.get(k))))
                 hint = hint or any(COMMAND_FIELD.fullmatch(k) for k in record)
                 # Grok stores the function name one level below its call ID.
                 uid = next((record[k] for k in CALL_IDS if record.get(k) is not None), parent_id)

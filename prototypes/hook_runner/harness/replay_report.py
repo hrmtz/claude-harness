@@ -79,8 +79,9 @@ def report(real, gate):
                   "or non-shell tool_use in the snapshot. These rows could indicate missing calls. "
                   "They do not enter the denominator or block the gate."]
         if REJECTED_TOOL_NAME in a:
-            lines += ["", f"Claude `{REJECTED_TOOL_NAME}` requires a matching error result containing "
-                      f"`No such tool available`. `{DATAFLOW_ONLY}` requires every mention of the ID to be "
+            lines += ["", f"Claude `{REJECTED_TOOL_NAME}` requires a matching error result whose entire "
+                      "string or single text part matches the tagged `No such tool available` error. "
+                      f"`{DATAFLOW_ONLY}` requires a `TOOL_ID` match and every mention of the ID to be "
                       "in data-flow records. Each class counts distinct IDs and shows its record count separately. "
                       "Exceeding either ceiling fails the gate. Each ceiling is the greater of 10 IDs and "
                       "0.01% of found calls, rounded down."]

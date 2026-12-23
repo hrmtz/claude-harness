@@ -106,13 +106,15 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   the two Claude-only classes below. Every remaining missed record counts
   under `unrecognized-unmatched` and fails the gate.
   - `rejected-tool-name` requires a Claude user message with a `tool_result`
-    for the same ID, boolean `is_error` set to true and result text containing
-    `No such tool available`. A tool name with different capitalization alone
-    cannot establish rejection.
+    for the same ID and boolean `is_error` set to true. After trimming
+    surrounding whitespace, the entire string or single text part must match
+    `<tool_use_error>(?:Error: )?No such tool available: [^<\n]{1,64}</tool_use_error>`.
+    A command that prints the phrase within other output stays unmatched.
   - `dataflow-only` requires a shell entry in `data-flow-records.records[]`
-    and no mention of its ID as an exact string value outside those rows in
-    any Claude file. A `tool_use`, `call-started` or `tool_result` for the ID
-    disqualifies it, even if that copy yielded no call.
+    whose ID matches `TOOL_ID`. Other ID formats stay unmatched. The ID
+    must not occur as an exact string value outside those rows in any Claude
+    file. A `tool_use`, `call-started` or `tool_result` for the ID disqualifies
+    it, even if that copy yielded no call.
 
   Each class counts distinct IDs separately from their named records. The
   maximum per class is `max(10, found // 10000)` IDs, using the CLI's found

@@ -161,9 +161,16 @@ class Logs(unittest.TestCase):
             extract(self.home)
 
     def test_claude_rejected_tool_name_requires_matching_error_result(self):
-        text = [{"type": "text", "text": "No such tool available: bash"}]
+        tagged = "<tool_use_error>Error: No such tool available: bash</tool_use_error>"
+        text = [{"type": "text", "text": "  " + tagged + "\n"}]
         for extra, rejected in (([], 0), ([claude_result()], 1), ([claude_result(error=False)], 0),
                                 ([claude_result(content=text)], 1),
+                                ([claude_result(content=text * 2)], 0),
+                                ([claude_result(content="No such tool available: bash")], 0),
+                                ([claude_result(content="Exit code 1\n" + tagged)], 0),
+                                ([claude_result(content=tagged + "\nmore output")], 0),
+                                ([claude_result(content=tagged.replace("bash", "a" * 64))], 1),
+                                ([claude_result(content=tagged.replace("bash", "a" * 65))], 0),
                                 ([claude_result(error=1)], 0), ([claude_result(uid=UID + "x")], 0),
                                 ([claude_result(content="other error")], 0),
                                 ([{"extra": claude_result()}], 0)):
@@ -174,6 +181,14 @@ class Logs(unittest.TestCase):
                 st = proof.counts()
                 self.assertEqual((st["rejected-tool-name"], st["dataflow-only"], st[UNMATCHED]),
                                  (rejected, 0, 1 - rejected))
+
+    def test_claude_failed_command_mentioning_rejection_stays_unmatched(self):
+        proof = session_logs.CandidateProof()
+        proof.observe("claude", {"type": "progress", "data": claude()})
+        proof.observe("claude", claude_result(content="Exit code 1\nlog: No such tool available in plugin registry"))
+        st = proof.counts()
+        self.assertEqual((st["shell_records"], st[REJECTED_TOOL_NAME], st[UNMATCHED]), (1, 0, 1))
+        self.assertFalse(session_logs.candidates_pass(st))
 
     def test_claude_dataflow_only_checks_all_files_in_both_orders(self):
         started = claude_started()
@@ -194,6 +209,16 @@ class Logs(unittest.TestCase):
                     self.assertEqual((st["dataflow-only"], st["dataflow-only-records"],
                                       st["rejected-tool-name"], st[UNMATCHED]),
                                      (0, 0, 0, missed) if missed else (1, 2, 0, 0))
+
+    def test_claude_dataflow_only_indexes_tool_ids_and_keeps_unknown_ids_unmatched(self):
+        proof = session_logs.CandidateProof()
+        proof.observe("claude", {"texts": [UID, "ordinary output", "unknown-format"]})
+        flow = claude_flow(UID, UID + "b", "unknown-format")
+        flow["extra"] = {"type": "tool_result", "tool_use_id": "another-format"}
+        proof.observe("claude", flow)
+        self.assertEqual(proof.outside_flow, {hash(UID)})
+        st = proof.counts()
+        self.assertEqual((st["shell_records"], st[DATAFLOW_ONLY], st[UNMATCHED]), (3, 1, 2))
 
     def test_claude_candidate_classes_are_disjoint_and_local(self):
         rows = (claude_result(), claude_flow(UID, UID), claude_off_case())
