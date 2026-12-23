@@ -218,6 +218,26 @@ A heartbeat waits at most one second for `registry.lock`. On contention,
 host 1 refuses it with `refused=75 reason=busy`. This is not an identity
 failure. The client retries, and the next tick tries again.
 
+#### Heartbeat alerts on host 1
+
+Run `formation inbox --follow` in the parent pane. **Nothing is detected
+while `--follow` is not armed.** The follower checks its own active remote
+children about every 30 seconds. It waits for a first receipt, then reports
+`kind=STALE` when the last receipt is more than three heartbeat intervals
+old. The threshold override for `formation status` applies only to status.
+
+If two children on the same host cross that threshold within 120 seconds
+of each other, or all children on that host are stale (at least two), the
+follower prints one `kind=OUTAGE HOST OUTAGE?` line. The count shows stale
+children over all active heartbeat-enabled children of this parent on that
+host. Check `formation status`, connectivity and the host's harness checkout.
+Planned reboots can also trigger the alert.
+
+The follower reports each episode once and prints `kind=RECOVERED` when
+fresh heartbeats resume for the affected worker or the last affected worker
+on the host. Closing a registration removes it silently. Restarting the
+follower forgets past alerts and checks the current receipts again.
+
 #### Spawn timeouts and cleanup
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
