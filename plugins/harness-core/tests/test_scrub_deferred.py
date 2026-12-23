@@ -311,9 +311,9 @@ class DeferredScrubTest(unittest.TestCase):
         self.path.write_text(use)
         tools = self.home / "bin"
         tools.mkdir()
-        (tools / "real-grep").symlink_to(shutil.which("grep"))
         grep = tools / "grep"
-        grep.write_text('#!/bin/sh\n[ "$2" != -f ] || sleep 8\nexec real-grep "$@"\n')
+        # BSD grep switches to recursive search if its executable name starts with r.
+        grep.write_text('#!/bin/sh\n[ "$2" != -f ] || sleep 8\nPATH="${PATH#*:}" exec grep "$@"\n')
         grep.chmod(0o700)
         with mock.patch.object(vs, "STATE_DIR", self.state / "deferred"):
             vs.write_state(self.path, "earlier", "value", "failed")

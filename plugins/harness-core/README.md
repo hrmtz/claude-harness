@@ -38,6 +38,12 @@ up to 10 minutes for that row, redacts it and logs the outcome in
 call. `credential_scrub.sh` works the same way. Only shell tools can supply
 a trusted command for automatic rotation.
 
+If the value scan takes more than seven seconds, the hook warns that a value
+may remain before the CLI's ten-second timeout. The scan continues in the
+background. Check `~/.claude/state/hook_logs/hooks.log` for the in-place
+rewrite outcome or `incidents.log` for a deferred result. Treat the transcript
+as sensitive until redaction is confirmed.
+
 The shared catalog in `credential_patterns.sh` covers provider tokens, bearer
 headers, URL passwords, private key blocks and assignments. The assignment
 rules require at least 16 characters and cover quoted values, spaces around
@@ -236,8 +242,10 @@ cp plugins/harness-core/lib/portable.sh ~/.claude/hooks/portable.sh
 - **PyYAML** for that `python3` (`import yaml`) — required. The bash guard
   parses a SOPS file to confirm it is a flat mapping before it allows
   `sops exec-env`; without PyYAML it cannot check and denies **every**
-  `sops exec-env`. The credential scrubber imports it when it loads its
-  manifests.
+  `sops exec-env`. The hash scrubber reads the builder's `*.scrub.json`
+  manifests with the standard library. It imports PyYAML only when loading
+  legacy `*.scrub.yaml` manifests. If a required module is unavailable, the
+  scrubber warns the caller and records the failure in `hooks.log`.
 - `grep` — POSIX ERE (`grep -E`)
 
 Most Linux distributions package PyYAML (Debian/Ubuntu: `python3-yaml`); macOS does not ship it.
