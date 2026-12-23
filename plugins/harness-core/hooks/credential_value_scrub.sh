@@ -182,11 +182,22 @@ common+="|([a-zA-Z0-9_-]+_(name|NAME)|secretName)${sep}([a-z]+[-_])*${date}([-_]
 common+="|--[a-z-]+-(file|path)=(${ASSIGNMENT_QUOTE})?[a-zA-Z0-9_-]+(/[a-zA-Z0-9_-]+)*${FILE_EXT}"
 common+="|--([a-z]+-)*(key|cert)=(${ASSIGNMENT_QUOTE})?(\.{1,2})?(/[a-zA-Z0-9_.-]+)+${FILE_EXT}"
 reference+="|$common"
+# A date or time name holding exactly one ISO-8601 date and time (#690: AUTH in
+# GIT_AUTHOR_DATE). `token = <timestamp>` still matches. Kept out of $common: it is
+# protected by its own sed command, since each command must fit on one line of at
+# most 2048 bytes for BSD sed.
+iso='(19|20)[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9](:[0-5][0-9](\.[0-9]{1,9})?)?(Z|[+-][0-9]{2}:?[0-9]{2})?'
+time_name='([Dd][Aa][Tt][Ee]|[Tt][Ii][Mm][Ee]([Ss][Tt][Aa][Mm][Pp])?)'
+# Only after `=`: every transcript row carries a "timestamp": value, and those rows
+# must not reach the costly reference scan.
+assign_iso="(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*=${OPTION_SPACE}*(${ASSIGNMENT_QUOTE})?"
+timestamp="[a-zA-Z0-9_-]*${time_name}${assign_iso}${iso}"
 # Every reference needs one of these markers. A path or timestamp alone
 # should not trigger the costly BSD regex scans on dense transcript rows.
 reference_hint='=[[:blank:]]*[a-zA-Z0-9_]+[.(]|/etc/passwd|[_-](file|path|url|endpoint)|-(key|cert)='
 reference_hint+='|tokens|token_(count|type)|_(name|NAME)|secretName|:[[:blank:]]*\\[^:=]*:'
 reference_hint+="|$digest|$key_name"
+reference_hint+="|${time_name}${assign_iso}(19|20)[0-9]{2}-"
 printf '%s\n' "$OUTPUT" | grep -qE "$reference_hint"
 hint_status=$?
 bounded() {
@@ -196,26 +207,39 @@ bounded() {
 # the break just before its separator and remove it before writing the row.
 gap=$'\\\n'
 protect_rule() {
-    local rule="s~$1~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
-    # Adjacent references can share the consumed boundary.
-    printf '\\~%s~{\n%s;%s\n}' "$reference_hint" "$rule" "$rule"
+    local body="" pattern rule
+    for pattern in "$@"; do
+        rule="s~$pattern~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
+        # Adjacent references can share the consumed boundary.
+        body+="$rule;$rule"$'\n'
+    done
+    printf '\\~%s~{\n%s}' "$reference_hint" "$body"
 }
+# usage: protected_output RULE PATTERN... (one grep per pattern keeps each under the
+# BSD line limit)
 protected_output() {
-    if [ "$hint_status" -ne 1 ] && printf '%s\n' "$OUTPUT" | grep -qE "$1"; then
-        printf '%s\n' "$OUTPUT" | sed -E "$2" && return
+    local rule=$1 pattern
+    shift
+    if [ "$hint_status" -ne 1 ]; then
+        for pattern in "$@"; do
+            if printf '%s\n' "$OUTPUT" | grep -qE "$pattern"; then
+                printf '%s\n' "$OUTPUT" | sed -E "$rule" && return
+            fi
+        done
     fi
     printf '%s\n' "$OUTPUT"
 }
 common=$(bounded "$common")
-common_rule=$(protect_rule "$common")
-common_input=$(protected_output "$common" "$common_rule")
+timestamp=$(bounded "$timestamp")
+common_rule=$(protect_rule "$common" "$timestamp")
+common_input=$(protected_output "$common_rule" "$common" "$timestamp")
 for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
     safe="$ALLOWLIST_REGEX" protect="$common_rule" input="$common_input"
     if [ "$prefix" = "$LABEL_PREFIX" ]; then
         safe='placeholder|changeme|example[0-9]+$|YOUR_|dummy|test-token'
         reference=$(bounded "$reference")
-        protect=$(protect_rule "$reference")
-        input=$(protected_output "$reference" "$protect")
+        protect=$(protect_rule "$reference" "$timestamp")
+        input=$(protected_output "$protect" "$reference" "$timestamp")
     fi
     if printf '%s\n' "$input" | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
         queue_scrub "$protect;s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g;s~\n~~g"

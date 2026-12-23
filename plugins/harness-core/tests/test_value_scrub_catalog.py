@@ -292,6 +292,11 @@ class CatalogControls(ValueScrubFixture):
             ("key_name: release-2026-12-22", "key_name: ", ""),
             ("token_name = 2026-12-22T10:00:00Z", "token_name = ", ""),
             ('"secretName": "tls-cert-20261222"', '"secretName": "', '"'),
+            # ISO-8601 timestamps in date or time names (#690: AUTH in GIT_AUTHOR_DATE).
+            ('env=dict(GIT_AUTHOR_DATE="2026-01-01T00:00:00+0000",', 'env=dict(GIT_AUTHOR_DATE="', '",'),
+            ("AUTH_DATE=2026-01-01T00:00:00Z", "AUTH_DATE=", ""),
+            ("TOKEN_EXPIRY_TIME = '2026-01-01T00:00:00.123456+09:00'", "TOKEN_EXPIRY_TIME = '", "'"),
+            ('API_KEY_TIMESTAMP="2026-01-01T00:00"', 'API_KEY_TIMESTAMP="', '"'),
         )
         text = "\n".join(safe for safe, _, _ in pairs)
         message, cleaned = self.invoke(text)
@@ -311,6 +316,12 @@ class CatalogControls(ValueScrubFixture):
             ("token = ", "settings." + VALUE), ("API_KEY=", "config." + VALUE),
             ("tool --private-key=", "/" + VALUE + "/" + VALUE),
             ("token = ", "2026-12-22T10:00:00Z"), ("key_name: ", "2026-12-22-" + VALUE),
+            # #690: only a date or time name, only a whole timestamp, only after `=`.
+            ("GIT_AUTHOR_DATE=", "2026-01-01T00:00:00Z" + VALUE),
+            ("GIT_AUTHOR_DATE=", "2026-01-01T00:00:00Z-" + VALUE),
+            ('AUTH_TOKEN="', "2026-01-01T00:00:00+0000"),
+            ('"AUTH_DATE": "', "2026-01-01T00:00:00+0000"),
+            ("AUTH_DATE=", "20260101T000000Z" + VALUE),
         )])
 
     def test_repeated_pem_headers_scan_in_bounded_time(self):
