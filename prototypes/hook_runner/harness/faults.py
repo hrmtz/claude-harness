@@ -82,6 +82,8 @@ def classify(stub_dir):
             faults["log"] = "hang" if hang else ""
         elif name == "sleep":
             pass  # the guard's timers use /bin/sleep
+        elif name == "mktemp":
+            pass  # the watchdog uses /usr/bin/mktemp (#495)
         else:
             unknown.append(name)
     return ";".join(f"{k}={v}" for k, v in sorted(faults.items()) if v), unknown
