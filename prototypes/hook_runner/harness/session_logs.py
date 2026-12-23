@@ -334,7 +334,10 @@ def calls(cli, row):
     """Yield id, arguments, cwd override, and source preference within copies."""
     if cli == "claude":
         if row.get("type") == "call-started" and row.get("name") == "Bash":
-            yield row.get("toolUseId"), args(row.get("input")), "", False
+            # Yielding the ID alone would mark an unusable start as matched.
+            a = args(row.get("input"))
+            if string(obj(a).get("command")):
+                yield row.get("toolUseId"), a, "", False
         m = obj(row.get("message"))
         if m.get("role") == "assistant" or row.get("type") == "assistant":
             for block in items(m.get("content")):

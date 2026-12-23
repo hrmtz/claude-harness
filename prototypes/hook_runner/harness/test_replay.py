@@ -100,6 +100,8 @@ class Logs(unittest.TestCase):
     def test_claude_call_started_at_eof_without_assistant(self):
         started = claude_started()
         self.assertEqual(list(session_logs.calls("claude", started)), [(UID, started["input"], "", False)])
+        encoded = dict(started, input=encode(started["input"]).decode())
+        self.assertEqual(list(session_logs.calls("claude", encoded)), [(UID, started["input"], "", False)])
         self.assertEqual(list(session_logs.calls("claude", dict(started, name="Read"))), [])
         log = self.write(".claude/projects/a.jsonl", {"type": "user", "sessionId": SID, "cwd": CWD})
         with log.open("ab") as stream:
@@ -108,6 +110,17 @@ class Logs(unittest.TestCase):
         self.assertEqual(calls, [CALL])
         st = stats["claude"]
         self.assertEqual((st["found"], st["replayed"], st["cwd_fallback"], st[UNMATCHED]), (1, 1, 1, 0))
+
+    def test_claude_call_started_without_usable_command_stays_unmatched(self):
+        missing = claude_started()
+        del missing["input"]
+        for row in (missing, dict(missing, input="{"), dict(missing, input=[]),
+                    dict(missing, input={}), claude_started(""), claude_started(1)):
+            with self.subTest(input=row.get("input")):
+                proof = session_logs.CandidateProof()
+                found = proof.observe("claude", row)
+                self.assertEqual(proof.counts()[UNMATCHED], 1)
+                self.assertEqual(found, [])
 
     def test_claude_assistant_outranks_call_started_in_either_order(self):
         started, assistant = claude_started("different"), claude(cwd=None)
@@ -325,8 +338,8 @@ class Logs(unittest.TestCase):
         self.assertEqual(calls, [CALL])
         st = stats["claude"]
         self.assertEqual((st[UNRECOGNIZED], st["shell_records"], st["shell_yielded"], st[UNMATCHED]),
-                         (1, 6, 4, 2))
-        self.assertEqual(st["excluded"]["duplicate"], 1)
+                         (2, 6, 4, 2))
+        self.assertEqual(st["excluded"]["duplicate"], 0)
         for cli in ("kimi", "grok", "agy"):
             self.assertEqual(stats[cli][UNMATCHED], 1)
         self.assertNotIn(b"call_missing", encode(stats))
