@@ -37,8 +37,30 @@ esac
 
 self="${BASH_SOURCE[0]}"
 while [[ -L "$self" ]]; do self="$(readlink -f "$self")"; done
-core_root="$(cd "$(dirname "$self")/.." && pwd)"
-plugins_root="$(dirname "$core_root")"
+# Fast path without dirname (two fewer forks per hook) only for a plain ASCII
+# path: every character one of the listed bytes (enumerated, not a range, so
+# no locale changes the test), starting with "/", no trailing slash, no "//",
+# at most 166 characters. On such a path dirname only drops the last
+# component, so "${x%/*}" is exact. Anything else runs the original dirname
+# lines unchanged.
+hh_fast_path_ok() {
+  case "$1" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/+-]*) return 1 ;;
+  esac
+  [[ "$1" == /* && "$1" != */ && "$1" != *//* && ${#1} -le 166 ]]
+}
+if hh_fast_path_ok "$self"; then
+  core_root="${self%/*}"
+  core_root="$(cd "${core_root:-/}/.." && pwd)"
+else
+  core_root="$(cd "$(dirname "$self")/.." && pwd)"
+fi
+if hh_fast_path_ok "$core_root"; then
+  plugins_root="${core_root%/*}"
+  plugins_root="${plugins_root:-/}"
+else
+  plugins_root="$(dirname "$core_root")"
+fi
 plugin_root="$plugins_root/$plugin"
 script="$plugin_root/$relative_script"
 
