@@ -512,12 +512,15 @@ def test_runtime_shell_inputs_in_outward_only_quarantine(monkeypatch, tmp_path):
     supplied = [
         "echo push | xargs git", "xargs -n 1 /usr/bin/gh", "xargs -I{} formation",
         "xargs -- mailbox-send", "command xargs env LC_ALL=C discord-bot",
-        "xargs git status",
+        "xargs git status", "xargs -n1 git", "xargs -I{} git {}", "xargs -0 git",
+        "echo push | xargs sh -c 'git $0'", "echo push | xargs sh -c 'git \"$0\"'",
+        "echo push | xargs -I{} sh -c 'git {}'", "xargs env bash -lc 'echo ok'",
     ]
     ordinary = [
         "eval 'git status'", "source file", ". ./env.sh", "bash script.sh",
         'echo "$(cat)"', "echo 'eval $(cat)'", "echo xargs git", "xargs echo git",
-        "xargs -n 1 wc -l", "git status", "gh issue list", "formation report done",
+        "xargs -n 1 wc -l", "xargs sh -n script", "git status", "gh issue list",
+        "formation report done",
     ]
     for tool in ("Bash", "Monitor"):
         for command in readers + supplied:
@@ -531,19 +534,32 @@ def test_runtime_shell_inputs_in_outward_only_quarantine(monkeypatch, tmp_path):
             assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
 
 
-def test_unquoted_dynamic_command_words_in_quarantine(monkeypatch, tmp_path):
+def test_dynamic_command_words_in_quarantine(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
     dynamic = [
         "while read line; do $line; done <<< 'git push'", "x=git; $x push",
+        "read l <<< 'git push'; $l", "read l <<< 'git push'; eval \"$l\"",
         "${PAGER:-cat} README.md", "$1 --help", "env LANG=C $TOOL --version",
         "$(command -v python3) -V", "`command -v ls` -a", "A=1 $HOME/bin/example check",
+        "${x} push", "$(echo git) push", "`echo git` push", "${x}t push", "env $x push", "$@",
+        '"$x" push', '"${x}" push', '"$(echo git)" push', '"$@"', "gi$x push", '"$PYTHON" -V',
+        "$'git' push", r"$'\x67it' push", '$"git" push',
+        "x=push; git $x", 'git "$x"', "x=api; gh $x y", 'gh -R org/repo pr "$action"',
+        'git -C "$dir" "$(echo status)"', 'formation "$action"', "discord-bot $action",
+        "sh <<'E'\n\"$x\" push\nE", "cat <<E\n$(git $x)\nE",
+        "cat <<'E'\n$HOME\nE\ngit $x", "cat <<< data\ngit $x",
     ]
     data = [
         "echo $HOME", "echo $(date)", "printf '%s' '$CC'", "tool=$(command -v python3)",
-        "while read line; do echo $line; done", '"$PYTHON" -V', "'$literal' argument",
+        "while read line; do echo $line; done", "'$literal' argument",
         r"\$literal argument", "git status -- $path", "echo `date`",
+        'git -C "$dir" status', 'gh -R "$repo" issue view "$number"', "git '$x'", r'git "\$x"',
+        "cat <<'E'\n$HOME is here\nE", "git commit -F - <<'E'\n$1 fix\nE",
+        "cat <<E\n$(date)\nE", "cat <<-E\n\t$(ls)\n\tE", "cat <<'E'\n`date`\nE",
     ]
-    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", dynamic[0])) is None
+    for command in dynamic:
+        assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", command)) is None
     assert guard.arm_session(SESSION, FP1, "other_detector")
     for tool in ("Bash", "Monitor"):
         for index, command in enumerate(dynamic):
