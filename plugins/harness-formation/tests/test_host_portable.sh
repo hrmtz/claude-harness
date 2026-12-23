@@ -205,7 +205,8 @@ if [[ "$OSTYPE" == darwin* ]]; then
   printf 'input\n' | /bin/bash "$bin/../lib/worker_memory.sh" 512 /bin/bash -c \
     'read -r marker && [[ "$marker" == input && "$1" == "\$HOME" ]] && exit 17' _ '$HOME' || rc=$?
   [[ "$rc" == 17 ]]
-  # Simulate ps failing after the worker's new-session child is alive.
+  # A failed and a late ps after the worker's new-session child is alive must
+  # keep the tree (#722); the next reading above the limit still stops all of it.
   python3 -I - "$bin/../lib/darwin_process.py" "$home" <<'PY'
 import os, runpy, subprocess, sys, time
 from pathlib import Path
@@ -213,22 +214,35 @@ from pathlib import Path
 script, directory = sys.argv[1:]
 home = Path(directory)
 os.environ["HOME"] = directory
+real = subprocess.check_output
+calls = []
 def failed_ps(args, **kwargs):
     assert args[0] == "/bin/ps"
     for _ in range(200):
         if (home / "child.pid").exists():
-            raise subprocess.CalledProcessError(1, args)
+            break
         time.sleep(0.025)
-    raise AssertionError("child did not start")
+    else:
+        raise AssertionError("child did not start")
+    calls.append(args)
+    if len(calls) == 1:
+        raise subprocess.CalledProcessError(1, args)
+    if len(calls) == 2:
+        raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+    for path in (home / "parent.pid", home / "child.pid"):
+        os.kill(int(path.read_text()), 0)
+    # One GiB more per process: a real reading above the 512 MiB limit.
+    rows = (row.split() for row in real(args, **kwargs).splitlines())
+    return b"\n".join(b"%s %s %d" % (pid, ppid, int(kib) + 1024 * 1024) for pid, ppid, kib in rows)
 
 subprocess.check_output = failed_ps
 sys.argv = [script, "supervise", "512", sys.executable, "-I", str(home / "allocate.py")]
 try:
     runpy.run_path(script, run_name="__main__")
 except SystemExit as error:
-    assert error.code == 70, error.code
+    assert error.code == 137 and len(calls) == 3, (error.code, len(calls))
 else:
-    raise AssertionError("monitor ignored ps failure")
+    raise AssertionError("monitor did not exit")
 for path in (home / "parent.pid", home / "child.pid"):
     for _ in range(100):
         try:
@@ -237,7 +251,7 @@ for path in (home / "parent.pid", home / "child.pid"):
             break
         time.sleep(0.02)
     else:
-        raise AssertionError(f"survived ps failure: {path}")
+        raise AssertionError(f"survived the overrun: {path}")
     path.unlink()
 PY
 fi

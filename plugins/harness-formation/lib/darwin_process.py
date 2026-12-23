@@ -202,21 +202,40 @@ def supervise(mib, command):
         sys.exit(128 + signum)
 
     child = subprocess.Popen(command)
+    missed = 0
     try:
         # Ctrl-C in an interactive pane belongs to the CLI.
         signal.signal(signal.SIGINT, signal.SIG_IGN if os.isatty(0) else interrupt)
         signal.signal(signal.SIGHUP, interrupt)
         signal.signal(signal.SIGTERM, interrupt)
         while True:
-            if tree_rss(root, child.pid) > mib * 1024:
-                print("formation: worker tree RSS exceeded limit", file=sys.stderr)
-                return 137
+            # A late or failed listing says nothing about the worker: on a stalled
+            # host it hits every monitor at once (#722). Keep the worker, retry on
+            # the next interval, and stop it only on a reading above the limit.
+            # While measuring fails the worker runs unmonitored, for any length of
+            # time; the two notices below are the only report.
+            try:
+                total = tree_rss(root, child.pid)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                if not missed:
+                    print(f"formation: cannot measure worker RSS, keeping the worker and retrying: {error}",
+                          file=sys.stderr)
+                missed += 1
+            else:
+                if missed:
+                    print(f"formation: worker RSS measurement recovered after {missed} missed samples",
+                          file=sys.stderr)
+                    missed = 0
+                if total > mib * 1024:
+                    print("formation: worker tree RSS exceeded limit", file=sys.stderr)
+                    return 137
             try:
                 status = child.wait(timeout=interval)
                 return status if status >= 0 else 128 - status
             except subprocess.TimeoutExpired:
                 pass
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Only the worker handle itself failing reaches here, not a measurement.
         print(f"formation: cannot monitor worker RSS: {error}", file=sys.stderr)
         return 70
     finally:
