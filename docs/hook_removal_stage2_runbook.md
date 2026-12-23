@@ -54,16 +54,6 @@ session, and keep that shell for the whole CLI step (the variables below are
 used throughout). The shell must be Bash: `$NAMES` below relies on Bash word
 splitting, and zsh passes it as one argument.
 
-```bash
-[ -n "$BASH_VERSION" ] && export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
-  && REPO=$(cd ~/projects/claude-harness && pwd -P) && export REPO \
-  && git -C "$REPO" pull --ff-only && mkdir -p ~/sanada_backup_persistent \
-  && echo "START OK: REPO=$REPO"
-```
-
-Go on only if it prints `START OK`. Outside Bash nothing in it runs; a
-failed pull (for example a checkout not on a tracking branch) stops it too.
-
 **The pull is already a Codex deployment.** Codex's local marketplace reads
 its plugins from this checkout, so moving it (a pull, a checkout of another
 commit, or pointing `~/projects/claude-harness` elsewhere) changes what the
@@ -73,16 +63,36 @@ changed definitions every hook of that generation fails on each call: that
 session runs its tools with the Bash guard, branch policy, Sanada and both
 scrubbers failing open (seen on yoichi on 2026-12-23,
 [#528](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)).
-So, on a host where Codex uses this checkout:
+So, on a host where Codex uses this checkout, before you run the block
+below:
 
-- **Before the pull**, in a new Codex session in an empty directory outside
-  any repository, ask Codex to run the probe of the Codex section
-  (`cat /nonexistent/stage2-probe/.env`). The Bash guard must deny it, and
-  no hook review may be pending. If a review is pending or the probe is not
-  denied, the host is unprotected already: stop and settle that first.
-- **From the pull until the Codex section is done** (its review, the second
-  session and the probe), start no Codex session on this host, and make
-  sure no scheduled job does. Do the Codex section first after the pull.
+1. **Has the checkout moved already?** If `git -C ~/projects/claude-harness
+   log -1` is already at or past the merge of step 1 (as on yoichi), the
+   next `codex` start may publish or may already have published: do not
+   start a Codex session for a probe. Run the block below and then the
+   Codex section first; it detects a published generation and goes
+   straight to the review, the second session and the probe.
+2. **Otherwise probe first.** In a new Codex session in an empty directory
+   outside any repository, ask Codex to run the probe of the Codex section
+   (`cat /nonexistent/stage2-probe/.env`). The Bash guard must deny it, and
+   no hook review may be pending. If a review is pending or the probe is not
+   denied, the host is unprotected already: quit that session, run the
+   block below, and do the Codex section first.
+3. **From the pull until the Codex section is done** (its review, the
+   second session and the probe), start no Codex session on this host, and
+   make sure no scheduled job does. Do the Codex section first after the
+   pull.
+
+
+```bash
+[ -n "$BASH_VERSION" ] && export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
+  && REPO=$(cd ~/projects/claude-harness && pwd -P) && export REPO \
+  && git -C "$REPO" pull --ff-only && mkdir -p ~/sanada_backup_persistent \
+  && echo "START OK: REPO=$REPO"
+```
+
+Go on only if it prints `START OK`. Outside Bash nothing in it runs; a
+failed pull (for example a checkout not on a tracking branch) stops it too.
 
 ## Where each hook is registered
 
@@ -526,8 +536,9 @@ CLI=kimi F=${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml FMT=toml NAMES=code_r
 
    - `ALL PRESENT`: go on with step 3.
    - `NONE PRESENT`: the removal is already applied here. Change nothing:
-     only verify, for Claude with the drift check of step 4 on `$F` (no
-     `[UserPromptSubmit]` line for these two), for Kimi with
+     only verify, for Claude with the drift check of step 4 on `$F`: the
+     `[UserPromptSubmit]` count equals the number of personal copies you
+     keep (`IN SYNC` if none); for Kimi with
      `bash "$REPO/scripts/check_cross_cli_hooks.sh" --live` (no difference
      between the generated block and the overlay). `D` stays as a backup;
      without a `NOTE` it is not a removal and is never used for a rollback.
@@ -823,13 +834,14 @@ replace.
    put back are exactly the ones this removal took out:
 
    ```bash
-   python3 -B -I "$D/check.py" present $FMT "$F" $NAMES
-   python3 -B -I "$D/check.py" verify "$D" "$F" "$CLI" replaced \
+   python3 -B -I "$D/check.py" present $FMT "$F" $NAMES | tee /dev/stderr | grep -qx "NONE PRESENT" \
+     && python3 -B -I "$D/check.py" verify "$D" "$F" "$CLI" replaced \
      && python3 -B -I "$D/check.py" compare $FMT "$D/original" "$D/after" $NAMES \
      && echo "PRECONDITION OK"
    ```
 
-   `present` on the live file must print `NONE PRESENT`. `ALL PRESENT`
+   `PRECONDITION OK` needs `present` on the live file to print
+   `NONE PRESENT`. `ALL PRESENT`
    means the entries are back already (restored before, or written again by
    a tool): change nothing, only verify as after a removal, and stop here.
 
