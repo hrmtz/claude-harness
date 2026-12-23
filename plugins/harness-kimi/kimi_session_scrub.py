@@ -21,6 +21,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -135,12 +136,20 @@ def _extract_record_corpus(record: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _read_corpus(path: Path) -> tuple[bytes, bool]:
-    """Return the scan corpus and whether every non-blank row parsed."""
+def _read_wire(path: Path) -> tuple[os.stat_result, bytes]:
+    before = path.lstat()
+    if not stat.S_ISREG(before.st_mode):
+        raise OSError("not a regular wire")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(path, flags), encoding="utf-8", errors="surrogateescape") as f:
-        lines = f.readlines()
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        return before, stream.read()
 
+
+def _read_corpus(path: Path, raw: bytes | None = None) -> tuple[bytes, bool]:
+    """Return the scan corpus and whether every non-blank row parsed."""
+    if raw is None:
+        _, raw = _read_wire(path)
+    lines = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8", errors="surrogateescape")
     complete = True
     parts: list[str] = []
     for line in lines:
@@ -186,7 +195,7 @@ def scan_rules():
 
 
 class ScanProgress(cs.ScanCursor):
-    """A resume position is valid only for this wire stamp and these rules."""
+    """Resume only when the wire contents, file stamp and scan rules match."""
 
     def __init__(self, key: bytes, pending: dict[bytes, bytes]):
         # Never expose the complete-file proof for an unfinished scan.
@@ -204,11 +213,11 @@ class ScanProgress(cs.ScanCursor):
         return cursor + b":" + hmac.digest(self.key, cursor, "sha256").hex().encode()
 
 
-def scan_file(path: Path, rules=None, progress=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
+def scan_file(path: Path, rules=None, progress=None, raw=None) -> tuple[list[tuple[bytes, list[str]]], bool]:
     rules = rules or scan_rules()
     if not rules:
         return [], False
-    content, parsed = _read_corpus(path)
+    content, parsed = _read_corpus(path, raw)
     hits, complete = cs.scan_output(content, *rules, progress)
     if not parsed:
         cs.hook_log("kimi_scrub incomplete_json")
@@ -365,16 +374,14 @@ def _report_once(path: Path | None = None) -> None:
         cs.hook_log(f"kimi_scrub incident error: {type(exc).__name__}")
 
 
-def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
+def scrub_file(path: Path, rules=None, progress=None, snapshot=None) -> tuple[int, bool]:
     """Scan a single Kimi wire.jsonl and redact any matched credential literals.
 
     Returns (replaced_count, scan_complete).
     """
     try:
-        before = path.lstat()
-        if not stat.S_ISREG(before.st_mode):
-            return 0, False
-        hits, scan_complete = scan_file(path, rules, progress)
+        before, raw = snapshot or _read_wire(path)
+        hits, scan_complete = scan_file(path, rules, progress, raw)
     except Exception as exc:
         cs.hook_log(f"kimi_scrub scan error on {path}: {type(exc).__name__}")
         return 0, False
@@ -448,15 +455,20 @@ def _scan_sessions(rules, state) -> int:
         index = (start_at + offset) % len(wires)
         wire = wires[index]
         try:
-            before = _stamp(wire.lstat())
-            tag = scope.copy()
-            tag.update(repr(before).encode())
-            key = tag.hexdigest().encode()
-            if key in known:
-                retained.add(key)
-                skipped += 1
-                continue
-            progress = ScanProgress(key, pending) if state else None
+            info, raw = _read_wire(wire)
+            before = _stamp(info)
+            progress = None
+            if state:
+                tag = scope.copy()
+                tag.update(repr(before).encode())
+                # Same-tick rewrites can preserve the stamp. Authenticate the exact bytes we scan.
+                tag.update(raw)
+                key = tag.hexdigest().encode()
+                if key in known:
+                    retained.add(key)
+                    skipped += 1
+                    continue
+                progress = ScanProgress(key, pending)
             # Without writable state there is no way to resume. After the
             # cutoff, keep valid proofs even for wires later in the list.
             if state and files_scanned and time.monotonic() - start >= RUN_BUDGET_SECONDS:
@@ -467,7 +479,7 @@ def _scan_sessions(rules, state) -> int:
                 deferred += 1
                 continue
             files_scanned += 1
-            replaced, scan_complete = scrub_file(wire, rules, progress)
+            replaced, scan_complete = scrub_file(wire, rules, progress, (info, raw))
             total_replaced += replaced
             if not scan_complete:
                 incomplete += 1

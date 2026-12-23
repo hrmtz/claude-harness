@@ -158,6 +158,34 @@ class TestKimiScrub(unittest.TestCase):
         ks.main()
         self.assertFalse(literal in wire.read_text())
 
+    def test_same_stamp_rewrite_invalidates_clean_proof(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._prompt("x" * len(literal))
+        with mock.patch.object(ks, "_stamp", return_value=ks._stamp(wire.stat())), \
+             mock.patch.object(cs, "scan_output", wraps=cs.scan_output) as scan:
+            ks.main()
+            ks.main()
+            self.assertEqual(scan.call_count, 1)
+            wire.write_text(wire.read_text().replace("x" * len(literal), literal))
+            os.utime(wire, (1, 1))
+            ks.main()
+            self.assertEqual(scan.call_count, 2)
+        self.assertFalse(literal in wire.read_text())
+
+    def test_same_stamp_rewrite_restarts_partial_scan(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._prompt("x" * 128)
+        with mock.patch.object(ks, "_stamp", return_value=ks._stamp(wire.stat())), \
+             mock.patch.object(cs, "MAX_SCAN_WINDOWS", 32):
+            ks.main()
+            self.assertIn(b":32:", ks.STATE_FILE.read_bytes())
+            wire.write_text(wire.read_text().replace("x" * len(literal), literal, 1))
+            os.utime(wire, (1, 1))
+            ks.main()
+        self.assertFalse(literal in wire.read_text())
+
     def test_clean_progress_is_visible_before_an_interruption(self):
         literal = os.urandom(20).hex()
         self._make_manifest(literal.encode())
