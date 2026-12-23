@@ -500,104 +500,159 @@ def codex_item(path, inner_id):
 
 
 # A literal must look like a credential: the secret part of a match only (never the
-# user, host or scheme around it), at least 8 characters with at least 3 distinct ones.
-MIN_LITERAL = 8
+# user, host or scheme around it), at least 10 characters with at least 3 distinct ones.
+# 10 is the length of the <REDACTED> marker: the rewrite is in place and a row cannot
+# grow, so a shorter value could not be replaced in a bare copy (#698 r4).
+# A shorter secret span is never replaced as a literal, and finding one blocks confirmation.
+MIN_LITERAL = len("<REDACTED>")
 MIN_DISTINCT = 3
 SECRET_MARK = "\ue000"  # private use: cannot be part of a scanned value
 OTHER_MARK = "\ue001"
+
+
+MARKER = r"<REDACTED(?:_[A-Z]+)?>"  # every redaction marker the rules write
+# Fields that hold transcript structure, not content: never a literal (a "secret" equal
+# to one would otherwise rewrite the row types and ids).
+STRUCTURAL = {"type", "id", "call_id", "turn_id", "thread_id", "role", "name", "status",
+              "source", "process_id", "tool_use_id", "uuid", "parentUuid", "sessionId"}
 
 
 def literal_program(rules):
     """The rules with the last marker of each replacement (the secret: the password in
     user:password) as SECRET_MARK and any earlier one (a user name) as OTHER_MARK."""
     program = "\n".join(rules[0::2])
-    program = re.sub(r"<REDACTED>(?=[^~\n]*<REDACTED>[^~\n]*~)", OTHER_MARK, program)
-    return program.replace("<REDACTED>", SECRET_MARK)
+    program = re.sub(MARKER + r"(?=[^~\n]*" + MARKER + r"[^~\n]*~)", OTHER_MARK, program)
+    return re.sub(MARKER, SECRET_MARK, program)
 
 
-def matched_values(path, parts, rules=None):
+class Extracted:
+    """Secret spans found so far: values long enough to replace as literals, shorter ones
+    only to check for, and whether every text could be read exactly."""
+
+    def __init__(self):
+        self.values, self.short, self.complete = set(), set(), True
+
+
+def matched_values(path, parts, rules=None, found=None):
     """The secret values these rules (default: a standalone scan) redact in the parts.
 
     The rules run once with marks in place of the redaction marker, so each value is
-    the exact span between the unchanged text around a mark (linear, no diff).
-    Raises ValueError when a span cannot be told apart: the caller then still redacts by
-    rule but does not confirm."""
-    rules = scan_rules(path, parts) if rules is None else rules
+    the exact span between the unchanged text around a mark (linear, no diff). A text
+    whose spans cannot be placed (a rule that rewrites the text around its value, such
+    as a scheme separator) is skipped and marks the result incomplete: the caller still
+    redacts by rule but does not confirm. Returns the Extracted collector."""
+    found = found or Extracted()
+    try:
+        rules = scan_rules(path, parts) if rules is None else rules
+    except (OSError, subprocess.SubprocessError):
+        found.complete = False
+        return found
     if not rules:
-        return set()
+        return found
     program = literal_program(rules)
-    values = set()
     for text in nodes(parts):
         if not isinstance(text, str):
             continue
-        if SECRET_MARK in text or OTHER_MARK in text:
-            raise ValueError("mark in scanned text")
-        quoted = json.dumps(text, ensure_ascii=False).encode("utf-8", "backslashreplace")
-        pieces = re.split(f"({SECRET_MARK}|{OTHER_MARK})", json.loads(filter_rows(quoted, program, 1)[0]))
-        if len(pieces) == 1:
+        try:
+            found_here = _spans(text, program)
+        except (ValueError, OSError, subprocess.SubprocessError, UnicodeError):
+            found.complete = False
             continue
-        segments, marks = pieces[0::2], pieces[1::2]
-        if not text.startswith(segments[0]):
-            raise ValueError("unexpected rewrite")
-        pos = len(segments[0])
-        for index, (mark, segment) in enumerate(zip(marks, segments[1:]), 1):
-            if index == len(marks):
-                end = len(text) - len(segment)
-                if end < pos or not text.endswith(segment):
-                    raise ValueError("unexpected rewrite")
-            else:
-                end = text.find(segment, pos) if segment else -1
-                if end < 0:
-                    raise ValueError("adjacent or unplaced values")
-            value = text[pos:end]
-            if mark == SECRET_MARK and len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
-                value.encode("utf-8")  # a lone surrogate cannot be a literal: raise
-                values.add(value)
-            pos = end + len(segment)
-    return values
+        for value in found_here:
+            if len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
+                value.encode("utf-8")
+                found.values.add(value)
+            elif value:
+                found.short.add(value)  # never replaced; its copies block confirmation
+    return found
+
+
+def _spans(text, program):
+    if SECRET_MARK in text or OTHER_MARK in text:
+        raise ValueError("mark in scanned text")
+    quoted = json.dumps(text, ensure_ascii=False).encode("utf-8", "backslashreplace")
+    pieces = re.split(f"({SECRET_MARK}|{OTHER_MARK})", json.loads(filter_rows(quoted, program, 1)[0]))
+    if len(pieces) == 1:
+        return []
+    segments, marks = pieces[0::2], pieces[1::2]
+    if not text.startswith(segments[0]):
+        raise ValueError("unexpected rewrite")
+    pos, spans = len(segments[0]), []
+    for index, (mark, segment) in enumerate(zip(marks, segments[1:]), 1):
+        if index == len(marks):
+            end = len(text) - len(segment)
+            if end < pos or not text.endswith(segment):
+                raise ValueError("unexpected rewrite")
+        else:
+            end = text.find(segment, pos) if segment else -1
+            if end < 0:
+                raise ValueError("adjacent or unplaced values")
+        if mark == SECRET_MARK:
+            spans.append(text[pos:end])
+        pos = end + len(segment)
+    return spans
+
+
+def structural_values(path):
+    """String values of structural fields anywhere in the transcript."""
+    out = set()
+    with regular_file(path) as stream:
+        for row in stream:
+            try:
+                data = json.loads(row)
+            except ValueError:
+                continue
+            for node in nodes(data):
+                if isinstance(node, dict):
+                    out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
+    return out
 
 
 def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=None):
     """Code mode (#578, #698): rewrite the transcript with this call's rules as the plain
     path does, except the candidate rows. Each candidate row gets exactly the rules a
-    standalone scan of it gives (none: left alone). The concrete values this call redacts
+    standalone scan of it gives (none: left alone). The secret values this call redacts
     are then replaced as literals everywhere, so a bare copy without a label goes too.
-    Confirm only when no candidate row and no item_completed item has a rule hit or one
-    of those values left, and every value could be extracted."""
+    Confirm only when every value was read exactly and no candidate row and no
+    item_completed item has a rule hit or a copy of a secret value (short ones too)."""
     # Values first: the redactions below remove the text they are taken from. own is
     # this call's output and rules, piped in by the hook; the candidate and item scans
     # add labelled copies. An allow-listed example matches no rule, so it is no value.
     item = codex_item(path, inner_id)
-    values, extracted = set(), True
-    try:
-        if own and own[0]:
-            values |= matched_values(path, [own[0]], own[1])
-        for call in outer:
-            values |= matched_values(path, outer[call])
-        if item is not None:
-            values |= matched_values(path, [item])
-    except (ValueError, OSError, subprocess.SubprocessError):
-        extracted = False  # still redact by rule below, never confirm
+    found = Extracted()
+    if own and own[0]:
+        matched_values(path, [own[0]], own[1], found)
+    for call in outer:
+        matched_values(path, outer[call], None, found)
+    if item is not None:
+        matched_values(path, [item], None, found)
+    structure = structural_values(path)
+    literals = {v for v in found.values if v not in structure}
+    blocked = found.values - literals  # equal to a structural value: checked, never replaced
     changed = redact(path, "wait", keep=tuple(outer))
     changed += sum(row_redact(path, call, identity) for call in outer)
-    if values:
+    if literals:
         here = str(Path(__file__).resolve().parent)
         if here not in sys.path:
             sys.path.insert(0, here)  # -I leaves the script directory off sys.path
         import credential_scrub as cs
-        changed += cs.redact_jsonl(Path(path), [value.encode("utf-8") for value in values], "wait")
+        changed += cs.redact_jsonl(Path(path), [v.encode("utf-8") for v in literals], "wait")
+    watch = found.values | found.short
 
     def left(parts):
         if not parts:
-            return False
+            return True  # a candidate row that cannot be found again is not confirmed
         texts = [t for t in nodes(parts) if isinstance(t, str)]
-        return bool(scan_rules(path, parts)) or any(v in t for v in values for t in texts)
+        return bool(scan_rules(path, parts)) or any(v in t for v in watch for t in texts)
 
     item = codex_item(path, inner_id)
     remaining = [call for call in outer if left(find_result(path, call)[0])]
     if item is not None and left([item]):
         remaining.append(inner_id)
-    return changed if changed and extracted and not remaining else 0
+    # A secret span under the literal floor cannot be traced to its bare copies: redact by
+    # rule, never confirm (#698 r4). The floor is not lowered.
+    confirmed = changed and found.complete and not found.short and not blocked and not remaining
+    return changed if confirmed else 0
 
 
 def redact_result(path, call_id, source, redact, session, saved=None, *, before=None,

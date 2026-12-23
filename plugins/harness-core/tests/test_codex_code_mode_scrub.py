@@ -236,9 +236,54 @@ def check_allowlisted_example_on_another_candidate():
                                "row " + CANARY)
     case("r3: sentence elsewhere unchanged", any(sentence in json.dumps(r) for r in rows), True)
     case("r3: literals are secret parts only", cvs.matched_values(
-        HOME, ["row " + CANARY], scan_rules_for("row " + CANARY)), {CANARY.split(":")[2].split("@")[0]})
-    case("r3: low-entropy span is no literal", cvs.matched_values(
-        HOME, ["API_TOKEN=" + "a" * 20], scan_rules_for("API_TOKEN=" + "a" * 20)), set())
+        HOME, ["row " + CANARY], scan_rules_for("row " + CANARY)).values, {CANARY.split(":")[2].split("@")[0]})
+    low = cvs.matched_values(HOME, ["API_TOKEN=" + "a" * 20], scan_rules_for("API_TOKEN=" + "a" * 20))
+    case("r3: low-entropy span is no literal", (low.values, low.short), (set(), {"a" * 20}))
+    # Review: every marker variant is a mark (a JWT is written as a JWT marker).
+    jwt = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiJwcm9iZSJ9." + "Qw7Er9Ty2Ui4Op6As8Df1Gh3Jk5"
+    if scan_rules_for("jwt " + jwt):
+        rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                    output("call_1", "jwt " + jwt), output("call_2", "copy " + jwt)], "jwt " + jwt)
+        case("jwt: bare copy gone", any(jwt in json.dumps(r) for r in rows), False)
+        case("jwt: state", state, "done")
+    else:
+        case("jwt fixture is detected", False, True)
+    # #698 r4: a secret under the literal floor (10, the marker length: an in-place
+    # rewrite cannot grow a row) is redacted by rule but never confirmed.
+    def labelled(v):
+        return "postgresql://probe578:" + v + "@127.0.0.1/db"
+
+    for size, first, second, want in (
+            (7, "labelled", "bare", "failed"), (7, "bare", "labelled", "failed"),
+            (7, "labelled", "labelled", "failed"), (7, "bare", "bare", "failed"),
+            (8, "labelled", "bare", "failed"), (8, "bare", "labelled", "failed"),
+            (10, "labelled", "bare", "done"), (10, "bare", "labelled", "done")):
+        v = "Zq8xK2m" + "W" * (size - 7)
+        text = {"labelled": labelled(v), "bare": "bare " + v}
+        target = labelled(v)
+        rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                    output("call_1", text[first]), output("call_2", text[second])], target)
+        name = f"{size}-char {first}+{second}"
+        case(f"{name}: state", state, want)
+        if want == "done":
+            case(f"{name}: value gone", any(v in json.dumps(r) for r in rows), False)
+    # A 12-char value with only 2 distinct characters fails the floor too: never confirmed,
+    # in two candidates or in two parts of one row, both orders.
+    v = "ab" * 6
+    text = {"labelled": labelled(v), "bare": "bare " + v}
+    for first, second in (("labelled", "bare"), ("bare", "labelled")):
+        rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                    output("call_1", text[first]), output("call_2", text[second])], labelled(v))
+        case(f"12-char/2-distinct {first}+{second}: state", state, "failed")
+        rows, state = deferred_cli([call("call_1"), item("exec-a"),
+                                    output("call_1", [text[first], text[second]])], labelled(v))
+        case(f"12-char/2-distinct one row {first}+{second}: state", state, "failed")
+    # Review: a value equal to a structural field is never replaced: rows keep their type.
+    structural = "API_TOKEN=" + "custom_tool_call_output"
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", structural)], structural)
+    case("structural value: row types intact",
+         sum(r["payload"]["type"] == "custom_tool_call_output" for r in rows), 1)
+    case("structural value: not confirmed", state, "failed")
     # Copies outside the candidate rows still get the whole-transcript pass (automated review).
     echo = {"type": "response_item", "payload": {"type": "message", "content": [{"text": "saw " + CANARY}]}}
     rows, state = deferred_cli([call("call_1"), item("exec-a", text=CANARY), echo, output("call_1", target)],
