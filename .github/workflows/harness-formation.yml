@@ -70,6 +70,9 @@ on:
       - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_advisor.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_guard.py"
+      - "plugins/harness-core/tests/test_monitor_shell_guard.py"
+      - "plugins/harness-rails/hooks/hooks.json"
+      - "plugins/harness-rails/hooks/preflight_input.sh"
       - "plugins/harness-core/tests/test_context_lifecycle.py"
       - "scripts/configure_token_lifecycle.py"
       - "scripts/tests/test_configure_token_lifecycle.py"
@@ -197,6 +200,9 @@ on:
       - "plugins/harness-core/hooks/fabricated_user_turn_guard.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_advisor.py"
       - "plugins/harness-core/tests/test_fabricated_user_turn_guard.py"
+      - "plugins/harness-core/tests/test_monitor_shell_guard.py"
+      - "plugins/harness-rails/hooks/hooks.json"
+      - "plugins/harness-rails/hooks/preflight_input.sh"
       - "plugins/harness-core/tests/test_context_lifecycle.py"
       - "scripts/configure_token_lifecycle.py"
       - "scripts/tests/test_configure_token_lifecycle.py"
@@ -379,6 +385,7 @@ jobs:
         run: |
           python3 plugins/harness-core/tests/test_fabricated_user_turn_advisor.py
           python3 -m pytest -q plugins/harness-core/tests/test_fabricated_user_turn_guard.py
+          python3 -m pytest -q plugins/harness-core/tests/test_monitor_shell_guard.py
       - name: Test identity ownership core
         run: bash plugins/harness-core/tests/test_identity_owner.sh
       # The dispatch suite drives real tmux panes on purpose: #177 survived every

@@ -46,6 +46,8 @@ def payload(event: str, tool_id: str, tool_name: str = "Agent", command: str = "
     }
     if tool_name == "Bash":
         result["tool_input"]["command"] = command
+    elif tool_name == "Monitor":
+        result["tool_input"] = {"command": command, "description": "watch", "timeout_ms": 300000}
     return result
 
 
@@ -255,6 +257,13 @@ def test_tool_classes_and_fail_open(monkeypatch, tmp_path):
     assert guard.pre_tool_use(
         payload("PreToolUse", "other-push", "Bash", "git push origin HEAD")
     )["hookSpecificOutput"]["permissionDecision"] == "ask"
+    # Monitor runs its command as a shell stream (#525): same outward-action policy.
+    assert guard.pre_tool_use(
+        payload("PreToolUse", "monitor-api", "Monitor", "gh api repos/o/r/issues --jq .[].body")
+    )["hookSpecificOutput"]["permissionDecision"] == "ask"
+    assert guard.pre_tool_use(
+        payload("PreToolUse", "monitor-tail", "Monitor", "tail -f app.log | grep --line-buffered ERROR")
+    ) is None
 
     malformed = run_hook({"hook_event_name": "PreToolUse"}, tmp_path)
     assert malformed.returncode == 0 and malformed.stdout == ""
