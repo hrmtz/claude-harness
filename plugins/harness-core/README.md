@@ -44,6 +44,14 @@ under the session's `tool-results/` directory in place. They never enumerate
 saved files or follow links there. Changing a preview alone cannot confirm
 redaction of the saved output.
 
+If the result row is still missing after ten minutes, or the named file
+does not yet exist, the next scrubber invocation on this host starts one
+recheck in the background. A private request records the session, transcript
+path and file identity, call ID and optional saved filename. It contains no
+tool output or matched values. The recheck reads only the matching result
+and its referenced file, then records the outcome in `incidents.log`.
+Requests older than 24 hours fail once without opening the transcript.
+
 If the value scan takes more than seven seconds, the hook warns that a value
 may remain before the CLI's ten-second timeout. The scan continues in the
 background for up to three minutes in total. The next call on that transcript
