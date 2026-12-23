@@ -407,6 +407,8 @@ jobs:
           bash plugins/harness-formation/tests/test_remote_kimi.sh
       - name: Test remote inbox and ask (private tmux, fake SSH)
         run: bash plugins/harness-formation/tests/test_remote_inbox.sh
+      - name: Test remote heartbeat alerts in inbox --follow (private tmux)
+        run: bash plugins/harness-formation/tests/test_follow_heartbeats.sh
       - name: Test worker approval alerts (private tmux)
         run: bash plugins/harness-formation/tests/test_worker_approval.sh
       - name: Test mailbox without registration (real tmux)

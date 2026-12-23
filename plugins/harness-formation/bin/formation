@@ -715,10 +715,10 @@ Parent (lead) commands:
   formation inbox                         Read unread reports addressed to self
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows
-  formation inbox --follow                Stream one metadata line per NEW addressed batch
-                                          (for a Claude Monitor wake rail; never prints
-                                          bodies, never touches cursor or badge; arm it
-                                          UNFILTERED, lines carry kind=/verdict= only)
+  formation inbox --follow                Stream one metadata line per new mail batch,
+                                          closed child pane or remote heartbeat alert.
+                                          Arm a Claude Monitor UNFILTERED. No bodies
+                                          or changes to the cursor or badge.
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
@@ -3165,6 +3165,58 @@ cmd_inbox() {
       printf '📬 mailbox pending=%s at follow start, unacked DONE=%s — pull with formation inbox\n' \
         "$f_pending" "$f_done"
     fi
+
+    # Track episodes by spawn UUID only in this follower. A close drops the
+    # UUID silently; only a fresh receipt can report recovery (#513).
+    local f_alerts='{}'
+    follow_heartbeats() {
+      [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]] || return 0
+      local samples sid interval id host record result
+      samples="$(
+        exec 202<"$REGISTRY_LOCK" || exit 1
+        h_flock -s 202 1 || exit 1
+        jq -Rnr --arg self "$f_self" "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
+          | group_by(.id)[] | last
+          | select(.parent_id == $self and heartbeat_enabled and (.host | strings | length > 0))
+          | [.session_id, .heartbeat_interval_s, .id[:128], .host[:63]]
+          | map(tostring | gsub("[^A-Za-z0-9._-]"; "?")) | join("|")' "$REMOTE_REGISTRY" |
+        while IFS='|' read -r sid interval id host; do
+          record="$(formation_read_heartbeat "$FORMATION_DIR/remote-heartbeat.$sid")" || record=''
+          printf '%s|%s|%s|%s|%s\n' "$sid" "$interval" "$id" "$host" "${record#* }"
+        done
+      )" || return 1
+      [[ -n "$samples" ]] || { f_alerts='{}'; return 0; }
+      result="$(jq -Rnr --argjson old "$f_alerts" --argjson now "${EPOCHSECONDS:-$(date +%s)}" '
+        [inputs | split("|") as [$sid, $interval, $id, $host, $seen]
+          | (if $seen == "" then -1 else $now - ($seen | tonumber) end) as $age
+          | {$sid, $id, $host, $age, old:$old[$sid], late:($age - 3 * ($interval | tonumber))}]
+        | group_by(.host) | map(
+          .[0].host as $host | length as $n
+          | (map(select(.late > 0)) | sort_by(.late)) as $stale
+          | ($stale | length) as $k
+          # Missing or future-dated receipts cannot prove recovery.
+          | ($stale + map(select(.old and .age < 0))) as $open
+          | any($open[]; .old == "OUTAGE") as $ongoing
+          # Compare threshold crossings, even when the intervals differ.
+          | any(range(1; $k); $stale[.].late - $stale[. - 1].late <= 120) as $cluster
+          | ($ongoing or ($k >= 2 and ($cluster or $k == $n) and any($stale[]; .old == null))) as $outage
+          | {state: [$open[] | {key:.sid, value:(if $outage then "OUTAGE" else "STALE" end)}],
+             lines: [
+               (if any(.[]; .old == "OUTAGE") and ($ongoing | not) then
+                  "📬 kind=RECOVERED remote heartbeats recovered: \($host)"
+                else .[] | select(.old == "STALE" and .age >= 0 and .late <= 0)
+                  | "📬 kind=RECOVERED remote heartbeat recovered: \(.id)@\($host)" end),
+               (if $outage then select($ongoing | not)
+                  | "📬 kind=OUTAGE HOST OUTAGE? \($host): \($k)/\($n) remote heartbeats stale — check that host\u0027s harness checkout"
+                else $stale[] | select(.old == null)
+                  | "📬 kind=STALE remote heartbeat stale: \(.id)@\($host) \(.age)s — check formation status" end)
+             ]})
+        | (map(.state[]) | from_entries | tojson), .[].lines[]
+      ' <<<"$samples")" || return 1
+      f_alerts="${result%%$'\n'*}"
+      [[ "$result" == "$f_alerts" ]] || printf '%s\n' "${result#*$'\n'}"
+    }
+
     # A worker that dies sends nothing, so mail alone cannot show it (#273).
     # Reap removes the row; a row whose pane is gone is an unreaped worker.
     local f_gone=" " f_pane_next=0
@@ -3180,6 +3232,7 @@ cmd_inbox() {
       done < <(registry_classify 2>/dev/null)
       [[ -z "$names" ]] ||
         printf '📬 worker pane closed without reap: %s — check formation status\n' "${names:0:300}"
+      follow_heartbeats 2>/dev/null
     }
     echo "follow: watching to=$f_self${f_pane_alias:+,$f_pane_alias} baseline seq=$f_last interval=${f_interval}s (metadata only; cursor/badge untouched)" >&2
 
