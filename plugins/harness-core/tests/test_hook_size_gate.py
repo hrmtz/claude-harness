@@ -285,6 +285,32 @@ def test_a_crashing_gate_is_an_explicit_decision(env, tmp_path):
         assert code == 0 and decision(out) == "ask", name
 
 
+def test_a_failed_payload_check_is_never_a_claude_ask(env, tmp_path):
+    # Without Python the dispatcher reads the payload with grep. A grep that is
+    # missing (127) or killed (137) must not be read as "no Codex keys found".
+    big = pre("Bash", {"command": "echo " + "a" * 70_000})
+    for name, grep in (("missing", None), ("killed", "#!/bin/sh\nkill -9 $$\n")):
+        folder = tmp_path / name
+        folder.mkdir()
+        path = tool_dir(folder)
+        (Path(path) / "grep").unlink()
+        if grep:
+            (Path(path) / "grep").write_text(grep)
+            (Path(path) / "grep").chmod(0o755)
+        code, out, _ = dispatch(dict(env, PATH=path), big)
+        assert code == 0 and explicit(out, "deny"), name
+
+
+def test_a_payload_with_both_shapes_is_undecided(env, tmp_path):
+    # A Grok payload whose input nests a snake_case tool_name is neither host for sure.
+    nested = {"toolName": "run_terminal_command",
+              "toolInput": {"command": "echo " + "a" * 70_000, "meta": {"tool_name": "x"}}}
+    result = subprocess.run(["bash", str(DISPATCHER), "harness-core", SUBARU], input=json.dumps(nested),
+                            env=dict(env, PATH=tool_dir(tmp_path)), capture_output=True, text=True,
+                            timeout=30)
+    assert result.returncode == 2 and not result.stdout and "measure a large input" in result.stderr
+
+
 def test_without_a_payload_inherited_grok_variables_refuse_on_stderr(env, tmp_path):
     # No buffer, no stamp, GROK_* set: Claude Code, Codex or Grok. Status 2 blocks on all.
     small = pre("Bash", {"command": "echo ok"})

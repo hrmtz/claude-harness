@@ -98,10 +98,12 @@ hh_gated() {
 # #693). Grok reads a top-level decision. A chassis stamp decides first. Live
 # Claude Code and Codex hooks carry no stamp, so then the buffered payload, when
 # there is one ($2, an fd), decides: Codex and Kimi payloads carry turn_id /
-# client_type, Grok's has camelCase toolName and no tool_name. The GROK_*
-# variables reach every process a Grok shell starts, so without a payload they
-# leave the host undecided: refuse on stderr with status 2, which Claude Code,
-# Codex and Grok all treat as a block.
+# client_type, Grok's has camelCase toolName and no tool_name. A payload with
+# both, or one grep could not read, leaves the host undecided, and so do the
+# GROK_* variables without a payload (they reach every process a Grok shell
+# starts): refuse on stderr with status 2, which Claude Code, Codex and Grok
+# all treat as a block. (A registration that discards status 2, such as the
+# fabricated-user-turn guard's '|| exit 0', loses that block: follow-up issue.)
 hh_decide() {
   local decision=deny form=hook chassis="${HARNESS_CHASSIS:-}" keys=
   local reason="Harness could not $1, so no guard checked this tool input (#651)."
@@ -114,12 +116,17 @@ hh_decide() {
         keys=$({ grep -o -e '"turn_id"' -e '"client_type"' -e '"toolName"' -e '"tool_name"' 2>/dev/null
                  echo "rc=$?"; } <&"$2")
       fi
-      if [[ "$keys" != *rc=[01]* ]]; then
+      if [[ -n "${2:-}" && "$keys" != *rc=[01] ]]; then
+        :  # grep failed or was killed: unknown, deny
+      elif [[ -z "${2:-}" ]]; then
         if [[ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" && -z "${PLUGIN_ROOT:-}" ]]; then
           printf '%s\n' "$reason" >&2
           exit 2
         fi
-      elif [[ "$keys" == *'"toolName"'* && "$keys" != *'"tool_name"'* ]]; then
+      elif [[ "$keys" == *'"toolName"'* && "$keys" == *'"tool_name"'* ]]; then
+        printf '%s\n' "$reason" >&2  # both shapes: undecided
+        exit 2
+      elif [[ "$keys" == *'"toolName"'* ]]; then
         form=top  # a Grok payload
       elif [[ -z "${PLUGIN_ROOT:-}" && "$keys" != *'"turn_id"'* && "$keys" != *'"client_type"'* ]]; then
         decision=ask  # a Claude Code payload
