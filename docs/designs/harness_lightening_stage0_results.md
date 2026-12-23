@@ -157,7 +157,7 @@ Paired A/A differences on chichibu, B − A over 9 pairs (0 voided), load about
 10: hooks and PIDs 0 (0..0; 0..0); summed wall time +19 ms (−35..+91;
 −212..+177); parallel wait +15 ms (−7..+21; −59..+81); CPU time +23 ms
 (−50..+109; −181..+136). No metric crosses the plan's criterion. On chichibu
-the CPU time is the widest of the three, unlike yoichi. The slowest hook is
+the CPU time has the widest IQR of the three, unlike yoichi. The slowest hook is
 again `bash_command_guard.sh`, 330 / 345 ms (A / B median), then
 `mailbox_unread_advisor.sh` 171 / 176 ms; the other per-hook shim and `grep`
 counts match yoichi's table below except `pr_receipt.sh` (10 shims against 9).
