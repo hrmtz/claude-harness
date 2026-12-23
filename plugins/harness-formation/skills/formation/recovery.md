@@ -280,11 +280,15 @@ It does not touch the mailbox, whose retention is separate.
   mailbox entry, a `msg` text, or a briefing file. Re-phrase around a SOPS
   decrypt command. Check `~/.formation/mailbox/refuse.log` to confirm which
   channel tripped it.
-- **Worker pane stuck at claude login prompt**: spawn waited 30s for the `│ >`
-  prompt and timed out. Manually complete login in the pane and re-send the
-  briefing with `tmux load-buffer -b b0 <briefing> && tmux paste-buffer -p -d -b b0 -t <pane>`
-  followed by a short sleep and `tmux send-keys -t <pane> Enter` (the `-p`
-  bracketed paste avoids the early-submit / search-mode failure modes).
+- **Claude or Kimi seed submission failed**. Local spawn closes the new pane
+  if a startup dialog blocks the editor or no supported prompt appears within
+  30 seconds. Run the CLI interactively in the worker directory with the same
+  account. Review any folder trust, login or approval request yourself, then
+  retry `formation spawn`. For Claude, you can also spawn from a trusted
+  directory and give the worker absolute paths. Claude workers disable prompt
+  suggestions for that session so the launcher can recognize the empty editor.
+  If the error reports `rc=11`, the seed may already have reached the worker.
+  Check for work in progress before retrying.
 - **Parent `formation inbox` empty but worker claims it reported**: check
   `FORMATION_PARENT` is set in the worker's pane env (`tmux show-environment
   -t <pane>`). If missing, the worker sent to `lead` (default) — read that

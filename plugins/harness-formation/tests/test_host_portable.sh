@@ -146,9 +146,25 @@ case "${0##*/}" in
   agy) [[ "$1" == --no-server && "$5" == -i && "$#" == 6 ]] ;;
   claude)
     [[ "$1" == --name && "$2" == "formation-$FORMATION_SELF" ]]
+    while [[ $# -gt 1 && "$1" != --settings ]]; do shift; done
+    [[ "$1" == --settings ]]
+    jq -e '.promptSuggestionEnabled == false' <<<"$2" >/dev/null
     # Keep the paste brackets and both Enter bytes observable on the tty.
     stty raw -echo
-    printf '\033[?2004h│ >'
+    printf '\033[?2004h'
+    case "$FORMATION_SELF" in
+      probe-claude-split) printf '│ >' ;;
+      probe-trust|probe-approval)
+        if [[ "$FORMATION_SELF" == probe-trust ]]; then
+          printf 'Quick safety check: do you trust this folder?\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n enter to confirm · esc to cancel'
+        else
+          # A dialog can overlay an earlier input box.
+          printf '│ >\r\nThis command requires approval\r\n❯ Yes\r\n  No'
+        fi
+        if IFS= read -r -n 1 _; then touch "$HOME/unexpected-key"; fi
+        exit 1 ;;
+      *) printf '──────────\r\n❯\302\240 \r\n──────────' ;;
+    esac
     seed="$(perl -e '
       my $in = "";
       until ($in =~ /\e\[201~\r\r$/) { sysread(STDIN, $in, 4096, length $in) or exit 1 }
@@ -393,6 +409,16 @@ for cli in codex claude grok agy; do
 done
 echo 'PASS: 8/8 local placements, including 2/2 Claude prompt, paste and double Enter'
 [[ "$(wc -l < deliveries)" -eq 2 ]] || exit 1
+
+for worker in probe-trust probe-approval; do
+  rc=0
+  formation spawn --cli claude --sandbox "brief file.md" "$worker" >spawn 2>&1 || rc=$?
+  [[ "$rc" == 10 && ! -e unexpected-key ]]
+  grep -q 'trust.*retry' spawn
+  jq -se --arg id "$worker" 'all(.[]; .id != $id)' "$FORMATION_HOME/formation/registry.jsonl" >/dev/null
+  [[ ! -e "$FORMATION_HOME/formation/$worker.relay_pid" ]]
+done
+echo 'PASS: 2/2 Claude dialogs refused without input, registry row or relay'
 
 rc=0
 formation spawn --cli codex "brief file.md" probe-retry >spawn 2>&1 || rc=$?

@@ -93,4 +93,49 @@ if grep -Eq '^[[:space:]]*tmux send-keys -l' "$HERE/../lib/wake.sh"; then
   exit 1
 fi
 
-echo "test_wake_submit: 8 passed, 0 failed"
+echo "test_wake_submit: 8/8 passed"
+
+# Advance the bounded wait without sleeping. A single glyph is also a shell prompt.
+sleep() { SECONDS=$((SECONDS + 10)); }
+prompt=$'──────────\n❯\302\240 \n──────────'
+dialog=$'❯ No, exit\n  Yes, I trust this folder\nenter to confirm · esc to cancel'
+# This empty-editor hint looks like a draft. Suppress it in the launch settings.
+suggestion=$'───── formation-x ─\n❯ Try "how does <filepath> work?"\n─────'
+tmux() {
+  echo "$1" >>"$LOG"
+  case "$1" in
+    load-buffer) cat >/dev/null ;;
+    capture-pane)
+      if [[ "$(grep -c '^capture-pane$' "$LOG")" == "$block_at" ]]; then
+        printf '%s\n' "$dialog"
+      else
+        printf '%s\n' "$shown"
+      fi ;;
+  esac
+}
+block_at=0
+for shown in "$prompt" '│ >' $'│ > Try "help"   │'; do
+  tmux_wait_prompt %42 claude || { echo 'FAIL: missed editor' >&2; exit 1; }
+done
+for shown in '❯' '❯ Trust and continue' "$dialog" "$suggestion" "$prompt"$'\nDo you want to proceed?\n❯ 1. Yes' \
+             "$prompt"$'\nenter to confirm · esc to cancel' "$prompt"$'\nEnter to select' \
+             $'│ >\nThis tool requires approval' $'│ >\nApproval required' 'starting'; do
+  if tmux_wait_prompt %42 claude; then echo 'FAIL: unsafe editor match' >&2; exit 1; fi
+done
+shown="$prompt"
+if tmux_wait_prompt %42 kimi; then echo 'FAIL: Claude prompt matched Kimi' >&2; exit 1; fi
+echo 'PASS: 3/3 input boxes, 11/11 dialogs and unrelated screens'
+
+# The screen can change during copy-mode cancellation, paste or either delay.
+for block_at in 1 2 3; do
+  : >"$LOG"
+  rc=0
+  tmux_send_submit %42 'Formation bootstrap. test' claude || rc=$?
+  [[ "$rc" == "$((block_at == 1 ? 10 : 11))" &&
+     "$(grep -c '^paste-buffer$' "$LOG")" == "$((block_at > 1))" &&
+     "$(grep -c '^send-keys$' "$LOG")" == "$((block_at == 3))" ]] || {
+    echo "FAIL: unsafe bootstrap at capture $block_at" >&2
+    exit 1
+  }
+done
+echo 'PASS: 3/3 dialogs opening just before paste or Enter stopped input'
