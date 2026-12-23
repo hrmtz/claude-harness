@@ -50,8 +50,10 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
 ## Reconstruction and limits
 
 - Claude uses assistant Bash blocks including sidechains and repeated copies.
-  Keep the reconstructable assistant form when an api-request-blob repeats
-  its tool ID. Count copies differing only by a directory change separately.
+  A `call-started` row named `Bash` can supply an in-flight call when its
+  parsed input contains a nonempty string command. Keep the reconstructable
+  assistant form when a start or api-request-blob repeats its tool ID. Count
+  copies differing only by a directory change separately.
 - Codex uses completed `CommandExecution` items and native shell tool calls.
   Shell argv supplies the argument to `-c` or `-lc`. Local file URIs are
   percent-decoded. Relative overrides resolve
@@ -100,8 +102,24 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   A zero-file CLI has no measured coverage.
 - Check each shell-named record with a call ID, including siblings of a
   recognized call, against all IDs yielded by that CLI's extractor.
-  Excluded calls still have yielded IDs. Count each missed record under
-  `unrecognized-unmatched`. For tool hooks, match `toolUseID` to a yielded
+  Excluded calls still have yielded IDs. For IDs with no yielded copy, use
+  the two Claude-only classes below. Every remaining missed record counts
+  under `unrecognized-unmatched` and fails the gate.
+  - `rejected-tool-name` requires a Claude user message with a `tool_result`
+    for the same ID, boolean `is_error` set to true and result text containing
+    `No such tool available`. A tool name with different capitalization alone
+    cannot establish rejection.
+  - `dataflow-only` requires a shell entry in `data-flow-records.records[]`
+    and no mention of its ID as an exact string value outside those rows in
+    any Claude file. A `tool_use`, `call-started` or `tool_result` for the ID
+    disqualifies it, even if that copy yielded no call.
+
+  Each class counts distinct IDs separately from their named records. The
+  maximum per class is `max(10, found // 10000)` IDs, using the CLI's found
+  call count. Either excess fails the gate. These records add no replayed
+  calls or exclusions. Check the counts, ceilings and record totals in
+  `coverage.md` and `summary.json`.
+- For tool hooks, match `toolUseID` to a yielded
   call or an explicit non-shell `tool_use`. Count remaining hook rows
   under `unobserved-hook`. Split shell-named records lacking an ID into
   `no-id-definition` (has `input_schema`, `parameters` or `schema`) and

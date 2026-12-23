@@ -1,13 +1,16 @@
 """Aggregate-only view. Its bytes can be reproduced from the checked summary."""
 from evidence import CLIS, counters, require
-from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, NO_ID, OTHER, OVERSIZE, SYMLINK_SKIPPED, UNKNOWN_SHAPE,
-                          UNMATCHED, UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED)
+from session_logs import (ALL_CUT, CLASS_FIELDS, CUT_EDGE, DATAFLOW_ONLY, DEFINITION, NO_ID, OTHER, OVERSIZE,
+                          REJECTED_TOOL_NAME, SYMLINK_SKIPPED, UNKNOWN_SHAPE, UNMATCHED, UNOBSERVED,
+                          UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED)
 
 
 def candidate_table(stats):
-    columns = [("shell_records", "shell records with ID"), ("shell_yielded", "yielded"), (UNMATCHED, UNMATCHED),
-               ("tool_hooks", "tool hooks"), ("hook_yielded", "yielded shell"), ("hook_non_shell", "other tool"),
-               (UNOBSERVED, UNOBSERVED)]
+    columns = [("shell_records", "shell records with ID"), ("shell_yielded", "yielded"), (UNMATCHED, UNMATCHED)]
+    if any(REJECTED_TOOL_NAME in s for s in stats.values()):
+        columns.extend((key, key) for key in CLASS_FIELDS)
+    columns += [("tool_hooks", "tool hooks"), ("hook_yielded", "yielded shell"), ("hook_non_shell", "other tool"),
+                (UNOBSERVED, UNOBSERVED)]
     extra = (NO_ID, CUT_EDGE, ALL_CUT) if any(ALL_CUT in s for s in stats.values()) else (CUT_EDGE,)
     if any(OTHER in s for s in stats.values()):
         extra = (DEFINITION, OTHER, CUT_EDGE, ALL_CUT)
@@ -75,6 +78,12 @@ def report(real, gate):
                   "Tool-hook rows are checked separately. An unobserved hook ID has no matching shell call "
                   "or non-shell tool_use in the snapshot. These rows could indicate missing calls. "
                   "They do not enter the denominator or block the gate."]
+        if REJECTED_TOOL_NAME in a:
+            lines += ["", f"Claude `{REJECTED_TOOL_NAME}` requires a matching error result containing "
+                      f"`No such tool available`. `{DATAFLOW_ONLY}` requires every mention of the ID to be "
+                      "in data-flow records. Each class counts distinct IDs and shows its record count separately. "
+                      "Exceeding either ceiling fails the gate. Each ceiling is the greater of 10 IDs and "
+                      "0.01% of found calls, rounded down."]
         if ALL_CUT in a:
             edges = "one or both ends" if real["denominators"]["agy"].get("allow_single_edge") else "both ends"
             missing = (f"`{DEFINITION}` counts shell records without an ID that contain input_schema, parameters or "

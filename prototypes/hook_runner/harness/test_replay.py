@@ -18,6 +18,7 @@ import bindings
 import codex_blocks
 import ere_lines
 import faults
+import prove_candidates
 import replay as runner
 import replay_checkpoint
 import sandbox
@@ -26,11 +27,12 @@ from evidence import CLIS, Invalid, check_explain, counters, decision, encode, p
 from replay import check_checkout, confirm_block, replay, replay_scratch, save
 from prove_candidates import observe_file, prove
 from sandbox import Sandbox, image_tag
-from verify_outputs import checksums, verify
+from verify_outputs import checksums, reconcile, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
                            validate, validate_record)
-from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, EXCLUSIONS, NO_ID, OTHER, OVERSIZE, SYMLINK_SKIPPED,
-                          UNKNOWN_SHAPE, UNMATCHED, UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, denominator, extract)
+from session_logs import (ALL_CUT, CLASS_FIELDS, CLAUDE_CLASSES, CUT_EDGE, DATAFLOW_ONLY, DEFINITION, EXCLUSIONS,
+                          NO_ID, OTHER, OVERSIZE, REJECTED_TOOL_NAME, SYMLINK_SKIPPED, UNKNOWN_SHAPE, UNMATCHED,
+                          UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, denominator, extract)
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 CWD = "/project/../checkout"
@@ -54,6 +56,24 @@ def claude_started(command=CMD):
             "lastRowUuid": "11111111-1111-4111-8111-111111111111",
             "promptUuid": "22222222-2222-4222-8222-222222222222",
             "timestamp": "2026-01-01T00:00:00.000Z"}
+
+
+def claude_off_case(uid=UID):
+    row = claude(uid)
+    row["isSidechain"] = True
+    row["message"]["content"][0]["name"] = "bash"
+    return row
+
+
+def claude_result(uid=UID, error=True, content="<tool_use_error>No such tool available: bash</tool_use_error>"):
+    result = {"type": "tool_result", "tool_use_id": uid, "is_error": error, "content": content}
+    return {"type": "user", "isSidechain": True, "sessionId": SID,
+            "message": {"role": "user", "content": [result]}}
+
+
+def claude_flow(*ids):
+    return {"type": "data-flow-records", "sessionId": SID, "v": 1,
+            "records": [{"tool_use_id": uid, "tool_name": "Bash"} for uid in ids]}
 
 
 class Logs(unittest.TestCase):
@@ -139,6 +159,67 @@ class Logs(unittest.TestCase):
             stream.write(encode(claude_started())[:-1])
         with self.assertRaisesRegex(Invalid, "^malformed-log cli=claude kind=plain site=decode position=last$"):
             extract(self.home)
+
+    def test_claude_rejected_tool_name_requires_matching_error_result(self):
+        text = [{"type": "text", "text": "No such tool available: bash"}]
+        for extra, rejected in (([], 0), ([claude_result()], 1), ([claude_result(error=False)], 0),
+                                ([claude_result(content=text)], 1),
+                                ([claude_result(error=1)], 0), ([claude_result(uid=UID + "x")], 0),
+                                ([claude_result(content="other error")], 0),
+                                ([{"extra": claude_result()}], 0)):
+            with self.subTest(extra=extra):
+                proof = session_logs.CandidateProof()
+                for row in [claude_off_case(), *extra]:
+                    self.assertEqual(proof.observe("claude", row), [])
+                st = proof.counts()
+                self.assertEqual((st["rejected-tool-name"], st["dataflow-only"], st[UNMATCHED]),
+                                 (rejected, 0, 1 - rejected))
+
+    def test_claude_dataflow_only_checks_all_files_in_both_orders(self):
+        started = claude_started()
+        del started["input"]
+        other = claude()
+        other["message"]["content"][0]["name"] = "Read"
+        flow = claude_flow(UID, UID)
+        for row, missed in ((other, 2), (claude_off_case(), 3), (started, 3),
+                            (claude_result(error=False), 2), ({"nested": [{"reference": UID}]}, 2),
+                            ({"reference": UID + "x"}, 0)):
+            for first, last in ((flow, row), (row, flow)):
+                with self.subTest(row=row, flow_first=first is flow):
+                    self.write(".claude/projects/a.jsonl", claude(UID + "b"), first)
+                    self.write(".claude/projects/z/subagents/side.jsonl", last)
+                    calls, stats = extract(self.home)
+                    self.assertEqual([call[1] for call in calls], [UID + "b"])
+                    st = stats["claude"]
+                    self.assertEqual((st["dataflow-only"], st["dataflow-only-records"],
+                                      st["rejected-tool-name"], st[UNMATCHED]),
+                                     (0, 0, 0, missed) if missed else (1, 2, 0, 0))
+
+    def test_claude_candidate_classes_are_disjoint_and_local(self):
+        rows = (claude_result(), claude_flow(UID, UID), claude_off_case())
+        for cli in CLIS:
+            proof = session_logs.CandidateProof()
+            for row in rows:
+                proof.observe(cli, row)
+            st = proof.counts()
+            self.assertEqual((st["rejected-tool-name"], st["rejected-tool-name-records"],
+                              st["dataflow-only"], st[UNMATCHED]),
+                             (1, 3, 0, 0) if cli == "claude" else (0, 0, 0, 3))
+            if cli == "claude":
+                proof.observe(cli, claude())
+                st = proof.counts()
+                self.assertEqual((st["shell_yielded"], st["rejected-tool-name"],
+                                  st["dataflow-only"], st[UNMATCHED]), (4, 0, 0, 0))
+
+    def test_dataflow_row_with_embedded_tool_evidence_is_not_metadata_only(self):
+        for block in (claude_off_case()["message"]["content"][0], claude_started(),
+                      claude_result()["message"]["content"][0]):
+            with self.subTest(kind=block["type"]):
+                proof = session_logs.CandidateProof()
+                proof.observe("claude", dict(claude_flow(UID), extra=block))
+                st = proof.counts()
+                self.assertEqual(st[DATAFLOW_ONLY], 0)
+                self.assertEqual(st[UNMATCHED], st["shell_records"])
 
     def test_api_request_copy_before_or_after_assistant(self):
         blob = claude(command="cd /checkout && " + CMD, typ="api-request-blob")
@@ -738,13 +819,7 @@ class Logs(unittest.TestCase):
         self.assertEqual(codex_blocks.parse_batches({"id": (cell, True, True)}, [], self.fail),
                          {"id": OVERSIZE})
 
-    def test_verify_report_rederives_records_and_tables(self):
-        self.write(".gemini/antigravity-cli/brain/single.jsonl").write_bytes(b'tail"}')
-        self.write(".kimi/sessions/a/wire.jsonl", {"name": "Bash"})
-        self.write(".claude/projects/a.jsonl", claude(),
-                   {"attachment": {"hookEvent": "PostToolUse", "toolUseID": "call_unobserved"}})
-        _, stats = extract(self.home)
-        self.assertEqual(stats["claude"][UNOBSERVED], 1)
+    def report_fixture(self, stats):
         spec = expectation(0, CALL, *request(CALL))
         row = compare(*spec, OK, OK, [], FILES, {}, False)[0]
         per_cli = {c: counters() for c in CLIS}
@@ -770,6 +845,64 @@ class Logs(unittest.TestCase):
                     ere_included=3401, ere_excluded=1, ere_lines=3401,
                     ere_by_reason={"no-command": {"ids": ["gate/1"], "count": 1}},
                     parsers={"shell": "jq-1.7", "ere": "jq-1.7", "harness-check": "Go"})
+        return row, real, gate
+
+    def test_claude_candidate_ceilings_count_ids_independently(self):
+        for over in (None, REJECTED_TOOL_NAME, DATAFLOW_ONLY):
+            with self.subTest(over=over):
+                rows = [claude()]
+                for i in range(10 + (over == REJECTED_TOOL_NAME)):
+                    uid = f"toolu_error{i}"
+                    rows.extend((claude_off_case(uid), claude_result(uid)))
+                for i in range(10 + (over == DATAFLOW_ONLY)):
+                    uid = f"toolu_flow{i}"
+                    rows.append(claude_flow(uid, uid))
+                self.write(".claude/projects/a.jsonl", *rows)
+                calls, stats = extract(self.home)
+                self.assertEqual(calls, [CALL])
+                self.assertEqual(stats["claude"][UNMATCHED], 0)
+                row, real, gate = self.report_fixture(stats)
+                out = self.home / (over or "limits")
+                out.mkdir()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertIs(save(out, [row], real, gate, "2026-01-01T00:00:00Z"), over is None)
+                summary = parse((out / "summary.json").read_bytes())
+                info = summary["replay"]["denominators"]["claude"]
+                table = (out / "coverage.md").read_text()
+                for name in CLAUDE_CLASSES:
+                    self.assertEqual((info[name], info[name + "-ceiling"]), (10 + (over == name), 10))
+                    self.assertIn(f"| {name} | {name}-ceiling | {name}-records |", table)
+                self.assertEqual(info["dataflow-only-records"], 2 * info[DATAFLOW_ONLY])
+                argv = ["prove_candidates.py", str(out), "--log-root", str(self.home), "--sha256", verify(out)]
+                with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(prove_candidates.main(), int(over is not None))
+                info["found"] += 1
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(Invalid, "^proof-drift$"):
+                    prove(self.home, summary["replay"]["denominators"])
+                info["found"] -= 1
+                summary["pass"] = over is not None
+                with self.assertRaisesRegex(Invalid, "^result$"):
+                    reconcile(summary, (out / "records.jsonl").read_bytes())
+
+    def test_claude_candidate_ceiling_uses_found_and_rounds_down(self):
+        proof = session_logs.CandidateProof()
+        for i in range(11):
+            proof.observe("claude", claude_flow(f"toolu_flow{i}"))
+            proof.observe("claude", claude_off_case(f"toolu_error{i}"))
+            proof.observe("claude", claude_result(f"toolu_error{i}"))
+        for found, limit in ((109999, 10), (110000, 11), (134524, 13)):
+            st = proof.counts(found)
+            self.assertEqual([st[k + "-ceiling"] for k in CLAUDE_CLASSES], [limit, limit])
+            self.assertEqual(session_logs.candidates_pass(st), limit >= 11)
+
+    def test_verify_report_rederives_records_and_tables(self):
+        self.write(".gemini/antigravity-cli/brain/single.jsonl").write_bytes(b'tail"}')
+        self.write(".kimi/sessions/a/wire.jsonl", {"name": "Bash"})
+        self.write(".claude/projects/a.jsonl", claude(),
+                   {"attachment": {"hookEvent": "PostToolUse", "toolUseID": "call_unobserved"}})
+        _, stats = extract(self.home)
+        self.assertEqual(stats["claude"][UNOBSERVED], 1)
+        row, real, gate = self.report_fixture(stats)
         out = self.home / "report"
         out.mkdir()
         with contextlib.redirect_stdout(io.StringIO()):
@@ -784,6 +917,28 @@ class Logs(unittest.TestCase):
         for key in (DEFINITION, OTHER, ALL_CUT, SYMLINK_SKIPPED, "Codex shell-ID proof is vacuous (0 records)"):
             self.assertIn(key.encode(), original["coverage.md"])
         self.assertIn(b"700,000", original["coverage.md"])
+        legacy = parse(original["summary.json"])
+        for info in legacy["replay"]["denominators"].values():
+            for field in CLASS_FIELDS:
+                del info[field]
+        reconcile(legacy, original["records.jsonl"])
+        self.assertNotIn(DATAFLOW_ONLY, runner.report(legacy["replay"], legacy["corpus"]))
+        for fault in ("wrong-cli", "partial", "raised-limit", "records-only", "negative", "bool"):
+            with self.subTest(fault=fault):
+                summary = parse(original["summary.json"])
+                st = summary["replay"]["denominators"]["kimi" if fault == "wrong-cli" else "claude"]
+                if fault == "partial":
+                    del st[DATAFLOW_ONLY]
+                elif fault == "raised-limit":
+                    st["dataflow-only-ceiling"] += 1
+                elif fault in ("wrong-cli", "records-only"):
+                    st["shell_records"] += 1
+                    st["dataflow-only-records"] = 1
+                    st[DATAFLOW_ONLY] = int(fault == "wrong-cli")
+                else:
+                    st[REJECTED_TOOL_NAME] = -1 if fault == "negative" else False
+                with self.assertRaisesRegex(Invalid, "^candidate-(class|proof)$"):
+                    reconcile(summary, original["records.jsonl"])
         self.write(".claude/projects/missed.jsonl", {"name": "Bash", "id": "call_missing"})
         _, missed = extract(self.home)
         failed = self.home / "missed-report"
@@ -964,7 +1119,8 @@ class Shards(unittest.TestCase):
         self.baseline = {"dev": "a" * 40}
         self.static_commands = self.fail
         for st in self.stats.values():
-            st.update(dict.fromkeys((CUT_EDGE, ALL_CUT, UNMATCHED, UNOBSERVED, DEFINITION, OTHER, SYMLINK_SKIPPED), 0))
+            st.update(dict.fromkeys((CUT_EDGE, ALL_CUT, UNMATCHED, *CLASS_FIELDS, UNOBSERVED, DEFINITION, OTHER,
+                                     SYMLINK_SKIPPED), 0))
 
         def interrupt(proc, packet):
             if isinstance(packet, list) and packet[0] == 1:
