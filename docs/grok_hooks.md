@@ -33,7 +33,7 @@ printf '%s' '{"toolInput":{"command":"sops -d secrets.enc.yaml"}}' \
 |---|---|---|
 | Tool input | `.tool_input.command` (snake) | `.toolInput.command` (camel) |
 | Deny output | `hookSpecificOutput.permissionDecision` | `{"decision":"deny","reason":...}` |
-| Session JSONL | `.transcript_path` | none — `GROK_SESSION_ID` + `GROK_WORKSPACE_ROOT` env |
+| Session JSONL | `.transcript_path` | Missing on the original fixture. Grok 1.0.116 supplies both path spellings on post-tool events. |
 | Tool name | `Bash`, `Read`, `Write` | `run_terminal_command`, `read_file`, `search_replace` (matcher aliased Grok-side) |
 
 Worst case: the hook runs but silently passes → combined with Grok's fail-open
@@ -102,8 +102,8 @@ written for `Bash` fires on Grok's shell tool.
 }
 ```
 
-Note `toolInput` / `toolName` / `sessionId` (camelCase), and no
-`transcript_path`.
+This older example uses camelCase and omits `transcript_path`. See the
+post-tool measurements below for Grok 1.0.116.
 
 ### Hook output (blocking)
 
@@ -131,19 +131,47 @@ Claude-compat source — so `lib.sh` can reliably detect "am I under Grok?".
 
 ### Session transcript path
 
-Grok stores the transcript at:
+Grok keeps model history under the session directory.
 
 ```
 ~/.grok/sessions/<percent-encoded-workspace>/<sessionId>/chat_history.jsonl
 ```
 
-e.g. `~/.grok/sessions/%2Fhome%2Fhrmtz%2Fprojects%2Fclaude-harness/<uuid>/chat_history.jsonl`.
-`lib.sh`'s `active_jsonl()` resolves it by **globbing the unique sessionId**
-(`*/<sid>/chat_history.jsonl`) rather than re-deriving Grok's percent-encoding —
-robust to whatever `quote()`-variant Grok uses. The `chat_history.jsonl` lines
-are `{"type":"assistant","content":"<string>"}` (plain-string content, unlike
-Claude's `.message.content[].text` array); `recent_assistant_turns()` handles
-both.
+`active_jsonl()` prefers an explicit transcript path. For the original
+camelCase event without a path it looks for a unique
+`*/<sid>/chat_history.jsonl`. Assistant history stores `content` as a string.
+
+### Post-tool results on Grok 1.0.116
+
+The [isolated measurements for #581](https://github.com/hrmtz/claude-harness/issues/581#issuecomment-8000447360)
+used a local model endpoint, a shell fixture and a local MCP server. Both
+`transcriptPath` and `transcript_path` named `updates.jsonl`. The result
+appeared in that file and in `chat_history.jsonl` after the hook returned.
+
+| Result | `hook_event_name` | `hookEventName` | Observed fields |
+| --- | --- | --- | --- |
+| Shell exit 0 or 7 | `PostToolUse` | `post_tool_use` | `toolResult` and `tool_response` objects with `output_for_prompt` (string), `output` (bytes as integers) and `exit_code` (integer) |
+| MCP dispatch failure | `PostToolUseFailure` | `post_tool_use_failure` | Top-level `error` string |
+
+The value scrubber waits for the session update and matching history row.
+It binds `params.update.toolCallId` and `tool_call_id` to the hook call.
+For a terminal call it also checks the session's `terminal/<call>.log`.
+For an MCP failure, `events.jsonl` uses the server and tool name as
+`call_id`. Only one failed completion with the matching name and error
+text can confirm that copy. An ambiguous match leaves the outcome
+unconfirmed. The scrubber accepts only the session-local terminal log.
+Truncated output, conflicting identifiers and a failed readback cannot
+produce a confirmed redaction.
+
+In the replay, the deferred worker removed the multiline test value from
+all 14 observed copies. Each shell case had five copies across the update
+(text, prompt and byte array), history and terminal log. The MCP case had
+four across the update (text and message), history and error event.
+The two ordinary failures kept all nine copies with no warnings.
+
+**Scope of redaction.** All three next model requests carried the warning
+and the original tool result. The deferred pass covers the
+identified files on disk and cannot retract data already sent.
 
 ---
 
@@ -167,7 +195,7 @@ emit_deny "$MSG"            # Claude/Codex hookSpecificOutput, OR Grok {"decisio
 | `parse_tool_file_path` | `.tool_input.file_path` // `.toolInput.file_path` // `.toolInput.path` |
 | `parse_tool_content` | `.content` // `.new_string` (either case) |
 | `parse_prompt` | `.prompt` // `.userPrompt` // … |
-| `parse_tool_output` | `.tool_response.*` // `.toolResponse.*` // `.toolOutput` (+ tostring). Grok's failure payload is unmeasured ([#581](https://github.com/hrmtz/claude-harness/issues/581)). |
+| `parse_tool_output` | Reads the response and output fields and the string `error` on `PostToolUseFailure`. The value scrubber normalizes Grok's post-tool aliases before scanning. |
 | `emit_deny` | Grok shape iff `GROK_SESSION_ID`/`GROK_HOOK_EVENT` set, else Claude/Codex shape. Exits 0. |
 | `active_jsonl` | Uses the event's transcript path or a unique Grok session ID match. Returns empty on a miss. |
 
@@ -240,7 +268,7 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | `pg_rotation_propagation_guard.sh` | PreToolUse / Bash | rotation→propagation gate |
 | `pipeline_preflight_gate.sh` | PreToolUse / Bash | blocks via `exit 2` (Grok honors as deny); reason on stderr scrollback |
 | `phase_review_gate.sh` | PreToolUse / Bash | same `exit 2` block path |
-| `credential_value_scrub.sh` | PostToolUse and PostToolUseFailure / Bash, Monitor, monitor, Grep, Task, Agent, WebFetch and MCP | Registered on both events. Failure redaction is unverified. `active_jsonl` resolves Grok `chat_history.jsonl` by sessionId. |
+| `credential_value_scrub.sh` | PostToolUse and PostToolUseFailure / Bash, Monitor, monitor, Grep, Task, Agent, WebFetch and MCP | Both events are registered. The measured cases above cover shell results and MCP dispatch failure. |
 | `secret_delivery_prompt.py` | UserPromptSubmit | Checks for explicit delivery authorization in the prompt. |
 
 ---
@@ -254,7 +282,7 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | Trust step | none | none for global hooks (`~/.grok/hooks/`) |
 | Deny shape | `hookSpecificOutput.permissionDecision` | `{"decision":"deny","reason":...}` |
 | Payload keys | `tool_input` / `tool_name` / `session_id` | `toolInput` / `toolName` / `sessionId` |
-| Session JSONL | `~/.claude/projects/<hash>/*.jsonl` | `~/.grok/sessions/<enc-workspace>/<sid>/chat_history.jsonl` |
+| Session JSONL | `~/.claude/projects/<hash>/*.jsonl` | `updates.jsonl`, `chat_history.jsonl` and `events.jsonl` under the Grok session directory |
 | Error handling | deny on non-zero | **fail-open** on anything but explicit deny |
 
 ---
@@ -286,7 +314,8 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
   `.toolInput.command`. Test with the camelCase payload above.
 
 **`active_jsonl` returns empty under Grok**
-→ Check `GROK_SESSION_ID` (runner-injected) and `.sessionId` in the payload.
+→ Check that the explicit transcript path exists. For a pathless legacy
+  event, check `GROK_SESSION_ID` (runner-injected) and `.sessionId` in the payload.
   At least one must be present, and they must agree when both are present.
   Exactly one `~/.grok/sessions/*/<sid>/chat_history.jsonl` must exist.
 

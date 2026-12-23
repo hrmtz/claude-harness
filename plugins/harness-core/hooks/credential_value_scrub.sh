@@ -20,7 +20,8 @@ scan_failed() {
           ( "$HOOK_INPUT" == *'"conversationId"'* && "$HOOK_INPUT" == *'"hookEventName"'* ) ]]; then
         printf '{"overwriteResult":"%s"}\n' "$FAILED_MSG"
     else
-        [[ "$HOOK_INPUT" =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"PostToolUseFailure\" ]] &&
+        [[ "$HOOK_INPUT" =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"PostToolUseFailure\" ||
+           "$HOOK_INPUT" =~ \"hookEventName\"[[:space:]]*:[[:space:]]*\"post_tool_use_failure\" ]] &&
             event=PostToolUseFailure
         printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$event" "$FAILED_MSG"
     fi
@@ -29,7 +30,8 @@ scan_failed() {
 
 emit_scrub_context() {
     local event=PostToolUse
-    if _hook_input | jq -e '.hook_event_name == "PostToolUseFailure"' >/dev/null 2>&1; then
+    if _hook_input | jq -e '.hook_event_name == "PostToolUseFailure" or
+        .hookEventName == "post_tool_use_failure"' >/dev/null 2>&1; then
         event=PostToolUseFailure
     fi
     emit_context "$event" "$1"
@@ -50,6 +52,10 @@ if [[ ${1:-} != --scan ]]; then
     if [ -z "$JSONL" ]; then
         OUTPUT=$(parse_tool_output) || scan_failed "cannot parse tool output"
         [ -z "$OUTPUT" ] || scan_failed "no transcript"
+        if _hook_input | jq -e '.hookEventName == "post_tool_use_failure" or
+            (.hookEventName == "post_tool_use" and has("toolResult"))' >/dev/null 2>&1; then
+            scan_failed "no transcript"
+        fi
         # The supervisor also checks Kimi's structured failure message.
         [[ "$HOOK_INPUT" == *PostToolUseFailure* ]] || exit 0
     fi
