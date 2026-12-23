@@ -87,6 +87,7 @@ tmux() {
       ;;
     display-message)
       [[ "$target" != "$TMUX_DEAD_PANE" ]] || return 1
+      if [[ " ${args[*]} " == *'#{pane_pid}'* ]]; then echo 17; return; fi
       if [[ " ${args[*]} " == *formation_parent_id* ]]; then
         # The identity gate's own read (lock|spawn marker). %42 is the lead:
         # locked, no marker. Not counted as one of the reads raced below.
@@ -180,6 +181,7 @@ mailbox_require_identity() { _MAILBOX_PROOF_PID=""; mailbox_guard_identity; }
 codex_cache_preflight() {
   CODEX_LAUNCH_BIN=/bin/true
 }
+codex_start_gate() { :; }
 resolve_cross_cli_guard() {
   printf '/bin/true'
 }
@@ -225,6 +227,41 @@ TMUX_LOCKED_ID="lead-locked"
 PANE_ROWS="%55|$$"
 [[ "$(mailbox_resolve_caller_pane)" == "%55" ]]
 PANE_ROWS="%42|$$|/dev/pts/216"
+
+# #626. A retry must discard every row from the previous snapshot.
+(
+  tmux() {
+    [[ "$1" == list-panes ]] || return 1
+    local index
+    index="$(wc -c <"$TMP/listings")"
+    printf . >>"$TMP/listings"
+    printf '%s\n' "${listings[index]}"
+  }
+  check_listing() {
+    local expected="$1" result
+    shift
+    local -a listings=("$@")
+    : >"$TMP/listings"
+    result="$(mailbox_resolve_caller_pane)" || result=refused
+    [[ "$result" == "$expected" && "$(wc -c <"$TMP/listings")" -eq "$#" ]] || {
+      echo "FAIL: expected $expected after $# listings, got $result after $(wc -c <"$TMP/listings")" >&2
+      exit 1
+    }
+  }
+  live="$PANE_ROWS|0"
+  partial="$live"$'\n%77|'
+  conflict="$live"$'\n%42|'
+  check_listing %42 "$live"
+  check_listing %42 "%42|" "$live"
+  check_listing %42 "$partial" "$partial" "$partial"
+  check_listing refused "%42|" "%42|" "%42|"
+  check_listing refused "%42|$$|" "$PANE_ROWS|" "%42|$$|"
+  check_listing refused "$conflict" "$conflict" "$conflict"
+  check_listing refused "$partial" '%77|1||0'
+  check_listing refused '%42|1||0'
+  check_listing refused "$PANE_ROWS|1"
+  echo "PASS 9/9 Linux pane proof, bounded retries, snapshot isolation and refusals"
+)
 
 # A stale inherited pane id cannot redirect the proof to a sibling.
 TMUX_PANE="%77"

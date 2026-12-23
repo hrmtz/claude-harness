@@ -459,7 +459,8 @@ def redact_string(s: str, literals: list[bytes]) -> tuple[str, int]:
     return s, n
 
 
-def redact_jsonl(transcript_path: Path, literals: list[bytes], tail: str = "redact") -> int:
+def redact_jsonl(transcript_path: Path, literals: list[bytes], tail: str = "redact",
+                 only: tuple[str, list[int]] | None = None) -> int:
     """Replace each literal in decoded JSON string values, in place. Returns rows
     changed; raises when a literal is left behind or the rewrite fails.
 
@@ -516,7 +517,7 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes], tail: str = "reda
             skipped |= has_literal(rows[index])
         return rows
 
-    changed = credential_value_scrub.rewrite(transcript_path, redact, redact, tail)
+    changed = credential_value_scrub.rewrite(transcript_path, redact, redact, tail, only=only)
     if skipped:
         raise ValueError("a literal remains in a key or a number")
     return changed
@@ -547,12 +548,12 @@ def run_deferred() -> int:
     confirmed = False
     try:
         literals = [lit.encode("latin-1") for lit in job["literals"]]
-        confirmed = bool(credential_value_scrub.redact_result(
+        confirmed = credential_value_scrub.redact_result(
             transcript, call_id, "hash", lambda p, tail: redact_jsonl(Path(p), literals, tail),
-            session_id, job.get("saved"), deferred=True))
+            session_id, job.get("saved"), deferred=True)
     except Exception as e:
         hook_log(f"deferred redact exception {type(e).__name__}")
-    hook_log(f"deferred redaction confirmed={confirmed}")
+    hook_log(f"deferred redaction confirmed={bool(confirmed)}")
     credential_value_scrub.finish_deferred(transcript, call_id, "hash", confirmed, {
         "LEAK_SOURCE": "hash_scrub", "LEAK_TRANSCRIPT": transcript,
         "LEAK_DETAIL": ", ".join(job["key_names"][:20]) or "(hash-manifest match)",
@@ -822,6 +823,7 @@ def main() -> int:
         tool_output = os.environ.get("CREDENTIAL_SCRUB_TOOL_OUTPUT", "")
     transcript = os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT", "")
     raw_input = raw_hook_input()
+    credential_value_scrub.start_rechecks(transcript, raw_input)
     try:
         rules = load_registry()
     except Exception as e:
@@ -876,6 +878,11 @@ def main() -> int:
             return 0
         hits, scan_complete = scan_output(output_bytes, by_length, salt, algorithm)
         if not hits:
+            if text is None:
+                credential_value_scrub.queue_recheck(
+                    transcript, call_id_from_raw(raw_input), session_id_from_raw(raw_input),
+                    "hash", os.lstat(transcript), saved)
+                return scan_failure(FileNotFoundError())
             if saved == "":
                 return scan_failure(ValueError("invalid saved output"))
             if not scan_complete:
@@ -930,7 +937,7 @@ def main() -> int:
         )
         return 0
 
-    if replaced == 0:
+    if not replaced:
         # Detected in tool_output but not present in jsonl text form (e.g., already
         # redacted by earlier hook pass, or JSON-encoding boundary). Log + warn.
         hook_log(f"detected_but_not_in_jsonl matches={len(hits)} replaced=0")

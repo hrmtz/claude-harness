@@ -24,6 +24,8 @@ META = """sops:
     version: 3.9.4
 """
 FLAT = f"# fixture\nSERVICE_TOKEN: {SCALAR}\n" + META
+MIXED = (f"lower: {SCALAR}\ndotted.name: {SCALAR}\ndash-name: {SCALAR}\n"
+         "EMPTY: \"\"\nOMIT_TOKEN: ''\n" + FLAT)
 
 
 class ScrubBuildTest(unittest.TestCase):
@@ -59,10 +61,17 @@ if action == "edit":
     sys.exit(0)
 if action != "exec-env" or len(args) != 1:
     sys.exit(91)
+if os.environ.get("SWAP_SOURCE"):
+    path = Path(os.environ["SWAP_SOURCE"])
+    original = path.read_bytes()
+    path.write_text("NESTED:\n  - changed\n")
+    if (Path(source).read_bytes() != original or Path(source).stat().st_mode & 0o077
+            or Path(source).parent.stat().st_mode & 0o077):
+        (Path.home() / "unsafe_export").touch()
 os.environ.update(values)
+print(values["SERVICE_TOKEN"])
+print(values["CONFIG"], file=sys.stderr)
 if os.environ.get("FAIL_EXPORT"):
-    print(values["SERVICE_TOKEN"])
-    print(values["CONFIG"], file=sys.stderr)
     sys.exit(23)
 child = subprocess.run(["/bin/sh", "-c", args[0]], capture_output=True)
 # Check the child's streams even if the wrapper suppresses both.
@@ -81,7 +90,7 @@ sys.exit(child.returncode)
                 output += path.read_bytes()
         self.assertFalse(any(v.encode() in output for v in self.values.values()))
         self.assertFalse((self.home / "leak").exists())
-        self.assertFalse(list(self.home.glob("credential_scrub_baseline.*")))
+        self.assertFalse(list(self.home.glob("credential_scrub_build.*")))
         self.assertEqual(result.returncode, rc)
         return result
 
@@ -112,11 +121,167 @@ sys.exit(child.returncode)
         report = self.invoke("python3", BUILD, "--check-staleness")
         self.assertIn(self.manifest.name.encode(), report.stdout)
 
+    def test_mixed_flat_file_preserves_coverage_and_reports_gaps(self):
+        self.init_salt()
+        self.source.write_text(MIXED)
+        built = self.invoke("/bin/bash", ALL, rc=1)
+        self.assertIn(b"built: 1  failed: 0", built.stdout)
+        self.assertEqual(self.calls.read_text().splitlines(), ["exec-env service.enc.yaml"])
+        doc = json.loads(self.manifest.read_text())
+        self.assertEqual([e["key"] for e in doc["entries"]], ["SERVICE_TOKEN"])
+        self.assertEqual(len(doc["skipped"]), 5)
+        check = self.invoke("/bin/bash", ALL, "--check", rc=1)
+        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        rotate = self.invoke("/bin/bash", EDIT, self.source)
+        self.assertIn(b"1 hashed, 5 skipped", rotate.stdout)
+        self.env["SERVICE_TOKEN"] = self.values["SERVICE_TOKEN"]
+        direct = self.invoke("python3", BUILD, "--source-file", self.source)
+        dry = self.invoke("python3", BUILD, "--source-file", self.source, "--dry-run")
+        self.assertIn(b"1 hashed, 5 skipped", direct.stdout)
+        for result in (built, check, rotate):
+            self.assertIn(b"NO HMAC COVERAGE", result.stderr)
+        for output in (built.stderr, check.stderr, rotate.stderr, direct.stderr, self.log.read_bytes()):
+            self.assertIn(b"3 keys skipped: name not an identifier", output)
+            self.assertIn(b"2 keys skipped: empty value", output)
+        for name in (b"lower", b"dotted.name", b"dash-name", b"EMPTY", b"OMIT_TOKEN"):
+            for output in (built.stdout, built.stderr, check.stdout, check.stderr, rotate.stdout,
+                           rotate.stderr, direct.stdout, direct.stderr, dry.stdout, self.log.read_bytes(),
+                           self.manifest.read_bytes()):
+                self.assertNotIn(name, output)
+
+    def test_classify_explains_only_structure_and_physical_lines(self):
+        prefix = "# comment\n\n" + f"uncovered.key: {SCALAR}\n"
+        cases = [
+            ("sensitive:\n  NESTED: sensitive\n", "nested mapping", 0),
+            ("sensitive:\n  - sensitive\n", "list", 0),
+            ("sensitive: [sensitive]\n", "list", 0),
+            ("sensitive: |-\n  sensitive\n", "block scalar", 2),
+            (f"sensitive: !tag {SCALAR}\n", "tag", 2),
+            (f"sensitive: &anchor {SCALAR}\n", "anchor", 2),
+            ("sensitive: *alias\n", "alias", 2),
+            (f"uncovered.key: {SCALAR}\n", "duplicate key", 2),
+            ("sensitive: plain\n", "unsupported scalar", 2),
+        ]
+        for row, reason, rc in cases:
+            with self.subTest(reason=reason):
+                self.source.write_text(prefix + row + META)
+                result = self.invoke("python3", BUILD, "--classify", self.source, "--explain", rc=rc)
+                self.assertEqual(result.stdout.strip(), b"nested" if rc == 0 else b"")
+                self.assertEqual(result.stderr.strip(), f"line 4: {reason}".encode())
+                self.invoke("/bin/bash", ALL, rc=1)
+        self.source.write_text(MIXED)
+        self.assertEqual(self.invoke("python3", BUILD, "--classify", self.source).stdout, b"flat\n")
+        explained = self.invoke("python3", BUILD, "--classify", self.source, "--explain")
+        self.assertEqual(explained.stdout, b"flat\n")
+        self.assertIn(b"3 keys skipped: name not an identifier", explained.stderr)
+        self.assertIn(b"2 keys skipped: empty value", explained.stderr)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.log.exists())
+
+    def test_reader_redacts_built_canary(self):
+        self.init_salt()
+        self.source.write_text(MIXED)
+        self.invoke("/bin/bash", ALL, rc=1)
+        self.env["CANARY"] = self.values["SERVICE_TOKEN"]
+        result = self.invoke("python3", "-c", """
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import credential_scrub as scrub
+by_length, algorithm = scrub.load_manifests()
+assert algorithm == "sha256-hmac"
+text = "before " + os.environ["CANARY"] + " after"
+hits, complete = scrub.scan_output(text.encode(), by_length, scrub.load_salt(), algorithm)
+assert complete and len(hits) == 1 and hits[0][1] == ["SERVICE_TOKEN"]
+clean, count = scrub.redact_string(text, [hits[0][0]])
+assert count == 1
+print(clean)
+""", HOOKS)
+        self.assertEqual(result.stdout, b"before <REDACTED> after\n")
+
+    def test_simple_key_and_file_limits(self):
+        classify = ("python3", BUILD, "--classify", self.source, "--explain")
+        for length in (65, 1024):
+            self.source.write_text("K" * length + f": {SCALAR}\n" + FLAT)
+            result = self.invoke(*classify)
+            self.assertEqual(result.stdout, b"flat\n")
+            self.assertEqual(result.stderr, b"1 key skipped: name not an identifier\n")
+        self.source.write_text("K" * 1025 + f": {SCALAR}\n" + FLAT)
+        self.assertEqual(self.invoke(*classify, rc=2).stderr, b"line 1: invalid mapping entry\n")
+        self.source.write_text(FLAT + "#" * (1024 * 1024))
+        self.assertEqual(self.invoke(*classify, rc=2).stderr, b"file too large\n")
+        self.source.unlink()
+        self.source.symlink_to(self.sources / "missing")
+        self.assertEqual(self.invoke(*classify, rc=2).stderr, b"symlink\n")
+        self.assertFalse(self.calls.exists())
+
+    def test_yaml_boolean_and_null_names_are_coverage_gaps(self):
+        self.init_salt()
+        names = ("TRUE", "FALSE", "NULL", "ON", "OFF", "YES", "NO", "Y", "N", "~")
+        self.source.write_text("".join(f"{key}: {SCALAR}\n" for key in names) + FLAT)
+        built = self.invoke("/bin/bash", ALL, rc=1)
+        self.assertIn(b"1 hashed, 10 skipped", built.stdout)
+        doc = json.loads(self.manifest.read_text())
+        self.assertEqual([e["key"] for e in doc["entries"]], ["SERVICE_TOKEN"])
+        self.assertEqual(doc["skipped"], [{"reason": "yaml_boolean_or_null"}] * len(names))
+        check = self.invoke("/bin/bash", ALL, "--check", rc=1)
+        rotate = self.invoke("/bin/bash", EDIT, self.source)
+        for result in (built, check, rotate):
+            self.assertIn(b"NO HMAC COVERAGE", result.stderr)
+            self.assertNotIn(b"not_in_env", result.stdout + result.stderr)
+        for output in (built.stderr, check.stderr, rotate.stderr, self.log.read_bytes()):
+            self.assertIn(b"10 keys skipped: name looks like a YAML boolean or null", output)
+
+    def test_exclude_precedes_json_and_pem_extraction(self):
+        self.init_salt()
+        self.source.write_text(f"CONFIG: {SCALAR}\nOMIT_TOKEN: {SCALAR}\n" + FLAT)
+        self.env["CONFIG"] = json.dumps({"access_token": self.values["CONFIG"]})
+        self.env["OMIT_TOKEN"] = "-----BEGIN DATA-----\n" + self.values["OMIT_TOKEN"] + "\n-----END DATA-----"
+        self.env["SERVICE_TOKEN"] = self.values["SERVICE_TOKEN"]
+        self.invoke("python3", BUILD, "--source-file", self.source)
+        before = json.loads(self.manifest.read_text())
+        self.assertEqual([e["extracted_from"] for e in before["entries"]],
+                         ["json_field:access_token", "pem_body", "strong_keyword"])
+        (self.sources / "service.scrub.yaml").write_text(
+            "include: [CONFIG, OMIT_TOKEN]\nexclude: [CONFIG, OMIT_TOKEN]\n")
+        self.invoke("python3", BUILD, "--source-file", self.source)
+        after = json.loads(self.manifest.read_text())
+        self.assertEqual([e["key"] for e in after["entries"]], ["SERVICE_TOKEN"])
+        self.assertEqual([s["reason"] for s in after["skipped"]], ["explicit_exclude"] * 2)
+
+    def test_export_uses_private_copy_and_rejects_changed_source(self):
+        self.init_salt()
+        self.source.write_text(FLAT)
+        self.invoke("/bin/bash", ALL)
+        previous = self.manifest.read_bytes()
+        self.env["SWAP_SOURCE"] = str(self.source)
+        for args in ((ALL,), (EDIT, self.source)):
+            with self.subTest(wrapper=args[0].name):
+                self.source.write_text(FLAT)
+                self.invoke("/bin/bash", *args, rc=1)
+                self.assertFalse((self.home / "unsafe_export").exists())
+                self.assertEqual(self.source.read_text(), "NESTED:\n  - changed\n")
+                self.assertEqual(self.manifest.read_bytes(), previous)
+                self.assertEqual(list(self.home.rglob("*.enc.yaml")), [self.source])
+
+    def test_rotate_reports_builder_counts_and_failure_class(self):
+        self.init_salt()
+        self.source.write_text(f"CONFIG: {SCALAR}\n" + FLAT)
+        result = self.invoke("/bin/bash", EDIT, self.source)
+        self.assertIn(b"1 hashed, 1 skipped", result.stdout)
+        self.source.write_text(FLAT)
+        (self.sources / "service.scrub.yaml").write_text("exclude: invalid\n")
+        failure = self.invoke("/bin/bash", EDIT, self.source, rc=1)
+        self.assertIn(b"ValueError", failure.stderr)
+        self.assertNotIn(b"1 hashed", failure.stdout)
+
     def test_unsafe_shapes_never_reach_sops(self):
         nested = [f"service:\n  SERVICE_TOKEN: {SCALAR}\n", f"LIST:\n  - {SCALAR}\n",
+                  f"~:\n  - {SCALAR}\n", f"TRUE:\n  NESTED: {SCALAR}\n",
                   "MAPPING: {inner: value}\n", "LIST: [one, two]\n"]
         unreadable = [
             "broken\n", "SERVICE_TOKEN:\n", "SERVICE_TOKEN: [unfinished\n", f"- {SCALAR}\n",
+            f"~other: {SCALAR}\n", f"YES: !tag {SCALAR}\n",
             f"  SERVICE_TOKEN: {SCALAR}\n", f"TEXT: |\n  SERVICE_TOKEN: {SCALAR}\n",
             f"TEXT: >-\n  SERVICE_TOKEN: {SCALAR}\n", f"SERVICE_TOKEN: &a {SCALAR}\n",
             f"SERVICE_TOKEN: {SCALAR}\nSERVICE_TOKEN: {SCALAR}\n",
@@ -180,6 +345,7 @@ sys.exit(child.returncode)
     def test_failed_export_is_silent(self):
         self.source.write_text(FLAT)
         self.env["FAIL_EXPORT"] = "1"
+        self.env["status"] = self.values["CONFIG"]
         self.invoke("/bin/bash", ALL, rc=1)
         self.invoke("/bin/bash", EDIT, self.source, rc=23)
         self.assertFalse(self.manifest.exists())

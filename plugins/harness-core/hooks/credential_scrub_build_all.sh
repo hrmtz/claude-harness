@@ -45,7 +45,11 @@ CHECK_ONLY=0
 classify_file() {
     local shape
     local args=(--classify "$1")
-    [ "$CHECK_ONLY" = 1 ] || args+=(--baseline-env-file "$BASELINE_ENV")
+    if [ "$CHECK_ONLY" = 1 ]; then
+        args+=(--report-file "$report")
+    else
+        args+=(--baseline-env-file "$BASELINE_ENV" --snapshot "$snapshot")
+    fi
     # A Python startup failure can exit 1. Only a positive result means flat.
     shape=$(python3 "$BUILD_PY" "${args[@]}") || return 2
     case "$shape" in
@@ -55,20 +59,25 @@ classify_file() {
     esac
 }
 
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/credential_scrub_build.XXXXXX") || exit 1
+trap 'rm -rf "$work"' EXIT
 if [ "$CHECK_ONLY" = 0 ]; then
-    BASELINE_ENV=$(mktemp "${TMPDIR:-/tmp}/credential_scrub_baseline.XXXXXX") || exit 1
-    trap 'rm -f "$BASELINE_ENV"' EXIT
+    BASELINE_ENV="$work/baseline"
     compgen -e > "$BASELINE_ENV" || exit 1
 fi
 
-built=0; skipped_complex=0; missing=0; present=0; failed=0; unreadable=0
+built=0; skipped_complex=0; missing=0; present=0; failed=0; unreadable=0; partial=0
 complex_files=()
 unreadable_files=()
+coverage_gaps=()
 
 for f in "$SECRETS_DIR"/*.enc.yaml; do
     [ -f "$f" ] || continue
     base="$(basename "$f" .yaml)"
     manifest="$MANIFEST_DIR/${base}.scrub.json"
+    snapshot="$work/$base.yaml"
+    report="$work/$base.report"
 
     classify_file "$f"
     case "$?" in
@@ -82,22 +91,40 @@ for f in "$SECRETS_DIR"/*.enc.yaml; do
     esac
 
     if [ -f "$manifest" ]; then present=$((present + 1)); else missing=$((missing + 1)); fi
-    [ "$CHECK_ONLY" = "1" ] && continue
-
-    printf -v inner '%q ' python3 "$BUILD_PY" --source-file "$f" \
-        --baseline-env-file "$BASELINE_ENV" --output "$manifest"
-    if sops exec-env "$f" "$inner" >/dev/null 2>&1; then
-        built=$((built + 1))
-    else
-        # Do not print sops' stderr: on the failure paths it can contain
-        # decrypted content (gh #156).
-        echo "BUILD FAILED (output suppressed deliberately): $(basename "$f")" >&2
+    if [ "$CHECK_ONLY" = 0 ]; then
+        printf -v inner '%q ' python3 "$BUILD_PY" --source-file "$f" \
+            --baseline-env-file "$BASELINE_ENV" --output "$manifest" \
+            --snapshot "$snapshot" --report-file "$report"
+        # Export only the classified copy. Either stream can contain plaintext (#156).
+        if ! sops exec-env "$snapshot" "$inner" >/dev/null 2>&1; then
+            echo "BUILD FAILED (output suppressed deliberately): $base.yaml" >&2
+            failed=$((failed + 1))
+            continue
+        fi
+    fi
+    if [ ! -s "$report" ] || ! { IFS= read -r counts && IFS= read -r gaps; } < "$report" \
+        || { [ "$CHECK_ONLY" = 0 ] && [[ "$counts" != [0-9]*" hashed, "* ]]; }; then
+        echo "BUILD FAILED (invalid builder report): $base.yaml" >&2
         failed=$((failed + 1))
+        continue
+    fi
+    if [ "$CHECK_ONLY" = 0 ]; then
+        built=$((built + 1))
+        echo "$base.yaml: $counts"
+    fi
+    if [ -n "$gaps" ]; then
+        partial=$((partial + 1))
+        coverage_gaps+=("$base.yaml: $gaps")
     fi
 done
 
 echo "sops files: $((present + missing + skipped_complex + unreadable))  manifest present: $present  missing: $missing  complex-type: $skipped_complex  unreadable: $unreadable"
 [ "$CHECK_ONLY" = "1" ] || echo "built: $built  failed: $failed"
+
+if [ "$partial" -gt 0 ]; then
+    echo "NO HMAC COVERAGE for skipped keys:" >&2
+    printf '  - %s\n' "${coverage_gaps[@]}" >&2
+fi
 
 if [ "$unreadable" -gt 0 ]; then
     echo
@@ -107,7 +134,7 @@ fi
 
 if [ "$skipped_complex" -gt 0 ]; then
     echo
-    echo "NO HMAC COVERAGE — nested mapping, unsupported by the builder (gh #99):" >&2
+    echo "NO HMAC COVERAGE — nested mapping or list, unsupported by the builder (gh #99):" >&2
     for c in "${complex_files[@]}"; do echo "  - $c" >&2; done
     echo "  These files' secrets are protected ONLY by the value-prefix catalog in" >&2
     echo "  credential_value_scrub.sh. Every secret in them needs a prefix entry" >&2
@@ -116,7 +143,7 @@ fi
 
 # Fail when coverage is incomplete. A silent partial build is what let a file
 # sit unprotected for two months without anyone noticing.
-if [ "$failed" -gt 0 ] || [ "$skipped_complex" -gt 0 ] || [ "$unreadable" -gt 0 ] || { [ "$CHECK_ONLY" = "1" ] && [ "$missing" -gt 0 ]; }; then
+if (( failed || partial || skipped_complex || unreadable || (CHECK_ONLY && missing) )); then
     exit 1
 fi
 exit 0

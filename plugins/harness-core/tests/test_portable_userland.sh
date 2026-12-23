@@ -161,7 +161,10 @@ cat >"$rotate/sops" <<'SHIM'
 #!/bin/bash
 case "$1" in
     edit) echo edit >>"$TMPDIR/edits"; touch -t 202001010000 "$2" ;;
-    exec-env) test -s "$TMPDIR"/credential_scrub_baseline.* && echo rebuild >>"$TMPDIR/builds" ;;
+    exec-env)
+        test -s "$TMPDIR"/credential_scrub_build.*/baseline || exit 1
+        echo rebuild >>"$TMPDIR/builds"
+        /bin/sh -c "$3" ;;
     *) exit 1 ;;
 esac
 SHIM
@@ -190,8 +193,9 @@ for layout in plugin legacy flat; do
     fi
     ln -s "$hooks/sops_edit_wrapper.sh" "$tmp/sops-rotate"
     printf 'FIXTURE: ENC[AES256_GCM,data:fake,type:str]\nsops:\n  version: 3.9.4\n' >"$tmp/test.enc.yaml"
+    HOME="$tmp" python3 "$CORE/credential_scrub_build.py" --init-salt 2>/dev/null || exit 1
     for run in 1 2; do
-        BUILD_PY="$CORE/credential_scrub_build.py" \
+        HOME="$tmp" BUILD_PY="$CORE/credential_scrub_build.py" \
         TMPDIR="$tmp" PATH="$rotate:$PATH" "$tmp/sops-rotate" "$tmp/test.enc.yaml" \
             >/dev/null || fail "sops-rotate run $run ($layout)"
     done
