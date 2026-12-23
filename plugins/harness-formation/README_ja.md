@@ -69,6 +69,17 @@ tmux と jq は PATH、`/opt/homebrew/bin`、`/usr/local/bin` の順に探す。
 `formation whoami` は実際の tmux server と pane の PID、祖先のセッション ID を照合する。
 別 pane の指定、pane 内での `TMUX` 欠落、祖先を検証できない場合は終了コード 8 で拒否する。
 
+新規の登録には tmux のソケットとサーバー PID を保存する。配送時に PID を照合し、
+書き込みは `tmux -S` で対象を固定する。`msg`、`ack`、`resolve`、`spawn`、`reap`
+は呼び出し元の pane を確認できる環境で実行する。`--operator` 単独ではサーバーを
+指定できない。対象を確定できないローカルの回答は ASK を閉じる前に終了コード 8 で拒否する。
+オフラインの追記には `mailbox-send --no-nudge` を使う。
+
+relay は worker の登録を参照する。nudge と外部からの `--operator reparent` は
+関係する登録から単一の稼働中サーバーを確定する。ソケット情報のない旧登録では
+明示した tmux 環境が必要。SSH 経由の報告で親のサーバーを検証できない場合は
+メールを保存して終了コード 4 を返す。再送は不要。
+
 メモリ上限は `--memory-mib`、`FORMATION_WORKER_MEMORY_MIB`、8192 MiB の順に適用する。
 `FORMATION_RSS_INTERVAL_S`（既定 1 秒）ごとに、worker の pane のシェルと子孫の RSS を合算する。
 監視プロセス自身と計測用の `ps` は除く。子が `setsid()` で別セッションに移っても追跡する。

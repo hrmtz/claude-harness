@@ -1,0 +1,282 @@
+"""#657. Real same-numbered panes on two private servers, including the default."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+BIN = Path(__file__).resolve().parents[1] / "bin"
+CLI = BIN / "formation"
+SEND = BIN / "mailbox-send"
+RELAY = BIN.parent / "lib/mailbox_relay.sh"
+NUDGE = BIN / "formation-mail-nudge"
+WINDOW = BIN / "formation-window-status"
+MUX = shutil.which("tmux")
+
+# A real operator has neither a tmux environment nor a tmux ancestor (#400).
+# Keep the output pipe open until the adopted child has returned its status.
+DETACH = """
+import os, subprocess, sys, time
+if os.fork():
+    os._exit(0)
+os.setsid()
+parent = os.getpid()
+if os.fork():
+    os._exit(0)
+while os.getppid() == parent:
+    time.sleep(.01)
+result = subprocess.run(sys.argv[1:], capture_output=True, timeout=10)
+print(result.returncode, 'tmux' in result.stderr.decode(errors='replace').lower())
+"""
+
+# Refuse a client outside this fixture even if the code under test is broken.
+# Record only the command and socket, never message or pane contents.
+TRACE = r"""#!/bin/bash
+set -eu
+[[ "$TMUX_TMPDIR" == "$HOME" && "$FORMATION_HOME" == "$HOME/state" ]] || exit 99
+socket="${TMUX:-}"
+socket="${socket%,*,*}"
+mode=implicit
+if [[ "$1" == -S ]]; then mode=explicit; socket="$2"; shift 2; fi
+case "$socket" in ""|"$HOME/owner socket"|"$HOME/tmux-$UID/default") ;; *) exit 99 ;; esac
+case "$1:${2:-}" in
+  list-*|show-*|capture-pane:*|display-message:-p) ;;
+  *) printf '%s %s %s\n' "$mode" "${socket:-default}" "$1" >>"$HOME/writes" ;;
+esac
+# A pre-fix spawn can reach new-window. Only allow a passive sink there.
+if [[ "$1" == new-window ]]; then
+  "$REAL_MUX" -S "${socket:-$HOME/tmux-$UID/default}" new-window -d 'exec cat'
+  exit 1
+fi
+exec "$REAL_MUX" -S "${socket:-$HOME/tmux-$UID/default}" "$@"
+"""
+
+
+def wait_for(check):
+    deadline = time.monotonic() + 8
+    while not check():
+        if time.monotonic() >= deadline:
+            raise AssertionError("private fixture timed out")
+        time.sleep(.03)
+
+
+class ServerContext(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir="/tmp", prefix="fm657-")
+        self.addCleanup(folder.cleanup)
+        root = self.root = Path(folder.name).resolve()
+        self.default = root / f"tmux-{os.getuid()}/default"
+        self.default.parent.mkdir(mode=0o700)
+        self.owner = root / "owner socket"
+        self.home = root / "state"
+        self.registry = self.home / "formation/registry.jsonl"
+        self.events = self.home / "requests/events.jsonl"
+        self.mail = self.home / "mailbox/log.jsonl"
+        self.writes = root / "writes"
+        for path in (self.registry.parent, self.events.parent, self.mail.parent, root / "bin"):
+            path.mkdir(parents=True)
+        self.env = dict(HOME=str(root), PATH=f"{root}/bin:{os.environ['PATH']}", SHELL="/bin/bash",
+                        REAL_MUX=MUX, TMUX_TMPDIR=str(root), TMPDIR=str(root),
+                        CODEX_HOME=str(root / "codex"), FORMATION_HOME=str(self.home),
+                        FORMATION_TEST_FIXTURE="1", FORMATION_RELAY_FORCE_POLL="1",
+                        FORMATION_RELAY_POLL_INTERVAL=".05", FORMATION_RELAY_LOG_DIR=str(root),
+                        FORMATION_SUBMIT_SETTLE_S="0", FORMATION_SUBMIT_RETRY_S="0")
+        self.assertEqual({k for k in self.env if k.startswith("TMUX")}, {"TMUX_TMPDIR"})
+        self.assertEqual(Path(self.env["TMUX_TMPDIR"]), self.default.parent.parent)
+        self.assertTrue(self.default.is_relative_to(root) and self.owner.is_relative_to(root))
+        shim = root / "bin/tmux"
+        shim.write_text(TRACE)
+        shim.chmod(0o700)
+        self.writes.touch()
+        for sock in (self.default, self.owner):
+            self.mux(sock, "-f", "/dev/null", "new-session", "-ds", "fixture", "exec cat")
+            self.addCleanup(self.mux, sock, "kill-server")
+            self.assertEqual(self.mux(sock, "display-message", "-p", "#{socket_path}"), str(sock))
+            for pane in ("%1", "%2"):
+                self.assertEqual(self.mux(sock, "new-window", "-dP", "-F", "#{pane_id}", "exec cat"), pane)
+        self.assertEqual(subprocess.check_output([MUX, "display-message", "-p", "#{socket_path}"],
+                                                 env=self.env, text=True).strip(), str(self.default))
+
+    def mux(self, sock, *args):
+        self.assertIn(sock, (self.default, self.owner))
+        return subprocess.check_output([MUX, "-S", sock, *args], env=self.env, text=True,
+                                       timeout=6).strip()
+
+    def outside(self, *args):
+        result = subprocess.check_output([sys.executable, "-I", "-c", DETACH, *args],
+                                         env=dict(self.env, FORMATION_SELF="old"), text=True, timeout=15)
+        return result.strip()
+
+    def inside(self, sock, pane, *args, code=0):
+        result = self.root / "result"
+        result.unlink(missing_ok=True)
+        self.mux(sock, "respawn-pane", "-k", "-t", pane, "/bin/bash", "-c",
+                 '"$@" >"$HOME/out" 2>"$HOME/err"; echo "$?" >"$HOME/result"; exec cat',
+                 "call", *args)
+        wait_for(lambda: result.exists() and result.stat().st_size)
+        self.assertEqual(int(result.read_text()), code, (self.root / "err").read_text()[:180])
+
+    def relay(self, replace_server=False):
+        self.writes.write_text("")
+        ready = self.root / "ready"
+        with subprocess.Popen([RELAY, "worker", "%1"], env=dict(self.env, FORMATION_RELAY_READY_FILE=str(ready)),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as relay:
+            try:
+                wait_for(lambda: relay.poll() is not None or ready.exists())
+                if ready.exists():
+                    if replace_server:
+                        # Redirect the same pathname without racing a dying server.
+                        self.mux(self.default, "set-option", "-pt", "%1", "@formation_identity_locked", "worker")
+                        original = self.owner.rename(self.root / "original")
+                        self.addCleanup(original.replace, self.owner)
+                        self.owner.symlink_to(self.default)
+                        self.assertEqual(self.mux(self.owner, "display-message", "-p", "#{pid}"),
+                                         self.mux(self.default, "display-message", "-p", "#{pid}"))
+                    with self.mail.open("a") as stream:
+                        print(json.dumps(dict(seq=35, to="worker", **{"from": "old"})), file=stream)
+                    wait_for(lambda: relay.poll() is not None or "display-message" in self.writes.read_text())
+            finally:
+                rc = relay.poll()
+                if rc is None:
+                    relay.terminate()
+                err = relay.communicate(timeout=4)[1]
+            return f"{rc} {b'tmux' in err.lower()}", self.writes.read_text().splitlines()
+
+    def test_relay_socket_reuse(self):
+        row = dict(id="worker", pane_id="%1", tmux_socket=str(self.owner),
+                   tmux_server_pid=int(self.mux(self.owner, "display-message", "-p", "#{pid}")))
+        self.registry.write_text(json.dumps(row) + "\n")
+        self.assertEqual(self.relay(replace_server=True), ("8 True", []))
+        print("relay refused reused socket and matching pane lock 1/1")
+
+    def test_bound(self):
+        def owner_only(*expected):
+            calls = self.writes.read_text().splitlines()
+            self.assertTrue(calls and all(c.startswith(f"explicit {self.owner} ") for c in calls), calls)
+            for cmd in expected:
+                self.assertTrue(any(c.endswith(" " + cmd) for c in calls), calls)
+            self.writes.write_text("")
+
+        self.inside(self.owner, "%0", CLI, "register", "--cli", "claude", "old")
+        self.inside(self.owner, "%1", "env", "FORMATION_PARENT=old", "FORMATION_PARENT_PANE=%0",
+                    CLI, "register", "--cli", "claude", "--task", "fixture", "worker")
+        owner_only("set-option")
+        parent, worker = map(json.loads, self.registry.read_text().splitlines())
+        pid = int(self.mux(self.owner, "display-message", "-p", "#{pid}"))
+        for row in (parent, worker):
+            self.assertEqual((row["tmux_socket"], row["tmux_server_pid"]), (str(self.owner), pid))
+        self.inside(self.owner, "%1", CLI, "ask", "fixture")
+        rid = json.loads(self.events.read_text().splitlines()[-1])["request_id"]
+        owner_only("set-option", "display-message")
+
+        def register(**fields):
+            self.registry.write_text(json.dumps(parent) + "\n" + json.dumps(dict(worker, **fields)) + "\n")
+
+        for invalid in (dict(tmux_server_pid=pid + 1), dict(tmux_socket=str(self.root / "gone")),
+                        dict(tmux_socket=None)):
+            register(**invalid)
+            self.inside(self.owner, "%0", CLI, "resolve", rid, "answer", code=8)
+            self.assertFalse(self.writes.stat().st_size)
+            self.assertFalse(json.loads(self.events.read_text().splitlines()[-1])["closed"])
+        register()
+        self.assertEqual(self.outside(CLI, "--operator", "resolve", rid, "answer"), "8 True")
+        self.assertFalse(self.writes.stat().st_size)
+        self.inside(self.owner, "%0", CLI, "resolve", rid, "answer")
+        owner_only("set-option", "paste-buffer", "send-keys")
+        self.assertEqual(self.mux(self.owner, "show-options", "-pvt", "%1", "@formation_status"), "RUNNING")
+
+        # A live caller on a different server must not signal its local lookalike.
+        self.mux(self.default, "set-option", "-pt", "%1", "@formation_identity_locked", "worker")
+        self.inside(self.default, "%1", CLI, "whoami", code=8)
+        for cmd in ((CLI, "msg"), (SEND,)):
+            self.inside(self.default, "%2", *cmd, "worker", "fixture")
+            owner_only("set-option", "display-message")
+
+        self.assertTrue(self.relay()[0].startswith("None "))
+        owner_only("set-option", "display-message")
+        self.assertEqual(self.mux(self.owner, "show-options", "-pvt", "%1", "@formation_mail_pending"), "35")
+        self.mux(self.owner, "set-option", "-pt", "%1", "@formation_exclusive_input", "1")
+        register(exclusive_input=True)
+        nudge = (NUDGE, "--idle", "1", "--stale", "1")
+        self.assertEqual(self.outside(*nudge).split()[0], "0")
+        time.sleep(1.1)
+        self.assertEqual(self.outside(*nudge).split()[0], "0")
+        owner_only("load-buffer", "paste-buffer", "send-keys")
+        self.assertEqual(self.mux(self.default, "show-options", "-pqvt", "%1", "@formation_mail_pending"), "")
+        print("bound register/ask/resolve/msg/send/relay/nudge 7/7, stale or wrong context refused 5/5")
+
+    def test_unbound(self):
+        worker = dict(id="worker", pane_id="%1", parent_id="old", parent_pane="%0",
+                      cli="claude", exclusive_input=True, session_id="sid")
+        self.registry.write_text(json.dumps(worker) + "\n")
+        request = dict(worker_id="worker", parent_id="old", event="ask", closed=False,
+                       state="WAITING_PARENT", next_state="RUNNING", question="fixture")
+        events = "".join(json.dumps(dict(request, request_id=rid)) + "\n" for rid in ("req-a", "req-b"))
+        self.events.write_text(events)
+        reviews = self.home / "reviews/events.jsonl"
+        reviews.parent.mkdir()
+        reviews.write_text(json.dumps(dict(request_id="review-1", reviewer_id="old", requester_id="worker",
+                                           manager_id="worker", event="request", state="WAITING_REVIEW",
+                                           closed=False, subject="fixture", created_at="", updated_at="")) + "\n")
+        for pane, name in (("%0", "old"), ("%2", "new")):
+            self.mux(self.default, "set-option", "-pt", pane, "@formation_identity_locked", name)
+        attempts = {}
+
+        def probe(name, *cmd):
+            self.writes.write_text("")
+            result = self.outside(*cmd)
+            attempts[name] = (result, self.writes.read_text().splitlines())
+
+        # The collision in #657 was an ordinary pane, with no Formation lock.
+        probe("resolve", CLI, "--operator", "resolve", "req-a", "answer")
+        if attempts["resolve"][1]:
+            self.assertEqual(self.mux(self.default, "show-options", "-pvt", "%1", "@formation_status"), "RUNNING")
+            self.assertEqual(self.mux(self.default, "show-options", "-pvt", "%1", "@formation_mail_pending"), "1")
+            self.assertIn("FORMATION-NUDGE", self.mux(self.default, "capture-pane", "-pt", "%1"))
+        probe("ack", CLI, "--operator", "ack", "req-b")
+        for key, value in (("identity_locked", "worker"), ("exclusive_input", "1"), ("task", "test"),
+                           ("parent_id", "old"), ("parent_pane", "%0")):
+            self.mux(self.default, "set-option", "-pt", "%1", "@formation_" + key, value)
+        probe("msg", CLI, "msg", "--inject", "worker", "fixture")
+        probe("mailbox-send", SEND, "%1", "fixture", "--inject")
+        probe("review-request", CLI, "review-request", "worker", "fixture")
+        probe("verdict", CLI, "verdict", "review-1", "PASS", "fixture")
+        probe("window-status", WINDOW, "apply", "--pane", "%1", "--task", "fixture")
+        self.mux(self.default, "set-option", "-pt", "%1", "@formation_mail_pending", "31")
+        nudge = (NUDGE, "--idle", "1", "--stale", "1")
+        probe("mail-nudge", *nudge)
+        if attempts["mail-nudge"][0].startswith("0 "):
+            time.sleep(1.2)
+            probe("mail-nudge", *nudge)
+        attempts["relay"] = self.relay()
+        probe("reparent", CLI, "--operator", "reparent", "old", "new", "worker")
+        brief = self.root / "fixture.md"
+        brief.write_text("Offline fixture\n")
+        (self.root / "bin/grok").symlink_to("/usr/bin/true")
+        probe("spawn", CLI, "spawn", "--cli", "grok", brief, "offline")
+        probe("reap", CLI, "reap", "--force", "worker")
+        written = [k for k, (_, calls) in attempts.items() if calls]
+        print(f"unbound writes {len(written)}/{len(attempts)} {written}", flush=True)
+        for name, (result, calls) in attempts.items():
+            with self.subTest(name=name):
+                self.assertEqual(calls, [])
+                self.assertEqual(result, "8 True")
+        self.assertEqual(self.events.read_text(), events)
+        self.assertEqual(self.registry.read_text(), json.dumps(worker) + "\n")
+        self.assertFalse(self.mail.exists() and self.mail.stat().st_size)
+        self.assertEqual(self.outside(SEND, "%1", "offline", "--no-nudge").split()[0], "0")
+        self.assertFalse(self.writes.read_text())
+        # Even a held worker with a pull-only parent must stop before gate delivery.
+        held = dict(worker, cli="codex", session_id="a" * 36, parent_pane=None, briefing="")
+        self.registry.write_text(json.dumps(held) + "\n")
+        self.assertEqual(self.outside(CLI, "--operator", "gate", "worker"), "8 True")
+        self.assertFalse(self.writes.stat().st_size)
+        print("unbound refusals 12/12, gate refused 1/1, offline append 1/1")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,7 +1,7 @@
 #!/bin/bash
 export FORMATION_TEST_FIXTURE=1  # fixture registry only; see mailbox_identity_registry (#335). No test-driver exception here.
 # The pane proof asks the tmux server that $TMUX names; here that is this file's tmux stub.
-export TMUX="${TMUX:-/nonexistent/formation-test-stub-tmux,1,0}"
+export TMUX="/nonexistent/formation-test-stub-tmux,4242,0"
 # Regression tests for locked caller-pane parent fallback and legacy repair.
 # Synthetic only: no live tmux server or Formation state is touched.
 
@@ -57,6 +57,7 @@ ps() {
 }
 
 tmux() {
+  [[ "$1" != -S ]] || shift 2
   local command="${1:-}" target="" option="" value="" unset_option=0
   local value_only=0
   local read_count
@@ -292,12 +293,17 @@ PS_FAIL_TTY=0
 SAVED_TMUX="$TMUX"
 unset TMUX   # the next section runs outside tmux: the operator route
 
-# Explicit FORMATION_SELF remains the intentional pull-only/headless route.
+# A semantic id alone cannot choose a server. Existing pull-only registrations
+# still show an unroutable parent in status.
 FORMATION_SELF="cron-lead"
 # The tmux mock hands every spawn pane %99, and spawn now refuses to add a
 # second row for a pane that is already registered (#335), so free it first.
 registry_remove tty-parent-worker
-cmd_spawn --cli codex "$TMP/briefing.md" pull-only-worker
+rc=0
+cmd_spawn --cli codex "$TMP/briefing.md" pull-only-worker || rc=$?
+[[ "$rc" == 8 && -z "$(registry_get pull-only-worker)" ]]
+export TMUX="$SAVED_TMUX"
+registry_add pull-only-worker %99 fixture "$TMP/briefing.md" sid codex fixture "" 0 cron-lead ""
 row="$(registry_get pull-only-worker)"
 [[ "$(printf '%s\n' "$row" | jq -r '.parent_id')" == "cron-lead" ]]
 [[ "$(printf '%s\n' "$row" | jq -r '.parent_pane // empty')" == "" ]]
@@ -306,7 +312,6 @@ pull_status="$(cmd_status)"
 grep -E '^pull-only-worker .*parent=UNROUTABLE' <<<"$pull_status" >/dev/null
 registry_remove pull-only-worker
 unset FORMATION_SELF
-export TMUX="$SAVED_TMUX"
 
 CALLER_TTY="pts/216"
 PANE_ROWS="%42|$$|/dev/pts/216"
@@ -398,7 +403,10 @@ cat >"$NUDGE_FAKE/tmux" <<'PY'
 import json, os, sys
 from pathlib import Path
 p = json.loads(Path(os.environ["NUDGE_CFG"]).read_text())
-cmd = sys.argv[1]
+assert sys.argv[1] == "-S"
+cmd = sys.argv[3]
+if cmd == "display-message" and sys.argv[-1] == "#{pid}":
+    print(4242)
 if cmd == "list-panes":
     print("|".join(p[k] for k in (
         "pane", "seq", "exclusive", "task", "role", "worker",

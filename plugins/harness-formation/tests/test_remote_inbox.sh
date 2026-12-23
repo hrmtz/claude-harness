@@ -245,7 +245,12 @@ tmux set-option -p -t "$second" @formation_identity_locked primary
 mv "$a/bin/tmux" "$a/real-tmux"
 cat >"$a/bin/tmux" <<'SH'
 #!/bin/bash
-echo "$*" >>"$HOME/tmux.calls"
+if [[ "$1" == -S ]]; then
+  [[ "$2" == "$HOME/tmux-$UID/default" ]] || exit 99
+  echo "${*:3}" >>"$HOME/tmux.calls"
+else
+  echo "$*" >>"$HOME/tmux.calls"
+fi
 exec "$HOME/real-tmux" "$@"
 SH
 chmod +x "$a/bin/tmux"
@@ -902,7 +907,8 @@ for role in requester manager reviewer; do refuse_both "$role"; done
 pidfile="$FORMATION_HOME/formation/watched.relay_pid"
 starting="$FORMATION_HOME/formation/watched.relay_starting_pid"
 echo relay >"$a/fault"
-PATH="$a/faults:$PATH" FORMATION_RELAY_STARTING_PID_FILE="$starting" \
+TMUX="$("$mux" -S "$a/tmux-$UID/default" display-message -p '#{socket_path},#{pid},0')" \
+  PATH="$a/faults:$PATH" FORMATION_RELAY_STARTING_PID_FILE="$starting" \
   FORMATION_RELAY_FORCE_POLL=1 FORMATION_RELAY_PID_FILE="$pidfile" \
   bash "$bin/../lib/mailbox_relay.sh" watched "$second" >"$a/relay.log" 2>&1 &
 sampler=$!

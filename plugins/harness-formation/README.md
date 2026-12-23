@@ -167,6 +167,19 @@ are refused; window names are not routing identities. Recipients use
 a managed worker. `mailbox-send --no-nudge` stays offline-capable and requires
 a registered id or numeric pane instead of live discovery.
 
+Pane numbers are local to a tmux server. New registrations record the socket
+and server PID. Formation checks the recorded PID before delivery and uses
+`tmux -S` for pane writes. Run interactive sends, `ack`, `resolve`, `spawn`
+and `reap` from a proven pane. `--operator` alone cannot select a server.
+Missing context refuses with exit 8 before a local answer closes its ASK.
+For offline delivery use `mailbox-send --no-nudge`.
+
+A relay can use its worker's registration. The nudge watcher and an outside
+`--operator reparent` require a single live server across the relevant
+registrations. Legacy rows without socket metadata need an explicit tmux
+context. An SSH report with no verifiable parent server stays in the mailbox
+and returns exit 4. Do not resend the row.
+
 Use `formation register` inside a tmux pane that Formation did not spawn, or
 inside a surviving pane after an approved registry reset, when managed-worker
 metadata or parent routing is needed:
@@ -244,7 +257,7 @@ preimage; `--arrange` is separately opt-in. `revert` restores that journal for
 the same tmux server, and `status` is read-only. Because tmux global options
 live only in server memory, a tmux server restart silently drops an applied
 format; when the mail-nudge watcher is running, its watch loop re-applies the
-format for any server that has no journal (#283). An explicit `revert` leaves
+format for the verified server if it has no journal (#283). An explicit `revert` leaves
 a per-server marker the watcher honors, so reverting sticks until the next
 `apply` or server restart. Set `FORMATION_WINDOW_STATUS_AUTO=0` on the watcher
 to disable re-application entirely:

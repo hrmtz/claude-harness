@@ -31,6 +31,8 @@ def exercise(home):
                FORMATION_SELF="owner", FORMATION_HOME=str(home / "state"),
                FORMATION_TEST_FIXTURE="1", FORMATION_TEST_OPERATOR="1",
                FORMATION_RELAY_LOG_DIR=str(home), TMUX_TMPDIR=str(home), FIXTURE_TMUX=TMUX)
+    assert {k for k in env if k.startswith("TMUX")} == {"TMUX_TMPDIR"}
+    assert Path(env["TMUX_TMPDIR"]) == socket.parent
 
     def mux(*args):
         return subprocess.check_output([TMUX, "-S", socket, *args], env=env, text=True).strip()
@@ -43,6 +45,7 @@ def exercise(home):
 
     # Pause setup in the spawner or delay the real wait-for client's reply in the pane.
     (home / "tmux").write_text(r"""#!/bin/bash
+if [[ "$1" == -S ]]; then [[ "$2" == "$HOME/socket" ]] || exit 99; shift 2; fi
 if [[ "$1" == wait-for && "$2" != -S ]]; then
   echo "$$" > "$HOME/client"
 fi
@@ -80,6 +83,7 @@ exit 1
     for tool in ("grok", "tmux"):
         (home / tool).chmod(0o700)
     owner = mux("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "sleep 120")
+    env["TMUX"] = mux("display-message", "-p", "#{socket_path},#{pid},0")
     command = [FORMATION, "spawn", "--cli", "grok", brief, "probe"]
     paused, resume = home / "paused", home / "resume"
     try:

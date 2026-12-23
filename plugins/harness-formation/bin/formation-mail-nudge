@@ -17,6 +17,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import tmux_server
+
 SCHEMA_VERSION = 1
 PANE_RE = re.compile(r"^%[0-9]{1,10}$")
 IDENTITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -56,7 +59,7 @@ def positive_int(value: str) -> int:
 
 def run_tmux(*args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["tmux", *args],
+        tmux_server.command(*args),
         input=input_text,
         text=True,
         capture_output=True,
@@ -737,6 +740,7 @@ def watch(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
     signal.signal(signal.SIGINT, stop)
     try:
         while not STOP:
+            tmux_server.bind(tmux_server.registrations(registry))
             ensure_window_status(script_dir)
             sweep(args, script_dir, state_dir, registry)
             deadline = time.monotonic() + args.interval
@@ -783,6 +787,8 @@ def main() -> None:
     formation_home = Path(os.getenv("FORMATION_HOME", Path.home() / ".formation"))
     state_dir = formation_home / "state" / "mail-nudge"
     registry = formation_home / "formation" / "registry.jsonl"
+    if not args.watch:
+        tmux_server.bind(tmux_server.registrations(registry))
     if args.dry_run:
         sweep(args, script_dir, state_dir, registry)
         return

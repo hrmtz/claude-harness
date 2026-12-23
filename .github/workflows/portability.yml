@@ -89,6 +89,7 @@ jobs:
         run: |
           /bin/bash plugins/harness-formation/tests/test_wake_submit.sh
           /bin/bash plugins/harness-formation/tests/test_kimi_seed_submit.sh
+          python3 -IB plugins/harness-formation/tests/test_tmux_context.py
           /bin/bash plugins/harness-formation/tests/test_host_portable.sh
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels

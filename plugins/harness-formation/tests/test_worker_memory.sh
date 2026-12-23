@@ -11,6 +11,7 @@ export HOME="$work" FORMATION_HOME="$work/form" FORMATION_TEST_FIXTURE=1
 export FORMATION_TEST_OPERATOR=1
 export FORMATION_SELF=fixture-lead TMUX_TMPDIR="$work" PATH="$work:$PATH"
 unset TMUX TMUX_PANE CLAUDE_CODE_AUTO_COMPACT_WINDOW FORMATION_CLAUDE_LEAN FORMATION_CLAUDE_MCP_CONFIG
+export TMUX="$work/socket,4242,0"
 unset GROK_HOME GROK_CONFIG GROK_CONFIG_PATH GROK_DEFAULT_MODEL GROK_AUTO_COMPACT_THRESHOLD_PERCENT
 unset KIMI_CODE_HOME AGY_CLI_AUTO_COMPACT_OVERRIDE FORMATION_QWEN_ENDPOINT
 unset QWEN_PROBE_REPLY QWEN_PROBE_RC QWEN_CHECK_RC
@@ -99,6 +100,7 @@ record_launch() {
   printf '%s %s %d\n' "$cli" "$1" "${#2}" >>"$work/launch-bytes"
 }
 tmux() {
+  [[ "$1" != -S ]] || shift 2
   case "$1" in
     new-window|split-window)
       rm -f "$work/launch" "$work/pending"

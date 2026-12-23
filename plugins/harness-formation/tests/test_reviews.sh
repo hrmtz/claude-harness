@@ -17,10 +17,12 @@ export FORMATION_SELF=requester-a
 export FORMATION_PARENT=manager-a
 export FORMATION_PARENT_PANE=%100
 unset TMUX_PANE
+export TMUX="$FIXTURE/socket,4242,0"
 
 TMUX_LOG="$FIXTURE/tmux.log"
 : >"$TMUX_LOG"
 tmux() {
+  [[ "$1" != -S ]] || shift 2
   printf 'tmux %s\n' "$*" >>"$TMUX_LOG"
   case "${1:-}" in
     display-message) printf '%%101\n' ;;

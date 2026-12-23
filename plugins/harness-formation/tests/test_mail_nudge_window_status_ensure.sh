@@ -10,7 +10,9 @@ trap 'echo "FAIL: test_mail_nudge_window_status_ensure line $LINENO" >&2' ERR
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/bin" "$TMP/canbin"
+mkdir -p "$TMP/bin" "$TMP/canbin" "$TMP/lib"
+export TMUX="$TMP/socket,4242,0"
+cp "$HERE/../lib/tmux_server.py" "$TMP/lib/"
 
 # ensure_window_status resolves the helper next to the running script, so the
 # watcher copy and the fake helper must share a directory.
