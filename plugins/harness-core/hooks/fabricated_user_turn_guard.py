@@ -36,6 +36,7 @@ ASK_REASON = (
 ALL_TOOL_QUARANTINE_REASONS = frozenset({"fabricated_user_turn"})
 SHELL_PUNCTUATION = "();<>|&"
 WORD_BREAKS = " \t\n" + SHELL_PUNCTUATION
+DOLLAR_EXPANSION = re.compile(r"\$[A-Za-z0-9_{(@*#?$!-]")
 CONTROL_TOKENS = {";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "(", ")"}
 RESERVED_PREFIXES = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
 WRAPPERS = {
@@ -362,8 +363,13 @@ def _split_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | 
         yield current, pipe
 
 
+def _shell_command_option(token: str) -> bool:
+    return "c" in token and bool(re.fullmatch(r"-[a-zA-Z]+", token))
+
+
 def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
     index = 0
+    via_xargs = False
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
     while index < len(tokens):
         while index < len(tokens) and assignment.fullmatch(tokens[index]):
@@ -385,6 +391,12 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
             raise GuardError("ambiguous compound prefix")
         base = os.path.basename(word)
         if base not in WRAPPERS:
+            # xargs can supply the subcommand at runtime, even through another wrapper.
+            if via_xargs:
+                if base in {"git", "gh", "formation", "mailbox-send", "discord-bot"}:
+                    raise GuardError("xargs supplies target arguments")
+                if base in SHELLS and any(_shell_command_option(t) for t in tokens[index + 1:]):
+                    raise GuardError("xargs supplies shell arguments")
             return tokens[index:]
         index += 1
         if base == "env":
@@ -431,6 +443,7 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                 else:
                     index += 1
         elif base == "xargs":
+            via_xargs = True
             value_options = {
                 "-a", "--arg-file", "-d", "--delimiter", "-E", "-I",
                 "--replace", "-L", "--max-lines", "-n", "--max-args", "-P",
@@ -554,10 +567,15 @@ def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
     if not args:
         return False
     executable = os.path.basename(args[0])
+    if executable in {"eval", "source", "."}:
+        # A substitution can read code or a script path from stdin. shlex splits
+        # an unquoted $(...) at the opening parenthesis, leaving the dollar here.
+        if any("$(" in arg or "`" in arg for arg in args[1:]) or args[-1].endswith("$"):
+            return True
     if executable in SHELLS:
         after_c = None
         for index, token in enumerate(args[1:], 1):
-            if "c" in token and re.fullmatch(r"-[a-zA-Z]+", token) and index + 1 < len(args):
+            if _shell_command_option(token) and index + 1 < len(args):
                 if after_c is None:
                     after_c = index + 1
                 script = index + 1
@@ -597,7 +615,45 @@ def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
     return False
 
 
-def command_is_target(command: str, depth: int = 0, deadline: float | None = None) -> bool:
+def _check_dynamic_words(args: list[str]) -> None:
+    if not args:
+        return
+    if "\x00" in args[0]:
+        raise GuardError("dynamic command word")
+    executable = os.path.basename(args[0])
+    if executable == "git":
+        words = (_git_subcommand(args),)
+    elif executable == "gh":
+        words = _gh_words(args)
+    elif executable in {"formation", "discord-bot"}:
+        words = args[1:2]
+    else:
+        return
+    if any(word and "\x00" in word for word in words):
+        raise GuardError("dynamic subcommand")
+
+
+def _heredoc_commands(command: str) -> Iterator[tuple[str, bool]]:
+    try:
+        from guard_heredocs import data_only, without_heredoc_data
+
+        shell, data, programs = without_heredoc_data(command, mark_programs=True)
+        if not data:
+            return
+        # The helper appends marked stdin bodies after sender-side substitutions.
+        # The sender expands $(date) even when cat just copies the resulting text.
+        shell, bodies = re.subn(r" \x00stdin\d+\x00 ", " ", shell)
+        yield shell, True
+        inert = bodies if bodies and data_only(shell) else 0
+        for index, program in enumerate(programs):
+            yield program, index < len(programs) - inert
+    except (ImportError, ValueError) as exc:
+        raise GuardError("ambiguous here-document") from exc
+
+
+def command_is_target(
+    command: str, depth: int = 0, deadline: float | None = None, *, mark_dynamic: bool = True,
+) -> bool:
     if not isinstance(command, str):
         return False
     if len(command) > MAX_COMMAND_CHARS or depth > MAX_SCAN_DEPTH:
@@ -609,8 +665,16 @@ def command_is_target(command: str, depth: int = 0, deadline: float | None = Non
     elif time.monotonic() >= deadline:
         return True
     try:
-        for nested in _nested_commands(command):
-            if command_is_target(nested, depth + 1, deadline):
+        if "<<" in command and "\n" in command:
+            sources = list(_heredoc_commands(command))
+            for source, executable in sources:
+                if command_is_target(source, depth + 1, deadline, mark_dynamic=mark_dynamic and executable):
+                    return True
+            if sources:
+                # Preserve the original scan too, but data lines are not command words.
+                mark_dynamic = False
+        for nested in _nested_commands(command, mark_dynamic=mark_dynamic):
+            if command_is_target(nested, depth + 1, deadline, mark_dynamic=mark_dynamic):
                 return True
         for segment, pipe in _segments(_tokenize(command)):
             if time.monotonic() >= deadline or _segment_is_target(segment, pipe, depth, deadline):
@@ -620,7 +684,7 @@ def command_is_target(command: str, depth: int = 0, deadline: float | None = Non
         return True
 
 
-def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[str]:
+def _nested_commands(command: str, *, mark_dynamic: bool, strip_comments: bool = False) -> Iterator[str]:
     """Yield substitutions and split lines only outside quotes and substitutions."""
     single = False
     double = False
@@ -628,6 +692,7 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
     line_start = 0
     producer_start = 0
     word_start = 0
+    marked = None
     continued = []
     piece_start = 0
     index = 0
@@ -656,6 +721,15 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
             word_start = index + 1
             if char in ";&|":
                 producer_start = index + 1
+        if mark_dynamic and not single and char in "$`" and (
+            char == "`" or DOLLAR_EXPANSION.match(command, index)
+            or (not double and command.startswith(("$'", '$"'), index))
+        ):
+            # shlex removes quotes. Mark expansions before splitting, including
+            # inside double quotes. NUL cannot occur in the original command.
+            if marked is None:
+                marked = list(command)
+            marked[index] = "\x00"
         if strip_comments and char == "#" and index == word_start:
             yield command[line_start:index]
             index = command.find("\n", index)
@@ -703,6 +777,9 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
                 producer_start = end + 1
             index = end
         index += 1
+    if marked is not None:
+        for segment, _ in _segments(_tokenize("".join(marked))):
+            _check_dynamic_words(_unwrap(segment, exec_name=True))
     if line_start:
         yield command[line_start:]
     if continued:
@@ -710,18 +787,7 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
         yield "".join(continued)
     # Keep the raw reading, then prevent quotes in comments from swallowing later lines.
     if not strip_comments and "#" in command and "\n" in command:
-        yield from _nested_commands(command, strip_comments=True)
-    if not strip_comments and "<<" in command and "\n" in command:
-        # A here-document has its own expansion rules and cannot quote later lines.
-        try:
-            from guard_heredocs import without_heredoc_data
-
-            shell, data, programs = without_heredoc_data(command)
-        except (ImportError, ValueError) as exc:
-            raise GuardError("ambiguous here-document") from exc
-        if data:
-            yield shell
-            yield from programs
+        yield from _nested_commands(command, mark_dynamic=mark_dynamic, strip_comments=True)
 
 
 def _matching_paren(command: str, start: int, *, strip_comments: bool) -> int:
