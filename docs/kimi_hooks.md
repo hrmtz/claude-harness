@@ -58,7 +58,10 @@ and the [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customiz
 For failures, both scrubbers match the session directory and
 `event.toolCallId` against `session_id` and `tool_call_id`. They update
 `event.result.output` in place and read it back. An incomplete or unrelated
-row cannot confirm a redaction. Each scrubber removed the synthetic value
+row cannot confirm a redaction. If Kimi supplies both `tool_output` and
+`error.message`, the scrubbers scan both. If the session cannot be located,
+even an ordinary failure message can produce a scan failure warning.
+Each scrubber removed the synthetic value
 from both failure records and the success record, with no warnings on the
 two ordinary failures.
 

@@ -277,6 +277,29 @@ class DeferredScrubTest(unittest.TestCase):
             self.assertEqual(duplicate.read_text(), self.kimi_row(TEXT))
             self.assertEqual(self.path.read_text(), partial)
 
+    def test_kimi_failure_keeps_tool_output_in_the_value_scan(self):
+        # A synthetic pattern-only match. The registry contains only VALUE.
+        other = VALUE[::-1]
+        self.assertNotEqual(other, VALUE)
+        output = "apiKey:\n  " + other
+        event = self.kimi_failure("ordinary failure")
+        before = self.kimi_row("ordinary failure")
+        self.path.write_text(before)
+        for extra in (output, {"text": output}):
+            with self.subTest(output_type=type(extra).__name__):
+                reply = self.run_hook("credential_value_scrub.sh", {**event, "tool_output": extra})
+                self.assertIn("PostToolUseFailure", reply)
+                self.assertIn("FAILED", reply)  # The match is absent from the wire result.
+                self.assertNotIn(other, reply)
+                self.assertEqual(self.path.read_text(), before)
+        # A clean tool_output must not hide the multiline error either.
+        event = self.kimi_failure(output)
+        self.path.write_text(self.kimi_row(output))
+        reply = self.run_hook("credential_value_scrub.sh", {**event, "tool_output": "ordinary"})
+        self.assertIn("PostToolUseFailure", reply)
+        self.assertNotIn("FAILED", reply)
+        self.assertNotIn(other, self.path.read_text())
+
     def test_kimi_ordinary_failure_ignores_unrelated_fields(self):
         event = self.kimi_failure("ordinary failure")
         event["error"]["code"] = TEXT

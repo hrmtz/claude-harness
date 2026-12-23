@@ -663,14 +663,16 @@ def supervise(shell, hook, transcript):
     if saved is not None:
         os.environ["LEAK_SAVED_OUTPUT"] = saved
     args = [shell, hook, "--scan", transcript]
+    if kimi:
+        args.append("--kimi")
     if text:
         event = json.loads(payload)
-        if kimi:
-            # The existing plain-string path also serializes multiline values.
-            event["tool_output"] = text
-            args.append("--kimi")
+        previous = event.get("tool_output")
+        if kimi and (previous is None or isinstance(previous, str)):
+            # Preserve both fields for the plain-string and multiline scans.
+            event["tool_output"] = previous + "\n" + text if previous else text
         else:
-            event["tool_output"] = [event.get("tool_output"), text]
+            event["tool_output"] = [previous, text]
         payload = json.dumps(event).encode()
     reader, writer = os.pipe()
     if os.fork():
