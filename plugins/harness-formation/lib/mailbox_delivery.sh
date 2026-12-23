@@ -26,6 +26,7 @@ mailbox_bind_tmux() {
       echo "formation: REFUSED (exit 8): pane delivery requires a proven tmux server" >&2
       return 8
     fi
+    # Legacy rows have no recorded PID to compare. The gate already proved the caller pane.
     if [[ "$row" != *'"tmux_socket"'* && "$row" != *'"tmux_server_pid"'* &&
           "$TMUX" =~ ^/.+,[0-9]+,[0-9]+$ ]]; then
       return 0

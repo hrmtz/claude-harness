@@ -5,15 +5,21 @@ import subprocess
 import sys
 
 
-def registrations(registry):
+def live_pid(socket):
+    """Probe only an explicit socket. A former server can leave its path behind."""
+    if not isinstance(socket, str) or not socket.startswith("/") or any(c in socket for c in "\r\n\0"):
+        return None
     try:
-        with registry.open(encoding="utf-8") as stream:
-            yield from (json.loads(line) for line in stream)
-    except FileNotFoundError:
-        return
+        actual = subprocess.check_output(["tmux", "-S", socket, "display-message", "-p", "#{pid}"],
+                                         text=True, timeout=5, stderr=subprocess.DEVNULL).strip()
+        if actual.isdecimal() and int(actual) > 1:
+            return actual
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
-def bind(rows, *, same_server=False):
+def try_bind(rows, *, same_server=False):
     """Prefer the registered server. Legacy rows need an explicit caller socket."""
     try:
         servers = {(r["tmux_socket"], str(r["tmux_server_pid"])) for r in rows
@@ -24,18 +30,20 @@ def bind(rows, *, same_server=False):
                 raise ValueError
             servers.add((socket, pid))
         (socket, pid), = servers
-        if (not socket.startswith("/") or any(c in socket for c in "\r\n\0")
-                or not pid.isdecimal() or int(pid) <= 1):
+        if not pid.isdecimal() or int(pid) <= 1 or live_pid(socket) != pid:
             raise ValueError
-        actual = subprocess.check_output(["tmux", "-S", socket, "display-message", "-p", "#{pid}"],
-                                         text=True, timeout=5, stderr=subprocess.DEVNULL).strip()
-        if actual != pid:
-            raise ValueError
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
-        print("formation: REFUSED (exit 8): missing, ambiguous or stale tmux server binding", file=sys.stderr)
-        raise SystemExit(8) from None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        return None
     os.environ["TMUX"] = f"{socket},{pid},0"
     return int(pid)
+
+
+def bind(rows, *, same_server=False):
+    pid = try_bind(rows, same_server=same_server)
+    if pid is None:
+        print("formation: REFUSED (exit 8): missing, ambiguous or stale tmux server binding", file=sys.stderr)
+        raise SystemExit(8) from None
+    return pid
 
 
 def command(*args):

@@ -399,9 +399,10 @@ The manual client deletes its private 0600 frame on exit. Both modes retry the s
 by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
 whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).
 `FORMATION_REMOTE_SSH` selects a substitute transport for tests.
-The ingest signals the parent through host 1's default tmux server, so a
-parent on a custom `-L` or `-S` socket gets `signal=unavailable` and must
-pull with `formation inbox`.
+The ingest checks the parent server PID and uses the socket recorded on
+host 1, including custom `-L` and `-S` sockets. After rollout, re-register
+workers whose registrations lack this binding from the parent pane using
+fresh IDs. Until then, pull with `formation inbox` if signaling fails.
 
 - Exit 0 or 4 means the row is in the mailbox. Exit 4 means signaling failed.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.

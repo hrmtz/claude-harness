@@ -73,12 +73,15 @@ tmux と jq は PATH、`/opt/homebrew/bin`、`/usr/local/bin` の順に探す。
 書き込みは `tmux -S` で対象を固定する。`msg`、`ack`、`resolve`、`spawn`、`reap`
 は呼び出し元の pane を確認できる環境で実行する。`--operator` 単独ではサーバーを
 指定できない。対象を確定できないローカルの回答は ASK を閉じる前に終了コード 8 で拒否する。
-オフラインの追記には `mailbox-send --no-nudge` を使う。
+宛先の登録先サーバーが停止した場合や PID が変わった場合、`formation msg` と
+`mailbox-send` はメールを保存せず終了コード 8 を返す。オフラインの追記には
+`mailbox-send --no-nudge` を使う。
 
-relay は worker の登録を参照する。nudge と外部からの `--operator reparent` は
+relay は worker の登録を参照する。外部からの `--operator reparent` は
 関係する登録から単一の稼働中サーバーを確定する。ソケット情報のない旧登録では
-明示した tmux 環境が必要。SSH 経由の報告で親のサーバーを検証できない場合は
-メールを保存して終了コード 4 を返す。再送は不要。
+明示した tmux 環境が必要。更新後は親の pane から旧 remote worker を新しい ID で
+再登録する。親のサーバーを検証できない間、SSH 経由の報告や ASK は
+メールを保存して終了コード 4 を返す。再送しない。
 
 メモリ上限は `--memory-mib`、`FORMATION_WORKER_MEMORY_MIB`、8192 MiB の順に適用する。
 `FORMATION_RSS_INTERVAL_S`（既定 1 秒）ごとに、worker の pane のシェルと子孫の RSS を合算する。
@@ -187,6 +190,11 @@ fail-closed のまま残し、調査後の approved registry reset を要求す�
 と registry を調査してから再実行する。
 
 ### 任意の ignored-badge escalation / window status
+
+`formation-mail-nudge` は呼び出し元の tmux サーバーを検証して使う。`TMUX` が
+ない場合は、登録済みのソケットと PID が一致する稼働中のサーバーが 1 台だけのときに
+処理する。対象外の worker はログに記録して飛ばす。サーバーを特定できない場合は
+tmux に書き込まず、単発実行は終了コード 8 を返し、`--watch` は次の監視周期まで待つ。
 
 mailbox は既定で badge-only、prompt keystroke はゼロ。`formation-mail-nudge`
 は `--exclusive-input` で spawn した worker に限る例外で、最新 registry と

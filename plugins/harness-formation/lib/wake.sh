@@ -3,6 +3,7 @@
 # Sourced by bin/formation.
 
 # A pane number is local to a server. Never use the default socket (#657).
+# Binding checks the PID before delivery. Separate tmux calls cannot pin a server across a restart.
 formation_tmux() {
   local mux="${TMUX:-}"
   [[ "$mux" =~ ^/.+,[0-9]+,[0-9]+$ ]] || {

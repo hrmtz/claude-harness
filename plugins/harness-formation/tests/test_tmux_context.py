@@ -153,6 +153,104 @@ class ServerContext(unittest.TestCase):
         self.assertEqual(self.relay(replace_server=True), ("8 True", []))
         print("relay refused reused socket and matching pane lock 1/1")
 
+    def nudge_target(self, sock, pane, worker):
+        for key, value in (("identity_locked", worker), ("exclusive_input", "1"),
+                           ("task", "fixture"), ("mail_pending", "41")):
+            self.mux(sock, "set-option", "-pt", pane, "@formation_" + key, value)
+        return dict(id=worker, pane_id=pane, exclusive_input=True, tmux_socket=str(sock),
+                    tmux_server_pid=int(self.mux(sock, "display-message", "-p", "#{pid}")))
+
+    def register_nudge_rows(self, *rows):
+        temp = self.registry.with_suffix(".tmp")
+        temp.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        temp.replace(self.registry)
+
+    def test_nudge_mixed_registry(self):
+        live = self.nudge_target(self.owner, "%1", "live")
+        # Even the worker lock and exclusive flag match on the replacement server.
+        stale = self.nudge_target(self.owner, "%2", "stale")
+        stale["tmux_server_pid"] += 1
+        self.register_nudge_rows(stale, live)
+        nudge = (NUDGE, "--idle", "1", "--stale", "1")
+        self.assertEqual(self.outside(*nudge), "0 True")
+        self.assertFalse((self.home / "state/mail-nudge/pane-2.json").exists())
+        time.sleep(1.1)
+        self.assertEqual(self.outside(*nudge), "0 True")
+        self.assertEqual(self.writes.read_text().splitlines(), [
+            f"explicit {self.owner} {cmd}" for cmd in ("load-buffer", "paste-buffer", "send-keys", "send-keys")
+        ])
+        for pane in ("%1", "%2"):
+            self.assertEqual("FORMATION-NUDGE" in self.mux(self.owner, "capture-pane", "-pt", pane), pane == "%1")
+        print("mixed registry live nudges 1/1, stale writes 0/1")
+
+    def test_nudge_stale_parent(self):
+        child = self.nudge_target(self.owner, "%1", "child")
+        parent = self.nudge_target(self.owner, "%2", "parent")
+        parent["tmux_server_pid"] += 1
+        child.update(parent_id="parent", parent_pane="%2", exclusive_input=False)
+        for key in ("parent_id", "parent_pane"):
+            self.mux(self.owner, "set-option", "-pt", "%1", "@formation_" + key, child[key])
+        self.mux(self.owner, "set-option", "-put", "%2", "@formation_mail_pending")
+        self.register_nudge_rows(child, parent)
+        self.assertEqual(self.outside(NUDGE, "--no-attempt-alert", "1"), "0 True")
+        time.sleep(1.1)
+        self.assertEqual(self.outside(NUDGE, "--no-attempt-alert", "1"), "0 True")
+        state = json.loads((self.home / "state/mail-nudge/pane-1.json").read_text())
+        self.assertEqual(state["effect"], "parent-route-unavailable")
+        self.assertFalse(self.mail.exists() and self.mail.stat().st_size)
+        self.assertEqual(self.mux(self.owner, "show-options", "-pqvt", "%2", "@formation_mail_pending"), "")
+        print("local alert 1/1, stale parent signals 0/1")
+
+    def test_nudge_two_live_servers(self):
+        live = self.nudge_target(self.owner, "%1", "live")
+        other = self.nudge_target(self.default, "%2", "other")
+        self.nudge_target(self.owner, "%2", "other")
+        self.register_nudge_rows(live, other)
+        nudge = (NUDGE, "--idle", "1", "--stale", "1")
+        self.assertEqual(self.outside(*nudge), "8 True")
+        self.assertFalse(self.writes.stat().st_size)
+        self.inside(self.owner, "%0", *nudge)
+        self.assertFalse((self.home / "state/mail-nudge/pane-2.json").exists())
+        time.sleep(1.1)
+        self.inside(self.owner, "%0", *nudge)
+        self.assertTrue("FORMATION-NUDGE" in self.mux(self.owner, "capture-pane", "-pt", "%1"))
+        for sock in (self.owner, self.default):
+            self.assertFalse("FORMATION-NUDGE" in self.mux(sock, "capture-pane", "-pt", "%2"))
+        print("two live servers detached refusal 1/1, explicit caller delivery 1/1, foreign writes 0/2")
+
+    def test_nudge_watch_recovers(self):
+        live = self.nudge_target(self.owner, "%1", "live")
+        other = self.nudge_target(self.default, "%2", "other")
+        self.nudge_target(self.owner, "%2", "legacy")
+        legacy = dict(id="legacy", pane_id="%2", exclusive_input=True)
+        state = self.home / "state/mail-nudge"
+
+        self.register_nudge_rows(legacy)
+        with subprocess.Popen([NUDGE, "--watch", "--interval", "1", "--idle", "1", "--stale", "1"],
+                              env=dict(self.env, FORMATION_WINDOW_STATUS_AUTO="0"),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as watcher:
+            try:
+                wait_for(lambda: watcher.poll() is not None or (state / "watch.pid.json").exists())
+                time.sleep(1.1)
+                self.assertIsNone(watcher.poll())
+                self.assertFalse(self.writes.stat().st_size)
+                self.register_nudge_rows(legacy, live)
+                wait_for(lambda: (state / "pane-1.json").exists())
+                # Do not treat the last sweep's chosen socket as a caller.
+                self.register_nudge_rows(legacy, live, other)
+                time.sleep(1.2)
+                self.assertIsNone(watcher.poll())
+                self.assertFalse(self.writes.stat().st_size)
+                self.register_nudge_rows(legacy, live)
+                wait_for(lambda: self.writes.read_text().count("send-keys") == 2)
+                self.assertFalse((state / "pane-2.json").exists())
+            finally:
+                watcher.terminate()
+                errors = watcher.communicate(timeout=5)[1]
+        self.assertEqual(watcher.returncode, 0)
+        self.assertIn(b"skipping worker=legacy", errors)
+        print("watch idle and ambiguous sweeps survived 2/2, recovery 1/1, legacy writes 0/1")
+
     def test_bound(self):
         def owner_only(*expected):
             calls = self.writes.read_text().splitlines()
@@ -179,9 +277,14 @@ class ServerContext(unittest.TestCase):
         for invalid in (dict(tmux_server_pid=pid + 1), dict(tmux_socket=str(self.root / "gone")),
                         dict(tmux_socket=None)):
             register(**invalid)
+            size = self.mail.stat().st_size
+            for cmd in ((CLI, "msg"), (SEND,)):
+                self.inside(self.owner, "%0", *cmd, "worker", "fixture", code=8)
+            self.assertEqual(self.mail.stat().st_size, size)
             self.inside(self.owner, "%0", CLI, "resolve", rid, "answer", code=8)
             self.assertFalse(self.writes.stat().st_size)
             self.assertFalse(json.loads(self.events.read_text().splitlines()[-1])["closed"])
+        print("stale or invalid server refused before mail append 6/6")
         register()
         self.assertEqual(self.outside(CLI, "--operator", "resolve", rid, "answer"), "8 True")
         self.assertFalse(self.writes.stat().st_size)

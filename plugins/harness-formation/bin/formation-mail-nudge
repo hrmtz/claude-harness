@@ -40,6 +40,8 @@ ACTIVITY_TIMER = re.compile(
 )
 MAX_INTERVAL = 86400
 STOP = False
+# A server chosen by a detached sweep must never become the next sweep's caller.
+CALLER_TMUX = os.getenv("TMUX")
 
 
 def die(message: str, code: int = 64) -> "NoReturn":
@@ -112,25 +114,61 @@ def valid_target(row: dict[str, str]) -> bool:
     )
 
 
-def registry_row(registry: Path, worker: str) -> dict[str, object] | None:
-    latest = None
+def registrations(registry: Path) -> dict[str, dict[str, object]]:
+    latest = {}
     try:
-        with registry.open(encoding="utf-8") as handle:
+        with registry.open("rb") as handle:
             for line in handle:
                 try:
                     value = json.loads(line)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                if isinstance(value, dict) and value.get("id") == worker:
-                    latest = value
+                worker = value.get("id") if isinstance(value, dict) else None
+                if isinstance(worker, str) and IDENTITY_RE.fullmatch(worker):
+                    latest[worker] = value
     except FileNotFoundError:
-        return None
+        pass
     return latest
 
 
+def on_server(row: dict[str, object]) -> bool:
+    if "tmux_socket" not in row and "tmux_server_pid" not in row:
+        return bool(CALLER_TMUX)
+    socket, pid, _ = os.environ["TMUX"].rsplit(",", 2)
+    return row.get("tmux_socket") == socket and str(row.get("tmux_server_pid")) == pid
+
+
+def bind_sweep(workers: dict[str, dict[str, object]]) -> set[str] | None:
+    if CALLER_TMUX:
+        if tmux_server.try_bind(()) is None:
+            return None
+    else:
+        # Probe once per socket, even after several restarts at the same path.
+        pids = {}
+        live = set()
+        for row in workers.values():
+            socket = row.get("tmux_socket")
+            pid = str(row.get("tmux_server_pid"))
+            if not isinstance(socket, str) or not pid.isdecimal():
+                continue
+            if socket not in pids:
+                pids[socket] = tmux_server.live_pid(socket)
+            if pids[socket] == pid:
+                live.add((socket, pid))
+        if len(live) != 1:
+            return None
+        socket, pid = live.pop()
+        os.environ["TMUX"] = f"{socket},{pid},0"
+    skipped = {worker for worker, row in workers.items() if not on_server(row)}
+    for worker in sorted(skipped):
+        print(f"formation-mail-nudge: skipping worker={worker} with unverified tmux server", file=sys.stderr)
+    return skipped
+
+
 def registry_match(registry: Path, worker: str, pane: str) -> bool:
-    latest = registry_row(registry, worker)
-    return bool(latest and latest.get("pane_id") == pane and latest.get("exclusive_input") is True)
+    latest = registrations(registry).get(worker)
+    return bool(latest and on_server(latest) and latest.get("pane_id") == pane
+                and latest.get("exclusive_input") is True)
 
 
 def snapshot(pane: str) -> tuple[str, str] | None:
@@ -293,8 +331,9 @@ def parent_route(row: dict[str, str], registry: Path) -> tuple[str, str] | None:
         or current["parent_pane"] != row["parent_pane"]
     ):
         return None
-    latest = registry_row(registry, row["worker"])
-    if not latest:
+    workers = registrations(registry)
+    latest = workers.get(row["worker"])
+    if not latest or not on_server(latest):
         return None
     parent_id = latest.get("parent_id")
     parent_pane = latest.get("parent_pane")
@@ -305,6 +344,7 @@ def parent_route(row: dict[str, str], registry: Path) -> tuple[str, str] | None:
         or not PANE_RE.fullmatch(parent_pane)
         or row["parent_id"] != parent_id
         or row["parent_pane"] != parent_pane
+        or (parent_id in workers and not on_server(workers[parent_id]))
     ):
         return None
     return parent_id, parent_pane
@@ -476,6 +516,14 @@ def escalate_without_attempt(
 
 
 def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry: Path) -> None:
+    workers = registrations(registry)
+    skipped = bind_sweep(workers)
+    if skipped is None:
+        if args.watch:
+            return
+        die("REFUSED (exit 8): no unique live tmux server for this sweep", 8)
+    if args.watch:
+        ensure_window_status(script_dir)
     now = int(time.time())
     rows = pane_rows()
     live_panes = {row["pane"] for row in rows if PANE_RE.fullmatch(row["pane"])}
@@ -487,6 +535,8 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
                 path.unlink(missing_ok=True)
 
     for row in rows:
+        if row["worker"] in skipped:
+            continue
         if PANE_RE.fullmatch(row["pane"]) and not row["seq"].isdigit():
             path = state_path(state_dir, row["pane"])
             cleared = load_state(path, row)
@@ -589,7 +639,7 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
                 atomic_json(path, state)
         age = max(0, now - int(state["first_seen_at"]))
         idle = max(0, now - int(state["snapshot_since"]))
-        latest = registry_row(registry, row["worker"])
+        latest = workers.get(row["worker"])
         reason = no_attempt_reason(row, latest, age, args.stale, idle, args.idle)
         if age >= args.no_attempt_alert and reason:
             route = parent_route(row, registry)
@@ -740,8 +790,6 @@ def watch(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
     signal.signal(signal.SIGINT, stop)
     try:
         while not STOP:
-            tmux_server.bind(tmux_server.registrations(registry))
-            ensure_window_status(script_dir)
             sweep(args, script_dir, state_dir, registry)
             deadline = time.monotonic() + args.interval
             while not STOP and time.monotonic() < deadline:
@@ -787,8 +835,6 @@ def main() -> None:
     formation_home = Path(os.getenv("FORMATION_HOME", Path.home() / ".formation"))
     state_dir = formation_home / "state" / "mail-nudge"
     registry = formation_home / "formation" / "registry.jsonl"
-    if not args.watch:
-        tmux_server.bind(tmux_server.registrations(registry))
     if args.dry_run:
         sweep(args, script_dir, state_dir, registry)
         return
