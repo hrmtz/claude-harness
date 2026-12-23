@@ -325,6 +325,40 @@ class Comparator(unittest.TestCase):
             with self.assertRaises(Invalid):
                 validate(spec, (*proof[:3], sha(b"changed")), [])
 
+    def replay_responses(self, calls, stats, responses):
+        box = mock.MagicMock()
+        proc = box.worker.return_value.__enter__.return_value
+        proc.wait.return_value, proc.stdout.read.return_value = 0, b""
+        responses.append(dict(completed=len(calls), tmp_deleted=True))
+        with mock.patch("replay.exchange", side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
+            return replay(box, calls, stats)
+
+    def assert_dropped_difference(self, old, notice):
+        # Keep a matching call first so a silent drop would leave a passing run.
+        calls = [CALL, ("codex", "call_stale", *CALL[2:])]
+        stats = {c: dict(found=0, replayed=0, excluded=dict.fromkeys(EXCLUSIONS, 0)) for c in CLIS}
+        stats["claude"].update(found=1, replayed=1)
+        stats["codex"].update(found=1, replayed=1, blocked_recovered=0, blocked_replay_ids=[],
+                              blocked_pending={"call_stale": (notice, None)})
+        first, stale = [expectation(n, call, *request(call)) for n, call in enumerate(calls)]
+        planted = dict.fromkeys(("stdout", "stderr", "exit"), list(first[0]))
+        responses = [dict(rules=["Rule"], controls=dict(planted=planted, dropped="rejected",
+                                                        duplicated="rejected")),
+                     compare(*first, OK, OK, [], FILES, {}, False),
+                     compare(*stale, old, OK, [], FILES, {}, False)]
+        with self.assertRaisesRegex(Invalid, "^dropped-candidate-difference$"):
+            self.replay_responses(calls, stats, responses)
+        self.assertEqual(stats["codex"]["excluded"]["blocked-unresolved"], 1)
+        self.assertEqual(stats["codex"]["replayed"], 0)
+
+    def test_dropped_timeout_against_allow_fails(self):
+        self.assert_dropped_difference((2, b"", b"guard run timed out or its watchdog could not start"), None)
+
+    def test_dropped_deny_with_other_reason_against_allow_fails(self):
+        denial = encode({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                         "permissionDecision": "deny", "permissionDecisionReason": "reason"}})
+        self.assert_dropped_difference((0, denial, b""), sha(b"other"))
+
     def test_excluded_first_candidate_rebinds_controls(self):
         calls = [("codex", uid, *CALL[2:]) for uid in ("call_stale", "call_kept")]
         stats = {c: dict(found=0, replayed=0, excluded=dict.fromkeys(EXCLUSIONS, 0)) for c in CLIS}
@@ -338,12 +372,7 @@ class Comparator(unittest.TestCase):
             responses.extend([dict(rules=["Rule"], controls=dict(planted=planted, dropped="rejected",
                                                                  duplicated="rejected")),
                               compare(*spec, answer, answer, [], FILES, {}, False)])
-        responses.append(dict(completed=2, tmp_deleted=True))
-        box = mock.MagicMock()
-        proc = box.worker.return_value.__enter__.return_value
-        proc.wait.return_value, proc.stdout.read.return_value = 0, b""
-        with mock.patch("replay.exchange", side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
-            rows, result = replay(box, calls, stats)
+        rows, result = self.replay_responses(calls, stats, responses)
         self.assertEqual([r["tool_use_id"] for r in rows], ["call_kept"])
         self.assertEqual(result["controls"]["planted"], planted)
         self.assertEqual(stats["codex"]["excluded"]["blocked-unresolved"], 1)

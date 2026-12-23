@@ -88,6 +88,7 @@ def replay(box, calls, stats):
             if cli == "codex" and row["tool_use_id"] in pending:
                 candidate = pending.pop(row["tool_use_id"])
                 if not confirm_block(stats[cli], row, candidate, proof[3]):
+                    require(row["match"] == "equal", "dropped-candidate-difference")
                     continue
                 count(blocked, collections.Counter(), cli, row["new"]["decision"], (), match)
             expected.append(spec[0])
