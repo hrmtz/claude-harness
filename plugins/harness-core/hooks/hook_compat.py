@@ -5,11 +5,43 @@ import json
 import os
 
 
+CHASSIS = ("claude", "codex", "kimi", "grok")  # scripts/lib/chassis_stamp.py
+
+
+def host(payload: object) -> str:
+    """The CLI that runs this hook: claude, codex, kimi, grok or agy (#693).
+
+    An explicit HARNESS_CHASSIS stamp decides first. Then the payload: Kimi's
+    client_type, Codex's turn_id (both measured), agy's toolCall or
+    hookEventName+conversationId, Grok's runner variables, the snake_case shape
+    that Claude Code and Codex share (where the PLUGIN_ROOT that only a plugin host
+    sets means Codex; the dispatcher never invents it), then Grok's camelCase fields.
+    ANTIGRAVITY_CONVERSATION_ID is inherited by every shell an agy session starts,
+    so it counts only for a payload that matches no CLI at all.
+    """
+    chassis = os.environ.get("HARNESS_CHASSIS", "")
+    if chassis in CHASSIS:
+        return chassis
+    if isinstance(payload, dict):
+        if payload.get("client_type") == "kimi_code_cli":
+            return "kimi"
+        if "turn_id" in payload:
+            return "codex"
+        if "toolCall" in payload or ("hookEventName" in payload and "conversationId" in payload):
+            return "agy"
+        if os.environ.get("GROK_SESSION_ID") or os.environ.get("GROK_HOOK_EVENT"):
+            return "grok"  # set on every Grok hook process (lib.sh)
+        if "hook_event_name" in payload:
+            return "codex" if os.environ.get("PLUGIN_ROOT") else "claude"
+        if "toolName" in payload or "toolInput" in payload:
+            return "grok"
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
+    return "codex" if os.environ.get("PLUGIN_ROOT") else "claude"
+
+
 def is_agy(payload: object) -> bool:
-    return bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID")) or (
-        isinstance(payload, dict)
-        and ("toolCall" in payload or ("hookEventName" in payload and "conversationId" in payload))
-    )
+    return host(payload) == "agy"
 
 
 def normalize(payload: dict) -> dict:
@@ -51,47 +83,24 @@ CODEX_ASK = NO_ASK.format(host="Codex")
 
 
 def is_codex(payload: object) -> bool:
-    """An explicit chassis, else the PLUGIN_ROOT that only the Codex plugin host sets
-    (the dispatcher passes it through and never invents it). agy sets PLUGIN_ROOT too.
-    ANTIGRAVITY_CONVERSATION_ID can be inherited by a Codex session started from an
-    agy shell, so with it set only a Codex-shaped payload (turn_id, measured on
-    0.179.0) counts as Codex; any other payload keeps agy's output form."""
-    chassis = os.environ.get("HARNESS_CHASSIS", "")
-    if chassis:
-        return chassis == "codex"
-    if not os.environ.get("PLUGIN_ROOT"):
-        return False
-    if isinstance(payload, dict) and (
-            "toolCall" in payload or ("hookEventName" in payload and "conversationId" in payload)):
-        return False  # agy's payload
-    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
-        return isinstance(payload, dict) and "turn_id" in payload
-    return True
+    return host(payload) == "codex"
+
+
+# Measured: Codex 0.179.0 (exec and TUI), Kimi 2.10.2 and agy 1.6.2 run the tool on
+# "ask"; Claude Code prompts; Grok refuses the call.
+ASK_RUNS_TOOL = {"codex": "Codex", "kimi": "Kimi", "agy": "Antigravity"}
 
 
 def ask_runs_tool(payload: object) -> str | None:
-    """The host that runs the tool on "ask" (#693), or None where "ask" prompts.
-
-    Measured: Codex 0.179.0 (exec and TUI), Kimi 2.10.2 and agy 1.6.2. Claude Code
-    prompts; Grok refuses the call. Kimi is known by its stamped chassis, else by the
-    client_type its PreToolUse payload carries (Kimi 2.10.2)."""
-    if is_codex(payload):
-        return "Codex"
-    if is_agy(payload):
-        return "Antigravity"
-    chassis = os.environ.get("HARNESS_CHASSIS", "")
-    if chassis == "kimi" or (not chassis and isinstance(payload, dict)
-                             and payload.get("client_type") == "kimi_code_cli"):
-        return "Kimi"
-    return None
+    """The name of the host that runs the tool on "ask" (#693), or None."""
+    return ASK_RUNS_TOOL.get(host(payload))
 
 
 def permission(payload: object, decision: str, reason: str) -> str:
-    codex = is_codex(payload)
-    host = ask_runs_tool(payload) if decision == "ask" else None
-    if host:
-        decision, reason = "deny", reason + NO_ASK.format(host=host)
-    if is_agy(payload) and not codex:
+    cli = host(payload)
+    if decision == "ask" and cli in ASK_RUNS_TOOL:
+        decision, reason = "deny", reason + NO_ASK.format(host=ASK_RUNS_TOOL[cli])
+    if cli in ("agy", "grok"):  # both read a top-level decision (lib.sh emit_deny)
         return json.dumps({"decision": decision, "reason": reason}, ensure_ascii=False, separators=(",", ":"))
     return json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,

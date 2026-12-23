@@ -186,17 +186,24 @@ scanning `~/.claude/projects/` when running inside Codex.
 4/4 (approval policy `never` and `on-request`), the interactive TUI 4/4 (it shows
 "Hook failed: PreToolUse hook returned unsupported permissionDecision:ask"); no
 approval prompt appears. Until a Codex release honours `ask`, an `ask` gives no
-protection on Codex. Python guards answer through `hook_compat.permission`,
-which turns `ask` into `deny` on Codex (`HARNESS_CHASSIS=codex`, or the
-`PLUGIN_ROOT` that the Codex plugin host sets) and adds how to proceed: the
-parent agent or the owner runs the call. Kimi 2.10.2 and agy 1.6.2 also run the
-tool on `ask`, so they get the same `deny`. Kimi is recognized by the
-`HARNESS_CHASSIS=kimi` that `install-kimi-hooks.sh` stamps on each hook command,
-else by `client_type: "kimi_code_cli"` in its PreToolUse payload (Kimi 2.10.2).
-Claude Code keeps `ask`; Grok refuses an `ask` by itself and keeps it. The
-standard Kimi and Grok hook sets (`plugins/cross_cli_hooks.json`) do not
-register the fabricated-user-turn guard, so there the conversion matters only
-for a guard that answers `ask` and is registered for them.
+protection on Codex. Kimi 2.10.2 and agy 1.6.2 also run the tool on `ask`;
+Claude Code prompts and Grok refuses the call. Python guards answer through
+`hook_compat.permission`, which turns `ask` into `deny` on Codex, Kimi and agy and
+adds how to proceed: the parent agent or the owner runs the call. The output form
+follows the same host (top-level `decision` for agy and Grok, `hookSpecificOutput`
+otherwise). `hook_compat.host` decides the host in this order:
+
+1. an explicit `HARNESS_CHASSIS` stamp (`install-kimi-hooks.sh`, `install-grok-hooks.sh`);
+2. the payload: Kimi's `client_type: "kimi_code_cli"`, Codex's `turn_id`, agy's
+   `toolCall` (or `hookEventName` with `conversationId`), Grok's runner variables,
+   the snake_case shape that Claude Code and Codex share (with `PLUGIN_ROOT`, which
+   only a plugin host sets: Codex), then Grok's camelCase fields;
+3. only for a payload that matches no CLI: `ANTIGRAVITY_CONVERSATION_ID`, which
+   every shell started by an agy session inherits, then `PLUGIN_ROOT`.
+
+The standard Kimi and Grok hook sets (`plugins/cross_cli_hooks.json`) do not
+register the fabricated-user-turn guard, so there the conversion matters only for
+a guard that answers `ask` and is registered for them.
 A guard that prints its own `ask` JSON must do the same. Probes:
 `experiments/codex-ask-693/`.
 

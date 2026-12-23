@@ -177,7 +177,7 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
         result = run_hook(data, tmp_path, host=host)
         assert result.returncode == 0 and not result.stderr, host
         output = json.loads(result.stdout)
-        if shape == "agy":
+        if shape == "agy" or host.get("HARNESS_CHASSIS") == "grok":  # top-level form
             decision, reason = output["decision"], output["reason"]
         else:
             decision = output["hookSpecificOutput"]["permissionDecision"]
@@ -188,6 +188,56 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
         assert named is None or f"{named} cannot ask for approval" in reason, host
     assert read_state(tmp_path)["status"] == "active"  # a deny never acknowledges
     print(f"hosts {len(hosts)}/{len(hosts)} quarantined, {len(hosts)}/{len(hosts)} clean")
+
+
+def test_permission_follows_the_host(monkeypatch):
+    # Each CLI's own payload, with and without its chassis stamp, and with and without
+    # the ANTIGRAVITY_CONVERSATION_ID that every shell an agy session starts inherits.
+    spec = importlib.util.spec_from_file_location("hook_compat_hosts", ROOT / "hooks" / "hook_compat.py")
+    compat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(compat)
+    claude = {"hook_event_name": "PreToolUse", "session_id": SESSION, "tool_name": "Bash",
+              "tool_input": {"command": "true"}, "tool_use_id": "t", "cwd": "/", "permission_mode": "default"}
+    clis = {  # payload, host variables, stamp, (ask becomes, output form)
+        "claude": (claude, {}, "claude", ("ask", "hook")),
+        "codex": (dict(claude, turn_id="turn"), {"PLUGIN_ROOT": "/p"}, "codex", ("deny", "hook")),
+        # A Codex hook from config.toml rather than a plugin: no PLUGIN_ROOT.
+        "codex-config": (dict(claude, turn_id="turn"), {}, "codex", ("deny", "hook")),
+        "kimi": (dict(claude, client_type="kimi_code_cli", tool_call_id="call"), {}, "kimi", ("deny", "hook")),
+        "grok": ({"toolName": "run_terminal_command", "toolInput": {"command": "true"}},
+                 {"GROK_SESSION_ID": "g"}, "grok", ("ask", "top")),
+        "agy": ({"hookEventName": "PreToolUse", "conversationId": "c",
+                 "toolCall": {"id": "t", "name": "run_command", "args": {"CommandLine": "true"}}},
+                {"PLUGIN_ROOT": "/p"}, None, ("deny", "top")),
+    }
+    checked = 0
+    for cli, (data, env, stamp, (ask_becomes, form)) in clis.items():
+        for inherited in (False, True):
+            for stamped in (False, True) if stamp else (False,):
+                for name in ("HARNESS_CHASSIS", "PLUGIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID",
+                             "GROK_SESSION_ID", "GROK_HOOK_EVENT"):
+                    monkeypatch.delenv(name, raising=False)
+                for name, value in env.items():
+                    monkeypatch.setenv(name, value)
+                if inherited:
+                    monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "inherited")
+                if stamped:
+                    monkeypatch.setenv("HARNESS_CHASSIS", stamp)
+                case = (cli, inherited, stamped)
+                assert compat.host(data) == cli.split("-")[0], case
+                for asked, want in (("ask", ask_becomes), ("deny", "deny")):
+                    out = json.loads(compat.permission(data, asked, "why"))
+                    if form == "top":
+                        assert set(out) == {"decision", "reason"}, case
+                        decision, reason = out["decision"], out["reason"]
+                    else:
+                        decision = out["hookSpecificOutput"]["permissionDecision"]
+                        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+                    assert decision == want, (case, asked)
+                    assert ("cannot ask for approval" in reason) == (asked == "ask" and want == "deny"), case
+                checked += 1
+    assert checked == 22
+    print(f"host matrix {checked}/22")
 
 
 def test_parallel_pending_and_stop_post_race(monkeypatch, tmp_path):
