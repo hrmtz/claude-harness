@@ -219,7 +219,8 @@ done
 
 if [ "$LEAK_DETECTED" -eq 1 ]; then
     SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null)
-    TOOL_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.tool_use_id // .toolUseId // .tool_call_id // .toolCallId // empty | strings' 2>/dev/null)
+    TOOL_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '
+        first((.tool_use_id, .toolUseId, .tool_call_id, .toolCallId) | strings | select(length > 0))' 2>/dev/null)
     FOLLOWUP="$(dirname "$0")/credential_leak_followup.sh"
     export LEAK_SOURCE="value_scrub" LEAK_TRANSCRIPT="$JSONL" LEAK_SESSION_ID="$SESSION_ID"
     LEAK_DETAIL="$(printf '%b' "$LEAK_SUMMARY" | tr '\n' ' ' | sed 's/  */ /g')"

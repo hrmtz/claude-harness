@@ -70,7 +70,8 @@ def regular_file(path, write=False):
         fd = os.open(path, flags, dir_fd=parent)
         stream = stack.enter_context(os.fdopen(fd, "r+b" if write else "rb"))
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or (parent is not None and info.st_nlink != 1)):
             raise ValueError("expected a private regular file")
         yield stream
 

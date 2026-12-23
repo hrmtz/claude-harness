@@ -324,9 +324,26 @@ class DeferredScrubTest(unittest.TestCase):
     def test_tool_use_id_in_both_payload_and_row(self):
         for name in BOTH:
             with self.subTest(name=name):
-                self.path.write_text(rows()[1].replace("tool_use_id", "toolUseId"))
-                self.assertIn("sanitized", self.hook(name, tool_use_id=None, toolUseId=CALL))
+                self.forget_incidents()
+                use, result = rows()
+                self.path.write_text(use)
+                reply = self.hook(name, tool_use_id="", toolUseId=CALL)
+                with self.path.open("a") as out:
+                    out.write(result.replace("tool_use_id", "toolUseId"))
+                self.assertIn("background pass", reply)
+                self.assertIn("transcript_sanitized=yes", self.incidents())
                 self.assertNotIn(VALUE, self.path.read_text())
+
+    def test_hard_linked_transcript_keeps_both_names_scrubbed(self):
+        self.path.touch()
+        backup = self.home / "linked.jsonl"
+        os.link(self.path, backup)
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.path.write_text("".join(rows()))
+                self.assertIn("sanitized", self.hook(name))
+                self.assertTrue(self.path.samefile(backup))
+                self.assertNotIn(VALUE, backup.read_text())
 
     def saved_result(self, target, preview="preview", call=CALL):
         return {"type": "tool_result", "tool_use_id": call, "content": (
@@ -421,10 +438,12 @@ class DeferredScrubTest(unittest.TestCase):
         for ancestor in (directory, directory.parent):
             ancestor.rename(ancestor.with_name("old"))
             ancestor.symlink_to(other.parent if ancestor == directory else other.parent.parent)
-            self.path.write_text(json.dumps(self.saved_result(directory / other.name, TEXT)) + "\n")
-            self.assertNotIn("sanitized", self.hook(BOTH[0], session_id="sess"))
-            self.assertNotIn(VALUE, self.path.read_text())
-            self.assertEqual(other.read_text(), TEXT)
+            for name in BOTH:
+                with self.subTest(name=name, ancestor=ancestor.name):
+                    self.path.write_text(json.dumps(self.saved_result(directory / other.name, TEXT)) + "\n")
+                    self.assertNotIn("sanitized", self.hook(name, session_id="sess"))
+                    self.assertNotIn(VALUE, self.path.read_text())
+                    self.assertEqual(other.read_text(), TEXT)
 
     def test_only_the_result_row_can_confirm(self):
         notes = ("the value is stored elsewhere", "an older <REDACTED> value",
