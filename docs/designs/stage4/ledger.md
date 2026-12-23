@@ -34,7 +34,7 @@ non-ASCII character.
 | `plugins/harness-kimi/AGENTS.md.template` | Kimi projects it is installed into | 10,582 → 10,563 | 3,120 → 3,134 | 148 → 145 |
 
 The four moved formation sections are read only when the skill names them:
-`cli.md` 291 lines, `remote.md` 358, `recovery.md` 372, `patterns.md` 169.
+`cli.md` 293 lines at `112c5e9` (291 at `9feb1f7`), `remote.md` 358, `recovery.md` 372, `patterns.md` 169.
 
 SHA-256:
 
@@ -94,9 +94,9 @@ The recorded content is one byte shorter than each file (no trailing newline);
 | Check | Exit | Notes |
 |---|---|---|
 | `magi_protocol.py sha` / `manifest` | 0 / 0 | Protocol sha `7fef6d84…` is identical at `091b1db^` and at this branch's base: the magi skill bodies did not change. (Called without a subcommand the script prints usage and exits 64.) |
-| `check_agents_md_drift.py` | 1 with default roots; repo in sync | This repo's `AGENTS.md` is section-identical to the template. The exit 1 comes from another repository's installed copy (`hippocampus-mcp/AGENTS.md`, last changed 2026-07-29): template sections it lacks (preamble, §7, §8, §9), i.e. distribution lag, not local edits. Reinstalling the template there makes the default run exit 0; that is a change in another repository, outside this PR. |
+| `check_agents_md_drift.py` | 1 with default roots; repo in sync | This repo's `AGENTS.md` is section-identical to the template (exit 1 at `091b1db^` on §7, exit 0 now when only this repo is checked). The default-run exit 1 comes from another repository's installed copy (`hippocampus-mcp/AGENTS.md`, last changed 2026-07-29): 4 entries, all `DIVERGED` (the heading exists, the body is older) — preamble, §7, §8, §9. That copy matches an older template exactly, so it is distribution lag, not local edits (#572). Reinstalling the template there makes the default run exit 0; that is a change in another repository, outside this PR. |
 | `tests/test_docs_match_dispatch.py` | 0 | 27 dispatched verbs documented, 14 spawn options. |
-| `tests/test_remote_spawn.sh` | 0 on Linux; 1 on macOS | Linux: Ubuntu 24.04 container (colima on yoichi), all sections PASS, including the `spawn --host` grep (line 699). macOS: the fixture calls `getent` (`remote_fixture.sh:204`), which macOS lacks; it fails the same way at `091b1db^`, so it predates this stage. |
+| `tests/test_remote_spawn.sh` | 0 on Linux; 1 on macOS | Linux: Ubuntu 24.04 aarch64 container (colima on yoichi): exit 0, every section that runs on that architecture PASS (section 2 is x86_64-only, `test_remote_spawn.sh:157`), including the `spawn --host` grep (line 701 at `112c5e9`; 699 at `091b1db^`). The SSH side is the test's local stand-in. macOS: the fixture calls `getent` (`remote_fixture.sh:204`), which macOS lacks; it fails the same way at `091b1db^`, so it predates this stage (#571). |
 
 ## 4. Removed-sentence ledger: global `CLAUDE.md`, A → live
 
@@ -105,46 +105,56 @@ each; the round ledgers are in the private backup. Codex's main finding in
 round 1 set the rule used here: **memory files are per host**, so a memory
 pointer does not by itself carry a rule into a session. Every rule therefore
 stays inline in the live file; what was removed is history, evidence, rationale
-and duplicates. "Carrier" names where the removed text still lives:
-a hook (file:line in this repo, checked at the base of this branch), a skill
-file, or a memory slug (memory files are on the owner's main host and were not
-opened from yoichi). "Dropped" means nothing carries it, with the reason.
+and duplicates.
+
+The table keeps two kinds of carrier apart:
+
+- **Verified carrier**: a file read for this ledger, cited as file:line. Paths
+  are in this repo at `112c5e9` unless they name `hippocampus-mcp` (checked at
+  its `ac154d4`).
+- **Unverified pointer**: a memory slug named beside the rule in the live file.
+  None was checked. On yoichi, `~/.claude/projects/*/memory/<slug>.md` was
+  looked up in all 6 memory directories for all 29 slugs named below: 0 found.
+  The files are expected on the owner's main host, which this worker does not
+  access. A row whose only carrier is such a pointer rests on its reason
+  ("dropped: evidence / rationale") and on the rule being kept inline, not on
+  the pointer.
 
 Rewording from Japanese into terse English, and merging sub-headings into
 bullets, is not listed as removal when every rule survives.
 
-| # | A section | Removed (generalized) | Carrier / reason |
-|---|---|---|---|
-| 1 | Corpus-size correction | Clause on how the 10M figure was reached | Dropped: history. Figure, date, measured value and the banned numbers are kept. |
-| 2 | Security context | Sub-headings (environment / in scope / out of scope / operating instructions) | Merged into bullets; every range, box, use, in/out-of-scope item and the "ask target and authorization first" rule kept. |
-| 3 | Self-owned hardware | Legal-analogy sentence wording | Shortened to one analogy; the decision test and the work-log pointer (memory `project_anagram_plugin_devmode_blocker`) kept. |
-| 4 | Sanada core | Long motive passage: trapping analogy, one of the two owner quotes verbatim, the "triangle" summary, the explanation of why "do not report" means "do not give away the punchline" | Compressed to one sentence that keeps every behaviour: enjoy it, cover everything without triage, 999 misses are normal, do not report or boast. Full text: memory `feedback_sanada_backup_absolute`, `feedback_sanada_backup_persistent`, `user_constraint_bounded_play_is_the_fun`. |
-| 5 | Sanada objective trigger | — | Kept, now citing the hook scope `plugins/harness-core/hooks/sanada_autobackup.sh:19-20`. |
-| 6 | Bleeding-tolerant ops, rule 1 | "Take a Sanada backup before a bold change" with the backup location repeated | Duplicate: points to the Sanada section (the plan: state Sanada once). |
-| 7 | Bleeding-tolerant ops | Persona descriptions ("resolve, no retreat" / "fix at once" / "else restore") kept as names only; rule 4's "success saves a life, no trigger is proof of peace" | Dropped: flavour. Memory `feedback_early_detect_bleeding`, `feedback_persona_stack`. The actions stay. |
-| 8 | Bleeding-tolerant ops, rule 2 | — | Kept; early-check hook cited as warn-only `plugins/harness-core/hooks/check_early_check_timer.sh:8`. |
-| 9 | Discord | Server identifier and name, consolidation date, which secret file holds the token, the compat shim and its caller count, the autonomous fallback when a channel is missing, required bot permissions, rollback path of the old webhook, optional roadmap line | `~/.claude/skills/discord-notify/SKILL.md:17-81` (cited in the live file). Recommended triggers, format and deployed hosts kept. |
-| 10 | Temporal hallucination | Incident history ("corrections consumed"), "structural rail" wording | Hook `plugins/harness-core/hooks/temporal_anchor.sh` (injection starts at line 13); memory `feedback_temporal_claims_require_grounding`. Rule kept. |
-| 11 | Path discipline | Measured counts per pattern and their source analysis; list of example sibling repos; Edit-failure and `cd`-share counts | Dropped: evidence only. All three patterns and both habits (re-read before Edit; absolute paths / `git -C`) kept. |
-| 12 | Working hours | Description of how the owner connects and from where; "reply ETA" label | Shortened; every scheduling rule kept. |
-| 13 | Topology | Table columns merged (four → three); the "since the other host retired" clause on the production row; "old docs use the former name" condensed to the alias in parentheses; the "do not confuse" emphasis condensed to "Not <host>" | Dropped: redundant with the row text. One row per host; every address, port, role, date, restore pointer and the GPU-lock steps (including "record stopped services in the lock") kept. Detail pointers kept: memory `project_zetith_clinic_backend_on_caolila`, the main project's host-access runbook. |
-| 14 | Topology rules | Reasons in parentheses ("no round-trip needed", "bandwidth + no persistence", "currently a single host") | Dropped: rationale. Memory `feedback_server_topology`, `feedback_zetithnas_mars_ip_aliasing`, `feedback_r2_not_for_transport`. Rules kept. |
-| 15 | Formation observer | "Reason: the log is permanent, one leak is visible forever"; "exit 3" | Mailbox refusal is structural: `plugins/harness-formation/lib/mailbox.sh:64-80` (a shape check only, as the live file says). |
-| 16 | SOPS | "Positive rule" label, the 2026-07-27 five-denials incident, the cause clause of the nested-value error | Hook `plugins/harness-core/hooks/bash_command_guard.sh:1360` (`sops -d` deny) and `:999-1012` (non-flat `exec-env` refusal); memory `feedback_credential_leak_5_incidents`. Every rule and trap kept; "read this section at the start of every session" kept. |
-| 17 | AgentShield (2 places) | The design paragraph and the Provision bullet both claimed a five-host nightly scan with Discord + P3 issue escalation | **Corrected, not carried.** #291 Phase 0: no nightly scan exists (one manual run, 2026-04-29, no cron, no source). Stated once; design facts (scan targets, own-yaml option, CRITICAL → Discord + P3, never `--fix`) kept with the status. Memory `feedback_agentshield_independent_scan` repeats the stale claim and is marked stale in the live file. |
-| 18 | Branch policy | The 2026-05-11 direct-push incident | Dropped: evidence. Hook `plugins/harness-core/hooks/branch_policy_guard.sh:47-70`; the three enforcement layers, the dev → ff-merge → back-to-dev route and the invariant kept. |
-| 19 | Semver | — | Kept in full (tiers, version shapes, cadence, trigger timing, tag + release). |
-| 20 | Issues | "Do not hold it in your head" wording | Kept as "not in your head". Memory `feedback_aggressive_issue_capture`. |
-| 21 | Two-person cell | The three measured incidents behind the rule | Dropped: evidence. Memory `feedback-code-needs-two-man-cell`. All scale tiers, "the cell covers everything below magi" and the lead's cross-family layer kept. |
-| 22 | 3-step before building | The 2026-09-05 incident list; "write-speed bias" gloss; "this bullet is itself a scope extension" note | Dropped: evidence and self-reference. Memory `feedback_script_saves_tokens`, `feedback_impulse_suppression_R5_R6_R7`, `feedback-check-perceived-channel-first`. Trigger, grind scope (incl. "does the rule already exist"), the step-1 auto-write ban and the requirements-first sentence kept. |
-| 23 | Lead broadcast | "Silence is indistinguishable from death" rationale | Dropped: rationale. Memory `feedback_lead_status_broadcast_required`. |
-| 24 | Magi preflight | "Front-load post-hoc optimization" rationale | Dropped: rationale. Memory `feedback_magi_preflight_for_major_updates`. All triggers and the skip list kept. |
-| 25 | Ghost dub | "Wall 1 / Wall 1c" labels, the 2026-07-27 example (30 files, none inserted) | Dropped: evidence. Rule restated to match the code: hippocampus-mcp `scripts/dub_agent_memories.py:223,247-279`, `scripts/_ghost_common.py:57-60`. |
-| 26 | Frontmatter quoting | Per-character failure explanation | Shortened to "YAML can truncate title/slug or cause dub parse_error"; incident cite hippocampus-mcp `docs/designs/COORDINATOR_HANDOUT_LAYER.md:466-467`. |
-| 27 | Design | Example list in the self-test ("opclass listing"); "glance load = decision velocity"; "reversibility made physical"; "AI-era vibe-shipping trap" | Dropped: rationale. Memory slugs kept beside each rule. |
-| 28 | Bash | "Confirmed systematic after three occurrences" | Dropped: evidence. Memory `feedback_orchestrator_wait_hang_pattern`. |
-| 29 | User identity | "Latent defensive expertise", "why one-person operation works" | Dropped: rationale. Memory `user_purple_team_concurrent_threat_modeling`, `user_ctf_security_intuition_transfer`. The preference itself kept. |
-| 30 | Section separators | `---` lines, blank lines after headings, padding in the code block | Formatting only. |
+| # | A section | Removed (generalized) | Verified carrier | Unverified pointer | Reason / what is kept |
+|---|---|---|---|---|---|
+| 1 | Corpus-size correction | Clause on how the 10M figure was reached | — | — | Dropped: history. Figure, date, measured value and the banned numbers kept. |
+| 2 | Security context | Sub-headings (environment / in scope / out of scope / operating instructions) | — | — | Merged into bullets; every range, box, use, in/out-of-scope item and the "ask target and authorization first" rule kept. |
+| 3 | Self-owned hardware | Legal-analogy sentence wording | — | `project_anagram_plugin_devmode_blocker` | Shortened to one analogy; the decision test kept. |
+| 4 | Sanada core | Long motive passage: trapping analogy, one of the two owner quotes verbatim, the "triangle" summary, why "do not report" means "do not give away the punchline" | — | `feedback_sanada_backup_absolute`, `feedback_sanada_backup_persistent`, `user_constraint_bounded_play_is_the_fun` | Dropped: rationale. One sentence keeps every behaviour: enjoy it, cover everything without triage, 999 misses are normal, do not report or boast. |
+| 5 | Sanada objective trigger | — | `plugins/harness-core/hooks/sanada_autobackup.sh:19-20` (scope) | — | Kept. The hook covers destructive file commands only; the live file keeps the cases it cannot see. |
+| 6 | Bleeding-tolerant ops, rule 1 | "Take a Sanada backup before a bold change" with the backup location repeated | — | — | Duplicate: points to the Sanada section (the plan: state Sanada once). |
+| 7 | Bleeding-tolerant ops | Persona glosses beyond their names; rule 4's "success saves a life, no trigger is proof of peace" | — | `feedback_early_detect_bleeding`, `feedback_persona_stack` | Dropped: flavour. The actions stay. |
+| 8 | Bleeding-tolerant ops, rule 2 | — | `plugins/harness-core/hooks/check_early_check_timer.sh:8` (warn-only) | — | Kept. |
+| 9 | Discord | Server identifier and name, consolidation date, which secret file holds the token, the compat shim and its caller count, the autonomous fallback when a channel is missing, required bot permissions, rollback path of the old webhook, optional roadmap line | `plugins/harness-core/skills/discord-notify/SKILL.md:17-81` (byte-identical to the installed copy the live file cites) | — | Moved. Recommended triggers, format and deployed hosts kept. |
+| 10 | Temporal hallucination | Incident history ("corrections consumed"), "structural rail" wording | `plugins/harness-core/hooks/temporal_anchor.sh:13` (date), `:72-92` (text and injection) | `feedback_temporal_claims_require_grounding` | Dropped: history. Rule kept. |
+| 11 | Path discipline | Measured counts per pattern and their source analysis; list of example sibling repos; Edit-failure and `cd`-share counts | — | — | Dropped: evidence. All three patterns and both habits (re-read before Edit; absolute paths / `git -C`) kept. |
+| 12 | Working hours | Description of how the owner connects and from where; "reply ETA" label | — | — | Shortened; every scheduling rule kept. |
+| 13 | Topology | Table columns merged (four → three); the "since the other host retired" clause on the production row; "old docs use the former name" condensed to the alias in parentheses; the "do not confuse" emphasis condensed to "Not [other host]" | — | `project_zetith_clinic_backend_on_caolila`; the main project's host-access runbook (not opened) | Dropped: redundant with the row text. One row per host; every address, port, role, date, restore pointer and the GPU-lock steps (including "record stopped services in the lock") kept. Checked against the private before/after copies only. |
+| 14 | Topology rules | Reasons in parentheses ("no round-trip needed", "bandwidth + no persistence", "currently a single host") | — | `feedback_server_topology`, `feedback_zetithnas_mars_ip_aliasing`, `feedback_r2_not_for_transport` | Dropped: rationale. Rules kept (see the R2 open item). |
+| 15 | Formation observer | "Reason: the log is permanent, one leak is visible forever"; "exit 3" | `plugins/harness-formation/lib/mailbox.sh:76-85` (shape check, refusal, return 3) | — | Dropped: rationale. A shape check only, as the live file says. |
+| 16 | SOPS | "Positive rule" label, the 2026-07-27 five-denials incident, the cause clause of the nested-value error | `plugins/harness-core/hooks/bash_command_guard.sh:1360` (`sops -d` deny), `:999-1012` (non-flat `exec-env` refusal); repo `AGENTS.md:23-45` | `feedback_credential_leak_5_incidents` | Dropped: evidence and rationale. Every rule and trap kept; "read this section at the start of every session" kept. |
+| 17 | AgentShield (2 places) | The design paragraph and the Provision bullet both claimed a five-host nightly scan with Discord + P3 issue escalation | #291 Phase 0 (issue comment 5524914790) | `feedback_agentshield_independent_scan` (stale) | **Corrected, not carried.** No nightly scan exists (one manual run, 2026-04-29, no cron, no source). Stated once; design facts (scan targets, own-yaml option, CRITICAL → Discord + P3, never `--fix`) kept with the status. |
+| 18 | Branch policy | The 2026-05-11 direct-push incident | `plugins/harness-core/hooks/branch_policy_guard.sh:47-70` (commit on main; push while main is ahead of dev) | — | Dropped: evidence. The three enforcement layers, the dev → ff-merge → back-to-dev route and the invariant kept. |
+| 19 | Semver | — | — | — | Kept in full (tiers, version shapes, cadence, trigger timing, tag + release). |
+| 20 | Issues | "Do not hold it in your head" wording | — | `feedback_aggressive_issue_capture` | Kept as "not in your head". |
+| 21 | Two-person cell | The three measured incidents behind the rule | — | `feedback-code-needs-two-man-cell` | Dropped: evidence. All scale tiers, "the cell covers everything below magi" and the lead's cross-family layer kept. |
+| 22 | 3-step before building | The 2026-09-05 incident list; "write-speed bias" gloss; "this bullet is itself a scope extension" note | — | `feedback_script_saves_tokens`, `feedback_impulse_suppression_R5_R6_R7`, `feedback-check-perceived-channel-first` | Dropped: evidence and self-reference. Trigger, grind scope (incl. "does the rule already exist"), the step-1 auto-write ban and the requirements-first sentence kept. |
+| 23 | Lead broadcast | "Silence is indistinguishable from death" rationale | — | `feedback_lead_status_broadcast_required` | Dropped: rationale. |
+| 24 | Magi preflight | "Front-load post-hoc optimization" rationale | repo `AGENTS.md` §7 (multi-perspective review triggers) | `feedback_magi_preflight_for_major_updates` | Dropped: rationale. All triggers and the skip list kept. |
+| 25 | Ghost dub | "Wall 1 / Wall 1c" labels, the 2026-07-27 example (30 files, none inserted) | hippocampus-mcp `scripts/dub_agent_memories.py:223,247-279`, `scripts/_ghost_common.py:57-60` | — | Dropped: evidence. Rule restated to match the code. |
+| 26 | Frontmatter quoting | Per-character failure explanation | hippocampus-mcp `docs/designs/COORDINATOR_HANDOUT_LAYER.md:466-467` (incident) | — | Shortened to "YAML can truncate title/slug or cause dub parse_error". |
+| 27 | Design | Example list in the self-test ("opclass listing"); "glance load = decision velocity"; "reversibility made physical"; "AI-era vibe-shipping trap" | — | `feedback_small_batch_smoke_before_bulk_migration`, `feedback_harness_structural_primary`, `feedback_mermaid_dual_audience_compression`, `feedback_canonical_artifact_preservation`, `feedback_proactive_security_audit_on_provision`, `feedback_hourly_billing_enables_pivot` | Dropped: rationale. Each rule kept. |
+| 28 | Bash | "Confirmed systematic after three occurrences" | — | `feedback_orchestrator_wait_hang_pattern` | Dropped: evidence. |
+| 29 | User identity | "Latent defensive expertise", "why one-person operation works" | — | `user_purple_team_concurrent_threat_modeling`, `user_ctf_security_intuition_transfer` | Dropped: rationale. The preference itself kept. |
+| 30 | Section separators | `---` lines, blank lines after headings, padding in the code block | — | — | Formatting only. |
 
 Added in the live file (not in A): one sentence at the top and one at the end
 fixing the response language; the skill-name and template-line citations; the
@@ -156,8 +166,10 @@ input (A 55/63 vs trimmed drafts 63/63, pooled over three rounds, p = 0.006).
 
 | Removed | Carrier |
 |---|---|
-| Preamble: Kimi hook event list, config-file location and exit-code-2 detail | `README.md` line 17 (harness-kimi row) and `docs/kimi_hooks.md` |
-| Preamble: which file the guard is wired into; the session-log scrubber's paths, cron cadence and SessionEnd trigger | `README.md` line 17 ("a periodic session-log scrubber", "cron scrubber every minute"); the preamble now points there |
+| Preamble: Kimi hook event list, config-file location and exit-code-2 detail | `README.md:17` (harness-kimi row); `docs/kimi_hooks.md:5-6,17-37` |
+| Preamble: which config block the guard is wired into | `README.md:17`; `plugins/harness-kimi/README.md:9` |
+| Preamble: the session-log scrubber, its log path and the per-minute cron scan | `plugins/harness-kimi/README.md:11` (path, cron scan); `plugins/harness-kimi/install-kimi-scrubber.sh:18-20` (every-minute cron line) |
+| Preamble: "a SessionEnd hook (`session_end_scrub.sh`) also runs the scrubber at session end" | **Dropped: not part of the distributed install.** `plugins/cross_cli_hooks.json` rendered by `entries()` in `scripts/lib/render_kimi_hooks.py` gives 15 managed Kimi entries, 0 of them `SessionEnd` or `session_end_scrub.sh` (checked at `112c5e9`). The live wiring audit identifies that hook as a legacy registration outside the managed block: `docs/reports/ISSUE_206_LIVE_WIRING_AUDIT.md:259-263`. AGENTS.md should not promise an immediate scrub that a fresh install does not give; the per-minute scan is the guarantee. |
 
 Section 7 is unchanged. The template gained the section-7 rules it lacked and
 the new preamble, and is now byte-identical to `AGENTS.md`.
