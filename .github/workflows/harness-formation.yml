@@ -109,6 +109,11 @@ on:
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
+      - "scripts/codex_deploy.py"
+      - "scripts/lib/codex_deploy_cli.version"
+      - "scripts/lib/codex_deploy_*.py"
+      - "scripts/tests/test_codex_deploy.py"
+      - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
@@ -258,6 +263,11 @@ on:
       - "plugins/harness-core/tests/test_cache_safe_entrypoints.sh"
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
+      - "scripts/codex_deploy.py"
+      - "scripts/lib/codex_deploy_cli.version"
+      - "scripts/lib/codex_deploy_*.py"
+      - "scripts/tests/test_codex_deploy.py"
+      - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
@@ -390,6 +400,8 @@ jobs:
           python3 scripts/tests/test_render_kimi_hooks.py
           python3 scripts/tests/test_hook_removal_runbook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
+      - name: Test Codex restart and deployment with two private fleets
+        run: python3 -IB scripts/tests/test_codex_deploy.py
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
       - name: Test structural stall watcher

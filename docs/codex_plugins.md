@@ -119,11 +119,19 @@ instead of deleting the foreign entry through the harness installer.
 ## Update
 
 **Publishing a new generation can invalidate guards in running threads.**
-The [Step 1 pause and proof procedure](designs/CODEX_HOOK_TRUST_528.md#step-1-pause-publish-and-repair)
-still applies. The lock serializes cooperating launchers for one host user.
+Follow the [per-host deployment runbook](runbooks/codex-deploy.md) for the
+first checkout move and every shared-host update. Ship #601 together with
+the startup gate and deployment tool. A blocked worker must stop and report
+to its parent. The deploy owner is fm-orch on yoichi.
+The lock serializes cooperating launchers for one host user.
 It cannot pause active tools, prevent a manual checkout move, or approve
 hooks. The Stage 2 deployment hold remains in effect.
 
+### Low-level publication on a clean source
+
+The shared-host deployer stages from a named Git archive and retains
+ignored bytecode in the checkout. The standalone publisher below is for
+an already clean source. Its stricter source check includes ignored files.
 The deploy owner must first close admission across fleets, pause work and
 verify the reviewed commit and plugin versions. Use the registered source
 in `$CODEX_HOME/plugins/harness-local-inventory.json` (default home
