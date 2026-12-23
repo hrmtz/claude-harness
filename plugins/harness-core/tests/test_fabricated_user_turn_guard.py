@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -188,6 +189,8 @@ def test_command_matching_selected_and_excluded():
         "eval 'formation msg worker hello'",
         "git status\ngit push origin HEAD",
         "cd /repo\ngit push origin HEAD",
+        "x=$(\n  git push\n)",
+        "x=$(\n  git status\n)\ngit push",
         "timeout 60 git push origin HEAD",
         "sudo -u builder git push origin HEAD",
         "nice -n 5 git push origin HEAD",
@@ -227,6 +230,8 @@ def test_command_matching_selected_and_excluded():
         "echo '`git push`'",
         "printf '%s' 'formation msg worker hello'",
         "echo discord-bot post",
+        "x=$(\n  git status\n)",
+        "x=$(\n  git status\n)\necho ok",
         "python3 -m pytest",
     ]
     for command in selected:
@@ -356,6 +361,33 @@ def test_scan_limits_only_affect_quarantined_commands(monkeypatch, tmp_path):
     guard.post_tool_use(payload("PostToolUse", "limited-0", "Bash", commands[0]))
     assert guard.pre_tool_use(payload("PreToolUse", "acknowledged", "Bash", commands[0])) is None
     print("unarmed 2/2, at limit 1/1, oversized or unmatched 2/2, acknowledged 1/1")
+
+
+def test_scan_depth_asks_instead_of_skipping_nested_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    outward = [
+        "eval eval eval eval git push",
+        "eval eval eval eval eval git push",
+        "eval eval eval eval eval eval git push",
+        "bash -c 'eval eval eval eval git push'",
+    ]
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(outward):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        safe = payload("PreToolUse", "safe", tool, "eval eval eval eval git status")
+        assert guard.pre_tool_use(safe) is None
+        print(f"{tool} outward 4/4, safe leaf 1/1")
+    for command in (
+        "eval git status", "bash -c 'git status'", "echo `git status`",
+        "echo $(git status)", "git status\ntrue",
+    ):
+        for _ in range(3):
+            command = shlex.join(["bash", "-c", command])
+        assert not guard.command_is_target(command), command
+        assert guard.command_is_target(shlex.join(["bash", "-c", command])), command
+    print("within depth 5/5, over depth 5/5")
 
 
 def test_nested_commands_share_a_deadline(monkeypatch):
