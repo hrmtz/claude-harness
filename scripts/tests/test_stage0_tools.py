@@ -584,10 +584,14 @@ class MeasureTest(unittest.TestCase):
     @unittest.skipUnless(sys.platform.startswith("linux"), "/proc is Linux only")
     def test_a_command_name_that_is_not_utf8_does_not_break_the_check(self) -> None:
         link = self.tmp / "review-worker-\u3042"  # the kernel keeps 15 bytes: a broken UTF-8 tail
-        link.symlink_to(shutil.which("sleep"))
-        proc = subprocess.Popen([str(link), "30"], start_new_session=True)
+        # not sleep: a multi-call coreutils exits at once under an unknown name
+        link.symlink_to(sys.executable)
+        proc = subprocess.Popen([str(link), "-c", "import time; time.sleep(30)"], start_new_session=True)
         try:
-            time.sleep(0.2)
+            time.sleep(0.5)
+            self.assertIsNone(proc.poll())
+            self.assertEqual(Path(f"/proc/{proc.pid}/stat").read_bytes().split(b" (", 1)[1][:15],
+                             "review-worker-\u3042".encode()[:15])
             self.assertTrue(mhc.group_alive(proc.pid))
             self.assertTrue(mhc.zombies_only(-1))  # a scan over every process, this one included
         finally:
