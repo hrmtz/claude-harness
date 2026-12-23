@@ -566,12 +566,16 @@ class Discovery(unittest.TestCase):
         if sys.platform == "linux":
             with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
                 children = []
+                env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation",
+                           CODEX_HOME=tmp + "/codex")
                 for name in names[:4]:
                     binary = shutil.copy2(shutil.which("sleep"), Path(tmp) / name)
-                    child = subprocess.Popen([binary, "30"], env=dict(HOME=tmp, FORMATION_TEST_FIXTURE="1",
-                                             FORMATION_HOME=tmp + "/formation", CODEX_HOME=tmp + "/codex"))
+                    # Multicall coreutils dispatches by argv[0]. Linux comm still uses the executable.
+                    child = subprocess.Popen(["sleep", "30"], executable=binary, env=env)
                     cleanup.callback(child.wait)
                     cleanup.callback(child.terminate)
+                    self.assertIsNone(child.poll())
+                    self.assertEqual(Path(f"/proc/{child.pid}/comm").read_text().strip(), name[:15])
                     children.append(str(child.pid))
                 # Restrict discovery to our own children, including on slim images without ps.
                 table = b"".join(f"{pid} {os.getpid()} {os.getuid()} S ".encode()
