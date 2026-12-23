@@ -1,0 +1,100 @@
+"""Local Docker only. The session reader and synthetic corpus never share a mount."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import uuid
+
+from evidence import encode, parse, require, sha
+from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
+
+PROTO = Path(__file__).resolve().parents[1]
+REPO = PROTO.parents[1]
+IMAGE = "hook-runner-7a:latest"
+
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", REPO, *args], stderr=subprocess.DEVNULL).decode().strip()
+
+
+def bind(src, dst):
+    return ["--mount", f"type=bind,src={src},dst={dst},readonly"]
+
+
+class Sandbox:
+    def __init__(self, frozen, build, dev, scratch):
+        self.frozen = frozen
+        self.build = build
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(scratch), "TMPDIR": str(scratch)}
+        mac = sys.platform == "darwin"
+        require(mac or sys.platform == "linux", "platform")
+        socket = Path.home() / ".colima/default/docker.sock" if mac else Path("/var/run/docker.sock")
+        require(socket.is_socket(), "local-docker")
+        self.docker = ["docker", "--host", "unix://" + str(socket)]
+        self.priority = [] if mac else ["nice", "-n", "19", "ionice", "-c3"]
+        image, arch = self.call("image", "inspect", "--format", "{{.Id}} {{.Architecture}}", IMAGE).decode().split()
+        require(arch in ("arm64", "amd64") and re.fullmatch(r"sha256:[0-9a-f]{64}", image), "image")
+        self.binary = build / ("harness-check-" + arch)
+        self.image = image
+        self.baseline = {"head": git("rev-parse", "HEAD"), "dev": dev,
+                         "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
+                         "binary_sha256": sha(self.binary.read_bytes()), "image": image, "arch": arch}
+        self.base = ["run", "--rm", "--pull", "never", "--init", "--network", "none",
+                     "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                     "--pids-limit", "1024", "--ulimit", "core=0", "--log-driver", "none"]
+        self.mounts = (bind(self.binary, "/build/harness-check") +
+                       bind(PROTO / "harness", "/runner/harness") +
+                       bind(PROTO / "guard/catalog.json", "/runner/guard/catalog.json"))
+        if not mac:
+            self.mounts += ["--user", f"{os.getuid()}:{os.getgid()}"]
+        self.owner = "" if mac else f",uid={os.getuid()},gid={os.getgid()}"
+
+    def call(self, *args, data=None):
+        return subprocess.run([*self.docker, *args], input=data, env=self.env, check=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+
+    def tmpfs(self, path, size, mode="noexec"):
+        return ["--tmpfs", f"{path}:{mode},nosuid,nodev,mode=0700,size={size}m{self.owner}"]
+
+    def worker(self):
+        core = "plugins/harness-core"
+        cmd = (self.docker + self.base + self.tmpfs("/work", 192) + self.mounts +
+               bind(self.frozen / core / "hooks", "/repo/" + core + "/hooks") +
+               bind(self.frozen / core / "lib/portable.sh", "/repo/" + core + "/lib/portable.sh") +
+               ["-i", self.image, *self.priority, "python3", "-IB", "/runner/harness/replay_worker.py"])
+        return subprocess.Popen(cmd, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+
+    @contextmanager
+    def fixture(self, source):
+        # Colima does not share /private/tmp. Pipe only the verified synthetic
+        # fixture into a private volume, then mount it read-only for generation.
+        data = source.read_bytes()
+        verify_fixture(data)
+        name = "stage7-" + uuid.uuid4().hex
+        mount = "type=volume,src=" + name + ",dst=/hippo"
+        self.call("volume", "create", name)
+        try:
+            writer = ("import os,pathlib,sys; os.umask(0o022); p=pathlib.Path('/hippo/scripts'); "
+                      "p.mkdir(); (p/'test_scrub_fixtures.py').write_bytes(sys.stdin.buffer.read())")
+            self.call(*self.base, "--mount", mount, "-i", self.image,
+                      "python3", "-IB", "-c", writer, data=data)
+            yield ["--mount", mount + ",readonly"]
+        finally:
+            self.call("volume", "rm", name)
+            require(name.encode() not in self.call("volume", "ls", "-q"), "volume-retained")
+
+    def corpus(self, fixture):
+        with self.fixture(fixture) as mount:
+            cmd = (self.base + self.tmpfs("/work", 1900, "exec") + self.tmpfs("/out", 1000) +
+                   self.tmpfs("/tmp", 512, "exec") + mount + self.mounts +
+                   bind(self.build / "src", "/build/src") + bind(self.frozen, "/repo") +
+                   [self.image, *self.priority, "bash", "/runner/harness/in_container.sh",
+                    encode(self.baseline).decode()])
+            result = parse(self.call(*cmd))
+        require(result["baseline"] == self.baseline and result["totals"]["comparisons"] == 3619 and
+                result["totals"]["byte_equal"] == 3284 and sum(result["pins"].values()) == 335,
+                "corpus-summary")
+        return result

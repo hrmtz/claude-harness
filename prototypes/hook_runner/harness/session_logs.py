@@ -1,0 +1,282 @@
+"""Read only session logs. The host never invokes a command from a transcript."""
+import collections
+import fnmatch
+import os
+from pathlib import Path
+import posixpath
+import re
+import stat
+from urllib.parse import unquote
+
+from evidence import CLIS, Invalid, parse, require, sha
+
+# Each root is walked recursively, including Claude and Kimi subagents.
+SOURCES = {
+    "claude": [(".claude/projects", "*.jsonl")],
+    "codex": [(".codex/sessions", "rollout-*.jsonl")],
+    "kimi": [(".kimi-code/sessions", "wire.jsonl"), (".kimi/sessions", "wire.jsonl")],
+    "grok": [(".grok/sessions", "chat_history.jsonl")],
+    "agy": [(".gemini/antigravity-cli/" + p, "*.jsonl")
+            for p in ("transcripts", "conversations", "sessions", "brain", "log")] +
+           [(".gemini/antigravity/brain", "*.jsonl"), (".agy/sessions", "*.jsonl")],
+}
+SKIP = re.compile(r"^(?:\.env|\.aws$|\.netrc|credentials?(?:[._-]|$)|rclone\.conf|secrets?(?:[._-]|$))"
+                  r"|\.(?:enc\.ya?ml|pem|p12|key|pfx)$", re.I)
+IDENT = re.compile(r"[a-zA-Z0-9_-]{1,160}")
+TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_call_)[a-zA-Z0-9_-]{1,148}"
+                     r"|[a-fA-F0-9-]{16,64})")
+EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate")
+DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+
+
+def logs(home, root, pattern):
+    """Use directory descriptors so a changed symlink cannot redirect a read."""
+    def walk(fd, relative):
+        with os.scandir(fd) as entries:
+            for e in sorted(entries, key=lambda x: x.name):
+                if SKIP.search(e.name) or e.is_symlink():
+                    continue
+                path = relative / e.name
+                if e.is_dir(follow_symlinks=False):
+                    child = os.open(e.name, DIR, dir_fd=fd)
+                    try:
+                        yield from walk(child, path)
+                    finally:
+                        os.close(child)
+                elif fnmatch.fnmatchcase(e.name, pattern) and e.is_file(follow_symlinks=False):
+                    f = os.open(e.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                    with os.fdopen(f, "rb") as stream:
+                        info = os.fstat(f)
+                        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unsafe-log")
+                        yield path, stream, info.st_size
+
+    fd = os.open(home, DIR)
+    try:
+        for part in Path(root).parts:
+            try:
+                child = os.open(part, DIR, dir_fd=fd)
+            except FileNotFoundError:
+                return
+            os.close(fd)
+            fd = child
+        yield from walk(fd, Path(root))
+    finally:
+        os.close(fd)
+
+
+def obj(x):
+    return x if isinstance(x, dict) else {}
+
+
+def items(xs):
+    return (obj(x) for x in xs) if isinstance(xs, list) else ()
+
+
+def string(x):
+    return x if isinstance(x, str) else ""
+
+
+def shell_command(argv):
+    if isinstance(argv, str):
+        return argv
+    if (isinstance(argv, list) and len(argv) == 3 and
+            posixpath.basename(string(argv[0])) in ("sh", "bash", "zsh", "dash", "fish") and
+            argv[1] in ("-lc", "-c")):
+        return argv[2]
+    return None
+
+
+def args(value):
+    if isinstance(value, str):
+        try:
+            value = parse(value)
+        except (ValueError, Invalid):
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def calls(cli, row):
+    """Yield id, arguments, cwd override, and source preference within copies."""
+    if cli == "claude":
+        m = obj(row.get("message"))
+        if m.get("role") == "assistant" or row.get("type") == "assistant":
+            for block in items(m.get("content")):
+                if block.get("type") == "tool_use" and block.get("name") == "Bash":
+                    yield block.get("id"), args(block.get("input")), "", row.get("type") == "assistant"
+    elif cli == "codex":
+        p = obj(row.get("payload"))
+        t = p.get("type")
+        if row.get("type") == "event_msg":
+            i = obj(p.get("item"))
+            if t == "item_completed" and i.get("type") in ("CommandExecution", "commandExecution"):
+                yield i.get("call_id") or i.get("id"), {"command": shell_command(i.get("command"))}, i.get("cwd"), True
+            elif t in ("exec_command_begin", "exec_command_end"):
+                yield p.get("call_id"), {"command": shell_command(p.get("command"))}, p.get("cwd"), True
+        elif row.get("type") == "response_item":
+            name = string(p.get("name")).removeprefix("functions.")
+            if t == "local_shell_call":
+                a = obj(p.get("action"))
+                yield p.get("call_id") or p.get("id"), {"command": shell_command(a.get("command"))}, a.get("working_directory"), True
+            elif t in ("function_call", "custom_tool_call") and name in (
+                    "exec_command", "shell_command", "shell", "Bash"):
+                a = args(p.get("arguments", p.get("input")))
+                command = obj(a).get("cmd", obj(a).get("command"))
+                yield (p.get("call_id") or p.get("id"),
+                       {"command": shell_command(command)} if a is not None else None,
+                       obj(a).get("workdir"), False)
+    elif cli == "kimi":
+        ev = obj(row.get("event"))
+        if row.get("type") == "context.append_loop_event" and ev.get("type") == "tool.call" and ev.get("name") == "Bash":
+            yield ev.get("toolCallId"), args(ev.get("args")), ev.get("cwd"), True
+        if row.get("type") == "context.append_message":
+            for tc in items(obj(row.get("message")).get("toolCalls")):
+                if tc.get("name") == "Bash":
+                    yield tc.get("toolCallId") or tc.get("id"), args(tc.get("args")), "", False
+    elif cli == "grok":
+        m = obj(row.get("message")) or row
+        if m.get("role") == "assistant" or m.get("type") == "assistant":
+            for tc in items(m.get("tool_calls", m.get("toolCalls"))):
+                fn = obj(tc.get("function")) or tc
+                if fn.get("name") == "run_terminal_command":
+                    yield tc.get("id") or tc.get("toolCallId"), args(fn.get("arguments", fn.get("args"))), "", True
+    elif cli == "agy" and row.get("type") == "PLANNER_RESPONSE" and row.get("source") == "MODEL":
+        for tc in items(row.get("tool_calls")):
+            if tc.get("name") == "run_command":
+                a = args(tc.get("args"))
+                yield (tc.get("id") or tc.get("tool_call_id"), a, obj(a).get("Cwd"), True)
+
+
+def sample(row):
+    """Only pair typed PreToolUse records with a matching id. Ignore prose."""
+    payload = obj(row.get("payload"))
+    for p in (row, payload, obj(row.get("hook_input")), obj(payload.get("hook_input")),
+              obj(row.get("hookInput")), obj(payload.get("item"))):
+        if p.get("hook_event_name", p.get("hookEventName")) != "PreToolUse":
+            continue
+        tc = obj(p.get("toolCall"))
+        if (p.get("tool_name") or p.get("toolName") or tc.get("name")) not in (
+                "Bash", "run_terminal_command", "run_command"):
+            continue
+        uid = p.get("tool_use_id") or p.get("tool_call_id") or p.get("toolCallId") or tc.get("id")
+        a = obj(p.get("tool_input") or p.get("toolInput") or tc.get("args"))
+        cmd = a.get("command", a.get("CommandLine"))
+        if isinstance(uid, str) and isinstance(cmd, str):
+            yield uid, sha(cmd.encode())
+
+
+def absolute(cwd, parent=""):
+    cwd = string(cwd)
+    if cwd and not cwd.startswith("/") and parent:
+        cwd = posixpath.join(parent, cwd)
+    if not cwd.startswith("/") or "\0" in cwd:
+        return ""
+    return "/" + posixpath.normpath(cwd).lstrip("/")
+
+
+def extract(home):
+    selected = {}
+    stats = {}
+    for cli, sources in SOURCES.items():
+        excluded = dict.fromkeys(EXCLUSIONS, 0)
+        stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
+                           "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
+                           "hook_equal": 0, "different_copies": 0, "opaque_exec": 0}
+        last, samples, best = {}, {}, {}
+        for root, pattern in sources:
+            for path, stream, left in logs(home, root, pattern):
+                st["files"] += 1
+                sid = turn = ""
+                if cli == "kimi" and "agents" in path.parts:
+                    sid = path.parts[path.parts.index("agents") - 1]
+                elif cli == "grok":
+                    sid = path.parent.name
+                    last[sid] = absolute(unquote(path.parent.parent.name))
+                elif cli == "agy":
+                    sid = path.stem
+                while left:
+                    raw = stream.readline(left)
+                    require(raw, "short-log")
+                    left -= len(raw)
+                    if not raw.strip():
+                        continue
+                    try:
+                        row = parse(raw)
+                    except (ValueError, Invalid, UnicodeError):
+                        # Without a parseable envelope the number of calls is unknown.
+                        # Do not turn a truncated log into a successful empty scan.
+                        raise Invalid("malformed-log") from None
+                    if not isinstance(row, dict):
+                        continue
+                    if cli == "codex" and row.get("type") == "session_meta":
+                        sid = string(obj(row.get("payload")).get("id"))
+                    elif cli != "codex":
+                        sid = string(row.get("sessionId") or row.get("session_id") or
+                                     row.get("conversationId")) or sid
+                    p = obj(row.get("payload"))
+                    if cli == "codex" and p.get("turn_id"):
+                        turn = string(p["turn_id"])
+                    if cli == "codex" and row.get("type") in ("turn_context", "session_meta"):
+                        cwd = absolute(p.get("cwd"))
+                    else:
+                        cwd = absolute(row.get("cwd") or row.get("workingDirectory"))
+                    if sid and cwd:
+                        last[sid] = cwd
+                    if (cli == "codex" and p.get("type") == "custom_tool_call" and
+                            p.get("name") in ("exec", "functions.exec")):
+                        st["opaque_exec"] += 1
+                    for uid, digest in sample(row):
+                        samples.setdefault(uid, set()).add(digest)
+                    for uid, a, override, primary in calls(cli, row):
+                        st["found"] += 1
+                        st["sidechain_calls"] += "subagents" in path.parts
+                        if not TOOL_ID.fullmatch(string(uid)):
+                            excluded["unparseable"] += 1
+                            continue
+                        cmd = obj(a).get("CommandLine" if cli == "agy" else "command")
+                        current = absolute(override, cwd or last.get(sid, "")) or cwd
+                        if sid and current:
+                            last[sid] = current
+                        folder = current or last.get(sid, "")
+                        error = ""
+                        if a is None or not IDENT.fullmatch(sid):
+                            error = "unparseable"
+                        elif not string(cmd):
+                            error = "no-command"
+                        elif not folder:
+                            error = "no-cwd"
+                        rank = (not error, primary, bool(current))
+                        if uid in best:
+                            excluded["duplicate"] += 1
+                            st["different_copies"] += best[uid][2] != cmd
+                            if best[uid][0] >= rank:
+                                continue
+                        best[uid] = rank, error, cmd, folder, sid, not current, turn
+        for uid, (_, error, cmd, cwd, sid, fallback, turn) in best.items():
+            if error:
+                excluded[error] += 1
+                continue
+            if uid in samples:
+                st["hook_pairs"] += 1
+                st["hook_equal"] += samples[uid] == {sha(cmd.encode())}
+            st["cwd_fallback"] += fallback
+            st["replayed"] += 1
+            selected[cli, uid] = (cli, uid, sid, cwd, cmd, turn)
+    require(selected, "empty-log-plan")
+    denominator(stats, selected)
+    return list(selected.values()), stats
+
+
+def denominator(stats, keys):
+    seen = set()
+    counts = collections.Counter()
+    for key in keys:
+        require(key not in seen, "duplicate-record")
+        seen.add(key)
+        counts[key[0]] += 1
+    require(set(stats) == set(CLIS) and set(counts) <= set(CLIS), "unknown-cli")
+    for cli, st in stats.items():
+        ex = st["excluded"]
+        require(set(ex) == set(EXCLUSIONS) and all(type(n) is int and n >= 0 for n in ex.values()) and
+                st["replayed"] == counts[cli] and st["found"] == counts[cli] + sum(ex.values()),
+                "denominator")
+    require(seen, "empty-plan")
