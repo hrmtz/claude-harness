@@ -1587,16 +1587,8 @@ if guard_match "$DEOBF" '\.env\.(example|sample|template|dist|test|local-example
         TEMPLATE_ALLOW=1
     fi
 fi
-
-# One grep over every catalog pattern and both forms first. grep -E -f matches a
-# line when any of its patterns matches it, the per-line rule guard_match uses, so
-# a miss here means every guard_match below misses; extra lines only cost a walk.
-# A pipe, not <<<: bash 3.2 writes a here-string to a temp file, and a failed
-# redirection returns 1, which would read as "no match".
-printf '%s\n' "$SCRUBBED" "$DEOBF" | grep -qE -f <(printf '%s\n' "${PATTERNS_REASONS[@]%%:::*}")
-CATALOG_RC=$?
-[ "$CATALOG_RC" -le 1 ] || guard_scan_failed "pattern match"
-[ "$CATALOG_RC" -eq 0 ] && for entry in "${PATTERNS_REASONS[@]}"; do
+CATALOG_PATTERNS=("${PATTERNS_REASONS[@]%%:::*}")  # one grep over all (argv: <() is a syntax error in POSIX mode) gates the walk
+{ echo "$SCRUBBED"; echo; echo "$DEOBF"; } | grep -qE "${CATALOG_PATTERNS[@]/#/-e}"; CATALOG_RC=$?; [ "$CATALOG_RC" -le 1 ] || guard_scan_failed "pattern match"; [ "$CATALOG_RC" -eq 0 ] && for entry in "${PATTERNS_REASONS[@]}"; do
     pattern="${entry%%:::*}"
     rest="${entry#*:::}"
     reason="${rest%%:::*}"

@@ -1,7 +1,8 @@
 #!/bin/bash
 # timeit.sh GUARD 'command' N -> median wall ms of N runs (after 1 warmup)
 G=$1; C=$2; N=${3:-11}
-W=$(mktemp -d); mkdir -p "$W/home"
+W=$(mktemp -d) || exit 1
+mkdir "$W/home" || exit 1
 python3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","tool_input":{"command":sys.argv[1]},"hook_event_name":"PreToolUse","cwd":"/"}))' "$C" > "$W/p"
 python3 - "$G" "$W" "$N" <<'EOF'
 import subprocess, sys, time, os, statistics

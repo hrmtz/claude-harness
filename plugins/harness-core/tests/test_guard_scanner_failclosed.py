@@ -329,14 +329,14 @@ exec "{shutil.which("grep")}" "$@"''')
         self.assert_refused(command, "credential value scan")
 
     def test_catalog_pass_grep_fault(self):
-        # The one grep -qE -f over the whole catalog errors or hangs while every
+        # The one grep -qE -e... over the whole catalog errors or hangs while every
         # other grep works: an error refuses, a hang hits the overall deadline.
         real_grep = shutil.which("grep")
         for body, message in (("exit 2", "pattern match failed; refusing tool execution"),
                               ("exec sleep 30", "run timed out")):
             with self.subTest(body=body):
                 write_exe(self.shim / "grep", f'''case "$1 $2" in
-"-qE -f") {body} ;;
+"-qE -e"*) {body} ;;
 esac
 exec "{real_grep}" "$@"''')
                 start = time.monotonic()
