@@ -11,8 +11,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import CLIS, Invalid, require, sha
 from replay_report import candidate_table
-from session_logs import (CandidateProof, SOURCES, SYMLINK, SYMLINK_SKIPPED, UNMATCHED,
-                          UNRECOGNIZED, copy_log, decode_row, logs)
+from session_logs import (CandidateProof, REJECTED_TOOL_NAME, SOURCES, SYMLINK, SYMLINK_SKIPPED, UNMATCHED,
+                          UNRECOGNIZED, candidates_pass, copy_log, decode_row, logs)
 from verify_outputs import read_verified
 
 
@@ -75,7 +75,9 @@ def prove(home, stats):
             # One missing file could supply the ID for any other record in this CLI.
             if pending:
                 continue
-            counts = proof.counts()
+            if cli == "claude" and REJECTED_TOOL_NAME in stats[cli]:
+                require(proof.claude_found == stats[cli]["found"], "proof-drift")
+            counts = proof.counts(stats[cli]["found"])
             require(counts[UNRECOGNIZED] == stats[cli][UNRECOGNIZED], "candidate-count")
             if UNMATCHED in stats[cli]:
                 require(all(stats[cli][k] == v for k, v in counts.items() if k in stats[cli]), "proof-drift")
@@ -94,7 +96,7 @@ def main():
     results = prove(args.log_root, summary["replay"]["denominators"])
     print(*candidate_table(results), sep="\n")
     require(set(results) == set(CLIS), "incomplete-snapshot")
-    return int(any(s[UNMATCHED] for s in results.values()))
+    return int(not all(candidates_pass(s) for s in results.values()))
 
 
 if __name__ == "__main__":

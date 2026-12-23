@@ -33,10 +33,15 @@ IDENT = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_call_)[a-zA-Z0-9_-]{1,148}"
                      r"|[a-fA-F0-9-]{16,64})")
 GROK_ID = re.compile(r"call-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9]{1,2}")
+TOOL_NAME_ERROR = re.compile(r"<tool_use_error>(?:Error: )?No such tool available: [^<\n]{1,64}</tool_use_error>")
 LEGACY_EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
 UNKNOWN_SHAPE = "unknown-record-shape"
 UNRECOGNIZED = "unrecognized-candidate"
 UNMATCHED = "unrecognized-unmatched"
+REJECTED_TOOL_NAME = "rejected-tool-name"
+DATAFLOW_ONLY = "dataflow-only"
+CLAUDE_CLASSES = (REJECTED_TOOL_NAME, DATAFLOW_ONLY)
+CLASS_FIELDS = tuple(k + suffix for k in CLAUDE_CLASSES for suffix in ("", "-ceiling", "-records"))
 UNOBSERVED = "unobserved-hook"
 NO_ID = "shell-named-no-id"
 DEFINITION = "no-id-definition"
@@ -263,13 +268,37 @@ def decode_row(raw, cli, path, first, last):
     return FIRST_CUT if first else LAST_CUT
 
 
+def candidate_ceiling(found):
+    # Largest whole number of IDs at or below max(10, 0.01% of found).
+    return max(10, found // 10_000)
+
+
+def candidates_pass(info):
+    return not info[UNMATCHED] and all(info[k] <= info[k + "-ceiling"] for k in CLAUDE_CLASSES)
+
+
 class CandidateProof:
     """Match record IDs across all files of one CLI, independent of file order."""
     def __init__(self):
         self.yielded, self.other = set(), set()
         self.shell, self.hooks = collections.Counter(), collections.Counter()
+        self.rejected, self.dataflow, self.outside_flow = set(), set(), set()
+        self.claude_found = 0
         self.candidates = self.cut = self.all_cut = self.no_id = self.definitions = 0
         self.file_cut = self.file_intact = False
+
+    def claude_result(self, message):
+        if message.get("role", "user") != "user":
+            return
+        for block in items(message.get("content")):
+            uid = string(block.get("tool_use_id"))
+            if uid and block.get("type") == "tool_result" and block.get("is_error") is True:
+                content = block.get("content")
+                if isinstance(content, list) and len(content) == 1:
+                    part = obj(content[0])
+                    content = part.get("text") if part.get("type") == "text" else None
+                if TOOL_NAME_ERROR.fullmatch(string(content).strip()):
+                    self.rejected.add(uid)
 
     def observe(self, cli, row):
         if row is SINGLE_CUT:
@@ -282,6 +311,16 @@ class CandidateProof:
         self.file_intact = True
         found = list(calls(cli, obj(row)))
         self.yielded.update(uid for uid, *_ in found if string(uid))
+        flow = cli == "claude" and obj(row).get("type") == "data-flow-records"
+        if cli == "claude":
+            self.claude_found += len(found)
+            if flow:
+                for entry in items(row.get("records")):
+                    uid = string(entry.get("tool_use_id"))
+                    if TOOL_ID.fullmatch(uid) and SHELL_NAME.fullmatch(string(entry.get("tool_name"))):
+                        self.dataflow.add(uid)
+            elif obj(row).get("type") == "user":
+                self.claude_result(obj(row.get("message")))
         hint = False
         pending = [(row, None)]
         while pending:
@@ -289,8 +328,15 @@ class CandidateProof:
             if isinstance(record, list):
                 pending.extend((v, None) for v in record)
             elif isinstance(record, str):
+                if cli == "claude" and not flow and TOOL_ID.fullmatch(record):
+                    # Match exact string mentions in either file order without retaining text.
+                    # A hash collision can only keep an ID unmatched.
+                    self.outside_flow.add(hash(record))
                 hint = hint or bool(SHELL_NAME.fullmatch(record))
             elif isinstance(record, dict):
+                if flow and record.get("type") in ("tool_use", "call-started", "tool_result"):
+                    self.outside_flow.update(hash(record[k]) for k in CALL_IDS
+                                             if TOOL_ID.fullmatch(string(record.get(k))))
                 hint = hint or any(COMMAND_FIELD.fullmatch(k) for k in record)
                 # Grok stores the function name one level below its call ID.
                 uid = next((record[k] for k in CALL_IDS if record.get(k) is not None), parent_id)
@@ -317,22 +363,39 @@ class CandidateProof:
             malformed(*self.file_cut, "no-intact-row")
         self.file_cut = self.file_intact = False
 
-    def counts(self):
+    def counts(self, found=None):
         named, hooks = self.shell.total(), self.hooks.total()
-        matched = sum(n for uid, n in self.shell.items() if uid in self.yielded)
+        missing = self.shell.keys() - self.yielded
+        unmatched = sum(self.shell[uid] for uid in missing)
+        matched = named - unmatched
+        rejected = missing & self.rejected
+        flow = {uid for uid in missing & self.dataflow if uid not in rejected and hash(uid) not in self.outside_flow}
+        limit = candidate_ceiling(self.claude_found if found is None else found)
+        classes = {}
+        for name, ids in ((REJECTED_TOOL_NAME, rejected), (DATAFLOW_ONLY, flow)):
+            records = sum(self.shell[uid] for uid in ids)
+            classes[name] = len(ids)
+            classes[name + "-ceiling"] = limit
+            classes[name + "-records"] = records
+            unmatched -= records
         linked = sum(n for uid, n in self.hooks.items() if uid in self.yielded)
         other = sum(n for uid, n in self.hooks.items() if uid in self.other and uid not in self.yielded)
         # Even a fragment with no surviving tool name could have lost it at the cut.
         return {CUT_EDGE: self.cut, ALL_CUT: self.all_cut, UNOBSERVED_CANDIDATE: self.cut + self.all_cut,
                 NO_ID: self.no_id, DEFINITION: self.definitions, OTHER: self.no_id - self.definitions,
                 UNRECOGNIZED: self.candidates, "shell_records": named, "shell_yielded": matched,
-                UNMATCHED: named - matched, "tool_hooks": hooks, "hook_yielded": linked,
+                UNMATCHED: unmatched, **classes, "tool_hooks": hooks, "hook_yielded": linked,
                 "hook_non_shell": other, UNOBSERVED: hooks - linked - other}
 
 
 def calls(cli, row):
     """Yield id, arguments, cwd override, and source preference within copies."""
     if cli == "claude":
+        if row.get("type") == "call-started" and row.get("name") == "Bash":
+            # Yielding the ID alone would mark an unusable start as matched.
+            a = args(row.get("input"))
+            if string(obj(a).get("command")):
+                yield row.get("toolUseId"), a, "", False
         m = obj(row.get("message"))
         if m.get("role") == "assistant" or row.get("type") == "assistant":
             for block in items(m.get("content")):
@@ -539,7 +602,6 @@ def extract_snapshot(files, lost, recover):
                 proof.finish_file()
                 if code:
                     code.finish_file()
-        st.update(proof.counts())
         if cli == "agy":
             st["allow_single_edge"] = True
             st["bom_marks_start"] = True
@@ -573,6 +635,7 @@ def extract_snapshot(files, lost, recover):
                 st["blocked_pending"] = pending
             excluded["blocked-unresolved"] = st["blocked_outputs"] - len(pending) - excluded[OVERSIZE]
             del code
+        st.update(proof.counts(st["found"]))
         for uid, (_, error, cmd, cwd, sid, fallback, turn) in best.items():
             if error:
                 excluded[error] += 1
