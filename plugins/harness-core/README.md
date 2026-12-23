@@ -80,9 +80,9 @@ value.
 `SessionEnd`. It sends Monitor events to both existing scrubbers. A cursor
 under `~/.claude/state/credential_scrub/notifications/` records the file
 identity and byte offset. Complete rows are checked immediately while a
-partial last row waits for the next pass. A skipped manifest scan alone
-raises a warning and advances the cursor. Matches and failed rewrites
-are checked again.
+partial last row waits for the next pass. A missing registry warns once
+per session and logs each skipped scan. A skip alone advances the cursor.
+Matches and failed rewrites are checked again.
 
 A `Read` of `<session_id>/tasks/<task_id>.output` also runs the pattern
 scrubber with the original Read call ID. Other reads keep their existing

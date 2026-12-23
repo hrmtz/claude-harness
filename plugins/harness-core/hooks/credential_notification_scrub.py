@@ -102,7 +102,8 @@ def scrub_notifications(stream, offset, path, session):
             if not out:
                 continue
             result = json.loads(out)
-            messages.append(result["hookSpecificOutput"]["additionalContext"])
+            if message := result["hookSpecificOutput"]["additionalContext"]:
+                messages.append(message)
             retry |= result.get("scanSkipped") is not True
         except ERRORS:
             messages.append(FAILURE)  # still run the other detector

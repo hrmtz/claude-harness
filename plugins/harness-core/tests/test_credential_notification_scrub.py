@@ -59,16 +59,25 @@ def session(tmp_path):
     path = tmp_path / "session.jsonl"
     path.touch()
 
-    def run(event="Stop", *, host="claude", **fields):
+    def run(event="Stop", *, host="claude", raw=False, **fields):
         payload = dict(session_id="session", transcript_path=str(path), hook_event_name=event)
         payload.update(fields)
         result = subprocess.run([sys.executable, hooks / SCRIPT], input=json.dumps(payload),
                                 env={"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": host},
                                 text=True, capture_output=True, timeout=30, check=True)
         assert not result.stderr and VALUE not in result.stdout
-        return json.loads(result.stdout or "{}")
+        return result.stdout if raw else json.loads(result.stdout or "{}")
 
     return path, run
+
+
+@pytest.fixture
+def hash_reply(session, tmp_path):
+    # Observe the real detector's private reply without changing the adapter input.
+    hook = tmp_path / "hooks/credential_scrub.sh"
+    hook.rename(str(hook) + ".real")
+    hook.write_text('set -o pipefail\nbash "$0.real" | tee "$HOME/hash.reply"\n')
+    return tmp_path / "hash.reply"
 
 
 def test_registration():
@@ -95,7 +104,8 @@ def test_all_copies(session, tmp_path, busy, text):
         assert VALUE not in after and after.count("<REDACTED>") == (6 if busy else 3)
         assert list(map(json.loads, after.splitlines())) == list(notification(text.replace(VALUE, "<REDACTED>"), busy))
     else:
-        assert not output and after == original and path.stat().st_mtime_ns == before.st_mtime_ns
+        assert "no salt" in output["systemMessage"]
+        assert after == original and path.stat().st_mtime_ns == before.st_mtime_ns
     assert not run("SessionEnd")
     assert path.read_text() == after
     assert all(VALUE not in f.read_text() for f in (tmp_path / STATE / "notifications").iterdir())
@@ -136,19 +146,87 @@ def test_skipped_scan_warns_once_per_new_batch(session, tmp_path):
     assert not run()
 
 
+def ordinary_hash_hook(tmp_path, path, **extra_env):
+    payload = dict(session_id="session", transcript_path=str(path), hook_event_name="PostToolUse",
+                   tool_name="Bash", tool_response={"stdout": "build complete"})
+    env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], HARNESS_CHASSIS="claude", **extra_env)
+    result = subprocess.run(["bash", tmp_path / "hooks/credential_scrub.sh"], input=json.dumps(payload),
+                            env=env, text=True, capture_output=True, timeout=30, check=True)
+    assert not result.stderr
+    return result.stdout
+
+
 def test_skip_status_stays_private_to_the_swept_transcript(session, tmp_path):
     path, _ = session
     install_manifest(tmp_path, VALUE, algorithm="blake3-keyed")
     (tmp_path / "hooks/blake3.py").write_text("raise ImportError\n")
-    payload = dict(session_id="session", transcript_path=str(path), hook_event_name="PostToolUse",
-                   tool_name="Bash", tool_response={"stdout": "build complete"})
-    env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], HARNESS_CHASSIS="claude",
-               HARNESS_NOTIFICATION_SWEEP=str(tmp_path / "another.jsonl"))
-    result = subprocess.run(["bash", tmp_path / "hooks/credential_scrub.sh"], input=json.dumps(payload),
-                            env=env, text=True, capture_output=True, timeout=30, check=True)
-    output = json.loads(result.stdout)
+    other = str(tmp_path / "another.jsonl")
+    output = json.loads(ordinary_hash_hook(tmp_path, path, HARNESS_NOTIFICATION_SWEEP=other))
     assert set(output) == {"hookSpecificOutput"}
     assert "Scan SKIPPED" in output["hookSpecificOutput"]["additionalContext"]
+
+
+def test_empty_paths_do_not_enable_private_status(session, tmp_path):
+    first = ordinary_hash_hook(tmp_path, "", HARNESS_NOTIFICATION_SWEEP="")
+    assert "no salt" in first and set(json.loads(first)) == {"hookSpecificOutput"}
+    assert ordinary_hash_hook(tmp_path, "", HARNESS_NOTIFICATION_SWEEP="") == ""
+
+
+@pytest.mark.parametrize("reason", ["no salt", "no manifests"])
+def test_missing_registry_reports_every_skip_but_warns_once(session, tmp_path, hash_reply, reason):
+    path, run = session
+    state = tmp_path / STATE
+    if reason == "no manifests":
+        (state / "manifest").mkdir(parents=True)
+        (state / "salt.bin").write_bytes(os.urandom(32))
+    original = ""
+    for index, event in enumerate(("Stop", "SessionEnd")):
+        batch = lines([next(notification(f"build complete {index}"))])
+        with path.open("a") as writer:
+            writer.write(batch)
+        original += batch
+        public = run(event, raw=True)
+        private = json.loads(hash_reply.read_bytes())
+        assert private["scanSkipped"] is True
+        message = private["hookSpecificOutput"]["additionalContext"]
+        if index == 0:
+            assert reason in message and json.loads(public) == {"systemMessage": message}
+            assert ordinary_hash_hook(tmp_path, path) == ""
+        else:
+            assert message == public == ""
+        cursor, = (state / "notifications").iterdir()
+        assert int(cursor.read_bytes().split()[1]) == path.stat().st_size
+        assert path.read_text() == original
+    log = tmp_path / ".claude/state/hook_logs/hooks.log"
+    assert log.read_text().count(f"{reason}, hash scan did not run") == 3
+    assert (state / "incidents.log").read_text().count(reason) == 1
+
+
+@pytest.mark.parametrize("text", [VALUE, TEXT])
+def test_match_keeps_retry_even_if_other_detector_skips(session, tmp_path, hash_reply, text):
+    path, run = session
+    clean = lines(notification("build complete"))
+    path.write_text(clean)
+    if text == VALUE:
+        install_manifest(tmp_path, VALUE)
+        assert run(raw=True) == ""
+    else:
+        assert "no salt" in run()["systemMessage"]
+    assert path.read_text() == clean
+    start = path.stat().st_size
+    with path.open("a") as writer:
+        writer.write(lines([next(notification(text))]))
+    assert run()["systemMessage"].strip()
+    reply = json.loads(hash_reply.read_bytes())
+    if text == VALUE:
+        assert "scanSkipped" not in reply
+    else:
+        assert reply["scanSkipped"] is True
+    assert VALUE not in path.read_text() and "<REDACTED>" in path.read_text()
+    cursor, = (tmp_path / STATE / "notifications").iterdir()
+    assert int(cursor.read_bytes().split()[1]) == start
+    assert run("SessionEnd", raw=True) == ""
+    assert int(cursor.read_bytes().split()[1]) == path.stat().st_size
 
 
 @pytest.mark.parametrize("text", [TEXT, VALUE])
@@ -223,6 +301,7 @@ def test_ignore_unrelated_turns_and_other_hosts(session):
 def test_rotation_and_unavailable_cursor(session, tmp_path):
     path, run = session
     path.write_text(lines(notification("x" * 240)))
+    assert "no salt" in run()["systemMessage"]
     assert not run()
     path.rename(tmp_path / "old")
     path.write_text(lines(notification(TEXT + " " * 300)))

@@ -588,9 +588,11 @@ def emit_generic_context(message: str, *, scan_skipped: bool = False) -> None:
         failure = isinstance(payload, dict) and payload.get("hook_event_name") == "PostToolUseFailure"
         event = "PostToolUseFailure" if failure else "PostToolUse"
         out = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
-    if (scan_skipped and
-            credential_value_scrub.NOTIFICATION_SWEEP == os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT", "")):
+    sweep = credential_value_scrub.NOTIFICATION_SWEEP
+    if scan_skipped and sweep and sweep == os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT"):
         out["scanSkipped"] = True  # Private reply to the notification adapter.
+    elif not message:
+        return
     sys.stdout.write(json.dumps(out))
 
 
@@ -662,14 +664,16 @@ def load_registry(job: dict | None = None):
     if job is not None and job.get("detached"):
         return None
     identity = session_id_from_raw(job if job is not None else raw_hook_input(), for_warning=True)
+    message = ""
     if first_registry_warning(identity, state):
         append_log(STATE_DIR / "incidents.log", f"source=hash_registry detail={state} scan=skipped")
         init = "python3 credential_scrub_build.py --init-salt then " if salt is None else ""
-        emit_generic_context(
+        message = (
             f"⚠️  credential_scrub: registry check FAILED ({state}). The hash scan did not run. "
             "A credential may remain in the transcript. "
             f"Ask the registry owner to run {init}credential_scrub_build_all.sh (see #563)."
         )
+    emit_generic_context(message, scan_skipped=True)
     return None
 
 
