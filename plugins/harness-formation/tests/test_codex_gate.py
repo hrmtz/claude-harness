@@ -248,6 +248,15 @@ def controls(home):
         assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(suffix)
         refused += 1
     print(f"PASS: code mode line break accepted {accepted}/1, other suffixes refused {refused}/4")
+    refused = 0
+    for suffix in ("\n", "\n\n", " ", "\r\n"):
+        changed = pair(thread, nonce)
+        args = json.loads(changed[2]["payload"]["arguments"])
+        args["cmd"] += suffix
+        changed[2]["payload"]["arguments"] = json.dumps(args)
+        assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(suffix)
+        refused += 1
+    print(f"PASS: native call form keeps the exact command, suffixes refused {refused}/4")
     rows = pair(thread, nonce)
     for position, key, invalid in [
         (1, "thread_id", "foreign"), (1, "turn_id", "wrong"),
