@@ -251,7 +251,7 @@ launch_pane() {
   # Login startup can also change directory. Launch in the folder open checked.
   if [[ -f "$state/work" ]]; then
     IFS= read -r work <"$state/work" && [[ "$work" == /* ]] || refuse io
-    printf -v body 'cd -- %q || exit 1\n%s' "$work" "$body"
+    printf -v body 'if cd -- %q; then\n%s\nelse (exit 1); fi' "$work" "$body"
   fi
   # A paste can land just after Kimi exits. Until one is confirmed, no login
   # shell may read this terminal.

@@ -69,9 +69,9 @@ tmux_send_submit() {
 
 # Wait up to 30 s for the input box that Claude Code and Kimi draw.
 tmux_wait_prompt() {
-  local pane_id="$1" i screen
-  # shellcheck disable=SC2034 # Only the retry count matters.
-  for i in $(seq 1 30); do
+  local pane_id="$1" end=$((SECONDS + 30)) screen
+  # Bound the wall time. A stuck tmux can hold each capture for seconds.
+  while (( SECONDS < end )); do
     sleep 1
     screen="$(tmux capture-pane -p -t "$pane_id")" || continue
     [[ "$screen" != *'│ >'* ]] || return 0

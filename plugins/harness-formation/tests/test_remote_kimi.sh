@@ -70,7 +70,7 @@ seed_fails() {
 # Shorten only the waits in a private copy of the helper and its library.
 mkdir -p "$b/short/bin" "$b/short/lib"
 cp "$helper" "$b/short/bin/"
-sed 's/seq 1 30/seq 1 4/; s/ATTEMPTS:-3/ATTEMPTS:-1/; s/CHECKS:-10/CHECKS:-2/' "$bin/../lib/wake.sh" >"$b/short/lib/wake.sh"
+sed 's/SECONDS + 30/SECONDS + 4/; s/ATTEMPTS:-3/ATTEMPTS:-1/; s/CHECKS:-10/CHECKS:-2/' "$bin/../lib/wake.sh" >"$b/short/lib/wake.sh"
 config ".clis = [\"kimi\"] | .helper = \"$b/short/bin/formation-remote-pane.sh\""
 # Neither an exit before the paste nor one during it may hand the text to a shell.
 for id in k-exit k-race; do
@@ -79,5 +79,8 @@ for id in k-exit k-race; do
 done
 seed_fails k-dialog not_ready
 seed_fails k-mute unsubmitted
+# Every capture runs into the helper's five-second limit.
+touch "$b/hang-capture-pane"
+seed_fails k-stuck not_ready
 echo '2 PASS kimi exit, trust dialog and unconfirmed paste close the worker'
 echo 'test_remote_kimi: PASS'
