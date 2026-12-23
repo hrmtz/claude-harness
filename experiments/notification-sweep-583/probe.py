@@ -18,6 +18,8 @@ Cases:
     killed        the CLI is SIGKILLed after the canary reaches the transcript
     killed_same   killed, then a fresh session in the same project and config
     killed_other  killed, then a fresh session in another project (control)
+    live_same     while the first session still runs (its reply held), a second session
+                  starts in the same project: it must leave the first one's file alone
     long          the reply to the canary-bearing request waits --delay s
     clean         the fixture prints no canary (control)
 
@@ -184,7 +186,7 @@ def trial(case: str, root: Path, delay: float) -> dict:
     text = CLEAN if case == "clean" else CANARY
     (work / "fixture.sh").write_text("sleep 0.55\nprintf '%s\\n' " + repr(text) + "\n")
     (work / "wait.sh").write_text("sleep 1.6\n")
-    hold = threading.Event() if case.startswith("killed") else None
+    hold = threading.Event() if case.startswith(("killed", "live")) else None
     fixture = Fixture(VALUE if case != "clean" else CLEAN, delay if case == "long" else 0, hold)
     session = str(uuid.uuid4())
     env = environment(home, fixture.url)
@@ -196,7 +198,21 @@ def trial(case: str, root: Path, delay: float) -> dict:
     first_plain = redacted_at = None
     path = None
     try:
-        if hold is not None:
+        if case == "live_same":
+            fixture.reached.wait(60)
+            time.sleep(0.3)
+            path = transcript(home, session)
+            record["before_second"] = count(path)
+            record["fresh_rc"], record["fresh_s"] = fresh_session(home, settings, work)
+            time.sleep(1)  # let a background sweep, if any, finish
+            record["after_second"] = count(path)
+            hold.set()  # the first session goes on and ends normally
+            proc.wait(60)
+            deadline = time.monotonic() + 30
+            while count(path) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            record["rc"] = proc.returncode
+        elif hold is not None:
             fixture.reached.wait(60)
             time.sleep(0.3)  # let the CLI write the rows it holds
             path = transcript(home, session)
@@ -257,7 +273,7 @@ def trial(case: str, root: Path, delay: float) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cases", nargs="+",
-                    default=["normal", "killed", "killed_same", "killed_other", "long", "clean"])
+                    default=["normal", "killed", "killed_same", "killed_other", "live_same", "long", "clean"])
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--delay", type=float, default=8.0)
     ap.add_argument("--out")

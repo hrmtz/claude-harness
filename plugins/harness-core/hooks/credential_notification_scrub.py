@@ -26,12 +26,14 @@ RECHECKED = ("Task output credential recheck state was unreadable or did not mat
              "This scan rechecked the whole transcript.")
 WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
 # SessionStart: earlier transcripts of this project, e.g. from a killed session (#583).
-START_WAIT = 10  # under the 15-second SessionStart hook timeout
+START_WAIT = 3  # the session waits this long at most; the rest runs in the background
 EARLIER_FILES = 8  # newest first
 EARLIER_BYTES = 256 << 20  # not yet swept, across those files
 SESSION_FILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl")
 SKIPPED = ("Task output credential scan left {count} earlier transcript(s) of this project unchecked "
            "(over its limit). Each session start checks the newest ones first.")
+UNDECIDED = ("Task output credential scan did not touch earlier transcript(s) {names} with unchecked "
+             "rows: it cannot tell whether their sessions are still running.")
 UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
               "{names}: the session stopped while writing it. Check the end of those files before sharing them.")
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
@@ -214,6 +216,52 @@ def cursor_offset(path, info):
     return 0
 
 
+def process_start(pid):
+    """The start time of a process as `ps` prints it, or None if it is gone."""
+    try:
+        result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return " ".join(result.stdout.decode(errors="replace").split()) or None
+
+
+def register_live(path):
+    """Record which process writes this transcript: the Claude CLI that runs this hook
+    (#583). A later session start leaves the file alone while that process runs."""
+    pid = os.getppid()
+    if pid > 1 and (started := process_start(pid)):
+        try:
+            state_file(path, ".live").write_text(f"{pid} {started}")
+        except OSError:
+            pass
+
+
+def liveness(path):
+    """True while the session that wrote `path` runs, False once it is gone, None
+    when no session start was recorded for it."""
+    try:
+        pid, _, started = state_file(path, ".live").read_text().partition(" ")
+    except OSError:
+        return None
+    if not pid.isdigit():
+        return None
+    try:
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass  # exists, owned by someone else
+    return process_start(int(pid)) == started  # a reused pid starts later
+
+
+def seen(path):
+    """Whether this hook has seen the file: a session start, a cursor or a tail marker.
+    Older files are never rescanned (owner decision, #583)."""
+    return any(Path(file).exists() for file in (state_file(path, ".live"), state_file(path),
+                                                tail_marker(path)))
+
+
 def unswept_bytes(path, info):
     """Bytes some sweep still owes this file: after the notification cursor, after a
     tail marker (a damaged one means the whole file), or all of it while a late
@@ -256,17 +304,17 @@ def partial_tail(path, info):
         os.close(fd)
 
 
-def note_unfinished(path, info):
-    """True once per file state: report a last row nobody will finish (#583)."""
-    seen = state_file(path, ".partial")
+def note_once(path, info, kind):
+    """True once per file state, so a notice is not repeated at every start (#583)."""
+    record = state_file(path, kind)
     mark = f"{info.st_dev}:{info.st_ino}:{info.st_size}"
     try:
-        if seen.read_text() == mark:
+        if record.read_text() == mark:
             return False
     except OSError:
         pass
     try:
-        seen.write_text(mark)
+        record.write_text(mark)
     except OSError:
         pass  # reported again next time
     return True
@@ -275,21 +323,31 @@ def note_unfinished(path, info):
 def earlier_transcripts(current):
     """Earlier session transcripts in the folder of this one (same configuration and
     project), never this one, newest first, within the file and byte limits. Returns
-    them, the number left over the limits and the names of files whose only unchecked
-    part is an unterminated last row (#583)."""
+    them, the number left over the limits, the names of files whose only unchecked
+    part is an unterminated last row, and of files whose session may still run (#583).
+
+    Only files this hook has seen are considered, silently skipping the rest; a file
+    whose session still runs is left to that session's own sweeps (#609, #623)."""
     folder = current.parent
     if folder.parent.name != "projects":
-        return [], 0, []
-    candidates, unfinished = [], []
+        return [], 0, [], []
+    candidates, unfinished, undecided = [], [], []
     with os.scandir(folder) as entries:
         for entry in entries:
             if entry.name == current.name or not SESSION_FILE.fullmatch(entry.name):
                 continue
             info = entry.stat(follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or not seen(entry.path):
                 continue
             pending = unswept_bytes(entry.path, info)
             if not pending:
+                continue
+            live = liveness(entry.path)
+            if live:
+                continue  # another running session writes it
+            if live is None:
+                if note_once(entry.path, info, ".undecided"):
+                    undecided.append(entry.name)
                 continue
             try:
                 tail = partial_tail(entry.path, info)
@@ -300,7 +358,7 @@ def earlier_transcripts(current):
             if tail is not None and info.st_size - pending >= tail:
                 # Only a row the stopped session never finished is left: the sweep
                 # cannot check it, so say so once instead of retrying forever.
-                if note_unfinished(entry.path, info):
+                if note_once(entry.path, info, ".partial"):
                     unfinished.append(entry.name)
                 continue
             candidates.append((info.st_mtime_ns, pending, entry.path))
@@ -313,11 +371,11 @@ def earlier_transcripts(current):
             continue  # a smaller, older file may still fit; the newest always runs
         chosen.append(path)
         total += pending
-    return chosen, len(candidates) - len(chosen), unfinished
+    return chosen, len(candidates) - len(chosen), unfinished, undecided
 
 
 def sweep_earlier(current):
-    paths, skipped, unfinished = earlier_transcripts(current)
+    paths, skipped, unfinished, undecided = earlier_transcripts(current)
     messages = []
     for path in paths:
         session = Path(path).name.removesuffix(".jsonl")
@@ -335,6 +393,8 @@ def sweep_earlier(current):
         messages.append(SKIPPED.format(count=skipped))
     if unfinished:
         messages.append(UNFINISHED.format(names=", ".join(sorted(unfinished))))
+    if undecided:
+        messages.append(UNDECIDED.format(names=", ".join(sorted(undecided))))
     return messages
 
 
@@ -408,6 +468,7 @@ def main():
     elif event in ("Stop", "SessionEnd"):
         sys.stdout.buffer.write(detach(payload))
     elif event == "SessionStart":
+        register_live(str(Path(path)))
         sys.stdout.buffer.write(detach(payload, START_WAIT))
 
 

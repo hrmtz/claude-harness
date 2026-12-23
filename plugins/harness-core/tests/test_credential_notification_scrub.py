@@ -889,9 +889,30 @@ def project(tmp_path, name="-work-project"):
     return folder
 
 
-def transcript(folder, rows, index=0):
+def register(path, state):
+    """Record the session of `path` as a session start would: "dead" (its process is
+    gone), "live" (this test process), or nothing for an unseen file."""
+    if state is None:
+        return
+    if state == "dead":
+        child = subprocess.Popen(["true"])
+        child.wait()
+        pid, started = child.pid, "gone"
+    else:
+        pid = os.getpid()
+        started = " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                                          text=True).stdout.split())
+    home = path.parents[3]  # <home>/.claude/projects/<project>/<file>
+    folder = home / STATE / "notifications"
+    folder.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(os.fsencode(str(path))).hexdigest()
+    (folder / f"{digest}.live").write_text(f"{pid} {started}")
+
+
+def transcript(folder, rows, index=0, session="dead"):
     path = folder / f"{index:08x}-0000-4000-8000-{index:012x}.jsonl"
     path.write_text(lines(rows))
+    register(path, session)
     return path
 
 
@@ -974,6 +995,7 @@ def test_session_start_reports_an_unfinished_last_row_once(session, tmp_path):
     row = lines([echo(TEXT)])
     earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
     earlier.write_text(lines(notification("build complete")) + row[: row.index(VALUE) + 4])
+    register(earlier, "dead")
     current = transcript(folder, [], 2)
     first = start(session, current).get("systemMessage", "")
     second = start(session, current).get("systemMessage", "")
@@ -1023,6 +1045,7 @@ def test_session_start_reads_a_complete_last_row_without_newline(session, tmp_pa
     folder = project(tmp_path)
     earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
     earlier.write_text(lines(notification(TEXT)).rstrip("\n"))  # complete JSON, no final newline
+    register(earlier, "dead")
     message = start(session, transcript(folder, [], 2)).get("systemMessage", "")
     assert VALUE not in earlier.read_text() and "unfinished last row" not in message
 
@@ -1032,6 +1055,7 @@ def test_session_start_late_record_outranks_an_unfinished_row(session, tmp_path)
     row = lines([echo(TEXT)])
     earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
     earlier.write_text(lines(notification("build complete")) + row[: row.index(VALUE) + 4])
+    register(earlier, "dead")
     current = transcript(folder, [], 2)
     start(session, current)  # cursor before the unfinished row, reported once
     state = tmp_path / STATE / "notifications"
@@ -1039,3 +1063,40 @@ def test_session_start_late_record_outranks_an_unfinished_row(session, tmp_path)
     (state / f"{digest}.late").write_text("? run\n")  # a late sweep never reported back
     message = start(session, current).get("systemMessage", "")
     assert "stopped early" in message
+
+
+def test_session_start_leaves_unseen_and_live_sessions_alone(session, tmp_path):
+    # Nothing retroactive, and never another running session's file (#609, #623).
+    folder = project(tmp_path)
+    old = transcript(folder, notification(TEXT), 1, session=None)  # from before the rollout
+    live = transcript(folder, notification(TEXT), 2, session="live")  # still being written
+    killed = transcript(folder, notification(TEXT), 3)
+    output = start(session, transcript(folder, [], 4))
+    assert old.read_text().count(VALUE) == 3 and live.read_text().count(VALUE) == 3
+    assert VALUE not in killed.read_text()
+    assert old.name not in output.get("systemMessage", "") and live.name not in output.get("systemMessage", "")
+
+
+def test_session_start_reports_once_when_it_cannot_tell(session, tmp_path):
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1, session=None)
+    state = tmp_path / STATE / "notifications"
+    state.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(os.fsencode(str(earlier))).hexdigest()
+    (state / digest).write_text(f"{earlier.stat().st_dev}:{earlier.stat().st_ino} 0")  # seen at a Stop
+    current = transcript(folder, [], 2)
+    messages = [start(session, current).get("systemMessage", "") for _ in range(3)]
+    assert [earlier.name in m for m in messages] == [True, False, False]
+    assert "cannot tell whether" in messages[0] and earlier.read_text().count(VALUE) == 3
+
+
+def test_session_start_with_hundreds_of_old_transcripts_is_quiet(session, tmp_path):
+    folder = project(tmp_path)
+    for index in range(1, 301):
+        transcript(folder, notification(TEXT), index, session=None)
+    current = transcript(folder, [], 999)
+    began = time.monotonic()
+    outputs = [start(session, current) for _ in range(3)]
+    elapsed = (time.monotonic() - began) / 3
+    assert outputs == [{}, {}, {}]
+    print(f"300 unseen transcripts: {elapsed * 1000:.0f} ms per start, no notice")

@@ -1,3 +1,4 @@
-{"case": "none", "runs": 30, "mib": null, "p50_ms": 70.9, "p95_ms": 85.7, "load1": 4.44}
-{"case": "swept8", "runs": 30, "mib": null, "p50_ms": 72.5, "p95_ms": 81.3, "load1": 4.48}
-{"case": "unswept", "runs": 30, "mib": 20, "p50_ms": 82.5, "p95_ms": 90.1, "load1": 4.48}
+{"case": "none", "runs": 30, "mib": null, "p50_ms": 95.0, "p95_ms": 116.4, "load1": 5.77}
+{"case": "swept8", "runs": 30, "mib": null, "p50_ms": 86.6, "p95_ms": 99.1, "load1": 6.1}
+{"case": "unseen300", "runs": 30, "mib": null, "p50_ms": 103.9, "p95_ms": 118.4, "load1": 6.26}
+{"case": "caps", "runs": 3, "hook_ms": [3040.4, 3045.2, 3047.4], "background_done_s": [115.1, 115.0, 114.7], "load1": 4.11}
