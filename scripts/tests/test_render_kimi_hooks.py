@@ -127,12 +127,26 @@ class RenderKimiHooksTest(unittest.TestCase):
             )
             for entry in widened
         )
+        # Tuples no installer ever wrote are the user's own and must survive.
+        value_scrub = next(entry for entry in widened
+                           if str(entry["command"]).endswith("/credential_value_scrub.sh"))
+        personal = "".join(
+            self.table(str(value_scrub["command"]), event="PostToolUse",
+                       matcher=matcher, timeout=10)
+            for matcher in ("Bash|Task|Agent|WebFetch|mcp__.*",
+                            "Bash|Monitor|monitor|Task|Agent|WebFetch|mcp__.*")
+        )
         user = self.table("printf user", event="Stop", matcher=None)
-        new, removed = MODULE.merge_config(user + old, expected)
-        self.assertEqual(removed, len(widened))
-        self.assertIn(user.strip(), new)
-        self.assertEqual(MODULE.verify_config(new, expected), [])
-        self.assertEqual(MODULE.merge_config(new, expected), (new, 0))
+        managed = MODULE.render_block(expected)
+        for label, old_config in (("before markers", user + personal + old + managed),
+                                  ("after markers", managed + user + old + personal)):
+            with self.subTest(label):
+                new, removed = MODULE.merge_config(old_config, expected)
+                self.assertEqual(removed, len(widened))
+                self.assertIn(user.strip(), new)
+                for table in personal.strip().split("\n\n"):
+                    self.assertIn(table.strip(), new)
+                self.assertEqual(MODULE.merge_config(new, expected), (new, 0))
 
     def test_full_file_duplicate_is_drift(self) -> None:
         duplicate = self.table(
