@@ -15,13 +15,11 @@ import (
 // deadline and an unknown mode all refuse; agy (by environment) gets a JSON deny.
 func TestFailClosed(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "harness-check")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	build(t, bin)
 	allowed := `{"tool_name":"Bash","tool_input":{"command":"git status"}}`
 	run := func(env []string, args ...string) (int, string, string, time.Duration) {
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(testEnv(t), env...)
 		cmd.Stdin = strings.NewReader(allowed)
 		var out, errb strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &errb
@@ -63,7 +61,7 @@ func TestFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 		cmd := exec.Command(bin, "bash-guard")
-		cmd.Env = os.Environ()
+		cmd.Env = testEnv(t)
 		if agy {
 			cmd.Env = append(cmd.Env, "ANTIGRAVITY_CONVERSATION_ID=c")
 		}
@@ -89,9 +87,7 @@ func TestFailClosed(t *testing.T) {
 // payload alone, as the bash watchdog does; anything else keeps exit 2.
 func TestAgyPayloadWatchdog(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "harness-check")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v\n%s", err, out)
-	}
+	build(t, bin)
 	const agyDeny = `{"decision":"deny","reason":"Bash guard failed or timed out."}` + "\n"
 	const agy = `{"conversationId":"c","hookEventName":"PreToolUse","stepIdx":1,"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`
 	const plain = `{"tool_name":"Bash","tool_input":{"command":"ls"}}`
@@ -111,7 +107,7 @@ func TestAgyPayloadWatchdog(t *testing.T) {
 		{"agy payload, head hangs", agy, "input=hang;head=hang", "", 2, ""},
 	} {
 		cmd := exec.Command(bin, "bash-guard")
-		cmd.Env = append(os.Environ(), "HARNESS_CHECK_FAULT="+c.fault, "ANTIGRAVITY_CONVERSATION_ID="+c.env)
+		cmd.Env = append(testEnv(t), "HARNESS_CHECK_FAULT="+c.fault, "ANTIGRAVITY_CONVERSATION_ID="+c.env)
 		cmd.Stdin = strings.NewReader(c.payload)
 		var out, errb strings.Builder
 		cmd.Stdout, cmd.Stderr = &out, &errb
@@ -142,9 +138,7 @@ func TestAgyBoundary(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command("go", "build", "-o", filepath.Join(dir, "harness-check"), ".").CombinedOutput(); err != nil {
-			t.Fatalf("build: %v\n%s", err, out)
-		}
+		build(t, filepath.Join(dir, "harness-check"))
 	}
 	link := filepath.Join(tmp, "link")
 	if err := os.Symlink(plugin, link); err != nil {
@@ -157,8 +151,7 @@ func TestAgyBoundary(t *testing.T) {
 	agy := `{"conversationId":"c","hookEventName":"PreToolUse","stepIdx":1,"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`
 	run := func(dir, payload, fault string, extra []string, holdStdin bool) (int, string, string, time.Duration) {
 		cmd := exec.Command(filepath.Join(dir, "harness-check"), "bash-guard")
-		cmd.Env = append(os.Environ(), "HOME="+home, "HARNESS_CHECK_FAULT="+fault,
-			"ANTIGRAVITY_CONVERSATION_ID=", "HARNESS_CHASSIS=")
+		cmd.Env = append(testEnv(t), "HOME="+home, "HARNESS_CHECK_FAULT="+fault)
 		cmd.Env = append(cmd.Env, extra...)
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
@@ -253,5 +246,36 @@ func TestAgyDecision(t *testing.T) {
 		if got := agyDecision(out); got != want {
 			t.Errorf("agyDecision(%q) = %v, want %v", out, got, want)
 		}
+	}
+}
+
+// testEnv is the caller's environment without anything that names a host,
+// a fault or a home: a scratch HOME, no shell history. Cases add what they test.
+func testEnv(t *testing.T) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		switch k, _, _ := strings.Cut(kv, "="); k {
+		case "HOME", "HISTFILE", "HARNESS_CHASSIS", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
+			"GROK_HOOK_EVENT", "HARNESS_CHECK_FAULT", "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "GOCACHE", "GOPROXY":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "HOME="+t.TempDir(), "HISTFILE=/dev/null")
+}
+
+// build compiles this command under testEnv with a build cache of its own and
+// the module cache read as it is (GOPROXY=off: nothing is fetched).
+func build(t *testing.T, out string) {
+	t.Helper()
+	mod, err := exec.Command("go", "env", "GOMODCACHE").Output()
+	if err != nil {
+		t.Fatalf("go env: %v", err)
+	}
+	cmd := exec.Command("go", "build", "-o", out, ".")
+	cmd.Env = append(testEnv(t), "GOCACHE="+filepath.Join(os.TempDir(), "harness-check-test-gocache"),
+		"GOMODCACHE="+strings.TrimSpace(string(mod)), "GOPROXY=off")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, b)
 	}
 }

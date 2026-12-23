@@ -17,8 +17,14 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "sync_hooks_to_live.py"
 
 
+def isolated(home: Path) -> dict:
+    """The caller's environment with a scratch HOME and no shell history."""
+    env = {k: v for k, v in os.environ.items() if k not in ("HARNESS_CHASSIS", "ANTIGRAVITY_CONVERSATION_ID")}
+    return {**env, "HOME": str(home), "HISTFILE": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
 def run(*args: str, cwd: Path) -> None:
-    result = subprocess.run(args, cwd=cwd, check=False, capture_output=True, text=True)
+    result = subprocess.run(args, cwd=cwd, check=False, capture_output=True, text=True, env=isolated(cwd))
     if result.returncode:
         raise AssertionError(
             f"{args!r} failed ({result.returncode}): {result.stdout}{result.stderr}"
@@ -105,7 +111,7 @@ class SyncHookPathsTest(unittest.TestCase):
                 json.dumps({"hooks": {}, "sentinel": "preserved"}),
                 encoding="utf-8",
             )
-            env = {**os.environ, "HOME": str(home)}
+            env = isolated(home)
             result = subprocess.run(
                 [
                     "python3",
@@ -131,6 +137,7 @@ class SyncHookPathsTest(unittest.TestCase):
             self.assertTrue(os.access(resolved_entrypoint, os.X_OK))
             subprocess.run(  # Claude runs hook commands through a shell
                 ["/bin/sh", "-c", command],
+                env=isolated(home),
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=2,
@@ -154,7 +161,7 @@ class SyncHookPathsTest(unittest.TestCase):
             settings.write_bytes(before)
             result = subprocess.run(
                 ["python3", str(script), "--ts", "19700101_000000"],
-                env={**os.environ, "HOME": str(home)},
+                env=isolated(home),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -212,7 +219,7 @@ class SyncHookPathsTest(unittest.TestCase):
             settings.write_bytes(before)
             result = subprocess.run(
                 ["python3", str(linked / "scripts" / SCRIPT.name)],
-                env={**os.environ, "HOME": str(home)},
+                env=isolated(home),
                 check=False,
                 capture_output=True,
                 text=True,
@@ -233,7 +240,7 @@ class SyncHookPathsTest(unittest.TestCase):
             shutil.copy2(SCRIPT, script)
             result = subprocess.run(
                 [os.path.realpath(sys.executable), str(script), "--dry-run"],
-                env={**os.environ, "HOME": str(home), "PATH": str(root / "empty-bin")},
+                env={**isolated(home), "PATH": str(root / "empty-bin")},
                 check=False,
                 capture_output=True,
                 text=True,

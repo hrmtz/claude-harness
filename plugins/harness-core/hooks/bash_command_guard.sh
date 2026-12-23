@@ -33,9 +33,11 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     #   1. agy runs the copy `agy plugin install` wrote, so this file's directory,
     #      as invoked (symlinks not resolved), is
     #      $HOME/.gemini/config/plugins/harness-core/hooks (docs/agy_hooks.md);
-    #   2. Claude, Codex, Kimi and Grok registrations export HARNESS_CHASSIS
-    #      (scripts/sync_hooks_to_live.py, scripts/lib/chassis_stamp.py): any
-    #      value but agy is not agy;
+    #   2. the registration exports HARNESS_CHASSIS: hooks.json sets agy when
+    #      agy's converter turned ${CLAUDE_PLUGIN_ROOT} into "." and codex for
+    #      Codex's native plugin; scripts/sync_hooks_to_live.py stamps claude;
+    #      the Kimi and Grok installers stamp theirs (scripts/lib/chassis_stamp.py).
+    #      agy is agy, any other value is not;
     #   3. a file under $HOME/.claude/ is Claude's (live hooks, plugin cache);
     #   4. otherwise (a checkout with no chassis), as before #495: the
     #      ANTIGRAVITY_CONVERSATION_ID marker, else the payload copy.
@@ -48,7 +50,9 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     _guard_home=$(cd -L -- "${HOME:-/nonexistent}" 2>/dev/null && pwd -L) || _guard_home=""
     if [ -n "$_guard_plugin" ] && [ "$_guard_here" = "$_guard_plugin" ]; then
         _guard_host=agy
-    elif [ -n "${HARNESS_CHASSIS:-}" ] && [ "$HARNESS_CHASSIS" != agy ]; then
+    elif [ "${HARNESS_CHASSIS:-}" = agy ]; then
+        _guard_host=agy
+    elif [ -n "${HARNESS_CHASSIS:-}" ]; then
         _guard_host=other
     elif [ -n "$_guard_home" ] && [ "${_guard_here#"$_guard_home/.claude/"}" != "$_guard_here" ]; then
         _guard_host=other

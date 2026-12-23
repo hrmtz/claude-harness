@@ -175,9 +175,9 @@ func agyDecision(out string) bool {
 
 // registrationHost is the bash watchdog's host rule: "agy" when this program
 // runs from the directory `agy plugin install` wrote, as invoked (symlinks not
-// resolved); "other" for an explicit HARNESS_CHASSIS other than agy or a path
-// under $HOME/.claude/; "" when unknown (a checkout), which keeps the marker
-// and payload rules of before #495.
+// resolved), or HARNESS_CHASSIS is agy; "other" for any other HARNESS_CHASSIS
+// or a path under $HOME/.claude/; "" when unknown (a checkout), which keeps
+// the marker and payload rules of before #495.
 func registrationHost() string {
 	home := os.Getenv("HOME")
 	dir := ""
@@ -189,7 +189,9 @@ func registrationHost() string {
 	switch c := os.Getenv("HARNESS_CHASSIS"); {
 	case home != "" && dir != "" && dir == filepath.Join(home, ".gemini/config/plugins/harness-core/hooks"):
 		return "agy"
-	case c != "" && c != "agy":
+	case c == "agy":
+		return "agy"
+	case c != "":
 		return "other"
 	case home != "" && dir != "" && strings.HasPrefix(dir+"/", filepath.Join(home, ".claude")+"/"):
 		return "other"

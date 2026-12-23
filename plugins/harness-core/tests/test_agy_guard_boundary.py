@@ -34,7 +34,7 @@ def write_exe(path, body):
     path.chmod(0o755)
 
 
-class AgyGuardBoundary(unittest.TestCase):
+class Harness(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)
@@ -52,15 +52,18 @@ class AgyGuardBoundary(unittest.TestCase):
         return self.install(".gemini/config/plugins/harness-core/hooks")
 
     def run_guard(self, guard, payload=PLAIN, env=None, hold_stdin=False):
+        return self.run_argv([BASH, str(guard)], payload, env, hold_stdin, self.tmp)
+
+    def run_argv(self, argv, payload, env, hold_stdin, cwd):
         e = {k: v for k, v in os.environ.items()
-             if not k.startswith("GROK_") and k != "ANTIGRAVITY_CONVERSATION_ID"}
+             if not k.startswith("GROK_") and k not in ("ANTIGRAVITY_CONVERSATION_ID", "HARNESS_CHASSIS",
+                                                        "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")}
         e.update(HOME=str(self.home), PATH=f"{self.shim}:{e['PATH']}", HISTFILE="/dev/null")
-        e.pop("HARNESS_CHASSIS", None)
         e.update(env or {})
         with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
             start = time.monotonic()
-            proc = subprocess.Popen([BASH, str(guard)], stdin=subprocess.PIPE, stdout=out, stderr=err,
-                                    text=True, env=e, cwd=self.tmp, start_new_session=True)
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=out, stderr=err,
+                                    text=True, env=e, cwd=cwd, start_new_session=True)
             proc.stdin.write(payload)
             proc.stdin.flush()
             if not hold_stdin:
@@ -88,6 +91,9 @@ class AgyGuardBoundary(unittest.TestCase):
         self.assertEqual((rc, out), (2, ""), err)
         self.assertIn("refusing tool execution", err)
 
+
+
+class AgyGuardBoundary(Harness):
     def test_controls(self):
         # The registered copy still allows and denies as the body decides.
         guard = self.agy_copy()
@@ -217,6 +223,77 @@ class AgyGuardBoundary(unittest.TestCase):
         script.write_text(command + "\n")
         self.hang_pattern_grep()
         self.assert_exit_2(self.run_guard(script, env={"ANTIGRAVITY_CONVERSATION_ID": "inherited"}))
+
+
+class RegisteredCommands(Harness):
+    """The guard's real registration (hooks.json) run as each CLI runs it."""
+
+    @staticmethod
+    def manifest_command():
+        manifest = json.loads((HOOKS / "hooks.json").read_text())
+        found = [h["command"] for b in manifest["hooks"]["PreToolUse"] for h in b["hooks"]
+                 if "bash_command_guard.sh" in h["command"]]
+        assert len(found) == 1, found
+        return found[0]
+
+    def plugin(self, rel):
+        """A plugin copy at HOME-relative rel; returns its root."""
+        root = self.home / rel
+        shutil.copytree(HOOKS.parent, root, ignore=shutil.ignore_patterns("tests", "__pycache__"))
+        return root
+
+    def dispatcher(self):
+        link = self.home / ".local/bin/harness-hook"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(HOOKS.parent / "bin/harness-hook")
+
+    def run_plugin_host(self, root, payload, env=None, hold_stdin=False):
+        # Codex and a Claude plugin expand ${CLAUDE_PLUGIN_ROOT} from the environment.
+        env = {"CLAUDE_PLUGIN_ROOT": str(root), "PLUGIN_ROOT": str(root), **(env or {})}
+        return self.run_argv([BASH, "-c", self.manifest_command()], payload, env, hold_stdin, self.tmp)
+
+    def run_agy_converted(self, payload, env=None, hold_stdin=False):
+        # agy's converter writes ${CLAUDE_PLUGIN_ROOT} as "." and runs in the plugin copy.
+        root = self.agy_copy().parent.parent
+        command = self.manifest_command().replace("${CLAUDE_PLUGIN_ROOT}", ".")
+        return self.run_argv([BASH, "-c", command], payload, env, hold_stdin, root)
+
+    def assert_cli_deny(self, result):
+        rc, out, err, _ = result
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_codex_and_claude_plugins_with_an_inherited_marker(self):
+        # No chassis in the environment: the registration names it. Claude and
+        # Codex share the deny contract, so a "codex" label is safe for Claude.
+        marker = {"ANTIGRAVITY_CONVERSATION_ID": "inherited"}
+        status = json.dumps({"tool_name": "Bash", "tool_input": {"command": "systemctl status fixture"}})
+        for name, rel in (("Codex native", ".codex/plugins/cache/claude-harness/harness-core/1.0.0"),
+                          ("Claude plugin", ".claude/plugins/cache/claude-harness/harness-core/1.0.0")):
+            root = self.plugin(rel)
+            for dispatcher in (False, True):
+                if dispatcher:
+                    self.dispatcher()
+                with self.subTest(name, dispatcher=dispatcher):
+                    self.assert_cli_deny(self.run_plugin_host(root, status, marker))
+                    self.assertEqual(self.run_plugin_host(root, PLAIN, marker)[:2], (0, ""))
+                    self.assert_exit_2(self.run_plugin_host(root, '{"tool_name":', marker))
+                    # An agy-shaped payload does not switch the answer to agy's shape.
+                    self.assert_cli_deny(self.run_plugin_host(root, agy_payload("cat ." + "env"), marker))
+            shutil.rmtree(self.home / ".local", ignore_errors=True)
+
+    def test_converted_agy_command_without_marker_uses_its_copy(self):
+        # A dispatcher is installed and agy sets no marker: the converted
+        # command still runs agy's copy, which answers in agy's protocol.
+        self.dispatcher()
+        payload = agy_payload("ls")
+        self.assertEqual(len(payload), 136)
+        self.assert_agy_deny(self.run_agy_converted(payload, hold_stdin=True))
+        shutil.rmtree(self.home / ".gemini")
+        self.assertEqual(self.run_agy_converted(payload)[:2], (0, ""))
+        shutil.rmtree(self.home / ".gemini")
+        rc, out, err, _ = self.run_agy_converted(agy_payload("cat ." + "env"))
+        self.assertEqual((rc, json.loads(out)["decision"]), (0, "deny"), err)
 
 
 if __name__ == "__main__":
