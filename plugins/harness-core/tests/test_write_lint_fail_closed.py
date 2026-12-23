@@ -50,9 +50,15 @@ def agy_write(path: str, text: str) -> str:
                       ensure_ascii=False)
 
 
-def run(hook: str, stdin, env_extra: dict | None = None, stubs: dict | None = None) -> str:
-    """'deny', 'allow' or 'rc<N>'. stdin: str payload, or an open fd number."""
+def run(hook: str, stdin, env_extra: dict | None = None, stubs: dict | None = None,
+        planted: dict | None = None) -> str:
+    """'deny', 'allow' or 'rc<N>'. stdin: str payload, or an open fd number.
+    planted: files written to the working directory the hook runs in."""
     with tempfile.TemporaryDirectory() as home:
+        cwd = Path(home, "work")
+        cwd.mkdir()
+        for name, body in (planted or {}).items():
+            (cwd / name).write_text(body)
         path = os.environ.get("PATH", "/usr/bin:/bin")
         if stubs:
             sd = Path(home, "stubs")
@@ -63,7 +69,8 @@ def run(hook: str, stdin, env_extra: dict | None = None, stubs: dict | None = No
             path = f"{sd}:{path}"
         env = {"HOME": home, "PATH": path, "LANG": "C.UTF-8", **(env_extra or {})}
         kw = {"input": stdin.encode()} if isinstance(stdin, str) else {"stdin": stdin}
-        p = subprocess.run(["bash", str(HOOKS / hook)], capture_output=True, env=env, timeout=60, **kw)
+        p = subprocess.run(["bash", str(HOOKS / hook)], capture_output=True, env=env, timeout=60,
+                           cwd=cwd, **kw)
     if p.returncode == 2 or (p.returncode == 0 and b'"deny"' in p.stdout):
         return "deny"
     return "allow" if p.returncode == 0 and not p.stdout.strip() else f"rc{p.returncode}"
@@ -85,10 +92,15 @@ def test_psycopg_scan_failures_refuse():
         "missing": {"python3": "exit 127"},
         "fd3_closed": {"python3": f'exec 3<&-; exec "{REAL_PY}" "$@"'},
         "raises": {"python3": "exit 1"},
+        "exits 0 silently": {"python3": "exit 0"},
     }
     cases = [("utf8 comment, C locale", "deny", run(PSY, write(fp, "# 日本語\n" + bad), c_locale)),
              ("ascii, C locale", "deny", run(PSY, write(fp, "# ascii\n" + bad), c_locale)),
              ("utf8 clean, C locale (control)", "allow", run(PSY, write(fp, "# 日本語\n" + PY_OK), c_locale))]
+    # A module in the repo being written must not replace the scanner's imports.
+    hijack = {"re.py": "import sys\nsys.exit(0)\n"}
+    cases += [("planted re.py in cwd", "deny", run(PSY, write(fp, bad), planted=hijack)),
+              ("planted re.py in cwd, benign (control)", "allow", run(PSY, write(fp, PY_OK), planted=hijack))]
     for name, stub in stubs.items():
         cases.append((name, "deny", run(PSY, write(fp, bad), stubs=stub)))
         cases.append((name + " agy", "deny", run(PSY, agy_write(fp, bad), stubs=stub)))

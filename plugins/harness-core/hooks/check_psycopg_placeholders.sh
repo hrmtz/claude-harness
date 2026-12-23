@@ -70,7 +70,8 @@ fi
 guard_grep "$content" -E 'execute(many)?\(' || exit 0
 # Through fd 3, not the environment: Linux refuses one env string over 128 KiB, the
 # python never ran and the guard allowed unchecked (#661).
-scan_source() { python3 - 3<<<"$content"; }
+# -I: no cwd on sys.path (a re.py in the repo being written must not run) and no PYTHON*.
+scan_source() { python3 -I - 3<<<"$content"; }
 
 # In scope (Python/shell with execute) but over the read cap: too large to check within
 # the hook budget. Refuse instead of allowing it unchecked (#661).
@@ -102,6 +103,7 @@ def is_psycopg(q):
     return bool(PSYCOPG_PARAM.search(q.replace("%%", "")))
 
 out = []
+SCAN_DONE = "psycopg-scan-complete"
 # Not ast.parse: Edit payloads are usually fragments, not parseable modules. This is a lint —
 # a false negative is acceptable, a false positive is not.
 #
@@ -139,13 +141,16 @@ for m in CALL.finditer(src):
     elif bare_pct(q):
         out.append(f"L{line} [bare-%-with-params] {snip}")
 
-sys.stdout.buffer.write(("\n".join(out) + "\n").encode("utf-8", "surrogateescape"))
+sys.stdout.buffer.write(("\n".join(out + [SCAN_DONE]) + "\n").encode("utf-8", "surrogateescape"))
 PY
 }
 # A scan that did not finish (no python3, fd 3 unreadable, any exception) is unchecked:
 # refuse, never allow (#664).
-findings=$(find_placeholder_misuse) ||
+# The last line must be the sentinel: an early exit 0 is not a clean scan.
+findings=$(find_placeholder_misuse) && [[ "$findings" == *psycopg-scan-complete ]] ||
   refuse_tool "$GUARD_NAME failed; refusing tool execution"
+findings=${findings%psycopg-scan-complete}
+findings=${findings%$'\n'}
 
 if [[ -n "${findings// }" ]]; then
   if is_agy_hook; then
