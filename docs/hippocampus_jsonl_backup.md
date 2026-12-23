@@ -42,7 +42,9 @@ For `.db`, `.sqlite` and `.sqlite3`, Python's SQLite online backup API opens the
 
 The wrapper uses `~/.local/state/agent-session-backup/<host>/<source>/manifest.tsv` and `~/.local/log/agent-session-backup-<source>.log`. Override these with `HARNESS_JSONL_BACKUP_STATE` (the exact directory) and `HARNESS_JSONL_BACKUP_LOG`. Give each source its own state directory. The lock there prevents overlapping runs.
 
-The three TSV columns are relative path, whole-second mtime and size in bytes. SQLite checks include the latest WAL mtime and combined size. Only successful uploads advance a row. A same-size edit within one second can go undetected. Paths containing tabs or newlines fail explicitly. Incremental runs use local state without listing remote objects. Use `--full` after changing destinations or recipients, or to replace missing objects.
+The default TSV columns are relative path, whole-second mtime and size in bytes. SQLite checks include the latest WAL mtime and combined size. Only successful uploads advance a row. A same-size edit within one second can go undetected. Paths containing tabs or newlines fail explicitly. Incremental runs use local state without listing remote objects. Use `--full` after changing destinations or recipients, or to replace missing objects.
+
+The Stage 1 Mac helper uses nanosecond mtime and adds a fourth column, the SHA-256 digest of host, source and relative path separated and terminated by NUL, followed by the exact bytes streamed into age. The initial manual run privately records successful transfers by hashed path binding and closes each source on success. Only the first successful copy of each eligible path can qualify, even after a partial failure. Once all five sources succeed the set is frozen. New paths in a completed source, changed retries and subsequent TSV updates cannot extend the owner's initial exception. A missing original needs a matching prior proof before the receiver can import the archived object. The legacy chichibu format stays unchanged.
 
 ### Existing installations and custom sources
 

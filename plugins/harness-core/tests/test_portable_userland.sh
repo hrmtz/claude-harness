@@ -189,8 +189,9 @@ for layout in plugin legacy flat; do
         fail "temporal_anchor: missing age, date or unexpected stderr ($layout)"
     fi
     ln -s "$hooks/sops_edit_wrapper.sh" "$tmp/sops-rotate"
-    printf 'fixture: 1\n' >"$tmp/test.enc.yaml"
+    printf 'FIXTURE: ENC[AES256_GCM,data:fake,type:str]\nsops:\n  version: 3.9.4\n' >"$tmp/test.enc.yaml"
     for run in 1 2; do
+        BUILD_PY="$CORE/credential_scrub_build.py" \
         TMPDIR="$tmp" PATH="$rotate:$PATH" "$tmp/sops-rotate" "$tmp/test.enc.yaml" \
             >/dev/null || fail "sops-rotate run $run ($layout)"
     done

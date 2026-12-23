@@ -161,6 +161,18 @@
             "timeout": 8
           }
         ]
+      },
+      {
+        "matcher": "PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "shell": "bash",
+            "onFailure": "block",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/powershell_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/powershell_guard.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -212,6 +224,26 @@
             "type": "command",
             "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/fabricated_user_turn_guard.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fabricated_user_turn_guard.py 2>/dev/null || exit 0",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Monitor|monitor|Grep|Task|Agent|WebFetch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/credential_value_scrub.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_value_scrub.sh",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Monitor|monitor|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/credential_scrub.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_scrub.sh",
+            "timeout": 30
           }
         ]
       }

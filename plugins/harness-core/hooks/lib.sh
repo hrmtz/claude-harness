@@ -339,7 +339,7 @@ parse_prompt() {
         | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
 }
 
-# Parse tool output from PostToolUse hook stdin.
+# Parse tool output from PostToolUse or PostToolUseFailure hook stdin.
 #
 # Shape-agnostic (issue #7): the named-field extraction below handles the
 # success-shaped tool_response (clean per-field text, real newlines — best for
@@ -380,7 +380,8 @@ parse_tool_output() {
         (.toolResponse.content? // empty),
         (.toolResponse | select(. != null) | tostring),
         (.toolOutput? // empty),
-        (select(has("toolCall") and .hookEventName == "PostToolUse") | .error? | strings)
+        (select(.hook_event_name == "PostToolUseFailure" or
+                (has("toolCall") and .hookEventName == "PostToolUse")) | .error? | strings)
     ' 2>/dev/null
 }
 

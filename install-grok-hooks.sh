@@ -61,11 +61,10 @@ OUT_TMP="$(mktemp)"
 trap 'rm -f "$OUT_TMP"' EXIT
 
 python3 - "$OVERLAY" "$HARNESS_DIR" > "$OUT_TMP" <<'PYEOF'
-import json, shlex, sys, collections
+import json, sys, collections
+from pathlib import Path
 
 overlay_path, harness_dir = sys.argv[1], sys.argv[2]
-plugins_dir = f"{harness_dir}/plugins"
-overlay = json.load(open(overlay_path))["grok"]
 
 # Grok lifecycle events REJECT a matcher (docs/user-guide/10-hooks.md); only the
 # tool/notification events carry one. Drop the matcher for lifecycle events so the
@@ -74,51 +73,17 @@ LIFECYCLE = {"SessionStart", "SessionEnd", "Stop", "StopFailure",
              "UserPromptSubmit", "PreCompact", "PostCompact",
              "SubagentStart", "SubagentStop", "SessionEnd"}
 
-# Look up (event, matcher, timeout) for each selected hook from the owning
-# plugin's hooks.json — the same SSOT that drives Claude Code and Codex.
-lookup = {}
-for plugin in sorted({h.split("/")[0] for h in overlay["hooks"]}):
-    hooks_json = json.load(open(f"{plugins_dir}/{plugin}/hooks/hooks.json"))
-    for event, blocks in hooks_json.get("hooks", {}).items():
-        for blk in blocks:
-            matcher = blk.get("matcher")
-            for h in blk.get("hooks", []):
-                tail = h["command"].rsplit(";", 1)[-1]
-                try:
-                    tokens = shlex.split(tail)
-                except ValueError:
-                    continue
-                hook_tokens = [
-                    token for token in tokens
-                    if token.startswith("hooks/") or "/hooks/" in token
-                ]
-                if not hook_tokens:
-                    continue
-                token = hook_tokens[0]
-                name = (token.split("/hooks/", 1)[1]
-                        if "/hooks/" in token else token[len("hooks/"):])
-                lookup[f"{plugin}/hooks/{name}"] = (event, matcher, h.get("timeout", 5))
+sys.path.insert(0, f"{harness_dir}/scripts/lib")
+from cross_cli_externals import plugin_hooks, resolve  # noqa: E402
+import chassis_stamp  # noqa: E402
 
 # Group by (event, matcher) preserving overlay order.
 groups = collections.OrderedDict()
-for hook in overlay["hooks"]:
-    if hook not in lookup:
-        print(f"error: {hook} not registered in its plugin hooks.json", file=sys.stderr)
-        sys.exit(1)
-    event, matcher, timeout = lookup[hook]
-    if event in LIFECYCLE:
-        matcher = None
-    runner = "python3" if hook.split()[0].endswith(".py") else "bash"
-    groups.setdefault((event, matcher), []).append(
-        (f"{runner} {plugins_dir}/{hook}", timeout))
-sys.path.insert(0, f"{harness_dir}/scripts/lib")
-from cross_cli_externals import resolve  # noqa: E402
-import chassis_stamp  # noqa: E402
-for ext in resolve(overlay_path, "grok", harness_dir):
-    event = ext["event"]
-    matcher = None if event in LIFECYCLE else ext["matcher"]
-    groups.setdefault((event, matcher), []).append(
-        (ext["command"], ext["timeout"]))
+selected = plugin_hooks(Path(overlay_path), "grok", Path(harness_dir))
+for hook in selected + resolve(overlay_path, "grok", harness_dir):
+    event = hook["event"]
+    matcher = None if event in LIFECYCLE else hook["matcher"]
+    groups.setdefault((event, matcher), []).append((hook["command"], hook["timeout"]))
 
 # Assemble the Grok hooks.json structure.
 events = collections.OrderedDict()

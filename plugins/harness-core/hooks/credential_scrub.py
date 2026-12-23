@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-credential_scrub.py — unified PostToolUse scrubber (v2)
+credential_scrub.py — unified PostToolUse and PostToolUseFailure scrubber (v2)
 
 Revision rationale (= dual-magi round 1 findings consolidated):
   - Codex-1: byte-replace on raw JSONL fails when credential contains JSON-escape chars.
@@ -569,7 +569,9 @@ def emit_generic_context(message: str) -> None:
     if is_agy(payload):
         out = {"overwriteResult": message}
     else:
-        out = {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
+        failure = isinstance(payload, dict) and payload.get("hook_event_name") == "PostToolUseFailure"
+        event = "PostToolUseFailure" if failure else "PostToolUse"
+        out = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
     sys.stdout.write(json.dumps(out))
 
 

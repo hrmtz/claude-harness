@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 from pathlib import Path
 import shutil
@@ -31,12 +32,16 @@ class SanadaRetentionCronInstallerTest(unittest.TestCase):
             scripts.mkdir(parents=True)
             home.mkdir()
             shutil.copy2(INSTALLER, scripts / INSTALLER.name)
+            lib = Path("plugins/harness-core/lib")
+            (primary / lib).mkdir(parents=True)
+            for helper in ("crontab_lock.sh", "portable.sh"):
+                shutil.copy2(ROOT / lib / helper, primary / lib)
             shutil.copy2(RUNNER, scripts / RUNNER.name)
             (scripts / RUNNER.name).chmod(0o755)
 
             run("git", "init", "-q", cwd=primary)
             run("git", "switch", "-q", "-c", "fixture", cwd=primary)
-            run("git", "add", "scripts", cwd=primary)
+            run("git", "add", "scripts", "plugins", cwd=primary)
             run(
                 "git",
                 "-c",
@@ -72,6 +77,14 @@ class SanadaRetentionCronInstallerTest(unittest.TestCase):
                 "FAKE_CRONTAB_STATE": str(state),
             }
             linked_installer = linked / "scripts" / INSTALLER.name
+            lock = home / ".local/state/harness/crontab.lock"
+            lock.parent.mkdir(parents=True)
+            with lock.open("a") as stage1:
+                fcntl.flock(stage1, fcntl.LOCK_EX)
+                busy = subprocess.run(["bash", str(linked_installer)], env=env, capture_output=True)
+                self.assertNotEqual(busy.returncode, 0)
+                self.assertIn(b"crontab edit in progress", busy.stderr)
+                self.assertFalse(state.exists())
             for _ in range(2):
                 subprocess.run(
                     ["bash", str(linked_installer)],

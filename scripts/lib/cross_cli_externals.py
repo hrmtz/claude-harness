@@ -1,4 +1,4 @@
-"""Resolve the `external` hook commands from cross_cli_hooks.json for one CLI.
+"""Resolve plugin and external hooks from cross_cli_hooks.json for one CLI.
 
 Externals in the overlay carry NO machine-specific absolute paths. Instead they
 reference portable tokens the installer expands at wire time:
@@ -25,6 +25,75 @@ import json
 import os
 import shlex
 import sys
+from pathlib import Path
+
+
+def plugin_hooks(overlay_path: Path, cli: str, harness_dir: Path) -> list[dict]:
+    """Resolve selected plugin scripts by path and event before applying matcher overrides."""
+    selected = json.loads(overlay_path.read_text(encoding="utf-8"))[cli]["hooks"]
+    plugins_dir = harness_dir / "plugins"
+    lookup: dict[str, dict[str, tuple]] = {}
+    plugins = sorted(
+        {
+            (item if isinstance(item, str) else item["path"]).split("/")[0]
+            for item in selected
+        }
+    )
+    for plugin in plugins:
+        hooks_json = json.loads(
+            (plugins_dir / plugin / "hooks/hooks.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        for event, blocks in hooks_json.get("hooks", {}).items():
+            for block in blocks:
+                matcher = block.get("matcher")
+                for hook in block.get("hooks", []):
+                    tail = hook["command"].rsplit(";", 1)[-1]
+                    try:
+                        tokens = shlex.split(tail)
+                    except ValueError:
+                        continue
+                    hook_tokens = [
+                        token
+                        for token in tokens
+                        if token.startswith("hooks/") or "/hooks/" in token
+                    ]
+                    if not hook_tokens:
+                        continue
+                    token = hook_tokens[0]
+                    name = (
+                        token.split("/hooks/", 1)[1]
+                        if "/hooks/" in token
+                        else token[len("hooks/") :]
+                    )
+                    lookup.setdefault(f"{plugin}/hooks/{name}", {})[event] = (
+                        matcher, hook.get("timeout", 5)
+                    )
+
+    result = []
+    for item in selected:
+        entry = {"path": item} if isinstance(item, str) else item
+        path = entry["path"]
+        try:
+            path_token = shlex.split(path)[0]
+        except (ValueError, IndexError) as exc:
+            raise ValueError(f"invalid hook path in {cli} overlay: {path}") from exc
+        events = lookup.get(path_token, {})
+        event = entry.get("event")
+        if not events:
+            raise ValueError(f"{path}: not registered in its plugin hooks.json")
+        if event is None and len(events) == 1:
+            event = next(iter(events))
+        if event not in events:
+            raise ValueError(f"{path}: expected a registered event in {cli} overlay, got {event!r}")
+        matcher, timeout = events[event]
+        runner = "python3" if path_token.endswith(".py") else "bash"
+        if entry.get("matcher") is not None:
+            matcher = entry["matcher"]
+        result.append({"event": event, "matcher": matcher,
+                       "command": f"{runner} {plugins_dir}/{path}", "timeout": timeout})
+    return result
 
 
 def _expand(cmd: str, harness_dir: str) -> str:
@@ -81,7 +150,8 @@ def resolve(
 
 if __name__ == "__main__":
     # CLI: cross_cli_externals.py <overlay> <cli> <harness_dir>
-    # Prints one resolved command per line (used to build the drift-test set).
+    # Compare events too. Two copies on success do not cover failures (#556).
     overlay_arg, cli_arg, hd_arg = sys.argv[1], sys.argv[2], sys.argv[3]
-    for entry in resolve(overlay_arg, cli_arg, hd_arg):
-        print(entry["command"])
+    plugins = plugin_hooks(Path(overlay_arg), cli_arg, Path(hd_arg))
+    for entry in plugins + resolve(overlay_arg, cli_arg, hd_arg):
+        print(entry["command"], entry["event"], sep="\t")

@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 
@@ -99,9 +101,32 @@ class RenderKimiHooksTest(unittest.TestCase):
         self.assertEqual(removed, 1)
         self.assertEqual(MODULE.verify_config(new, expected), [])
 
+    def test_scrubbers_keep_success_and_failure_registrations(self) -> None:
+        overlay = ROOT / "plugins/cross_cli_hooks.json"
+        for cli in ("kimi", "grok"):
+            entries = (MODULE.entries(overlay, ROOT) if cli == "kimi"
+                       else MODULE.plugin_hooks(overlay, cli, ROOT))
+            scrubbers = [entry for entry in entries if entry["command"].endswith("_scrub.sh")]
+            names = ["credential_value_scrub.sh"]
+            if cli == "kimi":
+                names.append("credential_scrub.sh")
+            self.assertCountEqual(
+                [(entry["event"], Path(entry["command"]).name) for entry in scrubbers],
+                [(event, name) for event in ("PostToolUse", "PostToolUseFailure") for name in names],
+            )
+
+    def test_ambiguous_script_requires_an_event(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            overlay = Path(tmp) / "overlay.json"
+            path = "harness-core/hooks/credential_value_scrub.sh"
+            overlay.write_text(json.dumps({"kimi": {"hooks": [path]}}))
+            with self.assertRaisesRegex(ValueError, "event"):
+                MODULE.entries(overlay, ROOT)
+
     def test_migrates_both_previous_value_scrub_matchers(self) -> None:
         expected = [entry for entry in MODULE.entries(ROOT / "plugins/cross_cli_hooks.json", ROOT)
-                    if str(entry["command"]).endswith("/credential_value_scrub.sh")]
+                    if entry["event"] == "PostToolUse"
+                    and str(entry["command"]).endswith("/credential_value_scrub.sh")]
         self.assertEqual(len(expected), 1)
         command = str(expected[0]["command"])
         old = "".join(self.table(command, event="PostToolUse", matcher=matcher, timeout=10)
@@ -115,8 +140,8 @@ class RenderKimiHooksTest(unittest.TestCase):
         # #525 widened the shell matchers with Monitor|monitor. A copy of the
         # previous generated entries outside the markers is migrated.
         expected = MODULE.entries(ROOT / "plugins/cross_cli_hooks.json", ROOT)
-        widened = [entry for entry in expected
-                   if "Monitor" in str(entry.get("matcher") or "").split("|")]
+        widened = [entry for entry in expected if entry["event"] != "PostToolUseFailure"
+                   and "Monitor" in str(entry.get("matcher") or "").split("|")]
         self.assertGreaterEqual(len(widened), 8)
         old = "".join(
             self.table(
@@ -136,6 +161,9 @@ class RenderKimiHooksTest(unittest.TestCase):
             for matcher in ("Bash|Task|Agent|WebFetch|mcp__.*",
                             "Bash|Monitor|monitor|Task|Agent|WebFetch|mcp__.*")
         )
+        # The installer never issued a pre-Monitor failure registration (#556).
+        personal += self.table(str(value_scrub["command"]), event="PostToolUseFailure",
+                               matcher="Bash|Grep|Task|Agent|WebFetch|mcp__.*", timeout=10)
         user = self.table("printf user", event="Stop", matcher=None)
         managed = MODULE.render_block(expected)
         for label, old_config in (("before markers", user + personal + old + managed),

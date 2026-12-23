@@ -12,6 +12,7 @@ import sys
 import tomllib
 
 import chassis_stamp
+from cross_cli_externals import plugin_hooks
 
 
 MARK_BEGIN = (
@@ -47,87 +48,13 @@ def toml_str(value: str) -> str:
     return json.dumps(value)
 
 
-def _hook_lookup(plugins_dir: Path, selected: list[object]) -> dict[str, tuple]:
-    lookup: dict[str, tuple] = {}
-    plugins = sorted(
-        {
-            (item if isinstance(item, str) else item["path"]).split("/")[0]
-            for item in selected
-        }
-    )
-    for plugin in plugins:
-        hooks_json = json.loads(
-            (plugins_dir / plugin / "hooks/hooks.json").read_text(
-                encoding="utf-8"
-            )
-        )
-        for event, blocks in hooks_json.get("hooks", {}).items():
-            for block in blocks:
-                matcher = block.get("matcher")
-                for hook in block.get("hooks", []):
-                    tail = hook["command"].rsplit(";", 1)[-1]
-                    try:
-                        tokens = shlex.split(tail)
-                    except ValueError:
-                        continue
-                    hook_tokens = [
-                        token
-                        for token in tokens
-                        if token.startswith("hooks/") or "/hooks/" in token
-                    ]
-                    if not hook_tokens:
-                        continue
-                    token = hook_tokens[0]
-                    name = (
-                        token.split("/hooks/", 1)[1]
-                        if "/hooks/" in token
-                        else token[len("hooks/") :]
-                    )
-                    lookup[f"{plugin}/hooks/{name}"] = (
-                        event,
-                        matcher,
-                        hook.get("timeout", 5),
-                    )
-    return lookup
-
-
 def entries(overlay_path: Path, harness_dir: Path) -> list[dict[str, object]]:
-    overlay = json.loads(overlay_path.read_text(encoding="utf-8"))["kimi"]
-    plugins_dir = harness_dir / "plugins"
-    selected = overlay["hooks"]
-    lookup = _hook_lookup(plugins_dir, selected)
-    result: list[dict[str, object]] = []
-    for item in selected:
-        if isinstance(item, str):
-            path, event_override, matcher_override = item, None, None
-        else:
-            path = item["path"]
-            event_override = item.get("event")
-            matcher_override = item.get("matcher")
-        try:
-            path_token = shlex.split(path)[0]
-        except (ValueError, IndexError) as exc:
-            raise ValueError(f"invalid hook path in Kimi overlay: {path}") from exc
-        if path_token not in lookup:
-            raise ValueError(f"{path}: not registered in its plugin hooks.json")
-        event, matcher, timeout = lookup[path_token]
-        event = event_override or event
-        matcher = matcher_override if matcher_override is not None else matcher
-        if event in LIFECYCLE or not matcher:
-            matcher = None
-        timeout = max(1, min(600, int(timeout)))
-        runner = "python3" if path_token.endswith(".py") else "bash"
-        command = chassis_stamp.stamp(
-            f"{runner} {plugins_dir}/{path}", "kimi"
-        )
-        result.append(
-            {
-                "event": event,
-                "matcher": matcher,
-                "command": command,
-                "timeout": timeout,
-            }
-        )
+    result = plugin_hooks(overlay_path, "kimi", harness_dir)
+    for hook in result:
+        if hook["event"] in LIFECYCLE or not hook["matcher"]:
+            hook["matcher"] = None
+        hook["timeout"] = max(1, min(600, int(hook["timeout"])))
+        hook["command"] = chassis_stamp.stamp(hook["command"], "kimi")
     return result
 
 
@@ -243,6 +170,9 @@ def merge_config(
     # tuples count (#199): #525 added Monitor|monitor, and #362 added Grep to
     # the matcher #525 widened.
     for hook in expected:
+        # Failure hooks shipped after both matcher expansions (#556).
+        if hook["event"] == "PostToolUseFailure":
+            continue
         matcher = hook.get("matcher")
         if not isinstance(matcher, str):
             continue

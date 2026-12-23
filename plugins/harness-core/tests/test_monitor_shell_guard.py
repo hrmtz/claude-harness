@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Claude Code's Monitor tool runs tool_input.command as a shell stream (#525).
+"""Shell guard registration and decisions for Claude Code and Grok.
+
+Claude Code's Monitor tool runs tool_input.command as a shell stream (#525).
 
 Claude Code 2.1.314 and later already deliver a shell-backed Monitor call to
 Bash-only PreToolUse hooks as tool_name "Bash". This file does not show a
@@ -69,10 +71,60 @@ def test_shell_guards_registered_for_monitor():
     assert bash - monitor <= BASH_ONLY_ADVISORS, bash - monitor
     assert MONITOR_SCRUBBERS <= registered("PostToolUse", "Monitor")
     # Grok names its tool `monitor` and has no Monitor alias; its matcher is exact.
-    grok = set(json.loads((PLUGINS / "cross_cli_hooks.json").read_text())["grok"]["hooks"])
-    grok = {name.rsplit("/", 1)[-1] for name in grok}
+    grok = json.loads((PLUGINS / "cross_cli_hooks.json").read_text())["grok"]["hooks"]
+    grok = {Path(item if isinstance(item, str) else item["path"]).name for item in grok}
     assert (SHELL_GUARDS & grok) <= registered("PreToolUse", "monitor")
     assert (MONITOR_SCRUBBERS & grok) <= registered("PostToolUse", "monitor")
+    assert (MONITOR_SCRUBBERS & grok) <= registered("PostToolUseFailure", "monitor")
+
+
+def test_powershell_refusal(tmp_path):
+    """Replay Claude Code 2.1.352 PreToolUse inputs through the actual command (#544)."""
+    blocks = json.loads((CORE / "hooks.json").read_text())["hooks"]["PreToolUse"]
+    hook, = (h for block in blocks if block.get("matcher") == "PowerShell"
+             for h in block["hooks"] if "powershell_guard.sh" in h["command"])
+    assert hook["onFailure"] == "block"
+    assert not hook.get("if") and not hook.get("async")
+    other_tools = ("Bash", "Monitor", "REPL")
+    for name in other_tools:
+        assert "powershell_guard.sh" not in registered("PreToolUse", name)
+
+    inputs = ({"command": "Write-Output BLOCK544"},
+              {"command": "Write-Output OK544", "description": "Fixture 544",
+               "timeout": 5000, "run_in_background": False}, {})
+    env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], CLAUDE_PLUGIN_ROOT=str(CORE.parent))
+    dispatcher = tmp_path / ".local/bin/harness-hook"
+    refused = 0
+    for use_dispatcher in (False, True):
+        if use_dispatcher:
+            dispatcher.parent.mkdir(parents=True)
+            dispatcher.symlink_to(CORE.parent / "bin/harness-hook")
+            env["CLAUDE_PLUGIN_ROOT"] = str(tmp_path / "missing-fallback")
+        for data in inputs:
+            payload = dict(hook_event_name="PreToolUse", tool_name="PowerShell", tool_input=data)
+            proc = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(payload),
+                                  env=env, cwd=tmp_path, text=True, capture_output=True, timeout=5)
+            assert proc.returncode == 2, proc.stderr
+            assert "PowerShell" in proc.stderr and "Bash" in proc.stderr
+            assert "Write-Output" not in proc.stderr + proc.stdout
+            refused += 1
+    print(f"PowerShell refused {refused}/{2 * len(inputs)}, "
+          f"other tools excluded {len(other_tools)}/{len(other_tools)}")
+
+
+def test_code_mode_bash_contract(tmp_path):
+    """Synthetic documented inner Bash calls. The loopback gateway cannot enable REPL (#544)."""
+    assert "bash_command_guard.sh" in registered("PreToolUse", "Bash")
+    cases = (("cd 'app' && pgrep -af '[z]zz-nonexistent-probe-544'", "deny"),
+             ("cd 'app' && printf OK544", "allow"))
+    for i, (command, expected) in enumerate(cases, 1):
+        payload = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_use_id=f"repl_{i}",
+                       cwd=str(tmp_path), tool_input={"command": command})
+        result = run(CORE / "bash_command_guard.sh", payload, tmp_path)
+        assert decision(result) == expected
+        if expected == "deny":
+            assert "pgrep" in result.stdout
+    print(f"Synthetic Code Mode Bash controls {i}/{len(cases)}")
 
 
 def test_grok_monitor_payload_is_guarded(tmp_path):
