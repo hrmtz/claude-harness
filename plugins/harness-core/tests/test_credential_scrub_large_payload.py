@@ -3,12 +3,14 @@
 Linux) must still be redacted. Before the fix the hook exported the whole payload
 as an env var, exec failed with E2BIG and the scan silently failed open.
 Run: python3 plugins/harness-core/tests/test_credential_scrub_large_payload.py"""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import importlib.util
 import io
 import json
 import os
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -38,12 +40,12 @@ class LargePayloadScrubTest(unittest.TestCase):
         self.hook = self.home / "hooks" / HOOK.name
         shutil.copytree(HOOK.parent, self.hook.parent,
                         ignore=shutil.ignore_patterns("__pycache__", "credential_leak_followup.sh"))
-        state = self.home / ".claude" / "state" / "credential_scrub"
-        (state / "manifest").mkdir(parents=True)
+        self.state = self.home / ".claude" / "state" / "credential_scrub"
+        (self.state / "manifest").mkdir(parents=True)
         salt = os.urandom(32)
-        (state / "salt.bin").write_bytes(salt)
+        (self.state / "salt.bin").write_bytes(salt)
         digest = mod.compute_hmac(SECRET.encode(), salt, "sha256-hmac")
-        self.manifest = state / "manifest" / "test.scrub.json"
+        self.manifest = self.state / "manifest" / "test.scrub.json"
         self.manifest.write_text(json.dumps({
             "format_version": mod.SUPPORTED_FORMAT_VERSION, "algorithm": "sha256-hmac",
             "entries": [{"key": "TEST_KEY", "byte_length": len(SECRET), "hmac": digest}],
@@ -53,11 +55,11 @@ class LargePayloadScrubTest(unittest.TestCase):
         tdir.mkdir(parents=True)
         self.transcript = tdir / "sess.jsonl"
 
-    def run_hook(self, filler_bytes, extra_env=None, tail=""):
+    def run_hook(self, filler_bytes, extra_env=None, tail="", session="t"):
         output = "x" * filler_bytes + "\n" + SECRET + "\n" + "y" * 64 + tail
         self.transcript.write_text(json.dumps({"tool_result": output}) + "\n")
         self.assertIn(SECRET, self.transcript.read_text())
-        payload = json.dumps({"session_id": "t", "transcript_path": str(self.transcript),
+        payload = json.dumps({"session_id": session, "transcript_path": str(self.transcript),
                               "tool_name": "Bash", "tool_input": {"command": "cat big"},
                               "tool_response": {"stdout": output}})
         env = {"PATH": os.environ["PATH"], "HOME": str(self.home), **(extra_env or {})}
@@ -72,8 +74,98 @@ class LargePayloadScrubTest(unittest.TestCase):
     def test_json_needs_no_pyyaml(self):
         proc, text = self.without_yaml()
         self.assertIn("sanitized", proc.stdout)
+        self.assertNotIn("#563", proc.stdout + self.log.read_text())
         self.assertIn("<REDACTED>", text)
         self.assertNotIn(SECRET, text)
+
+    def assert_registry_warning(self, reason):
+        for i, session in enumerate(("first", "first", "second"), 1):
+            proc, text = self.run_hook(0, session=session)
+            self.assertIn(SECRET, text)
+            if i == 2:
+                self.assertEqual(proc.stdout, "")
+            else:
+                context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+                for part in (reason, "hash scan did not run", "credential_scrub_build_all.sh", "#563"):
+                    self.assertIn(part, context)
+                self.assertEqual("--init-salt" in context, reason == "no salt")
+            log = self.log.read_text()
+            self.assertEqual(log.count("hash scan did not run"), i)
+            self.assertIn(reason, log)
+            incidents = (self.state / "incidents.log").read_text()
+            self.assertEqual(incidents.count(reason), 1 if i < 3 else 2)
+            for value in (SECRET, "TEST_KEY", self.manifest.name, str(self.home)):
+                self.assertNotIn(value, proc.stdout + proc.stderr + log + incidents)
+
+    def test_no_salt(self):
+        (self.state / "salt.bin").unlink()
+        self.assert_registry_warning("no salt")
+
+    def test_simultaneous_first_calls_without_a_registry_or_transcript(self):
+        shutil.rmtree(self.state)
+        payload = json.dumps({"session_id": "shared", "tool_response": {"stdout": "ok"}})
+        def invoke(_):
+            return subprocess.run(["bash", self.hook], input=payload, text=True, capture_output=True,
+                                  env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
+                                  check=True, timeout=15).stdout
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            replies = list(pool.map(invoke, range(4)))
+        self.assertEqual(sum("no salt" in message for message in replies), 1)
+        self.assertEqual(replies.count(""), 3)
+        self.assertEqual(self.log.read_text().count("no salt"), 4)
+
+    def test_empty_manifest_directory(self):
+        self.manifest.unlink()
+        self.assert_registry_warning("no manifests")
+
+    def test_missing_manifest_directory(self):
+        self.manifest.unlink()
+        self.manifest.parent.rmdir()
+        self.assert_registry_warning("no manifests")
+
+    def test_rejected_manifest(self):
+        self.manifest.write_text(json.dumps({"format_version": SECRET, "entries": []}))
+        self.assert_registry_warning("all manifests rejected")
+
+    def test_rejected_manifest_provenance(self):
+        original = self.manifest.rename(self.manifest.with_suffix(".other"))
+        self.manifest.symlink_to(original)
+        self.assert_registry_warning("all manifests rejected")
+
+    def test_too_many_manifests(self):
+        for i in range(scrub_module().MAX_MANIFEST_FILES):
+            (self.manifest.parent / f"{i}.scrub.json").touch()
+        self.assert_registry_warning("all manifests rejected")
+
+    def test_unknown_session_and_unwritable_state_always_warn(self):
+        self.manifest.unlink()
+        for _ in range(2):
+            self.assertIn("no manifests", self.run_hook(0, session=None)[0].stdout)
+        if os.geteuid() == 0:  # Root can still write in a read-only directory.
+            (self.state / "registry_warnings").touch()
+        self.state.chmod(0o500)
+        self.addCleanup(self.state.chmod, 0o700)
+        for _ in range(2):
+            self.assertIn("no manifests", self.run_hook(0)[0].stdout)
+
+    def test_marker_is_private_and_pruned_on_new_session(self):
+        self.manifest.unlink()
+        self.assertIn("no manifests", self.run_hook(0, session="../" + "x" * 300)[0].stdout)
+        marker, = (self.state / "registry_warnings").iterdir()
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+        self.assertEqual(marker.read_text(), "no manifests")
+        os.utime(marker, (1, 1))
+        self.assertIn("no manifests", self.run_hook(0)[0].stdout)
+        self.assertFalse(marker.exists())
+
+    def test_disabled_hook_stays_silent(self):
+        self.manifest.unlink()
+        switch = self.home / ".claude/hooks/credential_scrub.disabled"
+        switch.parent.mkdir()
+        switch.touch()
+        proc, _ = self.run_hook(0)
+        self.assertEqual(proc.stdout + proc.stderr, "")
+        self.assertFalse(self.log.exists())
 
     def assert_failed(self, reply, reason, warning="FAILED"):
         message = json.loads(reply)["hookSpecificOutput"]["additionalContext"]
