@@ -19,6 +19,7 @@ import time
 
 
 PENDING = 3
+NOTIFICATION_SWEEP = os.environ.get("HARNESS_NOTIFICATION_SWEEP")
 RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
 STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
 CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
@@ -173,6 +174,8 @@ def rewrite(path, normal, compact, tail="redact"):
     so tail="skip" leaves a match in an incomplete last row to a later pass, and
     tail="wait" gives that row a moment to finish, then raises.
     """
+    if tail == "redact" and NOTIFICATION_SWEEP == os.fspath(path):
+        tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
     with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
         fd = stream.fileno()

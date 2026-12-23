@@ -71,9 +71,14 @@ value.
 `credential_notification_scrub.py` checks new transcript rows at `Stop` and
 `SessionEnd`. It sends Monitor events to both existing scrubbers. A cursor
 under `~/.claude/state/credential_scrub/notifications/` records the file
-identity and byte offset. A `Read` of `<session_id>/tasks/<task_id>.output`
-also runs the pattern scrubber with the original Read call ID. Other reads
-keep their existing manifest checks.
+identity and byte offset. Complete rows are checked immediately while a
+partial last row waits for the next pass. A skipped manifest scan alone
+raises a warning and advances the cursor. Matches and failed rewrites
+are checked again.
+
+A `Read` of `<session_id>/tasks/<task_id>.output` also runs the pattern
+scrubber with the original Read call ID. Other reads keep their existing
+manifest checks.
 
 Plaintext can remain on disk until the turn ends and the rewrite finishes.
 The model can receive the original text. The task output file is unchanged.

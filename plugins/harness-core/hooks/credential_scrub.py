@@ -559,7 +559,7 @@ def raw_hook_input() -> str:
     return os.environ.get("CREDENTIAL_SCRUB_RAW_INPUT", "")
 
 
-def emit_generic_context(message: str) -> None:
+def emit_generic_context(message: str, *, scan_skipped: bool = False) -> None:
     from hook_compat import is_agy
 
     try:
@@ -572,6 +572,9 @@ def emit_generic_context(message: str) -> None:
         failure = isinstance(payload, dict) and payload.get("hook_event_name") == "PostToolUseFailure"
         event = "PostToolUseFailure" if failure else "PostToolUse"
         out = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
+    if (scan_skipped and
+            credential_value_scrub.NOTIFICATION_SWEEP == os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT", "")):
+        out["scanSkipped"] = True  # Private reply to the notification adapter.
     sys.stdout.write(json.dumps(out))
 
 
@@ -775,7 +778,8 @@ def main() -> int:
             emit_generic_context(
                 f"⚠️  credential_scrub: manifest declares '{algorithm}' but runtime cannot compute it. "
                 "Scan SKIPPED for this tool call. Install the algorithm's deps or rebuild manifests with "
-                "--algorithm sha256-hmac. See ~/.claude/state/hook_logs/hooks.log."
+                "--algorithm sha256-hmac. See ~/.claude/state/hook_logs/hooks.log.",
+                scan_skipped=True,
             )
             return 0
         hits, scan_complete = scan_output(output_bytes, by_length, salt, algorithm)
@@ -790,7 +794,8 @@ def main() -> int:
                     "compute budget and was INCOMPLETE. No known credential matched the "
                     "scanned regions, but some regions were NOT checked. No redaction was "
                     "performed. Review manually + consider rotation if sensitive data may "
-                    "be present."
+                    "be present.",
+                    scan_skipped=True,
                 )
             return 0
         literals = [w for w, _ in hits]

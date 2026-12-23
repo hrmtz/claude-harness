@@ -61,8 +61,8 @@ def notifications(stream, offset):
     texts = {}
     for line in stream:
         if not line.endswith(b"\n") and not is_json(line):
-            # Never hand a half-written value to an in-place rewrite.
-            return "", offset
+            # Keep the partial row pending without postponing complete events.
+            return "\n".join(texts), stream.tell() - len(line)
         if b"task-notification" not in line:
             continue
         try:
@@ -80,14 +80,16 @@ def notifications(stream, offset):
     return "\n".join(texts), stream.tell()
 
 
-def scrub(script, payload):
+def scrub(script, payload, *, sweep=False):
+    env = dict(os.environ, HARNESS_NOTIFICATION_SWEEP=payload["transcript_path"]) if sweep else None
     return subprocess.run(["bash", HERE / script], input=json.dumps(payload).encode(),
-                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
+                          env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
 
 
 def scrub_notifications(stream, offset, path, session):
     text, end = notifications(stream, offset)
     messages = []
+    retry = False
     for script in (VALUE, HASH):
         if not text:
             break
@@ -96,19 +98,21 @@ def scrub_notifications(stream, offset, path, session):
         try:
             out = scrub(script, dict(session_id=session, transcript_path=path,
                                      hook_event_name="PostToolUse", tool_name="Monitor",
-                                     tool_response={"stdout": text}))
+                                     tool_response={"stdout": text}), sweep=True)
             if not out:
                 continue
-            messages.append(json.loads(out)["hookSpecificOutput"]["additionalContext"])
+            result = json.loads(out)
+            messages.append(result["hookSpecificOutput"]["additionalContext"])
+            retry |= result.get("scanSkipped") is not True
         except ERRORS:
             messages.append(FAILURE)  # still run the other detector
+            retry = True
         if script == VALUE:
             # A pattern rewrite may already have removed a known value.
             text, _ = notifications(stream, offset)
     if messages:
         print(json.dumps({"systemMessage": "\n".join(messages)}))
-        return offset  # retry unconfirmed matches on the next pass
-    return end
+    return offset if retry else end
 
 
 def cursor_file(path):
@@ -164,7 +168,7 @@ def main():
         # Preserve the real Read call ID for the shared deferred rewrite.
         sys.stdout.buffer.write(scrub(VALUE, payload))
     elif event in ("Stop", "SessionEnd"):
-        sweep(path, session)
+        sweep(str(Path(path)), session)  # Match the manifest writer's path spelling.
 
 
 if __name__ == "__main__":

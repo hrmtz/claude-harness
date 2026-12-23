@@ -37,13 +37,13 @@ def lines(rows):
     return "".join(json.dumps(row) + "\n" for row in rows)
 
 
-def install_manifest(home, value):
+def install_manifest(home, value, algorithm="sha256-hmac"):
     state = home / STATE
     (state / "manifest").mkdir(parents=True)
     salt = bytes(range(32))
     (state / "salt.bin").write_bytes(salt)
     (state / "manifest/test.scrub.json").write_text(json.dumps({
-        "format_version": 1, "algorithm": "sha256-hmac",
+        "format_version": 1, "algorithm": algorithm,
         "entries": [{"key": "TEST_KEY", "byte_length": len(value),
                      "hmac": hmac.new(salt, value.encode(), hashlib.sha256).hexdigest()}]}))
 
@@ -60,7 +60,8 @@ def session(tmp_path):
     path.touch()
 
     def run(event="Stop", *, host="claude", **fields):
-        payload = dict(session_id="session", transcript_path=str(path), hook_event_name=event, **fields)
+        payload = dict(session_id="session", transcript_path=str(path), hook_event_name=event)
+        payload.update(fields)
         result = subprocess.run([sys.executable, hooks / SCRIPT], input=json.dumps(payload),
                                 env={"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": host},
                                 text=True, capture_output=True, timeout=30, check=True)
@@ -118,6 +119,62 @@ def test_detectors_are_independent_and_retry(session, tmp_path):
     assert "systemMessage" in run()
     assert known not in path.read_text() and VALUE not in path.read_text()
     assert path.read_text().count("<REDACTED>") == 12
+
+
+def test_skipped_scan_warns_once_per_new_batch(session, tmp_path):
+    path, run = session
+    install_manifest(tmp_path, VALUE, algorithm="blake3-keyed")
+    (tmp_path / "hooks/blake3.py").write_text("raise ImportError\n")
+    original = lines(notification("build complete"))
+    path.write_text(original)
+    assert "Scan SKIPPED" in run()["systemMessage"]
+    assert not run() and not run("SessionEnd")
+    assert path.read_text() == original
+    with path.open("a") as writer:
+        writer.write(original)
+    assert "Scan SKIPPED" in run()["systemMessage"]
+    assert not run()
+
+
+def test_skip_status_stays_private_to_the_swept_transcript(session, tmp_path):
+    path, _ = session
+    install_manifest(tmp_path, VALUE, algorithm="blake3-keyed")
+    (tmp_path / "hooks/blake3.py").write_text("raise ImportError\n")
+    payload = dict(session_id="session", transcript_path=str(path), hook_event_name="PostToolUse",
+                   tool_name="Bash", tool_response={"stdout": "build complete"})
+    env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], HARNESS_CHASSIS="claude",
+               HARNESS_NOTIFICATION_SWEEP=str(tmp_path / "another.jsonl"))
+    result = subprocess.run(["bash", tmp_path / "hooks/credential_scrub.sh"], input=json.dumps(payload),
+                            env=env, text=True, capture_output=True, timeout=30, check=True)
+    output = json.loads(result.stdout)
+    assert set(output) == {"hookSpecificOutput"}
+    assert "Scan SKIPPED" in output["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("text", [TEXT, VALUE])
+def test_complete_event_before_partial_tail(session, tmp_path, text):
+    path, run = session
+    if text == VALUE:
+        install_manifest(tmp_path, VALUE)
+    record = lines([next(notification(text))])
+    cut = record.index(VALUE) + (22 if text == TEXT else len(VALUE))
+    with path.open("a") as writer:
+        writer.write(record + record[:cut])
+        writer.flush()
+        # The manifest writer converts its path to a Path before rewriting.
+        sweep = {"transcript_path": f"{path.parent}/./{path.name}"}
+        assert "systemMessage" in run(**sweep)
+        first, tail = path.read_text().split("\n")
+        assert VALUE not in first and "<REDACTED>" in first
+        assert tail == record[:cut]
+        assert not run(**sweep)
+        cursor, = (tmp_path / STATE / "notifications").iterdir()
+        assert int(cursor.read_bytes().split()[1]) == len(record)
+        writer.write(record[cut:])
+        writer.flush()
+        assert "systemMessage" in run("SessionEnd", **sweep)
+    expected = next(notification(text.replace(VALUE, "<REDACTED>")))
+    assert list(map(json.loads, path.read_text().splitlines())) == [expected, expected]
 
 
 def test_late_copies_and_partial_tail(session):
