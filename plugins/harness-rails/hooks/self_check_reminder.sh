@@ -25,20 +25,21 @@ cmd=$(echo "$payload" | jq -r '.tool_input.command // .toolInput.command // ""' 
 # This very command IS a self-check (sleep N; then poll, or sleep N\n... newline-sep)
 # Match: starts with `sleep [0-9]+` followed by space/semicolon/newline (= self-check pattern)
 # Newline-separated multi-cmd is the common Bash heredoc style for orch self-check
-if echo "$cmd" | head -c 200 | grep -qE '^sleep [0-9]+($| |;|&&)|self.check|self_check'; then
+cmd_head=$(head -c 200 <<<"$cmd")
+if grep -qE '^sleep [0-9]+($| |;|&&)|self.check|self_check' <<<"$cmd_head"; then
   exit 0
 fi
 
 # Long-running signature (= 5+ min walltime tendency)
 LONG_RE='nohup|setsid|vastai|FlagEmbedding|model\.encode|--device cuda|psql.*COPY|rclone (copy|sync)|docker (build|push|pull)|gh workflow|terraform apply|pg_dump|pg_restore|pg_basebackup|CREATE INDEX|REINDEX|VACUUM FULL|ANALYZE.*paper_chunks|ssh.*bash.*\.sh|scp .* -P|build-r2|ingest|embed|export'
 
-if ! echo "$cmd" | grep -qE "$LONG_RE"; then
+if ! grep -qE "$LONG_RE" <<<"$cmd"; then
   exit 0
 fi
 
 # Suggest follow-up self-check window. 5 min default for embed/export, longer for index/REINDEX.
 window=5
-if echo "$cmd" | grep -qiE 'CREATE INDEX|REINDEX|VACUUM FULL|pg_dump|pg_basebackup'; then
+if grep -qiE 'CREATE INDEX|REINDEX|VACUUM FULL|pg_dump|pg_basebackup' <<<"$cmd"; then
   window=10
 fi
 
@@ -50,7 +51,7 @@ RECON_RE='FlagEmbedding|model\.encode|--device cuda|psql.*COPY|rclone (copy|sync
 # Job-name heuristic accepts common path/module shapes (ingest_papers.py, prs_ingest,
 # run_export.sh) without confusing the shell builtin `export NAME=value` for an export job.
 RECON_JOB_RE="(^|[[:space:]\"'])([^[:space:]\"']*[/_.-])?(ingest|embed|export)[[:alnum:]_.-]*\.(py|sh|mjs|js)([[:space:]\"']|\$)|(^|[[:space:]\"'])[^[:space:]\"']+[/_.-](ingest|embed|export)[[:alnum:]_.-]*([[:space:]\"']|\$)"
-if echo "$cmd" | grep -qiE "$RECON_RE" || echo "$cmd" | grep -qiE "$RECON_JOB_RE"; then
+if grep -qiE "$RECON_RE" <<<"$cmd" || grep -qiE "$RECON_JOB_RE" <<<"$cmd"; then
   msg+=$'\n\n🏁 推定待ち時間 >=30分。この間に次工程を下見しろ:\n  - 次に触るコードの実際の分岐 / 固定値 / テストの lockstep\n  - doc が参照しているオブジェクトが今も存在するか\n  - 「名前が用途を表しているはず」という前提 (role名 / index名 / env名)\n見つけた乖離はその場で直さず、次工程の変更範囲として記録しろ。'
 fi
 

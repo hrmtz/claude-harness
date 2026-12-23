@@ -16,12 +16,12 @@ HOOK_INPUT=$(head -c 65536 || true)
 cmd=$(parse_tool_command || true)
 
 if [[ -z "$cmd" ]]; then exit 0; fi
-if echo "$cmd" | grep -qE 'long-task\.sh|long_task\.sh'; then exit 0; fi
+if grep -qE 'long-task\.sh|long_task\.sh' <<<"$cmd"; then exit 0; fi
 
 # 既知 long-running pattern (= 数分〜数時間 想定)
 LONG_RE='docker compose up|docker build|wrangler deploy|wrangler pages deploy|pnpm (migrate|deploy)|npx prisma migrate|node .*scripts/(import-|migrate-|batch-|build-r2|enrich-).*\.mjs|node .*\.mjs.*--limit [0-9]{3,}|rclone copy|aws s3 sync|wrangler r2 object'
 
-if ! echo "$cmd" | grep -qE "$LONG_RE"; then
+if ! grep -qE "$LONG_RE" <<<"$cmd"; then
 	exit 0
 fi
 

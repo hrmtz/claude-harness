@@ -26,12 +26,12 @@ CMD=$(echo "$INPUT" | jq -r '.tool_input.command // ""' 2>/dev/null || true)
 [ -z "$CMD" ] && exit 0
 
 # Trigger: vastai create instance (= ignore destroy, show, search)
-echo "$CMD" | grep -qE '\bvastai\s+create\s+instance\b' || exit 0
+grep -qE '\bvastai\s+create\s+instance\b' <<<"$CMD" || exit 0
 
 # Extract new_contract IDs from tool output stdout
 OUTPUT=$(echo "$INPUT" | jq -r '.tool_response.stdout // ""' 2>/dev/null || true)
 # Patterns: 'new_contract': N  OR  "new_contract": N
-IDS=$(echo "$OUTPUT" | grep -oE "['\"]new_contract['\"]:\s*[0-9]+" | grep -oE '[0-9]+' | sort -u)
+IDS=$(grep -oE "['\"]new_contract['\"]:\s*[0-9]+" <<<"$OUTPUT" | grep -oE '[0-9]+' | sort -u)
 [ -z "$IDS" ] && exit 0
 
 mkdir -p "$HOME/.local/log"
@@ -71,7 +71,7 @@ fi
 for id in $IDS; do
   tag="vastai_check_${id}"
   # Skip if already scheduled (= idempotent on retry). Anchored: id 1 is not id 12.
-  if printf '%s\n' "$EXISTING" | grep -qE "# ${tag}\$"; then
+  if grep -qE "# ${tag}\$" <<<"$EXISTING"; then
     continue
   fi
   # Fire +CHECK_MIN from now
