@@ -176,7 +176,12 @@ def group_alive(pgid: int) -> bool:
             return True
         if members and members == previous:
             return False
-        previous = members  # empty: signal 0 found a member the scan missed
+        if not members:  # the last zombies were reaped meanwhile, or the scan missed a member
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return False
+        previous = members
     return True
 
 

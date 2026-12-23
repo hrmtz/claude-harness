@@ -720,6 +720,22 @@ class MeasureTest(unittest.TestCase):
             with mock.patch.object(mhc.os, "listdir", second_fails):
                 self.assertTrue(mhc.group_alive(pgid))  # undecided, not an exception
 
+    def test_a_group_reaped_while_scanned_is_gone(self) -> None:
+        fake, pgid = self.tmp / "proc", 4242
+        fake_proc(fake, {100: ("Z", pgid, ["Z"])})
+        real = mhc.zombie_members
+
+        def reaped(group):  # its last zombie is reaped right after the first scan
+            got = real(group)
+            fake_proc(fake, {})
+            return got
+
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch.object(mhc, "zombie_members", reaped), \
+                mock.patch("os.killpg", side_effect=[None, ProcessLookupError()]):
+            self.assertFalse(mhc.group_alive(pgid))
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch("os.killpg"):
+            self.assertTrue(mhc.group_alive(pgid))  # control: signal 0 still finds a member no scan sees
+
     def test_a_thread_missing_from_the_task_list_counts_as_alive(self) -> None:
         fake, pid = self.tmp / "proc", os.getpid()  # alive() signals the pid: use one that exists
         fake_proc(fake, {pid: ("Z", pid, ["Z"], 2)})  # only the zombie main thread listed, two threads
