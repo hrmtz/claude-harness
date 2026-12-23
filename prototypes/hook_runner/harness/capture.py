@@ -9,9 +9,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bindings import dump, fault_env, prepare
 from faults import SYSTEM_DIRS
 
+ROOT = str(Path(__file__).resolve().parents[2]).rstrip("/")
+
 
 def main():
-    root = Path("/work/capture")
+    root = Path(ROOT + "/work/capture")
     d = root / f"{time.time_ns()}-{os.getpid()}"
     d.mkdir()
     test = (root / ".current_test").read_text()
@@ -45,7 +47,7 @@ def main():
 
         def answer(side, environ):
             def run(mode):
-                return subprocess.run(["/work/bin/harness-check", mode], input=data,
+                return subprocess.run([ROOT + "/work/bin/harness-check", mode], input=data,
                                       capture_output=True, env=environ, timeout=30)
             dump(d, side, run("bash-guard"), run("explain"))
 

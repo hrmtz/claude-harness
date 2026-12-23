@@ -5,7 +5,8 @@
 # as they are (summarize.py compares them); test outcomes go to
 # /out/capture_tests.json. Container only: writes /work/* and /out/capture*.
 set -euo pipefail
-h=/runner/harness
+r=${STAGE7_ROOT:-}  # the native lane's plan root; empty in containers
+h="$r/runner/harness"
 TESTS="test_audit0803_guard_holes.py test_codex_hook_contract_smoke.py test_guard_deobf_and_ack.py
        test_guard_scanner_failclosed.py test_ps_argv_guard.py test_systemctl_status_guard.py
        test_tmux_isolation.py test_agy_hooks.py test_credential_eradication.py
@@ -18,7 +19,7 @@ run_tests() {  # repo_copy log_dir
     local t f rc
     for t in $TESTS; do
         f="$1/plugins/harness-core/tests/$t"
-        printf '%s' "$t" >/work/capture/.current_test
+        printf '%s' "$t" >"$r/work/capture/.current_test"
         set +e
         case $t in
             *.py) if grep -q __main__ "$f"; then
@@ -51,24 +52,26 @@ sys.exit(1 if bad else 0)' "$f") >"$2/$t.log" 2>&1
 
 # The started test list, before any test runs: summarize.py requires a
 # baseline and a shim outcome for each.
-printf '%s\n' $TESTS >/out/capture_tests_started.txt
-mkdir -p /work/capture /work/logs/base /work/logs/shim
-cp -a /repo /work/base
-run_tests /work/base /work/logs/base
+printf '%s\n' $TESTS >"$r/out/capture_tests_started.txt"
+mkdir -p "$r/work/capture" "$r/work/logs/base" "$r/work/logs/shim"
+cp -a "$r/repo" "$r/work/base"
+run_tests "$r/work/base" "$r/work/logs/base"
 
-cp -a /repo /work/repo
-hooks=/work/repo/plugins/harness-core/hooks
+cp -a "$r/repo" "$r/work/repo"
+hooks="$r/work/repo/plugins/harness-core/hooks"
 mv "$hooks/bash_command_guard.sh" "$hooks/bash_command_guard.real.sh"
-cp "$h/capture_shim.sh" "$hooks/bash_command_guard.sh"
+# The shim names the runner by absolute path. The prefix is empty in containers.
+sed "s#/runner/harness/#$h/#" "$h/capture_shim.sh" >"$hooks/bash_command_guard.sh"
 chmod +x "$hooks/bash_command_guard.sh"
-run_tests /work/repo /work/logs/shim
+run_tests "$r/work/repo" "$r/work/logs/shim"
 
 # Detached writers commit their hash after the last byte.
 for _ in $(seq 60); do
     if /usr/bin/python3 -IB - <<'PY'
+import os
 from pathlib import Path
 import sys
-root = Path("/work/capture")
+root = Path(os.environ.get("STAGE7_ROOT", "") + "/work/capture")
 for line in (root / "started.tsv").read_text().splitlines():
     d = root / line.split("\t")[0]
     if not all((d / (side + ".sha256")).exists() for side in
@@ -78,6 +81,6 @@ PY
     then break; fi
     sleep 0.5
 done
-cp -a /work/capture /out/capture
-rm -f /out/capture/.current_test
-python3 "$h/collect_capture.py" /work/logs /out/capture_tests.json
+cp -a "$r/work/capture" "$r/out/capture"
+rm -f "$r/out/capture/.current_test"
+python3 "$h/collect_capture.py" "$r/work/logs" "$r/out/capture_tests.json"

@@ -19,13 +19,18 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from evidence import hook_path  # noqa: E402
+
 PY_MARKERS = {  # unique text of each embedded Python scanner -> its step
     "def inspect_systemctl": "execution-output classification",
     "import yaml": "sops exec-env target classification",
     "UPLOAD_FILE_OPTS = ": "body-file path scan",
     "NAME = re.compile": "symlink target scan",
 }
-SYSTEM_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
+# The native lane's hook PATH entries are its system directories too.
+SYSTEM_DIRS = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
+               *(d for d in hook_path("").split(":") if d))
 HANGS = re.compile(r"\bsleep\s+30\b")
 
 

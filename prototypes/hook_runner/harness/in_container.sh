@@ -1,20 +1,22 @@
 #!/bin/bash
 # Synthetic inputs only. /out and /work are private, throwaway tmpfs mounts.
+# The native lane runs the same plan below STAGE7_ROOT; containers leave it unset.
 set -euo pipefail
 umask 077
-h=/runner/harness
-mkdir -p /work/{home,tmp,bin,x}
-export HOME=/work/home TMPDIR=/work/tmp PYTHONDONTWRITEBYTECODE=1
-cp /build/harness-check /work/bin/harness-check
-printf '%s\n' "$1" >/out/baseline.json
-python3 -IB "$h/gen_inputs.py" --repo /repo --hippo /hippo --fx /work/fx --out /out/cases.jsonl >&2
-python3 -IB "$h/run_diff.py" --cases /out/cases.jsonl --repo /repo --bin /work/bin/harness-check \
-    --catalog /runner/guard/catalog.json --calls /out/calls >&2
+r=${STAGE7_ROOT:-}
+h="$r/runner/harness"
+mkdir -p "$r"/work/{home,tmp,bin,x}
+export HOME="$r/work/home" TMPDIR="$r/work/tmp" PYTHONDONTWRITEBYTECODE=1
+cp "$r/build/harness-check" "$r/work/bin/harness-check"
+printf '%s\n' "$1" >"$r/out/baseline.json"
+python3 -IB "$h/gen_inputs.py" --repo "$r/repo" --hippo "$r/hippo" --fx "$r/work/fx" --out "$r/out/cases.jsonl" >&2
+python3 -IB "$h/run_diff.py" --cases "$r/out/cases.jsonl" --repo "$r/repo" --bin "$r/work/bin/harness-check" \
+    --catalog "$r/runner/guard/catalog.json" --calls "$r/out/calls" >&2
 bash "$h/capture_tests.sh" >&2
-python3 -IB "$h/ere_lines.py" /out/cases.jsonl /out/capture /work/ere_lines.txt /out/ere_excluded.tsv \
-    /out/ere_payloads.json >&2
-ln -s /repo/plugins /work/plugins
-cp -R /build/src /work/x/hook_runner
-(cd /work/x/hook_runner && HC_ERE_LINES=/work/ere_lines.txt CGO_ENABLED=0 GOFLAGS=-mod=vendor \
-    GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./...) >/out/go_test.txt 2>&1
+python3 -IB "$h/ere_lines.py" "$r/out/cases.jsonl" "$r/out/capture" "$r/work/ere_lines.txt" "$r/out/ere_excluded.tsv" \
+    "$r/out/ere_payloads.json" >&2
+ln -s "$r/repo/plugins" "$r/work/plugins"
+cp -R "$r/build/src" "$r/work/x/hook_runner"
+(cd "$r/work/x/hook_runner" && HC_ERE_LINES="$r/work/ere_lines.txt" CGO_ENABLED=0 GOFLAGS=-mod=vendor \
+    GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./...) >"$r/out/go_test.txt" 2>&1
 python3 -IB "$h/summarize.py" "$1"
