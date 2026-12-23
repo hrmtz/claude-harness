@@ -134,6 +134,15 @@ def check_deferred_redaction():
     case("missing output: state", cvs.state_file(missing, "exec-a", "value").read_text(), "queued")
 
 
+def scan_rules_for(text):
+    import subprocess
+    path = rollout([])
+    payload = json.dumps({"tool_response": [text], "tool_output": text}).encode()
+    out = subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
+                         input=payload, capture_output=True, env=dict(os.environ, HOME=HOME)).stdout
+    return out.decode().rstrip("\0").split("\0") if out.strip(b"\0") else []
+
+
 def deferred_cli(rows, target_text):
     """Run the regex scrubber's real deferred pass on a synthetic rollout; return its rows."""
     import subprocess
@@ -199,6 +208,37 @@ def check_allowlisted_example_on_another_candidate():
         name = "one row " + "+".join("labelled" if t == text else "bare" for t in parts)
         case(f"{name}: value gone", any(value in json.dumps(r) for r in rows), False)
         case(f"{name}: state", state, "done")
+    # A value made of the marker's letters must go whole: no fragment may be left (review).
+    rich = "REDACTEDRACTEDTEDCARDTEA" + "1"
+    labelled_rich = "SERVICE_" + "TOKEN" + "=" + rich
+    rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                output("call_1", labelled_rich), output("call_2", "bare " + rich)], labelled_rich)
+    blob = "".join(json.dumps(r) for r in rows)
+    fragments = [rich[i:i + 8] for i in range(len(rich) - 7) if rich[i:i + 8] in blob
+                 and rich[i:i + 8] not in "<REDACTED>" * 3]
+    case("marker-letter value: no fragment left", fragments, [])
+    case("marker-letter value: state", state, "done")
+    # #698 r3: only the secret part is a literal. A shares its user name with B (another
+    # host, an allow-listed example, no value) and with an ordinary sentence.
+    user = "probe578"
+    other = "postgresql://" + user + ":" + "changeme@db.invalid/app"
+    sentence = "the " + user + " role owns the schema"
+    rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                output("call_1", "row " + CANARY), output("call_2", [other, sentence])],
+                               "row " + CANARY)
+    by_call = {r["payload"]["call_id"]: r for r in rows if r["payload"]["type"].endswith("_output")}
+    texts = [part["text"] for part in by_call["call_2"]["payload"]["output"]]
+    case("r3: B unchanged", texts, [other, sentence])
+    case("r3: A password gone", CANARY in json.dumps(by_call["call_1"]), False)
+    case("r3: state", state, "done")
+    sentence_row = {"type": "response_item", "payload": {"type": "message", "content": [{"text": sentence}]}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), sentence_row, output("call_1", "row " + CANARY)],
+                               "row " + CANARY)
+    case("r3: sentence elsewhere unchanged", any(sentence in json.dumps(r) for r in rows), True)
+    case("r3: literals are secret parts only", cvs.matched_values(
+        HOME, ["row " + CANARY], scan_rules_for("row " + CANARY)), {CANARY.split(":")[2].split("@")[0]})
+    case("r3: low-entropy span is no literal", cvs.matched_values(
+        HOME, ["API_TOKEN=" + "a" * 20], scan_rules_for("API_TOKEN=" + "a" * 20)), set())
     # Copies outside the candidate rows still get the whole-transcript pass (automated review).
     echo = {"type": "response_item", "payload": {"type": "message", "content": [{"text": "saw " + CANARY}]}}
     rows, state = deferred_cli([call("call_1"), item("exec-a", text=CANARY), echo, output("call_1", target)],

@@ -499,66 +499,109 @@ def codex_item(path, inner_id):
     return None
 
 
-MIN_LITERAL = 6  # shorter spans are separators or names, not values
+# A literal must look like a credential: the secret part of a match only (never the
+# user, host or scheme around it), at least 8 characters with at least 3 distinct ones.
+MIN_LITERAL = 8
+MIN_DISTINCT = 3
+SECRET_MARK = "\ue000"  # private use: cannot be part of a scanned value
+OTHER_MARK = "\ue001"
+
+
+def literal_program(rules):
+    """The rules with the last marker of each replacement (the secret: the password in
+    user:password) as SECRET_MARK and any earlier one (a user name) as OTHER_MARK."""
+    program = "\n".join(rules[0::2])
+    program = re.sub(r"<REDACTED>(?=[^~\n]*<REDACTED>[^~\n]*~)", OTHER_MARK, program)
+    return program.replace("<REDACTED>", SECRET_MARK)
 
 
 def matched_values(path, parts, rules=None):
-    """The concrete values these rules (default: a standalone scan) redact in the parts."""
-    import difflib
+    """The secret values these rules (default: a standalone scan) redact in the parts.
+
+    The rules run once with marks in place of the redaction marker, so each value is
+    the exact span between the unchanged text around a mark (linear, no diff).
+    Raises ValueError when a span cannot be told apart: the caller then still redacts by
+    rule but does not confirm."""
     rules = scan_rules(path, parts) if rules is None else rules
     if not rules:
         return set()
+    program = literal_program(rules)
     values = set()
     for text in nodes(parts):
         if not isinstance(text, str):
             continue
-        quoted = json.dumps(text, ensure_ascii=False).encode()
-        clean = json.loads(filter_rows(quoted, "\n".join(rules[0::2]), 1)[0])
-        for op, i1, i2, _, _ in difflib.SequenceMatcher(None, text, clean, autojunk=False).get_opcodes():
-            if op in ("replace", "delete") and i2 - i1 >= MIN_LITERAL:
-                values.add(text[i1:i2])
+        if SECRET_MARK in text or OTHER_MARK in text:
+            raise ValueError("mark in scanned text")
+        quoted = json.dumps(text, ensure_ascii=False).encode("utf-8", "backslashreplace")
+        pieces = re.split(f"({SECRET_MARK}|{OTHER_MARK})", json.loads(filter_rows(quoted, program, 1)[0]))
+        if len(pieces) == 1:
+            continue
+        segments, marks = pieces[0::2], pieces[1::2]
+        if not text.startswith(segments[0]):
+            raise ValueError("unexpected rewrite")
+        pos = len(segments[0])
+        for index, (mark, segment) in enumerate(zip(marks, segments[1:]), 1):
+            if index == len(marks):
+                end = len(text) - len(segment)
+                if end < pos or not text.endswith(segment):
+                    raise ValueError("unexpected rewrite")
+            else:
+                end = text.find(segment, pos) if segment else -1
+                if end < 0:
+                    raise ValueError("adjacent or unplaced values")
+            value = text[pos:end]
+            if mark == SECRET_MARK and len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
+                value.encode("utf-8")  # a lone surrogate cannot be a literal: raise
+                values.add(value)
+            pos = end + len(segment)
     return values
 
 
-def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own_values=()):
+def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=None):
     """Code mode (#578, #698): rewrite the transcript with this call's rules as the plain
     path does, except the candidate rows. Each candidate row gets exactly the rules a
-    standalone scan of it gives (none: left alone). Confirm only when a fresh scan of
-    every candidate row and of the item_completed item finds nothing left."""
-    # The values this call's output holds, as literals: a bare copy in another candidate
-    # row has no label for a rule to find, but it is the same value (#698 r2). The
-    # output is somewhere in the candidate rows; an allow-listed example is not a value.
-    # This call's own output (from the hook, via stdin) gives the values exactly, even
-    # when no candidate row carries a label; the candidate scans add the labelled copies.
-    values = set(own_values)
-    for call in outer:
-        values |= matched_values(path, outer[call])
+    standalone scan of it gives (none: left alone). The concrete values this call redacts
+    are then replaced as literals everywhere, so a bare copy without a label goes too.
+    Confirm only when no candidate row and no item_completed item has a rule hit or one
+    of those values left, and every value could be extracted."""
+    # Values first: the redactions below remove the text they are taken from. own is
+    # this call's output and rules, piped in by the hook; the candidate and item scans
+    # add labelled copies. An allow-listed example matches no rule, so it is no value.
     item = codex_item(path, inner_id)
-    if item is not None:
-        values |= matched_values(path, [item])
-    literals = [value.encode("utf-8") for value in values]
+    values, extracted = set(), True
+    try:
+        if own and own[0]:
+            values |= matched_values(path, [own[0]], own[1])
+        for call in outer:
+            values |= matched_values(path, outer[call])
+        if item is not None:
+            values |= matched_values(path, [item])
+    except (ValueError, OSError, subprocess.SubprocessError):
+        extracted = False  # still redact by rule below, never confirm
     changed = redact(path, "wait", keep=tuple(outer))
     changed += sum(row_redact(path, call, identity) for call in outer)
-    if literals:
+    if values:
         here = str(Path(__file__).resolve().parent)
         if here not in sys.path:
             sys.path.insert(0, here)  # -I leaves the script directory off sys.path
         import credential_scrub as cs
-        for call in outer:
-            changed += cs.redact_jsonl(Path(path), literals, "wait", (call, identity))
+        changed += cs.redact_jsonl(Path(path), [value.encode("utf-8") for value in values], "wait")
+
+    def left(parts):
+        if not parts:
+            return False
+        texts = [t for t in nodes(parts) if isinstance(t, str)]
+        return bool(scan_rules(path, parts)) or any(v in t for v in values for t in texts)
+
     item = codex_item(path, inner_id)
-    left = [call for call in outer
-            if scan_rules(path, find_result(path, call)[0] or [])
-            or any(value in json.dumps(find_result(path, call)[0], ensure_ascii=False)
-                   or json.dumps(value)[1:-1] in json.dumps(find_result(path, call)[0])
-                   for value in values)]
-    if item is not None and scan_rules(path, [item]):
-        left.append(inner_id)
-    return changed if changed and not left else 0
+    remaining = [call for call in outer if left(find_result(path, call)[0])]
+    if item is not None and left([item]):
+        remaining.append(inner_id)
+    return changed if changed and extracted and not remaining else 0
 
 
 def redact_result(path, call_id, source, redact, session, saved=None, *, before=None,
-                  deferred=False, rechecking=False, row_redact=None, own_values=()):
+                  deferred=False, rechecking=False, row_redact=None, own=None):
     """Count changes only if this result was redacted. A preview cannot prove it."""
     early = 0
     original = os.lstat(path)
@@ -575,7 +618,7 @@ def redact_result(path, call_id, source, redact, session, saved=None, *, before=
         outer = codex_outer_calls(path, call_id)
         if outer:
             return redact_outer_rows(path, call_id, outer, redact, row_redact,
-                                     [original.st_dev, original.st_ino], own_values)
+                                     [original.st_dev, original.st_ino], own)
     try:
         changed = redact(path, "wait")
     finally:
@@ -1337,7 +1380,7 @@ def main(argv):
                 os.getenv("LEAK_SESSION_ID"), os.getenv("LEAK_SAVED_OUTPUT"),
                 before=find_result(path, call_id)[0] if mode == "--result" else None,
                 deferred=mode == "--deferred", row_redact=scan_and_redact_row,
-                own_values=matched_values(path, [own], rules) if own else ())
+                own=(own, rules))
         else:
             confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:
