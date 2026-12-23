@@ -19,10 +19,14 @@ CONF = HOME / ".config/agent-session-backup/stage1"
 CREDS = HOME / "projects/creds-migration/secrets-template"
 HIPPO = HOME / "projects/hippocampus-mcp"
 STAGE = HOME / ".local/share/agent-session-backup/hippocampus-stage1"
+BACKUPS = HOME / "sanada_backup_persistent"
 CRON = ["/bin/bash", str(HIPPO / "scripts/cron_ingest.sh")]
 DATABASE = [str(HIPPO / ".venv/bin/python3"), str(HERE / "database.py")]
 JST = timezone(timedelta(hours=9))
 INGEST_HOURS = (3, 13, 19)
+MACS = ("yoichi", "laddie")
+HOSTS = ("chichibu", *MACS)
+MAC_ACTIONS = ("receipts", "smoke", "inventory", "full", "cron", "reclassify")
 READER = CONF / "receiver.enc.yaml"
 IDENTITY = "HIPPOCAMPUS_BACKUP_IDENTITY_FILE"
 PATH = f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -63,7 +67,7 @@ def metadata(file):
 
 
 def configure(host, base, own, receiver, recovery, *peer):
-    require(re.fullmatch(r"[a-z0-9][a-z0-9-]*", host), "host")
+    require(host in HOSTS, "host")
     require(re.fullmatch(r"r2:[a-z0-9.-]+/agent-sessions-enc", base), "base")
     require((host == "chichibu") == (sys.platform == "linux"), "platform")
     if host != "chichibu":
@@ -95,7 +99,7 @@ def grant(mode):
     return CREDS / "r2.enc.yaml" if mode == "existing" else CONF / "writer.enc.yaml"
 
 
-def protected(profile, files, command, *, stderr=sp.DEVNULL, budget=None):
+def protected(profile, files, command, *, stderr=sp.PIPE, budget=None):
     # Keep each consumer a single quoted argument even when files are nested.
     for file in reversed(files):
         fields, keys = metadata(file)
@@ -108,8 +112,13 @@ def protected(profile, files, command, *, stderr=sp.DEVNULL, budget=None):
     if budget is not None:
         command = ["/usr/bin/timeout", "--kill-after=30s", str(budget), *command]
     clean = dict(HOME=str(HOME), PATH=PATH, SOPS_AGE_KEY_FILE=str(HOME / ".config/sops/age/keys.txt"))
-    rc = sp.run(command, env=clean, stderr=stderr).returncode
-    require(rc == 0, f"operation-exit={rc}")
+    result = sp.run(command, env=clean, stderr=stderr)
+    if result.returncode:
+        # Only an inner require() code may cross the captured stderr boundary.
+        lines = (result.stderr or b"").splitlines()
+        if lines and re.fullmatch(rb"STOP [a-z0-9-]+", lines[-1]):
+            raise SystemExit(lines[-1].decode("ascii"))
+        raise SystemExit(f"STOP operation-exit={result.returncode}")
 
 
 def rclone_env(profile, mode):
@@ -153,29 +162,75 @@ def reader_check(profile):
 def backup(profile, env, source):
     host = profile["host"]
     require(source in (*SOURCES, "all"), "source")
+    manual = CONF / "manual-ok"
+    first = source == "all" and not manual.exists()
+    capture = first and host in MACS and not any((CONF / name).exists() for name in ("schedule", "scrubbed.json"))
+    if capture:
+        # Retain successful PUTs across a partial manual retry, never trust a pre-existing TSV alone.
+        journal = CONF / "manual-uploads"
+        if not journal.exists():
+            journal.touch(mode=0o600, exist_ok=False)
+        info = journal.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1, "initial-uploads")
+        completed = SOURCES.keys() & journal.read_text().splitlines()
+        eligible = set()
     env.update(HARNESS_JSONL_BACKUP_HOST=host, HARNESS_JSONL_BACKUP_DEST=profile["base"],
                HARNESS_JSONL_BACKUP_LEGACY=str(int(host == "chichibu")),
+               HARNESS_JSONL_BACKUP_MTIME_NS=str(int(host in MACS)),
                HARNESS_JSONL_BACKUP_RECIPIENT=profile["recipients"])
     print(f"{host} started={int(time.time())}", flush=True)
     for name in SOURCES if source == "all" else [source]:
         root = HOME / SOURCES[name]
-        if host == "taketsuru" and name in ("grok", "kimi", "agy") and not root.exists():
-            print(name, "absent")
-            continue
         require(root.is_dir() and not root.is_symlink(), "source-root")
         cmd = [HERE.parents[1] / "agent-session-backup", name]
         if host == "chichibu":
             # The installed wrapper may still point to the pre-#523 script.
             cmd = ["/usr/bin/flock", "-n", f"/tmp/agent-session-backup-{name}.lock", *cmd]
-        result = sp.run(cmd, env=env, stdout=sp.PIPE)
+        capture_source = capture and name not in completed
+        child_env = dict(env, HARNESS_JSONL_BACKUP_INITIAL=str(journal)) if capture_source else env
+        result = sp.run(cmd, env=child_env, stdout=sp.PIPE)
         summary = re.fullmatch(rb"[\dTZ:-]+ backup: total=(\d+) uploaded=(\d+) skipped=(\d+) failed=0 "
                                rb"bytes=\d+ unmatched=\d+ excluded=\d+ symlinks=\d+\n", result.stdout)
         require(result.returncode == 0 and summary, name + "-backup")
         total, uploaded, skipped = map(int, summary.groups())
         require(total == uploaded + skipped and total > 0, name + "-empty")
         print(name, summary[0].decode().strip(), flush=True)
-    if source == "all" and not (CONF / "manual-ok").exists():
-        (CONF / "manual-ok").touch(exist_ok=False)
+        if capture_source:
+            with journal.open("a") as stream:
+                print(name, file=stream)
+        if capture:
+            import scrub
+            eligible.update(hashlib.sha256(f"{host}\0{name}\0{path}\0".encode()).hexdigest()
+                            for path, _, _, digest in scrub.uploads(host, name) if digest)
+    if first and host == "chichibu":
+        manual.touch(exist_ok=False)
+    if capture:
+        # A retry cannot extend a completed source or replace a path's first successful copy.
+        initial = set()
+        for row in journal.read_text().splitlines():
+            if row in SOURCES:
+                continue
+            require(re.fullmatch(r"[a-f0-9]{64}\t[a-f0-9]{64}", row), "initial-uploads")
+            binding, digest = row.split("\t")
+            if binding in eligible:
+                initial.add(digest)
+                eligible.remove(binding)
+        # Publish the complete first set once, without replacing an earlier run.
+        with tempfile.NamedTemporaryFile(dir=CONF, mode="w") as out:
+            json.dump(sorted(initial), out)
+            out.flush()
+            os.fchmod(out.fileno(), 0o400)
+            os.link(out.name, manual)
+        journal.chmod(0o400)
+        print(f"initial-eligible={len(initial)}", flush=True)
+    if source == "all" and host in MACS and (CONF / "scrubbed.json").is_file():
+        # An unavailable sender check must not invalidate the five successful backups.
+        try:
+            import scrub
+            scrub.publish(profile, env)
+        except (Exception, SystemExit):
+            print("scrub=unavailable", file=sys.stderr, flush=True)
 
 
 def read_object(env, *args):
@@ -200,7 +255,7 @@ def decrypt_check(env, remote, expected_size):
 
 
 def verify(profile, env, sender, since, *sources):
-    require(sender != profile["host"] and re.fullmatch(r"[a-z0-9-]+", sender), "independent-receiver")
+    require(sender != profile["host"] and sender in HOSTS, "independent-receiver")
     require(not sources or set(sources) <= SOURCES.keys(), "source")
     root = profile["base"] + ("" if sender == "chichibu" else "/" + sender)
     for source in sources or SOURCES:
@@ -215,12 +270,15 @@ def verify(profile, env, sender, since, *sources):
         if source == "claude":
             paths = [p for p in paths if re.fullmatch(r"[^/]+/[^/]+\.jsonl\.age", p)]
             require("_history/history.jsonl.age" in files, "history")
+            decrypt_check(env, prefix + "/_history/history.jsonl.age", files["_history/history.jsonl.age"])
         require(paths, "empty-prefix")
         # The smallest encrypted file can be an empty log.
         path = min((p for p in paths if files[p] >= 1024), key=files.get, default=max(paths, key=files.get))
         require(all(p not in ("", ".", "..") for p in path.split("/")), "object-path")
         decrypt_check(env, prefix + "/" + path, files[path])
         print(sender, source, "listed", len(files), "restore=ok truncated=rejected", flush=True)
+    if profile["host"] == "chichibu" and sender in MACS and not sources:
+        (CONF / ("verified-" + sender)).touch()
 
 
 def oracle(profile, env, mode, project):
@@ -253,18 +311,65 @@ def db_seconds(now, scheduled):
     cutoff = midnight + timedelta(hours=next_run, minutes=-31)
     seconds = int((cutoff - now).total_seconds())
     require(seconds > 0, "db-window")
-    return seconds
+    return min(seconds, 90 * 60) if scheduled else seconds
+
+
+def pins():
+    def git(root, *args):
+        return sp.check_output(["git", "-C", root, *args], stderr=sp.DEVNULL, text=True).strip()
+
+    helpers = HERE.parents[2]
+    for root in (helpers, STAGE):
+        require(git(root, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"
+                and not git(root, "status", "--porcelain"), "pin-drift")
+    hip = git(STAGE, "rev-parse", "HEAD")
+    git(HIPPO, "diff", "--quiet", hip, "--", "config/diary_formation.env", "pyproject.toml",
+        "src/hippocampus/config.py", "migrations", "packages/mafutsu-embed")
+    git(HIPPO, "diff", "--quiet", "HEAD", "--", "scripts/cron_ingest.sh")
+    return [git(helpers, "rev-parse", "HEAD"), hip, git(HIPPO, "rev-parse", "HEAD")]
+
+
+def keep(dest, *, create=False):
+    marker = dest / ".keep"
+    if create:
+        marker.touch(mode=0o600, exist_ok=False)
+    require(not dest.is_symlink() and dest.is_dir() and dest.stat().st_uid == os.getuid()
+            and not dest.stat().st_mode & 0o077 and not marker.is_symlink() and marker.is_file()
+            and marker.stat().st_uid == os.getuid() and stat.S_IMODE(marker.stat().st_mode) == 0o600,
+            "retention")
+
+
+def restore_receipt(point):
+    fields = ("sha256", "window", "target.json", "counts.json", "pins.json", "isolated.json",
+              "topics", "exclusions")
+    data = [point.name, *((point / name).read_text() for name in fields)]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def mac_scope():
+    result = sp.run([DATABASE[0], STAGE / "scripts/session_fetch.py", "--check-scope"],
+                    env={"HOME": str(HOME), "PATH": PATH}, capture_output=True, timeout=15)
+    if result.returncode == 78 and not result.stdout and result.stderr == b"backup error=mac-withdrawn-507\n":
+        raise SystemExit("STOP mac-withdrawn-507")
+    require(result.returncode == 0 and result.stdout == b"mac-scope=cleared\n" and not result.stderr, "scope-probe")
 
 
 def database(profile, action, *args):
+    if action in MAC_ACTIONS:
+        mac_scope()
+    if action in ("restore", "close", "quarantine"):
+        seconds = db_seconds(datetime.now(JST), False)
+        sp.run(["/usr/bin/timeout", "--kill-after=30s", str(seconds), *DATABASE, action, *args],
+               env={"HOME": str(HOME), "PATH": PATH}, check=True)
+        return
     files = [CREDS / "hippocampus.enc.yaml"]
-    if action in ("smoke", "full", "cron"):
+    if action in ("smoke", "full", "cron", "reclassify"):
         files.append(CREDS / "llm.enc.yaml")
-    if action in ("gate", "smoke", "full", "cron"):
+    if action == "gate" or action in MAC_ACTIONS:
         files.append(READER)
     scheduled = action == "cron"
     protected(profile, files, [*DATABASE, action, *args], budget=db_seconds(datetime.now(JST), scheduled),
-              stderr=None if scheduled else sp.DEVNULL)
+              stderr=None if scheduled else sp.PIPE)
 
 
 def cron():
@@ -275,7 +380,15 @@ def cron():
     env.pop(IDENTITY, None)
     env["HIPPOCAMPUS_MAC_INGEST"] = "0"
     local = sp.run(CRON, env=env).returncode
+    print(f"stage1-local=exit-{local}", flush=True)
     os.umask(0o077)
+    try:
+        dest = BACKUPS / (CONF / "schedule").read_text()
+        keep(dest)
+        require(pins() == json.loads((dest / "pins.json").read_bytes()), "pin-drift")
+    except (Exception, SystemExit):
+        print("mac=skipped reason=pin-drift", file=sys.stderr, flush=True)
+        raise
     with tempfile.TemporaryDirectory() as tmp:
         started = Path(tmp) / "started"
         try:
@@ -284,7 +397,13 @@ def cron():
             grant((CONF / "binding").read_text())
             database(profile, "cron", str(started))
             require(started.exists(), "reader-start")
-        except (Exception, SystemExit):
+            print("stage1-mac=ok", flush=True)
+        except (Exception, SystemExit) as exc:
+            if isinstance(exc, SystemExit) and exc.code == "STOP mac-withdrawn-507":
+                print("mac=skipped reason=scope", file=sys.stderr, flush=True)
+                if local:
+                    raise SystemExit(local)
+                return
             if not started.exists():
                 print("mac=skipped reason=reader", file=sys.stderr, flush=True)
             raise
@@ -292,15 +411,39 @@ def cron():
         raise SystemExit(local)
 
 
+def alert():
+    try:
+        result = sp.run(["discord-bot", "post", "hippocampus-mcp", "Stage 1 scheduled ingest failed"],
+                        env={"HOME": str(HOME), "PATH": PATH}, capture_output=True, timeout=15)
+        if result.returncode == 0:
+            return
+    except (OSError, sp.TimeoutExpired):
+        pass
+    print("stage1-alert=failed", file=sys.stderr, flush=True)
+
+
 def main(action, *args):
     if action == "cron":
         require(not args and sys.platform == "linux", "coordinator")
-        return cron()
+        try:
+            return cron()
+        except (Exception, SystemExit):
+            print("stage1-cron=failed", file=sys.stderr, flush=True)
+            alert()
+            raise
     os.umask(0o077)
     os.environ["PATH"] = PATH
     if action == "configure":
         return configure(*args)
     profile = json.loads((CONF / "profile.json").read_text())
+    require(profile["host"] in HOSTS, "host")
+    if action == "scrubber":
+        import scrub
+        require(not args and profile["host"] in MACS, "scrub-host")
+        head, hooks = scrub.active()
+        scrub.rules(hooks)
+        print("scrubber-active=" + head)
+        return
     if action == "bind":
         mode, = args
         protected(profile, [grant(mode)], [str(HERE / "run.py"), "_bind", mode])
@@ -316,16 +459,21 @@ def main(action, *args):
     if action == "_reader":
         return reader_check(profile)
     mode = (CONF / "binding").read_text()
-    if action in ("backup", "verify", "transfer", "dated", "oracle"):
+    if action in ("backup", "verify", "transfer", "dated", "oracle", "enroll", "publish"):
         files = [grant(mode)]
         if action in ("verify", "oracle"):
             files.append(READER)
         return protected(profile, files, [str(HERE / "run.py"), "_" + action, *args],
-                         stderr=None if action == "backup" else sp.DEVNULL)
+                         stderr=None if action == "backup" else sp.PIPE)
     if action.startswith("_"):
         env = rclone_env(profile, mode)
         if action == "_backup":
             return backup(profile, env, *args)
+        if action in ("_enroll", "_publish"):
+            import scrub
+            require((action == "_enroll" and len(args) == 1 and re.fullmatch("[a-f0-9]{40}", args[0]))
+                    or (action == "_publish" and not args), "scrub-arguments")
+            return scrub.publish(profile, env, enroll=args[0] if args else None)
         if action == "_verify":
             return verify(profile, env, *args)
         if action == "_oracle":
@@ -348,9 +496,14 @@ def main(action, *args):
                     and lines[-1].endswith("Claude prompt history R2 backup complete"), "dated-run")
             print("dated-object=present")
             return
-    require(profile["host"] == "chichibu" and not args, "coordinator")
-    require(action in ("seed", "gate", "snapshot", "counts", "smoke", "full"), "action")
-    database(profile, action)
+    require(profile["host"] == "chichibu", "coordinator")
+    require(action in ("seed", "gate", "snapshot", "retire", "restore", "close", "quarantine", "counts", "revert",
+                       *MAC_ACTIONS), "action")
+    require((not args and action != "close")
+            or (action == "close" and len(args) == 1 and re.fullmatch(r"logs_stage1_\d{8}_\d{6}", args[0]))
+            or (action in ("smoke", "full") and args == ("--resume",))
+            or (action == "revert" and args == ("--apply",)), "arguments")
+    database(profile, action, *args)
 
 
 if __name__ == "__main__":

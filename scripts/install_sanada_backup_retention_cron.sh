@@ -24,6 +24,7 @@ test -x "$RUNNER" || {
     exit 1
 }
 
+source "$INVOKED_REPO/plugins/harness-core/lib/crontab_lock.sh"
 mkdir -p "$BACKUP" "$(dirname "$LOG")"
 "$CRONTAB_BIN" -l > "$BACKUP/crontab.before" 2>/dev/null || true
 

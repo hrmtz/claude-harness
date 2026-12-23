@@ -22,6 +22,7 @@ fi
 
 CRON_LINE="* * * * * $WATCHER $CRON_MARKER"
 
+source "$HERE/../harness-core/lib/crontab_lock.sh"
 CURRENT=$(crontab -l 2>/dev/null || true)
 NEW=$(printf '%s\n' "$CURRENT" | grep -vF "$CRON_MARKER" || true)
 NEW="$NEW
