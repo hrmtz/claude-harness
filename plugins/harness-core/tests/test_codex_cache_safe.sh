@@ -204,8 +204,9 @@ printf '#!/bin/bash\n' >"$SOURCE/run"
 chmod +x "$SOURCE/run"
 COMMIT="$(commit_source)"
 
-# A Codex gate handoff must pass the same read-only preflight as a launch.
-handoff=(queue --thread 11111111-1111-4111-8111-111111111111 --message "probe 528")
+# A gate must refuse before opening the message channel, even if the fd is absent.
+thread=11111111-1111-4111-8111-111111111111
+handoff=(--formation-queue "$thread" 9)
 readonly_check "gate missing generation" 70 "missing generation" "$WRAPPER" "${handoff[@]}"
 TEST_QUERY_LOG="$FIXTURE/early-query" TEST_DELETE_PATH="$CACHE/1.0.0" \
   TEST_DELETE_DEST="$FIXTURE/deleted-during-first-list" \
@@ -302,8 +303,20 @@ readonly_check "matching preflight" 0 "" check
 readonly_check "Formation match" 0 "" formation_check
 CODEX_CACHE_SAFE_CHECK_ONLY=1 readonly_check "gate check only" 0 "" "$WRAPPER" "${handoff[@]}"
 [[ ! -e "$EXEC_LOG" ]] || fail $LINENO
-TEST_EXEC_LOG="$FIXTURE/handoff" readonly_check "gate matching generation" 0 "" "$WRAPPER" "${handoff[@]}"
-[[ "$(<"$FIXTURE/handoff")" == "${handoff[*]}" ]] || fail $LINENO
+gate_handoff() {
+  python3 -IB - "$HERE/../../harness-formation/lib" "$WRAPPER" "$thread" <<'PY'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import codex_gate
+job = dict(launcher=sys.argv[2], home=os.path.join(os.environ["HOME"], ".codex"))
+with codex_gate.ready_queue(job, sys.argv[3]) as ready:
+    codex_gate.enqueue(ready, "probe 528")
+PY
+}
+TEST_EXEC_LOG="$FIXTURE/handoff" readonly_check "gate matching generation" 0 "" gate_handoff
+[[ "$(<"$FIXTURE/handoff")" == "queue --thread $thread --message probe 528" ]] || fail $LINENO
+TEST_EXEC_LOG="$FIXTURE/queue" readonly_check "ordinary queue" 0 "" "$WRAPPER" queue --thread "$thread" --message "probe 528"
+cmp "$FIXTURE/handoff" "$FIXTURE/queue"
 readonly_check "matching launch" 0 "" "$WRAPPER" exec "safe fixture"
 grep -Fxq 'exec safe fixture' "$EXEC_LOG"
 

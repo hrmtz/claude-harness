@@ -20,6 +20,14 @@ codex_gate_alert() {
   summary="[APPROVAL] worker=$worker pane=$pane class=codex-hooks"
   if [[ "$why" == "delivery unconfirmed" ]]; then
     summary+=" DENY=pass ALLOW=pass. Briefing delivery unconfirmed. Parent must inspect the Codex queue. Do not resend."
+  elif [[ "$why" == "queue refused" || "$why" == "probe refused" ]]; then
+    if [[ "$why" == "queue refused" ]]; then
+      summary+=" DENY=pass ALLOW=pass."
+    else
+      summary+=" DENY/ALLOW unverified."
+    fi
+    summary+=" Codex queue preflight refused, timed out or failed to launch. Briefing held."
+    summary+=" Check the cache deployment and launcher, then run formation gate $worker."
   else
     [[ "$why" == DENY=* ]] || why="DENY/ALLOW unverified ($why)"
     summary+=" $why. Briefing held. Parent must review /hooks in this pane, then run formation gate $worker."
@@ -31,29 +39,6 @@ codex_gate_alert() {
   fi
   mailbox_signal_durable_row "$parent" "$route" "$seq" formation-relay "$FORMATION_DIR" >&2 || :
 }
-
-# Recheck the registration under the writer lock. Never replay an uncertain enqueue.
-codex_release() (
-  h_flock -x 202 5 || exit 1
-  local tmp path
-  path="$(jq -er .briefing "$pending")" || exit 1
-  [[ -f "$path" && ! -L "$path" && "$(h_sha256 "$path")" == "$(jq -er .digest "$pending")" ]] || exit 1
-  tmp="$(mktemp "$FORMATION_DIR/.registry.gate.XXXXXXXX")" || exit 1
-  trap "rm -f -- $(printf '%q' "$tmp")" EXIT
-  jq -cse --slurpfile held "$pending" '
-    $held[0] as $h |
-    if ([.[] | select(.id == $h.id or .pane_id == $h.pane_id)] | length) != 1
-    then error("ambiguous gate binding") else .[] end |
-    if .id == $h.id and .pane_id == $h.pane_id and .session_id == $h.session_id
-       and .parent_id == $h.parent_id and (.parent_pane // "") == $h.parent_pane
-       and .cli == "codex" and .briefing == ""
-    then . + {briefing:$h.briefing, task:$h.task, goal:$h.goal}
-    elif .id == $h.id or .pane_id == $h.pane_id then error("changed gate binding")
-    else . end' "$REGISTRY" >"$tmp" || exit 1
-  python3 -I "$LIB_DIR/codex_gate.py" deliver "$pending" "$1" "$2" <"$pending" || exit 1
-  mv "$tmp" "$REGISTRY" || exit 1
-  rm -f "$pending.sending"
-) 202>"$REGISTRY_LOCK"
 
 codex_start_gate() (
   local mode="$1" worker="$2" pane="$3" sid="$4" parent="$5" route="$6"
@@ -70,17 +55,22 @@ codex_start_gate() (
              .parent_id == $p and .parent_pane == $r) | .task' "$pending")"; then
       result="changed binding"
     else
-      result="$(python3 -I "$LIB_DIR/codex_gate.py" "$mode" <"$pending")" || result="unknown"
+      result="$(python3 -I "$LIB_DIR/codex_gate.py" "$mode" <"$pending")" || {
+        if [[ $? == 70 ]]; then result="probe refused"; else result="unknown"; fi
+      }
     fi
     if [[ "$result" =~ ^$uuid" "$uuid$ ]]; then
-      if codex_release "${result% *}" "${result#* }"; then
+      if python3 -I "$LIB_DIR/codex_gate.py" deliver "$pending" "${result% *}" "${result#* }" <"$pending"; then
         tmux set-option -pu -t "$pane" @formation_gate || :
         tmux set-option -p -t "$pane" @formation_task "$task" || :
         tmux select-pane -t "$pane" -T "$worker: $task" || :
         echo "formation: Codex gate passed worker=$worker pane=$pane DENY=pass ALLOW=pass, briefing queued." >&2
         exit 0
+      elif [[ $? == 70 ]]; then
+        result="queue refused"
+      else
+        result="binding or briefing changed"
       fi
-      result="binding or briefing changed"
       [[ ! -e "$pending.sending" ]] || result="delivery unconfirmed"
     fi
     codex_gate_alert "$result" || echo "formation: ERROR could not persist the gate alert for $worker" >&2

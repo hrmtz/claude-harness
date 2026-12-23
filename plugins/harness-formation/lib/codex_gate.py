@@ -1,12 +1,17 @@
 """Observe one Codex startup turn without relying on a working hook or typing into the pane."""
 
+from contextlib import contextmanager, ExitStack
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -183,10 +188,54 @@ def pane_check(job):
     return None
 
 
-def queue(job, thread, message):
-    subprocess.run([job["launcher"], "queue", "--thread", thread, "--message", message],
-                   env=dict(os.environ, CODEX_HOME=job["home"]), timeout=5, check=True,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+class QueueRefused(Exception):
+    """The launcher could not have queued a message."""
+
+
+def preflight_timeout():
+    # #601 waits for the generation lock and runs two independently bounded inventories.
+    seconds = os.environ.get("CODEX_CACHE_SAFE_TIMEOUT_SECONDS", "30")
+    if not re.fullmatch(r"[1-9][0-9]{0,3}", seconds) or int(seconds) > 3600:
+        raise QueueRefused
+    return 30 + 2 * (int(seconds) + 2) + 5
+
+
+@contextmanager
+def ready_queue(job, thread):
+    """The launcher sends R after preflight. Its private fd closes on exec or sends ! on refusal."""
+    parent, child = socket.socketpair()
+    with parent, child, ExitStack() as stack:
+        parent.settimeout(preflight_timeout())
+        fd = child.fileno()
+        try:
+            proc = stack.enter_context(subprocess.Popen(
+                [job["launcher"], "--formation-queue", thread, str(fd)], pass_fds=(fd,),
+                env=dict(os.environ, CODEX_HOME=job["home"]), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            stack.callback(proc.kill)
+            child.close()
+            if parent.recv(1) != b"R":
+                raise QueueRefused
+        except OSError as exc:
+            raise QueueRefused from exc
+        yield parent, proc
+
+
+def enqueue(ready, message):
+    channel, proc = ready
+    if not isinstance(message, str) or not message or "\0" in message:
+        raise QueueRefused
+    channel.settimeout(5)
+    try:
+        channel.sendall(message.encode() + b"\0")
+    except (OSError, UnicodeError) as exc:
+        # The launcher requires a complete NUL-terminated frame before exec.
+        raise QueueRefused from exc
+    channel.shutdown(socket.SHUT_WR)
+    if channel.recv(1) == b"!":
+        raise QueueRefused
+    if proc.wait(timeout=5):
+        raise ValueError
 
 
 def check(job, nonce, timeout=60):
@@ -206,7 +255,11 @@ def check(job, nonce, timeout=60):
                 time.sleep(.2)
                 continue
             if binding and nonce != sid:
-                queue(job, binding[0], prompt(nonce))
+                with ready_queue(job, binding[0]) as ready:
+                    if pane_check(job) or find_thread(home, sid) != binding:
+                        return "changed binding"
+                    enqueue(ready, prompt(nonce))
+                deadline = time.monotonic() + timeout
         if binding:
             thread, path = binding
             result = observe(path, thread, nonce)
@@ -218,14 +271,65 @@ def check(job, nonce, timeout=60):
     return "timeout"
 
 
-def deliver(job, pending, thread, nonce):
-    # A registry lock wait can outlive the original turn. Inspect again before enqueue.
-    binding = find_thread(Path(job["home"]).resolve(), job["session_id"])
-    if (not binding or binding[0] != thread or observe(binding[1], thread, nonce) != "pass"
-            or pane_check(job)):
+def stage_registry(job, registry, stage):
+    rows = registry.read_bytes().splitlines(keepends=True)
+    matches = []
+    for i, line in enumerate(rows):
+        if line.strip():
+            row = json.loads(line)
+            if row.get("id") == job["id"] or row.get("pane_id") == job["pane_id"]:
+                matches.append((i, row))
+    (i, row), = matches
+    if (any(row.get(k) != job[k] for k in ("id", "pane_id", "session_id", "parent_id"))
+            or (row.get("parent_pane") or "") != job["parent_pane"]
+            or row["cli"] != "codex" or row["briefing"] != ""):
         raise ValueError
-    os.rename(pending, pending + ".sending")
-    queue(job, thread, job["seed"])
+    row.update({k: job[k] for k in ("briefing", "task", "goal")})
+    rows[i] = (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    with stage.open("xb") as dst:
+        os.fchmod(dst.fileno(), 0o600)
+        dst.writelines(rows)
+
+
+def deliver(job, pending, thread, nonce):
+    directory = Path(pending).parent
+    registry = directory / "registry.jsonl"
+    # Wait for the cache outside the registry lock, then recheck everything before enqueue.
+    with ready_queue(job, thread) as ready, (directory / "registry.lock").open("a") as lock:
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(.05)
+        path = Path(job["briefing"])
+        if not path.is_file() or path.is_symlink():
+            raise ValueError
+        digest = hashlib.sha256()
+        with path.open("rb") as src:
+            for block in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(block)
+        if digest.hexdigest() != job["digest"]:
+            raise ValueError
+        with tempfile.TemporaryDirectory(dir=directory) as tmp:
+            stage = Path(tmp) / registry.name
+            stage_registry(job, registry, stage)
+            binding = find_thread(Path(job["home"]).resolve(), job["session_id"])
+            if (not binding or binding[0] != thread or observe(binding[1], thread, nonce) != "pass"
+                    or pane_check(job)):
+                raise ValueError
+            sending = pending + ".sending"
+            os.rename(pending, sending)
+            try:
+                enqueue(ready, job["seed"])
+            except QueueRefused:
+                os.rename(sending, pending)
+                raise
+            os.replace(stage, registry)
+            os.unlink(sending)
 
 
 if __name__ == "__main__":
@@ -239,6 +343,8 @@ if __name__ == "__main__":
             else:
                 nonce = str(uuid.uuid4()) if sys.argv[1] == "retry" else job["session_id"]
                 print(check(job, nonce))
+        except QueueRefused:
+            sys.exit(70)
         except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError,
                 StopIteration, sqlite3.Error, subprocess.SubprocessError):
             # No transcript, terminal or child command text in diagnostics.

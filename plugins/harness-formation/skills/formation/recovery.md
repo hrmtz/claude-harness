@@ -382,6 +382,13 @@ evidence, an approval screen, or either failed control holds the briefing.
 The pane stays open, `spawn` returns nonzero and the parent gets one
 `[APPROVAL]` row for that attempt. `formation status` shows the hold.
 
+Both a retry probe and the briefing go through the cache-safe launcher.
+If it refuses a queue preflight or times out waiting for the generation
+lock or inventory, the briefing stays pending. Check the deployment and
+the launcher version. Once the cache is ready, retry from the original
+parent with `formation gate <worker_id>`. An older launcher that lacks
+`--formation-queue` also leaves the briefing pending.
+
 1. In the named worker pane, review `/hooks`. Check the installed bundle
    and approve only expected changes. Leave the worker in that thread.
 2. From the original parent pane, run `formation gate <worker_id>`.

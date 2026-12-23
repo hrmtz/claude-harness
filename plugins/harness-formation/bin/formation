@@ -3169,9 +3169,9 @@ cmd_status() {
     last="$(mailbox_last_report "$id" "$sid")"
     last="${last:0:60}"
     if [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid" ]]; then
-      last="[APPROVAL] Briefing held for hook check. Review /hooks, then formation gate $id"
+      last="[APPROVAL] Briefing held for hook check or cache preflight. See parent alert, then formation gate $id"
     elif [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid.sending" ]]; then
-      last="[APPROVAL] Briefing delivery unconfirmed. Inspect the Codex queue before retrying."
+      last="[APPROVAL] Briefing delivery unconfirmed. Inspect the Codex queue. Do not resend."
     elif [[ "$last" != '[DONE]'* ]] && approval="$(mailbox_approval_prompt "$pane" "$id" "$cli")" &&
        [[ -n "$approval" ]]; then
       last="[APPROVAL] $approval"

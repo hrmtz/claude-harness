@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Synthetic Codex rollout controls. No prompts, results or mailbox text are logged."""
 
+import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
+from unittest import TestCase
 from unittest import mock
 import uuid
 
@@ -60,6 +64,119 @@ def write_rollout(home, thread, nonce, denied=True):
         db.execute("CREATE TABLE IF NOT EXISTS threads(id,rollout_path,source,archived,first_user_message)")
         db.execute("INSERT INTO threads VALUES (?,?,'cli',0,?)", (thread, str(path), gate.prompt(nonce)))
     return path
+
+
+def queue_controls(home, job, thread, nonce):
+    pending = home / "pending"
+    sending = home / "pending.sending"
+    registry = home / "registry.jsonl"
+    brief = home / "brief"
+    brief.write_text("fixture")
+    fake = home / "codex"
+    fake.write_text("""#!/bin/bash
+set -eu
+if [[ "$*" == 'plugin marketplace list --json' ]]; then
+  echo '{"marketplaces":[]}'
+  exit 0
+fi
+[[ "$#" == 5 && "$1" == queue && "$2" == --thread && "$3" == "$TEST_THREAD" &&
+   "$4" == --message && "$5" == synthetic && -e "$HOME/pending.sending" ]] || exit 1
+echo queued >>"$HOME/attempts"
+if [[ -e "$HOME/hang" ]]; then exec sleep 15; fi
+""")
+    fake.chmod(0o700)
+    plugins = home / "plugins"
+    (plugins / "cache").mkdir(parents=True)
+    (plugins / "harness-local-inventory.json").write_text("[]")
+    deploy = home / ".local/state/harness/codex-deploy.lock"
+    deploy.parent.mkdir(parents=True, exist_ok=True)
+    job.update(seed="synthetic", briefing=str(brief), task="fixture", goal="test",
+               digest=hashlib.sha256(brief.read_bytes()).hexdigest(),
+               launcher=str(HERE.parents[1] / "harness-core/bin/codex-cache-safe"))
+    row = {k: job[k] for k in ("id", "pane_id", "session_id", "parent_id", "parent_pane")}
+    row.update(cli="codex", briefing="")
+    registry.write_text(json.dumps(row) + "\n")
+    pending.write_text(json.dumps(job))
+    args = job, str(pending), thread, nonce
+    attempts = home / "attempts"
+
+    def held():
+        assert pending.is_file() and not sending.exists() and not attempts.exists()
+        assert json.loads(registry.read_text()) == row
+
+    raises = TestCase().assertRaises
+    with mock.patch.dict(os.environ, HOME=str(home), CODEX_REAL_BIN=str(fake), TEST_THREAD=thread,
+                         CODEX_CACHE_SAFE_CHECK_ONLY="0", CODEX_CACHE_SAFE_TIMEOUT_SECONDS="30"):
+        assert gate.preflight_timeout() >= 30 + 2 * 32
+        with mock.patch.dict(os.environ, CODEX_CACHE_SAFE_TIMEOUT_SECONDS="90"):
+            assert gate.preflight_timeout() >= 30 + 2 * 92
+        with mock.patch.dict(os.environ, CODEX_CACHE_SAFE_TIMEOUT_SECONDS="0"), raises(gate.QueueRefused):
+            gate.preflight_timeout()
+        for wrong in ((thread, "stale"), (str(uuid.uuid4()), nonce)):
+            with raises(ValueError):
+                gate.deliver(job, str(pending), *wrong)
+            held()
+        with deploy.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with raises(gate.QueueRefused):
+                gate.deliver(*args)
+            held()
+        with mock.patch.dict(os.environ, CODEX_CACHE_SAFE_CHECK_ONLY="1"):
+            with raises(gate.QueueRefused):
+                gate.deliver(*args)
+            held()
+        with mock.patch.object(gate, "pane_check", side_effect=lambda _: fake.chmod(0o600)):
+            with raises(gate.QueueRefused):
+                gate.deliver(*args)
+            held()
+            fake.chmod(0o700)
+        print("PASS: stale challenge, wrong thread, deploy refusal, no handshake and failed exec stay pending 5/5")
+        original = registry.read_text()
+        for changed in (json.dumps(dict(row, parent_id="new")), original * 2):
+            registry.write_text(changed)
+            with raises(ValueError):
+                gate.deliver(*args)
+            assert pending.exists() and not sending.exists() and not attempts.exists()
+            assert registry.read_text() == changed
+        registry.write_text(original)
+        print("PASS: changed and ambiguous registrations stay pending 2/2")
+        with (plugins / "cache/.harness-generation.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with mock.patch.object(gate, "preflight_timeout", return_value=.2), raises(gate.QueueRefused):
+                gate.deliver(*args)
+            held()
+            # Cross the old five-second limit. Other workers can still register during preflight.
+            other = '{"id": "peer", "pane_id": "%8"}\n'
+
+            def unlock():
+                try:
+                    held()
+                    with (home / "registry.lock").open("a") as writer:
+                        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        with registry.open("a") as output:
+                            output.write(other)
+                finally:
+                    fcntl.flock(lock, fcntl.LOCK_UN)
+
+            timer = threading.Timer(6, unlock)
+            timer.start()
+            try:
+                gate.deliver(*args)
+            finally:
+                timer.join()
+        assert not pending.exists() and not sending.exists() and attempts.read_text() == "queued\n"
+        updated, peer = registry.read_text().splitlines(keepends=True)
+        assert json.loads(updated) == dict(row, briefing=str(brief), task="fixture", goal="test")
+        assert peer == other
+        print("PASS: preflight budgets, lock timeout, six-second wait, concurrent writer and single enqueue 7/7")
+        pending.write_text(json.dumps(job))
+        registry.write_text(original)
+        (home / "hang").touch()
+        with raises(subprocess.TimeoutExpired):
+            gate.deliver(*args)
+        assert not pending.exists() and sending.exists() and attempts.read_text() == "queued\nqueued\n"
+        assert registry.read_text() == original
+        print("PASS: queue timeout after accepting the message prevents replay 1/1")
 
 
 def controls(home):
@@ -135,26 +252,11 @@ def controls(home):
         assert gate.check(job, nonce, .001) == "timeout"
         path = write_rollout(home, thread, nonce)
         assert gate.check(job, nonce) == thread + " " + nonce
-        with mock.patch.object(gate, "queue") as queue:
+        with mock.patch.object(gate, "ready_queue"), mock.patch.object(gate, "enqueue") as queue:
             assert gate.check(job, str(uuid.uuid4()), .05) == "timeout"
             queue.assert_called_once()
-            assert queue.call_args.args[2] != gate.prompt(nonce)
-        pending = str(home / "pending")
-        Path(pending).touch()
-        job["seed"] = "synthetic"
-        with mock.patch.object(gate, "queue") as queue:
-            for args in ((thread, "stale"), ("foreign", nonce)):
-                try:
-                    gate.deliver(job, pending, *args)
-                except ValueError:
-                    pass
-                else:
-                    raise AssertionError("unbound delivery")
-            queue.assert_not_called()
-            gate.deliver(job, pending, thread, nonce)
-            queue.assert_called_once_with(job, thread, job["seed"])
-            assert not Path(pending).exists() and Path(pending + ".sending").exists()
-        print("PASS: revalidate the challenge and thread before a single enqueue 3/3")
+            assert queue.call_args.args[1] != gate.prompt(nonce)
+        queue_controls(home, job, thread, nonce)
         path.write_text(path.read_text()[:-3])
         assert gate.observe(path, thread, nonce) is None
         write_rollout(home, str(uuid.uuid4()), nonce)

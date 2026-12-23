@@ -72,7 +72,11 @@ if [[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-}" == 1 ]]; then
   touch "$HOME/cache-checked"
   exit 0
 fi
-if [[ "$1" == queue ]]; then
+if [[ "$1" == --formation-queue ]]; then
+  [[ ! -f "$HOME/refuse-handoff" ]] || exit 70
+  printf R >&"$3"
+  IFS= read -r -d '' message <&"$3"
+  set -- queue --thread "$2" --message "$message"
   [[ "$#" == 5 && "$2" == --thread && "$4" == --message &&
      -f "$CODEX_HOME/sessions/rollout-fixture-$3.jsonl" ]] || exit 1
   if [[ "$5" == "Formation hook check "* ]]; then
@@ -83,7 +87,7 @@ if [[ "$1" == queue ]]; then
   [[ "$5" == "Formation bootstrap."*"Briefing: $(cd "$HOME" && pwd -P)/brief file.md"*'credential-shaped bodies.' ]] || exit 1
   if [[ "$5" == *"'probe-uncertain'"* ]]; then
     echo attempted >>"$HOME/uncertain"
-    exit 1
+    exit 70
   fi
   echo delivered >>"$HOME/deliveries"
   exit 0
@@ -390,12 +394,41 @@ formation spawn --cli codex "brief file.md" probe-uncertain >spawn 2>&1 || rc=$?
 grep -Fq 'delivery unconfirmed' spawn
 pending="$(jq -er 'select(.id == "probe-uncertain") | .session_id' "$registry")"
 [[ -s "$HOME/state/formation/codex-gate-$pending.sending" ]] || exit 1
+formation status >uncertain-status
+grep -Fq 'Briefing delivery unconfirmed' uncertain-status
 rc=0
 formation gate probe-uncertain >/dev/null 2>&1 || rc=$?
 [[ "$rc" == 2 && "$(wc -l < uncertain)" -eq 1 && "$(wc -l < deliveries)" -eq 3 ]] || exit 1
 formation reap probe-uncertain
 [[ ! -e "$HOME/state/formation/codex-gate-$pending.sending" ]] || exit 1
 echo 'PASS: 3/3 uncertain enqueue, no replay and reap cleanup'
+touch refuse-handoff
+rc=0
+formation spawn --cli codex "brief file.md" probe-preflight >spawn 2>&1 || rc=$?
+[[ "$rc" == 1 && "$(wc -l < deliveries)" -eq 3 ]] || exit 1
+pending="$(jq -er 'select(.id == "probe-preflight" and .briefing == "") | .session_id' "$registry")"
+gate_file="$HOME/state/formation/codex-gate-$pending"
+[[ -s "$gate_file" && ! -e "$gate_file.sending" ]] || exit 1
+formation status >held
+grep -Fq 'Briefing held for hook check or cache preflight' held
+jq -se --arg sid "$pending" 'map(select(.session_id == $sid)) |
+  length == 1 and (.[0] | .from == "formation-relay" and .to == "owner" and
+    (.body | contains("[APPROVAL] worker=probe-preflight pane=%") and contains("DENY=pass ALLOW=pass")
+     and contains("preflight refused") and contains("formation gate probe-preflight")
+     and (contains("unconfirmed") | not)))' "$HOME/state/mailbox/log.jsonl" >/dev/null
+rc=0
+formation gate probe-preflight >retry 2>&1 || rc=$?
+[[ "$rc" == 1 && -s "$gate_file" && ! -e "$gate_file.sending" && "$(wc -l < retries)" -eq 2 ]] || exit 1
+grep -Fq 'DENY/ALLOW unverified. Codex queue preflight refused' retry
+rm refuse-handoff
+formation gate probe-preflight >retry
+grep -q 'relay=READY' retry
+rc=0
+formation gate probe-preflight >/dev/null 2>&1 || rc=$?
+[[ "$rc" == 2 && ! -e "$gate_file" && ! -e "$gate_file.sending" &&
+   "$(wc -l < deliveries)" -eq 4 && "$(wc -l < retries)" -eq 3 ]] || exit 1
+formation reap probe-preflight
+echo 'PASS: 5/5 queue preflight holds, one alert, refused probe, recovery and no replay'
 SH
 
 host=(env -i HOME="$home" SHELL=/bin/bash LANG="$lang" PATH="$home/tools:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
