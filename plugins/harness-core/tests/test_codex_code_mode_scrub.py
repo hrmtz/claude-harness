@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Codex code mode: the deferred scrub must find the outer exec output (#578).
+
+In Codex 0.179.0 code mode the PostToolUse Bash event carries the inner
+exec_command id. The rollout has that id only as the item id of an event_msg
+item_completed row; the output is the custom_tool_call_output of the outer `exec`
+call of the same turn. Synthetic rollouts only, private HOME.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+HOOKS = Path(__file__).resolve().parents[1] / "hooks"
+HOME = tempfile.mkdtemp()
+os.environ["HOME"] = HOME  # STATE_DIR is read from HOME at import
+_spec = importlib.util.spec_from_file_location("cvs", HOOKS / "credential_value_scrub.py")
+cvs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(cvs)
+
+CANARY = "postgresql://probe578:" + "Zq8xK2mWv9TfLp3R@127.0.0.1/db"
+TURN = "turn-1"
+
+
+def meta(turn):
+    return {} if turn is None else {"internal_chat_message_metadata_passthrough": {"turn_id": turn}}
+
+
+def call(cid, turn=TURN):
+    return {"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": cid, "name": "exec",
+                                                 "input": "text(await tools.exec_command({}))", **meta(turn)}}
+
+
+def item(inner, turn=TURN):
+    payload = {"type": "item_completed", "item": {"type": "CommandExecution", "id": inner,
+                                                  "aggregated_output": "x"}}
+    if turn is not None:
+        payload["turn_id"] = turn
+    return {"type": "event_msg", "payload": payload}
+
+
+def output(cid, text, turn=TURN):
+    return {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": cid,
+                                                 "output": [{"type": "input_text", "text": text}],
+                                                 **meta(turn)}}
+
+
+def plain(cid, text):
+    return [{"type": "response_item", "payload": {"type": "function_call", "call_id": cid, "name": "exec_command",
+                                                  "arguments": "{}"}},
+            {"type": "response_item", "payload": {"type": "function_call_output", "call_id": cid,
+                                                  "output": text}}]
+
+
+def rollout(rows) -> str:
+    fd, path = tempfile.mkstemp(suffix=".jsonl", dir=HOME)
+    with os.fdopen(fd, "w") as f:
+        f.writelines(json.dumps(r) + "\n" for r in rows)
+    return path
+
+
+def texts(parts):
+    return [n for n in cvs.nodes(parts) if isinstance(n, str) and n.startswith(("out", "postgresql"))]
+
+
+CASES = []
+
+
+def case(name, got, want):
+    CASES.append((name, got == want, got, want))
+
+
+def check_resolution():
+    one = rollout([call("call_1"), item("exec-a"), output("call_1", "out1")])
+    case("one candidate", texts(cvs.codex_outer_result(one, "exec-a")), ["out1"])
+    case("unknown inner id", cvs.codex_outer_result(one, "exec-zz"), None)
+    waiting = rollout([call("call_1"), item("exec-a")])
+    case("output not yet written", cvs.codex_outer_result(waiting, "exec-a"), None)
+    two = rollout([call("call_1"), call("call_2"), item("exec-a"), output("call_2", "out2"),
+                   output("call_1", "out1")])
+    case("two in flight: both", sorted(texts(cvs.codex_outer_result(two, "exec-a"))), ["out1", "out2"])
+    half = rollout([call("call_1"), call("call_2"), item("exec-a"), output("call_1", "out1")])
+    case("two in flight, one answered: wait", cvs.codex_outer_result(half, "exec-a"), None)
+    done_before = rollout([call("call_0"), output("call_0", "out0"), call("call_1"), item("exec-a"),
+                           output("call_1", "out1")])
+    case("earlier answered call excluded", texts(cvs.codex_outer_result(done_before, "exec-a")), ["out1"])
+    other_turn = rollout([call("call_9", "turn-0"), call("call_1"), item("exec-a"), output("call_9", "out9"),
+                          output("call_1", "out1")])
+    case("other turn excluded", texts(cvs.codex_outer_result(other_turn, "exec-a")), ["out1"])
+    later = rollout([call("call_1"), item("exec-a"), output("call_1", "out1"), call("call_2"),
+                     output("call_2", "out2")])
+    case("later call excluded", texts(cvs.codex_outer_result(later, "exec-a")), ["out1"])
+    no_turn = rollout([call("call_1"), item("exec-a", None), output("call_1", "out1")])
+    case("item without turn id: none", cvs.codex_outer_result(no_turn, "exec-a"), None)
+    no_meta = rollout([call("call_1", None), item("exec-a"), output("call_1", "out1", None)])
+    case("call without turn id: none", cvs.codex_outer_result(no_meta, "exec-a"), None)
+    out_of_order = rollout([call("call_1"), output("call_1", "out1"), item("exec-a")])
+    case("output before item: none", cvs.codex_outer_result(out_of_order, "exec-a"), None)
+
+
+def check_plain_path_unchanged():
+    path = rollout(plain("call_1", "out1"))
+    case("plain lookup = find_result", cvs.lookup_result(path, "call_1"), cvs.find_result(path, "call_1")[0])
+    case("plain has no outer result", cvs.codex_outer_result(path, "call_1"), None)
+
+
+def redact_canary(p, tail):
+    data = Path(p).read_text()
+    Path(p).write_text(data.replace(CANARY, "postgresql://<REDACTED>"))
+    return data.count(CANARY)
+
+
+def check_deferred_redaction():
+    cvs.RESULT_TIMEOUT = 2
+    code = rollout([call("call_1"), item("exec-a"), output("call_1", "row " + CANARY)])
+    n = cvs.redact_result(code, "exec-a", "value", redact_canary, "s", deferred=True)
+    case("code mode: confirmed", bool(n), True)
+    case("code mode: canary gone", CANARY in Path(code).read_text(), False)
+    path = rollout(plain("call_1", "row " + CANARY))
+    case("plain: confirmed", bool(cvs.redact_result(path, "call_1", "value", redact_canary, "s", deferred=True)),
+         True)
+    case("plain: canary gone", CANARY in Path(path).read_text(), False)
+    # Without the outer output the pass still gives up and queues the recheck (last resort).
+    missing = rollout([call("call_1"), item("exec-a")])
+    case("missing output: nothing confirmed",
+         cvs.redact_result(missing, "exec-a", "value", redact_canary, "s", deferred=True), None)
+    case("missing output: state", cvs.state_file(missing, "exec-a", "value").read_text(), "queued")
+
+
+def main():
+    tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction]
+    if sys.argv[1:] == ["--deferred-only"]:  # also runs against the hook before #578
+        tests = [check_deferred_redaction]
+    for test in tests:
+        test()
+    bad = [c for c in CASES if not c[1]]
+    for name, _, got, want in bad:
+        print(f"FAIL {name}: got {got!r}, want {want!r}")
+    print(f"{len(CASES) - len(bad)}/{len(CASES)} cases")
+    return 1 if bad else 0
+
+
+def test_all():
+    assert main() == 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

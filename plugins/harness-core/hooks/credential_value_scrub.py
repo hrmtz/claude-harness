@@ -163,11 +163,75 @@ def find_result(path, call_id, offset=0):
     return None, offset
 
 
+def _codex_payload(row):
+    try:
+        payload = json.loads(row).get("payload")
+    except (ValueError, AttributeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _codex_turn(payload):
+    meta = payload.get("internal_chat_message_metadata_passthrough")
+    return meta.get("turn_id") if isinstance(meta, dict) else None
+
+
+def codex_outer_result(path, inner_id):
+    """Codex code mode (#578): the hook names the inner exec_command, whose id is only
+    the item id of an event_msg item_completed row. The output lives in the
+    custom_tool_call_output of the outer `exec` call of the same turn. Candidates are
+    that turn's custom tool calls started before the item and not answered before it.
+    Several candidates cannot be told apart, so all of them count as this result; the
+    caller redacts the whole transcript, so every candidate output is covered. Return
+    their result parts once every candidate has answered, else None (keep waiting).
+    No item, no turn id or no candidate: None, so the caller's timeout reports FAILED."""
+    turn, calls, answered, outputs = None, [], set(), {}
+    with regular_file(path) as stream:
+        for row in stream:
+            if not row.endswith(b"\n"):
+                break  # the last row is still being written
+            if b"custom_tool_call" not in row and inner_id.encode("utf-8", "replace") not in row:
+                continue
+            payload = _codex_payload(row)
+            if payload is None:
+                continue
+            kind, call = payload.get("type"), payload.get("call_id")
+            if kind == "item_completed" and turn is None:
+                item = payload.get("item")
+                if isinstance(item, dict) and item.get("id") == inner_id:
+                    turn = payload.get("turn_id")
+                    if not isinstance(turn, str) or not turn:
+                        return None
+                    calls = [c for t, c in calls if t == turn and c not in answered]
+            elif kind == "custom_tool_call" and isinstance(call, str) and turn is None:
+                calls.append((_codex_turn(payload), call))
+            elif kind == "custom_tool_call_output" and isinstance(call, str):
+                if turn is None:
+                    answered.add(call)
+                elif call in calls:
+                    outputs[call] = result_parts(json.loads(row), call)
+    if turn is None or not calls or any(not outputs.get(call) for call in calls):
+        return None
+    return [part for call in calls for part in outputs[call]]
+
+
+def lookup_result(path, call_id):
+    """This call's result parts: its own row, else a Codex code-mode outer output."""
+    return find_result(path, call_id)[0] or codex_outer_result(path, call_id)
+
+
 def wait_for_result(path, call_id):
     deadline = time.monotonic() + RESULT_TIMEOUT
     offset = 0
+    size = -1
     while True:
         row, offset = find_result(path, call_id, offset)
+        if not row:
+            # shortcut: rescans the whole transcript, only when it grew; index it if this gets slow.
+            grown = os.stat(path).st_size
+            if grown != size:
+                size = grown
+                row = codex_outer_result(path, call_id)
         if row or time.monotonic() >= deadline:
             return row
         time.sleep(0.25)
@@ -291,7 +355,7 @@ def redact_result(path, call_id, source, redact, session, saved=None, *, before=
                     raise
                 queue_recheck(path, call_id, session, source, original, target)
                 count = None
-    after = find_result(path, call_id)[0]
+    after = lookup_result(path, call_id)
     if not before or not after or saved == "":
         return 0
     if target:
