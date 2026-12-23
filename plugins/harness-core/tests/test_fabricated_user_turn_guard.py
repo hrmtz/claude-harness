@@ -389,6 +389,61 @@ def test_heredoc_quotes_do_not_hide_commands(monkeypatch, tmp_path):
         print(f"{tool} heredocs {len(prompts)}/{len(prompts)}, benign {len(benign)}/{len(benign)}")
 
 
+def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    substitutions = [
+        "cat <(git push)", ": >(git push)",
+        "cat <(while :; do git push; break; done)", "cat <(echo $(git push))",
+        "cat <(\ngit push\n)",
+    ]
+    continuations = [
+        "git \\\npush", "git pu\\\nsh", "g\\\nit push",
+        'git "pu\\\nsh"', "git p\\\nu\\\nsh",
+    ]
+    shell = [
+        "bash -ec 'git push'", "bash -xc 'git push'",
+        "sh -ec 'git push'", "bash -euc 'git push'",
+        "printf '%s\\n' 'git push' | bash", "echo 'git push' | sh",
+        "bash <<< 'git push'", "<<< 'git push' sh",
+        "builtin eval 'git push'", "builtin command git push",
+        "exec -a fixture git push", "exec -a fixture bash -c 'git push'",
+        "0<<< 'git push' bash", "bash -ec -- 'git push'",
+    ]
+    uncertain = [
+        "cat script | bash", 'bash <<< "$script"', "cat script | env sh",
+        "cat script | (bash -s)", "cat <(unfinished", "sh <<< a <<< b",
+    ]
+    preserved = ["exec -a git push", "bash -ec 'git status' -c 'git push'"]
+    benign = [
+        "cat <(git status)", ": >(git status)", "printf '%s' '<(git push)'",
+        'echo ">(git push)"', "git sta\\\ntus", "git 'pu\\\nsh'",
+        'git "sta\\\ntus"', "bash -ec 'git status'", "sh -xc 'git status'",
+        "printf '%s\\n' 'git push' | cat", "cat <<< 'git push'",
+        "echo 'git push | bash'", "echo 'bash <<< git push'",
+        "builtin eval 'git status'", "exec -a example git status",
+        "echo 'builtin eval git push'", "echo 'exec -a exc git push'",
+        "echo 'git status' | bash", "printf '%s\\n' 'git status' | sh",
+        "bash <<< 'git status'", "<<< 'git status' sh", "echo 'git status' | (bash -s)",
+        "cat <(\ngit status\n)", ": >(\ngit status\n)",
+        "0<<< 'git status' bash", "bash -ec -- 'git status'",
+        "echo '<<<'", "cat <<< a <<< b",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", uncertain[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for name, commands, expected in (
+            ("substitutions", substitutions, "ask"), ("continuations", continuations, "ask"),
+            ("shell", shell, "ask"), ("uncertain", uncertain, "ask"),
+            ("preserved", preserved, "ask"), ("benign", benign, None),
+        ):
+            for index, command in enumerate(commands):
+                data = payload("PreToolUse", f"{tool}-{name}-{index}", tool, command)
+                result = guard.pre_tool_use(data)
+                decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
+                assert decision == expected, command
+            print(f"{tool} {name} {len(commands)}/{len(commands)}")
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.
@@ -440,15 +495,18 @@ def test_scan_depth_asks_instead_of_skipping_nested_commands(monkeypatch, tmp_pa
         safe = payload("PreToolUse", "safe", tool, "eval eval eval eval git status")
         assert guard.pre_tool_use(safe) is None
         print(f"{tool} outward 4/4, safe leaf 1/1")
-    for command in (
+    nested = (
         "eval git status", "bash -c 'git status'", "echo `git status`",
         "echo $(git status)", "git status\ntrue",
-    ):
+        "cat <(git status)", "git sta\\\ntus", "bash -ec 'git status'",
+        "echo 'git status' | bash", "bash <<< 'git status'",
+    )
+    for command in nested:
         for _ in range(3):
             command = shlex.join(["bash", "-c", command])
         assert not guard.command_is_target(command), command
         assert guard.command_is_target(shlex.join(["bash", "-c", command])), command
-    print("within depth 5/5, over depth 5/5")
+    print(f"within depth {len(nested)}/{len(nested)}, over depth {len(nested)}/{len(nested)}")
 
 
 def test_nested_backticks_share_scan_limits(monkeypatch, tmp_path):

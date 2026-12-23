@@ -39,7 +39,7 @@ WORD_BREAKS = " \t\n" + SHELL_PUNCTUATION
 CONTROL_TOKENS = {";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "(", ")"}
 RESERVED_PREFIXES = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
 WRAPPERS = {
-    "command", "env", "exec", "flock", "nice", "nohup", "setsid", "stdbuf",
+    "builtin", "command", "env", "exec", "flock", "nice", "nohup", "setsid", "stdbuf",
     "sudo", "time", "timeout", "xargs",
 }
 SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
@@ -275,7 +275,7 @@ def _tokenize(command: str) -> list[str]:
         raise GuardError("command parse failed") from exc
 
 
-def _segments(tokens: list[str]) -> Iterator[list[str]]:
+def _segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
     # Keep the original reading for quoted arguments such as git -C '()' push.
     yield from _split_segments(tokens)
     # shlex coalesces adjacent operators, e.g. '()', '&&(' and '));'.
@@ -289,8 +289,9 @@ def _segments(tokens: list[str]) -> Iterator[list[str]]:
         yield from _split_segments(expanded)
 
 
-def _split_segments(tokens: list[str]) -> Iterator[list[str]]:
+def _split_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
     current: list[str] = []
+    pipe = None
     skip_redirect_target = False
     for token in tokens:
         if skip_redirect_target:
@@ -298,8 +299,11 @@ def _split_segments(tokens: list[str]) -> Iterator[list[str]]:
             continue
         if token in CONTROL_TOKENS:
             if current:
-                yield current
-                current = []
+                yield current, pipe
+            # An opening subshell still receives the preceding pipeline.
+            if token != "(" or current:
+                pipe = current if token in {"|", "|&"} else None
+            current = []
             continue
         if token in {"<", ">", "<<", ">>", "<>", ">&", "<&"}:
             if current and current[-1].isdigit():
@@ -308,10 +312,10 @@ def _split_segments(tokens: list[str]) -> Iterator[list[str]]:
             continue
         current.append(token)
     if current:
-        yield current
+        yield current, pipe
 
 
-def _unwrap(tokens: list[str]) -> list[str]:
+def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
     index = 0
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
     while index < len(tokens):
@@ -392,6 +396,8 @@ def _unwrap(tokens: list[str]) -> list[str]:
                     index += 1
         else:
             while index < len(tokens) and (tokens[index].startswith("-") or tokens[index] == "--"):
+                if exec_name and base == "exec" and re.fullmatch(r"-[cl]*a", tokens[index]):
+                    index += 1  # exec -a NAME changes argv[0], not the executable.
                 index += 1
     return []
 
@@ -449,15 +455,58 @@ def _gh_words(args: list[str]) -> tuple[str | None, str | None]:
     )
 
 
-def _segment_is_target(segment: list[str], depth: int, deadline: float) -> bool:
+def _segment_is_target(segment: list[str], pipe: list[str] | None, depth: int, deadline: float) -> bool:
     args = _unwrap(segment)
+    if _args_are_targeted(args, depth, deadline):
+        return True
+
+    # Keep the original reading above, then account for exec -a and here-strings.
+    here_strings = []
+    if "<<<" in segment:
+        words = iter(segment)
+        segment = []
+        for word in words:
+            if word == "<<<":
+                if segment and segment[-1].isdigit():
+                    segment.pop()
+                here_strings.append(next(words, None))
+            else:
+                segment.append(word)
+    effective = _unwrap(segment, exec_name=True)
+    if effective != args and _args_are_targeted(effective, depth, deadline):
+        return True
+    if not effective or os.path.basename(effective[0]) not in SHELLS:
+        return False
+    if here_strings:
+        if len(here_strings) != 1 or here_strings[0] is None:
+            return True
+        source = here_strings[0]
+    elif pipe is None:
+        return False
+    elif len(pipe) == 2 and pipe[0] == "echo":
+        source = pipe[1]
+    elif len(pipe) == 3 and pipe[0] == "printf" and pipe[1] in {"%s", r"%s\n"}:
+        source = pipe[2]
+    else:
+        return True
+    # Only a literal, single command can be inspected without running its producer.
+    if not re.fullmatch(r"[A-Za-z0-9_./ :+=-]*", source):
+        return True
+    return command_is_target(source, depth + 1, deadline)
+
+
+def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
     if not args:
         return False
     executable = os.path.basename(args[0])
     if executable in SHELLS:
         for index, token in enumerate(args[1:], 1):
-            if token in {"-c", "-lc", "-ic"} and index + 1 < len(args):
-                return command_is_target(args[index + 1], depth + 1, deadline)
+            if "c" in token and re.fullmatch(r"-[a-zA-Z]+", token) and index + 1 < len(args):
+                script = index + 1
+                if args[script] == "--" and script + 1 < len(args):
+                    script += 1
+                if command_is_target(args[script], depth + 1, deadline):
+                    return True
     if executable == "eval":
         return command_is_target(" ".join(args[1:]), depth + 1, deadline)
     if executable == "discord-bot":
@@ -491,8 +540,8 @@ def command_is_target(command: str, depth: int = 0, deadline: float | None = Non
         for nested in _nested_commands(command):
             if command_is_target(nested, depth + 1, deadline):
                 return True
-        for segment in _segments(_tokenize(command)):
-            if time.monotonic() >= deadline or _segment_is_target(segment, depth, deadline):
+        for segment, pipe in _segments(_tokenize(command)):
+            if time.monotonic() >= deadline or _segment_is_target(segment, pipe, depth, deadline):
                 return True
         return time.monotonic() >= deadline
     except GuardError:
@@ -506,10 +555,15 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
     escaped = False
     line_start = 0
     word_start = 0
+    continued = []
+    piece_start = 0
     index = 0
     while index < len(command):
         char = command[index]
         if escaped:
+            if char == "\n":
+                continued.append(command[piece_start:index - 1])
+                piece_start = index + 1
             escaped = False
             index += 1
             continue
@@ -554,13 +608,19 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
                     index = end
                     break
                 end += 1
-        elif not single and command.startswith("$(", index):
+        elif not single and (
+            command.startswith("$(", index)
+            or (not double and command.startswith(("<(", ">("), index))
+        ):
             end = _matching_paren(command, index + 2, strip_comments=strip_comments)
             yield command[index + 2 : end]
             index = end
         index += 1
     if line_start:
         yield command[line_start:]
+    if continued:
+        continued.append(command[piece_start:])
+        yield "".join(continued)
     # Keep the raw reading, then prevent quotes in comments from swallowing later lines.
     if not strip_comments and "#" in command and "\n" in command:
         yield from _nested_commands(command, strip_comments=True)
