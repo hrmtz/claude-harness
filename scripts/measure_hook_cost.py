@@ -50,9 +50,10 @@ interquartile range and range. A change "wins" on a time metric when the
 median difference is below zero by more than the IQR of the differences (the
 plan's criterion), and clearly when every paired difference is below zero.
 
-Exit 0 on success, 2 on unusable input, 3 if any trial was invalid, 4 if a
-process that left its hook's process group kept writing into the temporary
-root after the run: only children this script started are ever signalled.
+Exit 0 on success, 2 on unusable input, 3 if any trial was invalid, 4 if the
+temporary root could not be cleanly removed: a hook process group this run
+started still has a member, or a process that left its group recreated the
+directory. Only children this script started are ever signalled.
 """
 
 from __future__ import annotations
@@ -104,12 +105,15 @@ SHIM_COMMANDS = (
 # hooks lead their own process group; namespace trials do not.
 LIVE: dict = {}
 LIVE_LOCK = threading.Lock()
+GROUPS: list = []  # every hook process group started in this run
 
 
 def spawn(argv, group: bool, **kw) -> subprocess.Popen:
     with LIVE_LOCK:
         proc = subprocess.Popen(argv, start_new_session=group, **kw)
         LIVE[proc] = group
+        if group:
+            GROUPS.append(proc.pid)
     return proc
 
 
@@ -118,11 +122,21 @@ def forget(proc: subprocess.Popen) -> None:
         LIVE.pop(proc, None)
 
 
+def close_pipes(proc: subprocess.Popen) -> None:
+    """Stop reading: a descendant outside the group may hold the pipes open."""
+    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+        try:
+            if pipe:
+                pipe.close()
+        except (OSError, ValueError):
+            pass
+
+
 def stop_all() -> None:
     """Kill only what this runner started: each running hook's own process
     group, and each namespace trial (unshare --kill-child takes its namespace
     with it). A hook descendant that left its group outside a namespace is not
-    looked for and not killed; if it keeps writing, the caller reports it."""
+    looked for and not killed."""
     with LIVE_LOCK:
         procs = list(LIVE.items())
     for proc, group in procs:
@@ -130,6 +144,7 @@ def stop_all() -> None:
             (os.killpg if group else os.kill)(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+        close_pipes(proc)
     for proc, _ in procs:
         try:
             proc.wait(timeout=5)
@@ -137,14 +152,31 @@ def stop_all() -> None:
             pass
 
 
-def remove_root(root: Path) -> bool:
-    """Remove the run's temporary root; False if something keeps writing there."""
-    for _ in range(3):
-        shutil.rmtree(root, ignore_errors=True)
-        time.sleep(0.2)
-        if not root.exists():
-            return True
-    return False
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)  # signal 0 only checks; nothing is sent
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def remove_root(root: Path) -> str | None:
+    """Remove the run's temporary root. None on success, else why not: a
+    process group this run started still has a member, or the directory
+    is still there.
+    shortcut: a descendant that left its group outside a PID namespace and
+    writes only after this check is not seen; run on Linux with a namespace
+    when that matters."""
+    with LIVE_LOCK:
+        running = [g for g in GROUPS if group_alive(g)]
+    shutil.rmtree(root, ignore_errors=True)
+    if running:
+        return f"{len(running)} hook process group(s) it started still run"
+    if root.exists():
+        return "it is still being written to by a process that left its hook's process group"
+    return None
 
 
 def on_signal(signum, _frame) -> None:
@@ -296,10 +328,10 @@ def denial(code, out: bytes) -> str | None:
         return "continue false"
     if body.get("decision") == "block":
         return "decision block"
-    specific = body.get("hookSpecificOutput")
-    if specific is None:
+    if "hookSpecificOutput" not in body:
         return None
-    if not isinstance(specific, dict):
+    specific = body["hookSpecificOutput"]
+    if not isinstance(specific, dict):  # null included
         return "malformed hookSpecificOutput"
     decision = specific.get("permissionDecision")
     if decision in ("deny", "ask"):
@@ -321,7 +353,7 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
             run_one(index, entry)
         except Exception as exc:  # a runner fault fails the hook, never passes it
             results[index] = {"hook": hook_label(entry[2]), "ms": 0, "exit": None, "stdout_bytes": 0,
-                              "failure": f"runner error ({type(exc).__name__})"}
+                              "pids": 0, "failure": f"runner error ({type(exc).__name__})"}
 
     def run_one(index, entry):
         _, _, cmd, timeout, plugin_root = entry
@@ -343,12 +375,7 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
                 os.killpg(proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
-            # a descendant outside the group may hold the pipes: stop reading them
-            for pipe in (proc.stdin, proc.stdout, proc.stderr):
-                try:
-                    pipe.close()
-                except OSError:
-                    pass
+            close_pipes(proc)
             proc.wait()
             out, code = b"", "timeout"
         finally:
@@ -363,7 +390,8 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
 
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.perf_counter()
-    threads = [threading.Thread(target=one, args=(i, e)) for i, e in enumerate(hooks)]
+    # daemon: on a signal the runner exits without waiting for a read in progress
+    threads = [threading.Thread(target=one, args=(i, e), daemon=True) for i, e in enumerate(hooks)]
     for t in threads:
         t.start()
     for t in threads:
@@ -587,10 +615,10 @@ def main(argv: list[str] | None = None) -> int:
                 result[name]["trials"].append(run_trial(specs[name], args, root, shim=False))
     finally:
         stop_all()  # nothing this runner started may write into root while it is removed
-        if not remove_root(root):
-            print(f"measure_hook_cost: {root} is still being written to by a process that left its "
-                  "hook's process group; it was not killed. Stop it and remove the directory.",
-                  file=sys.stderr)
+        why = remove_root(root)
+        if why:
+            print(f"measure_hook_cost: {root} not removed: {why}; nothing was killed. "
+                  "Stop it and remove the directory.", file=sys.stderr)
             result["left_running"] = True
     result["load_end"] = load_average()
     for name in specs:

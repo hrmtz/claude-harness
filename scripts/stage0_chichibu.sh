@@ -19,29 +19,28 @@
 # Outputs of this run go to a second new directory, named on the last line
 # (removed again if it stayed empty). The exit status is non-zero if the
 # measurement or the count failed (measure exit 3: invalid trials, a finding
-# to send back; 4: a hook descendant outside its process group kept running).
+# to send back; 4: its temporary root could not be cleanly removed). It is
+# also non-zero if its own work directory could not be removed.
 set -uo pipefail
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 work= out= child=
 
 cleanup() {
+  local rc=$?
   # each step runs whatever the previous one did
   if [ -n "$child" ]; then
     kill -TERM "$child" 2>/dev/null
     wait "$child" 2>/dev/null
   fi
   if [ -n "$work" ]; then
-    local try
-    for try in 1 2 3; do # a process still writing there recreates it within the pause
-      rm -rf "$work" 2>/dev/null
-      sleep 0.2
-      [ -e "$work" ] || break
-    done
-    [ ! -e "$work" ] || echo "stage0_chichibu: $work is still being written to; left in place" >&2
+    rm -rf "$work" 2>/dev/null
+    if [ -e "$work" ]; then
+      echo "stage0_chichibu: $work could not be removed (still being written to?); left in place" >&2
+      [ "$rc" -ne 0 ] || rc=1
+    fi
   fi
   [ -z "$out" ] || rmdir "$out" 2>/dev/null
-  return 0
+  exit "$rc"
 }
 
 # Run a command in the background so a signal reaches this shell at once.
@@ -62,9 +61,14 @@ main() {
   fi
   local src git
   src=$(cd "$(dirname "$0")/.." && pwd) || return 2
-  git=(git -C "$src" -c core.hooksPath=/dev/null -c core.fsmonitor=false)
-  if [ "$("${git[@]}" rev-parse HEAD 2>/dev/null)" != "$sha" ] ||
-    [ -n "$("${git[@]}" status --porcelain 2>/dev/null)" ]; then
+  # Git sees no inherited environment (GIT_DIR, GIT_CONFIG_*, GIT_INDEX_FILE, ...),
+  # no user or system config, no hooks, and takes no optional locks.
+  git=(env -i PATH="$PATH" HOME=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git --no-optional-locks -C "$src" -c core.hooksPath=/dev/null -c core.fsmonitor=false)
+  local head status
+  head=$("${git[@]}" rev-parse HEAD 2>/dev/null) &&
+    status=$("${git[@]}" status --porcelain --untracked-files=all 2>/dev/null) || status=failed
+  if [ "$head" != "$sha" ] || [ -n "$status" ]; then
     echo "stage0_chichibu: $src is not a clean checkout of $sha" >&2
     return 2
   fi

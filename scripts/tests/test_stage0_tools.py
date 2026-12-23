@@ -17,6 +17,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -181,12 +182,37 @@ if hook == "hooks/spawn.sh":
             "    open(os.environ['HOME'] + '/recreated', 'w').close()\\n    time.sleep(0.02)")
     child = subprocess.Popen([sys.executable, "-c", loop], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ns = os.stat("/proc/self/ns/pid").st_ino if os.path.exists("/proc/self/ns/pid") else "-"
     with open(PIDS, "a") as f:
-        f.write(f"{os.getpid()} {child.pid}\\n")
+        f.write(f"{os.getpid()} {ns}\\n{child.pid} {ns}\\n")
     time.sleep(60)
 """
-GIT_ISOLATED = "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git "
+GIT_ISOLATED = 'env -i PATH="$PATH" HOME=<DIR> GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git '
 URL = "https://github.com/hrmtz/claude-harness.git"
+
+
+def pid_ns() -> str:
+    path = "/proc/self/ns/pid"
+    return str(os.stat(path).st_ino) if os.path.exists(path) else "-"
+
+
+def recorded(pidfile: Path) -> tuple[list[int], list[int]]:
+    """PIDs recorded in a pidfile: (in this test's PID namespace, in another).
+    A PID from another namespace is never signalled from here; unshare
+    --kill-child reaps those."""
+    try:
+        rows = [line.split() for line in pidfile.read_text().splitlines()]
+    except OSError:
+        return [], []
+    return ([int(p) for p, ns in rows if ns == pid_ns()], [int(p) for p, ns in rows if ns != pid_ns()])
+
+
+def kill_recorded(pidfile: Path) -> None:
+    for pid in recorded(pidfile)[0]:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 def settings_command(hook_name: str) -> str:
@@ -238,7 +264,15 @@ class WrapperTest(unittest.TestCase):
             f"[init]\n\ttemplateDir = {self.tmp}/template\n")
         (self.tmp / "template/hooks").mkdir(parents=True)
         shutil.copy(hooks / "post-checkout", self.tmp / "template/hooks/post-checkout")
-        self.env = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.home))
+        # ... and so could an inherited Git environment, aimed at another repository
+        self.decoy = self.tmp / "decoy"
+        subprocess.run(["git", "init", "-q", str(self.decoy)], check=True, env=clean)
+        self.decoy_config = (self.decoy / ".git/config").read_bytes()
+        self.env = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.home),
+                        GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=str(hooks),
+                        GIT_CONFIG_PARAMETERS=f"'core.fsmonitor'='{hooks}/fsmonitor'",
+                        GIT_DIR=str(self.decoy / ".git"), GIT_WORK_TREE=str(self.decoy),
+                        GIT_INDEX_FILE=str(self.tmp / "outside_index"))
         self.env.pop("GIT_CONFIG_GLOBAL", None)
         self.env.pop("GIT_CONFIG_NOSYSTEM", None)
         # a directory that only looks like an earlier clone name: never touched
@@ -248,11 +282,7 @@ class WrapperTest(unittest.TestCase):
         self.tree = self.checkout(self.sha)
 
     def tearDown(self) -> None:
-        for pid in self.spawned():
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        kill_recorded(self.pids)
         self.temp.cleanup()
 
     def section5(self) -> list[str]:
@@ -272,7 +302,7 @@ class WrapperTest(unittest.TestCase):
         return Path(made)
 
     def spawned(self) -> list[int]:
-        return [int(x) for x in self.pids.read_text().split()] if self.pids.exists() else []
+        return [p for group in recorded(self.pids) for p in group]
 
     def hooks(self, name: str) -> None:
         cfg = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
@@ -297,14 +327,21 @@ class WrapperTest(unittest.TestCase):
     def check_untouched(self) -> None:
         self.assertEqual((self.bystander / "keep").read_text(), "x")
         self.assertFalse(self.fired.exists(), "a Git hook from the live HOME ran")
-        status = subprocess.run(["git", "-C", str(self.tree), "status", "--porcelain", "--ignored"],
-                                capture_output=True, text=True,
-                                env=dict(self.env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1"))
-        self.assertEqual(status.stdout, "")
+        self.assertEqual((self.decoy / ".git/config").read_bytes(), self.decoy_config)
+        self.assertFalse((self.decoy / ".git/FETCH_HEAD").exists())
+        self.assertFalse((self.tmp / "outside_index").exists())
+        clean = {"PATH": os.environ["PATH"], "HOME": "/dev/null", "GIT_CONFIG_GLOBAL": "/dev/null",
+                 "GIT_CONFIG_NOSYSTEM": "1"}
+        status = subprocess.run(["git", "--no-optional-locks", "-C", str(self.tree), "status", "--porcelain",
+                                 "--ignored"], capture_output=True, text=True, env=clean)
+        self.assertEqual((status.returncode, status.stdout), (0, ""))
 
     def test_section5_runs_and_shows_only_its_own_outputs(self) -> None:
         self.hooks("ok.sh")
+        index = self.tree / ".git/index"
+        before = (index.read_bytes(), index.stat().st_mtime_ns)
         code, first = self.run_wrapper(self.sha)
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before, "the checkout's index changed")
         self.assertEqual(code, 0, first)
         code, second = self.run_wrapper(self.sha)
         self.assertEqual(code, 0, second)
@@ -339,6 +376,16 @@ class WrapperTest(unittest.TestCase):
         for sha in ("abc", other):
             code, out = self.run_wrapper(sha)
             self.assertEqual(code, 2, out)
+        # a status that fails (damaged index) is not a clean status
+        (self.tree / "untracked").write_text("x")
+        index = self.tree / ".git/index"
+        intact = index.read_bytes()
+        index.write_bytes(b"DIRC broken")
+        code, out = self.run_wrapper(self.sha)
+        self.assertEqual(code, 2, out)
+        self.assertIn("not a clean checkout", out)
+        index.write_bytes(intact)
+        (self.tree / "untracked").unlink()
         (self.tree / "scripts/measure_hook_cost.py").write_text("raise SystemExit(0)\n")
         code, out = self.run_wrapper(self.sha)
         self.assertEqual(code, 2, out)
@@ -347,6 +394,14 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
         self.assertEqual((self.bystander / "keep").read_text(), "x")
 
+    def test_cleanup_never_signals_a_pid_from_another_namespace(self) -> None:
+        self.pids.write_text("7 4026531836x\n8 4026531836x\n")
+        with mock.patch("os.kill") as kill:
+            kill_recorded(self.pids)
+            self.tearDown()
+        kill.assert_not_called()
+        self.temp = tempfile.TemporaryDirectory()  # tearDown runs again after this test
+
     def test_sigterm_stops_the_hooks_it_started_and_kills_nothing_else(self) -> None:
         self.hooks("spawn.sh")
         proc = self.start(self.sha)
@@ -354,21 +409,22 @@ class WrapperTest(unittest.TestCase):
         while time.time() < deadline and not self.spawned():
             time.sleep(0.05)
         self.assertTrue(self.spawned(), "the hook did not start")
-        hook, child = self.spawned()
         time.sleep(0.3)  # the child is writing
         os.killpg(proc.pid, signal.SIGTERM)
         out = proc.communicate(timeout=60)[0]
         self.assertNotEqual(proc.returncode, 0, out)
         time.sleep(0.5)
-        with self.assertRaises(ProcessLookupError, msg="the hook it started survived"):
-            os.kill(hook, 0)
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:  # gone with its PID namespace (Linux)
+        own, other = recorded(self.pids)
+        if other:  # ran in a PID namespace: unshare --kill-child took them; nothing to signal from here
+            self.assertEqual(own, [])
             self.assertEqual(self.leftovers(), [], out)
-        else:  # left its hook's process group outside a namespace: reported, not killed
-            self.assertIn("was not killed", out)
-            self.assertIn("still being written to; left in place", out)
+        else:
+            hook, child = own
+            with self.assertRaises(ProcessLookupError, msg="the hook it started survived"):
+                os.kill(hook, 0)
+            # left its hook's process group outside a namespace: never signalled. Whether
+            # the run sees it depends on timing (the documented limit); it is not killed.
+            os.kill(child, 0)
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
         self.check_untouched()
 

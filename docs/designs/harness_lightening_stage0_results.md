@@ -38,8 +38,8 @@ with the commands in section 5. The #218 query ran on yoichi (section 4).
   lifts the check for fixtures. A trailing `|| exit 0` is dropped, so the
   dispatcher's own exit status decides the trial.
 - **Valid trials.** A trial counts only if every hook exits 0 within its
-  timeout, every JSON output is well formed (an object, with an object as
-  `hookSpecificOutput`; plain text is fine), no hook asks to stop
+  timeout, every JSON output is well formed (an object; `hookSpecificOutput`, if present, an object, not
+  even null; plain text is fine), no hook asks to stop
   (`continue: false`), and no PreToolUse hook denies, asks or blocks. A
   runner fault in a hook fails that hook. After a PreToolUse denial the
   PostToolUse hooks are not run, as in Claude Code. An invalid trial is listed
@@ -50,9 +50,13 @@ with the commands in section 5. The #218 query ran on yoichi (section 4).
   (SIGINT, SIGTERM, SIGHUP), and on timeout the runner closes its pipe ends
   instead of waiting for a descendant that holds them. Linux namespace trials
   take their processes with them (`unshare --kill-child`). A descendant that
-  left its process group outside a namespace is not looked for or killed; if
-  it still writes into the run's temporary directory at the end, the runner
-  reports it and exits 4.
+  left its process group outside a namespace is not looked for or killed. The
+  temporary directory counts as removed only when no hook process group the
+  run started has a member left and the directory is gone; otherwise the
+  runner reports it, kills nothing more and exits 4. A descendant that left
+  its group and writes only after that check is not seen (Linux with a PID
+  namespace has no such gap). On a signal the runner also stops reading the
+  hooks' pipes.
 - **Quantities per call.** Hooks started; summed wall time of the hooks;
   parallel wait (the wall time of each event, summed over the two events); CPU
   time of the hook processes; per-hook wall time.
@@ -87,12 +91,14 @@ malformed-output trial voids its pair, skips PostToolUse after it and exits 3;
 that a timeout does not wait for a detached child holding the pipe; that a
 detached grandchild is left alone, and reported (exit 4) if it keeps writing;
 that a non-dispatcher settings command is refused and the fallback is
-neutralized; exit 2 on a bad wiring (21 tests).
+neutralized; that a SIGTERM does not wait for a held pipe; that a child left
+in a hook's process group fails the removal (exit 4); that a spawn failure
+under strace is a failed row; exit 2 on a bad wiring (24 tests).
 `scripts/tests/test_stage0_tools.py` checks the #218 rule, the advisory
 counter on a fixture transcript, that every command of sections 4 and 5
 passes the live `bash_command_guard.sh`, and runs section 5 as written
 against a local repository from a `HOME` whose Git config would run hooks
-(10 tests).
+and an inherited Git environment aimed at another repository (11 tests).
 
 ## 2. Runtime cost of one Bash call
 
@@ -294,19 +300,23 @@ written against a local repository).
 
 ```bash
 mktemp -d /tmp/lt_s0_stage0_src.XXXXXX
-GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet --template= <DIR>
-GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> -c core.hooksPath=/dev/null fetch --quiet --depth 1 https://github.com/hrmtz/claude-harness.git <SHA>
-GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --detach <SHA>
-GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> rev-parse HEAD
+env -i PATH="$PATH" HOME=<DIR> GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git init --quiet --template= <DIR>
+env -i PATH="$PATH" HOME=<DIR> GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> -c core.hooksPath=/dev/null fetch --quiet --depth 1 https://github.com/hrmtz/claude-harness.git <SHA>
+env -i PATH="$PATH" HOME=<DIR> GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout --quiet --detach <SHA>
+env -i PATH="$PATH" HOME=<DIR> GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C <DIR> rev-parse HEAD
 bash <DIR>/scripts/stage0_chichibu.sh <SHA>
 ```
 
 Nothing fetched runs before Git has checked it out at the full SHA. Git
-reads neither the user's nor the system's config, the new repository gets no
-template, and Git hooks are off, so no code from the live `HOME` runs on
-init, fetch or checkout. The script checks again that `<DIR>` is a clean
-checkout of `<SHA>` (else it stops with exit 2, having made nothing), with
-Git config still isolated. It extracts that commit's `scripts/` and
+runs with an empty environment apart from `PATH` and a `HOME` inside the new
+directory, so no inherited `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE` or
+`GIT_CONFIG_*` reaches it. It reads neither the user's nor the system's
+config, the new repository gets no template, and Git hooks are off, so no
+code from the live `HOME` runs on init, fetch or checkout. The script checks
+again, with Git isolated the same way and without optional locks, that
+`<DIR>` is a clean checkout of `<SHA>`: `rev-parse` and `status` must both
+succeed, HEAD must be `<SHA>` and the status empty. Otherwise it stops with
+exit 2, having made nothing. It extracts that commit's `scripts/` and
 `plugins/` into a directory it makes with `mktemp -d`, and points `TMPDIR`
 inside it, so the trials' scratch HOMEs live there too. It measures the live
 settings' Bash hooks against that pinned tree (A/A, 9 pairs) and runs the
@@ -320,7 +330,10 @@ hook's process group, and on Linux its PID namespace trials
 descendant that left its process group outside a namespace is never looked
 for or killed; if it is still writing into the measurement's temporary
 directory at the end, the measurement says so and exits 4, and the directory
-is left in place.
+is left in place. Removal counts as done only when no hook process group the
+run started has a member left and the directory is gone; a short absence is
+not taken as proof. The script exits non-zero, too, if its own directory
+could not be removed.
 The measurement script refuses any settings
 command outside the dispatcher shape and neutralizes the dispatcher fallback,
 so no hook runs from the live `~/.claude/hooks` or writes outside a scratch

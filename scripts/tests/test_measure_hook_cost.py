@@ -9,7 +9,9 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import signal
 import time
+from unittest import mock
 import unittest
 
 sys.dont_write_bytecode = True
@@ -51,18 +53,52 @@ FIXTURE = {
 }
 
 
+# The PID namespace of the running process, as a child can compute it too.
+PID_NS_SOURCE = "(os.stat('/proc/self/ns/pid').st_ino if os.path.exists('/proc/self/ns/pid') else '-')"
+
+
+def pid_ns() -> str:
+    path = "/proc/self/ns/pid"
+    return str(os.stat(path).st_ino) if os.path.exists(path) else "-"
+
+
+def own_pids(pidfile: Path) -> list[int]:
+    """PIDs recorded in this test's PID namespace. A PID recorded inside
+    another namespace means nothing here; unshare --kill-child reaps those."""
+    try:
+        rows = [line.split() for line in pidfile.read_text().splitlines()]
+    except OSError:
+        return []
+    return [int(pid) for pid, ns in rows if ns == pid_ns()]
+
+
+def kill_recorded(pidfile: Path) -> None:
+    for pid in own_pids(pidfile):
+        try:
+            os.kill(pid, 9)
+        except OSError:
+            pass
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
 class MeasureHookCostTest(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
+        # a cleanup, not tearDown: later cleanups (killing recorded children) run first
+        self.addCleanup(self.temp.cleanup)
         self.tmp = Path(self.temp.name)
         self.a = self.settings("a", FIXTURE)
         smaller = json.loads(json.dumps(FIXTURE))
         del smaller["PostToolUse"][0]
         self.b = self.settings("b", smaller)
         self.out = self.tmp / "result.json"
-
-    def tearDown(self) -> None:
-        self.temp.cleanup()
 
     def settings(self, name: str, hooks: dict) -> Path:
         path = self.tmp / f"{name}.json"
@@ -77,36 +113,27 @@ class MeasureHookCostTest(unittest.TestCase):
         self.stdout, self.stderr = done.stdout, done.stderr
         return json.loads(self.out.read_text())
 
-    def detached(self, name: str, body: str) -> str:
-        """A hook command whose grandchild leaves the hook's process group and
-        session, writes its pid to <tmp>/<name>.pid, then runs body (python)."""
+    def detached(self, name: str, body: str, setsid: bool = True) -> str:
+        """A hook command whose grandchild (with setsid, outside the hook's
+        process group) appends "<pid> <pid namespace>" to <tmp>/<name>.pid,
+        then runs body (python)."""
         pidfile = self.tmp / f"{name}.pid"
-        self.addCleanup(self.kill_pidfile, pidfile)
+        self.addCleanup(kill_recorded, pidfile)
         script = self.tmp / f"{name}.py"
         script.write_text(
             "import os, sys, time\n"
             "if os.fork() == 0:\n"
-            "    os.setsid()\n"
-            f"    open({str(pidfile)!r}, 'w').write(str(os.getpid()))\n"
+            + ("    os.setsid()\n" if setsid else "") +
+            f"    ns = {PID_NS_SOURCE}\n"
+            f"    open({str(pidfile)!r}, 'a').write(f'{{os.getpid()}} {{ns}}\\n')\n"
             + "".join(f"    {line}\n" for line in body.splitlines()) +
             "    os._exit(0)\n"
             "time.sleep(0.3)\n")
         return f"python3 {script}"
 
     @staticmethod
-    def kill_pidfile(pidfile: Path) -> None:
-        try:
-            os.kill(int(pidfile.read_text()), 9)
-        except (OSError, ValueError):
-            pass
-
-    @staticmethod
     def alive(pidfile: Path) -> bool:
-        try:
-            os.kill(int(pidfile.read_text()), 0)
-            return True
-        except ProcessLookupError:
-            return False
+        return any(alive(pid) for pid in own_pids(pidfile))
 
     def test_counts_matching_hooks_and_shimmed_commands(self) -> None:
         result = self.run_script("--a", f"{ROOT}={self.a}", "--pairs", "2", "--warmup", "0")
@@ -255,14 +282,59 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertTrue(self.alive(self.tmp / "quiet.pid"))
         self.assertFalse(hasattr(mhc, "marked_pids"))
 
-    def test_a_detached_writer_is_reported_not_killed(self) -> None:
+    def test_a_child_left_in_the_hook_group_is_reported_not_killed(self) -> None:
+        # it writes rarely: a moment without the directory is no proof it is gone
         writer = self.detached("writer", "home = os.environ['HOME']\nos.closerange(0, 3)\n"
-                               "for _ in range(300):\n"
-                               "    os.makedirs(home + '/again', exist_ok=True)\n    time.sleep(0.02)")
+                               "for _ in range(25):\n"
+                               "    os.makedirs(home + '/again', exist_ok=True)\n    time.sleep(1.2)",
+                               setsid=False)
         path = self.settings("w", {"PreToolUse": [hook(writer)]})
         self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0", "--no-namespace", code=4)
-        self.assertIn("was not killed", self.stderr)
+        self.assertIn("hook process group(s) it started still run; nothing was killed", self.stderr)
         self.assertTrue(self.alive(self.tmp / "writer.pid"))
+
+    def test_sigterm_does_not_wait_for_a_pipe_held_by_a_detached_child(self) -> None:
+        holder = self.detached("held", "time.sleep(20)") + "; sleep 20"
+        path = self.settings("s", {"PreToolUse": [hook(holder, timeout=60)]})
+        proc = subprocess.Popen([sys.executable, str(SCRIPT), "--a", f"{ROOT}={path}", "--pairs", "1",
+                                 "--warmup", "0", "--no-namespace", "--trust-commands"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        while not (self.tmp / "held.pid").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        start = time.monotonic()
+        proc.wait(timeout=30)
+        self.assertLess(time.monotonic() - start, 8)
+        self.assertEqual(proc.returncode, 128 + signal.SIGTERM)
+
+    def test_cleanup_reaps_every_recorded_child_and_only_in_its_namespace(self) -> None:
+        script = self.detached("two", "os.closerange(0, 3)\ntime.sleep(30)")
+        for _ in range(2):  # a hook runs in the shim trial and again in a timed trial
+            subprocess.run(script.split(), check=True)
+        pids = own_pids(self.tmp / "two.pid")
+        self.assertEqual(len(pids), 2)
+        kill_recorded(self.tmp / "two.pid")
+        time.sleep(0.2)
+        self.assertFalse(any(alive(p) for p in pids))
+        foreign = self.tmp / "foreign.pid"
+        foreign.write_text("7 4026531836x\n8 4026531836x\n")
+        with mock.patch("os.kill") as kill:
+            kill_recorded(foreign)
+        kill.assert_not_called()
+
+    def test_spawn_failure_under_strace_is_a_failed_row(self) -> None:
+        path = self.settings("f", {"PreToolUse": [hook(": x")]})
+        wiring = mhc.load_wiring(f"{ROOT}={path}", True)
+        root = self.tmp / "root"
+        root.mkdir()
+        with mock.patch.object(mhc.platform, "system", return_value="Linux"), \
+                mock.patch.object(mhc.shutil, "which", return_value="/usr/bin/strace"), \
+                mock.patch.object(mhc, "spawn", side_effect=OSError("no strace")):
+            row = mhc.trial(wiring, mhc.TOOL, "true", root, None, shim=True)
+        self.assertEqual(row["failures"], ["PreToolUse::: runner error (OSError)"])
+        self.assertEqual(row["pids"], 0)
 
     def test_timeout_does_not_wait_for_a_pipe_held_by_a_detached_child(self) -> None:
         holder = self.detached("holder", "time.sleep(20)") + "; sleep 20"
@@ -286,6 +358,7 @@ class MeasureHookCostTest(unittest.TestCase):
         path = self.settings("live", live)
         cases = {'{"hookSpecificOutput":"x"}': "malformed hookSpecificOutput",
                  '{"hookSpecificOutput":"x","continue":false}': "continue false",
+                 '{"hookSpecificOutput":null}': "malformed hookSpecificOutput",
                  '{"continue":false}': "continue false",
                  '{"decision":"block"}': "decision block",
                  '{"hookSpecificOutput":{"permissionDecision"': "malformed JSON output",
