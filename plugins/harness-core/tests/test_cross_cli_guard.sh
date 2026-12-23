@@ -28,15 +28,16 @@ case "$1" in
       *) exit 1 ;;
     esac
     ;;
-  rename-window)
+  rename-window|select-pane)
+    if [ "$1" = rename-window ]; then
+      name="$4"
+    else
+      title="$5"
+    fi
+    # A concurrent display-message must see a complete row, even during TERM.
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pane" "$window" "$name" "$title" "$panes" > "$state.$$" || exit 1
+    mv "$state.$$" "$state" || exit 1
     printf '%s\n' "$*" >> "$log"
-    name="$4"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$pane" "$window" "$name" "$title" "$panes" > "$state"
-    ;;
-  select-pane)
-    printf '%s\n' "$*" >> "$log"
-    title="$5"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$pane" "$window" "$name" "$title" "$panes" > "$state"
     ;;
 esac
 SH
@@ -82,8 +83,9 @@ case "${1:-}" in
     printf '%%7\t@3\tcodex-parent\tspinner-progress\t1\n' > "$TEST_TMUX_STATE"
     ;;
   signal)
-    tmux rename-window -t %7 kimi-stolen
     trap 'exit 143' TERM
+    tmux rename-window -t %7 kimi-stolen || exit 1
+    : > "$2" || exit 1
     while :; do sleep 1; done
     ;;
 esac
@@ -120,18 +122,24 @@ fi
 
 printf '%%7\t@3\tcodex-parent\tcodex-parent\t1\n' > "$STATE"
 : > "$LOG"
+# #636: wait for the child to finish the rename and install its TERM trap.
 PATH="$TMP/bin:$PATH" TEST_TMUX_STATE="$STATE" TEST_TMUX_LOG="$LOG" \
-  TMUX="fake" TMUX_PANE="%7" "$GUARD" -- child signal >/dev/null 2>&1 &
+  TMUX="fake" TMUX_PANE="%7" "$GUARD" -- child signal "$TMP/term-ready" >/dev/null 2>&1 &
 guard_pid=$!
-for _ in $(seq 1 20); do
-  grep -Fq 'rename-window -t %7 kimi-stolen' "$LOG" && break
+for _ in {1..100}; do
+  [ -e "$TMP/term-ready" ] && break
+  kill -0 "$guard_pid" 2>/dev/null || break
   sleep 0.05
 done
+if [ ! -e "$TMP/term-ready" ]; then
+  kill -TERM "$guard_pid" 2>/dev/null || true
+  wait "$guard_pid" || true
+  bad "child did not signal TERM readiness"
+  exit 1
+fi
 kill -TERM "$guard_pid"
-set +e
-wait "$guard_pid"
-rc=$?
-set -e
+rc=0
+wait "$guard_pid" || rc=$?
 if [ "$rc" -eq 143 ] && grep -Fq 'rename-window -t @3 codex-parent' "$LOG"; then
   ok "restores drift on TERM and returns signal status"
 else
@@ -290,6 +298,16 @@ if [ "$rc" -eq 70 ] && [ ! -s "$LOG" ]; then
   ok "fails closed instead of renaming a shared window"
 else
   bad "shared-window mismatch was not fail-closed"
+fi
+
+# The stub resolves every target to %7.
+rc=0
+run_guard --target-pane %8 -- touch "$TMP/wrong-pane-started" 2>"$TMP/mismatch" || rc=$?
+if [ "$rc" -eq 70 ] && [ ! -e "$TMP/wrong-pane-started" ] &&
+   grep -Fq 'target resolved to a different pane' "$TMP/mismatch"; then
+  ok "refuses a different pane before launching the child"
+else
+  bad "mismatched target pane was not refused (rc=$rc)"
 fi
 
 unset TMUX TMUX_PANE
