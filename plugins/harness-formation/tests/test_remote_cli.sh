@@ -81,6 +81,15 @@ args a-one
 check_seed a-one "${words[7]}"
 latest a-one | jq -e '.model_family == "google"' >/dev/null
 close_worker a-one
+# The checked folder disappears during login startup. The failed start is cleaned up.
+mkdir "$b/gone"
+printf '{"trustedWorkspaces":["%s"]}' "$b/gone" >"$agy_trust"
+echo 'if [[ "$FORMATION_SELF" == a-gone ]]; then /bin/rmdir "$HOME/gone"; fi' | tee -a "$b/.zprofile" >>"$b/.bash_profile"
+config ".cwd = \"$b/gone\" | .clis = [\"agy\"]"
+spawn 2 a-gone --cli agy
+grep -Fxq 'refused=2 verb=launch reason=cli_exited' "$err"
+[[ ! -e "$b/a-gone.args" ]]
+no_worker a-gone "$(opened_id)"
 # Claude has no folder check. tmux still falls back when cwd is missing.
 config '.cwd += "/absent"'
 spawn 0 c-one --cli claude
