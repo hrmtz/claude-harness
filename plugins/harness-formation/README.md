@@ -1,6 +1,6 @@
 # harness-formation
 
-Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`. Formation suggests itself when the user's prompt matches worker-spawn intent ("裏のclaude にやらせる", "並行で", etc).
+Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`.
 
 > All `formation` CLI + `mailbox_relay` runtime ships inside this plugin.
 
@@ -21,18 +21,8 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `lib/mailbox_notify.sh`, `lib/mailbox_relay.sh` | Zero-keystroke pane signaling primitives and the per-worker signal daemon |
 | `lib/requests.sh` | Durable semantic ASK/ACK/resolve state, separate from transport |
 | `lib/wake.sh`, `lib/redact.sh` | The single exceptional submit primitive and shared credential refusal/audit |
-| `hooks/formation_suggest.sh` | UserPromptSubmit hook: detects worker-spawn intent, injects a formation keyword to surface the skill |
+| `hooks/formation_suggest.sh` | Unregistered in Stage 2 ([#497](https://github.com/hrmtz/claude-harness/issues/497)); kept until no host still registers it, then deleted |
 | `hooks/pr_receipt.sh` | PostToolUse hook: mints a local PR ownership receipt only for an active Formation session |
-
-## Trigger keywords (auto-suggest hook)
-
-The hook fires when any of these high-confidence worker-spawn patterns match the user prompt:
-
-- `(裏の|他の|別の|違う|もう一人の)(claude|おまえ|お前|キミ|君)` — "裏のお前にやらせる" 100% formation
-- `裏で(やっ|やら|走らせ)` — "裏でやって"
-- `並[行列](で|して|に).*(claude|task|やる)` — "並行で claude"
-- `別(セッション|pane).*(claude|統合)` — "別セッションで統合"
-- `formation skill` / `spawn.*worker` — direct invocation
 
 ## Install
 
@@ -72,11 +62,7 @@ After install:
    evidence—including pane-gone workers with unknown repository—is `ACTION`;
    exit status is `1` when an `ACTION` is present, `0` for PASS/WARN-only reports, and `2` for invalid
    invocation or unreadable fixture input.
-4. The auto-suggest hook is **active by default** and injects the Formation skill hint for high-confidence worker-spawn prompts. To observe matches without injecting:
-   ```bash
-   export FORMATION_SUGGEST_MODE=shadow
-   ```
-5. Codex/Kimi panes: install the mailbox-first pane-messaging rail (gh #105/#130/#166)
+4. Codex/Kimi panes: install the mailbox-first pane-messaging rail (gh #105/#130/#166)
    into the always-loaded AGENTS surface so agents that have not loaded the
    Formation skill still route through durable `formation msg`; the rail keeps
    `tmux_send_submit` only for explicitly exclusive prompt injection:
@@ -355,7 +341,7 @@ New installs use `~/.formation/` runtime state (mailbox/log.jsonl, formation/reg
 
 ## Why bundled (vs companion)
 
-Original design kept formation as a separate companion repo so users could opt in. After production use the friction was clear: users had to remember a project-specific trigger phrase each time to spawn workers. The hook closes the loop — natural worker-spawn phrasing now auto-surfaces the skill, no skill-name memorization.
+Original design kept formation as a separate companion repo so users could opt in. After production use the friction was clear: users had to install and wire two repositories. Bundling ships the CLI, the skill and the hooks together; the session's skill listing surfaces the `formation` skill.
 
 ## Credential discipline
 
