@@ -8,9 +8,9 @@ import (
 )
 
 // Port of the guard's first embedded scanner, classify_execution_output_risks
-// (pkill/pgrep -f literal reuse #262, systemctl status #303, $TMUX #419).
-// Exit codes: 0 none, 10 pkill, 12 systemctl, 13 tmux, 11 ValueError/IndexError,
-// 1 any other exception (a crash).
+// (pkill/pgrep -f literal reuse #262, systemctl status #303, $TMUX #419, Codex #541).
+// Exit codes: 0 none, 10 pkill, 12 systemctl, 13 tmux, 14 stdin shell,
+// 11 ValueError/IndexError, 1 any other exception (a crash).
 
 var (
 	execShells       = setOf("bash", "sh", "dash", "zsh", "ksh")
@@ -25,6 +25,8 @@ var (
 	tmuxSocketRe = regexp.MustCompile(`^-[2CDlNuVv]*[LS]`)
 	tmuxValueRe  = regexp.MustCompile(`^-[2CDlNuVv]*[cfT]$`)
 	shellCOptRe  = regexp.MustCompile(`^-[^-]*c`)
+	lookupOptRe  = regexp.MustCompile("^-([pVv]*[Vv][pVv]*)$")
+	decimalRe    = regexp.MustCompile("^\\p{Nd}+$")
 	fdDupRe      = regexp.MustCompile(`^(?:[0-9]+|-)$`)
 	sedPrintRe   = regexp.MustCompile(`^(?:/[^/]+/|[\p{Nd},$+]+)?p$`)
 	stdinMarkRe  = regexp.MustCompile("^\x00stdin([\\p{Nd}]+)\x00$")
@@ -173,6 +175,77 @@ func commandPosition(tokens []string, index int) bool {
 			}
 		}
 		return true
+	}
+	return false
+}
+
+func readsShellStdin(name string, args []string) bool {
+	for _, arg := range args {
+		if arg == "<" || arg == "<<<" || strings.HasPrefix(arg, "\x00stdin") {
+			return false
+		}
+	}
+	output := setOf(">", ">>", ">&", "&>")
+	options, stdin := true, false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case strings.HasPrefix(arg, "#"):
+			return true
+		case output[arg]:
+			i++
+		case decimalRe.MatchString(arg) && i+1 < len(args) && output[args[i+1]]:
+			continue
+		case !options || !(strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "+")):
+			return stdin || contains([]string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}, arg)
+		case arg == "--" || arg == "-":
+			options = false
+		case arg == "--help" || arg == "--version" || arg == "--command" || strings.HasPrefix(arg, "--command="):
+			return false
+		case contains([]string{"--rcfile", "--init-file", "-o", "+o", "-O", "+O"}, arg) ||
+			name == "fish" && (arg == "-C" || arg == "--init-command"):
+			i++
+		case !strings.HasPrefix(arg, "--"):
+			if strings.Contains(arg, "c") {
+				return false
+			}
+			stdin = stdin || strings.Contains(arg, "s")
+		}
+	}
+	return true
+}
+
+func startsStdinShell(source string) bool {
+	tokens := tokenizeExec(withoutHeredocData(source, true).shell)
+next:
+	for i, token := range tokens {
+		name := basename(token)
+		if !execShells[name] && !contains([]string{"fish", "ash", "mksh"}, name) {
+			continue
+		}
+		start := segmentStart(tokens, i)
+		if start > 0 && (tokens[start-1] == "|" || tokens[start-1] == "|&") {
+			continue
+		}
+		for j := start; j < i; j++ {
+			if contains([]string{"command", "exec", "env"}, basename(tokens[j])) && commandPosition(tokens[start:], j-start) {
+				start = j
+			}
+		}
+		if !commandPosition(tokens[start:], i-start) {
+			continue
+		}
+		prefix := tokens[start:i]
+		if contains(prefix, "command") {
+			for _, word := range prefix {
+				if lookupOptRe.MatchString(word) {
+					continue next
+				}
+			}
+		}
+		if readsShellStdin(name, tokens[i+1:segmentEnd(tokens, i)]) {
+			return true
+		}
 	}
 	return false
 }
@@ -1069,8 +1142,8 @@ func inspectPkill(source string, depth int, inherited []string) bool {
 }
 
 // execRisk is the scanner's exit status for SHELL_CMD (argv) and CMD (fd 3).
-func execRisk(shellCmd, cmd, deobf string, at func(string)) (code int) {
-	if !(strings.Contains(deobf, "pkill") || strings.Contains(deobf, "pgrep") ||
+func execRisk(shellCmd, cmd, deobf string, codex bool, at func(string)) (code int) {
+	if !(codex || strings.Contains(deobf, "pkill") || strings.Contains(deobf, "pgrep") ||
 		strings.Contains(deobf, "systemctl") || strings.Contains(cmd, "TMUX_TMPDIR") ||
 		strings.Contains(cmd, "<<")) {
 		return 0
@@ -1094,6 +1167,9 @@ func execRisk(shellCmd, cmd, deobf string, at func(string)) (code int) {
 	}
 	if strings.Contains(cmd, "TMUX_TMPDIR") && inspectTmux(cmd, 0, false, false, nil) {
 		return 13
+	}
+	if codex && startsStdinShell(cmd) {
+		return 14
 	}
 	if inspectPkill(shellCmd, 0, nil) {
 		return 10

@@ -65,10 +65,25 @@ Supported command-hook events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
 `PermissionRequest`, `PreCompact`, `PostCompact`, `SessionStart`,
 `SessionEnd`, `SubagentStart`, `SubagentStop`, and `Stop`.
 
-Tool matchers cover shell/unified exec as `Bash`, `apply_patch` (also aliased
+Tool matchers cover shell launches and `exec_command` as `Bash`, `apply_patch` (also aliased
 as `Edit` and `Write`), MCP tool names, and most local function tools.
 `spawn_agent` also matches `Agent`. Hosted tools such as `WebSearch` do not
 currently traverse the local tool-hook path.
+
+### Unified exec and stdin (#541)
+
+Codex checks a command when it starts. Sending input or polling through
+`write_stdin` does not trigger another `PreToolUse`. A poll can deliver the
+original command's `PostToolUse` when it finishes. See the
+[Codex tool coverage guide](https://learn.chatgpt.com/docs/hooks#tool-coverage).
+
+On codex-cli 0.179.0 the launch event carries `tool_name: "Bash"`, a top-level
+`turn_id` and only `command` in `tool_input`, even for a TTY. The Bash guard
+uses this event to refuse literal shell launches that wait for commands on
+the session's stdin. Pass the command with `-c` or supply a script file.
+Scripts provided by a pipe, redirection or here-document and long-running
+non-shell processes still go through the usual checks. This check recognizes
+shell command lines and cannot determine what arbitrary programs do with input.
 
 ---
 
