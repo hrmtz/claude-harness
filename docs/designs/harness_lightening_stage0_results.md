@@ -4,10 +4,12 @@ Date: 2026-12-23 (JST). Base: dev `49460e2`. Worker: lt-s0 on yoichi.
 Plan: `docs/designs/harness_lightening_plan.md`, revision 5, stage 0.
 No hook, manifest or sync code is changed by this stage.
 
-Cells marked **pending** need chichibu. yoichi has no ssh route to chichibu
-(port 22 refused; only the forced-command ingest port is open), so the
-chichibu measurement and transcript count are handed to a worker on chichibu
-with the commands in section 5. The #218 query ran on yoichi (section 4).
+yoichi has no ssh route to chichibu (port 22 refused; only the
+forced-command ingest port is open), so the chichibu measurement and
+transcript count were handed to a worker on chichibu with the commands in
+section 5. That run (2026-12-23 15:29 JST, pinned tree `b9f1d98`, Claude Code
+2.1.357, 32 cores) fills the chichibu cells below. The #218 query ran on
+yoichi (section 4).
 
 ## 1. Measurement procedure
 
@@ -116,15 +118,15 @@ twice, `versioning_autorun.py`). A check run with that dropped (load
 
 | Quantity | yoichi (run 3) | chichibu |
 |---|---|---|
-| Load average (1/5/15 min), start → end | 3.4 / 3.6 / 3.3 → 4.0 / 3.8 / 3.3 on 12 cores | **pending** |
-| Hooks started | 19 (10 PreToolUse, 9 PostToolUse), every trial | **pending** |
-| Valid trials | 18 of 18 | **pending** |
-| Process IDs | not measurable (macOS) | **pending** |
-| Shim-counted commands | 319; 300 without the command prefix | **pending** |
-| `bash_command_guard.sh` shims / `grep` | 104 / 89; 103 / 88 without the prefix | **pending** |
-| Summed wall time, median (range) | A 1,275 ms (1,229–1,360); B 1,296 ms (1,244–1,364) | **pending** |
-| Parallel wait, median (range) | A 331 ms (323–393); B 335 ms (322–398) | **pending** |
-| CPU time, median (range) | A 909 ms (902–963); B 919 ms (899–974) | **pending** |
+| Load average (1/5/15 min), start → end | 3.4 / 3.6 / 3.3 → 4.0 / 3.8 / 3.3 on 12 cores | 9.5 / 9.6 / 10.4 → 10.0 / 9.8 / 10.4 on 32 cores |
+| Hooks started | 19 (10 PreToolUse, 9 PostToolUse), every trial | 19, every trial |
+| Valid trials | 18 of 18 | 18 of 18 |
+| Process IDs | not measurable (macOS) | 570 (PID namespace), every trial |
+| Shim-counted commands | 319; 300 without the command prefix | 320; 301 without the command prefix |
+| `bash_command_guard.sh` shims / `grep` | 104 / 89; 103 / 88 without the prefix | 104 / 89; 103 / 88 without the prefix |
+| Summed wall time, median (range) | A 1,275 ms (1,229–1,360); B 1,296 ms (1,244–1,364) | A 1,632 ms (1,539–1,818); B 1,702 ms (1,505–1,777) |
+| Parallel wait, median (range) | A 331 ms (323–393); B 335 ms (322–398) | A 512 ms (479–558); B 523 ms (479–592) |
+| CPU time, median (range) | A 909 ms (902–963); B 919 ms (899–974) | A 1,558 ms (1,469–1,748); B 1,604 ms (1,429–1,681) |
 
 Earlier count trials gave 318 shims and 103 for the guard once: the guard
 calls `python3` in one trial and not in another. Its `grep` count is 89 in
@@ -150,6 +152,15 @@ metrics, and report them together with the CPU time and the range of the
 differences; run an A/A pass at the same load just before each A/B pass and
 treat a difference as real only if it exceeds that A/A range; prefer a quiet
 host, as in run 3, where the wait differs by at most 43 ms.
+
+Paired A/A differences on chichibu, B − A over 9 pairs (0 voided), load about
+10: hooks and PIDs 0 (0..0; 0..0); summed wall time +19 ms (−35..+91;
+−212..+177); parallel wait +15 ms (−7..+21; −59..+81); CPU time +23 ms
+(−50..+109; −181..+136). No metric crosses the plan's criterion. On chichibu
+the CPU time is the widest of the three, unlike yoichi. The slowest hook is
+again `bash_command_guard.sh`, 330 / 345 ms (A / B median), then
+`mailbox_unread_advisor.sh` 171 / 176 ms; the other per-hook shim and `grep`
+counts match yoichi's table below except `pr_receipt.sh` (10 shims against 9).
 
 Per hook on yoichi, run 3 (mean of the A and B median wall times; shims from
 the count trial, each including the one `grep` of the command prefix):
@@ -187,10 +198,25 @@ per hook), `jq` 26, `readlink` 20, `bash` 14, `mkdir` 11, `python3` 9,
 | 19 hooks per Bash call (both hosts) | 19 on yoichi | none |
 | Guard: 103 shims, 88 `grep` | 104 / 89 | the prefix `grep` is counted here and was excluded in the plan; without it 103 / 88, identical. One earlier count trial gave one `python3` call less |
 | 308 shim-counted commands on yoichi | 300 without the prefix | the plan's list of 50 commands is not recorded; this script uses 53. `sanada_autobackup.sh` shows 26 against the plan's 37, so the lists differ per hook. A working directory inside a git repository does not change the count (checked: 318 total, 26 for `sanada_autobackup.sh`) |
-| 566 PIDs on chichibu, 588 with the command prefix | **pending** | this script runs the live commands, prefix included, so 588 is the figure to compare |
+| 566 PIDs on chichibu, 588 with the command prefix | 570 on chichibu, prefix included | 18 below the plan's 588; the reason is not investigated here |
 | 702 ms summed on yoichi | 1,275–1,296 ms (run 3) | not comparable: the plan ran each hook alone (median of runs 2–7); here the hooks of an event run in parallel, as Claude Code runs them, which costs more per hook on a shared CPU. Runs 1–2 at load 36–45 gave 2,424–2,557 ms |
 
 Claude Code on yoichi is 2.1.352 (the plan's facts were taken on 2.1.355).
+
+### 2.2 chichibu against the plan baseline
+
+The plan's section 2.2 figures for chichibu were taken at load 32–48; this
+run had load about 10 on the same 32 cores. Times are therefore not directly
+comparable, and the lower figures here are not an improvement of the code.
+
+| Plan figure, chichibu | This run | Note |
+|---|---|---|
+| 19 hooks | 19 | none |
+| Summed time 2,034 / 2,104 ms, then 2,777 / 1,529 ms at load 32–41 | 1,632 / 1,702 ms (A / B median) | load differs |
+| Parallel wait 745 / 643 ms with the command prefix | 512 / 523 ms, prefix included | load differs |
+| 588 PIDs with the command prefix | 570 | see section 2.1 |
+| 309 shim-counted commands | 301 without the prefix (320 with it) | command lists differ (50 against 53), as on yoichi |
+| `bash_command_guard.sh` 541 / 626 ms, then 1,027 / 386 ms | 330 / 345 ms | load differs; the guard still runs 89 `grep` |
 
 ## 3. Advisory injections, last 30 days
 
@@ -218,15 +244,15 @@ non-empty output is counted from `hook_success` attachments as "stdout only".
 
 | Hook | yoichi injections (sessions) | chichibu injections (sessions) |
 |---|---|---|
-| `code_review_suggest.sh` | 1 (1) | **pending** |
-| `formation_suggest.sh` | 1 (1) | **pending** |
-| `admission_reminder.sh` | 4 (3) | **pending** |
-| `long_task_advisor.sh` | 0 (0) | **pending** |
-| `self_check_reminder.sh` | 0 (0) | **pending** |
-| `check_early_check_timer.sh` | 0; stdout only 0 | **pending** |
-| `negative_claim_advisor.sh` | 8 (4) | **pending** |
-| `fat_output_advisor.sh` | 3 (3) | **pending** |
-| `mailbox_unread_advisor.sh` | 49 (6) | **pending** |
+| `code_review_suggest.sh` | 1 (1) | 273 (84) |
+| `formation_suggest.sh` | 1 (1) | 39 (15) |
+| `admission_reminder.sh` | 4 (3) | 537 (155) |
+| `long_task_advisor.sh` | 0 (0) | 44 (14) |
+| `self_check_reminder.sh` | 0 (0) | 134 (32) |
+| `check_early_check_timer.sh` | 0; stdout only 0 | 0; stdout only 77 |
+| `negative_claim_advisor.sh` | 8 (4) | 95 (49) |
+| `fat_output_advisor.sh` | 3 (3) | 86 (65) |
+| `mailbox_unread_advisor.sh` | 49 (6) | 9,610 (151) |
 
 yoichi, counted 2026-12-23 03:27 JST with the fixed counter: 27 transcripts,
 176 hook contexts, 110 of them not from an advisory hook (identity anchors,
@@ -234,6 +260,13 @@ checkpoints, credential notices, other SessionStart text). The window asked
 for 30 days, but the oldest counted entry is 2026-12-22 19:16 JST: yoichi has
 Claude transcripts for about one day. The yoichi column is not a 30-day rate.
 Text form: 0 on yoichi.
+
+chichibu, counted 2026-12-23 15:29 JST: window from 2026-11-23 15:29 JST,
+1,637 transcripts, 18,072 hook contexts, 7,254 of them not from an advisory
+hook; the oldest counted entry is 2026-11-23 15:35 JST, so this column covers
+the full 30 days. Text form: 0. `mailbox_unread_advisor.sh` accounts for 9,610
+of the 10,818 advisory injections, about 64 per session over 151 sessions;
+the next largest is `admission_reminder.sh` with 537.
 
 Limits: an injection count says nothing about whether the hint was followed
 (plan section 5). Codex, Kimi and Grok sessions are not counted.
@@ -381,8 +414,9 @@ Send back the whole output and the `measure.json` in the directory it names.
   or uses signal 0 (macOS), and a process or thread can hand over its work
   faster than any scan sees: each review round from 7 to 10 found a narrower
   race (zombie-only groups, a thread outliving the main one, a thread handing
-  over, a thread missing from the task list). Every case found is now
-  treated as uncertain and exits 4, and nothing the run did not make is
+  over, a thread missing from the task list). A group confirmed gone, or
+  holding the same zombies in two scans in a row, counts as removed; any
+  live or uncertain member exits 4. Nothing the run did not make is
   deleted, but a still narrower race may exist. Linux with a PID namespace
   takes every hook process with its trial and has no such gap.
 - A hook whose dispatcher check failed would run its fallback; here that
