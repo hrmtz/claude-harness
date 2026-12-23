@@ -131,7 +131,7 @@ def scan_pem(line, ln, file_id, pending):
             pending = None
         else:
             # Bind the acknowledgement to every raw continuation, including blank lines.
-            pending = bind(pending, line)
+            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
     start = 0
     for boundary in PEM_BOUNDARY.finditer(line):
         if pending:
@@ -162,29 +162,14 @@ def scan_pem(line, ln, file_id, pending):
     return pending
 
 
-def bind(pending, line):
-    line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
-    return pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
-
-
 def scan_file(path, file_id, errors):
     pending = None
-    # A block cut by an unread line has no known end: bind every later line until its footer or EOF.
-    cut = []
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
         for ln, line in enumerate(f, 1):
-            open_blocks = []
-            for block in cut:
-                block = bind(block, line)
-                if block.header.replace("BEGIN", "END") in line:
-                    yield pem_hit(file_id, block)
-                else:
-                    open_blocks.append(block)
-            cut = open_blocks
             if len(line) > MAX_BYTES:
                 errors.append("oversized line")
                 if pending:
-                    cut.append(bind(pending, line))
+                    yield pem_hit(file_id, pending)
                     pending = None
                 continue
             line_hash = None
@@ -200,8 +185,6 @@ def scan_file(path, file_id, errors):
                             line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
                         ack = ack_digest(file_id, ln, m.start(), name, line_hash)
                         yield Hit(file_id, ln, name, hashlib.sha256(s.encode()).hexdigest()[:8], len(s), ack)
-    for block in cut:
-        yield pem_hit(file_id, block)
     if pending and (pending.evidence or not pending.quoted):
         # EOF alone cannot distinguish a mention from an interrupted paste.
         yield pem_hit(file_id, pending)
@@ -256,7 +239,7 @@ def save_state(path, pending, reported):
             os.unlink(tmp)
 
 
-def scan(root, days, pending, errors):
+def scan(root, days, pending, errors, partial):
     cutoff = time.time() - days * 86400 if days else 0
     files = {}
     visited = set()
@@ -275,6 +258,7 @@ def scan(root, days, pending, errors):
     # Old caches and moved files need one lookup outside the normal window.
     missing = set().union(*(pending[key] for key in pending.keys() - files.keys()))
     for file_id, path in files.items():
+        before = len(errors)
         try:
             info = os.stat(path)
             if not stat.S_ISREG(info.st_mode):
@@ -289,6 +273,8 @@ def scan(root, days, pending, errors):
                     yield hit
         except OSError as exc:
             errors.append(exc)
+        if len(errors) > before:
+            partial.add(file_id)
 
 
 def report(hits):
@@ -333,13 +319,13 @@ def notify(args, hits, reported):
 
 def run(args):
     pending, reported = ({}, set()) if args.all_hits else load_state(args.state)
-    errors = []
-    observed = list(scan(args.root, args.days, pending, errors))
+    errors, partial = [], set()
+    observed = list(scan(args.root, args.days, pending, errors, partial))
     hits = observed
     if args.ack_file:
-        # Each digest binds one file, line and offset, so it stays valid when other files fail.
         accepted = set() if args.all_hits else load_ack(args.ack_file)
-        hits = [h for h in observed if h.ack not in accepted]
+        # A file read only in part may hold content its acknowledgements never covered.
+        hits = [h for h in observed if h.file_id in partial or h.ack not in accepted]
         print(f"Acknowledged hits suppressed: {len(observed) - len(hits)}")
         if accepted and not errors:
             reported.intersection_update(h.sha for h in hits)
