@@ -87,8 +87,12 @@ def normalise(text: str) -> list[str]:
             j = text.find("\n", i)
             i = n if j < 0 else j
             continue
+        if text.startswith("<<<", i):  # a here-string, never a heredoc (its word is quoted text)
+            out.append("<<<")
+            i += 3
+            continue
         m = HEREDOC.match(text, i)
-        if m and not text.startswith("<<<", i):
+        if m:
             pending.append(m.group(2))
             out.append(m.group(0))
             i = m.end()

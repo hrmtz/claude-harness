@@ -45,6 +45,10 @@ MISSED = {
     "split_set_options": ('set -e -u -o pipefail\necho "$x" | grep -q pat\n', 2),
     "set_after_command": ('cd /tmp; set -o pipefail\necho "$x" | grep -q pat\n', 2),
     "dollar_paren_in_quotes": (PF + 'y="$(echo "$x" | grep -q pat && echo hit)"\n', 2),
+    # #664 r2: a literal here-string was read as a heredoc and hid the next line.
+    "after_literal_herestring_sq": (PF + "grep -q a <<< 'text'\necho \"$x\" | grep -q pat\n", 3),
+    "after_literal_herestring_dq": (PF + 'grep -q a <<< "text"\necho "$x" | grep -q pat\n', 3),
+    "after_bare_herestring": (PF + "grep -q a <<<text\necho \"$x\" | grep -q pat\n", 3),
 }
 
 
@@ -65,6 +69,7 @@ def test_strings_comments_and_heredoc_bodies_are_not_code() -> None:
             "trailing_comment": PF + "x=1  # was: echo | grep -q pat\n",
             "heredoc_body": PF + "cat <<'EOF'\necho \"$x\" | grep -q pat\nEOF\n",
             "multiline_quote": PF + "jq -r '\n  .a |\n  grep -q' f\n",
+            "literal_herestrings": PF + "grep -q a <<< 'text'\ngrep -q b <<< \"t\"\ngrep -q c <<<text\n",
         }.items():
             p = run(fixture(tmp, f"{name}.sh", body))
             assert p.returncode == 0, (name, p.stdout)
