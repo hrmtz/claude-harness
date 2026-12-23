@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import (CLIS, DECISIONS, HEX, Invalid, check_explain, check_ids, decision,
                       encode, parse, read_rules, require, sha)
 from gen_inputs import payload
-from session_logs import EXCLUSIONS, IDENT, TOOL_ID, absolute, denominator
+from session_logs import EXCLUSIONS, IDENT, absolute, denominator, valid_tool_id
 
 ROOT = Path("/work/replay")
 PLUGIN = "/repo/plugins/harness-core"
@@ -25,7 +25,7 @@ BASE = {"HOME": str(ROOT / "home"), "TMPDIR": str(ROOT / "tmp"),
 
 def request(call):
     cli, uid, sid, folder, cmd, turn = call
-    require(cli in CLIS and TOOL_ID.fullmatch(uid) and IDENT.fullmatch(sid) and
+    require(cli in CLIS and valid_tool_id(cli, uid) and IDENT.fullmatch(sid) and
             folder and folder == absolute(folder) and isinstance(cmd, str) and cmd, "bad-call")
     cwd = str(ROOT / "cwd") + folder
     data, extra = payload(cli, cmd, cwd)
@@ -127,8 +127,8 @@ def compare(identity, binding, old, new, ids, files, pins, nul):
 
 def validate_record(row, rules):
     require(set(row) == {"cli", "tool_use_id", "input_sha256", "old", "new", "rule_ids", "match"} and
-            row["cli"] in CLIS and TOOL_ID.fullmatch(row["tool_use_id"]) and HEX.fullmatch(row["input_sha256"]) and
-            row["match"] in MATCHES, "unmatched-record")
+            row["cli"] in CLIS and valid_tool_id(row["cli"], row["tool_use_id"]) and
+            HEX.fullmatch(row["input_sha256"]) and row["match"] in MATCHES, "unmatched-record")
     for side in ("old", "new"):
         a = row[side]
         require(set(a) == {"exit", "stdout_sha256", "stderr_sha256", "decision"} and

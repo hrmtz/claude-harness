@@ -30,7 +30,9 @@ To check a completed snapshot-based run without repeating the guards,
 also set `PROOF_REPORT` to the original report directory and
 `REPORT_SHA256` to the digest printed by that run. This mode uses the new
 kit's reader and checks the recorded log hashes, including exact prefixes
-of growing files. It leaves the old report untouched. It needs neither
+of growing files. New reports record the original byte length to handle
+appends to a final row without a newline. Older reports need the original
+end to be a line boundary or EOF. The proof leaves reports untouched and needs neither
 Docker nor the fixture. Unset both proof variables for a fresh replay.
 
 ## Disk and progress
@@ -167,7 +169,8 @@ logs only, the reader recognizes two disjoint exclusions.
 
 - `cut-edge-row` applies only alongside intact rows. A malformed first
   row must lack an opening `{` or `[` and end in `}`. A malformed last
-  row must start with `{`. A valid last row counts even without a newline.
+  row must start with `{` and fail at EOF or inside an unterminated
+  string. A valid last row counts even without a newline.
 - `all-cut-file` applies only to a single malformed line that lacks both
   an opening `{` or `[` and a closing `}`. It is reported without failing
   the run. Other wholly corrupt files invalidate the run.
@@ -180,9 +183,10 @@ Exit 0 requires zero `unrecognized-unmatched` records. Full replay also
 requires both comparison gates to pass. Exit 1 retains negative results.
 Exit 2 invalidates the measurement or indicates an incomplete proof.
 Missing historical bytes require a new run to prove that CLI. Investigate
-nonzero `unobserved-hook`, `shell-named-no-id` or `symlink-skipped`
-counts before relying on coverage. These counts do not fail the gate.
-Check the two commits and per-file hashes and
+nonzero `unobserved-hook` or `symlink-skipped` counts. ID-less records
+with a schema count as `no-id-definition`. Explain every `no-id-other`
+by record kind and count before relying on coverage. These counts do
+not fail the gate. Check the two commits and per-file hashes and
 equality flags in `summary.json` under `corpus.baseline.source_comparison`.
 
 Send only aggregate tables and exit status. Include all CLI rows even

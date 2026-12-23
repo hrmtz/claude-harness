@@ -31,12 +31,15 @@ SKIP = re.compile(r"^(?:\.env|\.aws$|\.netrc|credentials?(?:[._-]|$)|rclone\.con
 IDENT = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_call_)[a-zA-Z0-9_-]{1,148}"
                      r"|[a-fA-F0-9-]{16,64})")
+GROK_ID = re.compile(r"call-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-[0-9]{1,2}")
 LEGACY_EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
 UNKNOWN_SHAPE = "unknown-record-shape"
 UNRECOGNIZED = "unrecognized-candidate"
 UNMATCHED = "unrecognized-unmatched"
 UNOBSERVED = "unobserved-hook"
 NO_ID = "shell-named-no-id"
+DEFINITION = "no-id-definition"
+OTHER = "no-id-other"
 CUT_EDGE = "cut-edge-row"
 ALL_CUT = "all-cut-file"
 UNOBSERVED_CANDIDATE = "unobserved-candidate"
@@ -55,6 +58,10 @@ VANISHED = "vanished-before-snapshot"
 SYMLINK_SKIPPED = "symlink-skipped"
 SYMLINK = object()
 CHANGED = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE)
+
+
+def valid_tool_id(cli, uid):
+    return isinstance(uid, str) and bool(TOOL_ID.fullmatch(uid) or cli == "grok" and GROK_ID.fullmatch(uid))
 
 
 def logs(home, root, pattern):
@@ -214,9 +221,10 @@ def decode_row(raw, cli, path, first, last):
     # A window can start inside one code point and end partway through another.
     data = raw.rstrip(b"\r\n")
     try:
-        (re.sub(rb"^[\x80-\xbf]{1,3}", b"", data) if first else data).decode("utf-8")
+        text = (re.sub(rb"^[\x80-\xbf]{1,3}", b"", data) if first else data).decode("utf-8")
     except UnicodeDecodeError as error:
         require(last and error.reason == "unexpected end of data", "malformed-log")
+        text = error.object[:error.start].decode("utf-8")
     line = data.strip()
     missing_start = not line.startswith((b"{", b"["))
     if first and last:
@@ -224,6 +232,14 @@ def decode_row(raw, cli, path, first, last):
         return BOTH_CUT
     require((first and missing_start and line.endswith(b"}")) or
             (last and line.startswith(b"{")), "malformed-log")
+    if last:
+        # A truncated code point cannot excuse a syntax error earlier in the row.
+        try:
+            json.loads(text.strip())
+        except json.JSONDecodeError as error:
+            require(error.msg.startswith("Unterminated string") or error.pos >= len(error.doc), "malformed-log")
+        else:
+            raise Invalid("malformed-log")
     return CUT
 
 
@@ -232,7 +248,7 @@ class CandidateProof:
     def __init__(self):
         self.yielded, self.other = set(), set()
         self.shell, self.hooks = collections.Counter(), collections.Counter()
-        self.candidates = self.cut = self.all_cut = self.no_id = 0
+        self.candidates = self.cut = self.all_cut = self.no_id = self.definitions = 0
         self.file_cut = self.file_intact = False
 
     def observe(self, cli, row):
@@ -264,6 +280,7 @@ class CandidateProof:
                 if any(isinstance(name, str) and SHELL_NAME.fullmatch(name) for name in names):
                     if uid is None or uid == "":
                         self.no_id += 1
+                        self.definitions += any(k in record for k in ("input_schema", "parameters", "schema"))
                     else:
                         self.shell[string(uid)] += 1
                 elif record.get("type") == "tool_use" and string(record.get("name")) and string(record.get("id")):
@@ -286,7 +303,7 @@ class CandidateProof:
         other = sum(n for uid, n in self.hooks.items() if uid in self.other and uid not in self.yielded)
         # Even a fragment with no surviving tool name could have lost it at the cut.
         return {CUT_EDGE: self.cut, ALL_CUT: self.all_cut, UNOBSERVED_CANDIDATE: self.cut + self.all_cut,
-                NO_ID: self.no_id,
+                NO_ID: self.no_id, DEFINITION: self.definitions, OTHER: self.no_id - self.definitions,
                 UNRECOGNIZED: self.candidates, "shell_records": named, "shell_yielded": matched,
                 UNMATCHED: named - matched, "tool_hooks": hooks, "hook_yielded": linked,
                 "hook_non_shell": other, UNOBSERVED: hooks - linked - other}
@@ -410,6 +427,7 @@ def extract_snapshot(files, lost, recover):
         stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
                            VANISHED: lost[cli][VANISHED], SYMLINK_SKIPPED: lost[cli][SYMLINK_SKIPPED],
                            "snapshot": {f.name: digest for _, f, _, digest in entries},
+                           "snapshot_bytes": {f.name: size for _, f, size, _ in entries},
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
                            "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
         last, samples, best = {}, {}, {}
@@ -474,7 +492,7 @@ def extract_snapshot(files, lost, recover):
                                 continue
                         st["found"] += 1
                         st["sidechain_calls"] += "subagents" in path.parts
-                        if not TOOL_ID.fullmatch(string(uid)):
+                        if not valid_tool_id(cli, uid):
                             excluded["unparseable"] += 1
                             continue
                         cmd = obj(a).get("CommandLine" if cli == "agy" else "command")

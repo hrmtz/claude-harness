@@ -79,7 +79,9 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   context cells are counted separately. The container test exercises
   more than 120 MiB of synthetic strings across both limits.
 - Kimi uses wire tool events and message copies. Grok uses assistant tool
-  calls and its percent-encoded workspace directory. agy uses JSONL planner
+  calls and its percent-encoded workspace directory. Only Grok also
+  accepts `call-` followed by a lowercase hexadecimal UUID, a hyphen
+  and a one- or two-digit index. agy uses JSONL planner
   calls. Binary conversation stores and CLI diagnostic messages cannot
   reconstruct a hook. A named shell call without a supported record
   shape counts as `unknown-record-shape` once per ID unless another
@@ -94,9 +96,10 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   Excluded calls still have yielded IDs. Count each missed record under
   `unrecognized-unmatched`. For tool hooks, match `toolUseID` to a yielded
   call or an explicit non-shell `tool_use`. Count remaining hook rows
-  under `unobserved-hook`. Report shell-named records lacking an ID as
-  `shell-named-no-id`. Both need investigation and may indicate unlogged
-  calls. Session hooks such as Stop do not reference a tool. A Codex
+  under `unobserved-hook`. Split shell-named records lacking an ID into
+  `no-id-definition` (has `input_schema`, `parameters` or `schema`) and
+  `no-id-other`. Explain every record in the latter group.
+  Session hooks such as Stop do not reference a tool. A Codex
   snapshot with no shell-named IDs makes the ID proof vacuous. Code-mode
   `exec` is measured separately. These checks retain only aggregate counts.
 - The host copies selected logs once into a private 0700 directory under
@@ -108,7 +111,8 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   unknown number of calls and are outside the call denominator.
 - In agy brain windows with intact rows, `cut-edge-row` counts a malformed
   first line lacking an opening `{` or `[` and ending with `}`, or a
-  malformed last line starting with `{`. Keep complete JSON even without
+  malformed last line starting with `{` where the decoder encounters
+  an unterminated string or reaches EOF. Keep complete JSON even without
   a trailing LF. A single malformed line lacking both the opening and
   closing delimiters counts separately as `all-cut-file`. Only partial
   UTF-8 characters at the clipped ends are allowed. The sum of both
@@ -148,7 +152,7 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
 ## Evidence
 
 The host opens only local transcripts in the roots above. The temporary
-snapshot uses hashed relative paths as file IDs, with a SHA-256 for each
+snapshot uses hashed relative paths as file IDs, with a SHA-256 and byte count for each
 file. Only the snapshot is parsed. Its contents are verified during the
 scan and removed on success or failure. The file IDs and hashes remain
 in `summary.json`. Reconstructed inputs flow over stdin to a local,

@@ -1,7 +1,7 @@
 """Aggregate-only view. Its bytes can be reproduced from the checked summary."""
 from evidence import CLIS, counters, require
-from session_logs import (ALL_CUT, CUT_EDGE, NO_ID, OVERSIZE, SYMLINK_SKIPPED, UNKNOWN_SHAPE, UNMATCHED, UNOBSERVED,
-                          UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED)
+from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, NO_ID, OTHER, OVERSIZE, SYMLINK_SKIPPED, UNKNOWN_SHAPE,
+                          UNMATCHED, UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED)
 
 
 def candidate_table(stats):
@@ -9,6 +9,8 @@ def candidate_table(stats):
                ("tool_hooks", "tool hooks"), ("hook_yielded", "yielded shell"), ("hook_non_shell", "other tool"),
                (UNOBSERVED, UNOBSERVED)]
     extra = (NO_ID, CUT_EDGE, ALL_CUT) if any(ALL_CUT in s for s in stats.values()) else (CUT_EDGE,)
+    if any(OTHER in s for s in stats.values()):
+        extra = (DEFINITION, OTHER, CUT_EDGE, ALL_CUT)
     columns.extend((key, key) for key in (*extra, UNOBSERVED_CANDIDATE))
     lines = ["| CLI | " + " | ".join(label for _, label in columns) + " |", "|---|" + "---:|" * len(columns)]
     for cli in CLIS:
@@ -74,8 +76,11 @@ def report(real, gate):
                   "or non-shell tool_use in the snapshot. These rows could indicate missing calls. "
                   "They do not enter the denominator or block the gate."]
         if ALL_CUT in a:
-            lines += ["", f"`{NO_ID}` counts shell-named records without an ID. Investigate these alongside "
-                      f"`{UNOBSERVED}`. Neither count fails the gate.",
+            missing = (f"`{DEFINITION}` counts shell records without an ID that contain input_schema, parameters or "
+                       f"schema. Explain every `{OTHER}` record before claiming coverage." if OTHER in a else
+                       f"`{NO_ID}` counts shell-named records without an ID. Investigate these alongside "
+                       f"`{UNOBSERVED}`. Neither count fails the gate.")
+            lines += ["", missing,
                       "", f"In agy brain logs `{CUT_EDGE}` counts clipped rows around intact rows and "
                       f"`{ALL_CUT}` counts single-line files clipped at both ends. Each contributes once to "
                       f"`{UNOBSERVED_CANDIDATE}`. The number of calls lost is unknown and outside the denominator."]

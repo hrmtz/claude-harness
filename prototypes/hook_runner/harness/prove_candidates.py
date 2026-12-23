@@ -16,21 +16,24 @@ from session_logs import (CandidateProof, SOURCES, SYMLINK, SYMLINK_SKIPPED, UNM
 from verify_outputs import read_verified
 
 
-def observe_file(proof, cli, path, file, target):
+def observe_file(proof, cli, path, file, target, size):
     # An append-only log can still contain the exact original snapshot as a prefix.
     digest = hashlib.sha256()
     with file.open("rb") as stream:
         while digest.hexdigest() != target:
-            first = stream.tell() == 0
-            line = stream.readline()
+            start = stream.tell()
+            # Legacy snapshots only have a digest. New ones can end mid-line.
+            line = stream.readline(-1 if size is None else size - start)
             if not line:
                 return False
             digest.update(line)
             if line.strip():
                 try:
-                    proof.observe(cli, decode_row(line, cli, path, first, digest.hexdigest() == target))
+                    proof.observe(cli, decode_row(line, cli, path, not start, digest.hexdigest() == target))
                 except Invalid:
                     return False
+        if size is not None and stream.tell() != size:
+            return False
     proof.finish_file()
     return True
 
@@ -40,6 +43,7 @@ def prove(home, stats):
     with tempfile.TemporaryDirectory(prefix=".stage7-logs-", dir="/tmp") as tmp:
         for cli in CLIS:
             expected = stats[cli].get("snapshot")
+            sizes = stats[cli].get("snapshot_bytes", {})
             require(isinstance(expected, dict), "no-snapshot")
             proof = CandidateProof()
             pending = set(expected)
@@ -58,7 +62,7 @@ def prove(home, stats):
                     copy = Path(tmp) / key
                     try:
                         if copy_log(parent, path.name, before, copy) is not None and observe_file(
-                                proof, cli, path, copy, expected[key]):
+                                proof, cli, path, copy, expected[key], sizes.get(key)):
                             pending.remove(key)
                     finally:
                         copy.unlink(missing_ok=True)

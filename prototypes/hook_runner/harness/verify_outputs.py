@@ -14,7 +14,7 @@ from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from replay_report import report
 from replay_worker import PROBES, validate_record
 from sandbox import SOURCE_FILES, image_tag
-from session_logs import (ALL_CUT, CUT_EDGE, NO_ID, OVERSIZE, SOURCES, SYMLINK_SKIPPED, UNMATCHED,
+from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, NO_ID, OTHER, OVERSIZE, SOURCES, SYMLINK_SKIPPED, UNMATCHED,
                           UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED, denominator)
 
 NAMES = ("coverage.md", "records.jsonl", "summary.json")
@@ -90,6 +90,10 @@ def reconcile(m, raw):
     details = (ALL_CUT, NO_ID, SYMLINK_SKIPPED)
     if any(k in info for info in st.values() for k in details):
         fields += details
+    sized = any(k in info for info in st.values() for k in (DEFINITION, OTHER, "snapshot_bytes"))
+    if sized:
+        require(proof and NO_ID in fields, "partial-proof")
+        fields += (DEFINITION, OTHER)
     for cli, info in st.items():
         if proof:
             single = info.get(ALL_CUT, 0)
@@ -99,6 +103,11 @@ def reconcile(m, raw):
                     info["shell_records"] == info["shell_yielded"] + info[UNMATCHED] and
                     info["tool_hooks"] == info["hook_yielded"] + info["hook_non_shell"] + info[UNOBSERVED],
                     "candidate-proof")
+            if sized:
+                sizes = info.get("snapshot_bytes")
+                require(info[NO_ID] == info[DEFINITION] + info[OTHER] and isinstance(sizes, dict) and
+                        sizes.keys() == info["snapshot"].keys() and
+                        all(type(n) is int and 0 <= n <= sys.maxsize for n in sizes.values()), "snapshot-sizes")
         else:
             require(not any(k in info for k in fields), "partial-proof")
     if any("snapshot" in info for info in st.values()):
