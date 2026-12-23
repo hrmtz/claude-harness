@@ -378,6 +378,16 @@ class Logs(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(prove(self.home, stats)["agy"][ALL_CUT], 6)
 
+    def test_brain_bom_has_no_effect_on_json_or_clip_shape(self):
+        path = Path(".gemini/antigravity-cli/brain/window.jsonl")
+        for prefix in (b"", b"\xef\xbb\xbf"):
+            for row in (b'{"x":1,,}', b'{"x":bad', b'[1,}'):
+                with self.assertRaisesRegex(Invalid, "kind=brain .*position=single$"):
+                    session_logs.decode_row(prefix + row, "agy", path, True, True)
+            self.assertEqual(session_logs.decode_row(prefix + b"{}", "agy", path, True, True), {})
+            self.assertIs(session_logs.decode_row(prefix + b'{"x":', "agy", path, False, True),
+                          session_logs.LAST_CUT)
+
     def test_wholly_corrupt_files_and_interior_utf8_are_fatal(self):
         self.write(".claude/projects/ok.jsonl", claude())
         brain = ".gemini/antigravity-cli/brain/window.jsonl"

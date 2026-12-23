@@ -1,4 +1,5 @@
 """Read only session logs. The host never invokes a command from a transcript."""
+import codecs
 import collections
 import errno
 import fnmatch
@@ -220,8 +221,10 @@ def malformed(cli, brain, first, last, site):
 
 def decode_row(raw, cli, path, first, last):
     brain = cli == "agy" and any(root in path.parents for root in AGY_BRAIN)
+    if brain:
+        raw = raw.removeprefix(codecs.BOM_UTF8)
     try:
-        return parse(raw.decode("utf-8-sig") if brain else raw)
+        return parse(raw.decode("utf-8") if brain else raw)
     except (json.JSONDecodeError, UnicodeDecodeError):
         if not brain or not (first or last):
             malformed(cli, brain, first, last, "decode")
