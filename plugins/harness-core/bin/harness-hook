@@ -80,6 +80,100 @@ script="$plugin_root/$relative_script"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 export HARNESS_PLUGIN_ROOT="$plugin_root"
 
+# Size limit in front of the deny-capable PreToolUse guards (#651). A guard on
+# bin/harness-hook-gated (generated from hooks.json) never parses an input over
+# its limit: bin/harness_hook_size_gate.py decides it first. The input is
+# buffered in a file inside a new private directory, and both names are removed
+# before the first byte is written, so no payload is ever readable on disk.
+# When the size cannot be established, the dispatcher decides itself.
+hh_gated() {
+  local entry
+  while IFS= read -r entry; do
+    [[ "$entry" == "$1" ]] && return 0
+  done <"$core_root/bin/harness-hook-gated"
+  return 1
+}
+# Ask only where the host is known to prompt on ask (Claude Code); deny
+# everywhere else, including an unknown host (Codex and Kimi run the tool on ask,
+# #693). Grok reads a top-level decision. A chassis stamp decides first. Live
+# Claude Code and Codex hooks carry no stamp, so then the buffered payload, when
+# there is one ($2, an fd), decides: Codex and Kimi payloads carry turn_id /
+# client_type, Grok's has camelCase toolName and no tool_name. A payload with
+# both, or one grep could not read, leaves the host undecided, and so do the
+# GROK_* variables without a payload (they reach every process a Grok shell
+# starts): refuse on stderr with status 2, which Claude Code, Codex and Grok
+# all treat as a block. (A registration that discards status 2, such as the
+# fabricated-user-turn guard's '|| exit 0', loses that block: follow-up issue.)
+hh_decide() {
+  local decision=deny form=hook chassis="${HARNESS_CHASSIS:-}" keys=
+  local reason="Harness could not $1, so no guard checked this tool input (#651)."
+  case "$chassis" in
+    grok) form=top ;;
+    claude) decision=ask ;;
+    codex|kimi) ;;
+    *)
+      if [[ -n "${2:-}" ]]; then
+        keys=$({ grep -o -e '"turn_id"' -e '"client_type"' -e '"toolName"' -e '"tool_name"' 2>/dev/null
+                 echo "rc=$?"; } <&"$2")
+      fi
+      if [[ -n "${2:-}" && "$keys" != *rc=[01] ]]; then
+        :  # grep failed or was killed: unknown, deny
+      elif [[ -z "${2:-}" ]]; then
+        if [[ -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" && -z "${PLUGIN_ROOT:-}" ]]; then
+          printf '%s\n' "$reason" >&2
+          exit 2
+        fi
+      elif [[ "$keys" == *'"toolName"'* && "$keys" == *'"tool_name"'* ]]; then
+        printf '%s\n' "$reason" >&2  # both shapes: undecided
+        exit 2
+      elif [[ "$keys" == *'"toolName"'* ]]; then
+        form=top  # a Grok payload
+      elif [[ -z "${PLUGIN_ROOT:-}" && "$keys" != *'"turn_id"'* && "$keys" != *'"client_type"'* ]]; then
+        decision=ask  # a Claude Code payload
+      fi
+      ;;
+  esac
+  if [[ "$form" == top ]]; then
+    printf '{"decision":"%s","reason":"%s"}\n' "$decision" "$reason"
+  else
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' \
+      "$decision" "$reason"
+  fi
+  exit 0
+}
+if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_script"; then
+  hh_tmp="${TMPDIR:-/tmp}"
+  hh_dir=$(mktemp -d "${hh_tmp%/}/harness-hook.XXXXXXXX" 2>/dev/null) || hh_dir=
+  [[ -n "$hh_dir" && -d "$hh_dir" && ! -L "$hh_dir" && -O "$hh_dir" ]] ||
+    hh_decide "create a private buffer"
+  if ! { exec 3>"$hh_dir/input" 4<"$hh_dir/input" 5<"$hh_dir/input" 6<"$hh_dir/input"; } 2>/dev/null; then
+    rm -rf "$hh_dir"
+    hh_decide "open its buffer"
+  fi
+  rm -rf "$hh_dir"  # no name refers to the input from here on
+  cat >&3 || hh_decide "read the hook input"
+  exec 3>&-
+  hh_size=$(wc -c <&5) || hh_size=
+  hh_size="${hh_size//[!0-9]/}"
+  exec 5<&-
+  if [[ -z "$hh_size" || "$hh_size" -gt 65536 ]]; then
+    hh_out=
+    if command -v python3 >/dev/null 2>&1; then
+      hh_out=$(python3 "$core_root/bin/harness_hook_size_gate.py" --decide <&4) && hh_rc=0 || hh_rc=$?
+    else
+      hh_rc=127
+    fi
+    case "$hh_rc" in
+      0) [[ -n "$hh_out" ]] || hh_decide "decide on a large input" 6
+         printf '%s\n' "$hh_out"
+         exit 0 ;;
+      3) ;;  # under its limit, or not a tool permission decision: the guard decides
+      *) hh_decide "measure a large input" 6 ;;
+    esac
+  fi
+  exec 4<&- 0<&6 6<&-  # the guard reads the buffered input from the start
+fi
+
 case "$script" in
   *.sh) exec bash "$script" "$@" ;;
   *.py) exec python3 "$script" "$@" ;;

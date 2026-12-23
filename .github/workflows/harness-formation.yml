@@ -134,6 +134,11 @@ on:
       - "plugins/harness-core/hooks/tmux_self_name.sh"
       - "plugins/harness-core/hooks/codex_hippocampus_session_start.sh"
       - "plugins/harness-core/bin/harness-hook"
+      - "plugins/harness-core/bin/harness_hook_size_gate.py"
+      - "plugins/harness-core/bin/harness-hook-gated"
+      - "plugins/harness-core/tests/test_hook_size_gate.py"
+      - "plugins/harness-formation/hooks/hooks.json"
+      - "plugins/harness-magi-codex/hooks/hooks.json"
       - "plugins/harness-core/tests/test_identity_owner.sh"
       - "plugins/harness-core/tests/test_hook_dispatch_chassis.sh"
       - "scripts/lib/chassis_stamp.py"
@@ -295,6 +300,11 @@ on:
       - "plugins/harness-core/hooks/tmux_self_name.sh"
       - "plugins/harness-core/hooks/codex_hippocampus_session_start.sh"
       - "plugins/harness-core/bin/harness-hook"
+      - "plugins/harness-core/bin/harness_hook_size_gate.py"
+      - "plugins/harness-core/bin/harness-hook-gated"
+      - "plugins/harness-core/tests/test_hook_size_gate.py"
+      - "plugins/harness-formation/hooks/hooks.json"
+      - "plugins/harness-magi-codex/hooks/hooks.json"
       - "plugins/harness-core/tests/test_identity_owner.sh"
       - "plugins/harness-core/tests/test_hook_dispatch_chassis.sh"
       - "scripts/lib/chassis_stamp.py"
@@ -410,6 +420,7 @@ jobs:
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
           bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
           bash plugins/harness-core/tests/test_harness_hook_resolution.sh
+          python3 -m pytest -q plugins/harness-core/tests/test_hook_size_gate.py
           python3 scripts/tests/test_cross_cli_canonical_root.py
           python3 scripts/tests/test_render_kimi_hooks.py
           python3 scripts/tests/test_hook_removal_runbook.py
