@@ -3,6 +3,13 @@
 set -Eeuo pipefail
 trap 'echo "FAIL: test_remote_dispatch line $LINENO" >&2' ERR
 umask 077
+# Give the stub pane a session leader even under a macOS CI service.
+if [[ "$OSTYPE" == darwin* && "${1:-}" != session ]]; then
+  exec /usr/bin/python3 -I -c '
+import subprocess, sys
+sys.exit(subprocess.call(["/bin/bash", sys.argv[1], "session"], start_new_session=True))
+' "$0"
+fi
 bin="$(cd "$(dirname "$0")/../bin" && pwd -P)"
 work="$(mktemp -d /tmp/formation-dispatch.XXXXXXXX)"
 trap 'rm -r "$work"' EXIT
@@ -123,7 +130,7 @@ chmod +x "$tools/back"
 peer() {
   local id="$1" pane="$2"
   shift 2
-  env -i HOME="$b" PATH="$tools:$PATH" FORMATION_SELF="$id" FORMATION_PARENT=lead \
+  env -i HOME="$b" PATH="$tools:/usr/bin:/bin:/usr/sbin:/sbin" FORMATION_SELF="$id" FORMATION_PARENT=lead \
     FORMATION_REMOTE_DIR="$b/.formation-remote" FORMATION_REMOTE_TMUX="$tools/tmux" \
     FORMATION_REMOTE_TARGET=fixture FORMATION_HOST_LABEL=fixture FORMATION_REMOTE_SSH="$tools/back" \
     FORMATION_REMOTE_INGEST_CMD="$bin/formation" FORMATION_REMOTE_CLIENT="$bin/formation-remote.sh" \
