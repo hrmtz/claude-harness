@@ -377,14 +377,17 @@ It does not touch the mailbox, whose retention is separate.
 
 ## Codex hook check (#528)
 
-Local `formation spawn --cli codex` registers the worker and releases the
-launch barrier before checking the new thread. The only initial prompt is
+`formation spawn --cli codex` registers the worker and releases the
+launch barrier before checking the new thread. This includes
+[`--host` workers](remote.md#spawn-a-worker-on-host-2). The only initial prompt is
 a harmless guard probe and a nonce echo. Formation reads the Codex CLI
 thread index and the matching rollout under `CODEX_HOME`. Both results must
 belong to that turn and arrive within 60 seconds. Missing or ambiguous
 evidence, an approval screen, or either failed control holds the briefing.
 The pane stays open, `spawn` returns nonzero and the parent gets one
-`[APPROVAL]` row for that attempt. `formation status` shows the hold.
+`[APPROVAL]` row for that attempt. For a remote worker the alert names
+the host and its pane. Run the retry on host 1, even when host 2 uses the
+same pane number.
 
 Both a retry probe and the briefing go through the cache-safe launcher.
 If it refuses a queue preflight or times out waiting for the generation
@@ -397,14 +400,13 @@ parent with `formation gate <worker_id>`. An older launcher that lacks
    and approve only expected changes. Leave the worker in that thread.
 2. From the original parent pane, run `formation gate <worker_id>`.
    Each retry queues a fresh pair. A pass queues the original bootstrap
-   and starts the mailbox relay. Wait for the worker's `formation report`
-   to confirm receipt. Queue acceptance alone does not confirm a read.
+   and starts the local mailbox relay for local workers. Wait for the
+   worker's report to confirm receipt. Queue acceptance alone does not
+   confirm a read.
 3. If the pane, parent, thread or briefing changed, resolve the mismatch
    before proceeding. For an unconfirmed enqueue inspect the queue and
    worker first. Do not resend the briefing or paste into the pane.
 
 The check uses Codex CLI 0.179.0's `state_5.sqlite`, rollout format and
-`codex queue --thread`. Unsupported formats fail closed. The check applies
-only to new local workers. **Remote `--host` Codex launches are not gated.**
-They receive the bootstrap and briefing path in the initial prompt.
-[`--host` gating is tracked in #611](https://github.com/hrmtz/claude-harness/issues/611).
+`codex queue --thread`. Unsupported formats fail closed. This check covers
+new spawns. A manual `remote-register` does not check a running thread.

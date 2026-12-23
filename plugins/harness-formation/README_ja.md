@@ -122,11 +122,12 @@ formation msg refactor-1 "approach B に切り替えて"
 formation reap refactor-1
 ```
 
-ローカルの `formation spawn --cli codex ./briefing.md worker` は、無害な検査コマンドの
+`formation spawn --cli codex ./briefing.md worker` は、無害な検査コマンドの
 拒否と、別のコマンドによる一度限りの値の出力を確認してから briefing を送る。
 失敗時は pane を残して親に `[APPROVAL]` を 1 件送る。その pane で `/hooks` を確認し、
 起動した親から [`formation gate worker`](skills/formation/recovery.md#codex-hook-check-528)
-で再検査する。
+で再検査する。[リモート起動](skills/formation/remote.md#spawn-a-worker-on-host-2)でも、
+2 台目の対象スレッドが検査に通るまで 1 台目が briefing を保持する。再検査は 1 台目で実行する。
 
 Grok は `--no-leader --always-approve --sandbox disabled` で対話起動し、初回指示を
 位置引数で渡す（#378）。モデルは `--model` で指定できる。全権限で起動する前に

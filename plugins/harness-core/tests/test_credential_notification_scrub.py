@@ -1,4 +1,5 @@
 """Claude Code 2.1.352 task delivery shapes (#539). No CLI, account or real keys."""
+import fcntl
 import hashlib
 import hmac
 import json
@@ -98,6 +99,10 @@ def test_all_copies(session, tmp_path, busy, text):
     before = path.stat()
     output = run()
     after = path.read_text()
+    if VALUE in text:
+        assert checked_to(tmp_path, path) == path.stat().st_size  # every row checked
+    else:
+        assert not tail_marker(tmp_path, path).exists()  # nothing redacted: no recheck
     assert (before.st_ino, before.st_size) == (path.stat().st_ino, path.stat().st_size)
     if VALUE in text:
         assert set(output) == {"systemMessage"}
@@ -194,7 +199,7 @@ def test_missing_registry_reports_every_skip_but_warns_once(session, tmp_path, h
             assert ordinary_hash_hook(tmp_path, path) == ""
         else:
             assert message == public == ""
-        cursor, = (state / "notifications").iterdir()
+        cursor, = (state / "notifications").glob("[0-9a-f]" * 64)
         assert int(cursor.read_bytes().split()[1]) == path.stat().st_size
         assert path.read_text() == original
     log = tmp_path / ".claude/state/hook_logs/hooks.log"
@@ -223,7 +228,7 @@ def test_match_keeps_retry_even_if_other_detector_skips(session, tmp_path, hash_
     else:
         assert reply["scanSkipped"] is True
     assert VALUE not in path.read_text() and "<REDACTED>" in path.read_text()
-    cursor, = (tmp_path / STATE / "notifications").iterdir()
+    cursor, = (tmp_path / STATE / "notifications").glob("[0-9a-f]" * 64)
     assert int(cursor.read_bytes().split()[1]) == start
     assert run("SessionEnd", raw=True) == ""
     assert int(cursor.read_bytes().split()[1]) == path.stat().st_size
@@ -246,7 +251,7 @@ def test_complete_event_before_partial_tail(session, tmp_path, text):
         assert VALUE not in first and "<REDACTED>" in first
         assert tail == record[:cut]
         assert not run(**sweep)
-        cursor, = (tmp_path / STATE / "notifications").iterdir()
+        cursor, = (tmp_path / STATE / "notifications").glob("[0-9a-f]" * 64)
         assert int(cursor.read_bytes().split()[1]) == len(record)
         writer.write(record[cut:])
         writer.flush()
@@ -306,7 +311,7 @@ def test_rotation_and_unavailable_cursor(session, tmp_path):
     path.rename(tmp_path / "old")
     path.write_text(lines(notification(TEXT + " " * 300)))
     assert "systemMessage" in run() and VALUE not in path.read_text()
-    cursor, = (tmp_path / STATE / "notifications").iterdir()
+    cursor, = (tmp_path / STATE / "notifications").glob("[0-9a-f]" * 64)
     target = tmp_path / "unrelated"
     target.write_text("untouched")
     cursor.unlink()
@@ -341,3 +346,537 @@ def test_deferred_read_only_for_this_sessions_task_output(session, tmp_path, nam
         assert VALUE not in path.read_text() and path.read_text().count("<REDACTED>") == 2
     else:
         assert not result and not run() and path.read_text() == original
+
+
+def shorten_wait(tmp_path, seconds=1):
+    # Keep CI fast; test_wait_fits_the_registered_timeout checks the real value.
+    hook = tmp_path / "hooks" / SCRIPT
+    hook.write_text(hook.read_text().replace("\nWAIT = 30 ", f"\nWAIT = {seconds} ", 1))
+    assert f"WAIT = {seconds} " in hook.read_text()
+
+
+def test_wait_fits_the_registered_timeout():
+    groups = json.loads((HOOKS / "hooks.json").read_text())["hooks"]
+    limits = {hook["timeout"] for event in ("Stop", "SessionEnd") for block in groups[event]
+              for hook in block["hooks"] if SCRIPT in hook["command"]}
+    source = (HOOKS / SCRIPT).read_text()
+    assert "\nWAIT = 30 " in source and limits == {40}  # 10 s for start-up and the reply
+
+
+def hook_env(tmp_path):
+    return {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": "claude"}
+
+
+def start_hook(tmp_path, path, event="Stop"):
+    payload = dict(session_id="session", transcript_path=str(path), hook_event_name=event)
+    hook = subprocess.Popen([sys.executable, tmp_path / "hooks" / SCRIPT], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=hook_env(tmp_path),
+                            start_new_session=True)
+    hook.stdin.write(json.dumps(payload).encode())
+    hook.stdin.close()
+    return hook
+
+
+def wait_clean(path, *values, limit=60):
+    deadline = time.monotonic() + limit
+    while any(value.encode() in path.read_bytes() for value in values):
+        assert time.monotonic() < deadline, "background sweep did not finish"
+        time.sleep(0.2)
+
+
+def echo(text):
+    return {"type": "assistant", "message": {"role": "assistant", "content": text}}
+
+
+@pytest.mark.parametrize("sweeping", [True, False])
+def test_interrupted_rewrite_keeps_the_trigger_for_the_next_sweep(session, monkeypatch, sweeping):
+    # An interrupted rewrite must not remove the row that leads the next sweep to the
+    # other copies (#593). The negative control writes rows in file order.
+    path, run = session
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import credential_value_scrub
+    monkeypatch.setattr(credential_value_scrub, "NOTIFICATION_SWEEP", str(path) if sweeping else None)
+    clean = json.dumps(echo("x" * 1000)) + "\n"
+    path.write_text(lines(notification(TEXT)) + clean * 3000 + lines([echo(TEXT)]))
+    size = path.stat().st_size
+    calls = []
+
+    def killed_after_first_chunk(data, count):
+        calls.append(count)
+        if len(calls) > 1:
+            raise OSError("simulated kill")
+        return data.replace(VALUE.encode(), b"<REDACTED>").split(b"\n")
+
+    with pytest.raises(OSError, match="simulated kill"):
+        credential_value_scrub.rewrite(path, killed_after_first_chunk, killed_after_first_chunk, "skip")
+    assert path.read_text().count(VALUE) == (4 if sweeping else 1)
+    run()
+    assert path.read_text().count(VALUE) == (0 if sweeping else 1)
+    assert path.stat().st_size == size and all(map(json.loads, path.read_text().splitlines()))
+
+
+def redact(data, count):
+    return data.replace(VALUE.encode(), b"<REDACTED>").split(b"\n")
+
+
+def import_value_scrub(monkeypatch, path):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import credential_value_scrub
+    monkeypatch.setattr(credential_value_scrub, "NOTIFICATION_SWEEP", str(path))
+    return credential_value_scrub
+
+
+@pytest.mark.parametrize("kill_after", range(6))
+def test_every_kill_point_leaves_a_trigger_for_the_rest(session, monkeypatch, kill_after):
+    # Rows that only quote a notification are not triggers and go in the first pass.
+    path, run = session
+    scrub = import_value_scrub(monkeypatch, path)
+    quoted = echo(next(notification(TEXT))["content"])
+    path.write_text(lines(notification(TEXT)) + lines([quoted, echo("x"), echo(TEXT)]))
+    real, writes = os.pwrite, []
+
+    def pwrite(fd, data, offset):
+        if len(writes) == kill_after:
+            raise OSError("simulated kill")
+        writes.append(offset)
+        return real(fd, data, offset)
+
+    monkeypatch.setattr(scrub.os, "pwrite", pwrite)
+    try:
+        scrub.rewrite(path, redact, redact, "skip")
+    except OSError:
+        pass
+    monkeypatch.setattr(scrub.os, "pwrite", real)
+    assert len(writes) == min(kill_after, 5)
+    run("SessionEnd")
+    assert VALUE not in path.read_text() and path.read_text().count("<REDACTED>") == 5
+
+
+def test_a_row_appended_while_triggers_are_written_is_scanned(session, monkeypatch):
+    path, _ = session
+    scrub = import_value_scrub(monkeypatch, path)
+    path.write_text(lines([echo(TEXT)]) + lines(notification(TEXT)))
+    real, appended = os.pwrite, []
+
+    def pwrite(fd, data, offset):
+        if b"task-notification" in data and not appended:
+            with path.open("a") as writer:
+                writer.write(lines([echo(TEXT)]))  # lands after the last scan of the tail
+            appended.append(offset)
+        return real(fd, data, offset)
+
+    monkeypatch.setattr(scrub.os, "pwrite", pwrite)
+    assert scrub.rewrite(path, redact, redact, "skip") == 5
+    assert VALUE not in path.read_text() and all(map(json.loads, path.read_text().splitlines()))
+
+
+def test_a_sweep_that_dies_is_reported_and_redone(session, tmp_path):
+    path, run = session
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    detector.rename(str(detector) + ".real")
+    detector.write_text('kill -9 $PPID\n')  # the sweep dies before it saves the cursor
+    path.write_text(lines(notification(TEXT)))
+    assert run()["systemMessage"] == "Task output credential scan failed. Check the transcript."
+    assert VALUE in path.read_text()
+    Path(str(detector) + ".real").rename(detector)
+    assert "systemMessage" in run() and VALUE not in path.read_text()
+
+
+def test_a_late_sweep_that_dies_is_reported(session, tmp_path):
+    path, run = session
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    detector.rename(str(detector) + ".real")
+    detector.write_text('echo $PPID > "$HOME/sweep.pid"\nexec bash "$0.real"\n')
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)  # the manifest writer then waits for the lock
+    shorten_wait(tmp_path)
+    path.write_text(lines(notification(TEXT + "\n" + known)))
+    with path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        hook = start_hook(tmp_path, path)
+        assert hook.wait(40) == 0 and "background" in json.loads(hook.stdout.read())["systemMessage"]
+        os.kill(int((tmp_path / "sweep.pid").read_text()), 9)
+    hook.stdout.close(), hook.stderr.close()
+    assert VALUE in path.read_text()
+    message = run()["systemMessage"]
+    assert "stopped early" in message and VALUE not in path.read_text() and known not in path.read_text()
+
+
+@pytest.mark.parametrize("stop, marker", [("killed after the last trigger", "kept"),
+                                          ("killed after the last trigger", "lost"),
+                                          ("append before the final check", "kept")])
+def test_an_append_during_the_trigger_write_is_never_left_unchecked(session, tmp_path, monkeypatch,
+                                                                    stop, marker):
+    # A row appended while triggers are written is scanned before the next trigger
+    # goes, so even a lost marker leaves nothing behind. A row appended after the
+    # last trigger fails the final check; the marker leads the next sweep to it.
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    scrub = import_value_scrub(monkeypatch, path)
+    monkeypatch.setenv("HOME", str(tmp_path))  # where the tail marker goes
+
+    def both(data, count):
+        return data.replace(VALUE.encode(), b"<REDACTED>").replace(known.encode(), b"<REDACTED>").split(b"\n")
+    copy = TEXT + "\n" + known
+    path.write_text(lines(notification(copy)) + lines([echo(copy)]))
+    real_write, real_lstat, triggers = os.pwrite, os.lstat, []
+
+    def append():
+        with path.open("a") as writer:
+            writer.write(lines([echo(copy)]))
+
+    def pwrite(fd, data, offset):
+        if b"task-notification" in data:
+            if not triggers and stop.startswith("killed"):
+                append()
+            triggers.append(offset)
+        elif len(triggers) == 3 and stop.startswith("killed"):
+            raise OSError("simulated kill")  # the first write after the last trigger
+        return real_write(fd, data, offset)
+
+    def lstat(name):
+        if len(triggers) == 3:
+            if stop.startswith("killed"):
+                raise OSError("simulated kill")  # right after the last trigger
+            append()
+        return real_lstat(name)
+
+    monkeypatch.setattr(scrub.os, "pwrite", pwrite)
+    monkeypatch.setattr(scrub.os, "lstat", lstat)
+    with pytest.raises(OSError):
+        scrub.rewrite(path, both, both, "skip")
+    monkeypatch.setattr(scrub.os, "pwrite", real_write)
+    monkeypatch.setattr(scrub.os, "lstat", real_lstat)
+    data = path.read_text()
+    left = 0 if stop.startswith("killed") else 1
+    assert data.count(VALUE) == data.count(known) == left and data.count("<REDACTED>") == 8 + 2 * (1 - left)
+    markers = list((tmp_path / STATE / "notifications").glob("*.tail"))
+    assert len(markers) == 1
+    if marker == "lost":
+        markers[0].unlink()
+    run("SessionEnd")
+    data = path.read_text()
+    assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
+
+
+@pytest.mark.parametrize("boundary", range(16))
+def test_an_append_at_any_step_of_the_rewrite_is_found_later(session, tmp_path, monkeypatch, boundary):
+    # Append a copy before the n-th write, sync, rename or final check of the rewrite
+    # (or after it returns, for n past the last step). Later sweeps must find it.
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    scrub = import_value_scrub(monkeypatch, path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    copy = TEXT + "\n" + known
+    path.write_text(lines(notification(copy)) + lines([echo(copy)]))
+    steps = []
+
+    def step(real):
+        def call(*args):
+            steps.append(real.__name__)
+            if len(steps) == boundary + 1:
+                with path.open("a") as writer:
+                    writer.write(lines([echo(copy)]))
+            return real(*args)
+        return call
+
+    for name in ("pwrite", "lstat", "fsync", "replace"):
+        monkeypatch.setattr(scrub.os, name, step(getattr(os, name)))
+
+    def both(data, count):
+        return data.replace(VALUE.encode(), b"<REDACTED>").replace(known.encode(), b"<REDACTED>").split(b"\n")
+    try:
+        scrub.rewrite(path, both, both, "skip")
+    except OSError:
+        pass  # the final check saw the append
+    monkeypatch.undo()
+    if len(steps) <= boundary:
+        with path.open("a") as writer:
+            writer.write(lines([echo(copy)]))  # after the rewrite returned
+    run("SessionEnd"), run(), run()
+    data = path.read_text()
+    assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
+
+
+def mixed_copies(tmp_path):
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    return known, TEXT + "\n" + known
+
+
+def settle(path, run, *values):
+    # A sweep may redact, the next confirms and moves the marker; one more checks.
+    for _ in range(3):
+        time.sleep(0.5)
+        run()
+    data = path.read_text()
+    assert not any(value in data for value in values) and all(map(json.loads, data.splitlines()))
+    return data
+
+
+def test_appends_while_the_sweep_waits_for_the_lock(session, tmp_path):
+    path, run = session
+    known, copy = mixed_copies(tmp_path)
+    shorten_wait(tmp_path)
+    path.write_text(lines(notification(copy)) + lines([echo(copy)]))
+    with path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        hook = start_hook(tmp_path, path)
+        for _ in range(5):
+            with path.open("a") as writer:
+                writer.write(lines([echo(copy)]))
+            time.sleep(0.3)
+        assert hook.wait(10) == 0
+    hook.stdout.close(), hook.stderr.close()
+    wait_clean(path, VALUE, known)
+    assert settle(path, run, VALUE, known).count("<REDACTED>") == 2 * 6 + 3 * 2
+
+
+def test_a_second_process_appends_during_the_whole_sweep(session, tmp_path):
+    path, run = session
+    known, copy = mixed_copies(tmp_path)
+    clean = lines([echo("x" * 1000)])
+    path.write_text(lines(notification(copy)) + clean * 2000 + lines([echo(copy)]))
+    appender = subprocess.Popen([sys.executable, "-c", (
+        "import sys, time\n"
+        "row = sys.argv[2].encode()\n"
+        "with open(sys.argv[1], 'ab', buffering=0) as out:\n"
+        "    for _ in range(400):\n"
+        "        out.write(row)\n"
+        "        time.sleep(0.01)\n"), str(path), lines([echo(copy)])])
+    try:
+        run(), run("SessionEnd")
+    finally:
+        assert appender.wait(30) == 0
+    data = settle(path, run, VALUE, known)
+    assert data.count("<REDACTED>") == 2 * 401 + 3 * 2
+
+
+def test_a_later_rewrite_never_moves_the_marker_forward(session, tmp_path, monkeypatch):
+    # Rows after the marker may hold a value whose trigger is gone. A rewrite for
+    # another value must not skip them; only a sweep that read them may.
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    path.write_text(lines([echo("x"), echo(TEXT)]) + lines(notification(known)))
+    marker = dead_marker(tmp_path, path, len(lines([echo("x")])))
+    scrub = import_value_scrub(monkeypatch, path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def known_only(data, count):
+        return data.replace(known.encode(), b"<REDACTED>").split(b"\n")
+    scrub.rewrite(path, known_only, known_only, "skip")
+    monkeypatch.undo()
+    assert checked_to(tmp_path, path) == len(lines([echo("x")]))
+    run(), run()
+    assert VALUE not in path.read_text() and known not in path.read_text() and marker.exists()
+
+
+def test_a_failed_recheck_keeps_the_marker(session, tmp_path):
+    path, run = session
+    path.write_text(lines([echo("x"), echo(TEXT)]))
+    dead_marker(tmp_path, path, len(lines([echo("x")])))
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    moved = detector.rename(detector.with_suffix(".disabled"))
+    assert "failed" in run()["systemMessage"].lower()
+    assert checked_to(tmp_path, path) == len(lines([echo("x")]))
+    moved.rename(detector)
+    run(), run()
+    assert VALUE not in path.read_text() and checked_to(tmp_path, path) == path.stat().st_size
+
+
+def tail_marker(tmp_path, path):
+    return tmp_path / STATE / "notifications" / (hashlib.sha256(os.fsencode(str(path))).hexdigest() + ".tail")
+
+
+def dead_marker(tmp_path, path, offset):
+    # A tail marker left by an earlier sweep (see tail_marker in credential_value_scrub).
+    marker = tail_marker(tmp_path, path)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    info = path.stat()
+    marker.write_text(f"{offset} {info.st_size} {info.st_ino}")
+    return marker
+
+
+def checked_to(tmp_path, path):
+    offset, size, inode = map(int, tail_marker(tmp_path, path).read_text().split())
+    assert inode == path.stat().st_ino and offset <= size <= path.stat().st_size
+    return offset
+
+
+def test_tail_recheck_keeps_partial_rows_and_reads_malformed_ones(session, tmp_path):
+    path, run = session
+    clean = lines([echo("x")])
+    malformed = '{"type": "assistant", "text": "' + TEXT + '"\n'
+    partial = lines([echo(TEXT)])
+    cut = partial.index(VALUE) + 4
+    path.write_text(clean + malformed + partial[:cut])
+    marker = dead_marker(tmp_path, path, len(clean) + 3)  # inside the malformed row
+    run(), run()  # redact, then confirm without a retry
+    assert VALUE not in path.read_text()[:len(clean) + len(malformed)]
+    assert marker.read_text().split()[0] == str(len(clean) + len(malformed))  # the partial row is pending
+    with path.open("a") as writer:
+        writer.write(partial[cut:])
+    run(), run()
+    assert VALUE not in path.read_text() and checked_to(tmp_path, path) == path.stat().st_size
+
+
+def test_tail_recheck_finds_the_start_of_a_long_row(session, tmp_path):
+    path, run = session
+    long_row = lines([echo(TEXT + " " + "y" * (3 << 19))])  # longer than one 1 MiB read
+    path.write_text(lines([echo("x")]) + long_row)
+    marker = dead_marker(tmp_path, path, path.stat().st_size - 10)
+    run()
+    wait_clean(path, VALUE)  # a slow scan finishes in the background
+    run()
+    assert checked_to(tmp_path, path) == path.stat().st_size
+    assert all(map(json.loads, path.read_text().splitlines()))
+
+
+@pytest.mark.parametrize("state", ["empty", "text", "unreadable", "offset only",
+                                   "offset past its size", "other transcript"])
+def test_a_marker_that_cannot_be_read_means_a_full_recheck(session, tmp_path, state):
+    path, run = session
+    path.write_text(lines([echo(TEXT), echo("x")]))
+    marker = dead_marker(tmp_path, path, path.stat().st_size)
+    if state == "unreadable":
+        marker.unlink()
+        marker.mkdir()
+    else:
+        size, inode = path.stat().st_size, path.stat().st_ino
+        marker.write_text({"empty": "", "text": "x", "offset only": str(size),  # an EOF that looks right
+                           "offset past its size": f"{size} {size - 1} {inode}",
+                           "other transcript": f"0 0 {inode + 1}"}.get(state, ""))
+    assert "unreadable" in run()["systemMessage"]
+    assert VALUE not in path.read_text()
+
+
+@pytest.mark.parametrize("newline", [False, True])
+def test_a_row_still_being_written_is_rechecked_after_the_rewrite(session, tmp_path, newline):
+    # #670: the rewrite leaves a partial last row alone and must mark it for later.
+    path, run = session
+    row = lines([echo(TEXT)])
+    cut = row.index(VALUE) + 4
+    path.write_text(lines(notification(TEXT)) + row[:cut])
+    assert "systemMessage" in run()
+    assert path.read_text().endswith("\n" + row[:cut]) and VALUE not in path.read_text()
+    assert list((tmp_path / STATE / "notifications").glob("*.tail"))  # the partial row is pending
+    with path.open("a") as writer:
+        writer.write(row[cut:] if newline else row[cut:-1])
+    run(), run()
+    assert VALUE not in path.read_text() and all(map(json.loads, path.read_text().splitlines()))
+    if newline:
+        assert checked_to(tmp_path, path) == path.stat().st_size
+
+
+def test_an_unwritable_marker_keeps_the_triggers_until_state_recovers(session, tmp_path):
+    path, run = session
+    state = tmp_path / STATE / "notifications"
+    state.mkdir(parents=True)
+    path.write_text(lines(notification(TEXT)))
+    state.chmod(0o500)
+    try:
+        assert "failed" in run()["systemMessage"].lower()
+        assert path.read_text().count(VALUE) == 3  # every trigger kept
+    finally:
+        state.chmod(0o700)
+    with path.open("a") as writer:
+        writer.write(lines([echo(TEXT)]))
+    run(), run()
+    assert VALUE not in path.read_text()
+
+
+def test_a_sweep_waiting_for_the_cursor_keeps_its_own_record(session, tmp_path):
+    path, run = session
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    detector.rename(str(detector) + ".real")
+    detector.write_text('kill -9 $PPID\n')  # dies after it read the late records
+    shorten_wait(tmp_path)
+    path.write_text(lines(notification(TEXT)))
+    state = tmp_path / STATE / "notifications"
+    state.mkdir(parents=True)
+    cursor = state / hashlib.sha256(os.fsencode(str(path))).hexdigest()
+    with cursor.open("wb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        hook = start_hook(tmp_path, path)
+        assert hook.wait(10) == 0 and "background" in json.loads(hook.stdout.read())["systemMessage"]
+    hook.stdout.close(), hook.stderr.close()
+    deadline = time.monotonic() + 10
+    while list(state.glob("*.taken")) or not (state / (cursor.name + ".late")).exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    time.sleep(1)  # the sweep reads the records, then dies in its detector
+    Path(str(detector) + ".real").rename(detector)
+    message = run()["systemMessage"]
+    assert "stopped early" in message and VALUE not in path.read_text()
+
+
+def test_detached_sweep_survives_a_killed_hook(session, tmp_path):
+    path, _ = session
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    detector.rename(str(detector) + ".real")
+    detector.write_text('sleep 2\nexec bash "$0.real"\n')  # slower than the kill below
+    path.write_text(lines(notification(TEXT)) + lines([echo(TEXT)]))
+    inode = path.stat().st_ino
+    hook = start_hook(tmp_path, path)
+    time.sleep(0.5)
+    os.killpg(hook.pid, 9)  # the CLI kills a hook at its timeout or exit
+    assert hook.wait(5) == -9 and VALUE in path.read_text()
+    wait_clean(path, VALUE)
+    assert path.read_text().count("<REDACTED>") == 4 and path.stat().st_ino == inode
+
+
+def test_both_hooks_return_within_budget_while_the_transcript_is_locked(session, tmp_path):
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    path.write_text(lines([echo(TEXT + " " + known)]) + lines(notification(TEXT + "\n" + known)))
+    shorten_wait(tmp_path)
+    with path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)  # e.g. a slow writer from an earlier pass
+        started = time.monotonic()
+        hooks = [start_hook(tmp_path, path, event) for event in ("Stop", "SessionEnd")]
+        replies = [(hook.wait(40), hook.stdout.read(), hook.stderr.read()) for hook in hooks]
+        elapsed = time.monotonic() - started
+        assert VALUE in path.read_text() and known in path.read_text()
+    assert elapsed < 10, elapsed  # WAIT plus start-up
+    for code, out, err in replies:
+        assert code == 0 and not err and "background" in json.loads(out)["systemMessage"]
+    wait_clean(path, VALUE, known)
+    assert all(map(json.loads, path.read_text().splitlines()))
+    for hook in hooks:
+        hook.stdout.close(), hook.stderr.close()
+    time.sleep(1)  # let the second sweep record its result
+    late = run()["systemMessage"]
+    assert "background" not in late and known not in late and VALUE not in late
+    assert not run()  # reported once
+
+
+@pytest.mark.skipif(not os.environ.get("HARNESS_LARGE_SCRUB_TEST"),
+                    reason="writes a 97 MiB transcript; set HARNESS_LARGE_SCRUB_TEST=1")
+def test_large_mixed_transcript_within_budget(session, tmp_path):
+    path, _ = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    mixed = TEXT + "\n" + known
+    clean = (json.dumps(echo("x" * 1000)) + "\n").encode()
+    with path.open("wb") as out:
+        out.write(lines([echo(mixed)]).encode())
+        for half in range(2):
+            out.write(clean * (97 * 2**20 // len(clean) // 2))
+            out.write(lines([echo(mixed)] if half == 0 else notification(mixed)).encode())
+    before = path.stat()
+    started = time.monotonic()
+    hook = start_hook(tmp_path, path)
+    code = hook.wait(40)
+    elapsed = time.monotonic() - started
+    print(f"hook returned in {elapsed:.3f} s for {before.st_size} B")
+    assert elapsed < 40 and code == 0 and not hook.stderr.read()
+    wait_clean(path, VALUE, known, limit=600)
+    after = path.stat()
+    assert (after.st_ino, after.st_size) == (before.st_ino, before.st_size)
+    rows = path.read_bytes().splitlines()
+    assert sum(row.count(b"<REDACTED>") for row in rows) == 10
+    assert all(map(json.loads, rows))

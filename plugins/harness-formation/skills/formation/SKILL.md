@@ -130,12 +130,13 @@ directory when its case applies:
   window-rename from the parent — the ember-tanuki incident); pass `--split` for
   the old split-pane behavior. Claude and Kimi receive a pasted bootstrap.
   Grok receives a positional prompt. agy uses `-i`.
-- **Local Codex starts with a hook check** (#528). The parent queues the
+- **Local and remote Codex workers start with a hook check** (#528, #611). The parent queues the
   bootstrap only after a guard denial and a successful nonce echo in that
   thread. Failure exits nonzero and leaves the pane open. On a
   `class=codex-hooks` alert, review the worker's `/hooks` and approve only
   expected changes. From the original parent run `formation gate <worker_id>`
-  to retry a held briefing. See [recovery](recovery.md#codex-hook-check-528).
+  to retry a held briefing. See [recovery](recovery.md#codex-hook-check-528)
+  and [remote setup](remote.md#prepare-host-2).
 - Registers the worker in `~/.formation/formation/registry.jsonl`.
 - `--exclusive-input` is an explicit promise that no human or other sender
   will type into this worker's prompt concurrently. It records

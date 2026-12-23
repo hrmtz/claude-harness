@@ -690,7 +690,7 @@ Parent (lead) commands:
                                           With no allowlist, lean launch starts without ambient MCP servers.
                                           Include the memory server for briefings that require Memory MCP.
                                           Unset FORMATION_CLAUDE_LEAN to return to standard launch.
-  formation gate <worker_id>              Retry a held local Codex worker after /hooks review.
+  formation gate <worker_id>              Retry a held local or remote Codex worker after /hooks review.
                                           The original parent queues a fresh check and releases
                                           the briefing to the same thread only on success.
   formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] <briefing.md> <id>
@@ -1070,6 +1070,12 @@ remote_host_call() {
   if (( lock_wait > 20 )); then lock_wait=20; fi
   if [[ "$verb" == launch ]]; then budget=$((budget + 15)); fi
   if [[ "$verb" == seed ]]; then budget=$((budget + 60)); fi
+  # Allow the paired turn and, on retry, thread discovery and a queue preflight.
+  if [[ "$verb" == gate ]]; then
+    budget=$((budget + 60))
+    if [[ "$7" != "$3" ]]; then budget=$((budget + 60 + 110)); fi
+  fi
+  if [[ "$verb" == deliver ]]; then budget=$((budget + 110)); fi
   deadline=(timeout -k 2 "$budget")
   if [[ "$OSTYPE" == darwin* ]]; then deadline=(h_timeout "$budget"); fi
   for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
@@ -1089,7 +1095,16 @@ remote_host_call() {
   } 3>&1)" || rc=$?
   while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ "$verb" == open && "$line" == *"$token"* ]]; then continue; fi
-    if [[ "$line" =~ $receipt ]]; then reply="${BASH_REMATCH[1]}"; fi
+    if [[ "$line" =~ $receipt ]]; then
+      if [[ "$verb" == gate || "$verb" == deliver ]]; then
+        [[ "${BASH_REMATCH[1]}" == *"verb=$verb "* ]] || continue
+        if [[ -n "$reply" || "${line%"${BASH_REMATCH[1]}"}" == *"verb=$verb "* ]]; then
+          remote_reply=''
+          return 0
+        fi
+      fi
+      reply="${BASH_REMATCH[1]}"
+    fi
   done < <(printf '%s\n' "$output")
   remote_reply=''
   if [[ "$rc" == 0 && ( "$reply" == "ok verb=$verb" || "$reply" == "ok verb=$verb "* ) ]] ||
@@ -1150,6 +1165,9 @@ cmd_remote_close() {
   )" || return $?
   IFS='|' read -r host sid origin <<<"$result"
   if [[ "$origin" == spawn ]]; then
+    if [[ "$sid" =~ ^[a-f0-9-]{36}$ ]]; then
+      rm -f -- "$FORMATION_DIR/remote-codex-$sid" "$FORMATION_DIR/remote-codex-$sid.sending"
+    fi
     if ! remote_load_host "$host" || ! remote_cleanup "$1" "$sid"; then
       printf 'host_cleanup=pending spawn=%s\n' "$sid" >&2
     fi
@@ -1212,15 +1230,18 @@ remote_settle_spawn() (
   esac
 )
 
-remote_launch() {
-  local seed command
-  local -a args launch_args
+remote_bootstrap() {
   seed="Formation bootstrap. Your Formation identity is '$id' (routing id and self-reference; introduce yourself as '$id'). Parent routing id is '$parent_id'.
 Host label: $host
 Briefing copy on host 2: $copy
 Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt before starting work. Read mail with '$remote_client inbox' after each report and while waiting. In Monitor use only '$remote_client inbox --follow' for metadata. Pull bodies outside Monitor with inbox. Re-read from a sequence with '$remote_client inbox --from <seq>' without moving the cursor. Message a peer on this host with '$remote_client msg <id> \"<text>\"'. Ask your parent with '$remote_client ask \"<question>\"' and wait for ACK or RESOLVE in your inbox. Finish with '$remote_client done \"<summary>\"'. For sends, Exit 4 means the row is durable. Exit 75 means outcome unknown. In either case do not resend. Retrying inbox is safe. Subagents return results only to you and skip Formation commands. Keep credentials out of messages."
+}
+
+remote_launch() {
+  local seed command
+  local -a args launch_args
   if [[ "$cli" == codex ]]; then
-    read -r -a args <<<"codex $(codex_isolation_flags) --dangerously-bypass-approvals-and-sandbox"
+    read -r -a args <<<"python3 -IB ${remote_helper%/*}/../lib/remote_codex_gate.py launch $sid $(codex_isolation_flags) --dangerously-bypass-approvals-and-sandbox"
     [[ -z "$model" ]] || args+=(-m "$model")
     [[ -z "$effort" ]] || args+=(-c "model_reasoning_effort=$effort")
   elif [[ "$cli" != claude ]]; then
@@ -1232,8 +1253,11 @@ Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt be
     [[ "$(resolve_bypass_default "$cli" "$bypass")" == 0 ]] || args+=(--permission-mode bypassPermissions)
     [[ -z "$model" ]] || args+=(--model "$model")
   fi
-  # Kimi has no prompt argument. The seed verb pastes it once the TUI is ready.
-  [[ "$cli" == kimi ]] || args+=("$seed")
+  if [[ "$cli" != codex ]]; then
+    remote_bootstrap
+    # Kimi has no prompt argument. The seed verb pastes it once the TUI is ready.
+    [[ "$cli" == kimi ]] || args+=("$seed")
+  fi
   printf -v command '%q ' "${args[@]}"
   # run.sh stays the foreground CLI's parent. The background client watches its exit marker.
   printf -v command '%q heartbeat-loop %q %q </dev/null >/dev/null 2>&1 & %s' \
@@ -1255,10 +1279,15 @@ remote_unknown() {
   fi
 }
 
+remote_read_briefing() {
+  [[ -f "$briefing" && -r "$briefing" && ! -L "$briefing" ]] &&
+    ! IFS= read -r -d '' -n 262145 content <"$briefing" && [[ -n "$content" ]]
+}
+
 spawn_remote() {
   set +x +a
   local heartbeat_interval="${FORMATION_REMOTE_HEARTBEAT_INTERVAL_S:-30}"
-  local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0 registered=0
+  local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0 registered=0 briefing_digest
   local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply
   declare +x token content
   if [[ -n "$account" && ! "$account" =~ ^[a-z0-9-]{1,32}$ ]]; then
@@ -1270,8 +1299,7 @@ spawn_remote() {
     echo 'formation: FORMATION_REMOTE_HEARTBEAT_INTERVAL_S must be 1..99999 seconds' >&2
     return 2
   fi
-  if ! briefing="$(h_realpath "$1")" || [[ ! -f "$briefing" || ! -r "$briefing" ]] ||
-     IFS= read -r -d '' -n 262145 content <"$briefing" || [[ -z "$content" ]]; then
+  if ! briefing="$(h_realpath "$1")" || ! remote_read_briefing; then
     echo 'formation: expected a readable briefing of 1..262144 bytes without NUL' >&2
     return 2
   fi
@@ -1296,6 +1324,10 @@ spawn_remote() {
     return 2
   fi
   remote_mint || return 2
+  if [[ "$cli" == codex ]]; then
+    briefing_digest="$(printf '%s' "$content" | h_sha256 -)" || return 2
+    content=''
+  fi
   trap 'trap "" INT TERM; unset token; remote_unknown; exit 75' INT TERM
   remote_host_call open ${account:+"$account"} < <(printf 'FORMATION-PANE 1\nid=%s\nparent=%s\nhost=%s\ncli=%s\nback=%s\ningest=%s\nclient=%s\ntmux=%s\ncwd=%s\nspawn=%s\ntoken=%s\nblen=%s\n\n%s' \
     "$id" "$parent_id" "$host" "$cli" "$remote_back" "$remote_ingest" "$remote_client" \
@@ -1308,8 +1340,13 @@ spawn_remote() {
     lock_remaining="$(remote_register_spawn)" || rc=$?
     if [[ "$rc" == 0 ]]; then
       registered=1
-      remote_launch
-      remote_settle_spawn || rc=$?
+      if [[ "$cli" == codex ]]; then
+        # A held gate keeps the registration and pane, including on transport loss.
+        remote_codex_gate spawn || { rc=$?; trap - INT TERM; return "$rc"; }
+      else
+        remote_launch
+        remote_settle_spawn || rc=$?
+      fi
     fi
   elif [[ "$remote_reply" == 'refused=2 verb=open '* ]]; then
     echo "$remote_reply" >&2
