@@ -7,9 +7,9 @@ No installer, hook registration or live configuration uses it.
 
 ## Run on yoichi
 
-Run from a clean PR worktree separate from the live checkout. The Colima
-image tag and label use the SHA-256 of `harness/Dockerfile`. The build
-directory must be visible to Colima.
+Start in a clean PR checkout with both commits available locally. Copy its
+objects into a new 0700 directory visible to Colima. The Colima image tag
+and label use the SHA-256 of `harness/Dockerfile`.
 Use a new output directory outside the checkout. The synthetic fixture has
 Git blob ID `739a2881b03a06d96c5602d04ade5ecf9111962c` in hippocampus-mcp
 at `d145635`. The generator checks both the blob and SHA-256 before AST
@@ -20,7 +20,14 @@ set -eu
 umask 077
 p=prototypes/hook_runner
 dev=${DEV_HEAD:?supply the frozen dev commit}
-build=$(mktemp -d "$PWD/.stage7-build.XXXXXXXX")/build
+head=$(git rev-parse HEAD)
+root=$(mktemp -d "$HOME/.stage7-run.XXXXXXXX")
+git clone --bare --no-hardlinks --dissociate --no-tags "$PWD" "$root/repo.git"
+test ! -e "$root/repo.git/objects/info/alternates"
+git -C "$root/repo.git" worktree add --detach "$root/runner" "$head"
+cd "$root/runner"
+test "$(git rev-parse --path-format=absolute --git-common-dir)" = "$root/repo.git"
+build=$root/build
 out=$(mktemp -d)/report
 python3 -IB "$p/harness/test_replay.py"
 bash "$p/harness/test_replay_failure.sh"
@@ -28,7 +35,7 @@ bash "$p/harness/build_image.sh"
 bash "$p/build.sh" "$build"
 python3 -IB "$p/harness/test_static_batches.py" "$build"
 python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
-  --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out"
+  --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out" --workers "${WORKERS:-1}"
 ```
 
 The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
@@ -167,12 +174,27 @@ run on fresh 0700 tmpfs paths in alternating order. The same binary's
 `explain` mode supplies rule IDs and file probes. Its result must reproduce
 the observed exit, stdout and stderr. The worker checks cleanup after
 each invocation. The host checks container exit and removal of the
-temporary detached worktree and fixture volume. The frozen checkout uses
-a private local bare clone sharing objects read-only, so its worktree
-registration stays inside scratch. Linux requires a detached PR worktree
-and keeps all scratch outside it. Colima needs a shared scratch path.
+temporary detached worktree and fixture volume. Both procedures register
+the runner and frozen worktrees in a private bare clone with independent
+objects. Live HEAD, refs and worktrees can move after the copy, including
+during a pull or GC. Linux keeps scratch outside the detached runner.
+Colima needs a scratch path visible to the VM.
 
-Before counting results, the first actual call must match. Changing one
+`--workers P` defaults to 1. Each nonempty contiguous shard uses a separate
+container and tmpfs. The global sequence determines guard order, binding
+hashes and the final merge. Every shard must pass its controls and complete
+cleanly. A worker timeout or process error invalidates the run. A guard
+verdict of `timeout` is retained as an unexplained difference. The optional
+`--count-only` scan reports per-CLI counts and the number of distinct inputs
+without tool, session or turn IDs. It never reduces replay coverage.
+
+Checked results are saved in a private `<out>.scratch` directory until
+completion. TERM writes `coverage.partial.md` in the report directory and
+exits 2. Use `--resume <out>.scratch` with a new output directory and the
+same snapshot, commits, binary and image. The runner repeats the controls
+and validates each restored result against the reconstructed request.
+
+Before counting results, the first actual call in each shard must match. Changing one
 stdout byte, one stderr byte or the exit code independently must produce
 exactly its identity each time. Dropping and
 duplicating the record must each invalidate the denominator. Each returned

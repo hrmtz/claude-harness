@@ -1,9 +1,11 @@
 # Run the offline comparison on chichibu
 
 Use this single procedure for PR and merged kits. The parent runs it locally
-on Linux amd64 with Bash, Python 3.10+, Git, `nice`, `ionice` and Docker on
-`/var/run/docker.sock`. Never switch the live checkout. The installed
-`harness-hook` resolves its scripts there.
+on Linux amd64 with Bash, Python 3.10+, Git supporting `--config-env`
+and `--path-format`, `nice`, `ionice` and Docker on `/var/run/docker.sock`.
+The live checkout supplies a local copy
+and the origin URL only. After the copy, deploys can switch branches,
+pull or run GC there while the comparison runs.
 
 ## Inputs
 
@@ -19,12 +21,43 @@ Export these variables before running the block below.
 - `FIXTURE` is the absolute local path of the pinned hippocampus-mcp
   `scripts/test_scrub_fixtures.py`. The runner checks the Git blob and
   SHA-256 before mounting it read-only. Keep it outside the checkout.
+- Optional `WORKERS` sets the positive number of parallel replay containers.
+  The default is 1. Choose it at run time to leave room for live work.
+  Each nonempty contiguous shard gets its own private tmpfs and runs
+  all five controls first. Global sequence numbers determine guard order
+  and the order of the merged evidence. Replay is all-or-nothing. A failed
+  control, worker stall or process error invalidates the run with exit 2.
+  A guard verdict of `timeout` counts as an unexplained difference.
 - Optional `LOG_ROOT` selects a private local copy with the original
   home-relative paths listed below. Leave it unset for live logs.
   This changes only the log reader. Do not change `HOME`.
   For a static copy, `find "$LOG_ROOT" -type l` must print nothing.
   The block checks this locally without displaying any paths. If it
   fails, check how the copy was made. Do not follow links to other data.
+
+Set `COUNT_ONLY=1` for `--count-only`. It prints the selected count,
+found and excluded counts per CLI, and `distinct-input` across requests
+after removing tool, session and turn IDs and their derived fields.
+Codex block candidates are provisional until replay. The static parser
+can use Docker, but this mode needs no fixture and runs neither guard
+nor the synthetic gate. It does not sample or collapse inputs.
+
+To interrupt replay, send TERM to the Python replay process. Exit 2 and
+`report/coverage.partial.md` marked PARTIAL give counts only. They cannot
+pass either gate. After TERM, check for leftover containers with
+`docker --host unix:///var/run/docker.sock ps --filter label=stage7.dockerfile --format '{{.ID}}'`.
+With no other replay running, the output should be empty. Investigate
+any remaining containers before resuming.
+
+Set `RESUME` to the printed absolute checkpoint directory
+for `--resume` and rerun the same block with the same kit, frozen commit,
+image, binary and unchanged log snapshot. A new report directory is used.
+The worker count may change. The runner checks the snapshot and build
+binding again, reruns controls and validates each saved result against
+its global sequence and rebuilt input before reusing it. Missing results
+run normally. An unterminated final journal line is discarded and its
+call runs again. Other corruption or a changed snapshot fails closed.
+Use a static `LOG_ROOT` if new log entries are likely.
 
 To check a completed snapshot-based run without repeating the guards,
 also set `PROOF_REPORT` to the original report directory and
@@ -38,7 +71,11 @@ Docker nor the fixture. Unset both proof variables for a fresh replay.
 ## Disk and progress
 
 Check free space with `df -h /tmp`. Allow room for one private copy of
-the selected logs (about 19 GB on the first chichibu scan) plus scratch.
+the selected logs (about 19 GB on the first chichibu scan), a full Git
+object copy, two detached worktrees and the report. The separate 0700
+checkpoint directory holds only hashes, global sequence numbers and
+enumerated results. It is removed after a completed run. An interruption
+before replay begins may leave no checkpoint.
 A file changed during copying or a directory lost during discovery
 counts under `vanished-before-snapshot`. The snapshot is deleted after
 extraction, including on failure. The static parser uses up to 256 cells
@@ -61,11 +98,11 @@ so client-side priority settings have no effect on that step. The
 Dockerfile label and image ID are checked before replay. Source fetches
 and image preparation can use the network. The measurements run offline.
 
-Yoichi took about 30 minutes for 8,561 replays plus the gate. Larger
-runs can take longer. Within five minutes check for `snapshotting logs`
+Within five minutes check for `snapshotting logs`
 and disk activity. After `snapshot files`, check for `selected N`,
-`controls OK` and `replayed 1 / N`. Further updates appear every 500
-calls. If progress stops, check `ps -C python3 -o pid,etime,pcpu,comm`
+`controls OK` and `replayed 1 / N`. Overall and per-shard progress includes
+checked provisional candidates and resumed results. Updates appear every
+500 calls and at completion. If progress stops, check `ps -C python3 -o pid,etime,pcpu,comm`
 and `docker stats --no-stream --format '{{.ID}} {{.CPUPerc}} {{.MemUsage}}'`
 in a second terminal. The synthetic gate has no per-case output.
 
@@ -86,7 +123,15 @@ test "${build:0:1}" = /
 head=$(cat "$build/PR_HEAD")
 dev=${DEV_HEAD:?supply the frozen dev commit}
 logs=${LOG_ROOT:-$HOME}
+workers=${WORKERS:-1}
+count_only=${COUNT_ONLY:-0}
 [[ $head =~ ^[0-9a-f]{40}$ && $dev =~ ^[0-9a-f]{40}$ ]]
+[[ $workers =~ ^[1-9][0-9]*$ && $count_only =~ ^[01]$ ]]
+resume=()
+if test -n "${RESUME:-}"; then
+  [[ $RESUME == /* && -d $RESUME && ! -L $RESUME && $count_only == 0 ]]
+  resume=(--resume "$RESUME")
+fi
 if test -n "${LOG_ROOT:-}"; then
   [[ $LOG_ROOT == /* && -d $LOG_ROOT && ! -L $LOG_ROOT ]] || exit 2
   link=$(find "$LOG_ROOT" -type l -print -quit 2>/dev/null) || exit 2
@@ -96,51 +141,63 @@ if test -n "${LOG_ROOT:-}"; then
   fi
 fi
 if ls -d /tmp/.stage7-logs-* 2>/dev/null; then exit 2; fi
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 dispatcher=$(readlink -f "$(command -v harness-hook)")
 live=$(git -C "$(dirname "$dispatcher")" rev-parse --show-toplevel)
 test "$dispatcher" = "$live/plugins/harness-core/bin/harness-hook"
-before=$(git -C "$live" rev-parse HEAD)
-for oid in "$head" "$dev"; do
-  if ! git -C "$live" cat-file -e "$oid^{commit}" 2>/dev/null; then
-    git -C "$live" fetch --no-tags origin "$oid"
-  fi
-  test "$(git -C "$live" rev-parse --verify "$oid^{commit}")" = "$oid"
-done
 root=$(mktemp -d /tmp/stage7b-checkout.XXXXXXXX)
-work=$root/tree
+private=$root/repo.git
+work=$root/runner
 cleanup() {
   cd "$HOME"
-  if test -f "$work/.git"; then git -C "$live" worktree remove "$work"; fi
-  rmdir "$root"
-  test "$(git -C "$live" rev-parse HEAD)" = "$before"
+  python3 -IB -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$root"
   if ls -d /tmp/.stage7-logs-* 2>/dev/null; then exit 2; fi
 }
 trap cleanup EXIT
-git -C "$live" worktree add --detach "$work" "$head"
+upstream=$(git -C "$live" remote get-url origin)
+git clone --bare --no-hardlinks --dissociate --no-tags "$live" "$private"
+test "$(git -C "$private" rev-parse --absolute-git-dir)" = "$private"
+test "$(git -C "$private" rev-parse --is-bare-repository)" = true
+test ! -e "$private/objects/info/alternates"
+for oid in "$head" "$dev"; do
+  if ! git -C "$private" cat-file -e "$oid^{commit}" 2>/dev/null; then
+    SOURCE_URL=$upstream git -C "$private" --config-env=remote.source.url=SOURCE_URL fetch --no-tags source "$oid"
+  fi
+  test "$(git -C "$private" rev-parse --verify "$oid^{commit}")" = "$oid"
+done
+git -C "$private" worktree add --detach "$work" "$head"
 cd "$work"
+test "$(git rev-parse --path-format=absolute --git-common-dir)" = "$private"
 test "$(git rev-parse HEAD)" = "$head"
 test "$(git rev-parse --abbrev-ref HEAD)" = HEAD
 test "$(readlink -f plugins/harness-core/bin/harness-hook)" != "$dispatcher"
 p=prototypes/hook_runner
 cmp -s "$build/REPLAY_CHICHIBU.md" "$p/REPLAY_CHICHIBU.md"
 if test -n "${PROOF_REPORT:-}"; then
+  [[ -z ${RESUME:-} && $count_only == 0 ]]
   nice -n 19 ionice -c3 python3 -IB -u "$p/harness/prove_candidates.py" \
     "$PROOF_REPORT" --sha256 "${REPORT_SHA256:?}" --log-root "$logs"
   exit 0
 fi
 test -z "${REPORT_SHA256:-}"
+printf 'Runner %s\nFrozen dev %s\n' "$head" "$dev"
+bash "$p/harness/build_image.sh"
+if test "$count_only" = 1; then
+  nice -n 19 ionice -c3 python3 -IB -u "$p/harness/replay.py" --count-only --log-root "$logs"
+  exit 0
+fi
 fixture=${FIXTURE:?}
 test "${fixture:0:1}" = /
 test -f "$fixture"
 test ! -L "$fixture"
-printf 'Runner %s\nFrozen dev %s\n' "$head" "$dev"
-bash "$p/harness/build_image.sh"
 base=$(mktemp -d /tmp/stage7b-report.XXXXXXXX)
 out=$base/report
 printf 'Private report directory %s\n' "$base"
+printf 'Checkpoint directory %s\n' "${RESUME:-$out.scratch}"
 rc=0
 nice -n 19 ionice -c3 python3 -IB -u "$p/harness/replay.py" \
   --dev "$dev" --build "$build" --fixture "$fixture" --out "$out" --log-root "$logs" \
+  --workers "$workers" "${resume[@]}" \
   | tee "$base/progress" || rc=$?
 test "$rc" -le 1 || exit 2
 digest=$(awk '/^verified SHA256SUMS / {n++; digest=$3}
@@ -153,6 +210,12 @@ exit "$rc"
 ```
 
 ## Evidence
+
+Only the private clone receives fetches or worktree registrations. The
+procedure verifies its exact Git directory, absence of object alternates
+and the runner's common Git directory. The replay tool checks the same
+private copy before registering the frozen tree. These checks allow
+concurrent deploys to move live HEAD, refs and worktrees independently.
 
 The reader walks these paths recursively under the selected log root.
 

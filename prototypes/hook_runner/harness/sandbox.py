@@ -57,10 +57,8 @@ def bind(src, dst):
     return ["--mount", f"type=bind,src={src},dst={dst},readonly"]
 
 
-class Sandbox:
-    def __init__(self, frozen, build, dev, scratch):
-        self.frozen = frozen
-        self.build = build
+class StaticParser:
+    def __init__(self, scratch):
         self.env = {"PATH": os.environ["PATH"], "HOME": str(scratch), "TMPDIR": str(scratch)}
         mac = sys.platform == "darwin"
         require(mac or sys.platform == "linux", "platform")
@@ -73,34 +71,13 @@ class Sandbox:
         image, arch, label = self.call("image-inspect", "image", "inspect", "--format", fmt, tag).decode().strip().split(" ", 2)
         require(label == digest, "stale-image")
         require(arch in ("arm64", "amd64") and re.fullmatch(r"sha256:[0-9a-f]{64}", image), "image")
-        self.binary = build / ("harness-check-" + arch)
-        self.check_build()
-        self.image = image
-        self.baseline = {"head": git("runner-head", "rev-parse", "HEAD"), "dev": dev,
-                         "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
-                         "binary_sha256": sha(self.binary.read_bytes()), "image": image, "arch": arch,
-                         "dockerfile_sha256": digest}
-        self.baseline["source_comparison"] = source_comparison(frozen, self.baseline["head"])
+        self.image, self.arch, self.digest = image, arch, digest
         self.base = ["run", "--rm", "--pull", "never", "--init", "--network", "none",
                      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--pids-limit", "1024", "--ulimit", "core=0", "--log-driver", "none"]
-        self.mounts = (bind(self.binary, "/build/harness-check") +
-                       bind(PROTO / "harness", "/runner/harness") +
-                       bind(PROTO / "guard/catalog.json", "/runner/guard/catalog.json"))
         if not mac:
             self.base += ["--user", f"{os.getuid()}:{os.getgid()}"]
         self.owner = "" if mac else f",uid={os.getuid()},gid={os.getgid()}"
-
-    def check_build(self):
-        src = self.build / "src"
-        for part in ("guard", "cmd", "go.mod", "go.sum", "gen_catalog.sh"):
-            def inventory(root):
-                path = root / part
-                files = [path] if path.is_file() else path.rglob("*")
-                return {f.relative_to(root): sha(f.read_bytes()) for f in files if f.is_file()}
-            require(inventory(PROTO) == inventory(src), "stale-build")
-        require((src / "vendor/modules.txt").is_file() and self.binary.is_file()
-                and not self.binary.is_symlink(), "incomplete-build")
 
     def call(self, step, *args, data=None):
         return checked(step, [*self.docker, *args], input=data, env=self.env)
@@ -123,6 +100,34 @@ class Sandbox:
                ["-i", self.image, *self.priority, "node", "--disallow-code-generation-from-strings",
                 "--no-addons", "--max-old-space-size=256", "/parser.js"])
         return parse_batches(items, probe, lambda data: self.call("codex-static", *cmd, data=data))
+
+
+class Sandbox(StaticParser):
+    def __init__(self, frozen, build, dev, scratch):
+        super().__init__(scratch)
+        self.frozen = frozen
+        self.build = build
+        self.binary = build / ("harness-check-" + self.arch)
+        self.check_build()
+        self.baseline = {"head": git("runner-head", "rev-parse", "HEAD"), "dev": dev,
+                         "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
+                         "binary_sha256": sha(self.binary.read_bytes()), "image": self.image, "arch": self.arch,
+                         "dockerfile_sha256": self.digest}
+        self.baseline["source_comparison"] = source_comparison(frozen, self.baseline["head"])
+        self.mounts = (bind(self.binary, "/build/harness-check") +
+                       bind(PROTO / "harness", "/runner/harness") +
+                       bind(PROTO / "guard/catalog.json", "/runner/guard/catalog.json"))
+
+    def check_build(self):
+        src = self.build / "src"
+        for part in ("guard", "cmd", "go.mod", "go.sum", "gen_catalog.sh"):
+            def inventory(root):
+                path = root / part
+                files = [path] if path.is_file() else path.rglob("*")
+                return {f.relative_to(root): sha(f.read_bytes()) for f in files if f.is_file()}
+            require(inventory(PROTO) == inventory(src), "stale-build")
+        require((src / "vendor/modules.txt").is_file() and self.binary.is_file()
+                and not self.binary.is_symlink(), "incomplete-build")
 
     @contextmanager
     def worker(self):
