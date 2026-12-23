@@ -21,3 +21,19 @@ The plaintext window of a finished turn grows with the turn: no upper bound.
 ```bash
 PROBE_TMP="$(mktemp -d)" python3 experiments/notification-sweep-583/probe.py --trials 3 --delay 8 --out baseline.jsonl
 ```
+
+## After the SessionStart sweep (this branch)
+
+Same probe; the registered SessionStart hook is now added from hooks.json.
+
+| case | n | copies left at the end | new session wall time |
+|---|---|---|---|
+| killed, then a fresh session in the same project and config | 3 | **0/6 each** (6/6 redacted) | 2.55-2.94 s |
+| killed, then a fresh session in another project (control) | 3 | 6/6 each, untouched | 1.51-1.56 s |
+| killed, no new session | 3 | 6/6 each (nothing has run yet) | - |
+| normal | 3 | 0/6 each, plaintext 1.73-1.78 s | - |
+| clean fixture output (control) | 3 | no canary, 0 markers | - |
+
+Cost of the hook itself when there is nothing to recover (`start_cost.py`, 30 runs,
+mac host, load1 4.4): no earlier transcript p50 70.9 ms, 8 already swept p50 72.5 ms,
+one never-swept 20 MiB transcript without notifications p50 82.5 ms.

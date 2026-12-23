@@ -85,7 +85,7 @@ def test_registration():
     groups = json.loads((HOOKS / "hooks.json").read_text())["hooks"]
     assert [(event, block.get("matcher")) for event, blocks in groups.items()
             for block in blocks for hook in block["hooks"] if SCRIPT in hook["command"]] == [
-                ("Stop", None), ("SessionEnd", None), ("PostToolUse", "Read")]
+                ('Stop', None), ('SessionEnd', None), ('PostToolUse', 'Read'), ('SessionStart', None)]
 
 
 @pytest.mark.parametrize("busy", [False, True])
@@ -880,3 +880,86 @@ def test_large_mixed_transcript_within_budget(session, tmp_path):
     rows = path.read_bytes().splitlines()
     assert sum(row.count(b"<REDACTED>") for row in rows) == 10
     assert all(map(json.loads, rows))
+
+
+
+def project(tmp_path, name="-work-project"):
+    folder = tmp_path / ".claude/projects" / name
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def transcript(folder, rows, index=0):
+    path = folder / f"{index:08x}-0000-4000-8000-{index:012x}.jsonl"
+    path.write_text(lines(rows))
+    return path
+
+
+def start(session, current, *, wait=None):
+    """Run the SessionStart hook for `current` with the fixture's hooks and HOME."""
+    path, run = session
+    return run("SessionStart", transcript_path=str(current), session_id=current.name[:-6], source="startup")
+
+
+def test_session_start_sweeps_earlier_transcripts_of_the_project_only(session, tmp_path):
+    folder = project(tmp_path)
+    killed = transcript(folder, notification(TEXT), 1)  # a session killed before its Stop
+    other = transcript(project(tmp_path, "-other"), notification(TEXT), 2)
+    current = transcript(folder, notification(TEXT), 3)  # the live session's own file
+    named = folder / "notes.jsonl"
+    named.write_text(lines(notification(TEXT)))  # not a session transcript name
+    linked = folder / "00000004-0000-4000-8000-000000000004.jsonl"
+    linked.symlink_to(other)
+    message = start(session, current)["systemMessage"]
+    assert VALUE not in message
+    assert VALUE not in killed.read_text() and killed.read_text().count("<REDACTED>") == 3
+    for untouched in (other, current, named):
+        assert untouched.read_text().count(VALUE) == 3, untouched.name
+    assert not start(session, current)  # swept files are not scanned again
+    print("earlier 3/3 redacted; other project, live file, other names, link untouched")
+
+
+def test_session_start_is_bounded_newest_first_and_says_what_it_left(session, tmp_path):
+    folder = project(tmp_path)
+    files = []
+    for index in range(1, 11):
+        files.append(transcript(folder, notification(TEXT), index))
+        stamp = 1_700_000_000 + index
+        os.utime(files[-1], (stamp, stamp))
+    current = transcript(folder, [], 99)
+    message = start(session, current)["systemMessage"]
+    assert "left 2 earlier transcript(s)" in message
+    assert [VALUE in f.read_text() for f in files] == [True, True] + [False] * 8  # the newest 8
+    message = start(session, current)["systemMessage"]
+    assert "left" not in message and not any(VALUE in f.read_text() for f in files)
+
+
+def test_session_start_byte_limit(session, tmp_path):
+    hook = tmp_path / "hooks" / SCRIPT
+    hook.write_text(hook.read_text().replace("EARLIER_BYTES = 256 << 20", "EARLIER_BYTES = 2000", 1))
+    folder = project(tmp_path)
+    big = transcript(folder, list(notification(TEXT)) + [echo("x" * 3000)], 1)
+    small = transcript(folder, notification(TEXT), 2)
+    os.utime(big, (1_800_000_000, 1_800_000_000))  # newer, but over the limit on its own
+    message = start(session, transcript(folder, [], 3))["systemMessage"]
+    assert "left 2 earlier" in message and VALUE in big.read_text() and VALUE in small.read_text()
+
+
+def test_session_start_failure_is_a_notice(session, tmp_path):
+    folder = project(tmp_path)
+    locked = transcript(folder, notification(TEXT), 1)
+    locked.chmod(0)
+    try:
+        message = start(session, transcript(folder, [], 2))["systemMessage"]
+    finally:
+        locked.chmod(0o600)
+    assert "failed" in message or os.geteuid() == 0
+
+
+def test_session_start_on_a_clean_project_says_nothing(session, tmp_path):
+    folder = project(tmp_path)
+    clean = transcript(folder, notification("build complete"), 1)
+    original = clean.read_text()
+    output = start(session, transcript(folder, [], 2))
+    assert "systemMessage" not in output or "no salt" in output["systemMessage"]
+    assert clean.read_text() == original

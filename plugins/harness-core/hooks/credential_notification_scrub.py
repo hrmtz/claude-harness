@@ -25,6 +25,13 @@ INTERRUPTED = "An earlier background task output credential scan stopped early. 
 RECHECKED = ("Task output credential recheck state was unreadable or did not match the transcript. "
              "This scan rechecked the whole transcript.")
 WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
+# SessionStart: earlier transcripts of this project, e.g. from a killed session (#583).
+START_WAIT = 10  # under the 15-second SessionStart hook timeout
+EARLIER_FILES = 8  # newest first
+EARLIER_BYTES = 256 << 20  # not yet swept, across those files
+SESSION_FILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl")
+SKIPPED = ("Task output credential scan left {count} earlier transcript(s) of this project unchecked "
+           "(over its limit). The next session start checks them.")
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
 
@@ -193,6 +200,65 @@ def cursor_file(path):
     return nullcontext()
 
 
+def unswept_bytes(path, info):
+    """Bytes after the notification cursor; the whole file without a usable cursor."""
+    try:
+        with open(state_file(path), "rb") as file:
+            previous, _, saved = file.read(128).partition(b" ")
+    except OSError:
+        return info.st_size
+    if previous == f"{info.st_dev}:{info.st_ino}".encode() and saved.isdigit() and int(saved) <= info.st_size:
+        return info.st_size - int(saved)
+    return info.st_size
+
+
+def earlier_transcripts(current):
+    """Earlier session transcripts in the folder of this one (same configuration and
+    project), never this one, newest first, within the file and byte limits. Returns
+    them and the number left over the limits (#583)."""
+    folder = current.parent
+    if folder.parent.name != "projects":
+        return [], 0
+    candidates = []
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.name == current.name or not SESSION_FILE.fullmatch(entry.name):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                continue
+            if pending := unswept_bytes(entry.path, info):
+                candidates.append((info.st_mtime_ns, pending, entry.path))
+    candidates.sort(reverse=True)
+    chosen, total = [], 0
+    for _, pending, path in candidates:
+        if len(chosen) == EARLIER_FILES or total + pending > EARLIER_BYTES:
+            break
+        chosen.append(path)
+        total += pending
+    return chosen, len(candidates) - len(chosen)
+
+
+def sweep_earlier(current):
+    paths, skipped = earlier_transcripts(current)
+    messages = []
+    for path in paths:
+        session = Path(path).name.removesuffix(".jsonl")
+        try:
+            if found := sweep(path, session) or []:
+                messages += found
+                # A match keeps the cursor for a confirming pass; run it now so this
+                # file does not take a place under the limits again.
+                messages += sweep(path, session) or []
+        except FileNotFoundError:
+            continue  # removed meanwhile
+        except ERRORS:
+            messages.append(FAILURE)  # never silent; the next session start retries
+    if skipped:
+        messages.append(SKIPPED.format(count=skipped))
+    return messages
+
+
 def sweep(path, session):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as stream, cursor_file(path) as checkpoint:
@@ -218,7 +284,7 @@ def sweep(path, session):
     return earlier + messages
 
 
-def detach(payload):
+def detach(payload, wait=WAIT):
     """Run the sweep in its own session so a slow rewrite outlives the hook timeout.
 
     The CLI kills a hook at its timeout and may exit at SessionEnd. The sweep then
@@ -228,7 +294,7 @@ def detach(payload):
     worker = subprocess.Popen([sys.executable, __file__, "--sweep", run], start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        reply = worker.communicate(json.dumps(payload).encode(), timeout=WAIT)[0]
+        reply = worker.communicate(json.dumps(payload).encode(), timeout=wait)[0]
     except subprocess.TimeoutExpired:
         note_late(str(Path(payload["transcript_path"])), f"? {run}".encode())  # reported by a later sweep
         return json.dumps({"systemMessage": BACKGROUND}).encode()
@@ -250,15 +316,20 @@ def main():
     if event == "PostToolUse" and task_read(payload, session):
         # Preserve the real Read call ID for the shared deferred rewrite.
         sys.stdout.buffer.write(scrub(VALUE, payload))
-    elif event in ("Stop", "SessionEnd") and sys.argv[1:2] == ["--sweep"] and len(sys.argv) == 3:
+    elif event in ("Stop", "SessionEnd", "SessionStart") and sys.argv[1:2] == ["--sweep"] and len(sys.argv) == 3:
         path = str(Path(path))  # Match the manifest writer's path spelling.
-        messages = sweep(path, session) or []
+        if event == "SessionStart":
+            messages = sweep_earlier(Path(path))
+        else:
+            messages = sweep(path, session) or []
         try:
             print(json.dumps({"systemMessage": "\n".join(messages)} if messages else {}), flush=True)
         except OSError:  # The hook stopped waiting: the next sweep reports this one.
             note_late(path, f"? {sys.argv[2]}\n{sys.argv[2]} {json.dumps(messages)}".encode())
     elif event in ("Stop", "SessionEnd"):
         sys.stdout.buffer.write(detach(payload))
+    elif event == "SessionStart":
+        sys.stdout.buffer.write(detach(payload, START_WAIT))
 
 
 if __name__ == "__main__":

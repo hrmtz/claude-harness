@@ -150,17 +150,18 @@ def transcript(home: Path, session: str) -> Path | None:
     return found[0] if found else None
 
 
-def fresh_session(home: Path, settings: Path, cwd: Path) -> int:
+def fresh_session(home: Path, settings: Path, cwd: Path) -> tuple[int, float]:
     fixture = Fixture("never-seen-marker", 0, None)
     env = environment(home, fixture.url)
     (cwd / "fixture.sh").write_text("printf '%s\\n' " + repr(CLEAN) + "\n")
     (cwd / "wait.sh").write_text("sleep 0.2\n")
+    start = time.monotonic()
     try:
         result = subprocess.run(argv(settings, str(uuid.uuid4())), cwd=cwd, env=env, capture_output=True,
                                 timeout=120, stdin=subprocess.DEVNULL)
     finally:
         fixture.close()
-    return result.returncode
+    return result.returncode, round(time.monotonic() - start, 2)
 
 
 def trial(case: str, root: Path, delay: float) -> dict:
@@ -171,8 +172,11 @@ def trial(case: str, root: Path, delay: float) -> dict:
     (home / ".local" / "bin" / "harness-hook").symlink_to(CORE / "bin" / "harness-hook")
     settings = root / "settings.json"
     hooks = {}
-    for event in ("Stop", "SessionEnd"):
-        command, timeout = registered(event)
+    for event in ("Stop", "SessionEnd", "SessionStart"):
+        try:
+            command, timeout = registered(event)
+        except (SystemExit, KeyError):
+            continue  # SessionStart is registered only from #583 on
         hooks[event] = [{"hooks": [{"type": "command", "command": command, "timeout": timeout}]}]
     settings.write_text(json.dumps({"hooks": hooks}))
     work = root / "project"
@@ -220,12 +224,13 @@ def trial(case: str, root: Path, delay: float) -> dict:
             record.update(rc=proc.returncode, plaintext_s=round(redacted_at - first_plain, 3)
                           if first_plain is not None and redacted_at is not None else None)
         if case == "killed_same":
-            record["fresh_rc"] = fresh_session(home, settings, work)
+            record["fresh_rc"], record["fresh_s"] = fresh_session(home, settings, work)
         elif case == "killed_other":
             other = root / "other"
             other.mkdir()
-            record["fresh_rc"] = fresh_session(home, settings, other)
+            record["fresh_rc"], record["fresh_s"] = fresh_session(home, settings, other)
         if case.startswith("killed_"):
+            record["hooks"] = sorted(hooks)
             time.sleep(1)
             deadline = time.monotonic() + 30
             while count(path) and time.monotonic() < deadline and case == "killed_same":
