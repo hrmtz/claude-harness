@@ -1,13 +1,14 @@
 # Cost of the Formation unread-mail advisor
 
-**Keep all three advisory events and the independent Stop check.** Move the
-CLI lookup just after the bounded stdin read and parse the event and session
-together when the CLI exists. On yoichi this could cut a missing-CLI call
-from 60 to about 33 ms and a throttled call from 54 to about 47 ms. In the
-synthetic worker, startup and identity checks dominate a full probe.
+**Keep all three advisory events and the independent Stop check.** With
+Formation installed, parsing the event and session together could save
+about 7 ms of a 54 ms throttled PostToolUse call on yoichi. A call that
+probes still takes roughly 300 ms. The proposal leaves the probe interval,
+identity checks and mailbox scan unchanged.
 
 ## What the 171 ms measured
 
+**The 171 ms figure cannot be used as the production cost.**
 [Stage 0](harness_lightening_stage0_results.md) (§§1–3) measured **171 / 176 ms**
 (A/B medians) on **chichibu**, second to the Bash guard. That is wall time for
 one PostToolUse hook in a parallel group. The 30-day figure of **9,610**
@@ -22,7 +23,22 @@ ten intercepted commands match the **missing CLI** path. Replaying the
 `dirname` calls, `bash`, `head`, two `jq` calls, `mkdir` and `date`. Even an
 attempted probe would add `mv` and `timeout`. The trace points to dispatch,
 payload parsing and state setup. Stage 0 has no per-command timings on
-chichibu.
+chichibu. Checking for the CLI just after `head` could cut the yoichi
+replay from 60 to about 33 ms. That saving is specific to the harness's
+missing CLI. Sessions that delivered reminders had the CLI.
+
+## Estimated cost with Formation installed
+
+Let `p` be the fraction of matching PostToolUse calls that run
+`formation inbox --count`. Using the yoichi medians below for a throttled
+call (54 ms) and a probe during cooldown (299 ms at 1,000 rows), the
+amortized wall time per call is **54 ms + 245 ms × p**. This is a model
+based on synthetic mail. The injection count cannot tell us `p`.
+
+With one `jq` call, budget 47 ms for a throttled call and keep 299 ms
+for a full probe. That gives `47 × (1 − p) + 299 × p` ms per call, saving
+**7 ms × (1 − p)**. This conservative estimate credits no reduction on
+probing calls until measured.
 
 ## What a reminder prevents
 
@@ -43,7 +59,7 @@ chichibu.
 
 ## Cost by path on yoichi
 
-File and line references use [origin/dev at e23d01d](https://github.com/hrmtz/claude-harness/tree/e23d01d50c373b7abf20ca3c3b3a0d54cd74f5c9/plugins/harness-formation)
+File and line references use [origin/dev at 025188b](https://github.com/hrmtz/claude-harness/tree/025188b4fc819915ae29ccbe5676e46fa5198ab4/plugins/harness-formation)
 under `plugins/harness-formation/` unless otherwise specified.
 `hooks/hooks.json:3–23,36–55` gives the advisor 5 s and Stop 10 s. PostToolUse
 matches `Bash|Read|Edit|Write|Task|Agent|WebFetch|mcp__.*`. The manifest
@@ -85,7 +101,7 @@ There is no timer to deliver a reminder between calls.
    Lines 74–110 rewrite the probe state for zero or suppressed PostToolUse
    results. A higher maximum bypasses the 1,800 s reminder cooldown once a
    probe runs. Output follows a successful state write.
-2. `bin/formation:17–22,63–91,3693–3706` resolves its path, sources
+2. `bin/formation:17–22,63–91,3700–3713` resolves its path, sources
    `lib/{mailbox,redact,mailbox_delivery,requests,reviews}.sh`, creates the
    registry directory and touches the registry. Portable, notification and
    wake helpers load here (`lib/mailbox.sh:5–15,60–66`,
@@ -93,27 +109,27 @@ There is no timer to deliver a reminder between calls.
    `lib/requests.sh:9–15`, `lib/reviews.sh:4–10`). Darwin checks tmux and jq
    (`lib/darwin_tools.sh:3–12`). No relay or wake is sent.
 3. [`cmd_inbox`][inbox] first calls [`mailbox_require_identity`][identity]
-   (`bin/formation:3135–3143`, `lib/mailbox_delivery.sh:460–581`).
+   (`bin/formation:3142–3150`, `lib/mailbox_delivery.sh:460–581`).
    The gate proves ancestry and process sessions, checks the canonical
    registry, pane lock and worker row, and checks operator claims
    (`lib/mailbox_delivery.sh:216–252,286–384,403–431`,
    `lib/portable.sh:16–24`). Darwin uses Python, tmux, `ps` and `getsid`
-   (`lib/darwin_process.py:15–68,210–219`). Linux walks `ps` and matches
+   (`lib/darwin_process.py:15–68,215–224`). Linux walks `ps` and matches
    pane PIDs. `self_id` and the pane alias reuse the proof in this process
-   (`bin/formation:93–110,3320–3326`, `lib/mailbox_delivery.sh:26–69,143–147`).
+   (`bin/formation:93–110,3327–3333`, `lib/mailbox_delivery.sh:26–69,143–147`).
 4. [`mailbox_read`][read] creates directories, touches the log and reads
    `cursor/<self>.txt`. Even for a caught-up reader, `jq --rawfile` parses
    the entire log, selecting numeric sequences above the cursor addressed
    to self or `pane-N` (`lib/mailbox.sh:8–20,64–67,169–181`). The CLI
    captures those rows internally. A nonempty result needs another `jq -sr`
-   for count, max and oldest timestamp (`bin/formation:3326–3344`).
+   for count, max and oldest timestamp (`bin/formation:3333–3351`).
    Some failures here collapse to the same `0 0 -` as an empty inbox.
 
 | Timed operation, including startup | Wall ms (middle 50%) | CPU ms |
 |---|---:|---:|
 | Source the CLI under `timeout 3 /bin/bash` | 61.5 (58–73) | 36.3 |
 | Same plus `mailbox_prove_caller_pane` | 133.6 (127–138) | 92.1 |
-| `timeout 3 formation whoami` (full gate and self, `bin/formation:3479–3488`) | 193.9 (183–212) | 128.9 |
+| `timeout 3 formation whoami` (full gate and self, `bin/formation:3486–3495`) | 193.9 (183–212) | 128.9 |
 | `timeout 3 formation inbox --count`, empty | 228.3 (204–244) | 144.4 |
 | Same, 1,000 rows, two unread | 228.3 (215–241) | 147.1 |
 | Same, 10,000 rows, all read | 239.6 (229–257) | 165.5 |
@@ -165,12 +181,22 @@ marker or stderr, and unchanged cursor. All rows were synthetic.
    excluded tools and the current 54–316 ms on retained ones at 1,000 rows.
    A long excluded sequence can delay an ASK until Stop. Increasing the
    probe interval still costs 54 ms on skipped probes and delays new mail.
-3. **Reduce work on every call (recommended).** Checking both CLI locations
-   after `head` costs an estimated 33 ms when absent (32.4 ms through
-   line 14 plus about 1 ms for lookup). With the CLI present, one `jq` for
-   both fields could save about 7 ms per call if splitting them needs no
-   extra process. Keep the session fallback, sanitization, pre-probe write
-   and event coverage. This leaves the cost of an eligible count intact.
+3. **Reduce work on every call (recommended).** Check both CLI locations
+   after `head`. With the CLI present, use one `jq` to return a fixed
+   two-field array (event, session) as a single `@tsv` record. Supply
+   empty strings for missing fields and handle non-strings in their own
+   slots. Sanitize the session before TSV escaping and keep the `ppid-`
+   fallback when empty. Split at the literal tab in Bash. Whitespace
+   splitting with `read` drops leading empty fields. The estimated drop
+   from 54 to 47 ms assumes no extra process for splitting. Keep the
+   pre-probe write and event coverage.
+
+   Two additional savings are worth measuring separately. Check
+   `[[ -d "$state_dir" ]]` before `mkdir -p` (line 27), retaining the
+   private umask and error handling. On Bash 4.2 or newer, use
+   `printf -v now '%(%s)T' -1` for epoch seconds (line 38). Keep
+   `date +%s` on Bash 3.2 and validate the result on both paths. Each
+   avoids one external command when applicable.
 4. **Skip the scan for unchanged inputs.** An advisory cache hit would
    still cost around 260 ms here (54 ms hook work, 194 ms gated CLI,
    7 ms for a coarse two-file `stat`, plus state handling). A miss adds
@@ -196,7 +222,7 @@ without writes. Keep Stop on a fresh count.
   blocking and allows `stop_hook_active` or
   `FORMATION_MAILBOX_STOP_GATE_DISABLE=1` (`hooks/mailbox_unread_stop_gate.sh:20–70`).
   Never let an advisory hit suppress Stop. The ordinary inbox advances the
-  cursor and clears the badge (`bin/formation:3381–3401`,
+  cursor and clears the badge (`bin/formation:3388–3408`,
   `lib/mailbox.sh:183–198`). Neither hook does so.
 - **Metadata only.** Keep identity checks on every count. Never trust
   inherited worker or pane variables as proof, or skip leads without
@@ -217,6 +243,14 @@ without writes. Keep Stop on a fresh count.
   Test Stop after an advisory, repeat Stop, loop guard and disable switch.
   Run `tests/test_codex_identity_leak.sh` for stale claims and throttled
   refusals and `tests/test_inbox_follow.sh` for independent observation.
+- **Test field positions.** A single `jq` emitting two lines with
+  `// empty` can shift the session ID into a missing event's slot. That
+  writes the probe time under `ppid-`, bypassing the session's throttle.
+  With unread mail, submit a session-only payload followed immediately by
+  PostToolUse for that session. Assert the first uses the original session
+  and UserPromptSubmit JSON, and the second makes no probe. Also test an
+  absent session, non-string fields and tabs or newlines in session IDs.
+  Check both field positions and the sanitized state filename.
 - **Measure and revert.** Repeat Stage 0 A/A then paired A/B and the
   private-pane cases on each OS. Compare summed wall, parallel wait and
   CPU against A/A noise. Require unchanged delivery and a reproducible
@@ -224,8 +258,8 @@ without writes. Keep Stop on a fresh count.
   the previous hook through the normal deployment path. No state format,
   cursor, registry, manifest or Stop change is needed.
 
-[advisor]: https://github.com/hrmtz/claude-harness/blob/e23d01d50c373b7abf20ca3c3b3a0d54cd74f5c9/plugins/harness-formation/hooks/mailbox_unread_advisor.sh#L12-L110
-[inbox]: https://github.com/hrmtz/claude-harness/blob/e23d01d50c373b7abf20ca3c3b3a0d54cd74f5c9/plugins/harness-formation/bin/formation#L3316-L3344
-[identity]: https://github.com/hrmtz/claude-harness/blob/e23d01d50c373b7abf20ca3c3b3a0d54cd74f5c9/plugins/harness-formation/lib/mailbox_delivery.sh#L460-L581
-[read]: https://github.com/hrmtz/claude-harness/blob/e23d01d50c373b7abf20ca3c3b3a0d54cd74f5c9/plugins/harness-formation/lib/mailbox.sh#L169-L181
-[stop]: https://github.com/hrmtz/claude-harness/blob/e23d01d50c373b7abf20ca3c3b3a0d54cd74f5c9/plugins/harness-formation/hooks/mailbox_unread_stop_gate.sh#L20-L70
+[advisor]: https://github.com/hrmtz/claude-harness/blob/025188b4fc819915ae29ccbe5676e46fa5198ab4/plugins/harness-formation/hooks/mailbox_unread_advisor.sh#L12-L110
+[inbox]: https://github.com/hrmtz/claude-harness/blob/025188b4fc819915ae29ccbe5676e46fa5198ab4/plugins/harness-formation/bin/formation#L3323-L3351
+[identity]: https://github.com/hrmtz/claude-harness/blob/025188b4fc819915ae29ccbe5676e46fa5198ab4/plugins/harness-formation/lib/mailbox_delivery.sh#L460-L581
+[read]: https://github.com/hrmtz/claude-harness/blob/025188b4fc819915ae29ccbe5676e46fa5198ab4/plugins/harness-formation/lib/mailbox.sh#L169-L181
+[stop]: https://github.com/hrmtz/claude-harness/blob/025188b4fc819915ae29ccbe5676e46fa5198ab4/plugins/harness-formation/hooks/mailbox_unread_stop_gate.sh#L20-L70
