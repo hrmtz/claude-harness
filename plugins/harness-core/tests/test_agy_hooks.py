@@ -107,6 +107,7 @@ class AntigravityHooks(unittest.TestCase):
         self.transcript.touch()
         payload = dict(self.event("echo ok"), hookEventName="PostToolUse",
                        lastUserInput="x" * 150000, error="exit status 1\n" * 12000)
+        self.assertIn("no salt", self.run_hook("credential_scrub.sh", payload)["overwriteResult"])
         self.assertIsNone(self.run_hook("credential_scrub.sh", payload))
 
     def test_broken_serializer_still_refuses(self):

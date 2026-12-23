@@ -29,11 +29,8 @@ HOOK_INPUT=$(cat)
 
 # Python, jq or lib.sh itself may be unavailable. Keep this fallback self-contained.
 scan_failed() {
-    local state="$HOME/.claude/state/credential_scrub" logs="$HOME/.claude/state/hook_logs"
+    local logs="$HOME/.claude/state/hook_logs"
     local event=PostToolUse msg="credential_scrub: scan FAILED. A credential may remain in the transcript."
-    [ -f "$state/salt.bin" ] || exit 0
-    compgen -G "$state/manifest/*.scrub.json" >/dev/null ||
-        compgen -G "$state/manifest/*.scrub.yaml" >/dev/null || exit 0
     (umask 077; mkdir -p "$logs"; printf '[credential_scrub] scan FAILED: %s\n' "$1" >> "$logs/hooks.log")
     if [[ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" || "$HOOK_INPUT" == *'"toolCall"'* ]]; then
         printf '{"overwriteResult":"%s"}\n' "$msg"
@@ -54,12 +51,7 @@ normalize_hook_surrogates
 TRANSCRIPT_PATH=$(active_jsonl)
 TOOL_OUTPUT=$(parse_tool_output) || scan_failed "cannot parse tool output"
 
-if [ -z "$TRANSCRIPT_PATH" ] || [ ! -f "$TRANSCRIPT_PATH" ]; then
-    [ -z "$TOOL_OUTPUT" ] || scan_failed "no transcript"
-    hook_log "credential_scrub" "no transcript_path resolved; skip"
-    exit 0
-fi
-
+# Python checks the registry even when the transcript is not available yet.
 export CREDENTIAL_SCRUB_TRANSCRIPT="$TRANSCRIPT_PATH"
 if is_agy_hook; then
     # Only the error is available. A file write or the error itself can
