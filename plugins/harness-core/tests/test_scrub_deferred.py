@@ -269,6 +269,111 @@ class DeferredScrubTest(unittest.TestCase):
             self.assertEqual(before, [p.read_bytes() for p in (self.path, history, extra)])
         print("Grok ordinary results 2/2")
 
+    def grok_pair(self):
+        event, history, events, result, row = self.grok_case(failure=True)
+        original = events.read_bytes()
+        events.write_bytes(b"")
+        start = json.loads(self.path.read_text())
+        with self.path.open("a") as out:
+            out.write(json.dumps(result) + "\n")
+        history.write_text(json.dumps(row) + "\n")
+
+        def second(complete=True):
+            for record in (start, result):
+                record["params"]["update"]["toolCallId"] = "second"
+            with self.path.open("a") as out:
+                out.write(json.dumps(start) + "\n")
+                if complete:
+                    out.write(json.dumps(result) + "\n")
+            if complete:
+                with history.open("a") as out:
+                    out.write(json.dumps({**row, "tool_call_id": "second"}) + "\n")
+            return {**event, "tool_use_id": "second", "toolUseId": "second"}
+
+        def scrub(call):
+            info = self.path.stat()
+            with mock.patch.dict(os.environ, HOME=str(self.home)):
+                return vs.scrub_grok(self.path, call, "s", [info.st_dev, info.st_ino], None)
+
+        return history, events, original, second, scrub
+
+    def test_grok_previous_late_event_cannot_confirm_the_next_call(self):
+        history, events, original, second, scrub = self.grok_pair()
+        self.assertFalse(scrub(CALL))  # A's completion has not been appended.
+        events.write_bytes(original)
+        second()
+        confirmed = scrub("second")  # Only A's completion is present.
+        with events.open("ab") as out:
+            out.write(original)
+        self.assertFalse(confirmed)
+        self.assertEqual(events.read_text().count(VALUE), 1)
+        self.assertNotIn(VALUE, self.path.read_text() + history.read_text())
+        print("Grok late events 0/2 false confirmations, earlier copy removed 1/1")
+
+    def test_grok_matching_failures_scrub_every_completion(self):
+        history, events, original, second, scrub = self.grok_pair()
+        second()
+        events.write_bytes(original * 2)
+        self.assertTrue(scrub("second"))
+        self.assertEqual(events.read_text().count("REDACTED"), 2)
+        self.assertTrue(scrub(CALL))
+        for path in (self.path, history, events):
+            self.assertNotIn(VALUE, path.read_text())
+        print("Grok two matching completions 2/2, confirmed calls 2/2")
+
+    def test_grok_pending_tool_call_keeps_matching_failure_unconfirmed(self):
+        _, events, original, second, scrub = self.grok_pair()
+        second(complete=False)
+        events.write_bytes(original)
+        self.assertFalse(scrub(CALL))
+        self.assertNotIn(VALUE, events.read_text())
+        print("Grok same-tool call still in flight 1/1 unconfirmed")
+
+    def test_grok_deferred_worker_rechecks_a_missing_completion(self):
+        history, events, original, second, scrub = self.grok_pair()
+        self.assertFalse(scrub(CALL))
+        events.write_bytes(original)
+        self.assertIn("background pass", self.run_hook(BOTH[0], second()))
+        deadline = time.monotonic() + 5
+        while VALUE in events.read_text() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertNotIn(VALUE, events.read_text())
+        with events.open("ab") as out:
+            out.write(original)
+        self.assertIn("transcript_sanitized=yes", self.incidents())
+        self.assertEqual(events.read_text().count("REDACTED"), 2)
+        self.assertNotIn(VALUE, self.path.read_text() + history.read_text() + events.read_text())
+        print("Grok late second event 2/2 scrubbed before confirmation")
+
+    def test_grok_missing_completion_expires_as_unconfirmed(self):
+        _, events, original, second, scrub = self.grok_pair()
+        self.assertFalse(scrub(CALL))
+        events.write_bytes(original)
+        program = self.hooks / "credential_value_scrub.py"
+        program.write_text(program.read_text().replace("RECHECK_DELAY = 5", "RECHECK_DELAY = 0"))
+        self.assertIn("background pass", self.run_hook(BOTH[0], second()))
+        self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+        self.assertIn("FAILED", self.hook(BOTH[0], "clean"))
+        self.assertNotIn(VALUE, events.read_text())
+        print("Grok unresolved MCP failure notice 1/1")
+
+    def test_grok_event_append_during_redaction_requires_another_pass(self):
+        _, events, original, _, scrub = self.grok_pair()
+        events.write_bytes(original)
+        write = os.pwrite
+
+        def append(fd, data, offset):
+            if os.path.samestat(os.fstat(fd), events.stat()):
+                with events.open("ab") as out:
+                    out.write(original)
+            return write(fd, data, offset)
+
+        with mock.patch.object(os, "pwrite", side_effect=append):
+            self.assertFalse(scrub(CALL))
+        self.assertEqual(events.read_text().count("REDACTED"), 1)
+        self.assertEqual(events.read_text().count(VALUE), 1)
+        print("Grok event log growth 0/1 false confirmations")
+
     def test_grok_ambiguous_mcp_event_never_claims_success(self):
         event, history, events, result, row = self.grok_case(failure=True)
         original = events.read_bytes() * 2
@@ -278,10 +383,11 @@ class DeferredScrubTest(unittest.TestCase):
         history.write_text(json.dumps(row) + "\n")
         self.assertIn("background pass", self.run_hook(BOTH[0], event))
         self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
-        self.assertEqual(events.read_bytes(), original)
+        self.assertNotIn(VALUE, events.read_text())
+        self.assertEqual(events.read_text().count("REDACTED"), 2)
         self.assertNotIn(VALUE, self.path.read_text() + history.read_text())
         self.assertIn("FAILED", self.hook(BOTH[0], "clean"))
-        print("Grok ambiguous event 1/1, independently bound copies 2/2")
+        print("Grok unmatched count unconfirmed 1/1, duplicate copies removed 2/2")
 
     def test_grok_does_not_write_a_linked_terminal_log(self):
         event, history, log, result, row = self.grok_case()

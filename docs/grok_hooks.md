@@ -157,9 +157,16 @@ The value scrubber waits for the session update and matching history row.
 It binds `params.update.toolCallId` and `tool_call_id` to the hook call.
 For a terminal call it also checks the session's `terminal/<call>.log`.
 For an MCP failure, `events.jsonl` uses the server and tool name as
-`call_id`. Only one failed completion with the matching name and error
-text can confirm that copy. An ambiguous match leaves the outcome
-unconfirmed. The scrubber accepts only the session-local terminal log.
+`call_id`. Two calls can therefore have identical error events. The
+scrubber redacts every matching failure for that tool in the session.
+It counts both original and already redacted copies against distinct
+failed calls in the updates. An unfinished call to the same tool, a
+partial record or a count mismatch prevents confirmation. The worker
+allows up to five seconds for late events after both result rows arrive.
+A missing event after that interval produces an unconfirmed outcome.
+
+Grok registers the value scrubber only. It skips the transcript-wide
+`--now` pass for `updates.jsonl` and accepts only the session-local terminal log.
 Truncated output, conflicting identifiers and a failed readback cannot
 produce a confirmed redaction.
 
@@ -168,6 +175,9 @@ all 14 observed copies. Each shell case had five copies across the update
 (text, prompt and byte array), history and terminal log. The MCP case had
 four across the update (text and message), history and error event.
 The two ordinary failures kept all nine copies with no warnings.
+Two additional sessions each dispatched the same failing MCP call twice.
+All four calls completed redaction across 16 copies. Two ordinary failures
+in a separate session kept all eight copies with no warnings.
 
 **Scope of redaction.** All three next model requests carried the warning
 and the original tool result. The deferred pass covers the
