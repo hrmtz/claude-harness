@@ -181,6 +181,34 @@ scanning `~/.claude/projects/` when running inside Codex.
                           "permissionDecisionReason": "reason text" } }
 ```
 
+**`ask` is not supported (#693).** Codex 0.179.0 treats a PreToolUse
+`"permissionDecision": "ask"` as no decision and runs the tool: `codex exec`
+4/4 (approval policy `never` and `on-request`), the interactive TUI 4/4 (it shows
+"Hook failed: PreToolUse hook returned unsupported permissionDecision:ask"); no
+approval prompt appears. Until a Codex release honours `ask`, an `ask` gives no
+protection on Codex. Kimi 2.10.2 and agy 1.6.2 also run the tool on `ask`;
+Claude Code prompts and Grok refuses the call. Python guards answer through
+`hook_compat.permission`, which turns `ask` into `deny` on Codex, Kimi and agy and
+adds how to proceed: the parent agent or the owner runs the call. The output form
+follows the same host (top-level `decision` for agy and Grok, `hookSpecificOutput`
+otherwise). `hook_compat.host` decides the host in this order:
+
+1. an explicit `HARNESS_CHASSIS` stamp (`install-kimi-hooks.sh`, `install-grok-hooks.sh`);
+2. the payload: Kimi's `client_type: "kimi_code_cli"`, Codex's `turn_id`, agy's
+   `toolCall` (or `hookEventName` with `conversationId`), Grok's camelCase
+   `toolName`/`toolInput` (without a snake_case `tool_name`), then the snake_case
+   shape that Claude Code and Codex share (with `PLUGIN_ROOT`, which only a plugin
+   host sets: Codex);
+3. only for a payload that matches no CLI: `GROK_SESSION_ID`/`GROK_HOOK_EVENT`,
+   then `ANTIGRAVITY_CONVERSATION_ID` (every shell those CLIs start inherits them),
+   then `PLUGIN_ROOT`.
+
+The standard Kimi and Grok hook sets (`plugins/cross_cli_hooks.json`) do not
+register the fabricated-user-turn guard, so there the conversion matters only for
+a guard that answers `ask` and is registered for them.
+A guard that prints its own `ask` JSON must do the same. Probes:
+`experiments/codex-ask-693/`.
+
 Smoke fixture: `plugins/harness-core/tests/test_codex_hook_contract_smoke.py`
 feeds both envelopes above to `bash_command_guard.sh` (PreToolUse deny) and
 `credential_value_scrub.sh` (PostToolUse rollout-JSONL redaction) and asserts

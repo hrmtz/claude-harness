@@ -157,7 +157,8 @@ class AntigravityHooks(unittest.TestCase):
         self.stop("fabricated_user_turn_advisor.py", [self.response("user 頼んだ")])
         ask = self.run_hook(hook, call)
         self.assertEqual(set(ask), {"decision", "reason"})
-        self.assertEqual(ask["decision"], "ask")
+        self.assertEqual(ask["decision"], "deny")  # agy runs the tool on ask (#693)
+        self.assertIn("Antigravity cannot ask for approval", ask["reason"])
         self.assertIsNone(self.run_hook(hook, dict(call, hookEventName="PostToolUse")))
         self.assertIsNone(self.run_hook(hook, dict(call, conversationId="other")))
 
