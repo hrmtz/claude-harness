@@ -212,16 +212,16 @@ if [[ "$CMD" == *'<<'* ]]; then
 fi
 
 classify_execution_output_risks() {
-    local codex=false
+    local check_stdin=false
     if [[ "$DEOBF" == *sh* || "$CMD" == *SHELL* || "$CMD" == *'$0'* || "$CMD" == *'${0}'* ]]; then
-        codex=$(jq -r 'has("turn_id") and .tool_name == "Bash"' <<< "$HOOK_INPUT") || return 11
-        [[ "$codex" == true || "$codex" == false ]] || return 11
+        check_stdin=$(jq -r '(has("turn_id") and .tool_name == "Bash") or .toolCall.name == "run_command"' <<< "$HOOK_INPUT") || return 11
+        [[ "$check_stdin" == true || "$check_stdin" == false ]] || return 11
     fi
     [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* \
-        || "$CMD" == *TMUX_TMPDIR* || "$CMD" == *'<<'* || "$codex" == true ]] \
+        || "$CMD" == *TMUX_TMPDIR* || "$CMD" == *'<<'* || "$check_stdin" == true ]] \
         || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
     # #419 needs the original message text without duplicating it in argv.
-    guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" "$codex" 3<<<"$CMD" 2>/dev/null <<'PY'
+    guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" "$check_stdin" 3<<<"$CMD" 2>/dev/null <<'PY'
 import os
 import re
 import shlex
@@ -233,7 +233,7 @@ from guard_heredocs import (MAX_DEPTH, command_substitutions, program_inputs,
 
 command = sys.argv[1]
 shells = {"bash", "sh", "dash", "zsh", "ksh"}
-codex_shells = shells | {"fish", "ash", "mksh", "$SHELL", "$0"}
+stdin_shells = shells | {"fish", "ash", "mksh", "$SHELL", "$0"}
 killers = {"pkill", "pgrep"}
 controls = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", "\n"}
 reserved_prefixes = {
@@ -345,7 +345,7 @@ def command_position(tokens, index):
     return False
 
 
-# #541: Codex checks the launch, never subsequent write_stdin calls.
+# #541, #543: the shell guards see the launch but not later write_stdin or manage_task input.
 def script_path(word):
     # Classify literal paths only. Never open a path supplied by a tool call.
     if word.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_./ +@-]+", word):
@@ -423,7 +423,7 @@ def starts_stdin_shell(source, depth=0):
     tokens = tokenize(shell.replace("${SHELL}", "$SHELL").replace("${0}", "$0"))
     for i, token in enumerate(tokens):
         name = os.path.basename(token)
-        if name not in codex_shells and name != "eval":
+        if name not in stdin_shells and name != "eval":
             continue
         start = segment_start(tokens, i)
         segment = start
@@ -1089,16 +1089,16 @@ PY
 }
 
 run_guard_scanner classify_execution_output_risks
-OUTPUT_RISK=$SCAN_RC
-if [ "$OUTPUT_RISK" -eq 14 ]; then
+if [ "$SCAN_RC" -eq 14 ]; then
+    is_agy_hook && emit_deny 'The shell guards do not check manage_task input. Pass a command with -c or run a script file.'
     emit_deny 'Codex does not run PreToolUse on write_stdin. Pass a command with -c or run a script file.'
-elif [ "$OUTPUT_RISK" -eq 13 ]; then
+elif [ "$SCAN_RC" -eq 13 ]; then
     emit_deny '$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …'
-elif [ "$OUTPUT_RISK" -eq 12 ]; then
+elif [ "$SCAN_RC" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
-elif [ "$OUTPUT_RISK" -eq 10 ]; then
+elif [ "$SCAN_RC" -eq 10 ]; then
     emit_deny "- pkill/pgrep -f の literal pattern が同じ実行 command に再出現する。myscrip[t].py の bracket 形か PID file を使おう。\n次これで行こう。"
-elif [ "$OUTPUT_RISK" -ne 0 ]; then
+elif [ "$SCAN_RC" -ne 0 ]; then
     refuse_tool "bash command guard execution-output classification failed; refusing tool execution"
 fi
 

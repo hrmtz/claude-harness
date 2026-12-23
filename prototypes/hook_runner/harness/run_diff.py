@@ -31,6 +31,7 @@ BASE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 # Scanner and final-path reasons of today's guard (stdout JSON or stderr line).
 REASON_IDS = [
     ("Codex does not run PreToolUse on write_stdin", "exec.stdin_shell"),
+    ("The shell guards do not check manage_task input", "exec.stdin_shell"),
     ("$TMUX overrides TMUX_TMPDIR", "exec.tmux"),
     ("稼働確認は systemctl is-active", "exec.systemctl"),
     ("pkill/pgrep -f の literal pattern", "exec.pkill"),
