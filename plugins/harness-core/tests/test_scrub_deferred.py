@@ -170,6 +170,308 @@ class DeferredScrubTest(unittest.TestCase):
                                            error=error, tool_input={"command": TEXT}), "")
                 self.assertEqual(self.path.read_text(), before)
 
+    def grok_case(self, failure=False, text=None):
+        # Grok 1.0.116 emits a completed update and history row only after the hook returns.
+        text = text if text is not None else "apiKey:\n  " + VALUE + "\n"
+        root = self.home / ".grok/sessions/work/s"
+        (root / "terminal").mkdir(parents=True, exist_ok=True)
+        self.path = root / "updates.jsonl"
+        history = root / "chat_history.jsonl"
+        history.touch()
+        event = dict(session_id="s", sessionId="s", transcript_path=str(self.path),
+                     transcriptPath=str(self.path), tool_use_id=CALL, toolUseId=CALL)
+
+        def update(**fields):
+            return {"method": "session/update", "params": {"sessionId": "s",
+                    "update": {"toolCallId": CALL, **fields}}}
+
+        if failure:
+            event.update(hook_event_name="PostToolUseFailure", hookEventName="post_tool_use_failure",
+                         tool_name="use_tool", error=text)
+            extra = root / "events.jsonl"
+            extra.write_text(json.dumps(dict(type="mcp_tool_call_completed", success=False,
+                                             server_name="local", tool_name="check",
+                                             call_id="local__check", error=text)) + "\n")
+            raw = {"error": "failed", "message": text}
+            displayed = "Tool `local__check` failed. " + text
+            prompt = displayed
+        else:
+            extra = root / "terminal" / (CALL + ".log")
+            extra.write_bytes(text.encode())
+            prompt = "exit 7\n" + text
+            displayed = text
+            raw = dict(output=list(text.encode()), output_for_prompt=prompt, exit_code=7,
+                       output_file=str(extra), truncated=False)
+            event.update(hook_event_name="PostToolUse", hookEventName="post_tool_use",
+                         tool_name="run_terminal_command", toolResult=raw, tool_response=raw)
+        start = update(sessionUpdate="tool_call", rawInput={"tool_name": "local__check"})
+        self.path.write_text(json.dumps(start) + "\n")
+        result = update(sessionUpdate="tool_call_update", status="failed" if failure else "completed",
+                        content=[{"type": "content", "content": {"type": "text", "text": displayed}}],
+                        rawOutput=raw)
+        row = {"type": "tool_result", "tool_call_id": CALL, "content": prompt}
+        return event, history, extra, result, row
+
+    def test_grok_deferred_shell_copies_keep_writer_and_unrelated_rows(self):
+        event, history, log, result, row = self.grok_case()
+        del event["tool_response"]  # The toolResult alias is independently usable.
+        other = json.dumps({**row, "tool_call_id": "unrelated"}) + "\n"
+        history.write_text(other)
+        prefix = '{"time":1.00e2,"label":"\\u03b1",'
+        original = [p.stat() for p in (self.path, history, log)]
+        with self.path.open("a") as writer:
+            self.assertIn("background pass", self.run_hook(BOTH[0], event))
+            writer.write(prefix + json.dumps(result)[1:] + "\n")
+            writer.flush()
+            with history.open("a") as out:
+                out.write(json.dumps(row) + "\n")
+            self.assertIn("transcript_sanitized=yes", self.incidents())
+            writer.write('{"next":true}\n')
+        lines = self.path.read_text().splitlines()
+        self.assertTrue(json.loads(lines[-1])["next"])
+        self.assertTrue(lines[1].startswith(prefix))
+        self.assertNotIn(VALUE, lines[1])
+        saved = json.loads(lines[1])["params"]["update"]["rawOutput"]
+        self.assertNotIn(VALUE.encode(), bytes(saved["output"]))
+        self.assertEqual(log.read_bytes().rstrip(), bytes(saved["output"]).rstrip())
+        self.assertTrue(history.read_text().startswith(other))
+        self.assertNotIn(VALUE, history.read_text()[len(other):])
+        for before, path in zip(original, (self.path, history, log)):
+            self.assertTrue(os.path.samestat(before, path.stat()))
+        print("Grok shell copies 5/5, unrelated row 1/1")
+
+    def test_grok_dispatch_error_uses_the_correlated_event(self):
+        event, history, events, result, row = self.grok_case(failure=True)
+        other = json.loads(events.read_text())
+        other.update(server_name="other", call_id="other__check")
+        unrelated = json.dumps(other) + "\n"
+        events.write_text(unrelated + events.read_text())
+        reply = self.run_hook(BOTH[0], event)
+        self.assertIn("PostToolUseFailure", reply)
+        with self.path.open("a") as writer:
+            writer.write(json.dumps(result) + "\n")
+        history.write_text(json.dumps(row) + "\n")
+        self.assertIn("transcript_sanitized=yes", self.incidents())
+        self.assertTrue(events.read_text().startswith(unrelated))
+        for text in (self.path.read_text(), history.read_text(), events.read_text()[len(unrelated):]):
+            self.assertNotIn(VALUE, text)
+            self.assertIn("REDACTED", text)
+        print("Grok dispatch paths 3/3")
+
+    def test_grok_ordinary_output_remains_unchanged(self):
+        for failure in (False, True):
+            event, history, extra, result, row = self.grok_case(failure, "ordinary output")
+            with self.path.open("a") as writer:
+                writer.write(json.dumps(result) + "\n")
+            history.write_text(json.dumps(row) + "\n")
+            before = [p.read_bytes() for p in (self.path, history, extra)]
+            self.assertEqual(self.run_hook(BOTH[0], event), "")
+            self.assertEqual(before, [p.read_bytes() for p in (self.path, history, extra)])
+        print("Grok ordinary results 2/2")
+
+    def grok_pair(self):
+        event, history, events, result, row = self.grok_case(failure=True)
+        original = events.read_bytes()
+        events.write_bytes(b"")
+        start = json.loads(self.path.read_text())
+        with self.path.open("a") as out:
+            out.write(json.dumps(result) + "\n")
+        history.write_text(json.dumps(row) + "\n")
+
+        def second(complete=True):
+            for record in (start, result):
+                record["params"]["update"]["toolCallId"] = "second"
+            with self.path.open("a") as out:
+                out.write(json.dumps(start) + "\n")
+                if complete:
+                    out.write(json.dumps(result) + "\n")
+            if complete:
+                with history.open("a") as out:
+                    out.write(json.dumps({**row, "tool_call_id": "second"}) + "\n")
+            return {**event, "tool_use_id": "second", "toolUseId": "second"}
+
+        def scrub(call):
+            info = self.path.stat()
+            with mock.patch.dict(os.environ, HOME=str(self.home)):
+                return vs.scrub_grok(self.path, call, "s", [info.st_dev, info.st_ino], None)
+
+        return history, events, original, second, scrub
+
+    def test_grok_previous_late_event_cannot_confirm_the_next_call(self):
+        history, events, original, second, scrub = self.grok_pair()
+        self.assertFalse(scrub(CALL))  # A's completion has not been appended.
+        events.write_bytes(original)
+        second()
+        confirmed = scrub("second")  # Only A's completion is present.
+        with events.open("ab") as out:
+            out.write(original)
+        self.assertFalse(confirmed)
+        self.assertEqual(events.read_text().count(VALUE), 1)
+        self.assertNotIn(VALUE, self.path.read_text() + history.read_text())
+        print("Grok late events 0/2 false confirmations, earlier copy removed 1/1")
+
+    def test_grok_matching_failures_scrub_every_completion(self):
+        history, events, original, second, scrub = self.grok_pair()
+        second()
+        events.write_bytes(original * 2)
+        self.assertTrue(scrub("second"))
+        self.assertEqual(events.read_text().count("REDACTED"), 2)
+        self.assertTrue(scrub(CALL))
+        for path in (self.path, history, events):
+            self.assertNotIn(VALUE, path.read_text())
+        print("Grok two matching completions 2/2, confirmed calls 2/2")
+
+    def test_grok_pending_tool_call_keeps_matching_failure_unconfirmed(self):
+        _, events, original, second, scrub = self.grok_pair()
+        second(complete=False)
+        events.write_bytes(original)
+        self.assertFalse(scrub(CALL))
+        self.assertNotIn(VALUE, events.read_text())
+        print("Grok same-tool call still in flight 1/1 unconfirmed")
+
+    def test_grok_deferred_worker_rechecks_a_missing_completion(self):
+        history, events, original, second, scrub = self.grok_pair()
+        self.assertFalse(scrub(CALL))
+        events.write_bytes(original)
+        self.assertIn("background pass", self.run_hook(BOTH[0], second()))
+        deadline = time.monotonic() + 5
+        while VALUE in events.read_text() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertNotIn(VALUE, events.read_text())
+        with events.open("ab") as out:
+            out.write(original)
+        self.assertIn("transcript_sanitized=yes", self.incidents())
+        self.assertEqual(events.read_text().count("REDACTED"), 2)
+        self.assertNotIn(VALUE, self.path.read_text() + history.read_text() + events.read_text())
+        print("Grok late second event 2/2 scrubbed before confirmation")
+
+    def test_grok_missing_completion_expires_as_unconfirmed(self):
+        _, events, original, second, scrub = self.grok_pair()
+        self.assertFalse(scrub(CALL))
+        events.write_bytes(original)
+        program = self.hooks / "credential_value_scrub.py"
+        program.write_text(program.read_text().replace("RECHECK_DELAY = 5", "RECHECK_DELAY = 0"))
+        self.assertIn("background pass", self.run_hook(BOTH[0], second()))
+        self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+        self.assertIn("FAILED", self.hook(BOTH[0], "clean"))
+        self.assertNotIn(VALUE, events.read_text())
+        print("Grok unresolved MCP failure notice 1/1")
+
+    def test_grok_event_append_during_redaction_requires_another_pass(self):
+        _, events, original, _, scrub = self.grok_pair()
+        events.write_bytes(original)
+        write = os.pwrite
+
+        def append(fd, data, offset):
+            if os.path.samestat(os.fstat(fd), events.stat()):
+                with events.open("ab") as out:
+                    out.write(original)
+            return write(fd, data, offset)
+
+        with mock.patch.object(os, "pwrite", side_effect=append):
+            self.assertFalse(scrub(CALL))
+        self.assertEqual(events.read_text().count("REDACTED"), 1)
+        self.assertEqual(events.read_text().count(VALUE), 1)
+        print("Grok event log growth 0/1 false confirmations")
+
+    def test_grok_ambiguous_mcp_event_never_claims_success(self):
+        event, history, events, result, row = self.grok_case(failure=True)
+        original = events.read_bytes() * 2
+        events.write_bytes(original)
+        with self.path.open("a") as writer:
+            writer.write(json.dumps(result) + "\n")
+        history.write_text(json.dumps(row) + "\n")
+        self.assertIn("background pass", self.run_hook(BOTH[0], event))
+        self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+        self.assertNotIn(VALUE, events.read_text())
+        self.assertEqual(events.read_text().count("REDACTED"), 2)
+        self.assertNotIn(VALUE, self.path.read_text() + history.read_text())
+        self.assertIn("FAILED", self.hook(BOTH[0], "clean"))
+        print("Grok unmatched count unconfirmed 1/1, duplicate copies removed 2/2")
+
+    def test_grok_does_not_write_a_linked_terminal_log(self):
+        event, history, log, result, row = self.grok_case()
+        outside = self.home / "outside"
+        log.rename(outside)
+        log.symlink_to(outside)
+        original = outside.read_bytes()
+        with self.path.open("a") as writer:
+            writer.write(json.dumps(result) + "\n")
+        history.write_text(json.dumps(row) + "\n")
+        self.assertIn("background pass", self.run_hook(BOTH[0], event))
+        self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+        self.assertEqual(outside.read_bytes(), original)
+        self.assertNotIn(VALUE, self.path.read_text() + history.read_text())
+        print("Grok linked output refused 1/1")
+
+    def test_grok_recheck_handles_incomplete_update_and_camel_case_event(self):
+        event, history, events, result, row = self.grok_case(failure=True)
+        for field in ("session_id", "transcript_path", "tool_use_id", "hook_event_name"):
+            del event[field]
+        program = self.hooks / "credential_value_scrub.py"
+        program.write_text(program.read_text().replace("RESULT_TIMEOUT = 600", "RESULT_TIMEOUT = 0"))
+        encoded = json.dumps(result)
+        with self.path.open("a") as writer:
+            writer.write(encoded[:-2])
+            writer.flush()
+            before = self.path.read_bytes()
+            reply = self.run_hook(BOTH[0], event)
+            self.assertIn("PostToolUseFailure", reply)
+            self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+            self.assertEqual(before, self.path.read_bytes())
+            request = self.ready_recheck()
+            self.assertNotIn(VALUE, request.read_text())
+            writer.write(encoded[-2:] + "\n")
+        history.write_text(json.dumps(row) + "\n")
+        self.next_session(BOTH[0])
+        self.assertFalse(request.exists())
+        for path in (self.path, history, events):
+            self.assertNotIn(VALUE, path.read_text())
+        print("Grok partial row untouched 1/1, one-shot recheck 3/3")
+
+    def test_grok_inconsistent_hook_and_missing_transcript_fail_visibly(self):
+        event, history, log, _, _ = self.grok_case()
+        before = [p.read_bytes() for p in (self.path, history, log)]
+        for fields in (dict(toolUseId="other"), dict(sessionId="other"),
+                       dict(tool_response={"output": []}), dict(transcriptPath=str(history))):
+            self.assertIn("scan FAILED", self.run_hook(BOTH[0], {**event, **fields}))
+        self.assertEqual(before, [p.read_bytes() for p in (self.path, history, log)])
+        failure = dict(hookEventName="post_tool_use_failure", error=TEXT,
+                       transcriptPath=str(self.home / "missing.jsonl"))
+        reply = self.run_hook(BOTH[0], failure)
+        self.assertIn("scan FAILED", reply)
+        self.assertIn("PostToolUseFailure", reply)
+        self.assertFalse((self.state / "incidents.log").exists())
+        print("Grok conflicting aliases 4/4, missing transcript 1/1")
+
+    def test_grok_linked_directory_and_failed_readback(self):
+        _, _, log, _, _ = self.grok_case()
+        before = log.read_bytes()
+        with mock.patch.dict(os.environ, HOME=str(self.home)):
+            with vs.regular_file(log, write=True, private=True) as stream, \
+                    mock.patch.object(os, "pwrite", side_effect=lambda fd, data, off: len(data)):
+                with self.assertRaises(OSError):
+                    vs.grok_write(stream, log, 0, before, b"changed")
+            target = self.home / "other"
+            log.parent.rename(target)
+            log.parent.symlink_to(target, target_is_directory=True)
+            with self.assertRaises(OSError), vs.regular_file(log, write=True, private=True):
+                self.fail("opened a linked terminal directory")
+            self.assertEqual((target / log.name).read_bytes(), before)
+        print("Grok failed write detected 1/1, linked directory refused 1/1")
+
+    def test_grok_inconsistent_terminal_copies_are_unconfirmed(self):
+        event, history, log, result, row = self.grok_case()
+        result["params"]["update"]["rawOutput"] = {"output": 123}
+        with self.path.open("a") as writer:
+            writer.write(json.dumps(result) + "\n")
+        history.write_text(json.dumps(row) + "\n")
+        before = [p.read_bytes() for p in (self.path, history, log)]
+        self.assertIn("background pass", self.run_hook(BOTH[0], event))
+        self.assertIn("transcript_sanitized=unconfirmed", self.incidents())
+        self.assertEqual(before, [p.read_bytes() for p in (self.path, history, log)])
+        print("Grok invalid byte array 1/1, unchanged files 3/3")
+
     def kimi_failure(self, text):
         # Kimi 2.10.2 writes the error before PostToolUseFailure and omits the path.
         self.path = self.home / ".kimi-code/sessions/work/s/agents/main/wire.jsonl"
