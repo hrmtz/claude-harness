@@ -53,10 +53,11 @@ class GuardScannerFailClosed(unittest.TestCase):
         self.shim = self.tmp / "shim"
         self.shim.mkdir()
 
-    def run_guard(self, command, cwd=None, payload=None, agy_env=False):
+    def run_guard(self, command, cwd=None, payload=None, agy_env=False, extra_env=None):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith("GROK_") and k != "ANTIGRAVITY_CONVERSATION_ID"}
         env["PATH"] = f"{self.shim}:{env['PATH']}"
+        env.update(extra_env or {})
         if agy_env:
             env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
         if payload is None:
@@ -396,6 +397,21 @@ exec "{shutil.which("grep")}" "$@"''')
                 self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
                 self.assertIn("run timed out", r.stderr)
                 self.assertLess(time.monotonic() - start, 4.8)
+                self.assert_no_strays()
+
+    def test_no_temp_file_keeps_the_body_answer(self):
+        # Without a temp file for the copy the body still reads the payload and
+        # answers in agy's protocol itself; a broken mktemp on PATH is not used.
+        write_exe(self.shim / "mktemp", "exec sleep 30")
+        denied = "cat ." + "env"
+        for name, extra in (("unwritable TMPDIR", {"TMPDIR": str(self.tmp / "missing")}),
+                            ("mktemp on PATH", {})):
+            with self.subTest(name):
+                r = self.run_guard(denied, payload=self.agy_payload(denied), extra_env=extra)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(json.loads(r.stdout)["decision"], "deny")
+                r = self.run_guard("ls", payload=self.agy_payload("ls"), extra_env=extra)
+                self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
                 self.assert_no_strays()
 
     def test_ordinary_commands_still_allowed(self):

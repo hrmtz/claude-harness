@@ -28,7 +28,7 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     _guard_in=""
     agy_guard_exit() {
         local rc=$?
-        [ -z "$_guard_in" ] || rm -f -- "$_guard_in" 2>/dev/null
+        [ -z "$_guard_in" ] || /bin/rm -f -- "$_guard_in" 2>/dev/null
         if [ "$rc" -ne 0 ] && [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
             printf '%s\n' '{"decision":"deny","reason":"Bash guard failed or timed out."}'
             exit 0
@@ -81,17 +81,20 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
         printf '%s\n' "$1" >&2
         exit 2
     }
-    _guard_in=$(mktemp "${TMPDIR:-/tmp}/bash_command_guard.XXXXXX") || _guard_in=""
-    [ -n "$_guard_in" ] || guard_refuse \
-        "bash command guard run timed out or its watchdog could not start; refusing tool execution" \
-        "Bash guard failed or timed out."
+    # Absolute paths: these run outside the watchdog (mktemp) or after it (rm),
+    # where a hanging stand-in on PATH would outlast the hook kill.
+    _guard_in=$(/usr/bin/mktemp "${TMPDIR:-/tmp}/bash_command_guard.XXXXXX" 2>/dev/null) || _guard_in=""
     set -m
     # The copy runs inside the watched group, so a stdin that never ends is
     # still refused at the deadline. 125 = the copy failed (read_guard_input's
-    # "input acquisition failed").
+    # "input acquisition failed"). Without a temp file the body reads stdin
+    # itself, as before #495, and only the environment can mark agy here.
     (
-        head -c 4194305 >"$_guard_in" || exit 125
-        BASH_COMMAND_GUARD_INNER=$$ exec "$BASH" "$0" "$@" <"$_guard_in"
+        if [ -n "$_guard_in" ]; then
+            head -c 4194305 >"$_guard_in" || exit 125
+            exec <"$_guard_in"
+        fi
+        BASH_COMMAND_GUARD_INNER=$$ exec "$BASH" "$0" "$@"
     ) <&0 &
     _guard_run=$!
     (
