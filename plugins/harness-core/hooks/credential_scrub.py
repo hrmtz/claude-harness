@@ -928,7 +928,7 @@ def main() -> int:
         )
         return 0
 
-    if replaced == 0:
+    if not replaced:
         # Detected in tool_output but not present in jsonl text form (e.g., already
         # redacted by earlier hook pass, or JSON-encoding boundary). Log + warn.
         hook_log(f"detected_but_not_in_jsonl matches={len(hits)} replaced=0")

@@ -553,6 +553,19 @@ class DeferredScrubTest(unittest.TestCase):
                 self.assertIn("transcript_sanitized=yes", self.incidents(2))
                 self.assertNotIn(VALUE, target.read_text())
 
+    def test_redacting_preview_cannot_confirm_a_missing_file(self):
+        for name in BOTH:
+            with self.subTest(name=name):
+                target = self.home / "sess/tool-results" / (name + ".txt")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps(self.saved_result(target, TEXT)) + "\n")
+                reply = self.hook(name, session_id="sess")
+                self.assertNotIn(VALUE, self.path.read_text())
+                self.assertNotIn("sanitized", reply)
+                target.write_text(TEXT)
+                self.next_session(name)
+                self.assertNotIn(VALUE, target.read_text())
+
     def test_recheck_is_terminal_for_missing_expired_or_replaced_transcript(self):
         for reason in ("missing", "expired", "replaced", "interrupted", "found"):
             with self.subTest(reason=reason):
