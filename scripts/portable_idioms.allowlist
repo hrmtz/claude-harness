@@ -1,4 +1,3 @@
-install-kimi-hooks.sh
 plugins/harness-core/hooks/autorotate_leaked_cred.sh
 plugins/harness-core/hooks/credential_leak_followup.sh
 plugins/harness-core/hooks/credential_patterns.sh
