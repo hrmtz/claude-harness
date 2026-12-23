@@ -187,7 +187,7 @@ long_task_advisor), patch-aware Write/Edit rails (`check_zsh_reserved_vars`,
 (`stall_autocontinue`, `sr_depth_gate`), Bash PostToolUse hooks
 (`credential_value_scrub`, `credential_scrub`, `self_check_reminder`,
 `vastai_create_followup_check`, `versioning_autorun`), UserPromptSubmit hooks (`admission_reminder`,
-`code_review_suggest`, `formation_suggest`), and SessionStart context
+`secret_delivery_prompt`), and SessionStart context
 (`temporal_anchor`, hippocampus injector, codex tmux self-name). Hook behavior
 uses the same scripts and pattern catalogs where the Codex payload shape is
 compatible. Notable Codex-specific points:
@@ -196,7 +196,6 @@ compatible. Notable Codex-specific points:
 |---|---|---|
 | `credential_value_scrub.sh` | PostToolUse / Bash, Grep, Task, Agent, WebFetch and MCP | Uses `transcript_path` from hook JSON to locate the Codex session file under `~/.codex/sessions/`. |
 | `credential_scrub.sh` | PostToolUse / Bash and compatible tool events | Sources repo-local `lib.sh`, then uses `transcript_path` rather than Claude project scanning when available. |
-| `formation_suggest.sh` | UserPromptSubmit | Emits JSON `additionalContext` so Codex honors the hint. Active by default; `FORMATION_SUGGEST_MODE=shadow` logs without injecting. |
 | `versioning_autorun.py` | PostToolUse / Bash | After a main-branch `git push`, auto-detects semver bump, tags, and creates a GitHub Release. Docs-only pushes no-op. Codex only: it no-ops unless `HARNESS_CHASSIS=codex` or the Codex plugin host's `PLUGIN_ROOT` is set, so Claude Code never releases. Disable with `HARNESS_VERSIONING_AUTORUN=0`. |
 | `sr_depth_gate.py` | Stop, SubagentStop | Normalizes Claude messages and Codex rollout records; SubagentStop reads `agent_transcript_path`. |
 | `stall_autocontinue.sh` | Stop | Uses Codex's stable `last_assistant_message` field instead of parsing its unstable rollout format. |
