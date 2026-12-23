@@ -100,6 +100,7 @@ class Logs(unittest.TestCase):
                          (3, 3, 2))
 
     def test_count_only_ignores_ids_but_preserves_cli_cwd_and_command(self):
+        self.addCleanup(os.umask, os.umask(0o077))
         self.write(".claude/projects/a.jsonl", claude(), claude(), dict(claude(UID + "b"), sessionId="s2"),
                    claude(UID + "c", cwd="/other"), claude(UID + "d", command="different"))
         self.write(".codex/sessions/rollout-1.jsonl", {"type": "session_meta", "payload": {"id": SID, "cwd": CWD}},
@@ -889,6 +890,51 @@ class Shards(unittest.TestCase):
                 self.measure(4)
         with self.assertRaisesRegex(Invalid, "worker-count"):
             self.measure(0)
+
+    def test_interruption_writes_only_partial_counts(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        output = self.root / "report"
+        argv = ["replay.py", "--dev", "a" * 40, "--build", "build", "--fixture", "fixture",
+                "--log-root", str(self.root), "--out", str(output), "--workers", "4"]
+        self.baseline = {"dev": "a" * 40}
+        self.static_commands = self.fail
+        for st in self.stats.values():
+            st.update(dict.fromkeys((CUT_EDGE, ALL_CUT, UNMATCHED, UNOBSERVED, DEFINITION, OTHER, SYMLINK_SKIPPED), 0))
+
+        def interrupt(proc, packet):
+            if isinstance(packet, list) and packet[0] == 1:
+                raise InterruptedError
+            return self.exchange(proc, packet)
+
+        with (mock.patch.object(sys, "argv", argv), mock.patch("replay.check_checkout"),
+              mock.patch("replay.git", return_value=""), mock.patch("replay.Sandbox", return_value=self),
+              mock.patch("replay.frozen_tree", return_value=contextlib.nullcontext(self.root)),
+              mock.patch("replay.extract", return_value=(self.calls, self.stats)),
+              mock.patch("replay.exchange", interrupt), contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(io.StringIO()), self.assertRaises(InterruptedError)):
+            runner.main()
+        self.assertEqual([p.name for p in output.iterdir()], ["coverage.partial.md"])
+        partial = (output / "coverage.partial.md").read_text()
+        self.assertIn("PARTIAL", partial)
+        self.assertIn("| claude | 2 | 1 | 0 | 1 |", partial)
+        self.assertNotIn("call_", partial)
+        self.assertTrue((self.root / "report.scratch/completed.jsonl").is_file())
+
+    def test_checkpoint_refuses_public_directories_links_and_concurrent_reuse(self):
+        path = self.root / "scratch"
+        with self.assertRaises(InterruptedError), replay_checkpoint.checkpoint(path, False, {}, {}):
+            with self.assertRaises(BlockingIOError), replay_checkpoint.checkpoint(path, True, {}, {}):
+                self.fail("checkpoint already in use")
+            raise InterruptedError
+        path.chmod(0o755)
+        with self.assertRaisesRegex(Invalid, "unsafe-checkpoint"), replay_checkpoint.checkpoint(path, True, {}, {}):
+            self.fail("public checkpoint")
+        path.chmod(0o700)
+        journal = path / "completed.jsonl"
+        journal.rename(self.root / "other")
+        journal.symlink_to(self.root / "other")
+        with self.assertRaises(OSError), replay_checkpoint.checkpoint(path, True, {}, {}):
+            self.fail("symlink accepted")
 
     def test_private_runner_and_frozen_tree_survive_live_checkout_and_gc(self):
         origin, live = self.root / "origin", self.root / "live"

@@ -14,12 +14,19 @@ awk '
 if grep -Eq '(^|[^[:xdigit:]])[[:xdigit:]]{40}([^[:xdigit:]]|$)' "$guide"; then exit 1; fi
 grep -Fq 'dev=${DEV_HEAD:?' "$guide"
 grep -Fq -- '--dev "$dev"' "$guide"
+grep -Fq -- '--workers "$workers"' "$guide"
+grep -Fq -- '--resume "$RESUME"' "$guide"
+grep -Fq -- '--count-only --log-root "$logs"' "$guide"
 grep -Fq 'link=$(find "$LOG_ROOT" -type l -print -quit' "$guide"
 # Check the log failure labels and BOM boundary before testing the Git failure.
 python3 -IB "$here/test_replay.py" Logs.test_malformed_log_diagnostics_are_fixed_labels_only \
     Logs.test_brain_bom_first_row_and_single_prefix
 base=$(mktemp -d /tmp/stage7b-diagnostic.XXXXXXXX)
-trap 'rm -f "$base/stderr" "$base/progress"; rmdir "$base/report" "$base"' EXIT
+trap 'rm -f "$base/stderr" "$base/progress" "$base/workers"; rmdir "$base/report" "$base"' EXIT
+rc=0
+HOME="$base" python3 -IB "$here/replay.py" --workers 0 --count-only 2>"$base/workers" || rc=$?
+test "$rc" -eq 2
+grep -Fq -- '--workers must be positive' "$base/workers"
 rc=0
 HOME="$base" python3 -IB -u "$here/replay.py" \
     --dev 0000000000000000000000000000000000000000 \
