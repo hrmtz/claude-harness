@@ -574,6 +574,17 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertEqual(pre["invalid"], 2)
         self.assertNotIn("wait_all", pre)
 
+    def test_leave_one_out_waits_for_a_quiet_host(self) -> None:
+        path = self.settings("q", {"Stop": [hook(": stop")]})
+        loads = iter([[1.0], [9.0], [1.0]])  # start, then busy once before the step
+        with mock.patch.object(mhc, "load_average", lambda: next(loads, [1.0])), \
+                mock.patch.object(mhc.time, "sleep") as sleep:
+            code = mhc.main(["--a", f"{ROOT}={path}", "--trust-commands", "--loo", "--aa", "1", "--pairs", "1",
+                             "--warmup", "0", "--steps", "Stop", "--max-load", "8", "--json", str(self.out)])
+        self.assertEqual(code, 0)
+        sleep.assert_called_once_with(15)
+        self.assertEqual(json.loads(self.out.read_text())["loo"]["Stop"]["load_wait_s"], 15)
+
     def test_bad_wiring_exits_2(self) -> None:
         done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(self.tmp)],
                               capture_output=True, text=True)

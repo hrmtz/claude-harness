@@ -857,6 +857,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--aa", type=positive, default=20, help="A/A pairs per step in --loo (default 20)")
     ap.add_argument("--loo-extend", type=int, default=40,
                     help="--loo: total pairs for a hook whose difference is within 2x the A/A IQR (default 40)")
+    ap.add_argument("--max-load", type=float, default=0,
+                    help="--loo: before each step wait while the 1-minute load is at or above this (0: no wait)")
     ap.add_argument("--inner", help=argparse.SUPPRESS)
     ap.add_argument("--root", help=argparse.SUPPRESS)
     ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
@@ -894,9 +896,15 @@ def main(argv: list[str] | None = None) -> int:
             result["shim"] = run_trial(args.a, args, root, True, wiring)
             result["loo"] = {}
             for step in args.steps:
+                waited = 0
+                while args.max_load and (load_average() or [0])[0] >= args.max_load:
+                    time.sleep(15)  # each step starts on a quiet host
+                    waited += 15
                 warm = [run_trial("", args, root, False, wiring, (step,)) for _ in range(args.warmup)]
                 result["loo"][step_label(*step)] = loo_step(wiring, step, args, root)
-                result["loo"][step_label(*step)]["warmup_failures"] = [f for r in warm for f in r["failures"]]
+                result["loo"][step_label(*step)].update(
+                    warmup_failures=[f for r in warm for f in r["failures"]], load_wait_s=waited,
+                    load_end=load_average())
             specs = {}
         for name, spec in specs.items():
             result[name] = {"spec": spec, "shim": run_trial(spec, args, root, shim=True), "trials": [],
