@@ -249,7 +249,7 @@ if grep -Fq 'guard_command="$(' "$FORMATION" \
    && grep -Fq -- '--target-pane' "$FORMATION" \
    && grep -Fq -- '--allow-self-name' "$FORMATION" \
    && grep -Fq '"$guard_command $(printf '\''%q'\'' "$CODEX_LAUNCH_BIN") ' "$FORMATION" \
-   && grep -Fq '"$guard_command kimi ' "$FORMATION" \
+   && [[ "$(grep -Fc 'tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter' "$FORMATION")" == 2 ]] \
    && grep -Fq '"env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '\''%q'\'' "$compact_window") $guard_command claude ' "$FORMATION"; then
   ok "Formation routes every CLI through the shared explicit-pane launch guard"
 else
