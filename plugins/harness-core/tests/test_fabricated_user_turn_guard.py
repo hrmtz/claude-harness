@@ -142,8 +142,16 @@ def test_pre_post_ack_semantics(monkeypatch, tmp_path):
     assert read_state(tmp_path)["status"] == "active"
 
 
+def grok_payload(tool_id: str) -> dict:
+    # Grok 1.0.116 sends both spellings in the same PreToolUse event.
+    data = payload("PreToolUse", tool_id, "run_terminal_command")
+    data["tool_input"]["command"] = "true"
+    return dict(data, hookEventName="pre_tool_use", sessionId=SESSION, toolUseId=tool_id,
+                toolName=data["tool_name"], toolInput=data["tool_input"])
+
+
 def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
-    # Codex 0.179.0 runs the tool on "ask" (#693). Every other host keeps "ask".
+    # Claude Code and Grok keep "ask" (#693).
     # (host environment, payload shape, decision, host named in the deny reason)
     hosts = [
         ({"HARNESS_CHASSIS": "codex"}, "claude", "deny", "Codex"),
@@ -154,15 +162,18 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
         ({"HARNESS_CHASSIS": "kimi"}, "claude", "deny", "Kimi"),
         ({}, "kimi", "deny", "Kimi"),  # unstamped Kimi hook: client_type in the payload
         ({"HARNESS_CHASSIS": "claude"}, "kimi", "ask", None),  # the stamp decides first
-        ({"HARNESS_CHASSIS": "grok"}, "claude", "ask", None),  # Grok refuses an ask by itself
+        ({"HARNESS_CHASSIS": "grok"}, "grok", "ask", None),
+        ({"GROK_SESSION_ID": "g"}, "grok", "ask", None),
         ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "agy", "deny", "Antigravity"),
         # A Codex session that inherited agy's variable from the shell that started it.
         ({"ANTIGRAVITY_CONVERSATION_ID": "c", "HARNESS_CHASSIS": "codex"}, "claude", "deny", "Codex"),
         ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "codex", "deny", "Codex"),
     ]
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
-    for index, (host, _, _, _) in enumerate(hosts):
-        assert run_hook(payload("PreToolUse", f"clean-{index}"), tmp_path, host=host).stdout == ""
+    for index, (host, shape, _, _) in enumerate(hosts):
+        tool_id = f"clean-{index}"
+        data = grok_payload(tool_id) if shape == "grok" else payload("PreToolUse", tool_id)
+        assert run_hook(data, tmp_path, host=host).stdout == ""
     assert guard.arm_session(SESSION, FP1, "fabricated_user_turn")
     for index, (host, shape, want, named) in enumerate(hosts):
         data = payload("PreToolUse", f"quarantined-{index}", "Bash", "true")
@@ -174,6 +185,8 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
             data["turn_id"] = "turn"  # Codex's payload, measured on 0.179.0
         elif shape == "kimi":
             data.update(client_type="kimi_code_cli", tool_call_id="call")  # Kimi 2.10.2
+        elif shape == "grok":
+            data = grok_payload(f"quarantined-{index}")
         result = run_hook(data, tmp_path, host=host)
         assert result.returncode == 0 and not result.stderr, host
         output = json.loads(result.stdout)
@@ -198,16 +211,17 @@ def test_permission_follows_the_host(monkeypatch):
     spec.loader.exec_module(compat)
     claude = {"hook_event_name": "PreToolUse", "session_id": SESSION, "tool_name": "Bash",
               "tool_input": {"command": "true"}, "tool_use_id": "t", "cwd": "/", "permission_mode": "default"}
+    grok = grok_payload("t")
     clis = {  # payload, host variables, stamp, (ask becomes, output form)
         "claude": (claude, {}, "claude", ("ask", "hook")),
         "codex": (dict(claude, turn_id="turn"), {"PLUGIN_ROOT": "/p"}, "codex", ("deny", "hook")),
         # A Codex hook from config.toml rather than a plugin: no PLUGIN_ROOT.
         "codex-config": (dict(claude, turn_id="turn"), {}, "codex", ("deny", "hook")),
         "kimi": (dict(claude, client_type="kimi_code_cli", tool_call_id="call"), {}, "kimi", ("deny", "hook")),
-        "grok": ({"toolName": "run_terminal_command", "toolInput": {"command": "true"}},
-                 {"GROK_SESSION_ID": "g"}, "grok", ("ask", "top")),
-        "grok-bare": ({"toolName": "run_terminal_command", "toolInput": {"command": "true"}},
-                      {}, "grok", ("ask", "top")),  # known by its payload alone
+        "grok": (grok, {"GROK_SESSION_ID": "g"}, "grok", ("ask", "top")),
+        "grok-bare": (grok, {}, "grok", ("ask", "top")),
+        # Keep a separate control for the camelCase-only fallback.
+        "grok-camel": ({key: grok[key] for key in ("toolName", "toolInput")}, {}, None, ("ask", "top")),
         "agy": ({"hookEventName": "PreToolUse", "conversationId": "c",
                  "toolCall": {"id": "t", "name": "run_command", "args": {"CommandLine": "true"}}},
                 {"PLUGIN_ROOT": "/p"}, None, ("deny", "top")),
@@ -229,20 +243,27 @@ def test_permission_follows_the_host(monkeypatch):
                 if stamped:
                     monkeypatch.setenv("HARNESS_CHASSIS", stamp)
                 case = (cli, inherited, stamped)
-                assert compat.host(data) == cli.split("-")[0], case
+                # Without a stamp, the mixed Grok payload follows the Claude Code branch.
+                if stamp == "grok" and not stamped:
+                    expected_host, expected_form = "claude", "hook"
+                else:
+                    expected_host, expected_form = cli.split("-")[0], form
+                assert compat.host(data) == expected_host, case
                 for asked, want in (("ask", ask_becomes), ("deny", "deny")):
                     out = json.loads(compat.permission(data, asked, "why"))
-                    if form == "top":
+                    if expected_form == "top":
                         assert set(out) == {"decision", "reason"}, case
                         decision, reason = out["decision"], out["reason"]
                     else:
                         decision = out["hookSpecificOutput"]["permissionDecision"]
                         reason = out["hookSpecificOutput"]["permissionDecisionReason"]
                     assert decision == want, (case, asked)
+                    if stamp == "grok":
+                        assert reason == "why", case
                     assert ("cannot ask for approval" in reason) == (asked == "ask" and want == "deny"), case
                 checked += 1
-    assert checked == 52
-    print(f"host matrix {checked}/52")
+    assert checked == 56
+    print(f"host matrix {checked}/56")
 
 
 def test_parallel_pending_and_stop_post_race(monkeypatch, tmp_path):
