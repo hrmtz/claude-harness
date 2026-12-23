@@ -137,9 +137,10 @@ function statements(body, vars, saved, depth) {
     return result;
 }
 
-function recover(rows) {
-    const saved = new Map(), answers = [];
-    for (const [src, wanted] of rows) {
+function recover(rows, saved = new Map()) {
+    const answers = [];
+    for (const [id, src, wanted, first] of rows) {
+        if (first) saved.clear();
         let answer = null;
         try {
             const {body} = parse(src, syntax);
@@ -159,14 +160,40 @@ function recover(rows) {
             if (e !== unknown && !(e instanceof SyntaxError)) throw e;
             saved.clear();
         }
-        if (wanted) answers.push(answer);
+        answers.push([id, wanted ? answer : null]);
     }
     return answers;
 }
 
+// Only carry losslessly serializable literals. Missing bindings stay unknown.
+function bindings(saved) {
+    const entries = [];
+    let remaining = 512 * 1024;
+    for (const entry of saved) {
+        try {
+            const data = JSON.stringify(entry, (_, value) => {
+                check(typeof value !== 'symbol' && value?.[reference] === undefined);
+                check(typeof value !== 'number' || Number.isFinite(value));
+                return value;
+            });
+            const size = Buffer.byteLength(data) + 1;
+            if (size <= remaining) {
+                entries.push(entry);
+                remaining -= size;
+            }
+        } catch (e) { if (e !== unknown) throw e; }
+    }
+    return entries;
+}
+
 try {
-    const batches = JSON.parse(require('fs').readFileSync(0, 'utf8'));
-    process.stdout.write(JSON.stringify(batches.map(recover)));
+    const [probe, state, rows] = JSON.parse(require('fs').readFileSync(0, 'utf8'),
+        (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.setPrototypeOf(v, null) : v);
+    const checks = recover(probe.map(([src, wanted], i) => [i, src, wanted, false]))
+        .filter(([i]) => probe[i][1]).map(([, answer]) => answer);
+    const saved = new Map(state);
+    const answers = recover(rows, saved);
+    process.stdout.write(JSON.stringify([checks, answers, bindings(saved)]));
 } catch {
     process.exitCode = 1;
 }

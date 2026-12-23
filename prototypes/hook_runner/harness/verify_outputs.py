@@ -14,7 +14,7 @@ from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from replay_report import report
 from replay_worker import PROBES, validate_record
 from sandbox import image_tag
-from session_logs import SOURCES, denominator
+from session_logs import OVERSIZE, SOURCES, VANISHED, denominator
 
 NAMES = ("coverage.md", "records.jsonl", "summary.json")
 
@@ -76,10 +76,19 @@ def reconcile(m, raw):
             set(r["files"]) == set(CLIS), "replay-state")
     st = r["denominators"]
     codex, claude = st["codex"], st["claude"]
+    if any("snapshot" in info for info in st.values()):
+        for info in st.values():
+            files = info["snapshot"]
+            require(isinstance(files, dict) and len(files) == info["files"] and
+                    all(HEX.fullmatch(key) and HEX.fullmatch(digest) for key, digest in files.items()) and
+                    type(info[VANISHED]) is int and info[VANISHED] >= 0, "snapshot-manifest")
+        require(type(codex["oversize_context"]) is int and
+                0 <= codex["oversize_context"] <= codex["opaque_exec"], "parser-context")
     recovered = set(codex["blocked_replay_ids"])
     require("blocked_pending" not in codex and
             len(recovered) == len(codex["blocked_replay_ids"]) == codex["blocked_recovered"] and
             codex["blocked_outputs"] == codex["blocked_recovered"] + codex["excluded"]["blocked-unresolved"]
+            + codex["excluded"].get(OVERSIZE, 0)
             and codex["blocked_outputs"] <= codex["blocked_marker"], "blocked-counts")
     require(0 <= claude["api_request_cd"] <= claude["api_request_different"] <=
             claude["api_request_copies"] <= claude["excluded"]["duplicate"], "claude-copies")

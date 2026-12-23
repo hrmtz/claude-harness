@@ -20,9 +20,9 @@ dispatcher=$(readlink -f "$(command -v harness-hook)")
 live=$(git -C "$(dirname "$dispatcher")" rev-parse --show-toplevel)
 test "$dispatcher" = "$live/plugins/harness-core/bin/harness-hook"
 before=$(git -C "$live" rev-parse HEAD)
-work=$HOME/stage7b-replay
+work=$HOME/stage7b-replay-snapshot
 test ! -e "$work"
-git -C "$live" fetch --no-tags origin refs/heads/lighten/stage7b-replay
+git -C "$live" fetch --no-tags origin refs/heads/lighten/stage7b-replay-snapshot
 test "$(git -C "$live" rev-parse FETCH_HEAD)" = "${PR_HEAD:?}"
 git -C "$live" worktree add --detach "$work" "$PR_HEAD"
 cd "$work"
@@ -51,8 +51,17 @@ preparation need network access. All measurements run offline.
 
 ## Run and check progress
 
-Yoichi took about 26 minutes for 6,280 replays plus the gate. More calls
-can take longer. Within five minutes check the terminal for `selected N`,
+Check free space with `df -h /tmp`. Allow room for one private copy of
+the selected logs (about 19 GB on the first chichibu scan) plus scratch.
+The runner copies each file once before parsing. Files changed during
+copying and directories lost during discovery count under
+`vanished-before-snapshot`. The snapshot is deleted after extraction,
+including on failure. The static parser uses up to 256 cells and 4 MiB
+of JSON per container, including its probe, with the 256 MiB Node heap.
+
+Yoichi took about 24 minutes for 7,750 replays plus the gate. More calls
+can take longer. Within five minutes check for `snapshotting logs` and
+disk activity. After `snapshot files`, check for `selected N`,
 `controls OK` and a `replayed 1 / N` line. Further updates appear every
 500 calls. If no progress appears, check CPU and elapsed time in a second
 terminal with `ps -C python3 -o pid,etime,pcpu,comm` and check
@@ -60,7 +69,7 @@ terminal with `ps -C python3 -o pid,etime,pcpu,comm` and check
 The synthetic gate runs after replay and has no per-case output.
 
 ```bash
-dev=537b0f375443b0a1fae85191dfd12b2d47ce0acc
+dev=430490c684b0d1439bc980602bdaa0623f1b9433
 printf '%s  %s\n' aa91df9b334af6b37d5562c457d9e845ca807406f4f3d1fda0bd972f47bce516 \
   "$build/harness-check-amd64" | sha256sum -c -
 base=$(mktemp -d /tmp/stage7b-report.XXXXXXXX)
@@ -88,7 +97,8 @@ The reader walks these paths recursively under the local home.
   `.gemini/antigravity/brain` and `.agy/sessions`
 
 Exit 0 means both gates passed. Exit 1 retains unexplained differences.
-Exit 2 invalidates the run. Use the digest printed by the replay itself
+Exit 2 invalidates the run. For a failed subprocess, return only the
+`step`, `argv[0]` and `rc` diagnostic from stderr. Use the digest printed by the replay itself
 in `progress`. Keep it separate from the report files. Return only the
 aggregate tables in `coverage.md` and the exit status. If the lead needs
 the digest, send it separately in the parent's Formation report.

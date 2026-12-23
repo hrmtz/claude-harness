@@ -1,5 +1,6 @@
 """Aggregate-only view. Its bytes can be reproduced from the checked summary."""
 from evidence import CLIS, counters, require
+from session_logs import OVERSIZE, UNKNOWN_SHAPE, VANISHED
 
 
 def report(real, gate):
@@ -18,6 +19,17 @@ def report(real, gate):
                      f"{real['files'][cli]['fs-dependent']} | {sample} |")
     a, c = (real["denominators"][cli] for cli in ("claude", "codex"))
     blocked = real["codex_blocked"]
+    if "snapshot" in a:
+        lines += ["", f"`{VANISHED}` counts files that disappeared or changed and directories lost "
+                  "during discovery. Their call counts are unknown and outside the call denominator. "
+                  "The last two columns count excluded calls.",
+                  "", f"| CLI | {VANISHED} | {OVERSIZE} | {UNKNOWN_SHAPE} |", "|---|---:|---:|---:|"]
+        for cli in CLIS:
+            st = real["denominators"][cli]
+            lines.append(f"| {cli} | {st[VANISHED]} | {st['excluded'][OVERSIZE]} | "
+                         f"{st['excluded'][UNKNOWN_SHAPE]} |")
+        lines += ["", f"Codex also skipped {c['oversize_context']} oversized context cells "
+                  "without a target block notice. They are outside the blocked-call count."]
     lines += ["", f"Claude kept the assistant form over {a['api_request_copies']} api-request-blob "
               f"copies with the same tool_use ID. Of {a['api_request_different']} differing copies, "
               f"{a['api_request_cd']} differed only by a `cd <dir> && ` prefix.",
