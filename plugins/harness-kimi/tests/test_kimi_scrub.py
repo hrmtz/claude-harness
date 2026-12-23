@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -235,6 +236,68 @@ class TestKimiScrub(unittest.TestCase):
             self.assertTrue(literal in wire.read_text())
         ks.main()
         self.assertFalse(literal in wire.read_text())
+
+    def test_long_busy_wire_reports_once_per_period_until_redacted(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        os.utime(wire, (1, 1))  # An old wire can still be a new deferral.
+        original = wire.read_bytes()
+        log = cs.STATE_DIR / "incidents.log"
+        session = hashlib.sha256(os.fsencode(wire)).hexdigest()[:32]
+        marker = cs.STATE_DIR / "kimi_warnings" / f"kimi-busy-{session}"
+        with wire.open("ab") as writer:
+            child = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                                     stdin=subprocess.PIPE, stdout=writer)
+        with child:
+            ks.main()
+            self.assertFalse(log.exists())
+            self.assertTrue(marker.is_file())
+            start = marker.stat().st_mtime
+            with mock.patch.object(ks.time, "time", return_value=start + 6 * 3600 - 1) as clock:
+                ks.main()
+                self.assertFalse(log.exists())
+                clock.return_value += 2
+                ks.main()
+                ks.main()
+            self.assertEqual(len(log.read_text().splitlines()), 1)
+            os.utime(marker, (1, 1))
+            ks.main()
+            ks.main()
+            self.assertTrue(wire.read_bytes() == original)
+        rows = log.read_text().splitlines()
+        self.assertEqual(len(rows), 2)
+        for row in rows:
+            self.assertRegex(row, rf"^\[[0-9_:-]+\] source=kimi_scrub detail=wire_busy "
+                                  rf"replacements=unconfirmed session={session} transcript_sanitized=unconfirmed$")
+        ks.main()
+        self.assertFalse(literal in wire.read_text())
+        self.assertFalse(marker.exists())
+
+    def test_busy_markers_expiring_together_survive_pruning_until_retry(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        self._session(literal, "a")
+        self._session(literal, "b")
+        self._session("ordinary", "clean")
+        directory = cs.STATE_DIR / "kimi_warnings"
+        with mock.patch.object(ks, "_redact_idle", side_effect=BlockingIOError):
+            ks.main()
+            markers = list(directory.glob("kimi-busy-*"))
+            self.assertEqual(len(markers), 2)
+            stale = directory / ("kimi-busy-" + "0" * 32)
+            stale.touch()
+            os.utime(stale, (1, 1))
+            due = time.time() - ks.NOTICE_PERIOD_SECONDS - 1
+            for marker in markers:
+                os.utime(marker, (due, due))
+            ks.main()
+            ks.main()
+        self.assertFalse(stale.exists())
+        self.assertEqual((cs.STATE_DIR / "incidents.log").read_text().count("detail=wire_busy"), 2)
+        self._make_manifest(os.urandom(20).hex().encode())
+        ks.main()
+        self.assertEqual(list(directory.iterdir()), [])
 
     def test_over_budget_wires_rotate_then_stop_consuming_scan_time(self):
         self._make_manifest(os.urandom(20).hex().encode())
@@ -470,7 +533,7 @@ class TestKimiScrub(unittest.TestCase):
         def idle(*args, **kwargs):
             fd = lock.call_args.args[0]
             self.assertTrue(os.path.samestat(os.fstat(fd), wire.stat()))
-            return SimpleNamespace(returncode=0, stdout=f"p{os.getpid()}\nf{fd}\n".encode(), stderr=b"")
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"lsof: WARNING: can't stat() smbfs mount")
 
         with mock.patch.object(ks.sys, "platform", "darwin"), \
              mock.patch.object(ks.fcntl, "F_SETLEASE", 1, create=True), \
@@ -479,7 +542,7 @@ class TestKimiScrub(unittest.TestCase):
              mock.patch.object(ks.subprocess, "run", side_effect=idle) as probe:
             self.assertEqual(ks.scrub_file(wire), (2, True))
         lease.assert_not_called()
-        probe.assert_called_once_with(["/usr/sbin/lsof", "-nP", "-Fpf", "--", str(wire)],
+        probe.assert_called_once_with(["/usr/sbin/lsof", "-nP", "-t", "-p", f"^{os.getpid()}", "--", str(wire)],
                                       capture_output=True, timeout=5)
         lock.assert_called_once_with(mock.ANY, ks.fcntl.LOCK_EX | ks.fcntl.LOCK_NB)
         self.assertFalse(literal in wire.read_text())
@@ -596,27 +659,29 @@ class TestKimiScrub(unittest.TestCase):
         literal = os.urandom(20).hex()
         self._make_manifest(literal.encode())
         wire = self._session(literal)
-        portable = SimpleNamespace(flock=mock.Mock(wraps=ks.fcntl.flock), LOCK_EX=ks.fcntl.LOCK_EX,
-                                   LOCK_NB=ks.fcntl.LOCK_NB)
-
-        def owners(*args, **kwargs):
-            fd = portable.flock.call_args.args[0]
-            own = f"p{os.getpid()}\nf{fd}\n".encode()
-            return SimpleNamespace(returncode=0, stdout=own + extra, stderr=b"")
+        portable = SimpleNamespace(flock=ks.fcntl.flock, LOCK_EX=ks.fcntl.LOCK_EX, LOCK_NB=ks.fcntl.LOCK_NB)
 
         with mock.patch.object(ks, "fcntl", portable), mock.patch.object(ks.subprocess, "run") as probe:
             log = cs.STATE_DIR / "incidents.log"
-            probe.side_effect = owners
-            for extra in (b"f99\n", b"p123\nf3\n"):
-                self.assertEqual(ks.scrub_file(wire), (0, False))
-            self.assertFalse(log.exists())
-            probe.side_effect = None
-            for rc, out, err in [(1, b"", b"warning"), (2, b"", b""), (1, b"", b""), (0, b"?", b"")]:
-                probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=err)
-                self.assertEqual(ks.scrub_file(wire), (0, False))
-            self.assertEqual(len(log.read_text().splitlines()), 1)
-            extra = b""
-            probe.side_effect = owners
+            warning = b"lsof: WARNING: can't stat() fuse mount"
+            with mock.patch.object(os, "pwrite", side_effect=AssertionError) as write:
+                probe.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
+                with wire.open("ab"):
+                    self.assertEqual(ks.scrub_file(wire), (0, False))
+                for rc, out in [(0, b"123\n"), (0, b"123\n456\n"), (1, b"123\n")]:
+                    probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=warning)
+                    self.assertEqual(ks.scrub_file(wire), (0, False))
+                self.assertFalse(log.exists())
+                unknown = [(2, b""), (2, b"123\n"), (0, b""), (0, b"?"), (1, b" "), (0, b"123\n?\n")]
+                for i, (rc, out) in enumerate(unknown, 1):
+                    with self.subTest(rc=rc, out=out):
+                        target = wire if i == 1 else self._session(literal, f"unknown-{i}")
+                        probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=warning)
+                        for _ in range(2):
+                            self.assertEqual(ks.scrub_file(target), (0, False))
+                        self.assertEqual(log.read_text().count("detail=redact_error"), i)
+                write.assert_not_called()
+            probe.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
             self.assertEqual(ks.scrub_file(wire), (2, True))
 
     def test_scan_lock_salt_rotation_and_incomplete_json(self):
