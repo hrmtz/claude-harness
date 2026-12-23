@@ -7,9 +7,11 @@ from contextlib import ExitStack, contextmanager
 import hashlib
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -17,11 +19,11 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import replay_checkpoint
-from evidence import CLIS, ID, Invalid, count, counters, encode, parse, require, sha
+from evidence import CLIS, ID, Invalid, count, counters, encode, parse, plain_dir, require, sha
 from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
-from sandbox import PROTO, REPO, Sandbox, StaticParser, git
+from sandbox import PROTO, REPO, NativeSandbox, Sandbox, StaticParser, git, userland
 from session_logs import (ALL_CUT, CLAUDE_CLASSES, CUT_EDGE, DEFINITION, OTHER, SOURCES, SYMLINK_SKIPPED,
                           UNMATCHED, UNOBSERVED, candidates_pass, extract)
 
@@ -230,6 +232,38 @@ def frozen_tree(scratch, dev):
         git("frozen-remove", "-C", private, "worktree", "remove", tree)
 
 
+# Each lane fixes its executor and the platform it accepts. Nothing is inferred.
+LANES = {"YL": ("darwin", "arm64"), "YD": ("darwin", "arm64"), "CH": ("linux", "x86_64")}
+LOG_DIRS = (".claude", ".codex", ".kimi-code", ".kimi", ".grok", ".gemini", ".agy", ".local")
+
+
+def check_lane(lane):
+    require((sys.platform, platform.machine()) == LANES[lane], "lane-platform")
+
+
+def native_root(path, log_root):
+    """A fresh root below a private directory under the live HOME. Kept logical: never resolved."""
+    home, parent = Path.home(), path.parent
+    require(path.is_absolute() and plain_dir(str(path)) and str(path) == os.path.normpath(path) and
+            parent != home and parent.is_relative_to(home) and not os.path.lexists(path), "native-root")
+    info = parent.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o700 and
+            not any(p.is_symlink() for p in (parent, *parent.parents)) and
+            not path.is_relative_to(REPO) and not REPO.is_relative_to(path) and
+            not any(path.is_relative_to(root / p) for root in (home, log_root) for p in LOG_DIRS), "native-root")
+    return path
+
+
+def hook_path_file(path):
+    """The PATH a live hook received, as the SessionStart probe wrote it: one line, no LF."""
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o600 and
+            0 < info.st_size < 65536, "hook-path-file")
+    value = path.read_bytes().decode("ascii")
+    require(all(plain_dir(d) for d in value.split(":")), "hook-path-file")
+    return value
+
+
 def check_checkout():
     if sys.platform != "linux":
         return
@@ -291,7 +325,11 @@ def run(args, output, progress):
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with ExitStack() as checkpoints:
         with replay_scratch() as scratch, frozen_tree(scratch, args.dev) as tree:
-            box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
+            if args.lane == "YD":
+                box = NativeSandbox(tree, args.build.resolve(), args.dev, scratch, args.native_root, args.hook_path)
+            else:
+                box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
+                box.baseline["lane"] = args.lane
             print("snapshotting logs", flush=True)
             calls, stats = extract(args.log_root, box.static_commands, progress=True)
             fields = (CUT_EDGE, ALL_CUT, UNMATCHED, UNOBSERVED, DEFINITION, OTHER, SYMLINK_SKIPPED)
@@ -306,6 +344,8 @@ def run(args, output, progress):
             del calls
             print("worker tmp deleted, replay complete", flush=True)
             gate = box.corpus(args.fixture)
+            if args.lane == "YD":
+                require(userland(box.bash, box.path) == box.userland, "userland-drift")
             require(box.baseline["head"] == git("runner-head", "rev-parse", "HEAD") and
                     not git("runner-status", "status", "--porcelain", "--", PROTO), "runner-changed")
         with tempfile.TemporaryDirectory(dir=output.parent) as staged:
@@ -324,25 +364,41 @@ def main():
     parser.add_argument("--log-root", type=Path, default=Path.home(), help="local home layout holding session logs")
     parser.add_argument("--out", type=Path, help="new directory outside the repository")
     parser.add_argument("--workers", type=int, default=1, metavar="P", help="parallel containers (default 1)")
+    parser.add_argument("--lane", choices=sorted(LANES), help="YL or CH: container; YD: native Darwin")
+    parser.add_argument("--native-root", type=Path, help="YD: new root below a private directory under HOME")
+    parser.add_argument("--hook-path-file", type=Path, help="YD: the PATH a live hook received (0600 file)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--resume", type=Path, metavar="SCRATCH", help="reuse verified checkpoints")
     modes.add_argument("--count-only", action="store_true", help="count selected inputs without running guards")
     args = parser.parse_args()
     if args.workers < 1:
         parser.error("--workers must be positive")
-    if not args.count_only and not all((args.dev, args.build, args.fixture, args.out)):
-        parser.error("replay requires --dev, --build, --fixture and --out")
+    if not args.count_only and not all((args.dev, args.build, args.fixture, args.out, args.lane)):
+        parser.error("replay requires --dev, --build, --fixture, --out and --lane")
+    native = args.lane == "YD"
+    if (args.native_root is not None or args.hook_path_file is not None) != native or (
+            native and None in (args.native_root, args.hook_path_file)):
+        parser.error("--native-root and --hook-path-file go together, with --lane YD only")
+    if native and (args.resume is not None or args.workers != 1):
+        # A journal row is a proof that skips both guards; one root holds one worker.
+        parser.error("--lane YD refuses --resume and --workers other than 1")
     os.umask(0o077)
     check_checkout()
     require(args.log_root.is_absolute() and args.log_root.is_dir() and not args.log_root.is_symlink(), "log-root")
     require(not git("runner-status", "status", "--porcelain", "--", PROTO), "uncommitted-runner")
     if args.count_only:
         return count_only(args.log_root)
+    check_lane(args.lane)
+    if native:
+        args.native_root = native_root(args.native_root, args.log_root)
+        args.hook_path = hook_path_file(args.hook_path_file)
+        # Read by the plan generator, the worker protocol and the expectations here.
+        os.environ.update(STAGE7_ROOT=str(args.native_root), STAGE7_PATH=args.hook_path)
     home = Path.home()
     output = args.out.resolve()
     require(not output.is_relative_to(REPO) and not any(output.is_relative_to(root / p)
             for root in (home.resolve(), args.log_root.resolve())
-            for p in (".claude", ".codex", ".kimi-code", ".kimi", ".grok", ".gemini", ".agy", ".local")),
+            for p in LOG_DIRS),
             "unsafe-output")
     output.mkdir(mode=0o700)
     progress = {cli: collections.Counter() for cli in CLIS}

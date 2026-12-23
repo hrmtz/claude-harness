@@ -200,8 +200,9 @@ class Sandbox(StaticParser):
 # Lane YD. Every version probe and the profile below read only these tools.
 USERLAND = {"bash": ["--version"], "jq": ["--version"], "python3": ["--version"], "grep": ["--version"],
             "sed": ["--version"], "perl": ["-e", "print $^V"], "git": ["--version"], "go": ["version"]}
-SYSTEM_READ = ("/usr", "/bin", "/sbin", "/System", "/Library", "/opt/homebrew", "/private/etc",
-               "/private/var/db", "/dev")
+# Not /System as a whole: /System/Volumes/Data holds the live HOME behind the /Users firmlink.
+SYSTEM_READ = ("/usr", "/bin", "/sbin", "/System/Library", "/System/Cryptexes", "/System/Volumes/Preboot",
+               "/Library", "/opt/homebrew", "/private/etc", "/private/var/db")
 LOCALE = {"LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 
 
@@ -280,11 +281,15 @@ def profile(root, reads):
         "(allow signal (target same-sandbox))",
         "(allow sysctl-read)",
         '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
-        "(allow file-read* " + " ".join(f"(subpath {sbpl(r)})" for r in reads) + ")",
+        "(allow file-read* " + " ".join(f"(subpath {sbpl(r)})" for r in reads) +
+        ' (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")'
+        ' (regex #"^/dev/fd/[0-9]+$"))',
         "(allow file-read-metadata " + " ".join(f"(literal {sbpl(q)})" for q in parents) + ")",
         "(allow file-write* " + " ".join(f"(subpath {sbpl(w)})" for w in writes) +
-        ' (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/[0-9]+$"))',
-        '(allow file-ioctl (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/[0-9]+$"))',
+        ' (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
+        # No controlling terminal: a guard child must not reach the operator's tty (TIOCSTI).
+        '(deny file-read* file-write* file-ioctl (literal "/dev/tty"))',
+        '(allow file-ioctl (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
         ""])
 
 
@@ -363,7 +368,8 @@ class NativeSandbox(Sandbox):
 
     def worker_launch(self):
         argv = [sys.executable, "-IB", str(self.root / "runner/harness/replay_worker.py")]
-        return self.sandboxed(argv), {"env": self.environment(), "cwd": self.root / "work"}
+        return self.sandboxed(argv), {"env": self.environment(), "cwd": self.root / "work",
+                                      "start_new_session": True}
 
     @contextmanager
     def worker(self):
@@ -378,5 +384,6 @@ class NativeSandbox(Sandbox):
         verify_fixture(data)
         with self.tree(data):
             argv = [self.bash, str(self.root / "runner/harness/in_container.sh"), encode(self.baseline).decode()]
-            raw = checked("7a-corpus", self.sandboxed(argv), env=self.environment(), cwd=self.root / "work")
+            raw = checked("7a-corpus", self.sandboxed(argv), env=self.environment(), cwd=self.root / "work",
+                          stdin=subprocess.DEVNULL, start_new_session=True)
         return self.check_corpus(parse(raw))

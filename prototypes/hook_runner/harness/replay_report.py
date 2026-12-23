@@ -32,7 +32,8 @@ def report(real, gate):
     # Keep the exact table bytes for reports predating snapshots.
     header = f" {UNRECOGNIZED} |" if "snapshot" in a else ""
     separator = "---:|" if header else ""
-    lines = ["# Offline Bash replay", "", "Frozen dev commit " + gate["baseline"]["dev"], "",
+    lane = ["Lane " + gate["baseline"]["lane"], ""] if "lane" in gate["baseline"] else []
+    lines = ["# Offline Bash replay", "", "Frozen dev commit " + gate["baseline"]["dev"], "", *lane,
              "## Calls in local session logs", "",
              f"| CLI | files | found | replayed |{header} no-command | no-cwd | unparseable | duplicate | blocked-unresolved | opaque_exec | fs-dependent | command matches / paired calls |",
              f"|---|---:|---:|---:|{separator}---:|---:|---:|---:|---:|---:|---:|---|"]

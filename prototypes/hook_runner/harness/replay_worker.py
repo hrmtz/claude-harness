@@ -241,6 +241,14 @@ NATIVE_ENV = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "STAGE7_ROOT", "STAGE7
               "STAGE7_BASH", "STAGE7_PROBE", "STAGE7_LIVE_HOME"}
 
 
+def no_tty():
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+    except OSError:
+        return True
+    return False
+
+
 def native_isolated():
     """sandbox-exec answers EPERM for the network, the read-only tree, a sibling of the
     root and the live HOME. Run inside the worker and at the start of the 7a script."""
@@ -253,7 +261,7 @@ def native_isolated():
     return (offline and os.path.dirname(probe) == os.path.dirname(root) and probe != root and
             os.path.dirname(root) != home and
             denied(lambda: open(probe, "rb").close()) and denied(lambda: os.listdir(home)) and
-            denied(lambda: open(at("/repo/.isolation-probe"), "xb").close()) and
+            denied(lambda: open(at("/repo/.isolation-probe"), "xb").close()) and no_tty() and
             os.getcwd() == os.path.realpath(at("/work")))
 
 
