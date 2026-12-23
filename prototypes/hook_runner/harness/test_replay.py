@@ -16,7 +16,7 @@ import bindings
 import ere_lines
 import faults
 from evidence import CLIS, Invalid, check_explain, counters, decision, encode, parse, sha
-from replay import check_checkout, confirm_block, replay_scratch, save
+from replay import check_checkout, confirm_block, replay, replay_scratch, save
 from sandbox import Sandbox, image_tag
 from verify_outputs import checksums, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
@@ -324,6 +324,29 @@ class Comparator(unittest.TestCase):
                 self.assertEqual(row["match"], "unexplained")  # new allow remains a difference
             with self.assertRaises(Invalid):
                 validate(spec, (*proof[:3], sha(b"changed")), [])
+
+    def test_excluded_first_candidate_rebinds_controls(self):
+        calls = [("codex", uid, *CALL[2:]) for uid in ("call_stale", "call_kept")]
+        stats = {c: dict(found=0, replayed=0, excluded=dict.fromkeys(EXCLUSIONS, 0)) for c in CLIS}
+        stats["codex"].update(found=2, replayed=2, blocked_recovered=0, blocked_replay_ids=[],
+                              blocked_pending={c[1]: (None, None) for c in calls})
+        responses = []
+        for n, call in enumerate(calls):
+            spec = expectation(n, call, *request(call))
+            planted = dict.fromkeys(("stdout", "stderr", "exit"), list(spec[0]))
+            answer = (2, b"", b"reason\n") if n else OK
+            responses.extend([dict(rules=["Rule"], controls=dict(planted=planted, dropped="rejected",
+                                                                 duplicated="rejected")),
+                              compare(*spec, answer, answer, [], FILES, {}, False)])
+        responses.append(dict(completed=2, tmp_deleted=True))
+        box = mock.MagicMock()
+        proc = box.worker.return_value.__enter__.return_value
+        proc.wait.return_value, proc.stdout.read.return_value = 0, b""
+        with mock.patch("replay.exchange", side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
+            rows, result = replay(box, calls, stats)
+        self.assertEqual([r["tool_use_id"] for r in rows], ["call_kept"])
+        self.assertEqual(result["controls"]["planted"], planted)
+        self.assertEqual(stats["codex"]["excluded"]["blocked-unresolved"], 1)
 
     def test_decision_checks_exit_and_stdout_even_if_both_sides_changed(self):
         spec = expectation(0, CALL, *request(CALL))

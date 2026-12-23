@@ -66,16 +66,18 @@ def replay(box, calls, stats):
     matches = {cli: collections.Counter() for cli in CLIS}
     chain = hashlib.sha256()
     with box.worker() as proc:
-        start = exchange(proc, calls[0])
-        rules = start["rules"]
-        require(rules and all(ID.fullmatch(k) for k in rules) and len(rules) == len(set(rules)), "rules")
-        hits = collections.Counter(dict.fromkeys(rules, 0))
-        first = expectation(0, calls[0], *request(calls[0]))[0]
-        require(start["controls"] == {"planted": dict.fromkeys(("stdout", "stderr", "exit"), list(first)), "dropped": "rejected",
-                                     "duplicated": "rejected"}, "controls")
-        print("controls OK", flush=True)
         for n, call in enumerate(calls):
             spec = expectation(n, call, *request(call))
+            if not records:
+                # If a provisional first call is excluded, bind controls to the next one.
+                start = exchange(proc, {"controls": call})
+                rules = start["rules"]
+                require(rules and all(ID.fullmatch(k) for k in rules) and len(rules) == len(set(rules)), "rules")
+                hits = collections.Counter(dict.fromkeys(rules, 0))
+                planted = dict.fromkeys(("stdout", "stderr", "exit"), list(spec[0]))
+                require(start["controls"] == {"planted": planted, "dropped": "rejected",
+                                              "duplicated": "rejected"}, "controls")
+                print("controls OK", flush=True)
             try:
                 proof = exchange(proc, call)
                 row, flags = validate(spec, proof, rules)
@@ -97,7 +99,7 @@ def replay(box, calls, stats):
             fs[cli]["fs-dependent"] += any(flags.values())
             for k in flags:
                 fs[cli][k] += flags[k]
-            if n == 0 or (n + 1) % 500 == 0:
+            if len(records) == 1 or (n + 1) % 500 == 0:
                 print("replayed", len(records), "/", len(calls), flush=True)
         done = exchange(proc, None)
         require(done == {"completed": len(calls), "tmp_deleted": True} and

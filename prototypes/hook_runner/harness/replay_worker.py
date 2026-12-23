@@ -217,14 +217,17 @@ def serve():
     pins = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
     allowed = {(v["old"][2], v["new"][2]): v["reason"] for v in pins.values()
                if v["reason"] in MATCHES[1:3]}
-    first = receive()
-    send({"controls": controls(first, rules, allowed), "rules": rules})
     count = 0
     while True:
         call = receive()
         if call is None:
             break
-        require(count or call == first, "control-input")
+        if not count or isinstance(call, dict):
+            require(isinstance(call, dict) and set(call) == {"controls"}, "control-input")
+            first = call["controls"]
+            send({"controls": controls(first, rules, allowed), "rules": rules})
+            call = receive()
+            require(call == first, "control-input")
         send(run_pair(count, call, rules, allowed))
         count += 1
     require(count and not ROOT.exists() and not sys.stdin.buffer.read(1), "incomplete")
