@@ -178,13 +178,16 @@ def observe(path, thread, nonce):
 def pane_check(job):
     pane = job["pane_id"]
     def tmux(*args):
-        return subprocess.check_output(["tmux", *args], stderr=subprocess.DEVNULL,
+        return subprocess.check_output([job.get("mux", "tmux"), *args], stderr=subprocess.DEVNULL,
                                        timeout=2, text=True)
-    binding = tmux("display-message", "-p", "-t", pane,
-                   "#{pane_dead}|#{pane_pid}|#{@formation_identity_locked}|#{@formation_cli}|"
-                   "#{@formation_parent_id}|#{@formation_parent_pane}|#{@formation_gate}").strip()
-    if binding != "|".join(("0", job["pid"], job["id"], "codex", job["parent_id"],
-                            job["parent_pane"], job["session_id"])):
+    fields = ("#{pane_dead}|#{pane_pid}|#{@formation_identity_locked}|#{@formation_cli}|"
+              "#{@formation_parent_id}|#{@formation_parent_pane}|#{@formation_gate}")
+    expected = ["0", job["pid"], job["id"], "codex", job["parent_id"],
+                job["parent_pane"], job["session_id"]]
+    if "host" in job:
+        fields += "|#{pid}|#{pane_id}|#{@formation_spawn_id}|#{@formation_host}"
+        expected.extend([job["server"], pane, job["session_id"], job["host"]])
+    if tmux("display-message", "-p", "-t", pane, fields).strip() != "|".join(expected):
         return "changed-pane"
     if REVIEW.search(tmux("capture-pane", "-p", "-J", "-t", pane)):
         return "review-required"
@@ -241,7 +244,7 @@ def enqueue(ready, message):
         raise ValueError
 
 
-def check(job, nonce, timeout=60):
+def check(job, nonce, timeout=60, lookup=find_thread):
     deadline = time.monotonic() + timeout
     sid = job["session_id"]
     home = Path(job["home"]).resolve()
@@ -252,14 +255,14 @@ def check(job, nonce, timeout=60):
             return reason
         if binding is None:
             try:
-                binding = find_thread(home, sid)
+                binding = lookup(home, sid)
             except sqlite3.OperationalError:
                 # The TUI creates the database before migrating its schema.
                 time.sleep(.2)
                 continue
             if binding and nonce != sid:
                 with ready_queue(job, binding[0]) as ready:
-                    if pane_check(job) or find_thread(home, sid) != binding:
+                    if pane_check(job) or lookup(home, sid) != binding:
                         return "changed binding"
                     enqueue(ready, prompt(nonce))
                 deadline = time.monotonic() + timeout
@@ -272,6 +275,25 @@ def check(job, nonce, timeout=60):
                 return thread + " " + nonce
         time.sleep(.4)
     return "timeout"
+
+
+def recheck(job, thread, nonce, lookup=find_thread):
+    binding = lookup(Path(job["home"]).resolve(), job["session_id"])
+    if (not binding or binding[0] != thread or observe(binding[1], thread, nonce) != "pass"
+            or pane_check(job)):
+        raise ValueError
+
+
+def enqueue_once(ready, message, pending):
+    # Only an explicit refusal before exec makes another delivery safe.
+    sending = str(pending) + ".sending"
+    os.rename(pending, sending)
+    try:
+        enqueue(ready, message)
+    except QueueRefused:
+        os.rename(sending, pending)
+        raise
+    return sending
 
 
 def stage_registry(job, registry, stage):
@@ -294,20 +316,24 @@ def stage_registry(job, registry, stage):
         dst.writelines(rows)
 
 
+def lock_delivery(lock, mode=fcntl.LOCK_EX):
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.05)
+
+
 def deliver(job, pending, thread, nonce):
     directory = Path(pending).parent
     registry = directory / "registry.jsonl"
     # Wait for the cache outside the registry lock, then recheck everything before enqueue.
     with ready_queue(job, thread) as ready, (directory / "registry.lock").open("a") as lock:
-        deadline = time.monotonic() + 5
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(.05)
+        lock_delivery(lock)
         path = Path(job["briefing"])
         if not path.is_file() or path.is_symlink():
             raise ValueError
@@ -320,17 +346,8 @@ def deliver(job, pending, thread, nonce):
         with tempfile.TemporaryDirectory(dir=directory) as tmp:
             stage = Path(tmp) / registry.name
             stage_registry(job, registry, stage)
-            binding = find_thread(Path(job["home"]).resolve(), job["session_id"])
-            if (not binding or binding[0] != thread or observe(binding[1], thread, nonce) != "pass"
-                    or pane_check(job)):
-                raise ValueError
-            sending = pending + ".sending"
-            os.rename(pending, sending)
-            try:
-                enqueue(ready, job["seed"])
-            except QueueRefused:
-                os.rename(sending, pending)
-                raise
+            recheck(job, thread, nonce)
+            sending = enqueue_once(ready, job["seed"], pending)
             os.replace(stage, registry)
             os.unlink(sending)
 

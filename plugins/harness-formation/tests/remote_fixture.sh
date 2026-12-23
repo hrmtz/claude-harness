@@ -80,6 +80,18 @@ for tool in cat date mkdir mkfifo mktemp mv od perl ps rm rmdir sh sleep touch t
   ln -s "$(command -v "$tool")" "$b/bin/$tool"
 done
 [[ ! -e "$b/bin/tmux" ]]
+codex_fixture() {
+  local tool
+  for tool in bash dirname readlink python3; do
+    ln -s "$(command -v "$tool")" "$b/bin/$tool"
+  done
+  ln -s "$(command -v 'timeout' || command -v 'gtimeout')" "$b/bin/timeout"
+  mkdir -p "$b/login" "$b/profile/plugins/cache"
+  echo '[]' >"$b/profile/plugins/harness-local-inventory.json"
+  ln -s "$root/plugins/harness-core/bin/codex-cache-safe" "$b/login/codex-cache-safe"
+  printf '%s\n' "$here/test_codex_gate.py" >"$b/codex-fixture"
+  echo 'export CODEX_HOME="$HOME/profile" CODEX_REAL_BIN="$HOME/bin/codex"' | tee -a "$b/.zprofile" >>"$b/.bash_profile"
+}
 # Use an absolute path even for the fault-injecting tmux wrapper.
 printf '%s\n' "$mux" >"$b/real-mux"
 cat >"$b/mux" <<'SH'
@@ -164,6 +176,18 @@ if [[ "$verb" == open && "$rc" == 0 ]]; then
     noisy) printf 'diagnostic\n' >&2; printf 'hidden %064d\n' 7 >&2 ;;
   esac
 fi
+case "$fault/$verb" in
+  drop-launch/launch|drop-gate/gate|drop-deliver/deliver) exit 255 ;;
+  unbound-refusal/deliver) echo 'refused=2 verb=deliver reason=queue_refused'; exit 2 ;;
+  double-gate/gate) printf '%s\n' "$result" ;;
+  refuse-queue/gate) touch "$b/refuse-queue" ;;
+  wrong-host/gate) result="${result/host=fixture/host=elsewhere}" ;;
+  wrong-copy/gate) result="${result/briefing=/briefing=\/other}" ;;
+  wrong-thread/gate) result="${result%thread=*}thread=00000000-0000-0000-0000-000000000001" ;;
+  pause-gate/gate)
+    echo ready >"$HOME/paused"
+    while [[ ! -e "$HOME/resume" ]]; do sleep 0.025; done ;;
+esac
 printf '%s\n' "$result"
 if [[ "$fault" == noisy ]]; then echo 'logout'; fi
 exit "$rc"
@@ -220,6 +244,29 @@ cat >"$b/bin/claude" <<'SH'
 #!/bin/bash
 set +x +a
 set -u
+if [[ "${0##*/}" == codex ]]; then
+  if [[ "$1" == plugin ]]; then
+    [[ ! -e "$HOME/refuse-queue" ]] || exit 1
+    echo '{"marketplaces":[]}'
+    exit 0
+  fi
+  if [[ "$1" == queue ]]; then
+    [[ $# == 5 && "$2" == --thread && "$4" == --message ]] || exit 1
+    id="$(<"$HOME/thread-$3")"
+    sid="$(<"$HOME/.formation-remote/w/$id")"
+    if [[ "$5" == "Formation hook check "* ]]; then
+      python3 -IB "$(<"$HOME/codex-fixture")" --retry "$5" "$3" || exit 1
+      echo checked >>"$HOME/$id.retries"
+      exit 0
+    fi
+    [[ "$5" == "Formation bootstrap."*"Briefing copy on host 2: $HOME/.formation-remote/b/$sid.md"* &&
+       -s "$HOME/.formation-remote/b/$sid.md" && -f "$HOME/.formation-remote/s/$sid/codex.sending" ]] || exit 1
+    printf '%s' "$5" >"$HOME/$id.seed"
+    echo "$3" >>"$HOME/$id.deliveries"
+    [[ "$id" != uncertain ]] || exit 1
+    exit 0
+  fi
+fi
 id="$FORMATION_SELF"
 [[ "$FORMATION_TEST_FIXTURE" == 1 && "$HOME" == "$TMUX_TMPDIR" && -z "$FORMATION_REMOTE_TOKEN" ]] || exit 99
 [[ "$PATH" == "$HOME/login:$HOME/bin" ]] || exit 99
@@ -227,6 +274,20 @@ if command -v tmux >/dev/null; then exit 99; fi
 printf '%s\0' "$@" >"$HOME/$id.args"
 printf '%s %s\n' "${LANG-unset}" "${LC_ALL-unset}" >"$HOME/$id.locale"
 pwd >"$HOME/$id.cwd"
+if [[ "${0##*/}" == codex ]]; then
+  sid="$(<"$FORMATION_REMOTE_DIR/w/$id")"
+  [[ ! -e "$FORMATION_REMOTE_DIR/b/$sid.md" ]] || exit 1
+  thread="$(python3 -IB "$(<"$HOME/codex-fixture")" --remote "${!#}" "$sid")" || exit 1
+  echo "$id" >"$HOME/thread-$thread"
+  exec 9<"$CODEX_HOME/sessions/rollout-fixture-$thread.jsonl"
+  if [[ "$id" == review ]]; then
+    printf 'Hooks need review PRIVATE-PANE\n'
+    while [[ ! -f "$HOME/reviewed" ]]; do sleep 0.05; done
+    printf '\033[2J\033[H'
+    echo cleared >"$HOME/cleared"
+  fi
+  while [[ ! -s "$HOME/$id.deliveries" ]]; do sleep 0.1; done
+fi
 case "$id" in
   early) exit 1 ;;
   slow-profile) sleep 1; exit 1 ;;
@@ -238,6 +299,8 @@ set -a
 echo "$?" >"$HOME/$id.ack"
 set +a
 [[ "$id" == primary ]] || exec sleep 600
+# The cache launcher can export errexit via SHELLOPTS. Negative probes need their status.
+set +e
 session="$(command -v setsid)"
 while read -r mode <"$HOME/probe"; do
   case "$mode" in

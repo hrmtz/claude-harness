@@ -3,6 +3,7 @@
 
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "lib"))
 import codex_gate as gate
+import remote_codex_gate as remote
 
 
 def record(kind, event, **fields):
@@ -180,6 +182,22 @@ if [[ -e "$HOME/hang" ]]; then exec sleep 15; fi
 
 
 def controls(home):
+    seed, body = b"seed", "本文\n".encode()
+    digest = hashlib.sha256(body).hexdigest().encode()
+    frame = b"FORMATION-CODEX 1\nbound\nlen=4\nblen=7\nsha256=" + digest + b"\n\n" + seed + body
+
+    def receive(data):
+        with mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(data))):
+            return remote.read_delivery("bound")
+
+    assert receive(frame) == ("seed", body)
+    invalid = (frame.replace(b"bound", b"foreign"), frame.replace(b"len=4", b"len=4\nlen=4"),
+               frame.replace(b"seed", b"s\0ed"), frame[:-1], frame + b"x", frame[:-1] + b"x",
+               frame.replace(b"len=4", b"len=0"), frame.replace(b"blen=7", b"blen=0"))
+    for data in invalid:
+        with TestCase().assertRaises(ValueError):
+            receive(data)
+    print(f"PASS: remote briefing frame 1/1, rejected invalid frames {len(invalid)}/{len(invalid)}")
     thread, nonce = str(uuid.uuid4()), str(uuid.uuid4())
     guard = HERE.parents[1] / "harness-core/hooks/bash_command_guard.sh"
     for cmd in gate.commands(nonce):
@@ -282,12 +300,38 @@ def controls(home):
     print("PASS: review, identity, expiry, retry, torn and duplicate rollouts 9/9")
 
 
+def remote_record(home, prompt, sid):
+    assert prompt == gate.prompt(sid)
+    worker = os.environ["FORMATION_SELF"]
+    thread = str(uuid.uuid4())
+    path = write_rollout(home, thread, sid, denied=worker != "disabled")
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    if worker == "untrusted":
+        rows[4]["payload"]["output"] = "plugin contents changed; hook approval required PRIVATE-ROLLOUT"
+    elif worker == "broken-allow":
+        rows[6]["payload"]["item"]["aggregated_output"] = "PRIVATE-ROLLOUT"
+    elif worker == "duplicate":
+        rows.insert(4, rows[4])
+    elif worker == "wrong-turn":
+        rows[6]["payload"]["turn_id"] = "other"
+    elif worker == "stale":
+        rows[1:] = pair(thread, str(uuid.uuid4()))
+    elif worker == "missing-result":
+        del rows[4]
+    elif worker == "incomplete":
+        rows.pop()
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    print(thread)
+
+
 if __name__ == "__main__":
-    if sys.argv[1:] and sys.argv[1] in ("--record", "--retry"):
+    if sys.argv[1:] and sys.argv[1] in ("--record", "--retry", "--remote"):
         # The private tmux portable test uses the same shape as the decision tests.
         assert os.environ["FORMATION_TEST_FIXTURE"] == "1"
         home = Path(os.environ["CODEX_HOME"])
-        if sys.argv[1] == "--record":
+        if sys.argv[1] == "--remote":
+            remote_record(home, *sys.argv[2:])
+        elif sys.argv[1] == "--record":
             sid = os.environ["FORMATION_SESSION_ID"]
             assert sys.argv[2] == gate.prompt(sid)
             write_rollout(home, str(uuid.uuid4()), sid, os.environ["FORMATION_SELF"] != "probe-retry")
