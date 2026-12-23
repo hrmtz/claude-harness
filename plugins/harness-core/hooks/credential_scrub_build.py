@@ -10,14 +10,16 @@ Multi-file mode (= bootstrap or audit, does NOT need sops exec-env directly —
 the wrapper loops):
     bash credential_scrub_build_all.sh   # → loops, invokes single-file per .enc.yaml
 
+The standard-library reader accepts one KEY: ENC[AES256_GCM,...] per line
+followed by a final, indented sops metadata block. For example.enc.yaml,
+example.scrub.yaml may contain include: [KEY, OTHER] and exclude: [OMIT],
+or a block list with one identifier per dash. Exclusions take precedence.
+Unsupported sidecar syntax fails the build without replacing the manifest.
+
 Revision rationale (= dual-magi round 1 fixes baked in):
   - Codex-2 (REJECT): build script captures ambient env.
-      FIX: at startup, BEFORE reading sops values, snapshot env keys.
-           After sops exec-env populated env, the populated keys are the
-           delta; reject ambient collisions with explicit error.
-      Implementation: caller passes `--baseline-env-fd` from a fd snapshotted
-      BEFORE `sops exec-env` ran (= driver script generates baseline, then
-      invokes exec-env, then this script compares).
+      FIX: wrappers snapshot exported names before running sops. Both the
+           classifier and the builder reject collisions via --baseline-env-file.
   - Codex-7 (MED): stale corpus assumption.
       FIX: script does not hardcode counts; emits coverage report after build.
   - Codex-9 (MED): non-atomic write + permission.
@@ -32,8 +34,7 @@ Revision rationale (= dual-magi round 1 fixes baked in):
       FIX: load per-host salt; HMAC with it; if salt absent, generate via --init-salt.
   - Balthasar-2/3 (REJECT/HIGH): selector heuristic + URL coverage.
       FIX: explicit per-file include manifest in Phase A (= `<file>.scrub.yaml`
-           sidecar that author writes). Heuristic remains as --dry-run candidate
-           reporter. Phase A = include manifest required for production build.
+           sidecar that author writes). Unlisted names use the heuristic.
   - Balthasar-5 (HIGH): TOCTOU staleness.
       FIX: source_mtime stored; --check-staleness CLI mode for audit.
   - Caspar-1/2: blake3 + log path.
@@ -55,8 +56,8 @@ Property invariants (build-side):
 from __future__ import annotations
 import os, sys, re, math, json, argparse, datetime, secrets, hmac as _hmac, hashlib, tempfile
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 # ----------------------------------------------------------------------------
 # Constants
@@ -70,6 +71,11 @@ FORMAT_VERSION = 1
 MIN_BYTE_LENGTH = 12               # lowered from 16 to capture short user passwords
 MIN_ENTROPY_BITS_PER_CHAR = 2.5    # lowered to admit weak user passwords (relevant for FN)
 KEY_NAME_REGEX = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+ENCRYPTED_SCALAR = re.compile(
+    r" +ENC\[AES256_GCM,data:[A-Za-z0-9+/_=.-]+,"
+    r"(?:iv:[A-Za-z0-9+/_=.-]+,tag:[A-Za-z0-9+/_=.-]+,)?"
+    r"type:(?:str|int|float|bool|bytes)\]"
+)
 
 # Strong override: name contains one of these → bypass entropy / skip-keyword
 STRONG_CRED_KEYWORDS = ("PASSWORD", "SECRET", "TOKEN", "PRIVATE_KEY", "ACCESS_KEY", "BEARER")
@@ -324,15 +330,88 @@ def extract_inner_secrets(key: str, value: str) -> list[tuple[str, str, str]]:
 
 
 # ----------------------------------------------------------------------------
-# Ambient env protection
+# Restricted YAML subsets shared by preflight and build
 # ----------------------------------------------------------------------------
-def detect_ambient_collision(cred_key_names: list[str],
-                              baseline_env_keys: set[str]) -> list[str]:
-    """
-    Return list of cred key names that were already in the baseline env (pre-exec-env).
-    These are AMBIENT — value might not be sops-derived.
-    """
-    return [k for k in cred_key_names if k in baseline_env_keys]
+class AmbientEnvCollision(RuntimeError):
+    pass
+
+
+def content_lines(path: Path) -> Iterator[str]:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        raise ValueError
+    text = path.read_text(encoding="utf-8")
+    # A YAML line break hidden in a comment or metadata must not start another key.
+    if re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff]", text):
+        raise ValueError
+    for line in text.split("\n"):
+        line = line.partition(" #")[0].rstrip(" ")
+        if line and not line.startswith("#"):
+            yield line
+
+
+def envelope_keys(path: Path, baseline_env_keys: set[str] | None) -> set[str] | None:
+    """Return keys for a proven flat envelope, None for nested data, or raise."""
+    keys = set()
+    lines = content_lines(path)
+    for line in lines:
+        if line == "sops:":
+            # Metadata is the last top-level key. Its nested contents are opaque.
+            first = re.match(r"( +)[a-z_][a-z0-9_]*:(?: |$)", next(lines, ""))
+            if not keys or not first or any(not row.startswith(first[1]) for row in lines):
+                raise ValueError
+            break
+        key, sep, value = line.partition(":")
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key):
+            raise ValueError
+        if not value:
+            if re.match(r"(?: +[A-Za-z_][A-Za-z0-9_.-]*:| *- )", next(lines, "")):
+                return None
+            raise ValueError
+        if re.fullmatch(r" +(?:\[.*\]|\{.*\})", value):
+            return None
+        if key in keys or not KEY_NAME_REGEX.fullmatch(key) or not ENCRYPTED_SCALAR.fullmatch(value):
+            raise ValueError
+        keys.add(key)
+    else:
+        raise ValueError
+    if baseline_env_keys and keys & baseline_env_keys:
+        raise AmbientEnvCollision
+    return keys
+
+
+def read_sidecar(path: Path) -> tuple[set[str], set[str]]:
+    """Only include/exclude lists of identifiers, inline or one dash per line."""
+    rules: dict[str, set[str]] = {}
+    block = None
+    indent = None
+    for line in content_lines(path):
+        header = re.fullmatch(r"(include|exclude):(?: +\[(.*)\])?", line)
+        if header:
+            field, inline = header.groups()
+            if field in rules or (block and not rules[block]):
+                raise ValueError
+            rules[field] = set()
+            block = field if inline is None else None
+            indent = None
+            if inline is None or not inline.strip(" "):
+                continue
+            items = inline.split(",")
+        else:
+            item = re.fullmatch(r"( *)- +(.+)", line)
+            if not block or not item or (indent is not None and indent != item[1]):
+                raise ValueError
+            indent = item[1]
+            items = [item[2]]
+        for name in items:
+            name = name.strip(" ")
+            if len(name) >= 2 and name[0] == name[-1] and name[0] in "'\"":
+                name = name[1:-1]
+            if not KEY_NAME_REGEX.fullmatch(name):
+                raise ValueError
+            rules[field].add(name)
+    if not rules or (block and not rules[block]):
+        raise ValueError
+    return rules.get("include", set()), rules.get("exclude", set())
 
 
 # ----------------------------------------------------------------------------
@@ -341,44 +420,23 @@ def detect_ambient_collision(cred_key_names: list[str],
 def build_manifest(source_file: Path, salt: bytes, algorithm: str,
                    include_manifest_path: Path | None = None,
                    baseline_env_keys: set[str] | None = None) -> dict:
-    import yaml
-    with open(source_file) as f:
-        doc = yaml.safe_load(f)
-    if not isinstance(doc, dict):
-        raise ValueError(f"{source_file}: not a yaml mapping")
-    cred_key_names = [k for k in doc.keys() if k != "sops"]
-
-    # Validate identifier shape; reject malformed keys outright
-    valid_keys = [k for k in cred_key_names if KEY_NAME_REGEX.match(k)]
-    invalid_keys = [k for k in cred_key_names if not KEY_NAME_REGEX.match(k)]
-    if invalid_keys:
-        hook_log(f"invalid_key_names file={source_file.name} count={len(invalid_keys)}")
-
-    # Ambient env protection
-    if baseline_env_keys:
-        collisions = detect_ambient_collision(valid_keys, baseline_env_keys)
-        if collisions:
-            raise RuntimeError(
-                f"ambient env collision detected for {len(collisions)} key(s); "
-                "refusing to build to avoid hashing parent shell values. "
-                "Resolution: unset these env vars before invoking the build, "
-                "or run in a clean subshell (`env -i bash -c ...`). "
-                "Affected key count is logged."
-            )
+    valid_keys = envelope_keys(source_file, baseline_env_keys)
+    if valid_keys is None:
+        raise ValueError
 
     # Load include manifest if present (Phase A explicit list)
     include_set: set[str] | None = None
     exclude_set: set[str] | None = None
-    if include_manifest_path and include_manifest_path.is_file():
+    if include_manifest_path is None and source_file.name.endswith(".enc.yaml"):
+        sidecar = source_file.with_suffix("").with_suffix(".scrub.yaml")
+        if sidecar.exists() or sidecar.is_symlink():
+            include_manifest_path = sidecar
+    if include_manifest_path is not None:
         try:
-            inc_doc = yaml.safe_load(include_manifest_path.read_text())
-            if isinstance(inc_doc, dict):
-                include_list = inc_doc.get("include") or []
-                exclude_list = inc_doc.get("exclude") or []
-                include_set = {str(x) for x in include_list if isinstance(x, str)}
-                exclude_set = {str(x) for x in exclude_list if isinstance(x, str)}
-        except Exception:
+            include_set, exclude_set = read_sidecar(include_manifest_path)
+        except (OSError, ValueError):
             hook_log(f"include_manifest_parse_error: {include_manifest_path.name}")
+            raise
 
     entries: list[dict] = []
     skipped: list[dict] = []
@@ -483,7 +541,6 @@ def write_manifest_atomic(manifest: dict, output_path: Path) -> None:
 # ----------------------------------------------------------------------------
 def check_staleness(manifest_dir: Path) -> list[tuple[str, str]]:
     """Return list of (manifest_basename, status) for any manifest whose source is newer."""
-    import yaml
     drift = []
     for fp in sorted(manifest_dir.glob("*.scrub.json")):
         try:
@@ -504,12 +561,14 @@ def check_staleness(manifest_dir: Path) -> list[tuple[str, str]]:
 # ----------------------------------------------------------------------------
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--classify", type=Path,
+                    help="classify ciphertext without decrypting it or reading the salt")
     ap.add_argument("--source-file", type=Path,
                     help="path to .enc.yaml (single-file mode)")
     ap.add_argument("--output", type=Path,
                     help="manifest output path (default: STATE_DIR/manifest/<basename>.scrub.json)")
     ap.add_argument("--include-manifest", type=Path,
-                    help="explicit include manifest (.scrub.yaml with include:/exclude: lists)")
+                    help="override <file>.scrub.yaml (include/exclude lists of key names)")
     # Default = sha256-hmac (= stdlib, always available). blake3-keyed is optional
     # perf upgrade (~3-5x faster scan); requires `pip install blake3` (PEP 668 may
     # require --break-system-packages or a dedicated venv on Debian 12+).
@@ -527,13 +586,26 @@ def main() -> int:
                     help="newline-separated env key names from BEFORE sops exec-env (for ambient-collision detection)")
     args = ap.parse_args()
 
+    baseline_env_keys = None
+    if args.baseline_env_file:
+        baseline_env_keys = set(args.baseline_env_file.read_text().splitlines())
+        if not baseline_env_keys:
+            raise ValueError
+
+    if args.classify:
+        try:
+            keys = envelope_keys(args.classify, baseline_env_keys)
+        except (OSError, ValueError, AmbientEnvCollision) as e:
+            print(f"classification failed: {type(e).__name__}", file=sys.stderr)
+            return 2
+        print("nested" if keys is None else "flat")
+        return 0
+
     # B5: hard preflight
     try:
         preflight_algorithm(args.algorithm)
     except RuntimeError as e:
-        print(f"build preflight failed: {type(e).__name__}", file=sys.stderr)
-        # explanation message is class-name-bound, no value leak
-        print(str(e), file=sys.stderr)
+        print(f"build preflight failed ({args.algorithm}): {type(e).__name__}", file=sys.stderr)
         return 2
 
     if args.check_deps:
@@ -550,7 +622,6 @@ def main() -> int:
         salt = ensure_salt(init=args.init_salt)
     except RuntimeError as e:
         print(f"salt error: {type(e).__name__}", file=sys.stderr)
-        print(str(e), file=sys.stderr)
         return 2
 
     if not args.source_file:
@@ -564,13 +635,8 @@ def main() -> int:
         print(f"source file not found: {args.source_file}", file=sys.stderr)
         return 2
 
-    # Baseline env protection
-    baseline_env_keys: set[str] | None = None
-    if args.baseline_env_file and args.baseline_env_file.is_file():
-        baseline_env_keys = {
-            line.strip() for line in args.baseline_env_file.read_text().splitlines()
-            if line.strip()
-        }
+    if args.output and not args.output.name.endswith(".scrub.json"):
+        ap.error("--output must end in .scrub.json")
 
     try:
         manifest = build_manifest(
@@ -580,11 +646,7 @@ def main() -> int:
         )
     except Exception as e:
         # B2: class name only, no str(e) on credential-bearing exceptions
-        msg = type(e).__name__
-        # For RuntimeError raised by us (which has safe message), surface it
-        if isinstance(e, RuntimeError):
-            msg = f"{msg}: {e}"
-        print(f"build failed: {msg}", file=sys.stderr)
+        print(f"build failed: {type(e).__name__}", file=sys.stderr)
         hook_log(f"build_failed file={args.source_file.name} kind={type(e).__name__}")
         return 1
 

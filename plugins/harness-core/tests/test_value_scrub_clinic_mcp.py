@@ -13,9 +13,12 @@ letter separates tokens (base64url, mixed case) from identifiers (strictly
 lowercase_with_underscores).
 
 Run: python3 plugins/harness-core/tests/test_value_scrub_clinic_mcp.py"""
-import subprocess, json, os, tempfile
+import unittest
 
-HOOK = os.path.join(os.path.dirname(__file__), "..", "hooks", "credential_value_scrub.sh")
+if __package__:
+    from .value_scrub_fixture import ValueScrubFixture
+else:
+    from value_scrub_fixture import ValueScrubFixture
 
 # Synthetic, assembled from character classes — never a real value. Real tokens
 # are base64url and may contain '_' in the body, which an earlier attempt at
@@ -40,58 +43,27 @@ IDENTIFIERS = [
 ]
 
 
-def run(text):
-    home = tempfile.mkdtemp()
-    tdir = os.path.join(home, ".claude", "projects", "p")
-    os.makedirs(tdir)
-    jp = os.path.join(tdir, "sess.jsonl")
-    open(jp, "w").write(text + "\n")
-    inp = json.dumps({"tool_response": {"stdout": text}, "transcript_path": jp,
-                      "tool_input": {"command": "echo test"}})
-    subprocess.run(["bash", HOOK], input=inp, capture_output=True, text=True,
-                   env=dict(os.environ, HOME=home))
-    return open(jp).read()
+class ClinicMCP(ValueScrubFixture):
+    def test_token_variants(self):
+        variants = (TOKEN_PLAIN, TOKEN_WITH_UNDERSCORE, TOKEN_UPPER_NEAR_END, TOKEN_UPPER_LAST)
+        for index, token in enumerate(variants):
+            with self.subTest(variant=index):
+                out = self.scrub_line(f"token is {token} here")
+                self.assertNotIn(token, out)
+                self.assertIn("cmcp_<REDACTED>", out)
+
+    def test_both_tokens_on_one_line(self):
+        out = self.scrub_line(f"both {TOKEN_PLAIN} and {TOKEN_WITH_UNDERSCORE} appear")
+        self.assertNotIn(TOKEN_PLAIN, out)
+        self.assertNotIn(TOKEN_WITH_UNDERSCORE, out)
+
+    def test_driver_identifiers_survive(self):
+        src = f"static int {IDENTIFIERS[0]}(void) {{ return {IDENTIFIERS[1]}(); }}"
+        self.assertEqual(self.scrub_line(src), src + "\n")
+        out = self.scrub_line(f"{IDENTIFIERS[2]} next to {TOKEN_PLAIN}")
+        self.assertIn(IDENTIFIERS[2], out)
+        self.assertNotIn(TOKEN_PLAIN, out)
 
 
-ok = True
-
-
-def check(label, cond, detail=""):
-    global ok
-    if cond:
-        print(f"ok   {label}")
-    else:
-        ok = False
-        print(f"FAIL {label}{(' — ' + detail) if detail else ''}")
-
-
-out = run(f"token is {TOKEN_PLAIN} here")
-check("a token is redacted", TOKEN_PLAIN not in out and "cmcp_<REDACTED>" in out)
-
-out = run(f"token is {TOKEN_WITH_UNDERSCORE} here")
-check("a token containing '_' in the body is redacted",
-      TOKEN_WITH_UNDERSCORE not in out and "cmcp_<REDACTED>" in out)
-
-out = run(f"both {TOKEN_PLAIN} and {TOKEN_WITH_UNDERSCORE} appear")
-check("two distinct tokens on one line are both redacted",
-      TOKEN_PLAIN not in out and TOKEN_WITH_UNDERSCORE not in out)
-
-out = run(f"token is {TOKEN_UPPER_NEAR_END} here")
-check("a token whose sole uppercase is 9 chars from the end is redacted",
-      TOKEN_UPPER_NEAR_END not in out and "cmcp_<REDACTED>" in out)
-
-out = run(f"token is {TOKEN_UPPER_LAST} here")
-check("a token whose sole uppercase is its last character is redacted",
-      TOKEN_UPPER_LAST not in out and "cmcp_<REDACTED>" in out)
-
-src = "static int " + IDENTIFIERS[0] + "(void) { return " + IDENTIFIERS[1] + "(); }"
-out = run(src)
-check("driver identifiers are left intact",
-      all(i in out for i in IDENTIFIERS[:2]) and "<REDACTED>" not in out,
-      f"got: {out.strip()[:90]}")
-
-out = run(f"{IDENTIFIERS[2]} next to {TOKEN_PLAIN}")
-check("an identifier beside a token: only the token is redacted",
-      IDENTIFIERS[2] in out and TOKEN_PLAIN not in out)
-
-raise SystemExit(0 if ok else 1)
+if __name__ == "__main__":
+    unittest.main()

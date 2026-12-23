@@ -20,6 +20,7 @@ chmod +x "$SCRUBBER"
 CRON_LINE="* * * * * $SCRUBBER $CRON_MARKER"
 
 # Get current crontab or empty.
+source "$HERE/../harness-core/lib/crontab_lock.sh"
 CURRENT=$(crontab -l 2>/dev/null || true)
 
 # Strip any existing kimi-harness scrubber lines (handles both old two-line

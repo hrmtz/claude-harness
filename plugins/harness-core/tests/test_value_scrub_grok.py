@@ -6,70 +6,49 @@ transcript resolved by `.sessionId` / GROK_SESSION_ID to the Grok session file
 transcript_path). If either the parse or the path resolution were Claude-only,
 the leak would survive in the Grok transcript.
 Run: python3 plugins/harness-core/tests/test_value_scrub_grok.py"""
-import subprocess, json, os, tempfile
+import json
+import unittest
 
-HOOK = os.path.join(os.path.dirname(__file__), "..", "hooks", "credential_value_scrub.sh")
+if __package__:
+    from .value_scrub_fixture import ValueScrubFixture
+else:
+    from value_scrub_fixture import ValueScrubFixture
 
 # Synthetic fake key — never real. Matches the sk-ant-[A-Za-z0-9_-]{20,} pattern.
 FAKE_KEY = "sk-ant-" + "A" * 30
 SID = "019f2706-012e-74e1-b421-c5b2ef479b06"
 
 
-def run_grok(leak_line):
-    """Drive the scrubber with a Grok-shaped payload + a fake Grok session tree."""
-    home = tempfile.mkdtemp()
-    # Grok transcript lives under a percent-encoded workspace dir; active_jsonl
-    # globs by the unique sessionId so the exact encoding doesn't matter here.
-    enc_ws = "%2Fhome%2Fexample%2Fproj"
-    sdir = os.path.join(home, ".grok", "sessions", enc_ws, SID)
-    os.makedirs(sdir)
-    jp = os.path.join(sdir, "chat_history.jsonl")
-    open(jp, "w").write(json.dumps({"type": "assistant", "content": leak_line}) + "\n")
-    inp = json.dumps({
-        "hookEventName": "post_tool_use",
-        "sessionId": SID,
-        "toolName": "run_terminal_command",
-        "toolInput": {"command": "echo test"},
-        "toolResponse": {"stdout": leak_line},
-    })
-    env = dict(os.environ, HOME=home, GROK_SESSION_ID=SID)
-    subprocess.run(["bash", HOOK], input=inp, capture_output=True, text=True, env=env)
-    return open(jp).read()
+class GrokScrub(ValueScrubFixture):
+    def run_grok(self, text):
+        path = self.home / ".grok/sessions/%2Fhome%2Fexample%2Fproj" / SID / "chat_history.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"type": "assistant", "content": text}) + "\n")
+        self.run_hook({
+            "hookEventName": "post_tool_use",
+            "sessionId": SID,
+            "toolName": "run_terminal_command",
+            "toolInput": {"command": "echo test"},
+            "toolResponse": {"stdout": text},
+        }, GROK_SESSION_ID=SID)
+        out = path.read_text()
+        for line in out.splitlines():
+            if line.strip():
+                json.loads(line)
+        return out
+
+    def test_camel_case_response_and_session_path(self):
+        out = self.run_grok(f"leaked key here: {FAKE_KEY}")
+        self.assertNotIn(FAKE_KEY, out)
+        self.assertIn("sk-ant-<REDACTED>", out)
+
+    def test_filename_safe_dsn(self):
+        name = "postgresql::fixture_user:fixture_password@db.invalid-dump.sql"
+        out = self.run_grok(f"backup filename: {name}")
+        self.assertNotIn("fixture_user", out)
+        self.assertNotIn("fixture_password", out)
+        self.assertIn("postgresql::<REDACTED>:<REDACTED>@", out)
 
 
-ok = True
-
-# 1. Grok camelCase toolResponse.stdout leak -> scrubbed in Grok chat_history.jsonl
-out = run_grok(f"leaked key here: {FAKE_KEY}")
-if FAKE_KEY in out:
-    ok = False
-    print("  ✗ FAIL: fake key survived in Grok chat_history.jsonl "
-          "(toolResponse/sessionId path not resolved)")
-if "sk-ant-<REDACTED>" not in out:
-    ok = False
-    print("  ✗ FAIL: sk-ant key not replaced with sk-ant-<REDACTED> under Grok payload")
-
-# 2. chat_history.jsonl stays valid JSON after the in-place scrub (no corruption)
-try:
-    for line in out.splitlines():
-        if line.strip():
-            json.loads(line)
-except Exception as e:  # noqa
-    ok = False
-    print(f"  ✗ FAIL: scrub corrupted chat_history.jsonl JSON: {e}")
-
-# 3. Issue #203 filename-safe DSN shapes use the same shared scrub catalog.
-fake_dsn_name = (
-    "postgresql::fixture_user:fixture_password@db.invalid-dump.sql"
-)
-out = run_grok(f"backup filename: {fake_dsn_name}")
-if "fixture_user" in out or "fixture_password" in out:
-    ok = False
-    print("  ✗ FAIL: mangled DSN filename survived shared value scrub")
-if "postgresql::<REDACTED>:<REDACTED>@" not in out:
-    ok = False
-    print("  ✗ FAIL: mangled DSN filename replacement missing")
-
-print("value_scrub Grok payload (#55): ALL PASS ✓" if ok
-      else "value_scrub Grok payload (#55): FAILURES ✗")
-raise SystemExit(0 if ok else 1)
+if __name__ == "__main__":
+    unittest.main()

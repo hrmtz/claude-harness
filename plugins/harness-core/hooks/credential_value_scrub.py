@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import subprocess
 import sys
@@ -21,6 +22,8 @@ import time
 PENDING = 3
 NOTIFICATION_SWEEP = os.environ.get("HARNESS_NOTIFICATION_SWEEP")
 RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
+SCAN_TIMEOUT = 7  # leave time to warn before the CLI's 10-second hook timeout
+SCAN_LIMIT = 180  # bound the scanner and all of its grep/sed children
 STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
 CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
 
@@ -75,8 +78,8 @@ def wait_for_result(path, call_id):
 
 
 def state_file(path, call_id, source):
-    """One file per transcript, call and scrubber: empty while a pass is pending,
-    "failed" or "done" afterwards. Hashed names keep long paths within NAME_MAX."""
+    """A deferred pass goes from empty to 'failed' or 'done'. A late scanner
+    leaves a one-shot 'failed' or 'confirmed' notice for the same transcript."""
     transcript, call = (hashlib.sha256(os.fsencode(str(value))).hexdigest()[:32]
                         for value in (path, call_id))
     return STATE_DIR / f"{transcript}.{call}.{source}"
@@ -96,9 +99,8 @@ def mark_pending(path, call_id, source):
 
 
 def report_failures(path):
-    """Remove finished states. Return whether an earlier pass on path failed or,
-    still pending after RESULT_TIMEOUT, was killed."""
-    failed = False
+    """Consume notices for this transcript. Keep 'done' for the other scrubber."""
+    failed = confirmed = False
     own = state_file(path, "", "").name.split(".")[0]
     for state in STATE_DIR.glob("*.*.*"):
         try:
@@ -109,9 +111,14 @@ def report_failures(path):
                     state.unlink()
             elif state.name.startswith(own) and (text or stale):
                 state.unlink()
-                failed = True
+                if text == "confirmed":
+                    confirmed = True
+                else:
+                    failed = True
         except OSError:
             pass
+    if confirmed and not failed:
+        print("An earlier credential scan finished and confirmed an in-place redaction. ")
     return failed
 
 
@@ -241,8 +248,64 @@ def sed_rewrite(path, rules, tail):
                    lambda data, count: filter_rows(data, compact, count), tail)
 
 
+def finish_slow_scan(worker, transcript):
+    """Retain the worker's pipes and process group until it finishes or expires."""
+    try:
+        output, _ = worker.communicate(timeout=SCAN_LIMIT - SCAN_TIMEOUT)
+        state = output.partition(b"\n")[0]
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(worker.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        worker.wait()
+        state = b"expired"
+    if not worker.returncode and state in (b"", b"pending"):
+        return  # No match, or the existing deferred pass owns the result.
+    confirmed = not worker.returncode and state == b"done"
+    write_state(transcript, str(time.time_ns()), "scan", "confirmed" if confirmed else "failed")
+    if not confirmed and state != b"failed":  # The worker logs normal rewrite failures.
+        try:
+            with (Path.home() / ".claude/state/hook_logs/hooks.log").open("a") as log:
+                print("[credential_value_scrub] in-place rewrite FAILED: background scan stopped", file=log)
+        except OSError:
+            pass
+
+
+def supervise(shell, hook, transcript):
+    """A detached parent reaps the scanner even after the hook has replied."""
+    payload = sys.stdin.buffer.read()
+    reader, writer = os.pipe()
+    if os.fork():
+        os.close(writer)
+        with os.fdopen(reader, "rb") as status:
+            return 0 if status.read(1) else 124
+    os.close(reader)
+    os.setsid()
+    worker = subprocess.Popen([shell, hook, "--scan", transcript], start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        reply, errors = worker.communicate(payload, timeout=SCAN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # Release every pipe to the caller before waiting for the late result.
+        with open(os.devnull, "wb") as null:
+            os.dup2(null.fileno(), 1)
+            os.dup2(null.fileno(), 2)
+        os.close(writer)
+        finish_slow_scan(worker, transcript)
+        return 0
+    sys.stderr.buffer.write(errors)
+    if worker.returncode == 0:
+        sys.stdout.buffer.write(reply.partition(b"\n")[2])
+        sys.stdout.buffer.flush()
+        os.write(writer, b"1")
+    return worker.returncode
+
+
 def main(argv):
     mode = call_id = None
+    if argv[0] == "--supervise":
+        return supervise(*argv[1:])
     if argv[0] == "--report":
         return int(report_failures(argv[1]))
     if argv[0] in ("--pending", "--now", "--result", "--deferred"):

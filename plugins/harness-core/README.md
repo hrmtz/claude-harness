@@ -38,6 +38,14 @@ up to 10 minutes for that row, redacts it and logs the outcome in
 call. `credential_scrub.sh` works the same way. Only shell tools can supply
 a trusted command for automatic rotation.
 
+If the value scan takes more than seven seconds, the hook warns that a value
+may remain before the CLI's ten-second timeout. The scan continues in the
+background for up to three minutes in total. The next call on that transcript
+reports a late in-place redaction or a failed rewrite, including a scan that
+ran out of time. Check `~/.claude/state/hook_logs/hooks.log` for the in-place
+rewrite outcome or `incidents.log` for a deferred result. Treat the transcript
+as sensitive until redaction is confirmed.
+
 The shared catalog in `credential_patterns.sh` covers provider tokens, bearer
 headers, URL passwords, private key blocks and assignments. The assignment
 rules require at least 16 characters and cover quoted values, spaces around
@@ -192,6 +200,17 @@ Blocks dangerous Bash commands **before** they run, with a deny response and an 
 
 Returns `permissionDecision: deny` via `hookSpecificOutput`. The user / Claude sees the block reason and rewrites the command.
 
+Claude Code's [PowerShell tool](https://code.claude.com/docs/en/tools-reference#powershell-tool)
+uses a different command language. `powershell_guard.sh` refuses every call to
+that tool, including read-only commands. Use Bash for POSIX commands. On hosts
+without Bash this can leave Claude Code without a shell tool.
+
+According to the [Code Mode documentation](https://code.claude.com/docs/en/code-mode#permission-checks),
+nested Bash calls reach the regular Bash hooks. Claude Code 2.1.352 could
+not enable Code Mode through the test gateway, so the regression uses
+synthetic Bash events. Dispatch from an enabled `REPL` session remains
+unverified. The harness does not inspect the outer JavaScript.
+
 ### 3. `admission_reminder.sh` — UserPromptSubmit
 
 When the **user prompt OR the last 3 assistant turns** contain certain admission keywords, injects a reflexive procedure into context as `additionalContext`.
@@ -221,6 +240,9 @@ If you don't want to use the plugin marketplace, add to `~/.claude/settings.json
     "PreToolUse": [{
       "matcher": "Bash",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/bash_command_guard.sh", "timeout": 5 }]
+    }, {
+      "matcher": "PowerShell",
+      "hooks": [{ "type": "command", "shell": "bash", "command": "bash ~/.claude/hooks/powershell_guard.sh", "onFailure": "block", "timeout": 5 }]
     }],
     "PostToolUse": [{
       "matcher": "Bash|Grep|Task|Agent|WebFetch|mcp__.*",
@@ -255,8 +277,10 @@ cp plugins/harness-core/lib/portable.sh ~/.claude/hooks/portable.sh
 - **PyYAML** for that `python3` (`import yaml`) — required. The bash guard
   parses a SOPS file to confirm it is a flat mapping before it allows
   `sops exec-env`; without PyYAML it cannot check and denies **every**
-  `sops exec-env`. The credential scrubber imports it when it loads its
-  manifests.
+  `sops exec-env`. The hash scrubber reads the builder's `*.scrub.json`
+  manifests with the standard library. It imports PyYAML only when loading
+  legacy `*.scrub.yaml` manifests. If a required module is unavailable, the
+  scrubber warns the caller and records the failure in `hooks.log`.
 - `grep` — POSIX ERE (`grep -E`)
 
 Most Linux distributions package PyYAML (Debian/Ubuntu: `python3-yaml`); macOS does not ship it.

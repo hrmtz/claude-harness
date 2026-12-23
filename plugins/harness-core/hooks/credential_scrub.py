@@ -45,7 +45,7 @@ Invariants:
   I2: Manifest files outside ~/.claude/state/credential_scrub/manifest/ are NOT
       loaded. No discovery glob. Trust boundary == local state dir owned by user.
   I3: format_version mismatch → fail-safe + hook_log; never silent ignore.
-  I4: Any uncaught exception in scan / redact → fail-safe + hook_log; exit 0.
+  I4: Any uncaught exception in scan / redact → generic warning + hook_log; exit 0.
   I5: Output is ALWAYS scanned — never fail-open by hard-skipping on size (#39).
       The candidate-run prefilter + a bounded global HMAC budget (MAX_SCAN_WINDOWS)
       + a wall-clock soft-deadline (MAX_SCAN_SECONDS) keep cost finite. Delimited
@@ -62,6 +62,7 @@ Invariants:
 
 from __future__ import annotations
 import os, sys, json, re, datetime, time, hmac as _hmac, hashlib, traceback, subprocess, shutil
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -133,22 +134,27 @@ JSON_STRING = re.compile(rb'"(?:[^"\\]|\\.)*"(?=[ \t\r]*:)|("(?:[^"\\]|\\.)*")')
 # Logging — generic; never logs values or hashes
 # ----------------------------------------------------------------------------
 def hook_log(msg: str) -> None:
+    append_log(HOOK_LOG, f"[credential_scrub] {msg}")
+
+
+def append_log(path: Path, msg: str) -> None:
     # H5+H6 (round 2): use os.open with explicit 0o600 mode so the log file is
     # owner-readable only. mkdir parent with 0o700 if we own it. Idempotent +
     # safe for shared use by other hooks (= chmod is best-effort; other hooks
     # using `open(..., 'a')` continue to work).
     try:
-        HOOK_LOG.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            HOOK_LOG.parent.chmod(0o700)
-        except OSError:
-            pass
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if path == HOOK_LOG:
+            try:
+                path.parent.chmod(0o700)
+            except OSError:
+                pass
         ts = datetime.datetime.now().strftime("%F_%T")
-        fd = os.open(str(HOOK_LOG),
-                     os.O_WRONLY | os.O_APPEND | os.O_CREAT,
+        fd = os.open(path,
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
                      0o600)
         try:
-            os.write(fd, f"[{ts}] [credential_scrub] {msg}\n".encode("utf-8", errors="replace"))
+            os.write(fd, f"[{ts}] {msg}\n".encode("utf-8", errors="replace"))
         finally:
             os.close(fd)
     except OSError:
@@ -164,13 +170,13 @@ def load_salt() -> bytes | None:
         data = SALT_FILE.read_bytes()
         if len(data) != 32:
             hook_log(f"salt corrupt: expected 32 bytes, got {len(data)}; scrub disabled")
-            return None
+            raise ValueError("invalid salt size")
         return data
     except FileNotFoundError:
         return None
     except OSError as e:
         hook_log(f"salt read error: {type(e).__name__}; scrub disabled")
-        return None
+        raise
 
 
 def algorithm_available(algorithm: str) -> bool:
@@ -202,22 +208,25 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
     """
     Returns:
       by_byte_length: dict[int, dict[hmac_hex, list[key_name]]]
-      algorithm: declared algorithm or None if no usable manifest
+      algorithm: declared algorithm or None if no manifests are installed
     """
-    import yaml
     by_length: dict[int, dict[str, list[str]]] = {}
     algorithms: set[str] = set()
 
-    if not MANIFEST_DIR.is_dir():
+    try:
+        files = list(MANIFEST_DIR.iterdir())
+    except FileNotFoundError:
         return by_length, None
 
-    manifest_files = sorted(MANIFEST_DIR.glob("*.scrub.json"))
+    manifest_files = sorted(fp for fp in files if fp.name.endswith(".scrub.json"))
     if not manifest_files:
-        manifest_files = sorted(MANIFEST_DIR.glob("*.scrub.yaml"))
+        manifest_files = sorted(fp for fp in files if fp.name.endswith(".scrub.yaml"))
+    if not manifest_files:
+        return by_length, None
 
     if len(manifest_files) > MAX_MANIFEST_FILES:
         hook_log(f"too many manifests ({len(manifest_files)} > {MAX_MANIFEST_FILES}); refuse to load")
-        return {}, None
+        raise ValueError("too many manifests")
 
     total_entries = 0
     for fp in manifest_files:
@@ -226,31 +235,32 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
             st = fp.lstat()
         except OSError:
             continue
-        if not os.path.isfile(fp) or st.st_uid != os.getuid():
-            hook_log(f"manifest provenance reject: {fp.name}")
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            hook_log("manifest provenance reject")
             continue
 
         try:
             if fp.suffix == ".json":
                 doc = json.loads(fp.read_text())
             else:
+                import yaml
                 doc = yaml.safe_load(fp.read_text())
         except Exception as e:
-            hook_log(f"manifest parse error {fp.name}: {type(e).__name__}")
+            hook_log(f"manifest parse error: {type(e).__name__}")
             continue
 
-        if not isinstance(doc, dict):
+        if not isinstance(doc, dict) or not isinstance(doc.get("entries"), list):
             continue
         if doc.get("format_version") != SUPPORTED_FORMAT_VERSION:
-            hook_log(f"manifest version mismatch {fp.name}: {doc.get('format_version')!r}")
+            hook_log("manifest version mismatch")
             continue
         algo = doc.get("algorithm")
         if algo not in ("blake3-keyed", "sha256-hmac"):
-            hook_log(f"manifest algorithm reject {fp.name}: {algo!r}")
+            hook_log("manifest algorithm reject")
             continue
         algorithms.add(algo)
 
-        for entry in doc.get("entries", []) or []:
+        for entry in doc["entries"]:
             if total_entries >= MAX_MANIFEST_ENTRIES:
                 hook_log(f"manifest entry cap reached ({MAX_MANIFEST_ENTRIES}); rest dropped")
                 break
@@ -258,7 +268,7 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
                 key = str(entry["key"])
                 byte_length = int(entry["byte_length"])
                 hmac_hex = str(entry["hmac"]).lower()
-            except (KeyError, ValueError, TypeError):
+            except (KeyError, ValueError, TypeError, OverflowError):
                 continue
             # Key-name validation: strict identifier, no injection chars
             if not KEY_NAME_REGEX.match(key):
@@ -271,9 +281,12 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
             total_entries += 1
 
     if len(algorithms) > 1:
-        hook_log(f"mixed algorithms in manifests: {algorithms}; scrub disabled")
-        return {}, None
-    return by_length, (next(iter(algorithms)) if algorithms else None)
+        hook_log("mixed algorithms in manifests; scrub disabled")
+        raise ValueError("mixed algorithms")
+    if not by_length:
+        hook_log("no usable entries in installed manifests")
+        raise ValueError("unusable manifests")
+    return by_length, next(iter(algorithms))
 
 
 # ----------------------------------------------------------------------------
@@ -515,7 +528,7 @@ def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
     go through a pipe: never argv, the environment or a file."""
     job = json.dumps({"literals": [lit.decode("latin-1") for lit in literals],
                       "transcript": transcript, "call_id": call_id,
-                      "key_names": key_names, "session_id": session_id})
+                      "key_names": key_names, "session_id": session_id, "detached": True})
     credential_value_scrub.mark_pending(transcript, call_id, "hash")
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--deferred"],
@@ -529,6 +542,7 @@ def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
 def run_deferred() -> int:
     job = json.load(sys.stdin)
     transcript, call_id = job["transcript"], job["call_id"]
+    session_id = job.get("session_id") or "unknown"
     confirmed = False
     try:
         literals = [lit.encode("latin-1") for lit in job["literals"]]
@@ -542,8 +556,10 @@ def run_deferred() -> int:
     credential_value_scrub.finish_deferred(transcript, call_id, "hash", confirmed, {
         "LEAK_SOURCE": "hash_scrub", "LEAK_TRANSCRIPT": transcript,
         "LEAK_DETAIL": ", ".join(job["key_names"][:20]) or "(hash-manifest match)",
-        "LEAK_SESSION_ID": job["session_id"],
+        "LEAK_SESSION_ID": session_id,
     })
+    # Registry loss must never prevent a rewrite using already matched literals.
+    load_registry(job)
     return 0
 
 
@@ -578,12 +594,83 @@ def emit_generic_context(message: str, *, scan_skipped: bool = False) -> None:
     sys.stdout.write(json.dumps(out))
 
 
-def session_id_from_raw(raw_input: str) -> str:
+def session_id_from_raw(raw_input: str | dict, *, for_warning: bool = False) -> str:
     try:
-        payload = json.loads(raw_input)
-        return str(payload.get("session_id") or payload.get("conversationId") or "unknown")
+        payload = json.loads(raw_input) if isinstance(raw_input, str) else raw_input
+        session = payload.get("session_id") or payload.get("conversationId") or payload.get("sessionId")
+        if not isinstance(session, str) or not session or session == "unknown":
+            return "unknown"
+        # Subagents share the parent's session ID but receive their own hook context.
+        if for_warning:
+            return json.dumps([session, payload.get("agent_id") or ""])
+        return session
     except Exception:
         return "unknown"
+
+
+def first_registry_warning(identity: str, state: str) -> bool:
+    if identity == "unknown":
+        return True
+    directory = STATE_DIR / "registry_warnings"
+    marker = directory / hashlib.sha256(identity.encode()).hexdigest()
+    try:
+        STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if STATE_DIR.is_symlink() or directory.is_symlink():
+            return True
+        directory.mkdir(mode=0o700, exist_ok=True)
+        try:
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            return not stat.S_ISREG(marker.lstat().st_mode)
+        try:
+            with os.fdopen(fd, "w") as stream:
+                stream.write(state)
+        except OSError:
+            marker.unlink()
+            return True
+
+        # Only a new marker pays for pruning.
+        cutoff = time.time() - 3 * 86400
+        for old in directory.iterdir():
+            try:
+                if re.fullmatch(r"[0-9a-f]{64}", old.name) and old.lstat().st_mtime < cutoff:
+                    old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass  # Without a reliable marker, warn on every call.
+    return True
+
+
+def load_registry(job: dict | None = None):
+    """Return scan rules or report why the hash scan cannot run (#563)."""
+    salt = load_salt()
+    if salt is None:
+        state = "no salt"
+    else:
+        try:
+            by_length, algorithm = load_manifests()
+        except ValueError:
+            state = "all manifests rejected"
+        else:
+            if by_length and algorithm:
+                return by_length, salt, algorithm
+            state = "no manifests"
+
+    hook_log(f"{state}, hash scan did not run")
+    # Detached stdout goes to /dev/null. Leave the notice for the next visible hook.
+    if job is not None and job.get("detached"):
+        return None
+    identity = session_id_from_raw(job if job is not None else raw_hook_input(), for_warning=True)
+    if first_registry_warning(identity, state):
+        append_log(STATE_DIR / "incidents.log", f"source=hash_registry detail={state} scan=skipped")
+        init = "python3 credential_scrub_build.py --init-salt then " if salt is None else ""
+        emit_generic_context(
+            f"⚠️  credential_scrub: registry check FAILED ({state}). The hash scan did not run. "
+            "A credential may remain in the transcript. "
+            f"Ask the registry owner to run {init}credential_scrub_build_all.sh (see #563)."
+        )
+    return None
 
 
 def call_id_from_raw(raw_input: str) -> str:
@@ -719,6 +806,8 @@ def _read_fd(fd: int) -> str:
 
 def main() -> int:
     global _RAW_INPUT
+    if (Path.home() / ".claude/hooks/credential_scrub.disabled").is_file():
+        return 0
     if sys.argv[1:] == ["--deferred"]:
         return run_deferred()
     if sys.argv[1:] == ["--fds"]:
@@ -733,6 +822,13 @@ def main() -> int:
         tool_output = os.environ.get("CREDENTIAL_SCRUB_TOOL_OUTPUT", "")
     transcript = os.environ.get("CREDENTIAL_SCRUB_TRANSCRIPT", "")
     raw_input = raw_hook_input()
+    try:
+        rules = load_registry()
+    except Exception as e:
+        return scan_failure(e)
+    if rules is None:
+        return 0
+    by_length, salt, algorithm = rules
 
     # H8 (round 2): union of (a) lib.sh's flat extraction (fast path for typical
     # stdout/stderr/output payloads) and (b) recursive text-leaf walk of the raw
@@ -744,10 +840,7 @@ def main() -> int:
         # Concat with separator so candidate-run regex doesn't bridge fields
         tool_output = (tool_output + "\n" + augmented) if tool_output else augmented
 
-    if not tool_output or not transcript:
-        return 0
-    transcript_path = Path(transcript)
-    if not transcript_path.is_file():
+    if not tool_output:
         return 0
 
     # I5 (#39): NO hard skip on size. Always scan; the candidate-run prefilter and
@@ -760,16 +853,11 @@ def main() -> int:
         # range must not abort the scan (the top-level handler would exit 0 unscanned).
         output_bytes = tool_output.encode("utf-8", errors="surrogatepass")
 
-    salt = load_salt()
-    if salt is None:
-        # No salt installed yet — scrub is disabled. Surface once per session via context.
-        return 0
-
     # I4: scan and redact wrapped in fail-safe
     try:
-        by_length, algorithm = load_manifests()
-        if not by_length or not algorithm:
-            return 0
+        transcript_path = Path(transcript)
+        if not transcript_path.is_file():
+            raise FileNotFoundError("no transcript")
         # H7 (round 2): preflight algorithm availability AFTER load and BEFORE scan.
         # If manifest declares blake3-keyed but blake3 isn't importable, surface
         # explicitly — used to be a silent FN inside the scan loop (P4 violation).
@@ -800,10 +888,7 @@ def main() -> int:
             return 0
         literals = [w for w, _ in hits]
     except Exception as e:
-        # I4: any uncaught exception → fail-safe + hook_log (no value / hash leak)
-        hook_log(f"scan/redact exception {type(e).__name__}: trace suppressed")
-        # Best-effort: also avoid emitting tb to stderr (default behavior would dump locals on -v)
-        return 0
+        return scan_failure(e)
 
     key_names = sorted({k for _, names in hits for k in names})
     session_id = session_id_from_raw(raw_input)
@@ -867,17 +952,20 @@ def main() -> int:
     return 0
 
 
+def scan_failure(error: BaseException) -> int:
+    # Exception messages can contain the input. Only log the class.
+    hook_log(f"scan/redact exception {type(error).__name__}: trace suppressed")
+    emit_generic_context(
+        "⚠️  credential_scrub: scan FAILED. A credential may remain in the transcript. "
+        "Check ~/.claude/state/hook_logs/hooks.log before continuing."
+    )
+    return 0
+
+
 if __name__ == "__main__":
-    # I4 catch-all — never propagate to parent shell with non-zero.
-    # Exclude SystemExit / KeyboardInterrupt from suppression (= they are control flow,
-    # not bugs; SystemExit(0) from main() must propagate cleanly).
     try:
         sys.exit(main())
     except (SystemExit, KeyboardInterrupt):
         raise
-    except BaseException:
-        try:
-            hook_log("top_level_exception suppressed")
-        except Exception:
-            pass
-        sys.exit(0)
+    except BaseException as error:
+        sys.exit(scan_failure(error))

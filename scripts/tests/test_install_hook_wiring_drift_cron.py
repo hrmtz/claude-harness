@@ -37,11 +37,15 @@ class HookWiringCronInstallerTest(unittest.TestCase):
             home.mkdir()
 
             shutil.copy2(INSTALLER, scripts / INSTALLER.name)
+            lib = Path("plugins/harness-core/lib")
+            (primary / lib).mkdir(parents=True)
+            for helper in ("crontab_lock.sh", "portable.sh"):
+                shutil.copy2(ROOT / lib / helper, primary / lib)
             shutil.copy2(RUNNER, scripts / RUNNER.name)
 
             run("git", "init", "-q", cwd=primary)
             run("git", "switch", "-q", "-c", "fixture", cwd=primary)
-            run("git", "add", "scripts", cwd=primary)
+            run("git", "add", "scripts", "plugins", cwd=primary)
             run(
                 "git",
                 "-c",

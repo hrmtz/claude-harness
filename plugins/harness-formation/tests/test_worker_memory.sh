@@ -86,22 +86,31 @@ resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 start_mailbox_relay() { :; }
-tmux_send_submit() { :; }
+tmux_send_submit() {
+  [[ "$1" == %99 && "$2" == "Formation bootstrap."*"Briefing: $briefing"* && -s "$work/launch" ]] || return 1
+  [[ -z "${failed_submit:-}" ]] || return "$failed_submit"
+  printf '%s' "$2" >"$work/submitted"
+}
 tmux_send_kimi_bootstrap() { :; }
 sleep() { :; }
+record_launch() {
+  local LC_ALL=C
+  printf '%s %s %d\n' "$cli" "$1" "${#2}" >>"$work/launch-bytes"
+}
 tmux() {
   case "$1" in
     new-window|split-window)
-      if [[ "$cli" == codex ]]; then
+      rm -f "$work/launch" "$work/pending"
+      if [[ "${!#}" == *'/worker_memory.sh '* ]]; then
+        record_launch argv "${!#}"
         printf 'set -- %%99\n%s\n' "${!#}" >"$work/pending"
       fi
       touch "$work/pane-created"; echo '%99' ;;
     send-keys|wait-for)
-      if [[ "$cli" == codex ]]; then
-        [[ "$1" == wait-for && "$2" == -S &&
-           "$3" == "formation-codex-$(registry_get fixture | jq -r .session_id)" ]] || return 1
+      if [[ "$1" == wait-for ]]; then
+        [[ "$2" == -S && "$3" == "formation-$cli-$(registry_get fixture | jq -r .session_id)" ]] || return 1
       fi
-      if [[ "$cli" == codex || "$cli" == grok || "$cli" == agy || "$cli" == qwen ]]; then
+      if [[ "$1" == wait-for || "$cli" == qwen ]]; then
         registry_get fixture | jq -e --arg cli "$cli" '.cli == $cli' >/dev/null || return 1
         case "${failed_launch:-}" in
           fail) return 1 ;;
@@ -111,15 +120,46 @@ tmux() {
             return 1 ;;
         esac
       fi
-      if [[ "$cli" == codex ]]; then
+      if [[ "$1" == wait-for ]]; then
         mv "$work/pending" "$work/launch"
       else
+        record_launch send-keys "$4"
         printf '%s\n' "$4" >"$work/launch"
       fi ;;
     kill-pane) echo "$3" >"$work/killed" ;;
     capture-pane) echo '│ >' ;;
   esac
 }
+
+# A long checkout also grows Claude's statusline command, even though its
+# briefing is pasted separately. Exercise commands beyond the tty limit (#550).
+(
+  part="$(printf '%0180d' 0)"
+  deep="$work/$part/$part/$part"
+  mkdir -p "$deep"
+  ln -s "$HERE/.." "$deep/plugin"
+  SCRIPT_DIR="$deep/plugin/bin"
+  LIB_DIR="$SCRIPT_DIR/../lib"
+  cp "$work/brief.md" "$deep/brief file.md"
+  passed=0
+  for cli in grok agy claude; do
+    cmd_spawn --cli "$cli" --model "trial model; false" "$deep/brief file.md" fixture 2>"$work/err"
+    read -r measured route bytes < <(tail -n1 "$work/launch-bytes")
+    echo "$measured $route long launch $bytes bytes"
+    if [[ "$measured" == "$cli" && "$route" == argv && "$bytes" -ge 1024 ]]; then
+      EXPECTED_MIB=8192 bash "$work/launch"
+      grep -Fqxz 'trial model; false' "$work/argv"
+      if [[ "$cli" == claude ]]; then
+        grep -Fqx "Briefing: $deep/brief file.md" "$work/submitted"
+      fi
+      passed=$((passed + 1))
+    fi
+    registry_remove fixture
+  done
+  echo "$passed/3 long launches passed as tmux arguments"
+  [[ "$passed" == 3 ]]
+  rm "$work/launch-bytes"
+)
 
 before="$(ulimit -Sv) $(ulimit -Hv)"
 for cli in codex kimi claude; do
@@ -414,12 +454,24 @@ for mode in default gemini claude gpt unknown; do
   fi
 done
 [[ "$(ulimit -Sv) $(ulimit -Hv)" == "$before" ]]
+# Keep the ordinary fixture counts comparable with #550, excluding fault injection.
+awk '{
+  k = $1 " " $2
+  if (!n[k]++ || $3 < min[k]) min[k] = $3
+  if ($3 > max[k]) max[k] = $3
+  if ($2 == "send-keys" && $1 != "kimi" && $1 != "qwen") bad = 1
+}
+END {
+  for (k in n) printf "%s n=%d min=%d max=%d bytes\n", k, n[k], min[k], max[k]
+  exit bad
+}' "$work/launch-bytes" | sort
 # An inherited lower soft limit must survive as a hard ceiling too.
 (ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
 rm "$work/preflight" "$work/launch"
-for cli in codex grok agy qwen; do
+for cli in codex grok agy claude qwen; do
   for failed_launch in fail replaced; do
     rc=0
+    rm -f "$work/killed"
     (cmd_spawn --cli "$cli" "$work/brief.md" fixture) 2>"$work/err" || rc=$?
     [[ "$rc" == 1 && "$(<"$work/killed")" == %99 && ! -e "$work/launch" ]]
     if [[ "$failed_launch" == replaced ]]; then
@@ -431,7 +483,16 @@ for cli in codex grok agy qwen; do
 done
 unset failed_launch
 rm "$work/preflight"
-echo 'PASS: 8/8 launch failures closed the original pane and preserved any replacement row'
+echo 'PASS: 10/10 launch failures closed the original pane and preserved any replacement row'
+for submit_rc in "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
+  rm "$work/killed"
+  rc=0
+  (failed_submit="$submit_rc" cmd_spawn --cli claude "$work/brief.md" fixture) 2>"$work/err" || rc=$?
+  [[ "$rc" == "$submit_rc" && "$(<"$work/killed")" == %99 && ! -s "$REGISTRY" ]]
+  grep -Fq "seed submission failed (rc=$submit_rc)" "$work/err"
+  rm "$work/launch"
+done
+echo 'PASS: 2/2 Claude seed failures preserved the submit status and removed the failed worker'
 rc=0
 (cmd_spawn --cli agy --effort bogus "$work/brief.md" fixture) 2>"$work/err" || rc=$?
 [[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]

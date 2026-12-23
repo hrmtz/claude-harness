@@ -171,6 +171,7 @@ TEST_PREFLIGHT_RC=70 TMUX_LOG="$TMUX_LOG" FORMATION_HOME="$FORMATION_HOME_FIXTUR
   >"$FIXTURE/spawn-timeout.out" 2>&1 || rc=$?
 [[ "$rc" == 70 && ! -s "$TMUX_LOG" ]]
 grep -Fq 'waiting for Codex plugin inventory' "$FIXTURE/spawn-timeout.out"
+grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/spawn-timeout.out"
 if TMUX_PANE=%42 FORMATION_SELF="" TMUX_LOG="$TMUX_LOG" \
     FORMATION_HOME="$FORMATION_HOME_FIXTURE" FORMATION_MAILBOX="$MAILBOX" \
     PATH="$FAKE_BIN:/usr/bin:/bin" \

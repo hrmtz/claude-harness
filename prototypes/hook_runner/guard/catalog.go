@@ -100,6 +100,7 @@ func RuleInfo(id string) string {
 
 // Scanner and refusal path IDs.
 const (
+	IDExecStdin     = "exec.stdin_shell"
 	IDExecTmux      = "exec.tmux"
 	IDExecSystemctl = "exec.systemctl"
 	IDExecPkill     = "exec.pkill"
@@ -130,6 +131,7 @@ const (
 )
 
 var scannerIDs = []string{
+	IDExecStdin,
 	IDExecTmux, IDExecSystemctl, IDExecPkill, IDExecFail, IDSopsNested, IDSopsUnsafe,
 	IDValueLeak, IDValueBodyFile, IDSymlink, IDMetaAllow, IDTemplateAllow,
 	IDInputSize, IDInputInvalid, IDCommandParse, IDBodyFileRead,
@@ -138,6 +140,7 @@ var scannerIDs = []string{
 }
 
 var scannerInfo = map[string]string{
+	IDExecStdin:     "execution-output scanner: Codex or agy shell reads commands from stdin (exit 14)",
 	IDExecTmux:      "execution-output scanner: $TMUX overrides TMUX_TMPDIR (exit 13)",
 	IDExecSystemctl: "execution-output scanner: systemctl status (exit 12)",
 	IDExecPkill:     "execution-output scanner: pkill/pgrep -f literal reappears (exit 10)",

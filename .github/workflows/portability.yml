@@ -12,8 +12,10 @@ on:
       - "**/*.sh"  # The idiom check covers all tracked shell scripts.
       - "scripts/portable_idioms.allowlist"
       - "scripts/agent-session-backup"
+      - "scripts/ops/stage1/**"
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
+      - "plugins/harness-core/bin/harness-hook"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/lib/**"
       - "plugins/harness-formation/bin/**"
@@ -23,6 +25,7 @@ on:
       - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_agy_hooks.py"
       - "plugins/harness-core/tests/test_portable_userland.sh"
+      - "plugins/harness-core/tests/test_credential_scrub_build.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_sanada_autobackup.py"
       - "plugins/harness-core/tests/test_temporal_anchor.py"
@@ -63,6 +66,14 @@ jobs:
           bash scripts/check_portable_idioms.sh
       - name: Test session backups with synthetic files and local transfers
         run: /bin/bash scripts/test_backup_jsonl_config.sh
+      - name: Test Stage 1 recovery, scheduling and encrypted backup fixtures
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v age >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq age
+          fi
+          python3 scripts/ops/stage1/test_stage1.py
       - name: Test Formation host 2 with system Bash and a private tmux server
         run: |
           if ! command -v tmux >/dev/null; then
@@ -103,6 +114,7 @@ jobs:
           bash --version | head -1
           PATH=/usr/bin:/bin bash plugins/harness-core/tests/test_portable_helpers.sh
           bash plugins/harness-core/tests/test_portable_userland.sh
+          python3 plugins/harness-core/tests/test_credential_scrub_build.py
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
           bash plugins/harness-core/tests/test_lib_agy_compat.sh
           python3 plugins/harness-core/tests/test_agy_hooks.py

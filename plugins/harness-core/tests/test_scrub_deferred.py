@@ -167,6 +167,58 @@ class DeferredScrubTest(unittest.TestCase):
                                            error=error, tool_input={"command": TEXT}), "")
                 self.assertEqual(self.path.read_text(), before)
 
+    def test_failure_shares_registry_warning_with_success(self):
+        self.path.touch()
+        (self.state / "salt.bin").unlink()
+        message = self.hook("credential_scrub.sh", hook_event_name="PostToolUseFailure",
+                            error="ordinary failure")
+        reply = json.loads(message)["hookSpecificOutput"]
+        self.assertEqual(reply["hookEventName"], "PostToolUseFailure")
+        self.assertIn("no salt", reply["additionalContext"])
+        (self.state / "salt.bin").write_bytes(os.urandom(32))
+        (self.state / "manifest/test.scrub.json").unlink()
+        self.assertEqual(self.hook("credential_scrub.sh"), "")
+        log = (self.state.parent / "hook_logs/hooks.log").read_text()
+        self.assertIn("no salt", log)
+        self.assertIn("no manifests", log)
+
+    def test_subagent_cannot_consume_the_main_registry_warning(self):
+        self.path.touch()
+        (self.state / "salt.bin").unlink()
+        for fields in ({"agent_id": "agent-a"}, {}, {"agent_id": "agent-b"}):
+            with self.subTest(**fields):
+                self.assertIn("no salt", self.hook("credential_scrub.sh", **fields))
+                self.assertEqual(self.hook("credential_scrub.sh", **fields), "")
+        self.assertEqual(self.incidents(expected=3).count("no salt"), 3)
+        self.assertEqual((self.state.parent / "hook_logs/hooks.log").read_text().count("no salt"), 6)
+
+    def test_deferred_registry_loss_still_redacts_known_match(self):
+        (self.state / "salt.bin").unlink()
+        self.path.write_text("".join(rows()))
+        job = dict(transcript=str(self.path), call_id=CALL, session_id="s",
+                   literals=[VALUE], key_names=["TEST_KEY"])
+        result = subprocess.run([sys.executable, self.hooks / "credential_scrub.py", "--deferred"],
+                                input=json.dumps(job), text=True, capture_output=True, check=True,
+                                env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, timeout=10)
+        self.assertIn("no salt", result.stdout)
+        self.assertNotIn(VALUE, result.stdout + result.stderr)
+        self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("no salt", (self.state.parent / "hook_logs/hooks.log").read_text())
+        self.assertEqual(self.hook("credential_scrub.sh"), "")
+
+    def test_detached_pass_cannot_consume_the_visible_warning(self):
+        use, result = rows()
+        self.path.write_text(use)
+        self.assertIn("background pass", self.hook("credential_scrub.sh"))
+        (self.state / "salt.bin").unlink()
+        with self.path.open("a") as writer:
+            writer.write(result)
+        self.settle()
+        self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("no salt", (self.state.parent / "hook_logs/hooks.log").read_text())
+        self.assertIn("no salt", self.hook("credential_scrub.sh"))
+        self.assertEqual(self.hook("credential_scrub.sh"), "")
+
     def test_both_scrubbers_confirm_the_same_result(self):
         use, result = rows()
         self.path.write_text(use)
@@ -305,6 +357,36 @@ class DeferredScrubTest(unittest.TestCase):
         real.write_text("".join(rows()))
         self.path.symlink_to(real)
         self.assertIn("FAILED", self.hook("credential_scrub.sh"))
+
+    def test_slow_scan_warns_and_still_redacts_the_late_result(self):
+        use, result = rows(failure=True)
+        self.path.write_text(use)
+        tools = self.home / "bin"
+        tools.mkdir()
+        grep = tools / "grep"
+        # BSD grep switches to recursive search if its executable name starts with r.
+        grep.write_text('#!/bin/sh\n[ "$2" != -f ] || sleep 8\nPATH="${PATH#*:}" exec grep "$@"\n')
+        grep.chmod(0o700)
+        with mock.patch.object(vs, "STATE_DIR", self.state / "deferred"):
+            vs.write_state(self.path, "earlier", "value", "failed")
+        with mock.patch.dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"):
+            start = time.monotonic()
+            message = self.hook("credential_value_scrub.sh", hook_event_name="PostToolUseFailure",
+                                error=TEXT)
+            elapsed = time.monotonic() - start
+        with self.path.open("a") as writer:
+            writer.write(result)
+        self.assertLess(elapsed, 10)
+        reply = json.loads(message)["hookSpecificOutput"]
+        self.assertEqual(reply["hookEventName"], "PostToolUseFailure")
+        self.assertIn("earlier", reply["additionalContext"])
+        self.assertIn("scan FAILED", reply["additionalContext"])
+        self.assertIn("may remain", reply["additionalContext"])
+        self.assertNotIn("sanitized", message)
+        self.assertIn("transcript_sanitized=yes", self.incidents())
+        self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("confirmed an in-place redaction", self.hook("credential_value_scrub.sh", "clean"))
+        self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
 
     def test_subagent_transcript(self):
         self.path.write_text("{}\n")

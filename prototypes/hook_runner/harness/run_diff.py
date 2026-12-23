@@ -30,6 +30,8 @@ BASE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bi
 
 # Scanner and final-path reasons of today's guard (stdout JSON or stderr line).
 REASON_IDS = [
+    ("Codex does not run PreToolUse on write_stdin", "exec.stdin_shell"),
+    ("The shell guards do not check manage_task input", "exec.stdin_shell"),
     ("$TMUX overrides TMUX_TMPDIR", "exec.tmux"),
     ("稼働確認は systemctl is-active", "exec.systemctl"),
     ("pkill/pgrep -f の literal pattern", "exec.pkill"),
@@ -164,7 +166,7 @@ def main():
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     open(LOG, "a").close()
     cases = [parse(line) for line in open(args.cases)]
-    require(len(cases) == len({c["id"] for c in cases}) == 2367, "case-plan")
+    require(len(cases) == len({c["id"] for c in cases}) == 2451, "case-plan")
     for n, case in enumerate(cases):
         d = Path(args.calls) / case["id"]
         d.mkdir(parents=True)

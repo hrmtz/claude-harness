@@ -1663,7 +1663,7 @@ resolve_cross_cli_guard() {
 }
 
 codex_cache_preflight() {
-  local safe_launcher="${CODEX_CACHE_SAFE_BIN:-}"
+  local safe_launcher="${CODEX_CACHE_SAFE_BIN:-}" rc
   if [[ -z "$safe_launcher" ]]; then
     safe_launcher="$(command -v codex-cache-safe 2>/dev/null || true)"
   fi
@@ -1676,7 +1676,11 @@ codex_cache_preflight() {
     return 1
   }
   echo "formation: waiting for Codex plugin inventory (cache preflight)" >&2
-  CODEX_CACHE_SAFE_CHECK_ONLY=1 "$safe_launcher" || return
+  CODEX_CACHE_SAFE_CHECK_ONLY=1 "$safe_launcher" || {
+    rc=$?
+    echo "formation: Codex cache preflight failed (exit $rc). No worker started." >&2
+    return "$rc"
+  }
   CODEX_LAUNCH_BIN="$safe_launcher"
 }
 
@@ -2107,14 +2111,15 @@ cmd_spawn() {
   # Generate a spawn-scoped UUID so mailbox entries from this worker are
   # distinguishable from a different session that happened to pick the same codename.
   local spawn_id; spawn_id="$(python3 -c 'import uuid; print(uuid.uuid4())' 2>/dev/null || date +%s%N)"
-  local pane_id session_name="formation-$name" guard_pane
+  local pane_id session_name="$cli-$name" guard_pane launch_channel=""
   local -a pane_args=("$placement" -d -P -F '#{pane_id}')
   if [[ "$placement" == "new-window" ]]; then
     pane_args+=(-n "$(formation_window_name "$cli" "$name")")
   fi
   pane_args+=(-e "FORMATION_SELF=$name" -e "FORMATION_PARENT=$parent_id"
               -e "FORMATION_PARENT_PANE=$parent_pane" -e "FORMATION_SESSION_ID=$spawn_id")
-  if [[ "$cli" == codex ]]; then
+  if [[ "$cli" != kimi && "$cli" != qwen ]]; then
+    launch_channel="formation-$cli-$spawn_id"
     # The new pane passes its own tmux id as $1 to the guard command.
     guard_pane='"$1"'
   else
@@ -2141,9 +2146,15 @@ cmd_spawn() {
 Briefing: $briefing
 Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt before starting work. If it exits 4, the row is already durable; do not resend it automatically. Subagents return results only to you. Tell them to skip all Formation commands, including this acknowledgement. Memory MCP is shared with parent. Credentials go through SOPS only; the mailbox/msg paths hard-refuse credential-shaped bodies."
 
+  local task_label goal
+  task_label="$(derive_task_label "$task" "$briefing")"
+  goal="$(extract_goal "$briefing")"
+
+  local -a launch_args
+  local launch_command
   if [[ "$cli" == "codex" ]]; then
     # Codex: pass seed as initial prompt argument.
-    local codex_model_flag="" codex_config_flags="" codex_command
+    local codex_model_flag="" codex_config_flags=""
     local codex_sandbox_flag="--dangerously-bypass-approvals-and-sandbox"
     [[ -n "$model" ]] && codex_model_flag="-m $(printf '%q' "$model")"
     # Reasoning effort is a config key, not a flag: codex reads
@@ -2160,88 +2171,39 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
     fi
     echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
-    # A long line can overflow the tty before zsh starts reading (#510).
-    # Keep login startup, then let Bash parse its own %q words with the fresh pane id.
-    codex_command="$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$seed")"
-    pane_id="$(tmux "${pane_args[@]}" /bin/bash -c '
-      "$1" wait-for "formation-codex-$FORMATION_SESSION_ID" || exit 1
-      exec "$SHELL" -lic "$2" formation "$3" "$TMUX_PANE"
-    ' _ "$(command -v tmux)" '/bin/bash -c "$1" formation "$2"; exec "$SHELL" -l' "$codex_command")" || return
-  fi
-
-  local task_label goal
-  task_label="$(derive_task_label "$task" "$briefing")"
-  goal="$(extract_goal "$briefing")"
-
-  # Set once at pane creation. Header/self-routing read the locked value so
-  # later task/status updates cannot drift the worker identity.
-  # Chassis first, before the worker CLI has had time to exec. identity_owner
-  # defaults HARNESS_IDENTITY_CHASSIS to "claude" and, on a pane with no
-  # @harness_chassis to consult, falls back to process ancestry — which for any
-  # worker still resolves to the spawning Claude. It then CLAIMs the pane as
-  # claude and writes both @harness_chassis and the window name in one
-  # transaction (identity_owner.sh:311,517,547). Seeding the value we already
-  # know from --cli makes the existing foreign-owner-nested refusal
-  # (identity_owner.sh:400) fire instead. harness#280.
-  tmux set-option -p -t "$pane_id" @harness_chassis "$cli" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_identity_locked "$name" >/dev/null
-  # remote-register checks live locks. Wait for any registration that checked
-  # this pane before the lock was set, before launching even the first CLI.
-  if ! (h_flock -s 202 && registry_check_available "$name" "$pane_id") 202>"$REGISTRY_LOCK"; then
-    tmux kill-pane -t "$pane_id" 2>/dev/null || true
-    return 2
-  fi
-  tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_bypass "$bypass" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_exclusive_input "$exclusive_input" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_parent_id "$parent_id" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_parent_pane "$parent_pane" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_status "spawned" >/dev/null
-  tmux select-pane -t "$pane_id" -T "$name: $task_label"
-  # Always-on label strip: window-scoped so every pane in the worker's window
-  # self-identifies; non-formation panes render their plain title (#93).
-  tmux set-option -w -t "$pane_id" pane-border-status top >/dev/null
-  tmux set-option -w -t "$pane_id" pane-border-format "$FORMATION_BORDER_FORMAT" >/dev/null
-
-  if [[ "$cli" == codex || "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
-    # These workers can start tools immediately. Launch after registration.
-    session_name="$cli-$name"
-  elif [[ "$cli" == "kimi" ]]; then
-    # Kimi: launch the interactive TUI, then inject the seed. Kimi has no
-    # positional prompt arg (its -p is one-shot non-interactive), so we can't
-    # pass the seed on the command line like codex — we wait for the TUI and
-    # double-tap submit it, same as claude. Autonomy via kimi_launch_flags; the
-    # always-on harness-kimi guard is the real safety layer, not a CLI sandbox.
-    session_name="kimi-$name"
-    local -a launch_args
-    local launch_command
-    worker_launch_args kimi kimi
-    printf -v launch_command '%q ' "${launch_args[@]}"
-    if [[ "$bypass" == "1" ]]; then
-      echo "formation: spawning kimi worker '$name' with --auto (fully autonomous). Bash is intercepted by the harness-kimi guard; the briefing can drive local commands." >&2
+    launch_command="$(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$seed")"
+  elif [[ "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
+    # Pin tool shells to this pane even when a shared server is running.
+    if [[ "$cli" == qwen ]]; then
+      launch_args=("${qwen_cmd[@]}")
+      seed="$briefing"
+      echo "formation: spawning qwen worker '$name' endpoint=$qwen_endpoint with workspace edits and offline commands." >&2
+    elif [[ "$cli" == "agy" ]]; then
+      if [[ -n "$compact_window_arg" ]]; then
+        guard_command="AGY_CLI_AUTO_COMPACT_OVERRIDE=$compact_window_arg $guard_command"
+        echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Subject to agy model support and capacity." >&2
+      fi
+      worker_launch_args agy "$agy_bin"
     else
-      echo "formation: spawning kimi worker '$name' with -y (auto-approve tool calls, agent may still ask). harness-kimi guard active." >&2
+      if [[ -n "$compact_window_arg" ]]; then
+        printf -v guard_command 'env GROK_AUTO_COMPACT_THRESHOLD_PERCENT=%s GROK_HOME=%q %s' \
+          "${grok_compact%% *}" "$grok_home" "$guard_command"
+      fi
+      worker_launch_args grok "$grok_bin"
+      echo "formation: spawning grok worker '$name' with --always-approve --sandbox disabled. The worker has unrestricted local authority." >&2
     fi
-    tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter
-    # A fixed sleep would drop the submit into a textarea that is not ready on
-    # a slow spawn. Submit anyway after the timeout so a glyph change never
-    # hangs the spawn.
-    tmux_wait_prompt "$pane_id" || true
-    local kimi_seed_rc=0
-    tmux_send_kimi_bootstrap "$pane_id" "$seed" || {
-      kimi_seed_rc=$?
-      echo "formation: kimi worker '$name' did not confirm seed submission (rc=$kimi_seed_rc)" >&2
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
-      return "$kimi_seed_rc"
-    }
-  else
+    if [[ "$cli" == agy || "$cli" == qwen ]]; then
+      # tmux may start in another checkout with a different Formation on PATH.
+      printf -v guard_command 'cd -- %q && env PATH=%q:"$PATH" %s' "$PWD" "$SCRIPT_DIR" "$guard_command"
+    fi
+    printf -v launch_command '%q ' "${launch_args[@]}" "$seed"
+  elif [[ "$cli" == claude ]]; then
+    session_name="formation-$name"
     # Claude Code: launch interactive then inject seed once prompt is ready.
     # Default: permission bypass for an autonomous peer. --sandbox explicitly
     # opts back into Claude's normal approval mode.
     local claude_model_flag="" claude_perm_flag=""
-    [[ -n "$model" ]] && claude_model_flag="--model $model"
+    [[ -n "$model" ]] && claude_model_flag="--model $(printf '%q' "$model")"
     if [[ "$bypass" == "1" ]]; then
       claude_perm_flag="--permission-mode bypassPermissions"
       echo "formation: spawning claude worker '$name' with permission BYPASS (default) — no approval prompts." >&2
@@ -2285,12 +2247,77 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       compact_source=lean
     fi
     echo "formation: native auto-compact window=$compact_window tokens (source=$compact_source). Subject to model capacity and native auto-compact setting." >&2
-    tmux send-keys -t "$pane_id" "env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
+    guard_command="env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command"
+    launch_command="claude --name $(printf '%q' "$session_name") $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")"
+  fi
 
+  if [[ -n "$launch_channel" ]]; then
+    # A long line can overflow the tty before zsh starts reading (#510, #550).
+    # Keep login startup, then let Bash parse its own %q words with the fresh pane id.
+    pane_id="$(tmux "${pane_args[@]}" /bin/bash -c '
+      "$1" wait-for "$2" || exit 1
+      exec "$SHELL" -lic "$3" formation "$4" "$TMUX_PANE"
+    ' _ "$(command -v tmux)" "$launch_channel" \
+      '/bin/bash -c "$1" formation "$2"; exec "$SHELL" -l' "$guard_command $launch_command")" || return
+  fi
+
+  # Set once at pane creation. Header/self-routing read the locked value so
+  # later task/status updates cannot drift the worker identity.
+  # Chassis first, before the worker CLI has had time to exec. identity_owner
+  # defaults HARNESS_IDENTITY_CHASSIS to "claude" and, on a pane with no
+  # @harness_chassis to consult, falls back to process ancestry — which for any
+  # worker still resolves to the spawning Claude. It then CLAIMs the pane as
+  # claude and writes both @harness_chassis and the window name in one
+  # transaction (identity_owner.sh:311,517,547). Seeding the value we already
+  # know from --cli makes the existing foreign-owner-nested refusal
+  # (identity_owner.sh:400) fire instead. harness#280.
+  tmux set-option -p -t "$pane_id" @harness_chassis "$cli" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_identity_locked "$name" >/dev/null
+  # remote-register checks live locks. Wait for any registration that checked
+  # this pane before the lock was set, before launching even the first CLI.
+  if ! (h_flock -s 202 && registry_check_available "$name" "$pane_id") 202>"$REGISTRY_LOCK"; then
+    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    return 2
+  fi
+  tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_bypass "$bypass" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_exclusive_input "$exclusive_input" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_parent_id "$parent_id" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_parent_pane "$parent_pane" >/dev/null
+  tmux set-option -p -t "$pane_id" @formation_status "spawned" >/dev/null
+  tmux select-pane -t "$pane_id" -T "$name: $task_label"
+  # Always-on label strip: window-scoped so every pane in the worker's window
+  # self-identifies; non-formation panes render their plain title (#93).
+  tmux set-option -w -t "$pane_id" pane-border-status top >/dev/null
+  tmux set-option -w -t "$pane_id" pane-border-format "$FORMATION_BORDER_FORMAT" >/dev/null
+
+  if [[ "$cli" == "kimi" ]]; then
+    # Kimi: launch the interactive TUI, then inject the seed. Kimi has no
+    # positional prompt arg (its -p is one-shot non-interactive), so we can't
+    # pass the seed on the command line like codex — we wait for the TUI and
+    # double-tap submit it, same as claude. Autonomy via kimi_launch_flags; the
+    # always-on harness-kimi guard is the real safety layer, not a CLI sandbox.
+    worker_launch_args kimi kimi
+    printf -v launch_command '%q ' "${launch_args[@]}"
+    if [[ "$bypass" == "1" ]]; then
+      echo "formation: spawning kimi worker '$name' with --auto (fully autonomous). Bash is intercepted by the harness-kimi guard; the briefing can drive local commands." >&2
+    else
+      echo "formation: spawning kimi worker '$name' with -y (auto-approve tool calls, agent may still ask). harness-kimi guard active." >&2
+    fi
+    tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter
+    # A fixed sleep would drop the submit into a textarea that is not ready on
+    # a slow spawn. Submit anyway after the timeout so a glyph change never
+    # hangs the spawn.
     tmux_wait_prompt "$pane_id" || true
-
-    # Use double-tap submit (claude textarea swallows single Enter intermittently).
-    tmux_send_submit "$pane_id" "$seed"
+    local kimi_seed_rc=0
+    tmux_send_kimi_bootstrap "$pane_id" "$seed" || {
+      kimi_seed_rc=$?
+      echo "formation: kimi worker '$name' did not confirm seed submission (rc=$kimi_seed_rc)" >&2
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      return "$kimi_seed_rc"
+    }
   fi
 
   if ! registry_add_unique "$name" "$pane_id" "$session_name" "$briefing" "$spawn_id" "$cli" \
@@ -2302,48 +2329,31 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     return 2
   fi
 
-  if [[ "$cli" == codex ]]; then
-    # Release only the pane whose identity and registry row are now established.
-    if ! tmux wait-for -S "formation-codex-$spawn_id"; then
-      echo "formation: could not release Codex worker '$name' in pane $pane_id" >&2
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
-      registry_remove "$name" "$spawn_id"
-      return 1
-    fi
-  elif [[ "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
-    # Pin tool shells to this pane even when a shared server is running.
-    local -a launch_args
-    local launch_command
-    if [[ "$cli" == qwen ]]; then
-      launch_args=("${qwen_cmd[@]}")
-      seed="$briefing"
-      echo "formation: spawning qwen worker '$name' endpoint=$qwen_endpoint with workspace edits and offline commands." >&2
-    elif [[ "$cli" == "agy" ]]; then
-      if [[ -n "$compact_window_arg" ]]; then
-        guard_command="AGY_CLI_AUTO_COMPACT_OVERRIDE=$compact_window_arg $guard_command"
-        echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Subject to agy model support and capacity." >&2
-      fi
-      worker_launch_args agy "$agy_bin"
+  local launch_rc=0
+  if [[ -n "$launch_channel" ]]; then
+    if [[ "$cli" == agy ]]; then
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
-    else
-      if [[ -n "$compact_window_arg" ]]; then
-        printf -v guard_command 'env GROK_AUTO_COMPACT_THRESHOLD_PERCENT=%s GROK_HOME=%q %s' \
-          "${grok_compact%% *}" "$grok_home" "$guard_command"
-      fi
-      worker_launch_args grok "$grok_bin"
-      echo "formation: spawning grok worker '$name' with --always-approve --sandbox disabled. The worker has unrestricted local authority." >&2
     fi
-    if [[ "$cli" == agy || "$cli" == qwen ]]; then
-      # tmux may start in another checkout with a different Formation on PATH.
-      printf -v guard_command 'cd -- %q && env PATH=%q:"$PATH" %s' "$PWD" "$SCRIPT_DIR" "$guard_command"
+    # Release only the pane whose identity and registry row are now established.
+    if ! tmux wait-for -S "$launch_channel"; then
+      echo "formation: could not release $cli worker '$name' in pane $pane_id" >&2
+      launch_rc=1
+    elif [[ "$cli" == claude ]]; then
+      tmux_wait_prompt "$pane_id" || true
+      # Claude's textarea can swallow a single Enter.
+      tmux_send_submit "$pane_id" "$seed" || {
+        launch_rc=$?
+        echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc)" >&2
+      }
     fi
-    printf -v launch_command '%q ' "${launch_args[@]}" "$seed"
-    if ! tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter; then
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
-      # A simultaneous reap and respawn may already own the same name.
-      registry_remove "$name" "$spawn_id"
-      return 1
-    fi
+  elif [[ "$cli" == qwen ]]; then
+    tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter || launch_rc=1
+  fi
+  if [[ "$launch_rc" != 0 ]]; then
+    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    # A simultaneous reap and respawn may already own the same name.
+    registry_remove "$name" "$spawn_id"
+    return "$launch_rc"
   fi
 
   # Auto-start mailbox relay daemon: inotifywait on mailbox and signal messages
