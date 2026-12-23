@@ -3,6 +3,7 @@
 import copy
 from collections import Counter
 import contextlib
+import errno
 import io
 import os
 from pathlib import Path
@@ -1140,7 +1141,7 @@ class Shards(unittest.TestCase):
         self.addCleanup(os.umask, os.umask(0o077))
         output = self.root / "report"
         argv = ["replay.py", "--dev", "a" * 40, "--build", "build", "--fixture", "fixture",
-                "--log-root", str(self.root), "--out", str(output), "--workers", "4"]
+                "--log-root", str(self.root), "--out", str(output), "--workers", "4", "--lane", HOST_LANE]
         self.baseline = {"dev": "a" * 40}
         self.static_commands = self.fail
         for st in self.stats.values():
@@ -1153,6 +1154,7 @@ class Shards(unittest.TestCase):
             return self.exchange(proc, packet)
 
         with (mock.patch.object(sys, "argv", argv), mock.patch("replay.check_checkout"),
+              mock.patch("replay.check_lane"),
               mock.patch("replay.git", return_value=""), mock.patch("replay.Sandbox", return_value=self),
               mock.patch("replay.frozen_tree", return_value=contextlib.nullcontext(self.root)),
               mock.patch("replay.extract", return_value=(self.calls, self.stats)),
@@ -1451,6 +1453,285 @@ class Comparator(unittest.TestCase):
                 bindings.verify(d, False)
         with self.assertRaises(ValueError):
             verify_fixture(b"")
+
+
+HOST_LANE = "YL" if sys.platform == "darwin" else "CH"
+
+
+@contextlib.contextmanager
+def native_env(root, path, bash):
+    with mock.patch.dict(os.environ, {"STAGE7_ROOT": root, "STAGE7_PATH": path, "STAGE7_BASH": bash}):
+        yield
+
+
+class NativeLane(unittest.TestCase):
+    """Lane YD. Shells and sandbox-exec run with a private HOME and no history file."""
+
+    def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # Resolved once here so the fixture HOME has no symlinked ancestor (/var on Darwin).
+        self.home = Path(os.path.realpath(tmp.name))
+        self.private = self.home / "private"
+        self.private.mkdir(mode=0o700)
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        for name in ("bash", "jq"):
+            tool = self.bin / name
+            tool.write_text("#!/bin/sh\necho %s-1.0\n" % name)
+            tool.chmod(0o700)
+
+    def argv(self, *extra):
+        return ["replay.py", "--dev", "a" * 40, "--build", "build", "--fixture", "fixture",
+                "--log-root", str(self.home), "--out", str(self.home / "out"), *extra]
+
+    def refused(self, argv):
+        with (mock.patch.object(sys, "argv", argv), mock.patch("replay.check_checkout"),
+              mock.patch("replay.git", return_value=""), contextlib.redirect_stderr(io.StringIO()),
+              self.assertRaises(SystemExit) as exit_):
+            runner.main()
+        self.assertEqual(exit_.exception.code, 2)
+
+    def test_lane_is_required_and_fixes_the_platform(self):
+        self.refused(self.argv())
+        self.refused(self.argv("--lane", "XX"))
+        for platform_, machine, lane, ok in (("darwin", "arm64", "YL", True), ("darwin", "arm64", "YD", True),
+                                             ("linux", "x86_64", "CH", True), ("linux", "x86_64", "YL", False),
+                                             ("darwin", "arm64", "CH", False), ("linux", "aarch64", "YD", False)):
+            with mock.patch("sys.platform", platform_), mock.patch("platform.machine", return_value=machine):
+                if ok:
+                    runner.check_lane(lane)
+                else:
+                    with self.assertRaises(Invalid):
+                        runner.check_lane(lane)
+
+    def test_yd_inputs_go_together_and_yd_refuses_resume_and_workers(self):
+        root, path = ["--native-root", str(self.private / "root")], ["--hook-path-file", str(self.home / "p")]
+        self.refused(self.argv("--lane", "YD"))
+        self.refused(self.argv("--lane", "YD", *root))
+        self.refused(self.argv("--lane", "YL", *root, *path))
+        self.refused(self.argv("--lane", "YD", *root, *path, "--workers", "2"))
+        self.refused(self.argv("--lane", "YD", *root, *path, "--resume", str(self.home / "scratch")))
+
+    def test_native_root_is_fresh_private_and_logical(self):
+        root = self.private / "root"
+        with mock.patch("pathlib.Path.home", return_value=self.home):
+            self.assertEqual(str(runner.native_root(root, self.home)), str(root))
+            link = self.home / "link"
+            link.symlink_to(self.private)
+            (self.home / ".claude/x").mkdir(parents=True)
+            bad = [self.home / "root",  # parent is the live HOME itself
+                   self.home, Path("/"), link / "root", self.home / ".claude/x/root",
+                   self.private / "a b", Path("relative/root")]
+            (self.private / "exists").mkdir()
+            bad.append(self.private / "exists")
+            public = self.home / "public"
+            public.mkdir(mode=0o755)
+            public.chmod(0o755)
+            bad.append(public / "root")
+            for path in bad:
+                with self.subTest(path=path), self.assertRaises(Invalid):
+                    runner.native_root(path, self.home)
+        with mock.patch("pathlib.Path.home", return_value=self.home), mock.patch("replay.REPO", self.private):
+            with self.assertRaises(Invalid):
+                runner.native_root(self.private / "root", self.home)
+
+    def test_hook_path_file_is_the_private_probe_output(self):
+        good = self.home / "path"
+        good.write_text("/opt/homebrew/opt/python@3.12/bin:/usr/bin:/bin")
+        good.chmod(0o600)
+        self.assertEqual(runner.hook_path_file(good), "/opt/homebrew/opt/python@3.12/bin:/usr/bin:/bin")
+        for name, value, mode in (("public", "/usr/bin", 0o644), ("empty-entry", "/usr/bin::/bin", 0o600),
+                                  ("relative", "bin:/usr/bin", 0o600), ("dotdot", "/usr/../bin", 0o600),
+                                  ("newline", "/usr/bin\n", 0o600), ("empty", "", 0o600)):
+            path = self.home / name
+            path.write_text(value)
+            path.chmod(mode)
+            with self.subTest(name), self.assertRaises(Invalid):
+                runner.hook_path_file(path)
+        link = self.home / "link"
+        link.symlink_to(good)
+        with self.assertRaises(Invalid):
+            runner.hook_path_file(link)
+
+    def test_plan_paths_and_path_are_unchanged_without_a_native_root(self):
+        import gen_inputs
+        import replay_worker
+        import run_diff
+        for key in ("STAGE7_ROOT", "STAGE7_PATH", "STAGE7_BASH"):
+            self.assertNotIn(key, os.environ)
+        self.assertEqual((replay_worker.root(), replay_worker.plugin(), replay_worker.binary()),
+                         (Path("/work/replay"), "/repo/plugins/harness-core", "/build/harness-check"))
+        self.assertEqual(replay_worker.shell(), "/bin/bash")
+        self.assertEqual(replay_worker.base()["PATH"], "/usr/bin:/bin")
+        self.assertEqual((gen_inputs.W, run_diff.HOME), ("/work", "/work/home"))
+        self.assertEqual(run_diff.BASE_ENV["PATH"], "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        self.assertEqual(faults.SYSTEM_DIRS, ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin",
+                                              "/sbin", "/bin"))
+        _, env, cwd = request(CALL)
+        self.assertEqual(cwd, "/work/replay/cwd/checkout")
+
+    def test_native_plan_is_logical_with_sibling_home_tmp_and_cwd(self):
+        import replay_worker
+        link = self.home / "logical"
+        link.symlink_to(self.private)
+        root = str(link / "root")  # a symlinked ancestor stays in the plan as given
+        with native_env(root, str(self.bin), str(self.bin / "bash")):
+            data, env, cwd = request(CALL)
+            self.assertEqual(env["PATH"], str(self.bin))
+            self.assertEqual((env["HOME"], env["TMPDIR"]), (root + "/work/replay/home", root + "/work/replay/tmp"))
+            self.assertEqual(cwd, root + "/work/replay/cwd/checkout")
+            self.assertEqual(env["CLAUDE_PLUGIN_ROOT"], root + "/repo/plugins/harness-core")
+            for path in (cwd, env["TMPDIR"], env["CLAUDE_PLUGIN_ROOT"]):
+                self.assertFalse(path.startswith(env["HOME"] + "/") or path == env["HOME"])
+            self.assertEqual(parse(data)["cwd"], cwd)
+            self.assertNotIn(os.path.realpath(root), data.decode())
+            self.assertEqual(replay_worker.binary(), root + "/build/harness-check")
+
+    def test_stage7_values_are_validated(self):
+        import replay_worker
+        for root in ("relative", "/a/../b", "/a b", "/a/./b", "/a;b"):
+            with self.subTest(root=root), mock.patch.dict(os.environ, {"STAGE7_ROOT": root}), \
+                    self.assertRaises(Invalid):
+                replay_worker.root()
+        for path in ("", "rel:/bin", "/usr/bin::/bin", "/usr/bin:", "/a/../bin"):
+            with self.subTest(path=path), mock.patch.dict(os.environ, {"STAGE7_PATH": path}), \
+                    self.assertRaises(Invalid):
+                replay_worker.base()
+
+    def test_worker_runs_only_the_recorded_bash(self):
+        import replay_worker
+        with native_env(str(self.private / "root"), str(self.bin), "/bin/bash"), self.assertRaises(Invalid):
+            replay_worker.shell()
+        explain = encode({"exit": 0, "ids": [], "files": FILES, "kind": "allow", "stdout": "", "stderr": ""})
+        with (native_env(str(self.private / "root"), str(self.bin), str(self.bin / "bash")),
+              mock.patch("replay_worker.execute", side_effect=[OK, OK, (0, explain, b"")]) as run):
+            replay_worker.run_pair(0, CALL, [], {})
+        old = next(c.args[0] for c in run.call_args_list if c.args[0][0] != str(self.private / "root/build/harness-check"))
+        self.assertEqual(old, [str(self.bin / "bash"), str(self.private / "root/repo/plugins/harness-core/hooks/bash_command_guard.sh")])
+
+    def test_isolation_proof_fails_outside_the_sandbox(self):
+        import replay_worker
+        root = self.private / "root"
+        (root / "work").mkdir(parents=True)
+        (root / "repo").mkdir()
+        probe = self.private / "root.outside"
+        probe.write_text("outside\n")
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "TMPDIR": str(root / "work"),
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "STAGE7_ROOT": str(root), "STAGE7_PATH": "/usr/bin:/bin",
+               "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": "/bin/bash", "STAGE7_PROBE": str(probe),
+               "STAGE7_LIVE_HOME": str(self.home)}
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(root / "work")
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertFalse(replay_worker.native_isolated())  # every probe succeeds here
+        with mock.patch.dict(os.environ, dict(env, EXTRA="1"), clear=True), \
+                mock.patch("replay_worker.denied", return_value=True), mock.patch("replay_worker.no_tty", return_value=True):
+            self.assertFalse(replay_worker.native_isolated())  # an unlisted variable
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("replay_worker.denied", return_value=True), mock.patch("replay_worker.no_tty", return_value=True):
+            self.assertTrue(replay_worker.native_isolated())
+        with mock.patch.dict(os.environ, dict(env, STAGE7_PROBE=str(self.home / "elsewhere")), clear=True), \
+                mock.patch("replay_worker.denied", return_value=True), mock.patch("replay_worker.no_tty", return_value=True):
+            self.assertFalse(replay_worker.native_isolated())  # the probe must be a sibling
+
+    def native_box(self, root):
+        box = sandbox.NativeSandbox.__new__(sandbox.NativeSandbox)
+        box.root, box.path, box.bash = root, str(self.bin), str(self.bin / "bash")
+        box.probe = root.parent / (root.name + ".outside")
+        box.userland = {"tools": {"bash": {"realpath": str(self.bin / "bash")}, "jq": None}}
+        return box
+
+    def test_worker_launch_is_sandboxed_without_a_terminal(self):
+        import replay_worker
+        root = self.private / "root"
+        argv, options = self.native_box(root).worker_launch()
+        self.assertEqual(argv[:2], ["/usr/bin/sandbox-exec", "-p"])
+        self.assertEqual(argv[3:5], [sys.executable, "-IB"])
+        self.assertTrue(options["start_new_session"])
+        self.assertEqual(options["cwd"], root / "work")
+        self.assertEqual(set(options["env"]), replay_worker.NATIVE_ENV)
+        policy = argv[2]
+        self.assertIn("(deny default)", policy)
+        self.assertIn("(deny network*)", policy)
+        self.assertIn('(deny file-read* file-write* file-ioctl (literal "/dev/tty"))', policy)
+        self.assertNotIn('(subpath "/System")', policy)
+        self.assertNotIn('(subpath "/dev")', policy)
+        self.assertNotIn(f'(subpath "{self.home}")', policy)
+        self.assertNotIn(f'(subpath "{self.private}")', policy)
+        self.assertIn(f'(subpath "{root}/work")', policy)
+        with self.assertRaises(Invalid):
+            sandbox.profile('/a"b', [])
+
+    def test_tree_is_filled_then_removed_even_on_failure(self):
+        root = self.private / "root"
+        box = self.native_box(root)
+        box.frozen = self.home / "frozen"
+        (box.frozen / "plugins").mkdir(parents=True)
+        box.build = self.home / "build"
+        (box.build / "src").mkdir(parents=True)
+        box.binary = box.build / "harness-check-darwin-arm64"
+        box.binary.write_bytes(b"binary")
+        box.baseline = {"binary_sha256": sha(b"binary")}
+        with box.tree(b"fixture"):
+            for part in ("repo/plugins", "runner/harness/replay_worker.py", "runner/guard/catalog.json",
+                         "build/harness-check", "build/src", "hippo/scripts/test_scrub_fixtures.py", "work", "out"):
+                self.assertTrue((root / part).exists(), part)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(box.probe.read_text(), "outside\n")
+            with self.assertRaises(Invalid):
+                with box.tree():
+                    pass
+        self.assertFalse(os.path.lexists(root) or os.path.lexists(box.probe))
+        with self.assertRaises(RuntimeError), box.tree():
+            raise RuntimeError
+        self.assertFalse(os.path.lexists(root) or os.path.lexists(box.probe))
+        box.baseline = {"binary_sha256": sha(b"other")}
+        with self.assertRaises(Invalid), box.tree():
+            pass
+        self.assertFalse(os.path.lexists(root))
+
+    def test_userland_comes_from_command_v_in_the_guard_bash(self):
+        record = sandbox.userland("/bin/bash", str(self.bin))
+        self.assertEqual(record["path"], str(self.bin))
+        self.assertEqual(record["tools"]["bash"]["path"], str(self.bin / "bash"))
+        self.assertEqual(record["tools"]["jq"]["version"]["first_line"], "jq-1.0")
+        self.assertIsNone(record["tools"]["sed"])
+        self.assertEqual(record["tools"]["jq"]["sha256"], sha((self.bin / "jq").read_bytes()))
+        (self.bin / "jq").write_text("#!/bin/sh\necho jq-1.1\n")
+        self.assertNotEqual(sandbox.userland("/bin/bash", str(self.bin)), record)  # drift is visible
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
+    def test_real_profile_denies_network_sibling_home_and_tty(self):
+        root = self.private / "root"
+        for part in ("work", "repo"):
+            (root / part).mkdir(parents=True)
+        sibling = self.private / "root.outside"
+        sibling.write_text("outside\n")
+        script = """import errno, os, socket, sys
+def code(attempt):
+    try:
+        attempt()
+    except OSError as error:
+        return error.errno
+    return 0
+s = socket.socket()
+print(code(lambda: s.connect(("127.0.0.1", 9))), code(lambda: open(sys.argv[1]).read()),
+      code(lambda: os.listdir(sys.argv[2])), code(lambda: open(sys.argv[3] + "/repo/x", "x")),
+      code(lambda: open(sys.argv[3] + "/work/x", "x").close()), code(lambda: os.open("/dev/tty", os.O_RDWR)))
+"""
+        reads = [*sandbox.SYSTEM_READ, sys.prefix, sys.base_prefix]
+        argv = ["/usr/bin/sandbox-exec", "-p", sandbox.profile(str(root), reads),
+                sys.executable, "-IB", "-c", script, str(sibling), str(Path.home()), str(root)]
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=root / "work",
+                             stdin=subprocess.DEVNULL, start_new_session=True,
+                             env={"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "LANG": "C.UTF-8"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        net, read, listing, repo, work, tty = map(int, out.stdout.split())
+        self.assertEqual((net, read, listing, repo, work), (errno.EPERM, errno.EPERM, errno.EPERM, errno.EPERM, 0))
+        self.assertNotEqual(tty, 0)
 
 
 if __name__ == "__main__":

@@ -232,7 +232,7 @@ def denied(attempt):
     """The sandbox answers EPERM. A refused port or a read-only mode answer otherwise."""
     try:
         attempt()
-    except PermissionError as error:
+    except OSError as error:
         return error.errno == errno.EPERM
     return False
 

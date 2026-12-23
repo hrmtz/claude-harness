@@ -241,12 +241,19 @@ def check_lane(lane):
     require((sys.platform, platform.machine()) == LANES[lane], "lane-platform")
 
 
+def lstat(path, code):
+    try:
+        return path.lstat()
+    except OSError:
+        raise Invalid(code) from None
+
+
 def native_root(path, log_root):
     """A fresh root below a private directory under the live HOME. Kept logical: never resolved."""
     home, parent = Path.home(), path.parent
     require(path.is_absolute() and plain_dir(str(path)) and str(path) == os.path.normpath(path) and
             parent != home and parent.is_relative_to(home) and not os.path.lexists(path), "native-root")
-    info = parent.lstat()
+    info = lstat(parent, "native-root")
     require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o700 and
             not any(p.is_symlink() for p in (parent, *parent.parents)) and
             not path.is_relative_to(REPO) and not REPO.is_relative_to(path) and
@@ -256,10 +263,13 @@ def native_root(path, log_root):
 
 def hook_path_file(path):
     """The PATH a live hook received, as the SessionStart probe wrote it: one line, no LF."""
-    info = path.lstat()
+    info = lstat(path, "hook-path-file")
     require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o600 and
             0 < info.st_size < 65536, "hook-path-file")
-    value = path.read_bytes().decode("ascii")
+    try:
+        value = path.read_bytes().decode("ascii")
+    except (OSError, UnicodeDecodeError):
+        raise Invalid("hook-path-file") from None
     require(all(plain_dir(d) for d in value.split(":")), "hook-path-file")
     return value
 
