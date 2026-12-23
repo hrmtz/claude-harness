@@ -41,8 +41,18 @@ def exercise(home):
     def rows():
         return [json.loads(line) for line in registry.read_text().splitlines()]
 
-    # Only the spawner sees the pause. The pane runs a real wait-for client.
+    # Pause setup in the spawner or delay the real wait-for client's reply in the pane.
     (home / "tmux").write_text(r"""#!/bin/bash
+if [[ "$1" == wait-for && "$2" != -S && -e "$HOME/slow" ]]; then
+  "$FIXTURE_TMUX" -S "$HOME/socket" "$@" || exit 1
+  touch "$HOME/woken"
+  # Keep the successful reply from reaching the pane until after the spawner exits.
+  for i in {1..750}; do
+    [[ -e "$HOME/slow" ]] || exit 0
+    sleep 0.02
+  done
+  exit 1
+fi
 case "$PAUSE:$1:$2:$5" in
   create:new-window:*) "$FIXTURE_TMUX" -S "$HOME/socket" "$@" >/dev/null || exit 1 ;;
   release:wait-for:-S:*|setup:set-option:-p:@harness_chassis) ;;
@@ -86,6 +96,7 @@ exit 1
                         if phase == "replacement":
                             replacement = dict(row, pane_id=owner, session_id="replacement")
                             registry.write_text(json.dumps(replacement) + "\n")
+                            mux("set-option", "-pt", pane, "@formation_released_session", "replacement")
                             expected = [replacement]
                     if sig:
                         process.send_signal(sig)
@@ -105,13 +116,27 @@ exit 1
                 mux("kill-pane", "-t", pane)
             registry.write_text("")
         print(f"Interrupted spawns cleaned up: {passed}/{len(cases)}", flush=True)
-        subprocess.run(command, env=env, check=True, timeout=15)
-        [row] = rows()
-        assert until((home / "started").exists) and row["pane_id"] in panes()
-        assert row["relay_state"] == "READY"
-        subprocess.run([FORMATION, "reap", "probe"], env=env, check=True, timeout=10)
-        assert panes() == [owner] and not rows()
-        print("Released spawn survived until reap: 1/1")
+        for delayed in (False, True):
+            (home / "started").unlink(missing_ok=True)
+            if delayed:
+                (home / "slow").touch()
+            subprocess.run(command, env=env, check=True, timeout=15)
+            [row] = rows()
+            try:
+                if delayed:
+                    assert until((home / "woken").exists)
+                    time.sleep(3)  # Beyond the old one-second check plus one-second grace.
+                    (home / "slow").unlink()
+                ok = (until((home / "started").exists) and rows() == [row]
+                      and row["pane_id"] in panes() and row["relay_state"] == "READY")
+                label = "Slow wake" if delayed else "Released spawn"
+                print(f"{label} survived until reap: {int(ok)}/1", flush=True)
+                assert ok
+            finally:
+                if not rows():  # The old rollback dropped the row while its relay was still running.
+                    registry.write_text(json.dumps(row) + "\n")
+                subprocess.run([FORMATION, "reap", "probe"], env=env, check=True, timeout=10)
+            assert panes() == [owner] and not rows()
         assert passed == len(cases)
     finally:
         mux("kill-server")

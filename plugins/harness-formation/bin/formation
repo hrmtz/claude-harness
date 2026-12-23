@@ -2340,8 +2340,9 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     if [[ "$cli" == agy ]]; then
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
     fi
-    # Release only the pane whose identity and registry row are now established.
-    if ! tmux wait-for -S "$launch_channel"; then
+    # Record successful release on the server even if the waiting client wakes late.
+    if ! tmux wait-for -S "$launch_channel" \; \
+         set-option -pt "$pane_id" @formation_released_session "$spawn_id"; then
       echo "formation: could not release $cli worker '$name' in pane $pane_id" >&2
       launch_rc=1
     fi

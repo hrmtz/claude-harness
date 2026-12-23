@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 BIN = ROOT / "plugins/harness-formation/bin"
 FORMATION = BIN / "formation"
 QUIET = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+START_TIMEOUT = 90
 
 
 def evidence(worker, row, live, screen):
@@ -36,6 +37,16 @@ def evidence(worker, row, live, screen):
             r"[❯›]|│\s*>|esc to interrupt|⏺", after, re.I):
         return "started"
     return None
+
+
+def summary(outcomes):
+    counts = dict.fromkeys(("started", "trust_dialog", "spawn_exit", "pane_closed",
+                            "no_start_evidence", "interrupted"), 0)
+    for outcome in outcomes:
+        key = "spawn_exit" if outcome.startswith("spawn-exit-") else outcome.replace("-", "_")
+        counts[key] += 1
+    counts["unattempted"] = 10 - len(outcomes)
+    return " ".join(f"{key}={count}/10" for key, count in counts.items())
 
 
 def probe(directory, cwd):
@@ -84,7 +95,7 @@ def probe(directory, cwd):
         process = subprocess.Popen([FORMATION, "spawn", "--cli", "claude", "--sandbox",
                                     placement, briefing, worker], cwd=cwd, env=driver, **QUIET)
         try:
-            deadline = time.monotonic() + 50
+            deadline = time.monotonic() + START_TIMEOUT
             while not interrupted and time.monotonic() < deadline:
                 rc = process.poll()
                 row = lookup(worker)
@@ -115,10 +126,11 @@ def probe(directory, cwd):
                 subprocess.run([FORMATION, "reap", "--force", worker], cwd=cwd, env=driver,
                                check=True, timeout=10, **QUIET)
 
-    started = 0
+    outcomes = []
+    print(f"probe_socket={socket}", flush=True)
     try:
         owner = tmux("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "-c", cwd,
-                     "-x", "220", "-y", "80", "/bin/sleep", "900")
+                     "-x", "220", "-y", "80", "/bin/sleep", str(10 * (START_TIMEOUT + 30)))
         for number in range(1, 11):
             if interrupted:
                 break
@@ -130,16 +142,22 @@ def probe(directory, cwd):
                 time.sleep(0.1)
             if lookup(worker) or tmux("list-panes", "-a", "-F", "#{pane_id}") != owner:
                 raise SystemExit("Private worker cleanup failed")
-            started += outcome == "started"
+            outcomes.append(outcome)
             print(f"{number}/10 {placement} {outcome}", flush=True)
     finally:
         subprocess.run([mux, "-S", socket, "kill-server"], env=env, timeout=5, **QUIET)
-        print(f"started={started}/10", flush=True)
-    return 128 + interrupted if interrupted else int(started != 10)
+        print(summary(outcomes), flush=True)
+    return 128 + interrupted if interrupted else int(outcomes.count("started") != 10)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=f"""Allow up to {START_TIMEOUT} seconds per spawn, including the 30-second prompt fallback.
+Real Claude writes ~/.claude.json and transcripts and runs the operator's global hooks.
+Login shell startup files may change PATH for commands inside the worker.
+After SIGKILL, use only the printed probe_socket from /tmp/formation-claude.*/socket
+and stop that private server with tmux -S "$probe_socket" kill-server.""")
     parser.add_argument("--cwd", type=Path, default=ROOT,
                         help="Directory already trusted in Claude Code (default: this worktree root).")
     args = parser.parse_args()

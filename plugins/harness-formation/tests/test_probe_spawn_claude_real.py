@@ -1,6 +1,6 @@
 """Offline observations for the operator-only Claude probe."""
 
-from probe_spawn_claude_real import evidence
+from probe_spawn_claude_real import evidence, summary
 
 
 def test_evidence():
@@ -27,5 +27,16 @@ def test_evidence():
     assert passed == len(cases)
 
 
+def test_summary():
+    assert summary(["started"] * 10).startswith("started=10/10 trust_dialog=0/10 ")
+    mixed = ["started", "trust-dialog", "spawn-exit-1", "spawn-exit-8", "pane-closed",
+             "no-start-evidence", "interrupted"]
+    assert summary(mixed) == (
+        "started=1/10 trust_dialog=1/10 spawn_exit=2/10 pane_closed=1/10 "
+        "no_start_evidence=1/10 interrupted=1/10 unattempted=3/10")
+    print("Claude outcome tallies: 2/2")
+
+
 if __name__ == "__main__":
     test_evidence()
+    test_summary()
