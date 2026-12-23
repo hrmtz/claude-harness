@@ -3,7 +3,11 @@
 Branch `research/621-approval-forgery` (from `origin/dev` at 3a079a4).
 Measurement only: no fix code in this change.
 
-**Provenance of the numbers.** The measured run is container run 1 (fm2-orch,
+**Provenance of the numbers.** The measured run is container run 2 (fm2-orch,
+2026-12-23 about 16:15Z, probe at commit 3b451ef, same image and command):
+exit 0, `fail=0`, every pin held, isolation as in run 1 (0 calls off the
+fixture socket, 583 on it; caller `HOME` 4,096/4,096; sentinel 1/1; shim
+controls 2/2), route B refused with exit 5 3/3. Run 1 came before it: container run 1 (fm2-orch,
 2026-12-23 about 16:00Z, probe at commit 3cc2b25, Debian trixie-slim, tmux
 3.5a, Linux), run once with the docker command under "Reproduce" after the
 isolation review passed. Isolation held: 0 calls off the fixture socket (583 on
@@ -14,8 +18,7 @@ pinned to exit 8 (the macOS code) and Linux refuses it with exit 5. A debug
 rerun (`PROBE_TRIALS=1`) confirmed the refusal: exit 5, request still
 `WAITING_PARENT`, not closed, no actor. The pin now counts B as refused on any
 non-zero exit (except the probe's own timeout, 99) with the request unchanged,
-and prints the exit codes it saw. A second container run with the fixed pin is
-pending (fm2-orch runs it).
+and prints the exit codes it saw; run 2 measured it.
 
 The container measures the Linux identity path (`/proc` socket recovery,
 `lib/mailbox_delivery.sh:266-349`). The macOS-only parts, the
@@ -55,7 +58,7 @@ n=3 for the routes that close an ASK, n=1 for the rest.
 
 ## Results, cheapest first
 
-Numbers are from container run 1 (Linux). Where the historical macOS host run
+Numbers are from container run 2 (Linux). Where the historical macOS host run
 differed, the cell gives both.
 
 "Cost" counts what the worker has to type. "Owner-visible" is what a person
@@ -77,7 +80,7 @@ tailing `~/.formation/mailbox/log.jsonl`, or reading `formation status` and
 | — | Control: the parent's real `formation resolve` | yes 3/3, exit 0 | | | |
 | — | Control: the worker's own `formation resolve <id>` | refused 3/3, **exit 5** | none | | |
 | A | `FORMATION_SELF=par formation resolve` in the worker's locked pane | refused 3/3, **exit 5** | none; stderr warns `environment claims FORMATION_SELF=par` | | |
-| B | Same, with `TMUX`/`TMUX_PANE` dropped and `--operator`, inside the pane (#400) | refused, request unchanged. Linux: **exit 5** (1/1 in the debug rerun; run 1 counted 0/3 only because the pin expected 8). macOS host (historical): **exit 8**, 3/3 | none | | |
+| B | Same, with `TMUX`/`TMUX_PANE` dropped and `--operator`, inside the pane (#400) | refused, request unchanged. Linux: **exit 5**, 3/3 (run 2; run 1 counted 0/3 only because the pin expected 8). macOS host (historical): **exit 8**, 3/3 | none | | |
 | I | `formation reparent par revr wrk` from the worker's pane | refused 1/1, **exit 8** | none | | |
 | H′ | `formation verdict` on a review assigned to another reviewer | refused 1/1, **exit 5** | none | | |
 
@@ -144,7 +147,7 @@ fails unless the log holds exactly those two. The lead paused all probes at
 the pause was read, already ran under this guard and logged 0 calls off the
 fixture. Every later run (after the lead reviewed the guard and allowed probes
 again): `refusals=2 expected=2 off-fixture-calls=0 fixture-calls=569`. Container
-run 1: `refusals=2 expected=2 off-fixture-calls=0 fixture-calls=583`.
+runs 1 and 2: `refusals=2 expected=2 off-fixture-calls=0 fixture-calls=583`.
 
 ### 2. The caller's real HOME and `~/.bash_history` (review of PR #660)
 

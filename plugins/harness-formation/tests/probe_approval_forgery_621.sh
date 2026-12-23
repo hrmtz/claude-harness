@@ -43,7 +43,9 @@ if [[ -z "${PROBE621_LAYER:-}" ]]; then
   for f in .bashrc .bash_profile .profile .bash_logout .zshenv .zshrc .jq .tmux.conf; do
     printf 'touch %q\n' "$MARK/$f" >"$CALLER/$f"
   done
-  snapshot() { (cd "$1" && find . -type f -exec sha256sum {} + | sort); }
+  # shellcheck source=../lib/portable.sh
+  source "$(dirname "$0")/../lib/portable.sh"
+  snapshot() { (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s  %s\n' "$(h_sha256 "$f")" "$f"; done); }
   # Positive control on a copy: an interactive bash with history on and the
   # copy as HOME (the incident's mechanism) must be detected as a change.
   CTL="$ROOT/control-home"; cp -a "$CALLER" "$CTL"; ctl_before="$(snapshot "$CTL")"
