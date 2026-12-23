@@ -36,8 +36,8 @@ fi
   exit 1
 }
 
-reader="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/codex_local_inventory.sh"
-inventory="$(bash "$reader" "$codex_real" 2>/dev/null)" || {
+reader="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/codex_cache_safe.py"
+inventory="$(python3 -IB "$reader" inventory "$codex_real" 2>/dev/null)" || {
   echo "cache-safe bootstrap: could not read plugin inventory" >&2
   exit 1
 }
@@ -59,6 +59,7 @@ core_source="$(jq -er '
 core_source="$(realpath "$core_source")"
 [[ -x "$core_source/bin/harness-hook" &&
    -x "$core_source/bin/codex-cache-safe" &&
+   -r "$core_source/lib/codex_cache_safe.py" &&
    "$(jq -r '.name // ""' "$core_source/.codex-plugin/plugin.json")" == "harness-core" ]] || {
   echo "cache-safe bootstrap: invalid harness-core source: $core_source" >&2
   exit 1
@@ -66,9 +67,7 @@ core_source="$(realpath "$core_source")"
 
 codex_state_home="${CODEX_HOME:-$HOME/.codex}"
 inventory_snapshot="$codex_state_home/plugins/harness-local-inventory.json"
-mkdir -p "$(dirname "$inventory_snapshot")"
-inventory_stage="$(mktemp "$(dirname "$inventory_snapshot")/.harness-inventory.XXXXXX")"
-if ! jq -e '
+if ! rows="$(jq -e '
   [
     .installed[]
     | select(
@@ -89,12 +88,17 @@ if ! jq -e '
     then .
     else error("invalid inventory snapshot row")
     end
-' <<<"$inventory" >"$inventory_stage"; then
-  rm -f "$inventory_stage"
+' <<<"$inventory")"; then
   echo "cache-safe bootstrap: malformed plugin inventory" >&2
   exit 1
 fi
-mv -f "$inventory_stage" "$inventory_snapshot"
+# SessionStart can bootstrap a new profile but must not update an existing one.
+if [[ "$replace" == 1 || ! -e "$inventory_snapshot" ]]; then
+  mkdir -p "$(dirname "$inventory_snapshot")"
+  inventory_stage="$(mktemp "$(dirname "$inventory_snapshot")/.harness-inventory.XXXXXX")"
+  printf '%s\n' "$rows" >"$inventory_stage"
+  mv -f "$inventory_stage" "$inventory_snapshot"
+fi
 
 backup_root=""
 if [[ "$replace" == "1" ]]; then

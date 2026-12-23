@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
-unset CODEX_HOME CODEX_CACHE_SAFE_CHECK_ONLY CODEX_CACHE_SAFE_TIMEOUT_SECONDS
+unset CODEX_HOME CODEX_CACHE_SAFE_CHECK_ONLY CODEX_CACHE_SAFE_TIMEOUT_SECONDS CODEX_DEPLOY_LOCK_FD
+unset TMUX TMUX_PANE FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_MAILBOX
 # bash 3.2 (macOS /bin/bash) does not exit under `set -e` when a `[[ ]]` or
 # `(( ))` test fails, so every assertion names its failure explicitly.
 fail() { echo "test_codex_cache_safe: assertion failed at line $1" >&2; exit 1; }
@@ -11,7 +12,9 @@ FIXTURE="$(mktemp -d)"
 trap 'rm -rf "$FIXTURE"' EXIT
 
 TEST_HOME="$FIXTURE/home"
-SOURCE="$FIXTURE/source"
+export FORMATION_HOME="$FIXTURE/formation" FORMATION_TEST_FIXTURE=1
+REPO="$FIXTURE/source repo"
+SOURCE="$REPO/plugins/safety-hooks"
 FAKE_CODEX="$FIXTURE/real-codex"
 EXEC_LOG="$FIXTURE/exec.log"
 mkdir -p "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0"
@@ -27,6 +30,8 @@ cat > "$FAKE_CODEX" <<'FAKE'
 set -euo pipefail
 [[ -z "${TEST_QUERY_LOG:-}" ]] || printf '%s\n' "$*" >>"$TEST_QUERY_LOG"
 if [[ "$*" == "plugin marketplace list --json" ]]; then
+  # A real CLI may create per-invocation files even for a list.
+  touch "$CODEX_HOME/cli-probe"
   case "${TEST_MARKETS:-}" in
     malformed) echo '{"marketplaces":[{"name":null}]}' ;;
     wrong-source) echo '{"marketplaces":[{"name":"test-market","marketplaceSource":{"sourceType":"local"}}]}' ;;
@@ -109,22 +114,197 @@ printf '%s\n' "$*" >> "$TEST_EXEC_LOG"
 FAKE
 chmod +x "$FAKE_CODEX"
 
-HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
-  TEST_DELETE_PATH="$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" \
+export HOME="$TEST_HOME" CODEX_REAL_BIN="$FAKE_CODEX" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG"
+CACHE="$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks"
+STATE="$TEST_HOME/.local/state/harness"
+RECORD="$STATE/codex-generations/test-market/safety-hooks/1.1.0.sha256"
+ID=safety-hooks@test-market
+
+tree_hash() {
+  python3 -IB - "$1" <<'PY'
+import hashlib, os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+digest = hashlib.sha256()
+for path in [root, *sorted(root.rglob("*"))]:
+    st = path.lstat()
+    digest.update(f"{path.relative_to(root)}\0{st.st_mode}:{st.st_ino}:{st.st_mtime_ns}\0".encode())
+    if path.is_symlink():
+        digest.update(os.fsencode(os.readlink(path)))
+    elif path.is_file():
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+print(digest.hexdigest())
+PY
+}
+
+# Compare all of HOME, including lock files, the snapshot and any stray directories.
+readonly_check() {
+  local label="$1" expected="$2" message="$3" before rc=0
+  shift 3
+  before="$(tree_hash "$TEST_HOME")"
+  "$@" >"$FIXTURE/out" 2>"$FIXTURE/err" || rc=$?
+  [[ "$rc" == "$expected" && "$(tree_hash "$TEST_HOME")" == "$before" ]] || fail $LINENO
+  if [[ "$rc" != 0 ]]; then
+    grep -Fq "codex-cache-safe:" "$FIXTURE/err" || fail $LINENO
+    grep -Fq "$message" "$FIXTURE/err" || fail $LINENO
+  fi
+  echo "$label rc=$rc 1/1, HOME unchanged 1/1"
+}
+
+refused() {
+  local label="$1" message="$2" before rc=0
+  shift 2
+  before="$(tree_hash "$CACHE")"
+  "$@" >"$FIXTURE/out" 2>"$FIXTURE/err" || rc=$?
+  [[ "$rc" == 70 && "$(tree_hash "$CACHE")" == "$before" ]] || fail $LINENO
+  grep -Fq "$message" "$FIXTURE/err" || fail $LINENO
+  ! compgen -G "$HOME/.codex/plugins/.codex-stage-*" >/dev/null || fail $LINENO
+  echo "$label refused 1/1, cache unchanged 1/1"
+}
+
+commit_source() {
+  git -C "$REPO" add -f plugins
+  git -C "$REPO" -c user.name=Fixture -c user.email=fixture@example.invalid \
+    -c core.hooksPath=/dev/null commit -qm fixture
+  git -C "$REPO" rev-parse HEAD
+}
+publish() { "$WRAPPER" --with-deploy-lock "$WRAPPER" --publish "$ID" "$1"; }
+check() { CODEX_CACHE_SAFE_CHECK_ONLY=1 "$WRAPPER"; }
+
+FORMATION="$HERE/../../harness-formation/bin/formation"
+mkdir "$FIXTURE/stubs"
+printf '%s\n' '#!/bin/bash' 'touch "$HOME/unexpected-tmux"' 'exit 93' >"$FIXTURE/stubs/tmux"
+chmod +x "$FIXTURE/stubs/tmux"
+printf '# fixture\n' >"$FIXTURE/brief.md"
+formation_check() {
+  PATH="$FIXTURE/stubs:$PATH" FORMATION_TEST_OPERATOR=1 CODEX_CACHE_SAFE_BIN="$WRAPPER" \
+    /bin/bash -c 'source "$1"; codex_cache_preflight; test "$CODEX_LAUNCH_BIN" = "$CODEX_CACHE_SAFE_BIN"' _ "$FORMATION"
+}
+blocked_spawn() {
+  PATH="$FIXTURE/stubs:$PATH" FORMATION_TEST_OPERATOR=1 CODEX_CACHE_SAFE_BIN="$WRAPPER" \
+    /bin/bash "$FORMATION" spawn --cli codex "$FIXTURE/brief.md" blocked
+}
+
+git -C "$REPO" init -q -b fixture
+printf '#!/bin/bash\n' >"$SOURCE/run"
+chmod +x "$SOURCE/run"
+COMMIT="$(commit_source)"
+
+TEST_QUERY_LOG="$FIXTURE/early-query" TEST_DELETE_PATH="$CACHE/1.0.0" \
   TEST_DELETE_DEST="$FIXTURE/deleted-during-first-list" \
-  CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" exec "safe fixture"
+  readonly_check "missing at launch" 70 "missing generation" "$WRAPPER" exec blocked
+readonly_check "missing at preflight" 70 "missing generation" check
+readonly_check "Formation missing" 70 "missing generation" blocked_spawn
+grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
+[[ ! -e "$FIXTURE/early-query" && ! -e "$EXEC_LOG" ]] || fail $LINENO
 
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" ]] || fail $LINENO
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" ]] || fail $LINENO
-[[ ! -e "$FIXTURE/deleted-during-first-list" ]] || fail $LINENO
+readonly_check "no deploy lock" 70 "requires the host deploy lock" "$WRAPPER" --publish "$ID" "$COMMIT"
+CODEX_CACHE_SAFE_CHECK_ONLY=1 readonly_check "check-only cannot publish" 70 "check-only" publish "$COMMIT"
+refused "working tree path" "full commit ID" publish "$SOURCE"
+refused "unknown commit" "named Git commit" publish 0000000000000000000000000000000000000000
+refused "unlocked owner record" "requires the host deploy lock" \
+  env CODEX_DEPLOY_LOCK_FD=8 "$WRAPPER" --publish "$ID" "$COMMIT" 8<"$STATE/codex-deploy.lock"
+refused "different descriptor under a held lock" "requires the host deploy lock" \
+  "$WRAPPER" --with-deploy-lock env CODEX_DEPLOY_LOCK_FD=8 "$WRAPPER" --publish "$ID" "$COMMIT" \
+  8<"$STATE/codex-deploy.lock"
+refused "two deploys" "already held" "$WRAPPER" --with-deploy-lock "$WRAPPER" --with-deploy-lock true
+refused "launch during deploy" "host deploy lock held" "$WRAPPER" --with-deploy-lock "$WRAPPER" exec blocked
+
+for residue in .pytest_cache __pycache__ leftover.pyc stray.txt; do
+  case "$residue" in
+    .pytest_cache|__pycache__) mkdir "$SOURCE/$residue" ;;
+    *) touch "$SOURCE/$residue" ;;
+  esac
+  message="test residue"
+  [[ "$residue" != stray.txt ]] || message="untracked files"
+  refused "$residue" "$message" publish "$COMMIT"
+  mv "$SOURCE/$residue" "$FIXTURE/$residue"
+done
+printf 'dirty\n' >>"$SOURCE/run"
+refused "tracked edit" "differs from the Git archive" publish "$COMMIT"
+git -C "$REPO" restore plugins/safety-hooks/run
+mkdir "$SOURCE/.pytest_cache"
+touch "$SOURCE/.pytest_cache/committed"
+DIRTY_COMMIT="$(commit_source)"
+refused "residue inside commit" "test residue" publish "$DIRTY_COMMIT"
+mv "$SOURCE/.pytest_cache" "$FIXTURE/committed-residue"
+ln -s run "$SOURCE/link"
+LINK_COMMIT="$(commit_source)"
+refused "link inside commit" "unsupported Git archive entry" publish "$LINK_COMMIT"
+mv "$SOURCE/link" "$FIXTURE/committed-link"
+[[ ! -e "$RECORD" && ! -e "$CACHE/1.1.0" ]] || fail $LINENO
+COMMIT="$(commit_source)"
+python3 -IB - "$HERE/../lib/codex_cache_safe.py" "$SOURCE" "$COMMIT" "$FIXTURE" <<'PY'
+from contextlib import redirect_stderr
+from pathlib import Path
+import io, runpy, sys
+
+code = runpy.run_path(sys.argv[1])
+stage = Path(sys.argv[4]) / "stage"
+stage.mkdir()
+(stage / "extra").touch()
+err = io.StringIO()
+try:
+    with redirect_stderr(err):
+        code["stage_archive"](Path(sys.argv[2]), sys.argv[3], stage)
+except SystemExit as exc:
+    assert exc.code == 70 and "archive manifest" in err.getvalue()
+else:
+    raise AssertionError("extra file in staging accepted")
+
+# Simulate a destination appearing after the existence check.
+target = stage.parent / "appeared"
+target.mkdir()
+inode = target.stat().st_ino
+try:
+    code["rename_exclusive"](stage, target)
+except FileExistsError:
+    assert target.stat().st_ino == inode and not list(target.iterdir()) and stage.is_dir()
+else:
+    raise AssertionError("empty generation replaced")
+print("extra staged file refused 1/1, atomic no-replace 1/1")
+PY
+publish "$COMMIT" >"$FIXTURE/release"
+diff -qr "$SOURCE" "$CACHE/1.1.0"
+[[ -d "$CACHE/1.0.0" && -x "$CACHE/1.1.0/run" ]] || fail $LINENO
+jq -e --argjson uid "$(id -u)" '.uid == $uid and .pid > 0 and .acquired_at > 0' "$STATE/codex-deploy.lock" >/dev/null
+grep -Eq '^[a-f0-9]{64}$' "$RECORD"
+grep -Fq "commit=$COMMIT sha256=$(cat "$RECORD")" "$FIXTURE/release"
+echo "clean archive published 1/1, digest recorded 1/1, older generation retained 1/1"
+
+refused "repeat publication" "generation already exists" publish "$COMMIT"
+mv "$CACHE/1.1.0" "$FIXTURE/real-generation"
+ln -s "$FIXTURE/real-generation" "$CACHE/1.1.0"
+refused "publish via symlink" "symlink refused" publish "$COMMIT"
+readonly_check "cached symlink" 70 "symlink refused" check
+mv "$CACHE/1.1.0" "$FIXTURE/generation-link"
+mv "$FIXTURE/real-generation" "$CACHE/1.1.0"
+readonly_check "matching preflight" 0 "" check
+readonly_check "Formation match" 0 "" formation_check
+[[ ! -e "$EXEC_LOG" ]] || fail $LINENO
+readonly_check "matching launch" 0 "" "$WRAPPER" exec "safe fixture"
 grep -Fxq 'exec safe fixture' "$EXEC_LOG"
-
-mv "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" \
-  "$FIXTURE/missing-active-generation"
-HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
-  CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" exec "restore fixture"
-[[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.1.0" ]] || fail $LINENO
-grep -Fxq 'exec restore fixture' "$EXEC_LOG"
+printf 'cache drift\n' >>"$CACHE/1.1.0/run"
+readonly_check "same version at launch" 70 "different bytes" "$WRAPPER" exec blocked
+readonly_check "same version at preflight" 70 "different bytes" check
+readonly_check "Formation drift" 70 "different bytes" blocked_spawn
+grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
+refused "replace drifted target" "different bytes" publish "$COMMIT"
+cp "$CACHE/1.1.0/run" "$SOURCE/run"
+readonly_check "source and cache drift together" 70 "different bytes" check
+CHANGED="$(commit_source)"
+refused "reuse version with changed commit" "recorded version has different bytes" publish "$CHANGED"
+mv "$CACHE/1.1.0" "$FIXTURE/missing-active-generation"
+refused "reuse version after deletion" "recorded version has different bytes" publish "$CHANGED"
+readonly_check "removed generation" 70 "missing generation" check
+git -C "$REPO" restore --source="$COMMIT" plugins/safety-hooks/run
+mv "$FIXTURE/missing-active-generation" "$CACHE/1.1.0"
+cp "$SOURCE/run" "$CACHE/1.1.0/run"
+mkdir "$CACHE/1.1.0/empty"
+readonly_check "extra empty directory" 70 "different bytes" check
+rmdir "$CACHE/1.1.0/empty"
+[[ "$(wc -l <"$EXEC_LOG")" -eq 1 ]] || fail $LINENO
+readonly_check "restored match" 0 "" check
 
 if HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   TEST_MALFORMED_NESTED=1 CODEX_REAL_BIN="$FAKE_CODEX" \
@@ -143,7 +323,7 @@ fi
 VERIFY_HOME="$FIXTURE/verify-home"
 VERIFY_COUNT="$FIXTURE/verify-count"
 mkdir -p "$VERIFY_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0"
-mkdir -p "$VERIFY_HOME/.codex/plugins"
+cp -R "$CACHE/1.1.0" "$VERIFY_HOME/.codex/plugins/cache/test-market/safety-hooks/"
 cp "$TEST_HOME/.codex/plugins/harness-local-inventory.json" \
   "$VERIFY_HOME/.codex/plugins/harness-local-inventory.json"
 if HOME="$VERIFY_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
@@ -166,19 +346,20 @@ if HOME="$SNAPSHOT_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" 
 fi
 
 STALE_HOME="$FIXTURE/stale-home"
-mkdir -p "$STALE_HOME/.codex/plugins"
+mkdir -p "$STALE_HOME/.codex/plugins/cache/test-market/safety-hooks"
+cp -R "$CACHE/1.1.0" "$STALE_HOME/.codex/plugins/cache/test-market/safety-hooks/"
 jq -cn \
   '[{plugin_id:"removed@test-market",marketplace:"test-market",plugin_name:"removed",source_path:"/path/that/no/longer/exists"}]' \
   >"$STALE_HOME/.codex/plugins/harness-local-inventory.json"
 HOME="$STALE_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   CODEX_REAL_BIN="$FAKE_CODEX" CODEX_CACHE_SAFE_CHECK_ONLY=1 "$WRAPPER"
-jq -e --arg source "$SOURCE" \
-  '. == [{plugin_id:"safety-hooks@test-market",marketplace:"test-market",plugin_name:"safety-hooks",source_path:$source}]' \
-  "$STALE_HOME/.codex/plugins/harness-local-inventory.json" >/dev/null
+jq -e '.[0].plugin_id == "removed@test-market"' "$STALE_HOME/.codex/plugins/harness-local-inventory.json" >/dev/null
+echo "stale uninstalled plugin tolerated without rewriting snapshot 1/1"
 
 printf '%s\n' '{"name":"safety-hooks","version":"1.2.0"}' > "$SOURCE/.codex-plugin/plugin.json"
-HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
-  CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" exec "next generation fixture"
+readonly_check "new source version" 70 "missing generation" check
+publish "$(commit_source)" >/dev/null
+"$WRAPPER" exec "next generation fixture"
 [[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.2.0" ]] || fail $LINENO
 [[ -d "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0" ]] || fail $LINENO
 
@@ -191,7 +372,7 @@ grep -Fxq 'plugin add fixture' "$EXEC_LOG"
 # #326: a discarded checkout left a generation newer than the registered source.
 REWIND="$FIXTURE/rewind"
 CACHE="$REWIND/plugins/cache/test-market/safety-hooks"
-REWIND_SOURCE="$FIXTURE/rewind-source"
+REWIND_SOURCE="$REPO/plugins/rewind-source"
 ORPHAN=0.3.1+codex.20260913073531
 PRIOR=0.3.1+codex.20260911014837
 mkdir -p "$CACHE/$ORPHAN" "$REWIND_SOURCE/.codex-plugin"
@@ -204,6 +385,7 @@ check_rewind() {
     TEST_PLUGIN_SOURCE="$REWIND_SOURCE" TEST_EXEC_LOG="$FIXTURE/rewind-launch" \
     CODEX_CACHE_SAFE_CHECK_ONLY=1 "$WRAPPER"
 }
+cp -R "$REWIND_SOURCE" "$CACHE/$PRIOR"
 rc=0
 check_rewind 2>"$FIXTURE/mismatch" || rc=$?
 [[ "$rc" == 70 && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]] || fail $LINENO
@@ -213,7 +395,9 @@ grep -Fq 'docs/codex_plugins.md#recover-a-stale-generation' "$FIXTURE/mismatch"
 # Use the actual replacement generation shipped with this tree.
 jq '.name = "safety-hooks"' "$HERE/../../harness-magi-codex/.codex-plugin/plugin.json" \
   >"$REWIND_SOURCE/.codex-plugin/plugin.json"
+CODEX_HOME="$REWIND" publish "$(commit_source)" >/dev/null
 check_rewind
+echo "rewind refused 1/1, superseding generation accepted 1/1"
 GENERATION="$(jq -r .version "$REWIND_SOURCE/.codex-plugin/plugin.json")"
 [[ -d "$CACHE/$GENERATION" && -d "$CACHE/$PRIOR" && ! -e "$FIXTURE/rewind-launch" ]] || fail $LINENO
 cmp "$REWIND_SOURCE/.codex-plugin/plugin.json" "$CACHE/$GENERATION/.codex-plugin/plugin.json"
@@ -257,6 +441,9 @@ probe_local() {
     CODEX_REAL_BIN="$FAKE_CODEX" CODEX_CACHE_SAFE_CHECK_ONLY=1 \
     "$REAL_TIMEOUT" -k 1s 10s "$WRAPPER"
 }
+TEST_MARKETS=multiple readonly_check "missing fresh inventory generation" 70 "missing generation" probe_local
+mkdir -p "$TEST_HOME/.codex/plugins/cache/other/safety-hooks"
+cp -R "$SOURCE" "$TEST_HOME/.codex/plugins/cache/other/safety-hooks/1.2.0"
 TEST_QUERY_LOG="$FIXTURE/queries" TEST_MARKETS=multiple probe_local
 for query in 'plugin marketplace list --json' 'plugin list --json --marketplace test-market' \
              'plugin list --json --marketplace other'; do
@@ -265,7 +452,7 @@ done
 (( $(wc -l <"$FIXTURE/queries") == 6 )) || fail $LINENO
 [[ -d "$TEST_HOME/.codex/plugins/cache/other/safety-hooks/1.2.0" ]] || fail $LINENO
 inventory="$TEST_HOME/.codex/plugins/harness-local-inventory.json"
-jq -e 'map(.marketplace) | sort == ["other","test-market"]' "$inventory" >/dev/null
+jq -e 'map(.marketplace) == ["test-market"]' "$inventory" >/dev/null
 cp "$inventory" "$FIXTURE/both"
 for failure in malformed broken wrong-name wrong-source; do
   rc=0
@@ -287,7 +474,8 @@ grep -Fq 'timed out' "$FIXTURE/slow"
 cmp "$FIXTURE/both" "$inventory"
 CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 TEST_DELAY=1.5 probe_local
 TEST_MARKETS=empty probe_local
-jq -e '. == []' "$inventory" >/dev/null
+cmp "$FIXTURE/both" "$inventory"
 [[ ! -e "$FIXTURE/unsafe-launch" ]] || fail $LINENO
 
+echo "timeouts 2/2, scoped queries 6/6, malformed markets 4/4, invalid budgets 5/5, override 1/1"
 printf 'test_codex_cache_safe: PASS\n'

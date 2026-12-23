@@ -93,8 +93,8 @@ the same Git source. Only one had the sibling symlink.
 | Return 1.0.1 to that cache | 0/1 | 1/1 |
 
 Moving 1.0.1 was a lab control. Doing this to a live cache can strand threads
-using that version. The launcher [publishes missing directories](../../plugins/harness-core/bin/codex-cache-safe#L26-L39)
-and [checks version convergence](../../plugins/harness-core/bin/codex-cache-safe#L285-L306).
+using that version. The tested launcher [published missing directories](https://github.com/hrmtz/claude-harness/blob/86226d3682568b1d76d62a7b36904f0143c6da8d/plugins/harness-core/bin/codex-cache-safe#L26-L39)
+and [checked version convergence](https://github.com/hrmtz/claude-harness/blob/86226d3682568b1d76d62a7b36904f0143c6da8d/plugins/harness-core/bin/codex-cache-safe#L285-L306).
 Those checks succeeded while both guards failed.
 
 ### Which approval helped
@@ -260,8 +260,8 @@ All 10/10 launcher preflights returned success.
 
 #### What could date the loss
 
-**Measured locally on macOS.** The launcher [copies with `cp -a` and
-then renames](../../plugins/harness-core/bin/codex-cache-safe#L26-L39).
+**Measured locally on macOS.** The tested launcher [copied with `cp -a` and
+then renamed](https://github.com/hrmtz/claude-harness/blob/86226d3682568b1d76d62a7b36904f0143c6da8d/plugins/harness-core/bin/codex-cache-safe#L26-L39).
 I reproduced the fast-forward from `8249bc0` to `8756249` with both
 plugins in a disposable Git repository. All four plugin trees matched
 their original Git object IDs. Starting from the same old directory time,
@@ -454,7 +454,8 @@ path mutable.
    for config, approvals, inventory, history and runtime state. Register
    the market there, install from the clean archive, verify the trees and
    protect them from writes. Build the inventory from the resolved paths.
-   Even `CODEX_CACHE_SAFE_CHECK_ONLY=1` may publish. Run it only in staging.
+   The legacy launcher can publish even with `CODEX_CACHE_SAFE_CHECK_ONLY=1`.
+   The [current launcher](../codex_plugins.md#update) separates checks from publication.
 3. **Change Codex hook declarations.** Resolve each script from the
    installed `PLUGIN_ROOT` or a verified release-local dispatcher, removing
    the global `${HOME}/.local/bin/harness-hook` lookup from Codex commands.
@@ -569,6 +570,8 @@ Homebrew CLI to avoid the user's launcher. Its SHA-256 was
 `dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf`.
 Use a short, writable `TMPDIR` for the two Unix sockets. Review the fixture
 below first. It accepts the one toy hook in the disposable homes only.
+The replay extracts the historical launcher from commit `86226d3` because
+the current launcher refuses the missing generations in this experiment.
 
 ```bash
 awk '/^# begin-lab-528$/{p=1} /^# end-lab-528$/{p=0} p' \
@@ -618,10 +621,12 @@ set -eu
 umask 077
 unset TMUX TMUX_PANE
 repo=$(pwd -P)
-test -x "$repo/plugins/harness-core/bin/codex-cache-safe"
 cd "$(mktemp -d "$TMPDIR/guard528.XXXXXX")"
 lab=$(pwd -P)
 mkdir home bootstrap formation work tmp
+git -C "$repo" archive 86226d3682568b1d76d62a7b36904f0143c6da8d \
+  plugins/harness-core/bin/codex-cache-safe plugins/harness-core/lib/codex_local_inventory.sh | tar -xf -
+test -x "$lab/plugins/harness-core/bin/codex-cache-safe"
 echo "Private lab $lab"
 env -i HOME="$lab/home" CODEX_HOME="$lab/bootstrap" TMPDIR="$lab/tmp" \
   FORMATION_HOME="$lab/formation" FORMATION_TEST_FIXTURE=1 REPO="$repo" \
@@ -859,7 +864,7 @@ def preflight(h):
     path = lab/h/"plugins/harness-local-inventory.json"
     if not path.exists():
         write(path,[dict(plugin_id="toy@lab528",marketplace="lab528",plugin_name="toy",source_path=str(source))])
-    run("/bin/bash",repo/"plugins/harness-core/bin/codex-cache-safe",cwd=work,
+    run("/bin/bash",lab/"plugins/harness-core/bin/codex-cache-safe",cwd=work,
         env=dict(env(h),CODEX_REAL_BIN=cli,CODEX_CACHE_SAFE_CHECK_ONLY="1"))
     print(h,"preflight success 1/1")
 

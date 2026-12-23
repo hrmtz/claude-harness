@@ -56,7 +56,11 @@ splitting, and zsh passes it as one argument.
 
 > Do not execute this section until the #528 Codex deploy procedure (fm-orch) exists; the live Stage 2 deploy stays frozen.
 
-**The pull is already a Codex deployment.** Codex's local marketplace reads
+> The Codex steps below describe the legacy launcher at `8756249`. Keep them
+> frozen. The [current launcher](codex_plugins.md#update) refuses to publish
+> on startup and requires an explicit, locked deployment from a Git archive.
+
+**The pull is already a Codex deployment with the legacy launcher.** Codex's local marketplace reads
 its plugins from this checkout, so moving it (a pull, a checkout of another
 commit, or pointing `~/projects/claude-harness` elsewhere) changes what the
 next `codex` start publishes. The first Codex session started after the
@@ -682,6 +686,9 @@ CLI=kimi F=${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml FMT=toml NAMES=code_r
 ## Codex
 
 > Do not execute this section until the #528 Codex deploy procedure (fm-orch) exists; the live Stage 2 deploy stays frozen.
+> This is the legacy procedure. The current `CODEX_CACHE_SAFE_CHECK_ONLY=1`
+> leaves the inventory and cache unchanged and exits 70 for missing generations.
+> See [locked publication](codex_plugins.md#update) for the new contract.
 
 Nothing in `~/.codex` is edited by hand. Step 1 bumped the version of both
 plugins, so the launcher drops the two entries by publishing a new
