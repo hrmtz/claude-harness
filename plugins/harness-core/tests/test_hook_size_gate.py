@@ -219,7 +219,7 @@ def tool_dir(tmp_path, *, python=None) -> str:
     """A PATH with only the tools the dispatcher needs, and a chosen python3."""
     bin_dir = tmp_path / "toolbin"
     bin_dir.mkdir()
-    for tool in ("bash", "cat", "wc", "mktemp", "rm"):
+    for tool in ("bash", "cat", "wc", "mktemp", "rm", "grep"):
         (bin_dir / tool).symlink_to(shutil.which(tool))
     if python is not None:
         (bin_dir / "python3").write_text(python)
@@ -227,13 +227,17 @@ def tool_dir(tmp_path, *, python=None) -> str:
     return str(bin_dir)
 
 
+# Without a payload the host is unknown unless stamped: deny, except a Claude stamp.
+FAILURE_HOSTS = (({}, "deny"), ({"PLUGIN_ROOT": "/p"}, "deny"), ({"HARNESS_CHASSIS": "codex"}, "deny"),
+                 ({"HARNESS_CHASSIS": "kimi"}, "deny"), ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/p"}, "ask"),
+                 ({"HARNESS_CHASSIS": "grok"}, "deny"), ({"GROK_SESSION_ID": "g"}, "deny"))
+
+
 def explicit(out, want):
     assert out is not None and decision(out) == want, out
+    if "hookSpecificOutput" not in out:
+        return out["reason"]
     return out["hookSpecificOutput"]["permissionDecisionReason"]
-
-
-FAILURE_HOSTS = (({}, "ask"), ({"PLUGIN_ROOT": "/p"}, "deny"), ({"HARNESS_CHASSIS": "codex"}, "deny"),
-                 ({"HARNESS_CHASSIS": "kimi"}, "deny"), ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/p"}, "ask"))
 
 
 def test_no_private_buffer_is_an_explicit_decision(env, tmp_path):
@@ -253,8 +257,14 @@ def test_without_python_a_large_input_is_decided(env, tmp_path):
     big = pre("Bash", {"command": "echo " + "a" * 70_000})
     path = tool_dir(tmp_path)
     for host, want in FAILURE_HOSTS:
+        if not host:
+            want = "ask"  # the buffered payload is Claude Code's
         code, out, _ = dispatch(dict(env, PATH=path), big, host=host)
         assert code == 0 and "measure a large input" in explicit(out, want), host
+    # Unstamped payloads without PLUGIN_ROOT: Codex and Kimi carry their own keys.
+    for extra, want in (({"turn_id": "t"}, "deny"), ({"client_type": "kimi_code_cli"}, "deny"), ({}, "ask")):
+        code, out, _ = dispatch(dict(env, PATH=path), dict(big, **extra))
+        assert code == 0 and explicit(out, want), extra
 
 
 def test_a_crashing_gate_is_an_explicit_decision(env, tmp_path):

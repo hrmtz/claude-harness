@@ -93,15 +93,29 @@ hh_gated() {
   done <"$core_root/bin/harness-hook-gated"
   return 1
 }
-# Deny where the host runs the tool on ask (Codex, Kimi; #693), ask otherwise.
-# agy never reaches the dispatcher, so PLUGIN_ROOT without a chassis is Codex.
+# Ask only where the host is known to prompt on ask (Claude Code); deny
+# everywhere else, including an unknown host (Codex and Kimi run the tool on ask,
+# #693). Grok reads a top-level decision. Live Claude Code and Codex hooks carry
+# no chassis stamp, so without one the buffered payload, when there is one ($2,
+# an fd), tells them apart: Codex and Kimi payloads carry turn_id / client_type.
 hh_decide() {
-  local decision=ask chassis="${HARNESS_CHASSIS:-}"
-  if [[ "$chassis" == codex || "$chassis" == kimi || ( -z "$chassis" && -n "${PLUGIN_ROOT:-}" ) ]]; then
-    decision=deny
+  local decision=deny chassis="${HARNESS_CHASSIS:-}"
+  local reason="Harness could not $1, so no guard checked this tool input (#651)."
+  if [[ "$chassis" == grok || ( -z "$chassis" && -n "${GROK_SESSION_ID:-}${GROK_HOOK_EVENT:-}" ) ]]; then
+    printf '{"decision":"deny","reason":"%s"}\n' "$reason"
+    exit 0
+  fi
+  if [[ "$chassis" == claude ]]; then
+    decision=ask
+  elif [[ -z "$chassis" && -z "${PLUGIN_ROOT:-}" && -n "${2:-}" ]]; then
+    if grep -q -e '"turn_id"' -e '"client_type"' <&"$2" 2>/dev/null; then
+      :  # Codex or Kimi
+    elif [[ $? -eq 1 ]]; then
+      decision=ask  # a Claude Code payload
+    fi
   fi
   printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"%s"}}\n' \
-    "$decision" "Harness could not $1, so no guard checked this tool input (#651)."
+    "$decision" "$reason"
   exit 0
 }
 if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_script"; then
@@ -127,11 +141,11 @@ if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_s
       hh_rc=127
     fi
     case "$hh_rc" in
-      0) [[ -n "$hh_out" ]] || hh_decide "decide on a large input"
+      0) [[ -n "$hh_out" ]] || hh_decide "decide on a large input" 6
          printf '%s\n' "$hh_out"
          exit 0 ;;
       3) ;;  # under its limit, or not a tool permission decision: the guard decides
-      *) hh_decide "measure a large input" ;;
+      *) hh_decide "measure a large input" 6 ;;
     esac
   fi
   exec 4<&- 0<&6 6<&-  # the guard reads the buffered input from the start
