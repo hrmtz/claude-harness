@@ -14,7 +14,7 @@ import stat
 import subprocess
 import sys
 
-from credential_value_scrub import is_json, marked_offset, nodes, notification_texts, write_mark
+from credential_value_scrub import is_json, marked_offset, nodes, notification_texts, tail_marker, write_mark
 
 HERE = Path(__file__).resolve().parent
 VALUE = "credential_value_scrub.sh"
@@ -62,20 +62,19 @@ def scrub(script, payload, *, sweep=False):
 
 
 def unchecked_tail(stream, path):
-    """The text of the rows a rewrite left unchecked, their markers (tail_marker) and
-    the offset of the first row not read: a partial row is left for a later sweep."""
+    """The text of the rows after the tail marker, the marker as read, the offset of
+    the first row not read (a partial row waits for a later sweep) and whether the
+    marker was damaged. No marker: no trigger was ever redacted here."""
     try:
-        cursor = state_file(path)
-        markers = list(cursor.parent.glob(cursor.name + ".*.tail"))
-        offsets = [marker.read_text() for marker in markers]
-    except OSError:
-        markers, offsets = [], [""]  # Unreadable state: recheck every row.
-    if not offsets:
-        return "", [], 0, False
-    info = os.fstat(stream.fileno())
-    offsets = [marked_offset(offset, info) for offset in offsets]
-    broken = None in offsets  # damaged, or from a replaced transcript
-    start = 0 if broken else min(offsets)
+        with os.fdopen(os.open(tail_marker(path), os.O_RDONLY | os.O_NOFOLLOW), "r") as file:
+            mark = file.read()
+    except FileNotFoundError:
+        return "", None, 0, False
+    except (OSError, ValueError):
+        mark = ""  # Unreadable: recheck every row.
+    start = marked_offset(mark, os.fstat(stream.fileno()))
+    broken = start is None  # damaged, or from a replaced transcript
+    start = start or 0
     while start:  # Start at the row that holds the offset.
         size = min(start, 1 << 20)
         head = os.pread(stream.fileno(), size, start - size)
@@ -93,11 +92,11 @@ def unchecked_tail(stream, path):
             texts += [node for node in nodes(json.loads(line)) if isinstance(node, str)]
         except ValueError:
             texts.append(line.decode(errors="replace"))  # still check a malformed row
-    return "\n".join(texts), markers, start, broken
+    return "\n".join(texts), mark, start, broken
 
 
 def scrub_notifications(stream, offset, path, session):
-    tail, markers, checked, broken = unchecked_tail(stream, path)
+    tail, mark, checked, broken = unchecked_tail(stream, path)
     text, end = notifications(stream, offset)
     text = "\n".join(filter(None, (text, tail)))
     messages = [RECHECKED] if broken else []
@@ -123,19 +122,17 @@ def scrub_notifications(stream, offset, path, session):
         if script == VALUE:
             # A pattern rewrite may already have removed a known value.
             text = "\n".join(filter(None, (notifications(stream, offset)[0], unchecked_tail(stream, path)[0])))
-    if not retry:
-        for marker in markers:
-            try:
-                os.kill(int(marker.name.split(".")[1]), 0)
-            except ProcessLookupError:
-                # Its rewrite died. This sweep rechecked the rows up to `checked`.
-                info = os.fstat(stream.fileno())
-                if checked < info.st_size:
-                    write_mark(marker, checked, info)
-                else:
-                    marker.unlink(missing_ok=True)
-            except (OSError, ValueError):
-                pass  # Its rewrite is still running and removes it.
+    if mark is not None and not retry:
+        # Both detectors checked the rows up to `checked`. A rewrite that lowered
+        # the marker meanwhile keeps its offset until a later sweep reads the rows.
+        marker = tail_marker(path)
+        try:
+            with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW), "r") as file:
+                current = file.read()
+        except (OSError, ValueError):
+            current = None  # removed or damaged: the next sweep rechecks every row
+        if current == mark:
+            write_mark(marker, checked, os.fstat(stream.fileno()))
     return (offset if retry else end), messages
 
 

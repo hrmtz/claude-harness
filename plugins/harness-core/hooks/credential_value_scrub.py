@@ -362,23 +362,27 @@ def notification_texts(line):
 
 
 def tail_marker(path):
-    """Mark the bytes after `end` as not rechecked once a sweep rewrites its triggers.
+    """Where the rows not yet rechecked start, once a sweep has redacted a trigger.
 
     A sweep finds copies through the notification rows. After those are redacted,
-    a row appended later can only be found by scanning it, so the next sweep feeds
-    the rows after the offset to both detectors (#593). It holds an offset, no value.
+    a row appended later (or left unchecked by an interrupted rewrite) can only be
+    found by scanning it, so every later sweep feeds the rows after this offset to
+    both detectors and then moves it to the end it checked (#593). The marker is
+    never removed; it holds an offset, never a value.
     """
     digest = hashlib.sha256(os.fsencode(os.fspath(path))).hexdigest()
-    return Path.home() / f".claude/state/credential_scrub/notifications/{digest}.{os.getpid()}.tail"
+    return Path.home() / f".claude/state/credential_scrub/notifications/{digest}.tail"
 
 
 def write_mark(marker, offset, info):
     # Offset, then the size and inode it was taken from, so a damaged marker shows.
+    temporary = marker.with_name(f"{marker.name}.{os.getpid()}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-    with os.fdopen(os.open(marker, flags, 0o600), "w") as file:
+    with os.fdopen(os.open(temporary, flags, 0o600), "w") as file:
         file.write(f"{offset} {info.st_size} {info.st_ino}")
         file.flush()
         os.fsync(file.fileno())
+    os.replace(temporary, marker)
 
 
 def marked_offset(text, info):
@@ -391,9 +395,18 @@ def marked_offset(text, info):
 
 
 def mark_tail(path, offset, info):
+    # Never move the marker forward: only a sweep that read the rows may do that.
     # An OSError keeps the triggers: the sweep reports a failure and retries later.
     marker = tail_marker(path)
     marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW), "r") as file:
+            previous = marked_offset(file.read(), info)
+        offset = min(offset, 0 if previous is None else previous)
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        offset = 0  # unreadable: the next sweep rechecks every row
     write_mark(marker, offset, info)
     return marker
 
@@ -494,12 +507,6 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
         final = os.lstat(path)
         if not os.path.samestat(snapshot, final) or final.st_size != end:
             raise OSError("transcript changed during scrub")
-        partial = last is not None and end and os.pread(fd, 1, end - 1) != b"\n"
-        if partial:
-            # A row still being written was not checked whole (#670): recheck it later.
-            mark_tail(path, end - len(rows[-1]), final)
-    if marker and not partial:
-        marker.unlink()  # Every appended row was rechecked.
     return changed
 
 

@@ -99,7 +99,10 @@ def test_all_copies(session, tmp_path, busy, text):
     before = path.stat()
     output = run()
     after = path.read_text()
-    assert not list((tmp_path / STATE / "notifications").glob("*.tail"))  # every row rechecked
+    if VALUE in text:
+        assert checked_to(tmp_path, path) == path.stat().st_size  # every row checked
+    else:
+        assert not tail_marker(tmp_path, path).exists()  # nothing redacted: no recheck
     assert (before.st_ino, before.st_size) == (path.stat().st_ino, path.stat().st_size)
     if VALUE in text:
         assert set(output) == {"systemMessage"}
@@ -557,16 +560,96 @@ def test_an_append_during_the_trigger_write_is_never_left_unchecked(session, tmp
     assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
 
 
+@pytest.mark.parametrize("boundary", range(16))
+def test_an_append_at_any_step_of_the_rewrite_is_found_later(session, tmp_path, monkeypatch, boundary):
+    # Append a copy before the n-th write, sync, rename or final check of the rewrite
+    # (or after it returns, for n past the last step). Later sweeps must find it.
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    scrub = import_value_scrub(monkeypatch, path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    copy = TEXT + "\n" + known
+    path.write_text(lines(notification(copy)) + lines([echo(copy)]))
+    steps = []
+
+    def step(real):
+        def call(*args):
+            steps.append(real.__name__)
+            if len(steps) == boundary + 1:
+                with path.open("a") as writer:
+                    writer.write(lines([echo(copy)]))
+            return real(*args)
+        return call
+
+    for name in ("pwrite", "lstat", "fsync", "replace"):
+        monkeypatch.setattr(scrub.os, name, step(getattr(os, name)))
+
+    def both(data, count):
+        return data.replace(VALUE.encode(), b"<REDACTED>").replace(known.encode(), b"<REDACTED>").split(b"\n")
+    try:
+        scrub.rewrite(path, both, both, "skip")
+    except OSError:
+        pass  # the final check saw the append
+    monkeypatch.undo()
+    if len(steps) <= boundary:
+        with path.open("a") as writer:
+            writer.write(lines([echo(copy)]))  # after the rewrite returned
+    run("SessionEnd"), run(), run()
+    data = path.read_text()
+    assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
+
+
+def test_a_later_rewrite_never_moves_the_marker_forward(session, tmp_path, monkeypatch):
+    # Rows after the marker may hold a value whose trigger is gone. A rewrite for
+    # another value must not skip them; only a sweep that read them may.
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    path.write_text(lines([echo("x"), echo(TEXT)]) + lines(notification(known)))
+    marker = dead_marker(tmp_path, path, len(lines([echo("x")])))
+    scrub = import_value_scrub(monkeypatch, path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    def known_only(data, count):
+        return data.replace(known.encode(), b"<REDACTED>").split(b"\n")
+    scrub.rewrite(path, known_only, known_only, "skip")
+    monkeypatch.undo()
+    assert checked_to(tmp_path, path) == len(lines([echo("x")]))
+    run(), run()
+    assert VALUE not in path.read_text() and known not in path.read_text() and marker.exists()
+
+
+def test_a_failed_recheck_keeps_the_marker(session, tmp_path):
+    path, run = session
+    path.write_text(lines([echo("x"), echo(TEXT)]))
+    dead_marker(tmp_path, path, len(lines([echo("x")])))
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    moved = detector.rename(detector.with_suffix(".disabled"))
+    assert "failed" in run()["systemMessage"].lower()
+    assert checked_to(tmp_path, path) == len(lines([echo("x")]))
+    moved.rename(detector)
+    run(), run()
+    assert VALUE not in path.read_text() and checked_to(tmp_path, path) == path.stat().st_size
+
+
+def tail_marker(tmp_path, path):
+    return tmp_path / STATE / "notifications" / (hashlib.sha256(os.fsencode(str(path))).hexdigest() + ".tail")
+
+
 def dead_marker(tmp_path, path, offset):
-    # A tail marker left by a rewrite that died (see tail_marker).
-    child = subprocess.Popen(["true"])
-    child.wait()
-    state = tmp_path / STATE / "notifications"
-    state.mkdir(parents=True, exist_ok=True)
-    marker = state / f"{hashlib.sha256(os.fsencode(str(path))).hexdigest()}.{child.pid}.tail"
+    # A tail marker left by an earlier sweep (see tail_marker in credential_value_scrub).
+    marker = tail_marker(tmp_path, path)
+    marker.parent.mkdir(parents=True, exist_ok=True)
     info = path.stat()
     marker.write_text(f"{offset} {info.st_size} {info.st_ino}")
     return marker
+
+
+def checked_to(tmp_path, path):
+    offset, size, inode = map(int, tail_marker(tmp_path, path).read_text().split())
+    assert inode == path.stat().st_ino and offset <= size <= path.stat().st_size
+    return offset
 
 
 def test_tail_recheck_keeps_partial_rows_and_reads_malformed_ones(session, tmp_path):
@@ -583,7 +666,7 @@ def test_tail_recheck_keeps_partial_rows_and_reads_malformed_ones(session, tmp_p
     with path.open("a") as writer:
         writer.write(partial[cut:])
     run(), run()
-    assert VALUE not in path.read_text() and not marker.exists()
+    assert VALUE not in path.read_text() and checked_to(tmp_path, path) == path.stat().st_size
 
 
 def test_tail_recheck_finds_the_start_of_a_long_row(session, tmp_path):
@@ -594,11 +677,11 @@ def test_tail_recheck_finds_the_start_of_a_long_row(session, tmp_path):
     run()
     wait_clean(path, VALUE)  # a slow scan finishes in the background
     run()
-    assert not marker.exists()
+    assert checked_to(tmp_path, path) == path.stat().st_size
     assert all(map(json.loads, path.read_text().splitlines()))
 
 
-@pytest.mark.parametrize("state", ["empty", "text", "valid and corrupt", "unreadable", "offset only",
+@pytest.mark.parametrize("state", ["empty", "text", "unreadable", "offset only",
                                    "offset past its size", "other transcript"])
 def test_a_marker_that_cannot_be_read_means_a_full_recheck(session, tmp_path, state):
     path, run = session
@@ -612,8 +695,6 @@ def test_a_marker_that_cannot_be_read_means_a_full_recheck(session, tmp_path, st
         marker.write_text({"empty": "", "text": "x", "offset only": str(size),  # an EOF that looks right
                            "offset past its size": f"{size} {size - 1} {inode}",
                            "other transcript": f"0 0 {inode + 1}"}.get(state, ""))
-    if state == "valid and corrupt":
-        dead_marker(tmp_path, path, path.stat().st_size)
     assert "unreadable" in run()["systemMessage"]
     assert VALUE not in path.read_text()
 
@@ -633,7 +714,7 @@ def test_a_row_still_being_written_is_rechecked_after_the_rewrite(session, tmp_p
     run(), run()
     assert VALUE not in path.read_text() and all(map(json.loads, path.read_text().splitlines()))
     if newline:
-        assert not list((tmp_path / STATE / "notifications").glob("*.tail"))
+        assert checked_to(tmp_path, path) == path.stat().st_size
 
 
 def test_an_unwritable_marker_keeps_the_triggers_until_state_recovers(session, tmp_path):
