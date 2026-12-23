@@ -1,4 +1,5 @@
 """Claude Code 2.1.352 task delivery shapes (#539). No CLI, account or real keys."""
+import fcntl
 import hashlib
 import hmac
 import json
@@ -341,3 +342,117 @@ def test_deferred_read_only_for_this_sessions_task_output(session, tmp_path, nam
         assert VALUE not in path.read_text() and path.read_text().count("<REDACTED>") == 2
     else:
         assert not result and not run() and path.read_text() == original
+
+
+def hook_env(tmp_path):
+    return {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": "claude"}
+
+
+def start_hook(tmp_path, path, event="Stop"):
+    payload = dict(session_id="session", transcript_path=str(path), hook_event_name=event)
+    hook = subprocess.Popen([sys.executable, tmp_path / "hooks" / SCRIPT], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=hook_env(tmp_path),
+                            start_new_session=True)
+    hook.stdin.write(json.dumps(payload).encode())
+    hook.stdin.close()
+    return hook
+
+
+def wait_clean(path, *values, limit=60):
+    deadline = time.monotonic() + limit
+    while any(value.encode() in path.read_bytes() for value in values):
+        assert time.monotonic() < deadline, "background sweep did not finish"
+        time.sleep(0.2)
+
+
+def echo(text):
+    return {"type": "assistant", "message": {"role": "assistant", "content": text}}
+
+
+@pytest.mark.parametrize("sweeping", [True, False])
+def test_interrupted_rewrite_keeps_the_trigger_for_the_next_sweep(session, monkeypatch, sweeping):
+    # An interrupted rewrite must not remove the row that leads the next sweep to the
+    # other copies (#593). The negative control writes rows in file order.
+    path, run = session
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import credential_value_scrub
+    monkeypatch.setattr(credential_value_scrub, "NOTIFICATION_SWEEP", str(path) if sweeping else None)
+    clean = json.dumps(echo("x" * 1000)) + "\n"
+    path.write_text(lines(notification(TEXT)) + clean * 3000 + lines([echo(TEXT)]))
+    size = path.stat().st_size
+    calls = []
+
+    def killed_after_first_chunk(data, count):
+        calls.append(count)
+        if len(calls) > 1:
+            raise OSError("simulated kill")
+        return data.replace(VALUE.encode(), b"<REDACTED>").split(b"\n")
+
+    with pytest.raises(OSError, match="simulated kill"):
+        credential_value_scrub.rewrite(path, killed_after_first_chunk, killed_after_first_chunk, "skip")
+    assert path.read_text().count(VALUE) == (4 if sweeping else 1)
+    run()
+    assert path.read_text().count(VALUE) == (0 if sweeping else 1)
+    assert path.stat().st_size == size and all(map(json.loads, path.read_text().splitlines()))
+
+
+def test_detached_sweep_survives_a_killed_hook(session, tmp_path):
+    path, _ = session
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    detector.rename(str(detector) + ".real")
+    detector.write_text('sleep 2\nexec bash "$0.real"\n')  # slower than the kill below
+    path.write_text(lines(notification(TEXT)) + lines([echo(TEXT)]))
+    inode = path.stat().st_ino
+    hook = start_hook(tmp_path, path)
+    time.sleep(0.5)
+    os.killpg(hook.pid, 9)  # the CLI kills a hook at its timeout or exit
+    assert hook.wait(5) == -9 and VALUE in path.read_text()
+    wait_clean(path, VALUE)
+    assert path.read_text().count("<REDACTED>") == 4 and path.stat().st_ino == inode
+
+
+def test_both_hooks_return_within_budget_while_the_transcript_is_locked(session, tmp_path):
+    path, _ = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    path.write_text(lines([echo(TEXT + " " + known)]) + lines(notification(TEXT + "\n" + known)))
+    with path.open("rb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)  # e.g. a slow writer from an earlier pass
+        started = time.monotonic()
+        hooks = [start_hook(tmp_path, path, event) for event in ("Stop", "SessionEnd")]
+        replies = [(hook.wait(40), hook.stdout.read(), hook.stderr.read()) for hook in hooks]
+        elapsed = time.monotonic() - started
+        assert VALUE in path.read_text() and known in path.read_text()
+    assert elapsed < 40, elapsed  # the registered Stop/SessionEnd timeout
+    for code, out, err in replies:
+        assert code == 0 and not err and "background" in json.loads(out)["systemMessage"]
+    wait_clean(path, VALUE, known)
+    assert all(map(json.loads, path.read_text().splitlines()))
+
+
+@pytest.mark.skipif(not os.environ.get("HARNESS_LARGE_SCRUB_TEST"),
+                    reason="writes a 97 MiB transcript; set HARNESS_LARGE_SCRUB_TEST=1")
+def test_large_mixed_transcript_within_budget(session, tmp_path):
+    path, _ = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    mixed = TEXT + "\n" + known
+    clean = (json.dumps(echo("x" * 1000)) + "\n").encode()
+    with path.open("wb") as out:
+        out.write(lines([echo(mixed)]).encode())
+        for half in range(2):
+            out.write(clean * (97 * 2**20 // len(clean) // 2))
+            out.write(lines([echo(mixed)] if half == 0 else notification(mixed)).encode())
+    before = path.stat()
+    started = time.monotonic()
+    hook = start_hook(tmp_path, path)
+    code = hook.wait(40)
+    elapsed = time.monotonic() - started
+    print(f"hook returned in {elapsed:.3f} s for {before.st_size} B")
+    assert elapsed < 40 and code == 0 and not hook.stderr.read()
+    wait_clean(path, VALUE, known, limit=600)
+    after = path.stat()
+    assert (after.st_ino, after.st_size) == (before.st_ino, before.st_size)
+    rows = path.read_bytes().splitlines()
+    assert sum(row.count(b"<REDACTED>") for row in rows) == 10
+    assert all(map(json.loads, rows))

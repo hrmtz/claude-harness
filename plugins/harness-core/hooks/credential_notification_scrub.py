@@ -19,6 +19,8 @@ HERE = Path(__file__).resolve().parent
 VALUE = "credential_value_scrub.sh"
 HASH = "credential_scrub.sh"
 FAILURE = "Task output credential scan failed. Check the transcript."
+BACKGROUND = "Task output credential scan is still running in the background."
+WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
 
@@ -111,9 +113,7 @@ def scrub_notifications(stream, offset, path, session):
         if script == VALUE:
             # A pattern rewrite may already have removed a known value.
             text, _ = notifications(stream, offset)
-    if messages:
-        print(json.dumps({"systemMessage": "\n".join(messages)}))
-    return offset if retry else end
+    return (offset if retry else end), messages
 
 
 def cursor_file(path):
@@ -149,11 +149,26 @@ def sweep(path, session):
                 offset = int(saved)
         if offset and os.pread(stream.fileno(), 1, offset - 1) != b"\n":
             offset = 0
-        end = scrub_notifications(stream, offset, path, session)
+        end, messages = scrub_notifications(stream, offset, path, session)
         if checkpoint and end != offset:
             checkpoint.seek(0)
             checkpoint.write(identity + b" " + str(end).encode())
             checkpoint.truncate()
+    return messages
+
+
+def detach(payload):
+    """Run the sweep in its own session so a slow rewrite outlives the hook timeout.
+
+    The CLI kills a hook at its timeout and may exit at SessionEnd. The sweep then
+    keeps its locks and finishes; an interrupted sweep is redone by the next one.
+    """
+    worker = subprocess.Popen([sys.executable, __file__, "--sweep"], start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        return worker.communicate(json.dumps(payload).encode(), timeout=WAIT)[0]
+    except subprocess.TimeoutExpired:
+        return json.dumps({"systemMessage": BACKGROUND}).encode()
 
 
 def main():
@@ -168,8 +183,14 @@ def main():
     if event == "PostToolUse" and task_read(payload, session):
         # Preserve the real Read call ID for the shared deferred rewrite.
         sys.stdout.buffer.write(scrub(VALUE, payload))
+    elif event in ("Stop", "SessionEnd") and sys.argv[1:] == ["--sweep"]:
+        if messages := sweep(str(Path(path)), session):  # Match the manifest writer's path spelling.
+            try:
+                print(json.dumps({"systemMessage": "\n".join(messages)}), flush=True)
+            except OSError:
+                pass  # The hook already returned.
     elif event in ("Stop", "SessionEnd"):
-        sweep(str(Path(path)), session)  # Match the manifest writer's path spelling.
+        sys.stdout.buffer.write(detach(payload))
 
 
 if __name__ == "__main__":

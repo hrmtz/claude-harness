@@ -339,7 +339,10 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     so tail="skip" leaves a match in an incomplete last row to a later pass, and
     tail="wait" gives that row a moment to finish, then raises.
     """
-    if tail == "redact" and NOTIFICATION_SWEEP == os.fspath(path):
+    # A sweep finds copies through the notification row, so write that row last: an
+    # interrupted rewrite then leaves the trigger for the next sweep (#593).
+    last = {} if NOTIFICATION_SWEEP == os.fspath(path) else None
+    if tail == "redact" and last is not None:
         tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
     with regular_file(path, write=True) as stream:
@@ -386,6 +389,9 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                     after = after.rjust(len(before))
                 else:
                     after = after.ljust(len(before))
+                if last is not None and b"task-notification" in before:
+                    last[start] = before, after
+                    continue
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
                 changed += 1
@@ -398,6 +404,10 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                 time.sleep(0.005 * 2**rechecks)
                 rechecks += 1
                 end = os.fstat(fd).st_size
+        for start, (before, after) in (last or {}).items():
+            if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
+                raise OSError("cannot safely update transcript row")
+            changed += 1
         final = os.lstat(path)
         if not os.path.samestat(snapshot, final) or final.st_size != end:
             raise OSError("transcript changed during scrub")
