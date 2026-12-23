@@ -399,7 +399,13 @@ plan requires a newly approved G and full replays on both hosts.
 The existing build targets Linux (`prototypes/hook_runner/build.sh:13-20`).
 YD is **mandatory**. Require an isolated, reviewed native execution adapter
 using the runner, frozen plan and verifier at G, private empty HOME/cwd,
-no network, identical bindings and the same fail-closed checks. Without a
+no network, the same binding scheme and the same fail-closed checks.
+YD compares shell and Go on one host with the same paths, so it runs the
+plan under one recorded root below HOME instead of the container paths
+(`docs/designs/harness_lightening_stage7b_yd.md`). Record that root and the
+plan hash. YD bindings and input hashes are therefore not comparable row by
+row with YL. A path-dependent difference counts like any other difference;
+there is no YD-only exclusion class. Without a
 complete native Darwin shell-vs-Go report keep macOS on shell. Reuse CH for
 CN only with a recorded match of OS/arch, executable and library hashes,
 Bash, jq, Python/modules, grep, sed, locale, PATH resolution and applicable

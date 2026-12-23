@@ -23,29 +23,40 @@ Darwin arm64. A mismatch exits 2. Nothing is inferred. `summary.json` gains
 - **Kit binary**: `build.sh` also builds `harness-check-darwin-arm64`
   (`GOOS=darwin`). The runbook verifies it against the kit's `SHA256SUMS`;
   `baseline.binary_sha256` binds it like the Linux binary.
-- **Paths**: the plan uses fixed absolute paths (`/work`, `/repo`, `/build`,
-  `/runner`, `/out`, `/hippo`). They are part of the inputs and bindings
-  (cwd, HOME and `/work/wd` appear in payloads). Rewriting them would change
-  the frozen plan. On Darwin the root volume is read-only, so the six names
-  come from `/etc/synthetic.conf` as symlinks into one directory the runner
-  owns (one-time host setup, sudo, see Open decisions). Per run the runner
-  checks each link and its target (owner, mode 0700, empty), fills it exactly
-  as the container mounts do (copy for read-only parts, empty for `/work`
-  and `/out`), and empties it afterwards. One YD run at a time (lock file);
-  `--workers` > 1 is refused for YD because the container gives each worker
-  its own `/work`.
+- **Paths** (lead decision, option B): no change to the macOS root. YD
+  compares shell and Go on the same host with the same paths, so it does not
+  need the container paths. `--native-root DIR` (YD only, required) names
+  one new directory under HOME, outside the checkout and the CLI log
+  directories, matching `[A-Za-z0-9/._-]+`. The runner creates it 0700 and
+  passes it as `STAGE7_ROOT`. Every fixed path in the plan (`/work`,
+  `/repo`, `/build`, `/runner`, `/out`, `/hippo`) becomes `STAGE7_ROOT` +
+  that path. Unset (container lanes) the prefix is empty and the plan is
+  byte-identical to today. The root and the sha256 of the generated 7a
+  plan (`cases.jsonl`) are recorded. The runner fills the six directories
+  as the container mounts do (copies for the read-only parts, empty
+  `work`/`out`) and removes the root afterwards; a leftover root is
+  `Invalid`. `--workers` > 1 is refused for YD (one shared `work`).
+- **Path-dependent differences** count like any other difference. No new
+  exclusion class. Consequence: `allowed_differences.json` pins exact
+  stderr hashes, and some pinned texts contain the plan paths (e.g.
+  `cd-error-text`) or Linux Bash wording. Under YD those pins can miss and
+  the 7a totals gate (3,705 / 3,370 / 335) can fail by construction. That
+  is reported as a YD result, not re-pinned.
 - **Isolation**: every worker and the 7a script run under `sandbox-exec`
   with an allowlist profile: default deny; allow process fork/exec and reads
-  of the system, Homebrew prefix and the six roots; writes only below
-  `/work` and `/out` (and their resolved targets); network denied
+  of the system, the hook PATH directories and the root; writes only below
+  `<root>/work` and `<root>/out`; network denied
   (`network*`). The worker's existing `isolation` check gets a Darwin branch
   that proves this from inside: a socket to a loopback port fails with
-  EPERM, a write below `/repo` fails, cwd is `/work`.
-- **Environment**: the same `BASE` (private empty HOME and TMPDIR per call,
-  fresh cwd, `C.UTF-8`) plus one fixed Darwin `PATH`. The shell side runs
-  `bash` resolved once on that PATH, as the live hook does
-  (`hooks.json`: `exec bash .../bash_command_guard.sh`); the resolved path is
-  recorded. Child processes keep `start_new_session` and the 10 s timeout.
+  EPERM, a write below `<root>/repo` fails, cwd is `<root>/work`.
+- **Environment**: the same `BASE` keys (private empty HOME and TMPDIR per
+  call, fresh cwd, `C.UTF-8`). `PATH` is the PATH the live hooks on the host
+  actually receive, passed explicitly as `--hook-path` (YD only, required)
+  and recorded; it is not picked for the test. The shell side runs `bash`
+  resolved on that PATH, as the live hook does (`hooks.json`:
+  `exec bash .../bash_command_guard.sh`). No tool is added: the 7a `go test`
+  needs GNU grep (`guard/ere_equiv_test.go:22`); if it fails with the real
+  userland, that is a YD finding.
 - **Static parser**: Codex code-mode parsing is input selection, not guard
   execution. YD keeps the container parser so YL and YD select identical
   prefixes.
@@ -55,14 +66,14 @@ Darwin arm64. A mismatch exits 2. Nothing is inferred. `summary.json` gains
 Unchanged rules apply: any executor error, timeout, missing reply, failed
 control, stale build, drifted source or non-empty leftover root is
 `Invalid` and exit 2. New ones: lane/platform mismatch, missing or wrong
-`synthetic.conf` link, a non-empty root at start, a missing
+or invalid `--native-root`/`--hook-path`, an existing root at start, a missing
 `sandbox-exec`, a failed in-sandbox proof, a binary hash mismatch. None is
 skipped.
 
 ## Userland record (`summary.json` → `userland`)
 
 `os` (`sw_vers` product/version/build, `uname -m`), and for `bash`, `jq`,
-`python3`, `grep`, `sed`, `perl`, `git`, `go`: resolved path on the fixed
+`python3`, `grep`, `sed`, `perl`, `git`, `go`: resolved path on the hook
 PATH, `realpath`, `--version` first line, sha256. Python: version and the
 version of each module the guard imports (`yaml`). Locale (`LANG`,
 `LC_ALL`, `locale` output) and the PATH string. Recorded before the replay
@@ -73,20 +84,23 @@ and checked unchanged after it.
 Lane flag (required, mismatch refused, recorded); env/HOME isolation
 (only `BASE` keys reach the guard, HOME empty and private); network deny
 (profile denies, in-sandbox proof fails on a permissive profile); fail-closed
-(missing link, non-empty root, timeout, bad hash each → `Invalid`); userland
+(bad root, existing root, bad PATH, timeout, bad hash each → `Invalid`); userland
 record (keys, hashes, before/after drift refused). Tests use fakes for
 `sandbox-exec` where the host must stay quiet.
 
-## Open decisions (lead)
+## Decisions (lead) and open items
 
-1. Host setup: six `/etc/synthetic.conf` links (sudo, then
-   `apfs.util -t` or reboot). Caveat: `realpath` of `/work/...` returns the
-   target, unlike the container. Differences from that show as unexplained,
-   never pinned silently.
-2. The 7a gate's `go test` needs GNU grep (`guard/ere_equiv_test.go:22`).
-   It checks Go ERE against GNU grep, a property of the Go engine. Proposal:
-   install GNU grep and put it first on PATH for `go test` only; the shell
-   guard keeps BSD grep. Without it, 7a cannot pass natively.
-3. The fixed Darwin PATH: `/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
-   which matches the live hook's resolution on yoichi (Homebrew Bash 5, not
-   `/bin/bash` 3.2). Confirm against the live hook environment.
+1. Root: option B above. `/etc/synthetic.conf` (root-level links, sudo) was
+   rejected: it is a host root change.
+2. No GNU grep or other tool added for YD.
+3. Open: the exact hook PATH. It is not readable without reading another
+   process's environment, which the guard denies. The owner supplies it
+   from the live hook environment; the runner validates it (absolute,
+   existing directories, no empty or relative entries) and records it.
+
+## Cutover memo
+
+The same PR amends the YD paragraph of
+`harness_lightening_stage7b_cutover.md`: "identical bindings" becomes the
+same binding scheme with the YD root and plan hash recorded; YD bindings
+and input hashes are not comparable row by row with YL.
