@@ -62,6 +62,24 @@ fi
 """)
         sed.chmod(0o700)
 
+    def test_many_provider_rules_fit_bsd_sed_lines(self):
+        # Together these rules exceed 2048 bytes if joined with semicolons.
+        self.append_during_filter(b"")
+
+        def output(userinfo, key):
+            schemes = "postgresql postgres mysql mongodb mongodb+srv redis amqp libsql".split()
+            dsns = [scheme + sep + userinfo + "@db.invalid"
+                    for scheme in schemes for sep in ("://", "::")]
+            return "\n".join(dsns + [key])
+
+        label = "PRIVATE KEY-----"
+        pem = "-----BEGIN " + label + "\n" + "aB2" * 24 + "\n-----END " + label
+        text = output("fixture:" + VALUE, pem)
+        self.log.write_text(json.dumps({"out": text}) + "\n")
+        self.assertIn("sanitized", self.invoke(text))
+        self.assertEqual(json.loads(self.log.read_text()),
+                         {"out": output("<REDACTED>:<REDACTED>", "<REDACTED>")})
+
     def test_open_writer_keeps_appending_to_the_visible_transcript(self):
         # Append after the filter has consumed its input, then again via an old fd.
         self.append_during_filter(b'{"during":true}\n')
