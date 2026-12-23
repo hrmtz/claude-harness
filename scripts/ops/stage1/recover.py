@@ -10,7 +10,7 @@ import subprocess as sp
 import tempfile
 
 from database import STATE, bound, counts, dump
-from run import CONF, HOME, PATH, require
+from run import CONF, HOME, PATH, require, restore_receipt
 
 if __name__ == "__main__":
     raise SystemExit("STOP use-run-wrapper")
@@ -119,7 +119,7 @@ def restore(dest, fetch, expected):
         conn.rollback()
     (dest / "isolated.json").write_text(json.dumps(target))
     with (dest / "restored-ok").open("x") as out:
-        out.write((dest / "sha256").read_text())
+        out.write(restore_receipt(dest))
     print("restore=verified reverse=rehearsed", dest.name, flush=True)
 
 

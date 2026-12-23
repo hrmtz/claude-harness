@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from run import (BACKUPS, CONF, HERE, HIPPO, HOME, JST, PATH, STAGE, db_seconds, identity, keep,
-                 pins, require)
+                 pins, require, restore_receipt)
 
 STATE = HOME / ".local/state/hippocampus/session-fetch"
 LOCK = Path("/tmp/hippocampus_ingest.lock")
@@ -142,7 +142,7 @@ def recovery_point(*, restored=True, reverting=False):
     require(checksum == digest(dest / "database.dump"), "recovery-point")
     require(json.loads((dest / "pins.json").read_bytes()) == pins(), "pin-drift")
     require(not restored or ((dest / "restored-ok").is_file()
-            and (dest / "restored-ok").read_text() == checksum), "restore-required")
+            and (dest / "restored-ok").read_text() == restore_receipt(dest)), "restore-required")
     require(reverting or not (dest / "reverting").exists(), "reverting")
     return dest
 
@@ -405,6 +405,8 @@ def main(action, option=None):
     require(Path(fetch.__file__).resolve() == FETCH.resolve() and Path(fetch.SRC) == STAGE.resolve() / "src",
             "fetch-worktree")
     require(fetch.REMOTE == json.loads((CONF / "profile.json").read_text())["base"], "destination")
+    if action in ("smoke", "inventory", "full", "cron", "reclassify"):
+        require(fetch.mac_import_cleared(), "mac-scope-507")
     with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         print("ingest-lock=acquired", flush=True)

@@ -288,7 +288,21 @@ def keep(dest, *, create=False):
             "retention")
 
 
+def restore_receipt(point):
+    fields = ("sha256", "window", "target.json", "counts.json", "pins.json", "isolated.json")
+    data = [point.name, *((point / name).read_text() for name in fields)]
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def mac_scope():
+    result = sp.run([DATABASE[0], STAGE / "scripts/session_fetch.py", "--check-scope"],
+                    env={"HOME": str(HOME), "PATH": PATH}, capture_output=True, timeout=15)
+    require(result.returncode == 0 and result.stdout == b"mac-scope=cleared\n", "mac-scope-507")
+
+
 def database(profile, action, *args):
+    if action in ("smoke", "inventory", "full", "cron", "reclassify"):
+        mac_scope()
     if action in ("restore", "close"):
         seconds = db_seconds(datetime.now(JST), False)
         sp.run(["/usr/bin/timeout", "--kill-after=30s", str(seconds), *DATABASE, action, *args],

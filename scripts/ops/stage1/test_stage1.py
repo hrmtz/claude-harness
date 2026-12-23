@@ -86,7 +86,11 @@ class Cases(unittest.TestCase):
         (dest / "seed.json").write_text(json.dumps(dict(inserted=[], policy="policy")))
         (dest / "policy").write_text("policy")
         (dest / "full-ok").touch()
-        (dest / "restored-ok").touch()
+        (dest / "sha256").write_text("digest")
+        (dest / "window").write_text(database.window())
+        (dest / "counts.json").write_text(json.dumps(TOTALS))
+        (dest / "isolated.json").write_text(json.dumps(["other", 2, name + "_recovery"]))
+        (dest / "restored-ok").write_text(run.restore_receipt(dest))
         return dest
 
     def fixture_db(self):
@@ -342,6 +346,19 @@ class Cases(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "db-window"):
                 budget(hour, 29, True)
 
+    def test_mac_scope_blocks_manual_and_scheduled_imports_before_protected_inputs(self):
+        with patch.object(sp, "run") as probe, patch.object(run, "protected") as protected:
+            for result in (sp.CompletedProcess([], 78), sp.CompletedProcess([], 0, b"other\n")):
+                probe.return_value = result
+                for action in ("smoke", "inventory", "full", "cron", "reclassify"):
+                    with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
+                        run.database({}, action)
+            protected.assert_not_called()
+            self.assertEqual(probe.call_args.args[0][-1], "--check-scope")
+            self.assertEqual(set(probe.call_args.kwargs["env"]), {"HOME", "PATH"})
+            probe.return_value = sp.CompletedProcess([], 0, b"mac-scope=cleared\n")
+            run.mac_scope()
+
     def test_cron_runs_local_once_before_any_reader_dependency(self):
         creds = self.home / "creds"
         for name in ("hippocampus", "llm"):
@@ -392,7 +409,8 @@ class Cases(unittest.TestCase):
 
         with patch.multiple(run, CONF=self.conf, CREDS=creds, READER=reader, BACKUPS=self.home), \
                 patch.dict(os.environ, env, clear=True), patch.object(run, "pins", return_value=PINS) as pins, \
-                patch.object(run, "alert") as alert, contextlib.redirect_stdout(io.StringIO()), \
+                patch.object(run, "alert") as alert, patch.object(run, "mac_scope") as scope, \
+                contextlib.redirect_stdout(io.StringIO()), \
                 patch.object(sys, "platform", "linux"), patch.object(run, "db_seconds", return_value=60):
             night(True)
             alert.assert_not_called()
@@ -408,6 +426,10 @@ class Cases(unittest.TestCase):
             self.assertEqual(command.call_args.args[0], run.CRON)
             self.assertEqual(alert.call_count, 4)
             pins.return_value = PINS
+            scope.side_effect = SystemExit("STOP mac-scope-507")
+            night(False)
+            self.assertEqual(alert.call_count, 5)
+            scope.side_effect = None
             for file in (reader, self.conf / "binding", self.conf / "profile.json"):
                 file.unlink()
                 night(False)
@@ -436,7 +458,7 @@ class Cases(unittest.TestCase):
         ingest = self.home / "ingest"
         ingest.write_text("STOP previous-install\n")
         with patch.multiple(schedule, BACKUPS=self.home, CONF=self.conf, LOG=self.home / "log", INGEST_LOG=ingest), \
-                patch.object(schedule, "pins", return_value=PINS), \
+                patch.object(schedule, "pins", return_value=PINS), patch.object(schedule, "mac_scope") as scope, \
                 patch.object(sys, "platform", "linux"), patch.object(schedule, "installed") as current, \
                 patch.object(sp, "run") as command, contextlib.redirect_stdout(io.StringIO()):
             for bad in [TABLE.replace(CAPACITY, b""), TABLE.replace(b"PATH=", b"SHELL="),
@@ -445,6 +467,11 @@ class Cases(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     schedule.main("plan")
             current.return_value = TABLE
+            scope.side_effect = SystemExit("STOP mac-scope-507")
+            with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
+                schedule.main("plan")
+            self.assertFalse((self.conf / "schedule").exists())
+            scope.side_effect = None
             schedule.main("plan")
             dest = self.home / (self.conf / "schedule").read_text()
             self.assertEqual(stat.S_IMODE((dest / ".keep").stat().st_mode), 0o600)
@@ -475,6 +502,10 @@ class Cases(unittest.TestCase):
                     print(source, "2026-12-23T20:00:00Z backup: total=1 uploaded=1 skipped=0 failed=0 "
                           "bytes=16 unmatched=0 excluded=0 symlinks=0", file=stream)
             schedule.main("first")
+            with ingest.open("a") as stream:
+                print("backup host=yoichi source=claude staged=0 pending=0 failed=0", file=stream)
+            with self.assertRaisesRegex(SystemExit, "scheduled-evidence"):
+                schedule.main("first")
             with ingest.open("a") as stream:
                 print("stage1-cron=failed", file=stream)
             with self.assertRaisesRegex(SystemExit, "scheduled-failure"):
@@ -552,6 +583,12 @@ class Cases(unittest.TestCase):
                 patch.object(database, "run_fetch") as child, \
                 patch.object(database, "ingest", side_effect=lambda *_: database.check_config()), \
                 contextlib.redirect_stdout(io.StringIO()) as report:
+            fetch.mac_import_cleared.return_value = False
+            for action in ("smoke", "inventory", "full", "cron", "reclassify"):
+                with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
+                    database.main(action)
+            modules["psycopg2"].connect.assert_not_called()
+            fetch.mac_import_cleared.return_value = True
             for action in ("smoke", "full"):
                 os.chdir(self.home)
                 database.main(action)
@@ -723,6 +760,13 @@ class Cases(unittest.TestCase):
             recover.restore(dest, fetch, totals)
             rehearsal.assert_called_once()
             self.assertEqual(database.recovery_point(), dest)
+            for field in ("window", "counts.json", "target.json", "isolated.json"):
+                path = dest / field
+                original = path.read_bytes()
+                path.write_bytes(original + b" ")
+                with self.assertRaisesRegex(SystemExit, "restore-required"):
+                    database.recovery_point()
+                path.write_bytes(original)
             self.assertEqual(cmd.call_args.args[0][-2], point + "_recovery")
             self.assertEqual(cmd.call_args.kwargs["env"]["PGPORT"], "55432")
             self.assertNotIn("--no-privileges", cmd.call_args.args[0])

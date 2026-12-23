@@ -10,7 +10,8 @@ import subprocess as sp
 import sys
 import time
 
-from run import BACKUPS, CONF, HERE, HOME, INGEST_HOURS, PATH, SOURCES, keep, pins, require
+from run import (BACKUPS, CONF, HERE, HOME, INGEST_HOURS, PATH, SOURCES, keep, mac_scope, pins,
+                 require, restore_receipt)
 
 RUN = HERE / "run.py"
 LABEL = "org.agent-session-backup.stage1"
@@ -111,7 +112,7 @@ def first_run(dest):
                 yield line.rstrip()
 
     ingest, backup = json.loads((dest / "logs.json").read_bytes())
-    pairs, sources = set(), set()
+    pairs, sources = [], []
     local = mac = locks = 0
     for line in lines(INGEST_LOG, ingest):
         local += line == b"stage1-local=exit-0"
@@ -120,14 +121,15 @@ def first_run(dest):
         if line.startswith(b"backup host="):
             match = re.fullmatch(rb"backup host=(yoichi|laddie) source=(\w+) staged=\d+ pending=0 failed=0", line)
             require(match, "scheduled-fetch")
-            pairs.add(tuple(value.decode() for value in match.groups()))
+            pairs.append(tuple(value.decode() for value in match.groups()))
     for line in lines(LOG, backup):
         match = re.fullmatch(rb"(\w+) [\dTZ:-]+ backup: total=\d+ uploaded=\d+ skipped=\d+ failed=0 "
                              rb"bytes=\d+ unmatched=\d+ excluded=\d+ symlinks=\d+", line)
         if match:
-            sources.add(match[1].decode())
-    require(local == mac == locks > 0 and pairs == {(h, s) for h in ("yoichi", "laddie") for s in SOURCES}
-            and sources == SOURCES.keys(), "scheduled-evidence")
+            sources.append(match[1].decode())
+    expected = [(h, s) for h in ("yoichi", "laddie") for s in SOURCES]
+    require(local == mac == locks == 1 and sorted(pairs) == sorted(expected)
+            and sorted(sources) == sorted(SOURCES), "scheduled-evidence")
     print(f"local={local} mac={mac} pairs=10 backups=5 failures=0")
 
 
@@ -163,10 +165,12 @@ def main(action):
             point = BACKUPS / (CONF / "snapshot").read_text()
             keep(point)
             require((point / "full-ok").is_file() and not (point / "reverting").exists()
-                    and (point / "restored-ok").is_file(), "backfill")
+                    and (point / "restored-ok").is_file()
+                    and (point / "restored-ok").read_text() == restore_receipt(point), "backfill")
             after = inspect(current)
             versions = pins()
             require(versions == json.loads((point / "pins.json").read_bytes()), "pin-drift")
+            mac_scope()
         dest = BACKUPS / time.strftime("logs_schedule_%Y%m%d_%H%M%S")
         dest.mkdir(mode=0o700, parents=True)
         keep(dest, create=True)
@@ -208,6 +212,7 @@ def main(action):
             sp.run(["launchctl", "bootstrap", DOMAIN, PLIST], check=True, capture_output=True)
         else:
             require(pins() == json.loads((dest / "pins.json").read_bytes()), "pin-drift")
+            mac_scope()
             if not (dest / "logs.json").exists():
                 (dest / "logs.json").write_text(json.dumps([position(INGEST_LOG), position(LOG)]))
             sp.run(["crontab", "-"], input=after, check=True, capture_output=True)
@@ -226,6 +231,7 @@ def main(action):
     if action == "undo":
         marker.rename(dest / "retired")
     if action == "first":
+        mac_scope()
         first_run(dest)
         if not (dest / "accepted").exists():
             (dest / "accepted").touch(exist_ok=False)
