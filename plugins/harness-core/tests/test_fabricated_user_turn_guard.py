@@ -390,6 +390,31 @@ def test_scan_depth_asks_instead_of_skipping_nested_commands(monkeypatch, tmp_pa
     print("within depth 5/5, over depth 5/5")
 
 
+def test_nested_backticks_share_scan_limits(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+
+    def nested(command, levels):
+        body = f"`{command}`"
+        for _ in range(levels - 1):
+            escaped = body.replace("\\", "\\\\").replace("`", "\\`")
+            body = f"`echo {escaped}`"
+        return f"x={body}"
+
+    outward = [nested("git push", level) for level in (2, 3, 4)]
+    outward.append(nested("gh api x", 2))
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(outward):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for level in (2, 3, 4):
+            safe = payload("PreToolUse", "safe", tool, nested("git status", level))
+            assert guard.pre_tool_use(safe) is None
+        deep = payload("PreToolUse", f"{tool}-deep", tool, nested("git status", 5))
+        assert guard.pre_tool_use(deep)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        print(f"{tool} nested backticks 4/4, benign 3/3, over depth 1/1")
+
+
 def test_nested_commands_share_a_deadline(monkeypatch):
     now = 0.0
     scanned = []

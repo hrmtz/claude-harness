@@ -535,7 +535,12 @@ def _nested_commands(command: str) -> Iterator[str]:
                 elif command[end] == "\\":
                     inner_escaped = True
                 elif command[end] == "`":
-                    yield command[index + 1 : end]
+                    body = command[index + 1 : end]
+                    yield body
+                    # Bash removes one layer of backtick escapes before parsing the body.
+                    decoded = re.sub(r"\\([\\`$])", r"\1", body)
+                    if decoded != body:
+                        yield decoded
                     index = end
                     break
                 end += 1
