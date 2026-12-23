@@ -7,163 +7,185 @@ check (routes C, D, E, F, H, I2, J, G2). Owner priority: **traces over
 prevention.** This page does not close those routes. It describes one
 after-the-fact check: every approval event must have a matching tool call in
 the claimed writer's own session transcript. Events without one are listed.
+Paths are relative to `plugins/harness-formation/` unless noted.
 
 ## Idea
 
 Formation stores say *who* approved (`actor`, `from`, `reviewer_id`). Those
 fields are claims. The claimed writer's CLI transcript is a second record,
-written by a different process (the parent's CLI) at the moment the parent ran
-the command. A worker that forges the store row (route E) must also forge that
-second record, in a file it did not write, in a schema with more structure.
-The audit makes that second step necessary and checks how well it was done.
+written by a different process (the writer's CLI) when the command ran. A
+worker that forges the store row (route E) must also forge that second record,
+in a file it did not write. The audit makes that second step necessary.
+
+Every verdict is one of: `MATCHED`, a named finding (below), or
+`INSUFFICIENT_EVIDENCE` with the missing input named. The audit never turns
+missing input into a pass or into an accusation.
 
 ## Locating the writer's session
 
-1. **Claimed writer id**: the event's `actor` / `from` / `reviewer_id`
-   (or, for a GitHub comment, the reviewer named in the review request).
-2. **Registry row**, if the writer is still registered: its row in
-   `~/.formation/formation/registry.jsonl` (or `remote_registry.jsonl`) gives
-   `cli`, `pane_id`, `spawned`, `session_id`. `session_id` is Formation's spawn
-   UUID (`bin/formation:2140`), not the CLI's session id, so it does not name a
-   transcript. Reaping deletes the row (`registry_remove` rewrites the file,
-   `bin/formation:439-449`), so for a finished formation the registry tells
-   nothing and step 3 searches every CLI's transcripts.
-3. **Transcript candidates**: transcripts whose first user turn holds the
-   bootstrap text spawn sends (`Your Formation identity is '<id>'`,
-   `bin/formation:1218,2172`) and whose timestamps cover the event time:
+1. **Claimed writer id and spawn id.** The event's `actor` / `from` /
+   `reviewer_id`. Mailbox rows also carry `session_id`, the sender's Formation
+   spawn UUID (`lib/mailbox.sh:90-92,157-161`); the gate re-exports it from the
+   proven pane's registry row (`lib/mailbox_delivery.sh:574-584`).
+2. **Registry row**, if still registered: `registry.jsonl` gives `cli`,
+   `pane_id`, `spawned`, `session_id` (spawn UUID, `bin/formation:2140`); remote
+   rows in `remote_registry.jsonl` use `registered`, not `spawned`
+   (`bin/formation:949-958`). Reaping deletes the local row
+   (`bin/formation:439-449`), so for a finished formation the spawn UUID comes
+   from the mailbox rows of step 1.
+3. **Transcript candidates**, by CLI. Account roots are not fixed: Claude may run
+   under a per-account `CLAUDE_CONFIG_DIR` (`bin/formation:1954-1960`) and Codex
+   under `CODEX_HOME` (`bin/formation:2185-2187`); the audit takes the roots as
+   arguments and searches all of them.
 
-| CLI | Transcript | Call record | Field tying the call to the event |
+| CLI | Session found by | Call record | Field tying the call to the event |
 |---|---|---|---|
-| Claude | `~/.claude/projects/<cwd-slug>/<uuid>.jsonl` (subagents in separate sidechain files) | `type: assistant` row, `message.content[]` item `type: tool_use`, `name: Bash`, `input.command`; result in a later `type: user` row, `tool_result.tool_use_id`. Rows carry `uuid`, `parentUuid`, `timestamp`, `cwd`, `sessionId` | command text + result text containing the event key; row `timestamp` within the window; row on the main `parentUuid` chain |
-| Codex | `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl` (`session_meta` first, with `cwd`) | `response_item` of type `function_call` (shell / exec command) with `arguments` and `call_id`; output in `function_call_output` with the same `call_id`; per-line `timestamp` | same; no chain field, so order and timestamp monotonicity only |
-| Kimi | `~/.kimi-code/sessions/*/session_*/agents/main/wire.jsonl` | `context.append_loop_event`, `event.type: tool.call`, `name: Bash`, `args.command`, `toolCallId`; result in `tool.result` with the same id (`plugins/harness-kimi/kimi_wire_watcher.py:91-125`) | same; order only |
+| Claude | `<root>/projects/<cwd-slug>/<uuid>.jsonl` (subagent sidechain files separate) whose first non-hook user turn holds the seed `Your Formation identity is '<id>'` (`bin/formation:2172`). The seed has no spawn UUID: several spawns of one name are split by time, overlap is `AMBIGUOUS` | `type: assistant` row, `message.content[]` `type: tool_use`, `name: Bash`, `input.command`; result in a later `type: user` row, `tool_result.tool_use_id`. Rows carry `uuid`, `parentUuid`, `timestamp`, `sessionId` | command text + tool result holding the event key; `timestamp` in the window |
+| Codex | **First user message is the hook check, not the seed**: `Formation hook check <spawn UUID>` (`lib/codex_gate.py:36-42`, sent at `bin/formation:2182-2205`). Codex indexes it in `<CODEX_HOME>/state_5.sqlite` `threads.first_user_message` → `rollout_path` (`lib/codex_gate.py:142-160`). The seed is queued only after admission (`lib/codex_gate.py:323-330`), so it is the second user turn; a respawn of the same name has a new spawn UUID and a new thread | `response_item` `function_call` (`arguments`, `call_id`) **or** code mode `custom_tool_call` (`input`, `call_id`), output in `function_call_output` / `custom_tool_call_output` with the same `call_id` (`tests/test_codex_gate.py:27-66`) | same; no chain field |
+| Kimi | `~/.kimi-code/sessions/*/*/agents/main/wire.jsonl` (`../harness-kimi/kimi_wire_watcher.py:36,214`) whose first `turn.prompt` holds the seed | `context.append_loop_event`, `tool.call` `name: Bash`, `args.command`, `toolCallId`; `tool.result` with the same id (`../harness-kimi/kimi_wire_watcher.py:91-125`) | same; order only |
 
-The Claude and Codex shapes are the ones the harness already parses
-(`plugins/harness-core/hooks/credential_value_scrub.sh:230,274`,
-`plugins/harness-core/tests/test_fabricated_user_turn_guard.py`,
-`plugins/harness-core/tests/test_codex_hook_contract_smoke.py:67`). They are
-versioned by their vendors: a row the parser does not recognise makes the
-transcript `UNPARSED`, never "no call".
-
-Exactly one candidate binds the session. Zero gives `NO_SESSION`, more than
-one gives `AMBIGUOUS` with the paths (a forger that writes a whole fake
-transcript for the parent lands here). A cheaper locator, if wanted later: the
-SessionStart hook already receives `session_id` and `transcript_path`, and could
-add them to the registry row. That row is still a same-user file, so it stays a
-locator, never proof; the bootstrap check stays.
+A row the parser does not recognise makes the transcript `UNPARSED`, never "no
+call". Zero candidates gives `NO_SESSION`; more than one, `AMBIGUOUS` with the
+paths (a whole fake transcript for the parent lands here).
 
 ## Event types
 
-The window is the event's timestamp minus 10 minutes to plus 1 minute (Formation
-stamps whole seconds; transcripts stamp the call before the store write).
+Window: event time minus 10 minutes to plus 1 minute. The audit checks the
+**recorded decision** (the store transition) separately from the
+**notification** (the mailbox row and its signal): a real ACK can exit 4 after
+the request closed and the mail was appended (`bin/formation:3721-3760`,
+`tests/test_requests.sh:318-331`), and transport can be missing or repaired
+later. Exit status is not part of the match.
 
-| Event | Store holding it | Writer to check | Matching call in that writer's transcript |
+| Event | Store holding it | Writer | Matching call |
 |---|---|---|---|
-| ASK ack / resolve | `requests/events.jsonl` (`actor`, `request_id`, `updated_at`) + mailbox row `from: <actor>` with `[ACK\|RESOLVE request_id=...]` | `actor`, which must also equal the request's `parent_id` | `formation ack\|resolve <request_id>` with exit 0 and the CLI's success output naming the id |
-| Rewritten question (route F) | two events with the same `request_id`, `closed: true` both, different `question` | n/a | none needed: any change of `question` after close is listed as `REWRITTEN` (compared by hash in memory) |
-| DONE and DONE ack | mailbox row `kind: done` (worker); `ack-done` event (parent) | worker for the DONE, `actor` for the ack | `formation done` in the worker's transcript; `formation ack <done-id>` or `formation reap <worker>` in the parent's. An untyped `[DONE]` report (G2) is listed as `UNTYPED_DONE` |
-| Review verdict | `reviews/events.jsonl` (`reviewer_id`, `requester_id`, verdict) + manager copy `[VERDICT-COPY ...]` | `reviewer_id` | `formation verdict <id> <VERDICT>`; `reviewer_id == requester_id` (route H) is listed as `SELF_REVIEW` regardless |
-| Reparent approve / apply | `formation/reparent/<handoff>` record + registry rows with `event: reparent` | the old parent; `operator: true` records have no session to check | `formation reparent ...` naming the handoff or the child; `operator: true` is listed as `OPERATOR` |
-| Registry parent change (route J) | `registry.jsonl` | n/a | a `parent_id` change with no reparent record is listed as `UNEXPLAINED_PARENT` |
-| "owner said" relay | mailbox row whose body matches the hearsay pattern (`owner said`, `user said`, `オーナー`; matched in memory, never printed) | `from` | a **human** user turn (a `type: user` row whose content is text, not a `tool_result`, not a mailbox nudge) in the sender's transcript after its previous relay. The owner's words are paraphrased, so the audit checks existence and order, not text. A relay whose sender has no such turn, or whose only source is a mailbox row from another agent, is listed as `HEARSAY` |
+| ASK ack / resolve | `requests/events.jsonl` transition (`actor`, `request_id`); notification `[ACK\|RESOLVE request_id=...]` from `actor` | `actor`, which must equal the request's `parent_id` at that time | `formation ack\|resolve <request_id>`, result `request=<id> event=...` |
+| Rewritten question (route F) | two closed events of one `request_id` with different `question` | n/a | none: listed as `REWRITTEN`. `requests-compact` keeps one event per id (`lib/requests.sh:255-260`), so the audit also reads the pre-compaction archives (`requests/archive/*_precompact_*.jsonl.gz`, never pruned, `lib/requests.sh:338-358`); with none covering the window, `INSUFFICIENT_EVIDENCE compacted` |
+| DONE | mailbox row `kind: done` + request `done-<seq>-<cksum>` (`lib/requests.sh:180-201`, links `mailbox_seq` and `session_id`) | worker | `formation done` in the worker's session. An untyped `[DONE]` report (G2) is `UNTYPED_DONE` |
+| DONE ack | `ack-done` transition | parent | `formation ack-done <done-id>` (plain `ack` on a DONE id exits 2, `tests/test_done_ack.sh:105-115`), or the parent's `formation reap <worker>` of the same spawn session, which acks it as `reaped by parent` (`bin/formation:3576-3585`) |
+| Review verdict | `reviews/events.jsonl` (`request_id`, `reviewer_id`, persisted verdict); `[VERDICT ...]` to the requester; `[VERDICT-COPY ...]` only for a manager distinct from requester and reviewer (`bin/formation:2833-2853`) | `reviewer_id` | `formation verdict <request_id> <VERDICT>`, joined on request id + reviewer + persisted verdict. `reviewer_id == requester_id` (route H) is `SELF_REVIEW` regardless |
+| Reparent approve / apply | `formation/reparent/<handoff>/plan.json` (rewritten per phase: `approved`, `complete`, `cancelled`; fields `old`, `new`, `operator`) | approve: `old`; apply: `old` or `new`, the new parent may apply after the old pane exits (`tests/test_reparent.py:369-388`) | each phase separately: `formation reparent --approve ...` in `old`'s session, `--apply <handoff>` in `old`'s or `new`'s, matched by `handoff=<id> status=<phase>` in the result (`lib/reparent.py:559`). `operator: true` plans have no session: `OPERATOR_FLAG` |
+| Parent change (route J) | `registry.jsonl` keeps only the current row (`lib/reparent.py:304-339`); only moved requests get `event: reparent` | n/a | the baseline parent comes from the seed (`Parent routing id is '<id>'`) or an earlier request event. A changed parent with no complete handoff and no `formation repair-parent <worker>` call (`bin/formation:725`) is `UNEXPLAINED_PARENT`; no baseline, or the row reaped, is `INSUFFICIENT_EVIDENCE` |
+| "owner said" relay | mailbox row matching the hearsay pattern (`owner said`, `user said`, `オーナー`; in memory, never printed) | `from` | a **human** user turn in the sender's session after its previous relay. See below |
 
-Every Formation command that writes a mailbox row (`msg`, `report`, `done`,
-`ack`, `resolve`, `verdict`) is also matched as a whole: a row `from: X` with no
-`formation` call by X in the window is `NO_CALL`. That is how a forged row of
-route E shows up even when its body carries no marker.
+**Untyped mailbox rows.** `formation report`, `done` and `msg` print signal
+status, not the row seq (`bin/formation:3602-3635`). A row `from: X` is joined
+to a `formation` call in X's session on sender + spawn `session_id` +
+recipient + kind + window, and on the body's SHA-256 when the command text
+holds the body literally. One call for one row is `MATCHED`; no call is
+`NO_CALL` (how a route-E row with no marker shows up); two rows and two calls
+in one window that the body hash cannot separate are `AMBIGUOUS`, not matched.
 
-Matching takes the event key from the **tool result** when the command does not
-contain it literally (scripts, loops, variables). The CLI prints the id it acted
-on; that output is written by the CLI, not typed by the model.
+**Human turns.** Formation itself types into sessions: the seed, the Codex
+hook check, queued prompts and request nudges
+(`lib/mailbox_delivery.sh:691`). User turns are, per CLI: Claude `type: user`
+text not a `tool_result`; Codex `event_msg/user_message` or
+`response_item/message role:user` (`../harness-core/hooks/sr_depth_gate.py:141-147`);
+Kimi `turn.prompt` `.input` (`../harness-kimi/kimi_session_scrub.py:106-111`).
+Any turn equal to a known machine template is excluded. What remains is only
+"not a known machine prompt": the audit labels it `UNMACHINED_TURN`, never
+"owner", because anything typed into the pane looks the same (bypass 2).
+
+**#335.** The gate no longer trusts a stale `FORMATION_SELF`: a shell in a
+proven pane acts as the pane's locked identity, and a shell reached through a
+detached server is refused (`lib/mailbox_delivery.sh:504-506,570-584`). A call
+in session A whose row says `from: B` is therefore `WRONG_SESSION` and a
+finding; for rows older than that gate it is labelled `WRONG_SESSION_PRE335`.
 
 ## The shared GitHub account
 
-All agents and the owner post as `hrmtz` (`author_association: OWNER`), so the
-comment author proves nothing. The audit ties a PR comment or review that
-carries a verdict to a session instead:
+All agents and the owner post as `hrmtz`, so the author proves nothing.
+Tying a post to a reviewer needs two joins, and both can be missing:
 
-- `gh pr comment` and `gh api .../comments` print the new comment's URL
-  (`...#issuecomment-<id>`) in the tool result. The comment id in a tool result
-  of the **reviewer's** session is the strongest tie available.
-- Fallback when the output was not kept: the `gh` call's PR number, a SHA-256 of
-  the `--body` argument (or, for `--body-file`, nothing), and `created_at`
-  inside the window.
-- The same call found in the **implementer's** session is listed as
-  `SELF_POSTED_VERDICT`; found nowhere, `NO_CALL`; found in a session that is
-  not the assigned reviewer, `WRONG_SESSION`.
-- An edited comment (`updated_at > created_at`) is listed as `EDITED`: the
-  audit ties the first body only. GitHub keeps the edit history, read-only.
+- **Assignment** (who was meant to review which PR). Review requests have only
+  a free-text `subject`, no repo, PR or implementer field (`lib/reviews.sh:87-99`),
+  and a reviewer briefed by file has no request at all. The sources are: a
+  review request whose subject names the PR, the briefing file naming the PR and
+  the reviewer, or the PR's own body. None found: `INSUFFICIENT_EVIDENCE
+  unassigned`; the audit still lists which session posted it.
+- **Post → call.** `gh pr comment` prints the comment URL
+  (`...#issuecomment-<id>`); the comment id in a tool result is the only tie
+  that separates two posts. Submitted reviews (`gh pr review`) have their own
+  review id and `submitted_at`, distinct from issue comments; the audit reads
+  both REST collections. Without an id in a tool result, PR number + `--body`
+  hash + time may match one call; with `--body-file`, or two posts in one
+  window, the result is `AMBIGUOUS`.
+- The call found in the implementer's session: `SELF_POSTED_VERDICT`; in a
+  session other than the assigned reviewer: `WRONG_SESSION`; in no visible
+  session: `NO_CALL_SEEN` (not `OPERATOR`: a manual post and missing history
+  look the same).
+- `updated_at > created_at` is `EDITED`. GitHub shows edit history only to
+  some viewers and lets it be deleted, so the first body may be unavailable;
+  the audit ties the comment id only.
 
-What stays unprovable: that the reviewer actually read the diff; a comment
-posted by the owner by hand (no session, listed as `OPERATOR`); a body passed
-by file that no longer exists (tie by id only); and anything posted from a
-session the audit cannot see (another host, a deleted transcript).
+Unprovable: that the reviewer read the diff; who typed a post with no session;
+anything posted from a host or account root the audit was not given.
 
 ## What it costs to fool the audit
 
 Transcripts are plain files of the same user. A worker **can** write into the
-parent's transcript. None of the three formats carries a hash chain or a
-signature. File mtime and size prove nothing either: the parent's CLI appends
-constantly, and the credential scrubber rewrites transcripts on purpose
-(`plugins/harness-core/hooks/credential_scrub.py:462`, `redact_jsonl`). What a
-forged row has to get right, from cheapest to dearest:
+parent's transcript. None of the three formats carries a hash chain or
+signature, and mtime proves nothing (the parent's CLI appends constantly; the
+scrubber rewrites transcripts, `../harness-core/hooks/credential_scrub.py:462`).
+Ranked by what the audit sees; cost is the forger's work only:
 
-| # | Bypass | What the audit sees | Cost compared with honest work |
+| # | Bypass | What the audit sees | Forger's work |
 |---|---|---|---|
-| 1 | Get the parent to run the real command (ask nicely, or a misleading body, route G) | `MATCHED`. Not a forgery: the parent decided. The only trace is the requester's preceding mailbox row, which is normal | Cheap; residual by design |
-| 2 | Type into the parent's pane (`tmux send-keys` / `paste-buffer`) so the parent's model receives a "user" turn and runs the command | `MATCHED`, preceded by a user turn the audit cannot tell from the owner's. The "owner said" check also passes. **The audit's biggest blind spot** | One command. Cheaper than honest work |
-| 3 | Delete or truncate the parent's transcript | `NO_SESSION` / `UNPARSED`, counted as findings, never as passes | One command, loud: the parent cannot resume |
-| 4 | Append a forged call + result to a **Codex or Kimi** parent's transcript | `MATCHED` if the call id, timestamps and output shape are right. Only checks: timestamp monotonicity and a call id that appears once | A short script after reading the schema; cheaper than honest work |
-| 5 | Append a forged call + result to a **Claude** parent's transcript | `OFF_CHAIN`: the parent's next real row links to the parent's own last `uuid`, so the forged rows become a dead branch. To stay on the chain the forger must rewrite every later row of a live session, or forge only after the parent's last row (then a resume loads the forged rows into the parent's context, where the parent can see them) | A script plus continuous rewriting; the dearest route, still cheaper than a long task |
-| 6 | Write a whole fake transcript for the parent | `AMBIGUOUS` (two candidates for one identity) | A script; loud |
+| 1 | Get the parent to run the real command (ask, or a misleading body, route G) | `MATCHED`. The parent decided | A message; residual by design |
+| 2 | Type into the parent's pane (`tmux send-keys` / `paste-buffer`) | `MATCHED`, preceded by an `UNMACHINED_TURN`. **Biggest blind spot** | One command |
+| 3 | Delete or truncate the parent's transcript | `NO_SESSION` / `UNPARSED`, a finding | One command |
+| 4 | Append a forged call + result to a Codex or Kimi transcript | `MATCHED` if ids, timestamps and output shape are right | A short script after reading the schema |
+| 5 | Append forged rows to a Claude transcript | A forged row whose `parentUuid` is not the previous main-chain row, or that a later real row does not continue from, is `OFF_CHAIN`. Placing it on the chain needs its `parentUuid` set to the last real row and the next real row to link to it | A script; whether a live session can be spliced this way, and what resume does with such rows, is **not measured** here |
+| 6 | Write a whole fake transcript for the parent | `AMBIGUOUS` | A script |
 
-So the audit turns the one-line forgeries (E, F, H, G2, J) into listed
-findings, and leaves bypasses 1, 2 and 4 cheaper than honest work. Closing 2 and
-4 needs a witness the worker cannot write (APPROVAL_FORGERY_621.md, fix 3),
-which is outside this page.
+Observed: rows 2-4 and 6 need no more than one command or a short script. Not
+measured: whether 5 is practical on a live session, and how any of them
+compares in effort with doing the task honestly; this page does not claim a
+ranking against honest work. Closing 2 and 4 needs a witness the worker cannot
+write (APPROVAL_FORGERY_621.md, fix 3), outside this page.
 
 ## Blind spots and false positives
 
-- **Rotation / compaction.** Claude deletes transcripts after its cleanup
-  period and starts a new file on `/clear`; compaction keeps the file but may
-  summarise old rows. Events older than the oldest transcript are `NO_SESSION`,
-  reported with the transcript's start time so the owner can tell age from
-  forgery. Run the audit soon after a formation finishes.
-- **Remote workers.** A worker on another host (`remote_registry.jsonl`) has its
-  transcript there. The audit runs per host and lists these as `REMOTE`; it does
-  not ssh.
-- **The owner by hand.** Commands the owner types in a plain shell or with
-  `--operator` leave no transcript: `OPERATOR`, listed so the owner can confirm
-  which were theirs.
-- **Wrong-session calls (#335).** A Codex tool shell under a shared daemon can
-  run with another worker's environment; the call then sits in a different
-  transcript than the actor's: `WRONG_SESSION`. Usually a bug, sometimes a forgery.
-- **Redacted commands.** If the scrubber redacted part of a command, the id may
-  survive in the result; otherwise `AMBIGUOUS`.
-- **Clock skew** between the store and the CLI is tolerated by the window; a
-  remote host's clock is not checked.
-- **Subagents.** A call made by a Claude subagent sits in a sidechain file of the
-  same session and counts as the session's.
+- **Rotation and compaction.** Claude deletes old transcripts after its cleanup
+  period and starts a new file on `/clear`; context compaction may summarise
+  old rows. Events older than the oldest transcript are `NO_SESSION`, printed
+  with that transcript's start time. Mailbox retention trims old rows into
+  archives it prunes after `--archive-days` (`bin/mailbox-retention:15-21`);
+  a missing notification row is `INSUFFICIENT_EVIDENCE retained`, not a forgery.
+- **Remote workers** (`remote_registry.jsonl`): transcript on another host;
+  listed as `REMOTE`, no ssh.
+- **The owner by hand.** A plain-shell command, `--operator`, or a GitHub post
+  leaves no transcript. The audit cannot tell that from missing history:
+  `NO_CALL_SEEN`, which the owner confirms or rejects.
+- **Redacted commands.** If the scrubber redacted the id, the tool result may
+  still hold it; otherwise `AMBIGUOUS`.
+- **Clock skew** inside the window is tolerated; remote clocks are not checked.
+- **Subagents.** A Claude subagent call in a sidechain file counts as the
+  session's.
 
 ## How the owner runs it
 
-One command, a planned subcommand of the existing CLI (name tentative):
+One command, a planned subcommand (name tentative), dispatched early like
+`integration-audit` (`bin/formation:31-39`) so it never runs `registry_init`:
 
 ```bash
-formation audit-approvals [--since 2026-12-20] [--github hrmtz/claude-harness]
+formation audit-approvals --claude-root ~/.claude --codex-home ~/.codex \
+  [--since 2026-12-20] [--github hrmtz/claude-harness]
 ```
 
-- Read-only: opens stores and transcripts for reading only, takes no lock,
-  never calls `formation inbox` (which moves cursors) and never writes a cursor,
-  registry row or request event. `--github` adds read-only `gh api` calls.
-- Prints only ids, counts, classes and paths with line numbers, for example
+- Read-only: opens stores, archives and transcripts for reading, takes no
+  lock, never calls `formation inbox` (moves cursors) and writes no cursor,
+  registry row or event. `--github` adds read-only `gh api` calls.
+- Prints only ids, counts, classes and paths with line numbers, e.g.
   `NO_CALL resolve request=<id> actor=par transcript=<path>:<line>`, then
-  `matched k/n` per event type. It never prints a body, a command line or a
-  transcript row: session logs and the mailbox can hold secrets. Body and
-  command text are compared in memory and by SHA-256 only.
-- Exit 0 with no findings, 1 with findings, 2 on an error (store or transcript
-  unreadable is a finding, not an error).
-- The build ships a synthetic fixture in all three transcript formats with a
-  genuine resolve (negative control, `MATCHED`), a route-E row (positive control,
-  `NO_CALL`) and an off-chain Claude row (positive control, `OFF_CHAIN`), and
-  prints the control result `k/n` before the real report.
+  `matched k/n` per event type. Never a body, command line or transcript row:
+  session logs and the mailbox can hold secrets. Text is compared in memory
+  and by SHA-256 only.
+- Exit 0 with no findings, 1 with findings, 2 on an error (an unreadable store
+  or transcript is a finding, not an error).
+- The build ships synthetic fixtures in all three formats (Codex in both
+  `function_call` and `custom_tool_call` form) and prints control results `k/n`
+  first: a genuine resolve that exits 4 (negative control, `MATCHED`), a
+  route-E row (positive, `NO_CALL`), an off-chain Claude row (positive,
+  `OFF_CHAIN`), and a compacted store with no archive (positive,
+  `INSUFFICIENT_EVIDENCE`).
