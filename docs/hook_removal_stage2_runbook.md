@@ -64,6 +64,26 @@ splitting, and zsh passes it as one argument.
 Go on only if it prints `START OK`. Outside Bash nothing in it runs; a
 failed pull (for example a checkout not on a tracking branch) stops it too.
 
+**The pull is already a Codex deployment.** Codex's local marketplace reads
+its plugins from this checkout, so moving it (a pull, a checkout of another
+commit, or pointing `~/projects/claude-harness` elsewhere) changes what the
+next `codex` start publishes. The first Codex session started after the
+move publishes the new generation by itself, and until you approve the
+changed definitions every hook of that generation fails on each call: that
+session runs its tools with the Bash guard, branch policy, Sanada and both
+scrubbers failing open (seen on yoichi on 2026-12-23,
+[#528](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)).
+So, on a host where Codex uses this checkout:
+
+- **Before the pull**, in a new Codex session in an empty directory outside
+  any repository, ask Codex to run the probe of the Codex section
+  (`cat /nonexistent/stage2-probe/.env`). The Bash guard must deny it, and
+  no hook review may be pending. If a review is pending or the probe is not
+  denied, the host is unprotected already: stop and settle that first.
+- **From the pull until the Codex section is done** (its review, the second
+  session and the probe), start no Codex session on this host, and make
+  sure no scheduled job does. Do the Codex section first after the pull.
+
 ## Where each hook is registered
 
 | CLI | Wiring | `code_review_suggest.sh` | `formation_suggest.sh` |
@@ -120,6 +140,7 @@ cat > "$D/check.py" <<'EOF'
   verify D F CLI [replaced]       D/record.json still matches F, the environment and D/original (and D/after)
   note D WORD                     write D/NOTE with WORD and the sha256 of D/after, and read it back
   compare FMT WIDER NARROWER NAME...  NARROWER == WIDER without exactly the NAMEd registrations
+  present FMT F NAME...           ALL PRESENT (each exactly once) or NONE PRESENT; anything else stops
   codex-plan CODEX_HOME [MARKET/PLUGIN ...]  the plugins the launcher would publish are exactly these (reads files only)
                                   also: the cwd is an empty directory outside any repository and project config
   codex-state CODEX_HOME PLUGIN_ID OLD NEW  no explicit enabled setting in [hooks.state] moves to another hook
@@ -215,17 +236,48 @@ def parse(fmt, path):
     return text, json.loads(text, object_pairs_hook=pairs, parse_float=Decimal, parse_constant=constant)
 
 
-def compare(fmt, wider_path, narrower_path, *names):
+def exact(fmt, text, data, name):
+    """Positions of the exact registration NAME, and how many of them are inside the Kimi generated block."""
     claude, kimi = targets()
+    if fmt == "json":
+        want = canon(claude[name])
+        blocks = data.get("hooks", {}).get("UserPromptSubmit", [])
+        # A copy in a block with a matcher key (even "") is a personal entry, not this registration.
+        found = [(bi, hi) for bi, b in enumerate(blocks) if set(b) == {"hooks"}
+                 for hi, h in enumerate(b["hooks"]) if canon(h) == want]
+        return found, len(found)
+    lines = text.splitlines(keepends=True)
+    start = [l.rstrip("\n") for l in lines].index(MARK_BEGIN)
+    end = [l.rstrip("\n") for l in lines].index(MARK_END)
+    managed = tomllib.loads("".join(lines[start + 1:end]), parse_float=Decimal).get("hooks", [])
+    want = canon(kimi[name])
+    return [i for i, h in enumerate(data.get("hooks", [])) if canon(h) == want], sum(canon(h) == want for h in managed)
+
+
+def present(fmt, path, *names):
+    text, data = load(fmt, path)
+    counts = {}
+    for name in names:
+        found, inside = exact(fmt, text, data, name)
+        if len(found) != inside:
+            stop(f"{name}: an exact copy outside the generated block in {path}: look by hand")
+        counts[name] = len(found)
+    print(", ".join(f"{name}: {count}" for name, count in counts.items()))
+    if set(counts.values()) == {0}:
+        print("NONE PRESENT")
+    elif set(counts.values()) == {1}:
+        print("ALL PRESENT")
+    else:
+        stop("some registrations present and some not, or one present twice: look by hand")
+
+
+def compare(fmt, wider_path, narrower_path, *names):
     (wider_text, wider), (_, narrower) = load(fmt, wider_path), load(fmt, narrower_path)
     if fmt == "json":
         blocks = wider.get("hooks", {}).get("UserPromptSubmit", [])
         drop = {}
         for name in names:
-            want = canon(claude[name])
-            # A copy in a block with a matcher key (even "") is a personal entry, not this registration.
-            found = [(bi, hi) for bi, b in enumerate(blocks) if set(b) == {"hooks"}
-                     for hi, h in enumerate(b["hooks"]) if canon(h) == want]
+            found, _ = exact(fmt, wider_text, wider, name)
             if len(found) != 1:
                 stop(f"{name}: {len(found)} exact registrations in {wider_path} under UserPromptSubmit "
                      "in a block without a matcher key, need exactly 1")
@@ -238,16 +290,11 @@ def compare(fmt, wider_path, narrower_path, *names):
                 rebuilt.append(dict(b, hooks=kept))
         expected = dict(wider, hooks=dict(wider["hooks"], UserPromptSubmit=rebuilt))
     else:
-        lines = wider_text.splitlines(keepends=True)
-        start = [l.rstrip("\n") for l in lines].index(MARK_BEGIN)
-        end = [l.rstrip("\n") for l in lines].index(MARK_END)
-        managed = tomllib.loads("".join(lines[start + 1:end]), parse_float=Decimal).get("hooks", [])
         hooks = wider.get("hooks", [])
         drop = set()
         for name in names:
-            want = canon(kimi[name])
-            found = [i for i, h in enumerate(hooks) if canon(h) == want]
-            if len(found) != 1 or sum(canon(h) == want for h in managed) != 1:
+            found, inside = exact(fmt, wider_text, wider, name)
+            if len(found) != 1 or inside != 1:
                 stop(f"{name}: need exactly 1 exact registration, inside the generated block")
             drop.add(found[0])
         expected = dict(wider, hooks=[h for i, h in enumerate(hooks) if i not in drop])
@@ -422,7 +469,7 @@ def tree_hash(*paths):
 
 
 commands = {"plain": lambda f: (plain(f), print("PLAIN OK")), "mode": lambda f: print(format(stat.S_IMODE(plain(f).st_mode), "o")),
-            "record": record, "verify": verify, "note": note, "compare": compare, "codex-plan": codex_plan,
+            "record": record, "verify": verify, "note": note, "compare": compare, "present": present, "codex-plan": codex_plan,
             "codex-state": codex_state, "tree-hash": tree_hash, "version": lambda d: print(json.loads(Path(d, ".codex-plugin/plugin.json").read_text())["version"])}
 commands[sys.argv[1]](*sys.argv[2:])
 EOF
@@ -469,6 +516,22 @@ CLI=kimi F=${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml FMT=toml NAMES=code_r
 
    If `plain` stops because `F` is a symlink or has another hard link, stop
    here and decide by hand which file the CLI reads.
+
+   Then check whether this host and CLI still have the entries:
+
+   ```bash
+   python3 -B -I "$D/check.py" present $FMT "$D/original" $NAMES
+   ```
+
+   - `ALL PRESENT`: go on with step 3.
+   - `NONE PRESENT`: the removal is already applied here. Change nothing:
+     only verify, for Claude with the drift check of step 4 on `$F` (no
+     `[UserPromptSubmit]` line for these two), for Kimi with
+     `bash "$REPO/scripts/check_cross_cli_hooks.sh" --live` (no difference
+     between the generated block and the overlay). `D` stays as a backup;
+     without a `NOTE` it is not a removal and is never used for a rollback.
+   - a `STOP`: some present and some not, a duplicate, or a copy outside the
+     generated block. Look by hand.
 
 3. **Edit the copy.** Open `$D/candidate` in an editor.
    - Claude: in `hooks.UserPromptSubmit`, in the blocks without a `matcher`
@@ -592,17 +655,26 @@ CH=$(cd "${CODEX_HOME:-$HOME/.codex}" && pwd -P) && export CODEX_HOME="$CH" \
 below a `.codex/config.toml` other than `$CH`'s, or if the plugin cache is
 reached through a symlink. If `cd "$W"` fails, stop.
 
-Then the read-only checks:
+Then the read-only checks. A host may have published the checkout's
+generation already: any `codex` start after the pull does that by itself
+(see "Before you start"). So the checks first find which of the two
+plugins still need a generation (`EXPECT`); the current generation (`$CC`,
+`$CF`) is the newest cached one other than the checkout's version.
 
 ```bash
 D=$(mktemp -d ~/sanada_backup_persistent/hook_removal_codex_$(date +%Y%m%d_%H%M%S)_XXXXXX) && echo "D=$D"
 # write check.py into $D
+VC=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-core") && echo "checkout harness-core $VC"
+VF=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-formation") && echo "checkout harness-formation $VF"
+EXPECT=; test -d "$CH/plugins/cache/claude-harness/harness-core/$VC" || EXPECT="$EXPECT claude-harness/harness-core"
+test -d "$CH/plugins/cache/claude-harness/harness-formation/$VF" || EXPECT="$EXPECT claude-harness/harness-formation"
+echo "to publish:${EXPECT:- none, already published}"
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"; echo "hash exit $?"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw" && sort "$D/cache.raw" > "$D/cache.before" && echo "listed $(wc -l < "$D/cache.before" | tr -d " ") generations"
-CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | sort -t. -k4 | tail -1) && echo "current harness-core $CC"
-CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | sort -t. -k4 | tail -1) && echo "current harness-formation $CF"
+CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | grep -vFx "$VC" | sort -t. -k4 | tail -1) && echo "current harness-core $CC"
+CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | grep -vFx "$VF" | sort -t. -k4 | tail -1) && echo "current harness-formation $CF"
 grep -Fqx "$CH/plugins/cache/claude-harness/harness-core/$CC" "$D/cache.before" && grep -Fqx "$CH/plugins/cache/claude-harness/harness-formation/$CF" "$D/cache.before" && echo "CURRENT LISTED"
-python3 -B -I "$D/check.py" codex-plan "$CH" claude-harness/harness-core claude-harness/harness-formation 2>&1 | tee "$D/plan.before"
+python3 -B -I "$D/check.py" codex-plan "$CH" $EXPECT 2>&1 | tee "$D/plan.before"
 python3 -B -I "$D/check.py" codex-state "$CH" harness-core@claude-harness "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json" 2>&1 | tee "$D/state.before"
 python3 -B -I "$D/check.py" codex-state "$CH" harness-formation@claude-harness "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json" 2>&1 | tee -a "$D/state.before"
 diff "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
@@ -619,16 +691,18 @@ Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
   taken and the checks changed nothing in the Codex plugin tree or config.
   If a hash failed or they differ, stop and find out why before the
   launcher runs.
-- `codex-plan` ends with `PLAN OK`: the launcher would publish exactly
-  `harness-core` and `harness-formation` of `claude-harness`, both from
-  `$REPO/plugins/...`. Any other plugin that would get a generation, a
+- `codex-plan` ends with `PLAN OK`: the launcher would publish exactly the
+  plugins in `EXPECT` (normally `harness-core` and `harness-formation` of
+  `claude-harness`, both from `$REPO/plugins/...`; none if already
+  published). Any other plugin that would get a generation, a
   missing or malformed saved inventory, or a row that cannot be read must be
   settled first.
 - both `codex-state` lines read `STATE OK`.
 - `listed N generations` and `CURRENT LISTED` were printed: the listing
   worked and holds both current generations. `$CC` and `$CF` are the
-  current generations (the cached versions with the latest `+codex.`
-  timestamp), and each `diff` shows the target entry only.
+  current generations (the cached versions other than the checkout's with
+  the latest `+codex.` timestamp), and each `diff` shows the target entry
+  only.
 - the `grep` printed nothing: neither `$CH/config.toml` (the real
   `CODEX_HOME`'s) nor `$CH/hooks.json` names either hook. A match there is an
   inline registration from the old installer
@@ -636,8 +710,10 @@ Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
   migrate it on its own. Do not delete inline registrations in bulk.
 
 Then, the one step that writes, in the same shell (`CODEX_HOME` exported,
-still in `W`). The launcher rewrites the saved inventory, so it is backed up
-into `D` first and the launcher runs only if the copy matches:
+still in `W`). If `EXPECT` is empty (already published), skip the first
+command and run only the checks after it. The launcher rewrites the saved
+inventory, so it is backed up into `D` first and the launcher runs only if
+the copy matches:
 
 ```bash
 cp -p "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
@@ -647,18 +723,17 @@ cp -p "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw.after" && sort "$D/cache.raw.after" > "$D/cache.after" && echo "listed $(wc -l < "$D/cache.after" | tr -d " ") generations"
 diff "$D/cache.before" "$D/cache.after"
 python3 -B -I "$D/check.py" codex-plan "$CH" 2>&1 | tee "$D/plan.after"
-VC=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-core") && echo "harness-core $VC"
-VF=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-formation") && echo "harness-formation $VF"
 diff "$CH/plugins/cache/claude-harness/harness-core/$VC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
 diff "$CH/plugins/cache/claude-harness/harness-formation/$VF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 ```
 
-`INVENTORY SAVED` and `LAUNCHER OK` are printed; without both, stop. The
+`INVENTORY SAVED` and `LAUNCHER OK` are printed (unless skipped); without
+both, stop. The
 launcher also takes its lock file
 `plugins/cache/.harness-generation.lock` and rewrites
 `plugins/harness-local-inventory.json`. The cache listing gains exactly the
-two new generation directories (`$VC` and `$VF`, the versions in the
-checkout now), the second `codex-plan` (no expected plugins) ends with
+new generation directories of `EXPECT` (`$VC` and `$VF`, the versions in the
+checkout now; nothing if already published), the second `codex-plan` (no expected plugins) ends with
 `PLAN OK`, and the last two `diff`s are empty. Anything else: stop.
 
 Then approve the new definitions and prove the protections run. Until this
@@ -676,7 +751,8 @@ is done, do not use Codex on this host for anything else.
    expanded to the new generation's directory
    (`$CH/plugins/cache/claude-harness/<plugin>/<version>`). If all are,
    approve them. If any pending hook belongs to another plugin or is not in the
-   checkout, approve none: quit and stop.
+   checkout, approve none: quit and stop. If nothing is pending (the
+   generation was published and approved before), go on with step 2.
 2. **Nothing pending.** Quit and start another new session the same way,
    in `W`.
    No hook review is pending. In `/hooks`, neither target is listed under
@@ -733,7 +809,9 @@ replace.
    This brings back the manifest entries and the Kimi overlay entry. The
    hook files never left the tree before step 3; if step 3 has merged, revert
    it first, so the files are back before the entries. After the revert
-   merges, pull it into the canonical checkout.
+   merges, pull it into the canonical checkout. That pull is a Codex
+   deployment as in "Before you start": probe before it, start no Codex
+   session after it until step 3 below is done, and do step 3 first.
 
 2. **Claude and Kimi.** Use only a `D` from a removal on this host whose
    `NOTE` reads `REPLACED`. Open a plain terminal, run the "Before you
@@ -744,10 +822,15 @@ replace.
    put back are exactly the ones this removal took out:
 
    ```bash
+   python3 -B -I "$D/check.py" present $FMT "$F" $NAMES
    python3 -B -I "$D/check.py" verify "$D" "$F" "$CLI" replaced \
      && python3 -B -I "$D/check.py" compare $FMT "$D/original" "$D/after" $NAMES \
      && echo "PRECONDITION OK"
    ```
+
+   `present` on the live file must print `NONE PRESENT`. `ALL PRESENT`
+   means the entries are back already (restored before, or written again by
+   a tool): change nothing, only verify as after a removal, and stop here.
 
    It must print `PRECONDITION OK`; otherwise stop. `compare` builds the
    entries from the current `HOME` and `REPO`. For Kimi, whose command names

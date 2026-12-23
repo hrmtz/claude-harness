@@ -211,6 +211,32 @@ class RunbookCheck(unittest.TestCase):
         self.assertNotEqual(switched.returncode, 0)
         self.assertIn("STOP: code_review_suggest.sh: need exactly 1 exact registration", switched.stderr)
 
+    def test_present_detects_an_applied_change(self):
+        f = self.tmp / "config.toml"
+        for with_entry, word in ((True, "ALL PRESENT"), (False, "NONE PRESENT")):
+            f.write_text(kimi_config("/r/a", with_entry))
+            res = self.run_check("present", "toml", f, "code_review_suggest.sh")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertTrue(res.stdout.rstrip().endswith(word), res.stdout)
+        # An exact copy outside the generated block is not this registration: look by hand.
+        f.write_text(kimi_config("/r/a", False) + "\n[[hooks]]\nevent = 'UserPromptSubmit'\n"
+                     "command = 'export HARNESS_CHASSIS=kimi; bash /r/a/plugins/harness-core/hooks/code_review_suggest.sh'\n"
+                     "timeout = 5\n")
+        self.assertIn("outside the generated block", self.run_check("present", "toml", f, "code_review_suggest.sh").stderr)
+        # Claude: one of the two left is neither applied nor pending.
+        home = str(self.home)
+        prefix = ('test -x "${HOME}/.local/bin/harness-hook" && grep -Fqx \'# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1\' '
+                  '"${HOME}/.local/bin/harness-hook" 2>/dev/null || exec bash "')
+        one = {"type": "command", "timeout": 5, "command": prefix + home + '/.claude/hooks/code_review_suggest.sh"; '
+               'exec "${HOME}/.local/bin/harness-hook" harness-core hooks/code_review_suggest.sh'}
+        settings = self.tmp / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [one]}]}}))
+        mixed = self.run_check("present", "json", settings, "code_review_suggest.sh", "formation_suggest.sh")
+        self.assertNotEqual(mixed.returncode, 0)
+        self.assertIn("some registrations present and some not", mixed.stderr)
+        alone = self.run_check("present", "json", settings, "code_review_suggest.sh")
+        self.assertIn("ALL PRESENT", alone.stdout)
+
     def test_note_retry_after_a_failed_write(self):
         d = self.tmp / "D"
         d.mkdir()
