@@ -146,8 +146,10 @@ When configured, each scan prints the number suppressed even with `--quiet`.
 A missing, malformed or symlinked file triggers a warning and suppresses
 nothing. An incomplete scan still applies acknowledgements, since an error
 in one file cannot change another file's digests, but it never retires
-reported findings. A PEM record with an unread oversized line needs a new
-review. `--all-hits` ignores acknowledgements.
+reported findings. When an oversized line cuts a PEM record, its digest
+also covers every later line up to the matching END line or the end of the
+file, so anything appended to the block needs a new review.
+`--all-hits` ignores acknowledgements.
 To review every finding locally without writing the cache or sending alerts,
 use `--all-hits --no-gh --no-discord`.
 

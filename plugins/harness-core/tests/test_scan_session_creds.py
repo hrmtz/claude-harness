@@ -417,6 +417,34 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
             self.file.write_text(changed)
             self.assertNotIn(digest, self.invoke(*args)[0])
 
+    def test_ack_of_a_cut_pem_block_never_covers_a_later_body(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        footer = header.replace("BEGIN", "END")
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        cases = (" " * 8_000_001 + "\n", "\t" * 8_000_001 + "\r\n", " \t \r\n", "\n")
+        for n, separator in enumerate(cases, 1):
+            with self.subTest(case=f"{n}/{len(cases)}"):
+                self.state.unlink(missing_ok=True)
+                self.ack.write_text("")
+                self.file.write_text(header + "\n" + separator)
+                digest, = self.digests(self.invoke()[0])
+                self.ack.write_text(digest + "\n")
+                partial = 2 if len(separator) > 8_000_000 else 0
+                out, _, calls = self.invoke(*args, status=partial)
+                self.assertIn("Acknowledged hits suppressed: 1", out)
+                self.assertEqual(calls, "")
+                self.file.write_text(header + "\n" + separator + "QUJD" * 8 + "\n" + footer + "\n")
+                out, _, calls = self.invoke(*args)
+                self.assertIn("Acknowledged hits suppressed: 0", out)
+                self.assertEqual(out.count("private_key"), 1)
+                self.assertEqual(calls.count("CALL gh"), 1)
+                # Lines after the footer are outside the block, so a new ack holds.
+                done, = self.digests(out)
+                self.ack.write_text(done + "\n")
+                with self.file.open("a") as f:
+                    f.write(json.dumps({"type": "user"}) + "\n")
+                self.assertIn("Acknowledged hits suppressed: 1", self.invoke(*args, status=partial)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

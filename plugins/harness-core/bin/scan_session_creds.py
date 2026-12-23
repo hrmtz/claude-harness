@@ -131,7 +131,7 @@ def scan_pem(line, ln, file_id, pending):
             pending = None
         else:
             # Bind the acknowledgement to every raw continuation, including blank lines.
-            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
+            pending = bind(pending, line)
     start = 0
     for boundary in PEM_BOUNDARY.finditer(line):
         if pending:
@@ -162,17 +162,29 @@ def scan_pem(line, ln, file_id, pending):
     return pending
 
 
+def bind(pending, line):
+    line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
+    return pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
+
+
 def scan_file(path, file_id, errors):
     pending = None
+    # A block cut by an unread line has no known end: bind every later line until its footer or EOF.
+    cut = []
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
         for ln, line in enumerate(f, 1):
+            open_blocks = []
+            for block in cut:
+                block = bind(block, line)
+                if block.header.replace("BEGIN", "END") in line:
+                    yield pem_hit(file_id, block)
+                else:
+                    open_blocks.append(block)
+            cut = open_blocks
             if len(line) > MAX_BYTES:
                 errors.append("oversized line")
                 if pending:
-                    # Bind the unread line too, so an ack made before it was appended cannot match.
-                    line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
-                    pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
-                    yield pem_hit(file_id, pending)
+                    cut.append(bind(pending, line))
                     pending = None
                 continue
             line_hash = None
@@ -188,6 +200,8 @@ def scan_file(path, file_id, errors):
                             line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
                         ack = ack_digest(file_id, ln, m.start(), name, line_hash)
                         yield Hit(file_id, ln, name, hashlib.sha256(s.encode()).hexdigest()[:8], len(s), ack)
+    for block in cut:
+        yield pem_hit(file_id, block)
     if pending and (pending.evidence or not pending.quoted):
         # EOF alone cannot distinguish a mention from an interrupted paste.
         yield pem_hit(file_id, pending)
