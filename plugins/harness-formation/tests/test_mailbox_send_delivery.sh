@@ -252,10 +252,7 @@ for lifecycle_fn in cmd_report cmd_done cmd_ask cmd_request_transition; do
       exit 1
     }
 done
-[[ "$(grep -Fc -- '-e "FORMATION_PARENT_PANE=$parent_pane"' "$HERE/../bin/formation")" -eq 2 ]] || {
-  echo "FAIL: spawn does not preserve parent pane routing for both placements" >&2
-  exit 1
-}
+# test_host_portable.sh checks the actual parent pane inherited by both placements.
 
 # A malformed/legacy route is pull-only; never pass a literal "null" target to
 # tmux or claim a successful direct signal.

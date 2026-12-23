@@ -48,6 +48,19 @@ touch "$HOME/ready"
 sleep 90
 SH
 chmod +x "$home/tools/formation-qwen"
+cat >"$home/tools/codex-cache-safe" <<'SH'
+#!/bin/bash
+set -eu
+[[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-}" != 1 ]] || exit 0
+[[ -t 0 && -t 1 && "$#" == 3 && "$1" == --no-daemon &&
+   "$2" == --dangerously-bypass-approvals-and-sandbox &&
+   "$3" == "Formation bootstrap."*"Briefing: $(cd "$HOME" && pwd -P)/brief file.md"*'credential-shaped bodies.' ]]
+[[ "$FORMATION_PARENT" == owner && -n "$FORMATION_SESSION_ID" ]]
+id="$("$FIXTURE_BIN/formation" whoami)"
+printf '%s parent=%s\n' "$id" "$FORMATION_PARENT_PANE" >>"$HOME/$FORMATION_SELF.id"
+sleep 90
+SH
+chmod +x "$home/tools/codex-cache-safe"
 cat >"$home/allocate.py" <<'PY'
 import os, subprocess, sys, time
 from pathlib import Path
@@ -179,10 +192,24 @@ fi
 formation status >status
 grep -q 'normal .*relay=READY' status
 formation reap normal
+
+# No shell reads pending keystrokes. The entire Codex bootstrap must still run once.
+"$FIXTURE_TMUX" set-option -g default-command '/bin/sleep 90'
+for placement in new-window split; do
+  worker="probe-$placement"
+  formation spawn --cli codex "--$placement" "brief file.md" "$worker" >spawn
+  grep -q 'relay=READY' spawn
+  pane="$(sed -n 's/.*pane=\(%[0-9]*\) .*/\1/p' spawn)"
+  wait_for "$worker.id"
+  printf '%s pane=%s context=worker parent=%s\n' "$worker" "$pane" "$TMUX_PANE" | cmp - "$worker.id"
+  formation reap "$worker"
+done
+echo 'PASS: 2/2 Codex placements with an unresponsive default command'
 SH
 
 host=(env -i HOME="$home" SHELL=/bin/bash LANG="$lang" PATH="$home/tools:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
       TMPDIR="$home" TMUX_TMPDIR="$home" FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$home/state"
+      FIXTURE_BIN="$bin" FIXTURE_TMUX="$mux"
       FORMATION_RELAY_LOG_DIR="$home" FORMATION_RSS_INTERVAL_S=90 "$mux" -S "$home/socket")
 sibling="$("${host[@]}" -f /dev/null new-session -d -P -F '#{pane_id}' -s fixture 'sleep 120')"
 "${host[@]}" set-option -g default-command '/bin/bash --noprofile --norc -i'
