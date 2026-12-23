@@ -1,10 +1,10 @@
 # Stage 7b cutover of the Bash command guard
 
-**Hold production on shell.** Run the replay of record after merging
-#565 followed by #576. Step 0 installs an all-shell release. Only then may the
-owner enable Go for one existing PreToolUse entry, starting with Claude on
-yoichi. No live shadow, extra hook or automatic promotion. This design
-authorizes no host change. Current-behavior references use
+**Hold production on shell.** Run the replay of record
+after merging both #576 and #565. Step 0 installs an all-shell release.
+Only then may the owner enable Go for one existing PreToolUse entry,
+starting with Claude on yoichi. No live shadow, extra hook or automatic
+promotion. This design authorizes no host change. Current-behavior references use
 [origin/dev at c66de05](https://github.com/hrmtz/claude-harness/tree/c66de051d07737845559ebc351d488030f104833).
 The versioned PR references in section 4 describe pending changes.
 Paths, deadlines and thresholds below are proposed release requirements.
@@ -116,7 +116,7 @@ There is no live routing or native macOS result in that claim
 `prototypes/hook_runner/harness/replay_worker.py:107-118`,
 `prototypes/hook_runner/README.md:135-176`).
 
-### yoichi, before #495 and #541
+### yoichi, before #495, #541 and #543
 
 Full P=4 run, Linux arm64 in Colima. Runner `cfeddb81ce307a1e69720704d9e8b4af0a57a064`,
 frozen dev `9c667d8bb747df0d8e551b6a17790c74d65a4e79`.
@@ -160,7 +160,7 @@ real replay, with unchanged exit, stdout and decision
 `prototypes/hook_runner/harness/verify_outputs.py:79-82`,
 `prototypes/hook_runner/harness/verify_outputs.py:151-157`).
 
-### chichibu run 6, before #495 and #541
+### chichibu run 6, before #495, #541 and #543
 
 Kit v3 pins both heads to `b309b636e5e994504c7171e40ef66dad3e1a1c06`.
 **Baseline only.** Its runner differs from yoichi's `cfeddb8`. A Git
@@ -250,17 +250,20 @@ and recovered {C6_CX_RECOVERED}. It cannot qualify any cell for promotion.
   PostToolUse, with four distinct IDs. Shape and ID overlap alone cannot
   clear these warnings. The classification gate below must pass at G.
 
-## 4. Replay of record after #565 and #576
+## 4. Replay of record after #576 and #565
 
-Merge [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495)
-**first**, then [#576](https://github.com/hrmtz/claude-harness/pull/576)
-(#541), each with its Go mirror. The **replay of record** is the full
-yoichi and chichibu comparison at the same post-#576 guard commit
-`G = {CUTOVER_GUARD_COMMIT_40_HEX}`. Pin the reviewed #576 merge into
-`dev` containing #565, verify ancestry and both behaviors, then record the
-40-digit ID. On both hosts and in every lane set **`PR_HEAD = DEV_HEAD = G`**
-for the runner and frozen tree. Neither topic head, a moving branch,
-run 6 at `b309b63` nor an intermediate run after #565 qualifies.
+Merge both [#576](https://github.com/hrmtz/claude-harness/pull/576)
+(#541 and [#543](https://github.com/hrmtz/claude-harness/issues/543)) and
+[#565](https://github.com/hrmtz/claude-harness/pull/565) (#495), each with
+its Go mirror. The **replay of record** is the full yoichi and chichibu
+comparison at the same post-#565/#576 guard commit
+`G = {CUTOVER_GUARD_COMMIT_40_HEX}`. Pin G to the `dev` merge commit of
+whichever PR lands last. Verify the ancestry of both reviewed merges.
+Each merge commit must be G itself or an ancestor of G. Confirm that G
+contains both changes and verify both behaviors, then record the 40-digit ID.
+On both hosts and in every lane set **`PR_HEAD = DEV_HEAD = G`** for the
+runner and frozen tree. Neither topic head, a moving branch, run 6 at
+`b309b63` nor an intermediate run after only one of them qualifies.
 
 Bind the later installer, supervisor and wiring by their own reviewed
 release ID `{CUTOVER_PACKAGE_SHA256}` to that exact G. Their hashes are
@@ -383,8 +386,8 @@ Its `allowed_differences.json` SHA-256 is
 | bash-nul-warning | 1 | {YL_NUL} | {YD_NUL} | {CH_NUL} | {CN_NUL} |
 | killed-by-test | 1 | {YL_KILL} | {YD_KILL} | {CH_KILL} | {CN_KILL} |
 
-**Integration check required.** The #576 draft precedes the #577 change
-to `hooks/lib.sh` and omits #565 at `5deaf84`. The latter's
+**Integration check required.** The cited #576 draft lacks both the #577
+change to `hooks/lib.sh` and #565 at `5deaf84`. The latter's
 [additional watchdog tests](https://github.com/hrmtz/claude-harness/blob/5deaf8479cecfb63a3080e333c5045f478a3407b/plugins/harness-core/tests/test_guard_scanner_failclosed.py#L347-L408)
 are in a captured suite (`prototypes/hook_runner/harness/capture_tests.sh:9-12`).
 Before either host runs, guard-orch must reconcile the **combined** plan,
