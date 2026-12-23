@@ -857,6 +857,8 @@ class Shards(unittest.TestCase):
         proc.seqs.append(seq)
         if seq == 6 and self.fault == "worker":
             raise Invalid("worker-failed")
+        if seq == 6 and self.fault == "worker-timeout":
+            raise Invalid("worker-timeout")
         return self.proof(seq)
 
     def measure(self, p, journal=None):
@@ -883,9 +885,20 @@ class Shards(unittest.TestCase):
         self.assertNotIn("blocked_pending", stats)
         self.assertEqual(parallel[1]["files"]["codex"]["Body"], 1)
 
+    def test_retained_guard_timeout_matches_dev_bytes(self):
+        self.fault = "timeout"
+        # SHA-256 of the same synthetic rows and summary from dev 2439252.
+        expected = "6a1a414bb8c65f6d5424f361045345d8a7468e67cdd4266b2c13043d115091d6"
+        for p in (1, 4):
+            rows, result = self.measure(p)
+            self.assertEqual(result["per_cli"]["kimi"]["timeout"], 1)
+            self.assertEqual(result["old_per_cli"]["kimi"]["timeout"], 1)
+            self.assertEqual(result["classes"]["kimi"]["unexplained"], 1)
+            self.assertEqual(sha(encode([rows, result])), expected)
+
     def test_one_failed_shard_invalidates_the_replay(self):
         for self.fault, code in (("controls", "controls"), ("exit", "worker-exit"),
-                                 ("worker", "worker-failed"), ("timeout", "worker-timeout")):
+                                 ("worker", "worker-failed"), ("worker-timeout", "worker-timeout")):
             with self.subTest(fault=self.fault), self.assertRaisesRegex(Invalid, "^" + code + "$"):
                 self.measure(4)
         with self.assertRaisesRegex(Invalid, "worker-count"):
@@ -1000,15 +1013,21 @@ class Shards(unittest.TestCase):
             with self.assertRaisesRegex(Invalid, "checkpoint-drift"), replay_checkpoint.checkpoint(
                     path, True, base, snapshot):
                 self.fail("invalid checkpoint accepted")
-        for broken in (raw[:-1], raw + raw.splitlines(keepends=True)[1],
+        header, first, rest = raw.split(b"\n", 2)
+        for broken in (header + b"\n" + first[:-9] + rest, raw + first + b"\n", raw + b"x" * 65537,
                        raw.replace(self.proof(9)[2].encode(), b"0" * 64)):
             journal.write_bytes(broken)
-            with self.assertRaises(Invalid), replay_checkpoint.checkpoint(path, True, baseline, stats) as stream:
+            with self.assertRaises((Invalid, ValueError)), replay_checkpoint.checkpoint(path, True, baseline, stats) as stream:
                 self.measure(4, stream)
-        journal.write_bytes(raw)
+        for torn in (raw[:-1], raw[:-42]):
+            journal.write_bytes(torn)
+            with self.assertRaises(InterruptedError), replay_checkpoint.checkpoint(path, True, baseline, stats) as stream:
+                self.assertEqual(encode(self.measure(4, stream)), encode(serial))
+                self.assertEqual([n for p in self.workers for n in p.seqs], [4, 5, 6, 7, 8, 10])
+                raise InterruptedError
         with replay_checkpoint.checkpoint(path, True, baseline, stats) as stream:
             self.assertEqual(encode(self.measure(4, stream)), encode(serial))
-            self.assertEqual([n for p in self.workers for n in p.seqs], [4, 5, 7, 8, 10])
+            self.assertFalse(any(p.seqs for p in self.workers))
         self.assertFalse(path.exists())
 
 

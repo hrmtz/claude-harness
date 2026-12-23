@@ -46,7 +46,13 @@ def load(stream, calls):
     proofs = [None] * len(calls)
     if stream is not None:
         while line := stream.readline(65537):
-            require(line.endswith(b"\n") and len(line) <= 65536, "checkpoint-line")
+            if not line.endswith(b"\n"):
+                # Drop only a torn final append so a retry starts on a line boundary.
+                require(len(line) < 65536 and not stream.read(1), "checkpoint-line")
+                stream.seek(-len(line), os.SEEK_CUR)
+                stream.truncate()
+                break
+            require(len(line) <= 65536, "checkpoint-line")
             seq, row, flags, seal, reason = parse(line)
             require(type(seq) is int and 0 <= seq < len(calls) and proofs[seq] is None and
                     "tool_use_id" not in row, "checkpoint-sequence")

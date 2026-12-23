@@ -26,7 +26,8 @@ Export these variables before running the block below.
   Each nonempty contiguous shard gets its own private tmpfs and runs
   all five controls first. Global sequence numbers determine guard order
   and the order of the merged evidence. Replay is all-or-nothing. A failed
-  control, timeout or worker error invalidates the entire run with exit 2.
+  control, worker stall or process error invalidates the run with exit 2.
+  A guard verdict of `timeout` counts as an unexplained difference.
 - Optional `LOG_ROOT` selects a private local copy with the original
   home-relative paths listed below. Leave it unset for live logs.
   This changes only the log reader. Do not change `HOME`.
@@ -43,13 +44,19 @@ nor the synthetic gate. It does not sample or collapse inputs.
 
 To interrupt replay, send TERM to the Python replay process. Exit 2 and
 `report/coverage.partial.md` marked PARTIAL give counts only. They cannot
-pass either gate. Set `RESUME` to the printed absolute checkpoint directory
+pass either gate. After TERM, check for leftover containers with
+`docker --host unix:///var/run/docker.sock ps --filter label=stage7.dockerfile --format '{{.ID}}'`.
+With no other replay running, the output should be empty. Investigate
+any remaining containers before resuming.
+
+Set `RESUME` to the printed absolute checkpoint directory
 for `--resume` and rerun the same block with the same kit, frozen commit,
 image, binary and unchanged log snapshot. A new report directory is used.
 The worker count may change. The runner checks the snapshot and build
 binding again, reruns controls and validates each saved result against
 its global sequence and rebuilt input before reusing it. Missing results
-run normally. A changed snapshot or invalid checkpoint fails closed.
+run normally. An unterminated final journal line is discarded and its
+call runs again. Other corruption or a changed snapshot fails closed.
 Use a static `LOG_ROOT` if new log entries are likely.
 
 To check a completed snapshot-based run without repeating the guards,

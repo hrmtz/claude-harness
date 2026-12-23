@@ -183,7 +183,8 @@ Colima needs a scratch path visible to the VM.
 `--workers P` defaults to 1. Each nonempty contiguous shard uses a separate
 container and tmpfs. The global sequence determines guard order, binding
 hashes and the final merge. Every shard must pass its controls and complete
-cleanly. A timeout or worker error invalidates the run. The optional
+cleanly. A worker timeout or process error invalidates the run. A guard
+verdict of `timeout` is retained as an unexplained difference. The optional
 `--count-only` scan reports per-CLI counts and the number of distinct inputs
 without tool, session or turn IDs. It never reduces replay coverage.
 

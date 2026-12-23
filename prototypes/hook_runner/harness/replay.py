@@ -105,10 +105,8 @@ def run_shards(box, calls, pending, workers, journal, progress):
                 raise
             candidate = pending.get(call[1]) if call[0] == "codex" else None
             keep = candidate is None or confirmed(row, candidate[0], proof[3])
-            if keep:
-                require(all(row[side]["decision"] != "timeout" for side in ("old", "new")), "worker-timeout")
-                if controls is None:
-                    controls = reply["controls"]
+            if keep and controls is None:
+                controls = reply["controls"]
             proofs[seq] = spec[0], proof
             sent += not cached
             with lock:
@@ -351,13 +349,14 @@ def main():
     except InterruptedError:
         with (output / "coverage.partial.md").open("x") as stream:
             print("# PARTIAL offline replay (interrupted, invalid)\n", file=stream)
-            print("| CLI | found | replayed | excluded | remaining | allow | deny | refuse | differences |",
+            print("| CLI | found | replayed | excluded | remaining | allow | deny | refuse | timeout | differences |",
                   file=stream)
-            print("|---|" + "---:|" * 8, file=stream)
+            print("|---|" + "---:|" * 9, file=stream)
             for cli, counts in progress.items():
                 left = counts["found"] - counts["calls"] - counts["excluded"]
                 print(f"| {cli} | {counts['found']} | {counts['calls']} | {counts['excluded']} | {left} | "
-                      f"{counts['allow']} | {counts['deny']} | {counts['refuse']} | {counts['mismatches']} |",
+                      f"{counts['allow']} | {counts['deny']} | {counts['refuse']} | {counts['timeout']} | "
+                      f"{counts['mismatches']} |",
                       file=stream)
         raise
 
