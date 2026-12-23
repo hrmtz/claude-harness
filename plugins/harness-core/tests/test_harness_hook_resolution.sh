@@ -13,10 +13,8 @@ FIXTURE="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$FIXTURE"' EXIT
 
 REF_HOOK="$FIXTURE/ref-hook"
-sed -e 's/^if \[\[ "\$self" == \/\*/if false \&\& [[ "$self" == \/*/' \
-  -e 's/^if \[\[ "\$core_root" == \/\*/if false \&\& [[ "$core_root" == \/*/' \
-  "$SOURCE_HOOK" >"$REF_HOOK"
-[[ "$(grep -c '^if false && \[\[' "$REF_HOOK")" -eq 2 ]] || {
+sed -e 's/^if hh_fast_path_ok /if false \&\& hh_fast_path_ok /' "$SOURCE_HOOK" >"$REF_HOOK"
+[[ "$(grep -c '^if false && hh_fast_path_ok ' "$REF_HOOK")" -eq 2 ]] || {
   echo "FAIL could not disable both fast paths in the reference copy"
   exit 1
 }
@@ -111,10 +109,16 @@ same option-like-dir "$H" bash -c 'cd "$1" && bash -- -checkout/plugins/harness-
 rm "$FIXTURE/-checkout"
 rm -rf "$CORE/bin/cache" "$CORE/bin/-probe" "$REPO/plugins"$'\n'
 
-# The fast path's length limit, on both sides: 166 characters takes it,
-# 167 does not, and both must match the reference.
+# The fast path's length limit: a recording dirname shim counts the slow
+# path. self at 166 characters takes the fast path twice (0 calls); 167 sends
+# self to dirname but not core_root (1); core_root crosses at 183/184 (1, 2).
+REAL_DIRNAME="$(command -v dirname)"
+mkdir -p "$FIXTURE/shim"
+printf '%s\n' '#!/bin/bash' 'echo x >>"$DIRNAME_LOG"' "exec '$REAL_DIRNAME' \"\$@\"" >"$FIXTURE/shim/dirname"
+chmod +x "$FIXTURE/shim/dirname"
 tail_part=/plugins/harness-core/bin/harness-hook
-for len in 166 167; do
+for case_spec in 166:0 167:1 183:1 184:2; do
+  len="${case_spec%:*}" calls="${case_spec#*:}"
   base="$FIXTURE/len$len/"
   name="$(printf '%*s' $((len - ${#base} - ${#tail_part})) '' | tr ' ' x)"
   dir="$base$name/plugins/harness-core"
@@ -122,8 +126,28 @@ for len in 166 167; do
   cp "$H" "$dir/bin/harness-hook"
   cp "$CORE/hooks/probe.sh" "$dir/hooks/probe.sh"
   [[ "${#dir}" -eq $((len - 17)) ]] || { echo "FAIL length fixture $len"; exit 1; }
-  check "length-$len" "$dir|" "$("$dir/bin/harness-hook" harness-core hooks/probe.sh)"
+  : >"$FIXTURE/dirname.log"
+  check "length-$len" "$dir|" "$(DIRNAME_LOG="$FIXTURE/dirname.log" PATH="$FIXTURE/shim:$PATH" \
+    "$dir/bin/harness-hook" harness-core hooks/probe.sh)"
+  check "length-$len dirname calls" "$calls" "$(wc -l <"$FIXTURE/dirname.log" | tr -d ' ')"
   same "length-$len" "$dir/bin/harness-hook" "$dir/bin/harness-hook" harness-core hooks/probe.sh
+done
+
+# Non-UTF-8 multibyte locales: a directory named with multibyte bytes beside
+# the dispatcher must behave as before, whichever variable selects the locale
+# (the fast path is off there; locales missing on this host act as C).
+for dname in 中 α; do
+  edir="$FIXTURE/euc-$dname"
+  mkdir -p "$edir/plugins/harness-core/$dname" "$edir/plugins/harness-core/hooks" "$edir/harness-core/hooks"
+  printf '%s\n' '#!/bin/bash' 'echo local-probe' >"$edir/plugins/harness-core/hooks/probe.sh"
+  printf '%s\n' '#!/bin/bash' 'echo sibling-probe' >"$edir/harness-core/hooks/probe.sh"
+  ef="$edir/plugins/harness-core/$dname/harness-hook"
+  cp "$H" "$ef"
+  for loc in ja_JP.eucJP ko_KR.eucKR zh_CN.eucCN C en_US.UTF-8; do
+    for var in LC_ALL LC_CTYPE LANG; do
+      same "$dname $var=$loc" "$ef" env -u LC_ALL -u LC_CTYPE -u LANG "$var=$loc" /bin/bash "$ef" harness-core hooks/probe.sh
+    done
+  done
 done
 
 # BSD dirname fails once the parent it would print reaches 1024 bytes; GNU
