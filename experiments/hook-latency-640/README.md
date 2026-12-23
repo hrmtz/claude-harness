@@ -24,8 +24,12 @@ our blocking PreToolUse hooks can be, and at what input size.
   records the load of every run.
 
       python3 time_hooks.py --self-check
-      python3 time_hooks.py --out results.jsonl          # full batch
-      python3 time_hooks.py --sizes 1024 --only bash_command_guard --out x.jsonl
+      run_dir=$(mktemp -d) || exit 1                     # a new directory per rerun
+      python3 time_hooks.py --out "$run_dir/hooks.jsonl"  # full batch
+      python3 time_hooks.py --sizes 1024 --only bash_command_guard --out "$run_dir/one.jsonl"
+
+  Both scripts append to `--out` and refuse a path inside `results/` (the
+  committed evidence); write reruns to a new directory.
 
   Exit 3 if any control decision differs from the expected one.
 
@@ -38,8 +42,9 @@ our blocking PreToolUse hooks can be, and at what input size.
   trial.
 
       python3 codex_timeout_probe.py --self-check          # scorer only
-      CODEX_REAL_BIN=/path/to/real/codex PROBE_TMP=$PWD/tmp \
-          python3 codex_timeout_probe.py --trials 2 --out results/codex_probe.jsonl
+      run_dir=$(mktemp -d) || exit 1
+      CODEX_REAL_BIN=/path/to/real/codex PROBE_TMP="$run_dir" \
+          python3 codex_timeout_probe.py --trials 2 --out "$run_dir/codex_probe.jsonl"
 
   `CODEX_REAL_BIN` defaults to `~/.local/libexec/claude-harness-codex-real`;
   set it when `codex` on PATH is the harness wrapper, which looks for the real

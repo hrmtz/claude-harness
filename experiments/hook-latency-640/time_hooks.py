@@ -262,6 +262,8 @@ def main() -> int:
         return self_check()
     if not a.out:
         ap.error("--out is required")
+    if Path(a.out).resolve().parent == (Path(__file__).resolve().parent / "results"):
+        ap.error("--out must not be inside results/ (committed evidence); use a new directory")
     sizes = [int(s) for s in a.sizes.split(",")]
     only = set(filter(None, a.only.split(",")))
     shapes = set(filter(None, a.shapes.split(",")))

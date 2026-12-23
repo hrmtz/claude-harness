@@ -179,6 +179,10 @@ def main() -> int:
     a = ap.parse_args()
     if a.self_check:
         return self_check()
+    if a.out and Path(a.out).resolve().parent == HERE / "results":
+        ap.error("--out must not be inside results/ (committed evidence); use a new directory")
+    if os.environ.get("PROBE_TMP"):
+        Path(os.environ["PROBE_TMP"]).mkdir(parents=True, exist_ok=True)
     print(json.dumps({"hook_timeout_s": HOOK_TIMEOUT}))
     ok = n = ran = valid = bad = 0
     for kind in ("deny", "none", "slow"):
