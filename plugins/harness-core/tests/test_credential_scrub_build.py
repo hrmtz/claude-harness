@@ -199,6 +199,39 @@ print(clean)
 """, HOOKS)
         self.assertEqual(result.stdout, b"before <REDACTED> after\n")
 
+    def test_simple_key_and_file_limits(self):
+        classify = ("python3", BUILD, "--classify", self.source, "--explain")
+        for length in (65, 1024):
+            self.source.write_text("K" * length + f": {SCALAR}\n" + FLAT)
+            result = self.invoke(*classify)
+            self.assertEqual(result.stdout, b"flat\n")
+            self.assertEqual(result.stderr, b"1 key skipped: name not an identifier\n")
+        self.source.write_text("K" * 1025 + f": {SCALAR}\n" + FLAT)
+        self.assertEqual(self.invoke(*classify, rc=2).stderr, b"line 1: invalid mapping entry\n")
+        self.source.write_text(FLAT + "#" * (1024 * 1024))
+        self.assertEqual(self.invoke(*classify, rc=2).stderr, b"file too large\n")
+        self.source.unlink()
+        self.source.symlink_to(self.sources / "missing")
+        self.assertEqual(self.invoke(*classify, rc=2).stderr, b"symlink\n")
+        self.assertFalse(self.calls.exists())
+
+    def test_yaml_boolean_and_null_names_are_coverage_gaps(self):
+        self.init_salt()
+        names = ("TRUE", "FALSE", "NULL", "ON", "OFF", "YES", "NO", "Y", "N", "~")
+        self.source.write_text("".join(f"{key}: {SCALAR}\n" for key in names) + FLAT)
+        built = self.invoke("/bin/bash", ALL, rc=1)
+        self.assertIn(b"1 hashed, 10 skipped", built.stdout)
+        doc = json.loads(self.manifest.read_text())
+        self.assertEqual([e["key"] for e in doc["entries"]], ["SERVICE_TOKEN"])
+        self.assertEqual(doc["skipped"], [{"reason": "yaml_boolean_or_null"}] * len(names))
+        check = self.invoke("/bin/bash", ALL, "--check", rc=1)
+        rotate = self.invoke("/bin/bash", EDIT, self.source)
+        for result in (built, check, rotate):
+            self.assertIn(b"NO HMAC COVERAGE", result.stderr)
+            self.assertNotIn(b"not_in_env", result.stdout + result.stderr)
+        for output in (built.stderr, check.stderr, rotate.stderr, self.log.read_bytes()):
+            self.assertIn(b"10 keys skipped: name looks like a YAML boolean or null", output)
+
     def test_exclude_precedes_json_and_pem_extraction(self):
         self.init_salt()
         self.source.write_text(f"CONFIG: {SCALAR}\nOMIT_TOKEN: {SCALAR}\n" + FLAT)
@@ -244,9 +277,11 @@ print(clean)
 
     def test_unsafe_shapes_never_reach_sops(self):
         nested = [f"service:\n  SERVICE_TOKEN: {SCALAR}\n", f"LIST:\n  - {SCALAR}\n",
+                  f"~:\n  - {SCALAR}\n", f"TRUE:\n  NESTED: {SCALAR}\n",
                   "MAPPING: {inner: value}\n", "LIST: [one, two]\n"]
         unreadable = [
             "broken\n", "SERVICE_TOKEN:\n", "SERVICE_TOKEN: [unfinished\n", f"- {SCALAR}\n",
+            f"~other: {SCALAR}\n", f"YES: !tag {SCALAR}\n",
             f"  SERVICE_TOKEN: {SCALAR}\n", f"TEXT: |\n  SERVICE_TOKEN: {SCALAR}\n",
             f"TEXT: >-\n  SERVICE_TOKEN: {SCALAR}\n", f"SERVICE_TOKEN: &a {SCALAR}\n",
             f"SERVICE_TOKEN: {SCALAR}\nSERVICE_TOKEN: {SCALAR}\n",

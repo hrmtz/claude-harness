@@ -11,8 +11,8 @@ the wrapper loops):
     bash credential_scrub_build_all.sh   # → loops, invokes single-file per .enc.yaml
 
 The standard-library reader accepts one KEY: ENC[AES256_GCM,...] per line
-followed by a final, indented sops metadata block. Simple names outside the
-reader's identifier set and quoted empty strings are counted as coverage gaps.
+followed by a final, indented sops metadata block. Names outside the reader's
+identifier set, YAML boolean or null names and quoted empty strings count as gaps.
 Use --classify FILE --explain for ciphertext-only diagnostics. For example.enc.yaml,
 example.scrub.yaml may contain include: [KEY, OTHER] and exclude: [OMIT],
 or a block list with one identifier per dash. Exclusions also cover JSON and PEM fields.
@@ -58,7 +58,7 @@ Property invariants (build-side):
 from __future__ import annotations
 import os, sys, re, math, json, argparse, datetime, secrets, hmac as _hmac, hashlib, tempfile, stat
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 # ----------------------------------------------------------------------------
@@ -73,6 +73,8 @@ FORMAT_VERSION = 1
 MIN_BYTE_LENGTH = 12               # lowered from 16 to capture short user passwords
 MIN_ENTROPY_BITS_PER_CHAR = 2.5    # lowered to admit weak user passwords (relevant for FN)
 KEY_NAME_REGEX = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+# YAML loaders can resolve these plain keys to non-string values before export.
+YAML_BOOL_NULL_NAMES = {"TRUE", "FALSE", "NULL", "ON", "OFF", "YES", "NO", "Y", "N", "~"}
 ENCRYPTED_SCALAR = re.compile(
     r" +ENC\[AES256_GCM,data:[A-Za-z0-9+/_=.-]+,"
     r"(?:iv:[A-Za-z0-9+/_=.-]+,tag:[A-Za-z0-9+/_=.-]+,)?"
@@ -337,7 +339,7 @@ class SourceChanged(RuntimeError):
 
 
 class EnvelopeError(ValueError):
-    def __init__(self, line: int, kind: str):
+    def __init__(self, line: int | None, kind: str):
         self.line = line
         self.kind = kind
 
@@ -348,12 +350,14 @@ class NestedValue(EnvelopeError):
 
 def read_source(path: Path) -> bytes:
     limit = 1024 * 1024
+    if path.is_symlink():
+        raise EnvelopeError(None, "symlink")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
         if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-            raise ValueError
+            raise EnvelopeError(None, "not a regular file")
         data = f.read(limit + 1)
     if len(data) > limit:
-        raise ValueError
+        raise EnvelopeError(None, "file too large")
     return data
 
 
@@ -388,7 +392,8 @@ def envelope_keys(path: Path, baseline_env_keys: set[str] | None) -> dict[str, s
                     raise EnvelopeError(n, "invalid metadata indentation")
             break
         key, sep, value = line.partition(":")
-        if not sep or key == "sops" or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key):
+        # YAML simple keys can have up to 1024 characters, reader identifiers only 64.
+        if not sep or key == "sops" or not re.fullmatch(r"~|[A-Za-z_][A-Za-z0-9_.-]{0,1023}", key):
             raise EnvelopeError(number, "invalid mapping entry")
         if key in keys:
             raise EnvelopeError(number, "duplicate key")
@@ -401,11 +406,13 @@ def envelope_keys(path: Path, baseline_env_keys: set[str] | None) -> dict[str, s
             raise EnvelopeError(number, "missing scalar")
         if re.fullmatch(r" +(?:\[.*\]|\{.*\})", value):
             raise NestedValue(number, "list" if value.lstrip().startswith("[") else "nested mapping")
-        empty = re.fullmatch(r""" +(?:""|'')""", value)
+        empty = value.startswith(" ") and value.lstrip(" ") in ('""', "''")
         if not empty and not ENCRYPTED_SCALAR.fullmatch(value):
             kinds = {"|": "block scalar", ">": "block scalar", "!": "tag", "&": "anchor", "*": "alias"}
             raise EnvelopeError(number, kinds.get(value.lstrip(" ")[:1], "unsupported scalar"))
-        if not KEY_NAME_REGEX.fullmatch(key):
+        if key in YAML_BOOL_NULL_NAMES:
+            keys[key] = "yaml_boolean_or_null"
+        elif not KEY_NAME_REGEX.fullmatch(key):
             keys[key] = "invalid_identifier"
         else:
             keys[key] = "empty_value" if empty else None
@@ -602,8 +609,12 @@ def check_staleness(manifest_dir: Path) -> list[tuple[str, str]]:
 # ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
-def skip_summary(reasons) -> str:
-    labels = {"invalid_identifier": "name not an identifier", "empty_value": "empty value"}
+def skip_summary(reasons: Iterable[str]) -> str:
+    labels = {
+        "invalid_identifier": "name not an identifier",
+        "empty_value": "empty value",
+        "yaml_boolean_or_null": "name looks like a YAML boolean or null",
+    }
     return ", ".join(
         f"{count} key{'s' if count != 1 else ''} skipped: {labels.get(reason, reason)}"
         for reason, count in sorted(Counter(reasons).items())
@@ -665,7 +676,7 @@ def main() -> int:
             keys = envelope_keys(args.snapshot or args.classify, baseline_env_keys)
         except EnvelopeError as e:
             if args.explain:
-                print(f"line {e.line}: {e.kind}", file=sys.stderr)
+                print(f"line {e.line}: {e.kind}" if e.line else e.kind, file=sys.stderr)
             if isinstance(e, NestedValue):
                 print("nested")
                 return 0
