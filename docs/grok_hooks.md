@@ -163,7 +163,14 @@ It counts both original and already redacted copies against distinct
 failed calls in the updates. An unfinished call to the same tool, a
 partial record or a count mismatch prevents confirmation. The worker
 allows up to five seconds for late events after both result rows arrive.
-A missing event after that interval produces an unconfirmed outcome.
+A missing event after that interval produces an unconfirmed outcome
+and queues one recheck. When the update and history are already clean,
+the recheck compares each candidate error's redacted form with the
+complete message stored in the update. It cleans every match and
+requires the same counts and completion checks as the first pass.
+The request stores session, call and file identity metadata only.
+A successful recheck clears the outstanding timeout warning for that
+call. An event still missing at recheck leaves the result unconfirmed.
 
 Grok registers the value scrubber only. It skips the transcript-wide
 `--now` pass for `updates.jsonl` and accepts only the session-local terminal log.

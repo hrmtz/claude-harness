@@ -87,8 +87,10 @@ def is_codex(payload: object) -> bool:
     return host(payload) == "codex"
 
 
-# Measured: Codex 0.179.0 (exec and TUI), Kimi 2.10.2 and agy 1.6.2 run the tool on
-# "ask"; Claude Code prompts; Grok refuses the call.
+# In #693, Codex 0.179.0, Kimi 2.10.2 and agy 1.6.2 could run the tool on "ask".
+# Claude Code prompts. On "ask", Grok 1.0.116 shows the reason and prompts in the
+# TUI, then awaits a choice. Non-interactive Grok cancels the call. Both modes
+# block the call on "deny".
 ASK_RUNS_TOOL = {"codex": "Codex", "kimi": "Kimi", "agy": "Antigravity"}
 
 

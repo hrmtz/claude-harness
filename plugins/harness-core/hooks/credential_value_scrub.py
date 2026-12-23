@@ -228,6 +228,69 @@ def find_result(path, call_id, offset=0):
     return None, offset
 
 
+def _codex_payload(row):
+    try:
+        payload = json.loads(row).get("payload")
+    except (ValueError, AttributeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _codex_turn(payload):
+    meta = payload.get("internal_chat_message_metadata_passthrough")
+    return meta.get("turn_id") if isinstance(meta, dict) else None
+
+
+def codex_outer_calls(path, inner_id):
+    """Codex code mode (#578): the hook names the inner exec_command, whose id is only
+    the item id of an event_msg item_completed row. The output lives in the
+    custom_tool_call_output of the outer `exec` call of the same turn. Candidates are
+    that turn's custom tool calls started before the item and not answered before it.
+    Several candidates cannot be told apart, so all of them count as this result; the
+    caller redacts the whole transcript, so every candidate output is covered. Return
+    their result parts once every candidate has answered, else None (keep waiting).
+    No item, no turn id or no candidate: None, so the caller's timeout reports FAILED.
+    Returns {call id: result parts} once every candidate has answered."""
+    turn, calls, answered, outputs = None, [], set(), {}
+    with regular_file(path) as stream:
+        for row in stream:
+            if not row.endswith(b"\n"):
+                break  # the last row is still being written
+            if b"custom_tool_call" not in row and inner_id.encode("utf-8", "replace") not in row:
+                continue
+            payload = _codex_payload(row)
+            if payload is None:
+                continue
+            kind, call = payload.get("type"), payload.get("call_id")
+            if kind == "item_completed" and turn is None:
+                item = payload.get("item")
+                if isinstance(item, dict) and item.get("id") == inner_id:
+                    turn = payload.get("turn_id")
+                    if not isinstance(turn, str) or not turn:
+                        return None
+                    calls = [c for t, c in calls if t == turn and c not in answered]
+            elif kind == "custom_tool_call" and isinstance(call, str) and turn is None:
+                calls.append((_codex_turn(payload), call))
+            elif kind == "custom_tool_call_output" and isinstance(call, str):
+                if turn is None:
+                    answered.add(call)
+                elif call in calls:
+                    outputs[call] = result_parts(json.loads(row), call)
+    if turn is None or not calls or any(not outputs.get(call) for call in calls):
+        return None
+    return {call: outputs[call] for call in calls}
+
+
+def codex_outer_result(path, inner_id):
+    outputs = codex_outer_calls(path, inner_id)
+    return [part for parts in outputs.values() for part in parts] if outputs else None
+
+
+def lookup_result(path, call_id):
+    """This call's result parts: its own row, else a Codex code-mode outer output."""
+    return find_result(path, call_id)[0] or codex_outer_result(path, call_id)
+
+
 def replace_field(text, field, before, after):
     """Edit one unambiguous JSON field without reformatting unrelated tokens."""
     start, = (m.end() for m in re.finditer(rf'"{field}"\s*:\s*(?="|\[)', text))
@@ -300,8 +363,15 @@ def scrub_kimi(path, ids, message, replacement):
 def wait_for_result(path, call_id):
     deadline = time.monotonic() + RESULT_TIMEOUT
     offset = 0
+    size = -1
     while True:
         row, offset = find_result(path, call_id, offset)
+        if not row:
+            # shortcut: rescans the whole transcript, only when it grew; index it if this gets slow.
+            grown = os.stat(path).st_size
+            if grown != size:
+                size = grown
+                row = codex_outer_result(path, call_id)
         if row or time.monotonic() >= deadline:
             return row
         time.sleep(0.25)
@@ -398,8 +468,195 @@ def redacted_by_other(path, call_id, source):
     return False
 
 
+def scan_rules(path, parts):
+    """The sed rules a standalone scan of these result parts produces (empty: no match)."""
+    text = "\n".join(node for node in nodes(parts) if isinstance(node, str))
+    payload = json.dumps({"tool_response": parts, "tool_output": text}).encode()
+    output = subprocess.check_output(
+        ["bash", Path(__file__).with_suffix(".sh"), "--scan", path, "--rules"],
+        input=payload, timeout=SCAN_LIMIT)
+    return output.decode().rstrip("\0").split("\0") if output else []
+
+
+def scan_and_redact_row(path, call, identity):
+    """Redact one row with exactly the rules a standalone scan of that row gives,
+    so an allow-listed example beside it stays as the plain path would leave it."""
+    parts = find_result(path, call)[0]
+    rules = scan_rules(path, parts) if parts else []
+    return sed_rewrite(path, rules, "wait", (call, identity)) if rules else 0
+
+
+def codex_item(path, inner_id):
+    """The item_completed item for this inner id: it carries the output text too."""
+    with regular_file(path) as stream:
+        for row in stream:
+            if inner_id.encode("utf-8", "replace") in row:
+                payload = _codex_payload(row)
+                item = payload.get("item") if payload else None
+                if payload and payload.get("type") == "item_completed" and isinstance(item, dict) \
+                        and item.get("id") == inner_id:
+                    return item
+    return None
+
+
+# A literal must look like a credential: the secret part of a match only (never the
+# user, host or scheme around it), at least 10 characters with at least 3 distinct ones.
+# 10 is the length of the <REDACTED> marker: the rewrite is in place and a row cannot
+# grow, so a shorter value could not be replaced in a bare copy (#698 r4).
+# A shorter secret span is never replaced as a literal, and finding one blocks confirmation.
+MIN_LITERAL = len("<REDACTED>")
+MIN_DISTINCT = 3
+SECRET_MARK = "\ue000"  # private use: cannot be part of a scanned value
+OTHER_MARK = "\ue001"
+
+
+MARKER = r"<REDACTED(?:_[A-Z]+)?>"  # every redaction marker the rules write
+# Fields that hold transcript structure, not content: never a literal (a "secret" equal
+# to one would otherwise rewrite the row types and ids).
+STRUCTURAL = {"type", "id", "call_id", "turn_id", "thread_id", "role", "name", "status",
+              "source", "process_id", "tool_use_id", "uuid", "parentUuid", "sessionId"}
+
+
+def literal_program(rules):
+    """The rules with the last marker of each replacement (the secret: the password in
+    user:password) as SECRET_MARK and any earlier one (a user name) as OTHER_MARK."""
+    program = "\n".join(rules[0::2])
+    program = re.sub(MARKER + r"(?=[^~\n]*" + MARKER + r"[^~\n]*~)", OTHER_MARK, program)
+    return re.sub(MARKER, SECRET_MARK, program)
+
+
+class Extracted:
+    """Secret spans found so far: values long enough to replace as literals, shorter ones
+    only to check for, and whether every text could be read exactly."""
+
+    def __init__(self):
+        self.values, self.short, self.complete = set(), set(), True
+
+
+def matched_values(path, parts, rules=None, found=None):
+    """The secret values these rules (default: a standalone scan) redact in the parts.
+
+    The rules run once with marks in place of the redaction marker, so each value is
+    the exact span between the unchanged text around a mark (linear, no diff). A text
+    whose spans cannot be placed (a rule that rewrites the text around its value, such
+    as a scheme separator) is skipped and marks the result incomplete: the caller still
+    redacts by rule but does not confirm. Returns the Extracted collector."""
+    found = found or Extracted()
+    try:
+        rules = scan_rules(path, parts) if rules is None else rules
+    except (OSError, subprocess.SubprocessError):
+        found.complete = False
+        return found
+    if not rules:
+        return found
+    program = literal_program(rules)
+    for text in nodes(parts):
+        if not isinstance(text, str):
+            continue
+        try:
+            found_here = _spans(text, program)
+        except (ValueError, OSError, subprocess.SubprocessError, UnicodeError):
+            found.complete = False
+            continue
+        for value in found_here:
+            if len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
+                value.encode("utf-8")
+                found.values.add(value)
+            elif value:
+                found.short.add(value)  # never replaced; its copies block confirmation
+    return found
+
+
+def _spans(text, program):
+    if SECRET_MARK in text or OTHER_MARK in text:
+        raise ValueError("mark in scanned text")
+    quoted = json.dumps(text, ensure_ascii=False).encode("utf-8", "backslashreplace")
+    pieces = re.split(f"({SECRET_MARK}|{OTHER_MARK})", json.loads(filter_rows(quoted, program, 1)[0]))
+    if len(pieces) == 1:
+        return []
+    segments, marks = pieces[0::2], pieces[1::2]
+    if not text.startswith(segments[0]):
+        raise ValueError("unexpected rewrite")
+    pos, spans = len(segments[0]), []
+    for index, (mark, segment) in enumerate(zip(marks, segments[1:]), 1):
+        if index == len(marks):
+            end = len(text) - len(segment)
+            if end < pos or not text.endswith(segment):
+                raise ValueError("unexpected rewrite")
+        else:
+            end = text.find(segment, pos) if segment else -1
+            if end < 0:
+                raise ValueError("adjacent or unplaced values")
+        if mark == SECRET_MARK:
+            spans.append(text[pos:end])
+        pos = end + len(segment)
+    return spans
+
+
+def structural_values(path):
+    """String values of structural fields anywhere in the transcript."""
+    out = set()
+    with regular_file(path) as stream:
+        for row in stream:
+            try:
+                data = json.loads(row)
+            except ValueError:
+                continue
+            for node in nodes(data):
+                if isinstance(node, dict):
+                    out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
+    return out
+
+
+def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=None):
+    """Code mode (#578, #698): rewrite the transcript with this call's rules as the plain
+    path does, except the candidate rows. Each candidate row gets exactly the rules a
+    standalone scan of it gives (none: left alone). The secret values this call redacts
+    are then replaced as literals everywhere, so a bare copy without a label goes too.
+    Confirm only when every value was read exactly and no candidate row and no
+    item_completed item has a rule hit or a copy of a secret value (short ones too)."""
+    # Values first: the redactions below remove the text they are taken from. own is
+    # this call's output and rules, piped in by the hook; the candidate and item scans
+    # add labelled copies. An allow-listed example matches no rule, so it is no value.
+    item = codex_item(path, inner_id)
+    found = Extracted()
+    if own and own[0]:
+        matched_values(path, [own[0]], own[1], found)
+    for call in outer:
+        matched_values(path, outer[call], None, found)
+    if item is not None:
+        matched_values(path, [item], None, found)
+    structure = structural_values(path)
+    literals = {v for v in found.values if v not in structure}
+    blocked = found.values - literals  # equal to a structural value: checked, never replaced
+    changed = redact(path, "wait", keep=tuple(outer))
+    changed += sum(row_redact(path, call, identity) for call in outer)
+    if literals:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)  # -I leaves the script directory off sys.path
+        import credential_scrub as cs
+        changed += cs.redact_jsonl(Path(path), [v.encode("utf-8") for v in literals], "wait")
+    watch = found.values | found.short
+
+    def left(parts):
+        if not parts:
+            return True  # a candidate row that cannot be found again is not confirmed
+        texts = [t for t in nodes(parts) if isinstance(t, str)]
+        return bool(scan_rules(path, parts)) or any(v in t for v in watch for t in texts)
+
+    item = codex_item(path, inner_id)
+    remaining = [call for call in outer if left(find_result(path, call)[0])]
+    if item is not None and left([item]):
+        remaining.append(inner_id)
+    # A secret span under the literal floor cannot be traced to its bare copies: redact by
+    # rule, never confirm (#698 r4). The floor is not lowered.
+    confirmed = changed and found.complete and not found.short and not blocked and not remaining
+    return changed if confirmed else 0
+
+
 def redact_result(path, call_id, source, redact, session, saved=None, *, before=None,
-                  deferred=False, rechecking=False):
+                  deferred=False, rechecking=False, row_redact=None, own=None):
     """Count changes only if this result was redacted. A preview cannot prove it."""
     early = 0
     original = os.lstat(path)
@@ -412,6 +669,11 @@ def redact_result(path, call_id, source, redact, session, saved=None, *, before=
         before = wait_for_result(path, call_id)
         if before is None:
             return queue_recheck(path, call_id, session, source, original, saved)
+    if row_redact and before and not find_result(path, call_id)[0]:
+        outer = codex_outer_calls(path, call_id)
+        if outer:
+            return redact_outer_rows(path, call_id, outer, redact, row_redact,
+                                     [original.st_dev, original.st_ino], own)
     try:
         changed = redact(path, "wait")
     finally:
@@ -425,7 +687,7 @@ def redact_result(path, call_id, source, redact, session, saved=None, *, before=
                     raise
                 queue_recheck(path, call_id, session, source, original, target)
                 count = None
-    after = find_result(path, call_id)[0]
+    after = lookup_result(path, call_id)
     if not before or not after or saved == "":
         return 0
     if target:
@@ -553,7 +815,7 @@ def is_json(row):
     return True
 
 
-def rewrite_copy(path, normal, compact, only=None):
+def rewrite_copy(path, normal, compact, only=None, keep=()):
     """An ended session's transcript (#583): never rewritten in place. Rewrite a
     private copy in the same folder, then, under the transcript lock and right before
     the rename, check that the original is still the same single-link file with the
@@ -594,7 +856,7 @@ def rewrite_copy(path, normal, compact, only=None):
                     target.flush()
                     os.fsync(target.fileno())
                 # The session has ended, so a cut last row is final: redact it too.
-                changed = rewrite(copy, normal, compact, "redact", only=only)
+                changed = rewrite(copy, normal, compact, "redact", only=only, keep=keep)
                 if not changed:
                     return 0
                 with open(copy, "rb") as target:
@@ -629,7 +891,7 @@ def rewrite_copy(path, normal, compact, only=None):
             os.environ["HARNESS_SWEEP_RECORD"] = owner
 
 
-def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
+def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None, keep=()):
     """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
 
     Redacting the first half of a value hides the second half from every later pass,
@@ -637,7 +899,7 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     tail="wait" gives that row a moment to finish, then raises.
     """
     if NOTIFICATION_SWEEP == os.fspath(path) and os.environ.get("HARNESS_SWEEP_OWNER") and not whole:
-        return rewrite_copy(path, normal, compact, only=only)
+        return rewrite_copy(path, normal, compact, only=only, keep=keep)
     # A sweep finds copies through the notification row, so write that row last: an
     # interrupted rewrite then leaves the trigger for the next sweep (#593).
     last = {} if NOTIFICATION_SWEEP == os.fspath(path) else None
@@ -662,7 +924,11 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
             rows = [data] if whole else data.split(b"\n")
             def apply(operation):
                 if only is None:
-                    return operation(data, len(rows))
+                    out = operation(data, len(rows))
+                    if keep:  # rows of these calls are handled on their own (#698)
+                        out = [row if any(decode_result(row, call) for call in keep) else new
+                               for row, new in zip(rows, out)]
+                    return out
                 return [operation(row, 1)[0] if decode_result(row, only[0]) else row for row in rows]
 
             filtered = apply(normal)
@@ -722,7 +988,7 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     return changed
 
 
-def sed_rewrite(path, rules, tail, only=None):
+def sed_rewrite(path, rules, tail, only=None, keep=()):
     # BSD sed truncates long script lines when adjacent rules share a line.
     normal, compact = ("\n".join(rules[i::2]) for i in (0, 1))
     if Path(path).parent.name == "tool-results":
@@ -733,16 +999,18 @@ def sed_rewrite(path, rules, tail, only=None):
         return rewrite(path, lambda data, _: stored(data, normal),
                        lambda data, _: stored(data, compact), whole=True)
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
-                   lambda data, count: filter_rows(data, compact, count), tail, only=only)
+                   lambda data, count: filter_rows(data, compact, count), tail, only=only, keep=keep)
 
 
 def grok_write(stream, path, offset, before, after):
     """Keep Grok's append descriptors valid and confirm exactly what we changed."""
     fd = stream.fileno()
     info = os.fstat(fd)
-    if (not after or after == before or len(after) > len(before) or info.st_nlink != 1
+    if (not after or len(after) > len(before) or info.st_nlink != 1
             or not os.path.samestat(info, path.lstat()) or os.pread(fd, len(before), offset) != before):
         raise ValueError("cannot safely update Grok result")
+    if after == before:
+        return  # An events-only recheck verifies the update and history without rewriting them.
     data = after.ljust(len(before))
     if os.pwrite(fd, data, offset) != len(data) or os.pread(fd, len(data), offset) != data:
         raise OSError("Grok result readback failed")
@@ -819,10 +1087,36 @@ def grok_changes(path, other, timeout):
         time.sleep(0.25)
 
 
+def grok_clean(value, rules):
+    data = json.dumps(value, ensure_ascii=False).encode()
+    new = json.loads(filter_rows(data, "\n".join(rules[1::2]), 1)[0])
+    if not isinstance(new, str) or new == value:
+        raise ValueError("unconfirmed Grok redaction")
+    return new
+
+
 def grok_mcp_events(root, session, call, identity, name, message, replacement):
     """An MCP completion has a tool name, not a unique ID. Reconcile the entire group."""
     path = root / "updates.jsonl"
     events = root / "events.jsonl"
+    prefix = replacement.partition("<REDACTED>")[0]
+    suffix = replacement.rpartition("<REDACTED>")[2]
+    checked = {}
+
+    def matches(value):
+        if not isinstance(value, str):
+            return False
+        if value in (message, replacement):
+            return True
+        if message is not None or not value.startswith(prefix) or not value.endswith(suffix):
+            return False
+        # Only the compact replacement survives a previous pass. Rebuild
+        # filters in memory and require the entire error to redact to it.
+        if value not in checked:
+            rules = value_rules(path, {"tool_output": value})
+            checked[value] = bool(rules) and grok_clean(value, rules) == replacement
+        return checked[value]
+
     with (regular_file(path, private=True) as updates,
           regular_file(events, write=True, private=True) as log):
         fcntl.flock(updates.fileno(), fcntl.LOCK_SH)
@@ -830,7 +1124,7 @@ def grok_mcp_events(root, session, call, identity, name, message, replacement):
         info, snapshot = os.fstat(updates.fileno()), os.fstat(log.fileno())
         if [info.st_dev, info.st_ino] != identity:
             return False
-        calls, finished, failures = set(), set(), set()
+        calls, finished, failures = set(), set(), []
         for _, _, row in grok_rows(updates, info.st_size, b'"toolCallId"'):
             update = grok_update(row, session)
             ident = update.get("toolCallId")
@@ -844,12 +1138,11 @@ def grok_mcp_events(root, session, call, identity, name, message, replacement):
                 continue
             finished.add(ident)
             output = update["rawOutput"]
-            if (update["status"] == "failed" and isinstance(output, dict)
-                    and output.get("message") in (message, replacement)):
-                failures.add(ident)
+            if update["status"] == "failed" and isinstance(output, dict):
+                failures.append((ident, output.get("message")))
 
         # A previous worker may have cleaned the update before its event arrived.
-        expected = calls & failures
+        expected = {ident for ident, error in failures if ident in calls and matches(error)}
         if call not in expected:
             return False
         count = 0
@@ -857,10 +1150,10 @@ def grok_mcp_events(root, session, call, identity, name, message, replacement):
             if (event.get("type") != "mcp_tool_call_completed" or event.get("success") is not False
                     or event.get("call_id") != name
                     or f"{event.get('server_name')}__{event.get('tool_name')}" != name
-                    or event.get("error") not in (message, replacement)):
+                    or not matches(event.get("error"))):
                 continue
-            if event["error"] == message:
-                text = replace_field(original.decode(), "error", message, replacement)
+            if event["error"] != replacement:
+                text = replace_field(original.decode(), "error", event["error"], replacement)
                 if json.loads(text) != {**event, "error": replacement}:
                     return False
                 grok_write(log, events, offset, original, text.encode())
@@ -904,18 +1197,12 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
         text = content["text"]
         if part["type"] != "content" or content["type"] != "text" or not isinstance(text, str):
             raise ValueError("unknown Grok content")
+        events_only = False
         if rules is None:
             rules = value_rules(path, {"tool_output": text})
-        compact = "\n".join(rules[1::2])
-
-        def clean(value):
-            data = json.dumps(value, ensure_ascii=False).encode()
-            new = json.loads(filter_rows(data, compact, 1)[0])
-            if not isinstance(new, str) or new == value:
-                raise ValueError("unconfirmed Grok redaction")
-            return new
-
-        edit(content, "text", clean(text))
+            events_only = not rules and "output" not in raw and "<REDACTED>" in raw.get("message", "")
+        if not events_only:
+            edit(content, "text", grok_clean(text, rules))
         if "output" in raw:
             if not isinstance(raw["output"], list) or any(type(b) is not int for b in raw["output"]):
                 raise ValueError("invalid Grok byte array")
@@ -925,7 +1212,7 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
                     or text not in prompt or row["content"] != prompt):
                 raise ValueError("inconsistent Grok terminal output")
             edit(raw, "output", list(content["text"].encode()))
-            edit(raw, "output_for_prompt", clean(prompt))
+            edit(raw, "output_for_prompt", grok_clean(prompt, rules))
             save(row, "content", raw["output_for_prompt"])
             log = root / "terminal" / (call + ".log")
             try:
@@ -943,14 +1230,17 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
         message = raw["message"]
         if update["status"] != "failed" or message not in text or row["content"] != text:
             raise ValueError("inconsistent Grok MCP result")
-        save(row, "content", content["text"])
-        edit(raw, "message", clean(message))
+        if events_only:
+            message = None
+        else:
+            save(row, "content", content["text"])
+            edit(raw, "message", grok_clean(message, rules))
         if len(names) != 1:
             return False
         name, = names
 
-    # Release the update and history locks before waiting. Keep the original
-    # message in this process only, never in a retry request.
+    # Release both locks before waiting. A retry has the compact replacement
+    # in the update and never needs a copy of the message in its request.
     for _ in grok_changes(path, root / "events.jsonl", event_wait):
         try:
             confirmed = grok_mcp_events(root, session, call, identity, name, message, raw["message"])
@@ -960,7 +1250,7 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
             pass
         except (OSError, ValueError):
             return False
-    return False
+    return None  # The update and history are clean but a completion may still arrive.
 
 
 def deferred_grok(path, call, session, rules):
@@ -968,8 +1258,14 @@ def deferred_grok(path, call, session, rules):
     info = os.lstat(path)
     for _ in grok_changes(path, root / "chat_history.jsonl", RESULT_TIMEOUT):
         try:
-            return scrub_grok(path, call, session, [info.st_dev, info.st_ino], rules,
-                              event_wait=RECHECK_DELAY)
+            confirmed = scrub_grok(path, call, session, [info.st_dev, info.st_ino], rules,
+                                   event_wait=RECHECK_DELAY)
+            if confirmed is None:
+                # Keep the existing timeout warning visible while the retry is queued.
+                if not write_state(path, call, "events", "failed"):
+                    return False
+                break
+            return confirmed
         except FileNotFoundError:
             pass  # Grok appends both result rows after its hook returns.
     return queue_recheck(path, call, session, "value", info)
@@ -988,7 +1284,7 @@ def recheck_result(path, call, session, source, identity, name):
     if [info.st_dev, info.st_ino] != identity:
         return False
     if grok_updates(path):
-        return source == "value" and not name and scrub_grok(path, call, session, identity, None)
+        return source == "value" and not name and bool(scrub_grok(path, call, session, identity, None))
     before = find_result(path, call)[0]
     saved = str(session_root(path) / "tool-results" / name) if name else None
     target = saved_output(path, session, before or [], saved)
@@ -1082,6 +1378,8 @@ def recheck(request):
         confirmed = detail == "confirmed"
         for source in sources:
             write_state(path, call, source, "done" if confirmed else "failed")
+        if confirmed and grok_updates(path):
+            state_file(path, call, "events").unlink(missing_ok=True)
         finish_deferred(path, call, None, confirmed, {
             "LEAK_SOURCE": "credential_recheck", "LEAK_DETAIL": "one-shot recheck " + detail,
             "LEAK_SESSION_ID": session, "LEAK_TRANSCRIPT": path})
@@ -1215,6 +1513,9 @@ def main(argv):
     if argv[0] in ("--pending", "--now", "--result", "--deferred", "--kimi"):
         mode, call_id, *argv = argv
     path, *rules = argv
+    # The hook pipes this call's own output to the deferred pass (#698). Read it first:
+    # the launcher's write blocks until it is read.
+    own = sys.stdin.buffer.read().decode("utf-8", "replace") if mode == "--deferred" else ""
     if mode == "--pending":
         if not grok_updates(path) and find_result(path, call_id)[0]:
             return 0
@@ -1240,10 +1541,11 @@ def main(argv):
             confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
             confirmed = redact_result(
-                path, call_id, "value", lambda p, tail: sed_rewrite(p, rules, tail),
+                path, call_id, "value", lambda p, tail, keep=(): sed_rewrite(p, rules, tail, keep=keep),
                 os.getenv("LEAK_SESSION_ID"), os.getenv("LEAK_SAVED_OUTPUT"),
                 before=find_result(path, call_id)[0] if mode == "--result" else None,
-                deferred=mode == "--deferred")
+                deferred=mode == "--deferred", row_redact=scan_and_redact_row,
+                own=(own, rules))
         else:
             confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:

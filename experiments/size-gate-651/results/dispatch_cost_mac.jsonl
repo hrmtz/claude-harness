@@ -1,0 +1,6 @@
+{"case": "pre_gated_small", "bytes": 92, "runs": 60, "load1": 4.58, "before_p50_ms": 29.5, "before_p99_ms": 64.3, "after_p50_ms": 34.7, "after_p99_ms": 43.3, "added_p50_ms": 5.2}
+{"case": "pre_gated_60k", "bytes": 60090, "runs": 60, "load1": 4.88, "before_p50_ms": 82.5, "before_p99_ms": 133.3, "after_p50_ms": 87.8, "after_p99_ms": 140.3, "added_p50_ms": 5.3}
+{"case": "pre_not_gated", "bytes": 92, "runs": 60, "load1": 4.88, "before_p50_ms": 26.3, "before_p99_ms": 122.9, "after_p50_ms": 26.5, "after_p99_ms": 142.2, "added_p50_ms": 0.2}
+{"case": "post_gated_small", "bytes": 155, "runs": 60, "load1": 4.9, "before_p50_ms": 38.5, "before_p99_ms": 87.0, "after_p50_ms": 43.6, "after_p99_ms": 93.1, "added_p50_ms": 5.1}
+{"case": "post_gated_1mb", "bytes": 1000153, "runs": 60, "load1": 4.91, "before_p50_ms": 43.2, "before_p99_ms": 57.1, "after_p50_ms": 72.0, "after_p99_ms": 94.8, "added_p50_ms": 28.8}
+{"case": "stop_not_gated", "bytes": 81, "runs": 60, "load1": 4.83, "before_p50_ms": 28.7, "before_p99_ms": 37.3, "after_p50_ms": 29.1, "after_p99_ms": 43.9, "added_p50_ms": 0.4}
