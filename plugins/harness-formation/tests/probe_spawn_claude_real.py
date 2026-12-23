@@ -153,7 +153,7 @@ def probe(directory, cwd):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=f"""Allow up to {START_TIMEOUT} seconds per spawn, including the 30-second prompt fallback.
+        epilog=f"""Allow up to {START_TIMEOUT} seconds per spawn, including the 30-second prompt wait.
 Real Claude writes ~/.claude.json and transcripts and runs the operator's global hooks.
 Login shell startup files may change PATH for commands inside the worker.
 After SIGKILL, use only the printed probe_socket from /tmp/formation-claude.*/socket
