@@ -24,27 +24,35 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.S
 
 def task_read(payload, session):
     # Ordinary Read results include source examples and fixtures (#374).
-    match payload:
-        case {"tool_name": "Read", "tool_response": {"file": {"filePath": str(name)}}}:
-            path = Path(name)
-            return (path.is_absolute() and ".." not in path.parts
-                    and path.parts[-3:-1] == (session, "tasks")
-                    and re.fullmatch(r"[A-Za-z0-9_-]+\.output", path.name) is not None)
-    return False
+    response = payload.get("tool_response")
+    if payload.get("tool_name") != "Read" or not isinstance(response, dict):
+        return False
+    file = response.get("file")
+    if not isinstance(file, dict) or not isinstance(file.get("filePath"), str):
+        return False
+    path = Path(file["filePath"])
+    return (path.is_absolute() and ".." not in path.parts
+            and path.parts[-3:-1] == (session, "tasks")
+            and re.fullmatch(r"[A-Za-z0-9_-]+\.output", path.name) is not None)
 
 
 def notification_parts(row):
     # A Read result or a discussion of the markup is not a delivered event.
-    match row:
-        case ({"type": "queue-operation", "content": str(text)}
-              | {"type": "user", "message": {"content": str(text)}}
-              | {"type": "attachment", "attachment": {"prompt": str(text)}}):
-            yield text
-        case {"type": "api-request-blob", "message": {"content": list(parts)}}:
-            for part in parts:
-                match part:
-                    case {"type": "text", "text": str(text)}:
-                        yield text
+    if not isinstance(row, dict):
+        return
+    kind = row.get("type")
+    if kind == "queue-operation":
+        yield row.get("content")
+    elif kind == "attachment" and isinstance(row.get("attachment"), dict):
+        yield row["attachment"].get("prompt")
+    elif isinstance(row.get("message"), dict):
+        content = row["message"].get("content")
+        if kind == "user":
+            yield content
+        elif kind == "api-request-blob" and isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    yield part.get("text")
 
 
 def notifications(stream, offset):
@@ -62,6 +70,8 @@ def notifications(stream, offset):
         except ValueError:
             continue
         for text in notification_parts(row):
+            if not isinstance(text, str):
+                continue
             start = text.find("<task-notification>")
             if start < 0 or (start and not text.startswith("<system-reminder>")):
                 continue
