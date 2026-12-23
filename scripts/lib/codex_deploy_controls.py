@@ -65,7 +65,8 @@ def ask(state, phase, rows, *, create=False, retry=False):
                     f"If agreed, run formation resolve REQUEST_ID {answer}")
         if "request" not in entry:
             require(create, "approval-not-requested")
-            result = mailbox(fleet, 'request_create "$1" "$2" "$3" RUNNING "$4"',
+            result = mailbox(fleet, 'if is_credential_like "$3"; then exit 3; fi\n'
+                             'request_create "$1" "$2" "$3" RUNNING "$4"',
                              sender, parent, question, msg)
             request = json.loads(result)["request_id"]
             require(re.fullmatch("req-[a-f0-9]{32}", request), "invalid-request")

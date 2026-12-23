@@ -1,5 +1,7 @@
 """Step 1 with disposable Git, two fleets, real ASK/mailbox stores and synthetic rollouts."""
 
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -100,6 +102,7 @@ class Deploy(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
+        self.run_id = "fixture"
         self.repo = self.home / "repo"
         self.repo.mkdir()
         self.store = self.home / ".local/state/harness"
@@ -176,7 +179,7 @@ class Deploy(unittest.TestCase):
     def phase(self, phase, expected=0, *options):
         write(self.home / "fixture.json", self.data)
         command = [sys.executable, "-IB", HERE, "driver", phase, "--repo", self.repo,
-                   "--run", "fixture", "--commit", self.target, *options]
+                   "--run", self.run_id, "--commit", self.target, *options]
         if phase == "switch":
             command = [sys.executable, "-IB", GUARD, "launch", "--with-deploy-lock", *command]
         call = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -269,6 +272,21 @@ class Deploy(unittest.TestCase):
         self.phase("baseline", 3)
         self.assertEqual(self.queued(), 2)
         print("uncertain deliveries held 2/2, implicit requeues 0/2")
+
+    def test_conflicting_locks(self):
+        self.phase("baseline", 3)
+        self.resolve()
+        for path in (self.store / "codex-deploy.lock", self.fleets[0] / "formation"):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                self.phase("baseline", 2)
+                self.assertEqual(self.queued(), 0)
+            finally:
+                os.close(fd)
+        self.phase("baseline")
+        self.assertEqual(self.queued(), 2)
+        print("publish and reparent conflicts held 2/2, queues after lock release 2/2")
 
     def test_protocol(self):
         self.phase("announce", 3)
@@ -363,6 +381,38 @@ class Deploy(unittest.TestCase):
         self.assertTrue((self.cache / NAMES[1] / NEW).is_dir())
         print("partial publication retained 1/1, only missing generation resumed 1/1")
 
+    def test_forward_recovery(self):
+        self.pause()
+        self.phase("switch")
+        self.phase("repair", 3)
+        self.resolve()
+        self.data["allow_fails"] = True
+        self.phase("repair", 3)
+        self.phase("report", 3)
+        # The owner restored the guard at a safe boundary. Keep all work held.
+        self.data["allow_fails"] = False
+        superseding = "0.1.0+codex.20261203000000"
+        broken = self.target
+        for name in NAMES:
+            source = self.repo / "plugins" / name
+            write(source / "hook", "old")
+            write(source / ".codex-plugin/plugin.json", dict(name=name, version=superseding))
+        self.target = self.commit("reviewed forward repair")
+        self.git("checkout", "--detach", broken)
+        self.run_id = "recovery"
+        self.pause()
+        self.phase("switch")
+        self.assertIn(superseding, self.phase("inventory"))
+        for name in NAMES:
+            generations = self.cache / name
+            self.assertEqual([(generations / version / "hook").read_text()
+                              for version in (OLD, NEW, superseding)], ["old", "new", "old"])
+        self.phase("repair", 3)
+        self.resolve()
+        self.phase("repair")
+        self.assertIn("after passed=2/2", self.phase("report"))
+        print("forward recovery selected 2/2, earlier bundles retained 4/4, fresh controls 2/2")
+
     def test_repair_and_replacement(self):
         self.pause()
         self.phase("switch")
@@ -422,6 +472,62 @@ class Discovery(unittest.TestCase):
         self.assertEqual(jobs[2]["error"], "unreadable-process")
         self.assertNotIn(PRIVATE, json.dumps(jobs))
         print("embedded, shared and foreign processes 3/3, supervisors excluded 2/2, private fields 0/3")
+
+    def test_linux_procfs(self):
+        names = ("codex", "codex-app-server", "codex-tui", "ordinary-helper",
+                 "codex-code-mode-host", "future-client", "claude-harness-codex-real")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            table = []
+            for pid, name in enumerate(names, 21):
+                process = root / "proc" / str(pid)
+                table.append(f"{pid} 1 {os.getuid()} S {name[:15]}")
+                (process / "fd").mkdir(parents=True)
+                (process / "exe").symlink_to(root / "bin" / name)
+                write(process / "stat", f"{pid} ({name[:15]}) S 1 " + "0 " * 17 + f"{pid * 100} 0")
+                flag = "app-server" if pid == 22 else "--no-daemon"
+                write(process / "cmdline", f"{name}\0{flag}\0{PRIVATE}\0")
+                write(process / "environ", f"HOME={root}\0CODEX_HOME={root}/codex\0EXTRA={PRIVATE}\0")
+                if pid in (21, 22, 23, 26):
+                    rollout = root / "codex/sessions/2026/12/23" / f"rollout-test-{uuid.uuid4()}.jsonl"
+                    write(rollout, PRIVATE)
+                    (process / "fd/5").symlink_to(rollout)
+            with mock.patch.object(self.host, "PROC", root / "proc"), \
+                    mock.patch.object(self.host.sys, "platform", "linux"), \
+                    mock.patch.object(self.host, "run", return_value="\n".join(table).encode()):
+                parents, jobs = self.host.processes()
+                found = {job["pid"]: job for job in jobs}
+                self.assertEqual(set(found), {21, 22, 23, 26, 27})
+                self.assertEqual(found[22]["binary"], "codex-app-server")
+                self.assertEqual(found[22]["start"], 2200)
+                self.assertEqual(found[22]["mode"], "shared")
+                self.assertEqual(found[26]["error"], "unrecognized-rollout-owner")
+                self.assertNotIn(PRIVATE, json.dumps(jobs))
+                rows = self.host.reconcile(parents, jobs, {}, [])
+                self.assertEqual(len(rows), 5)
+                self.assertTrue(all(row["error"] for row in rows))
+                (root / "proc/22/exe").unlink()
+                _, jobs = self.host.processes()
+                self.assertEqual(next(job for job in jobs if job["pid"] == 22)["error"], "unreadable-process")
+        print("Linux procfs truncated binaries 2/2, unrelated/helper excluded 2/2, "
+              "renamed owner and unreadable executable held 2/2")
+        if sys.platform == "linux":
+            with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
+                children = []
+                for name in names[:4]:
+                    binary = shutil.copy2(shutil.which("sleep"), Path(tmp) / name)
+                    child = subprocess.Popen([binary, "30"], env=dict(HOME=tmp, FORMATION_TEST_FIXTURE="1",
+                                             FORMATION_HOME=tmp + "/formation", CODEX_HOME=tmp + "/codex"))
+                    cleanup.callback(child.wait)
+                    cleanup.callback(child.terminate)
+                    children.append(str(child.pid))
+                # Restrict discovery to our own children, including on slim images without ps.
+                table = b"".join(f"{pid} {os.getpid()} {os.getuid()} S ".encode()
+                                 + Path(f"/proc/{pid}/comm").read_bytes() for pid in children)
+                with mock.patch.object(self.host, "run", return_value=table):
+                    _, jobs = self.host.processes()
+                self.assertEqual({job["binary"] for job in jobs}, set(names[:3]))
+            print("native Linux process discovery 3/3, unrelated 15-byte name excluded 1/1")
 
     def test_private_tmux(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:

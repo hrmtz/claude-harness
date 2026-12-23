@@ -69,9 +69,12 @@ def sources(repo):
 def selected(repo, pending=(), verify=False):
     registered = sources(repo)
     result = {}
+    native = Path(cache.native_binary())
+    require(native.is_absolute() and native.resolve() != repo / "plugins/harness-core/bin/codex-cache-safe",
+            "native-binary-required")
     # #601 lets the native selector choose between empty version directories
     # in a disposable home. No launcher, plugin install or shared cache writes.
-    for market, name, source, version in cache.inventory(cache.native_binary(), "read", pending):
+    for market, name, source, version in cache.inventory(str(native), "read", pending):
         if verify:
             cache.verify(market, name, source, version)
         if market == "claude-harness":
@@ -97,8 +100,6 @@ def links(repo):
     for name in ("harness-hook", "codex-cache-safe"):
         path = cache.HOME / ".local/bin" / name
         require(path.resolve() == core / name and os.access(path, os.X_OK), "dispatcher-mismatch")
-    native = Path(cache.native_binary())
-    require(native.is_absolute() and native.resolve() != core / "codex-cache-safe", "native-binary-required")
 
 
 def backup(repo, head):

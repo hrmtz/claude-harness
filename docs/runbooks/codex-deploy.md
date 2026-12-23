@@ -50,10 +50,13 @@ Arrange a pull window with every parent. In a fresh Bash shell set
 objects. Verify the commit from the release record independently.
 
 ```bash
+set -euo pipefail
 umask 077
 unset CODEX_REAL_BIN
 REPO="$(python3 -IB -c 'from pathlib import Path; print((Path.home()/".local/bin/harness-hook").resolve(strict=True).parents[3])')"
 test -x "$REPO/plugins/harness-core/bin/codex-cache-safe"
+test "$(readlink -f "$(command -v codex)")" = "$REPO/plugins/harness-core/bin/codex-cache-safe"
+test "$(readlink -f "$(command -v formation)")" = "$REPO/plugins/harness-formation/bin/formation"
 git -C "$REPO" fetch --no-tags origin dev
 RELEASE="$(git --no-replace-objects -C "$REPO" rev-parse --verify "${REVIEWED_COMMIT:?full ID required}^{commit}")"
 test "$RELEASE" = "$REVIEWED_COMMIT"
@@ -91,9 +94,10 @@ even when asked to check only.
 
 ```bash
 "${DEPLOY[@]}" inventory
+set +e
 ```
 
-Expect `inventory covered=N/N unknown=0`, one binding per open thread and
+Expect `inventory covered=N/N unknown=0`, `homes=H/H`, one binding per open thread and
 a generation map per home. IDs and path hashes identify the fleet, server,
 pane, worker, parent, process start, thread and Codex home. Native selection
 runs against disposable empty version directories. It identifies the
@@ -122,7 +126,9 @@ request ID before retrying. No keystrokes are sent. Repeat the same phase.
 "${DEPLOY[@]}" announce
 ```
 
-Require `baseline passed=N/N failed=0 unknown=0` before `announce`.
+The setup uses errexit through inventory. After that, run each command
+separately and inspect its status. Require a full pass with
+`baseline passed=N/N failed=0 unknown=0` before `announce`.
 The announcement asks every parent to stop tasks and background work and
 hold new launches. Exit 3 means decisions are outstanding. Have all parents
 pull, verify the hold and resolve the new ASKs. Keep ordinary work stopped
@@ -190,17 +196,38 @@ For a declined ASK or failed pair, first have the parent inspect any
 uncertain queue delivery. Use the same phase with `--retry` to request
 fresh agreement, then repeat it without `--retry`. Never replay blindly.
 
-Before reopening, perform a controlled cold start with the new startup gate,
-review as needed, then a second cold start. Require no review prompt on the
-second start and passing controls on both. Use only a no-work briefing.
-Reconcile any arrivals or departures again with `repair` and `report`.
-Only fm-orch can release the hold after all checks succeed.
+### Check new starts before reopening
+
+Designate one spawning parent for each home. Run these commands in that
+parent's own tmux session after the host owner authorizes the two test
+starts. Use a fresh ID for each attempt. Keep real assignments closed.
+
+```bash
+CHECK_ID="guard-$(date -u +%Y%m%dT%H%M%SZ)"
+BRIEF="$(mktemp -d)/check.md"
+printf '%s\n' '## Mission' 'Gate rehearsal only. Stay paused. Do no project work.' > "$BRIEF"
+formation spawn --cli codex "$BRIEF" "$CHECK_ID-a"
+```
+
+Expect `DENY=pass ALLOW=pass` before briefing delivery. If the first
+worker is held for review, approve the expected changes there and run
+`formation gate "$CHECK_ID-a"` as its spawning parent. Stop on an uncertain
+delivery. Only proceed after a verified first start.
+
+```bash
+formation spawn --cli codex "$BRIEF" "$CHECK_ID-b"
+```
+
+Require a passing pair and **zero review prompts** on this second start.
+Have the parent finish these two checks, record their dispositions and
+retire just the two rehearsal workers. Reconcile again with `repair` and
+`report`. Only fm-orch can release the hold after all checks succeed.
 
 ## Rollback and recovery
 
 Before the move, abort by leaving checkout and cache untouched. After a
 move, **a checkout rollback alone leaves the new cache selectable**. The
-backup tar is evidence of the previous source, not a restoration command.
+backup tar preserves the previous source for comparison.
 Do not reset, overwrite, delete or re-tag a generation.
 
 1. Keep all fleets paused. Record the last verified commit, dispatcher

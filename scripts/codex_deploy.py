@@ -2,7 +2,7 @@
 """Manual, restartable Codex deployment. See docs/runbooks/codex-deploy.md."""
 
 import argparse
-from contextlib import redirect_stderr
+from contextlib import ExitStack, redirect_stderr
 import fcntl
 import io
 import json
@@ -71,13 +71,29 @@ def status(state, rows):
     return (baseline == len(before) and passed == len(rows) and state.get("repaired") == rows)
 
 
-def perform(args, state, save, scan, homes):
+def hold_readers(locks, rows, switching):
+    # The queue targets existing threads directly, since the legacy launcher
+    # can publish. Exclude a low-level #601 publish and a concurrent reparent.
+    def shared(path, flags):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | flags, 0o600)
+        locks.callback(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+
+    if not switching:
+        shared(cache.DEPLOY, os.O_CREAT)
+    for fleet in sorted({row["fleet"] for row in rows if "fleet" in row}):
+        shared(Path(fleet) / "formation", os.O_DIRECTORY)
+
+
+def perform(args, state, save, scan, homes, locks):
     phase, repo, commit = args.phase, args.repo, args.commit
     rows = scan()
     if phase == "report":
         complete = status(state, rows)
         require(complete, "unverified-rows")
     require(not any(row["error"] for row in rows), "inventory-gap")
+    hold_readers(locks, state.get("before", []) + rows, phase == "switch")
+    require(scan() == rows, "roster-changed")
     homes = sorted(set(homes) | {row["home"] for row in rows})
     if not state:
         head, branch = release.checkout(repo, commit)
@@ -190,7 +206,7 @@ def execute(args):
                         row["error"] = "unknown-generation"
         host.display(rows, generations)
         for home, versions in sorted(generations.items()):
-            print(f"home={host.fingerprint(home)} generation={json.dumps(versions, sort_keys=True)}")
+            print(f"home={host.fingerprint(home)} selectable_generation={json.dumps(versions, sort_keys=True)}")
         print(f"homes={len(generations)}/{len(homes)}")
         require(len(generations) == len(homes), "generation-gap")
         require(not any(row["error"] for row in rows), "inventory-gap")
@@ -215,7 +231,8 @@ def execute(args):
                 os.fsync(output.fileno())
             os.replace(output.name, path)
 
-        perform(args, state, save, scan, homes)
+        with ExitStack() as locks:
+            perform(args, state, save, scan, homes, locks)
     finally:
         os.close(fd)
 

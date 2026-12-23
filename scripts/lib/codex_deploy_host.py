@@ -16,6 +16,7 @@ ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 ROLLOUT = re.compile(r"rollout-.*-(" + UUID + r")\.jsonl")
 CODEX = re.compile(r"claude-harness-codex-real|codex(?:-real|-tui|-app-server|-(?:aarch64|x86_64)-[\w-]+)?")
+PROC = Path("/proc")
 PANE_FIELDS = ("pid", "pane_id", "pane_pid", "pane_dead", "@formation_identity_locked",
                "@formation_cli", "@formation_parent_id", "@formation_parent_pane", "@formation_gate")
 
@@ -31,7 +32,7 @@ def run(*args, **kwargs):
 def start(pid):
     if sys.platform == "darwin":
         return darwin_process.process_start(pid)
-    return int(Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+    return int((PROC / str(pid) / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
 
 
 def process_details(pid):
@@ -43,7 +44,7 @@ def process_details(pid):
             raise ValueError
         args, environ = parts[:-1], parts[-1]
     else:
-        root = Path(f"/proc/{pid}")
+        root = PROC / str(pid)
         args = (root / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
         environ = (root / "environ").read_bytes()
     keys = (b"HOME", b"CODEX_HOME", b"FORMATION_HOME", b"TMUX")
@@ -70,45 +71,57 @@ def rollout_fds(pids):
     found = defaultdict(set)
     if sys.platform == "darwin" and pids:
         # lsof reports only paths. Keep just the open session files, never their data.
-        listing = run("lsof", "-nP", "-p", ",".join(map(str, pids)), "-Fpn")
+        listing = run("lsof", "-nP", "-u", str(os.getuid()), "-Fpn")
         for field in listing.splitlines():
             if field.startswith(b"p"):
                 pid = int(field[1:])
-            elif field.startswith(b"n/") and b"/rollout-" in field:
+            elif field.startswith(b"n/") and b"/sessions/" in field and b"/rollout-" in field:
                 found[pid].add(os.fsdecode(field[1:]))
     else:
         for pid in pids:
-            for fd in Path(f"/proc/{pid}/fd").iterdir():
-                try:
-                    path = os.readlink(fd)
-                except FileNotFoundError:
-                    continue
-                if "/rollout-" in path:
-                    found[pid].add(path)
+            try:
+                for fd in (PROC / str(pid) / "fd").iterdir():
+                    try:
+                        path = os.readlink(fd)
+                    except FileNotFoundError:
+                        continue
+                    if "/sessions/" in path and "/rollout-" in path:
+                        found[pid].add(path)
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                # An unreadable identified Codex process still gets an unknown row.
+                continue
     return found
 
 
 def processes():
     table = run("/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,stat=,comm=")
-    parents, jobs = {}, {}
+    parents, jobs, owned = {}, {}, []
     for line in table.splitlines():
         pid, parent, uid, state, comm = line.split(None, 4)
         pid = int(pid)
         parents[pid] = int(parent)
         name = os.path.basename(os.fsdecode(comm).strip())
-        # Linux comm is limited to 15 bytes even for ps -ww.
-        if sys.platform == "linux" and name in ("claude-harness-", "codex-aarch64-u",
-                                                 "codex-x86_64-un"):
+        if state.startswith(b"Z"):
+            continue
+        ours = int(uid) == os.getuid()
+        if ours:
+            owned.append(pid)
+        # Linux comm is limited to 15 bytes even for ps -ww. Resolve every
+        # truncated Codex candidate, including codex-app-serve on WSL.
+        if (sys.platform == "linux" and len(os.fsencode(name)) == 15 and
+                name.startswith(("codex", "claude-harness"))):
             try:
-                name = Path(os.readlink(f"/proc/{pid}/exe")).name.removesuffix(" (deleted)")
+                if not ours:
+                    raise PermissionError
+                name = Path(os.readlink(PROC / str(pid) / "exe")).name.removesuffix(" (deleted)")
             except OSError:
                 jobs[pid] = dict(pid=pid, error="unreadable-process")
                 continue
-        if state.startswith(b"Z") or not CODEX.fullmatch(name):
+        if not CODEX.fullmatch(name):
             continue
         job = dict(pid=pid, binary=name, error="unreadable-process")
         jobs[pid] = job
-        if int(uid) != os.getuid():
+        if not ours:
             continue
         try:
             launched = start(pid)
@@ -121,9 +134,13 @@ def processes():
             job.update(details, start=launched, error="")
         except (OSError, ValueError, KeyError, IndexError):
             continue
-    opened = rollout_fds([pid for pid, job in jobs.items() if not job["error"]])
+    # Also cover renamed binaries and helpers holding an actual rollout.
+    opened = rollout_fds(owned)
+    for pid, paths in opened.items():
+        if pid not in jobs and any(ROLLOUT.fullmatch(Path(p).name) for p in paths):
+            jobs[pid] = dict(pid=pid, error="unrecognized-rollout-owner")
     for pid, job in jobs.items():
-        job["files"] = sorted(opened[pid])
+        job["files"] = sorted(opened.get(pid, ()))
         if not job["error"] and start(pid) != job["start"]:
             job["error"] = "process-changed"
     return parents, list(jobs.values())
@@ -250,7 +267,7 @@ def display(rows, generations):
         for key in ("home", "fleet"):
             if key in row:
                 fields[key] = fingerprint(row[key])
-        fields["generation"] = generations.get(row.get("home"), {})
+        fields["selectable_generation"] = generations.get(row.get("home"), {})
         fields["status"] = row["error"] or "listed"
         print(json.dumps(fields, sort_keys=True))
     unknown = sum(bool(row["error"]) for row in rows)
