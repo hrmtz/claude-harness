@@ -68,17 +68,22 @@ def prove_pane(pid):
     raise ValueError("cannot prove the caller's pane on this tmux server")
 
 
-def relay_alive(pid, worker):
+def process_args(pid):
     # KERN_PROCARGS2 preserves argument boundaries even in paths with spaces.
     mib = (ctypes.c_int * 3)(1, 49, pid)
     data = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
     size = ctypes.c_size_t(len(data))
     if libc.sysctl(mib, 3, data, ctypes.byref(size), None, 0):
+        return 0, b""
+    # argc, executable path, padding, then argv and environment. Never log the buffer.
+    return ctypes.c_int.from_buffer(data).value, data[4:size.value].partition(b"\0")[2].lstrip(b"\0")
+
+
+def relay_alive(pid, worker):
+    argc, data = process_args(pid)
+    if argc != 4:
         return False
-    if ctypes.c_int.from_buffer(data).value != 4:
-        return False
-    # argc, executable path, padding, then argv. Never log the buffer.
-    args = data.raw[4:size.value].partition(b"\0")[2].lstrip(b"\0").split(b"\0", 4)
+    args = data.split(b"\0", 4)
     return (len(args) == 5 and os.path.basename(args[0]) == b"bash"
             and os.path.basename(args[1]) == b"mailbox_relay.sh"
             and args[2] == os.fsencode(worker) and re.fullmatch(rb"%[0-9]+", args[3]) is not None)
