@@ -360,6 +360,35 @@ def test_comments_cannot_quote_following_commands(monkeypatch, tmp_path):
         print(f"{tool} comments {len(outward)}/{len(outward)}, benign {len(benign)}/{len(benign)}")
 
 
+def test_heredoc_quotes_do_not_hide_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    prompts = [
+        "cat <<E\nit's\nE\ngit push\n# won't",
+        "cat <<E\nit's $(git push) ok'\nE",
+        "cat <<E\n# it's $(git push) ok'\nE",
+        "cat <<E\nit's\nE\ngit push\necho it's",  # Malformed final line.
+        "cat <<-'E'\n\tit's\n\tE\ngit push\n# won't",
+        "cat <<E\nit's `git push` ok'\nE",
+        "cat <<E\nmissing terminator",
+    ]
+    benign = [
+        "cat <<'E'\nit's $(git push) ok'\nE",
+        "cat <<-E\n\tit's $(git status) ok'\n\tE",
+        "cat <<E\nnormal\nE\ngit status",
+        "echo '<<E'\ngit status",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", prompts[-1])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(prompts):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in benign:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+        print(f"{tool} heredocs {len(prompts)}/{len(prompts)}, benign {len(benign)}/{len(benign)}")
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.

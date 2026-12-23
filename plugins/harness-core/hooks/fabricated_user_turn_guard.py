@@ -564,6 +564,17 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
     # Keep the raw reading, then prevent quotes in comments from swallowing later lines.
     if not strip_comments and "#" in command and "\n" in command:
         yield from _nested_commands(command, strip_comments=True)
+    if not strip_comments and "<<" in command and "\n" in command:
+        # A here-document has its own expansion rules and cannot quote later lines.
+        try:
+            from guard_heredocs import without_heredoc_data
+
+            shell, data, programs = without_heredoc_data(command)
+        except (ImportError, ValueError) as exc:
+            raise GuardError("ambiguous here-document") from exc
+        if data:
+            yield shell
+            yield from programs
 
 
 def _matching_paren(command: str, start: int, *, strip_comments: bool) -> int:
