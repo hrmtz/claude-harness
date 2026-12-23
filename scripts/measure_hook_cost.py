@@ -165,33 +165,67 @@ def group_alive(pgid: int) -> bool:
     return not zombies_only(pgid)
 
 
+def proc_stat(path: str):
+    """(state, pgrp) from a Linux /proc stat file, None if the task is gone,
+    False if it cannot be read. Bytes: the command name may be any bytes."""
+    try:
+        fields = Path(path).read_bytes().rsplit(b")", 1)[1].split()
+        return fields[0], int(fields[2])
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    except (OSError, IndexError, ValueError):
+        return False
+
+
 def zombies_only(pgid: int) -> bool:
-    """Linux: True when no member of the group is more than a zombie. Without a
-    PID 1 that reaps orphans, exited members stay as zombies and signal 0 still
-    finds the group. Elsewhere (no /proc) False: the group counts as alive."""
+    """Linux: True when no task (thread) of any member of the group is more
+    than a zombie. Without a PID 1 that reaps orphans, exited members stay as
+    zombies and signal 0 still finds the group; a member whose main thread
+    exited shows Z while its other threads run. A member that cannot be read
+    counts as alive. Elsewhere (no /proc) False: the group counts as alive."""
     if not os.path.isdir("/proc/self"):
         return False
     for name in os.listdir("/proc"):
         if not name.isdigit():
             continue
-        try:
-            fields = Path("/proc", name, "stat").read_text().rsplit(")", 1)[1].split()
-        except (OSError, IndexError):
-            continue  # exited while scanned
-        if int(fields[2]) == pgid and fields[0] != "Z":
+        stat = proc_stat(f"/proc/{name}/stat")
+        if stat is False:
             return False
+        if stat is None or stat[1] != pgid:
+            continue
+        try:
+            tasks = os.listdir(f"/proc/{name}/task")
+        except FileNotFoundError:
+            continue  # exited while scanned
+        except OSError:
+            return False
+        for tid in tasks:
+            task = proc_stat(f"/proc/{name}/task/{tid}/stat")
+            if task is False or (task is not None and task[0] != b"Z"):
+                return False
     return True
 
 
-def remove_root(root: Path) -> str | None:
+def remove_root(root: Path, completed: bool) -> str | None:
     """Remove the run's temporary root. None on success, else why not: a
     process group this run started still has a member, a removed trial
-    HOME came back while trials ran, or the directory is still there.
+    HOME came back, or the directory is still there. After a completed run
+    every trial removed its HOME, so the root must be empty: anything in it
+    fails the run before it is deleted. After an interrupted run the HOME
+    of the trial in progress is removed with it.
     shortcut: a descendant that left its group outside a PID namespace and
     writes only after this check is not seen; run on Linux with a namespace
     when that matters."""
     with LIVE_LOCK:
         running = [g for g in GROUPS if group_alive(g)]
+    if completed:
+        try:
+            root.rmdir()  # only if empty: nothing written after the checks is deleted unseen
+        except FileNotFoundError:
+            pass
+        except OSError:
+            if RECREATED[-1:] != [len(TRIALS_DONE)]:  # came back after the last trial's check
+                RECREATED.append(len(TRIALS_DONE))
     shutil.rmtree(root, ignore_errors=True)
     if running:
         return f"{len(running)} hook process group(s) it started still run"
@@ -642,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
               "pid_namespace": bool(args.pid_namespace), "tool": TOOL, "command": args.command,
               "order": []}
     specs = {"a": args.a, **({"b": args.b} if args.b else {})}
+    completed = False
     try:
         for name, spec in specs.items():
             result[name] = {"spec": spec, "shim": run_trial(spec, args, root, shim=True), "trials": [],
@@ -654,9 +689,10 @@ def main(argv: list[str] | None = None) -> int:
             result["order"].append("".join(order))
             for name in order:
                 result[name]["trials"].append(run_trial(specs[name], args, root, shim=False))
+        completed = True
     finally:
         stop_all()  # nothing this runner started may write into root while it is removed
-        why = remove_root(root)
+        why = remove_root(root, completed)
         if why:
             print(f"measure_hook_cost: {root} not removed: {why}; nothing was killed. "
                   "Stop it and remove the directory.", file=sys.stderr)

@@ -204,6 +204,16 @@ def no_git_env(**extra: str) -> dict:
     return env
 
 
+def alive(pid: int) -> bool:
+    """Running, not merely a zombie: without a reaping PID 1 an exited orphan stays one."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    stat = mhc.proc_stat(f"/proc/{pid}/stat")
+    return not (stat and stat[0] == b"Z")
+
+
 def pid_ns() -> str:
     path = "/proc/self/ns/pid"
     return str(os.stat(path).st_ino) if os.path.exists(path) else "-"
@@ -322,10 +332,10 @@ class WrapperTest(unittest.TestCase):
             {"type": "command", "command": settings_command(name), "timeout": 120}]}]}}
         (self.home / ".claude/settings.json").write_text(json.dumps(cfg))
 
-    def start(self, sha: str) -> subprocess.Popen:
+    def start(self, sha: str, env: dict | None = None) -> subprocess.Popen:
         line = self.section5()[-1].replace("<DIR>", str(self.tree)).replace("<SHA>", sha)
         return subprocess.Popen(["bash", "-c", line], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, env=self.env, start_new_session=True)
+                                stderr=subprocess.STDOUT, text=True, env=env or self.env, start_new_session=True)
 
     def run_wrapper(self, sha: str) -> tuple[int, str]:
         proc = self.start(sha)
@@ -433,34 +443,37 @@ class WrapperTest(unittest.TestCase):
             self.assertEqual(self.leftovers(), [], out)
         else:
             hook, child = own
-            with self.assertRaises(ProcessLookupError, msg="the hook it started survived"):
-                os.kill(hook, 0)
+            self.assertFalse(alive(hook), "the hook it started survived")
             # left its hook's process group outside a namespace: never signalled. Whether
             # the run sees it depends on timing (the documented limit); it is not killed.
-            os.kill(child, 0)
+            self.assertTrue(alive(child))
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
         self.check_untouched()
 
     def test_a_second_term_during_cleanup_leaves_nothing(self) -> None:
         self.hooks("hang.sh")
-        for gap in (0.0, 0.01, 0.03, 0.1):
-            proc = self.start(self.sha)
-            deadline = time.time() + 60
-            while time.time() < deadline and not self.spawned():
-                time.sleep(0.05)
-            self.assertTrue(self.spawned(), "the hook did not start")
-            os.killpg(proc.pid, signal.SIGTERM)
-            time.sleep(gap)
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except (ProcessLookupError, PermissionError):  # already gone (macOS: EPERM for a zombie)
-                pass
-            out = proc.communicate(timeout=60)[0]
-            self.assertNotEqual(proc.returncode, 0, out)
-            self.assertEqual(self.leftovers(), [], f"gap {gap}: {out}")
-            self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [], f"gap {gap}: {out}")
-            kill_recorded(self.pids)
-            self.pids.unlink()
+        # an rm that reports its start and holds until the second TERM has been sent
+        shims, started, go = self.tmp / "rmshim", self.tmp / "rm_started", self.tmp / "rm_go"
+        shims.mkdir()
+        (shims / "rm").write_text(f"#!/bin/sh\ntouch '{started}'\n"
+                                  f"while [ ! -e '{go}' ]; do sleep 0.01; done\nexec /bin/rm \"$@\"\n")
+        (shims / "rm").chmod(0o755)
+        proc = self.start(self.sha, dict(self.env, PATH=f"{shims}{os.pathsep}{self.env['PATH']}"))
+        deadline = time.time() + 60
+        while time.time() < deadline and not self.spawned():
+            time.sleep(0.05)
+        self.assertTrue(self.spawned(), "the hook did not start")
+        os.killpg(proc.pid, signal.SIGTERM)
+        while time.time() < deadline and not started.exists():
+            time.sleep(0.01)
+        self.assertTrue(started.exists(), "cleanup did not start its rm")
+        os.kill(proc.pid, signal.SIGTERM)  # the wrapper only: the rm must not die of it
+        time.sleep(0.2)
+        go.touch()
+        out = proc.communicate(timeout=60)[0]
+        self.assertNotEqual(proc.returncode, 0, out)
+        self.assertEqual(self.leftovers(), [], out)
+        self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [], out)
         self.check_untouched()
 
 
@@ -479,6 +492,9 @@ class GitEnvironmentTest(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(sorted(str(p.relative_to(other)) for p in other.rglob("*")), before)
             self.assertFalse((Path(tmp) / "index").exists())
+
+
+THREAD = 'import ctypes, threading, time\ndef beat():\n    while True:\n        time.sleep(0.025)\nthreading.Thread(target=beat).start()\ntime.sleep(0.1)\nctypes.CDLL(None).pthread_exit(None)  # the main thread ends; the other one runs on\n'
 
 
 RECREATE = """import os, subprocess, sys, time
@@ -531,6 +547,52 @@ class MeasureTest(unittest.TestCase):
             self.assertTrue(pidfile.exists(), done.stderr)
             self.assertEqual(done.returncode, 4, f"interval {interval}: {done.stdout}{done.stderr}")
             self.assertIn("a removed trial HOME came back after trial(s) ", done.stderr)
+
+    def test_a_home_back_during_the_final_check_fails_the_run(self) -> None:
+        root = self.tmp / "root"
+        root.mkdir()
+
+        def come_back(_pgid):  # a trial HOME reappears while the groups are checked
+            (root / "trial.x").mkdir()
+            return False
+
+        with mock.patch.object(mhc, "GROUPS", [1]), mock.patch.object(mhc, "RECREATED", []), \
+                mock.patch.object(mhc, "TRIALS_DONE", ["a"] * 3), mock.patch.object(mhc, "group_alive", come_back):
+            why = mhc.remove_root(root, completed=True)
+        self.assertIn("a removed trial HOME came back after trial(s) 3", why or "")
+        self.assertFalse(root.exists())
+        # interrupted: the HOME of the trial in progress goes with the root, no finding
+        root.mkdir()
+        (root / "trial.y").mkdir()
+        with mock.patch.object(mhc, "GROUPS", []), mock.patch.object(mhc, "RECREATED", []):
+            self.assertIsNone(mhc.remove_root(root, completed=False))
+        self.assertFalse(root.exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc tasks are Linux only")
+    def test_a_member_whose_main_thread_exited_is_alive(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", THREAD], start_new_session=True)
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline and mhc.proc_stat(f"/proc/{proc.pid}/stat")[0] != b"Z":
+                time.sleep(0.01)
+            self.assertEqual(mhc.proc_stat(f"/proc/{proc.pid}/stat")[0], b"Z")
+            self.assertTrue(mhc.group_alive(proc.pid))  # its second thread still runs
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc is Linux only")
+    def test_a_command_name_that_is_not_utf8_does_not_break_the_check(self) -> None:
+        link = self.tmp / "review-worker-\u3042"  # the kernel keeps 15 bytes: a broken UTF-8 tail
+        link.symlink_to(shutil.which("sleep"))
+        proc = subprocess.Popen([str(link), "30"], start_new_session=True)
+        try:
+            time.sleep(0.2)
+            self.assertTrue(mhc.group_alive(proc.pid))
+            self.assertTrue(mhc.zombies_only(-1))  # a scan over every process, this one included
+        finally:
+            proc.kill()
+            proc.wait()
 
     def test_pairs_must_be_positive(self) -> None:
         for pairs in ("0", "-1"):

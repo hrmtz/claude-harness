@@ -81,11 +81,13 @@ def kill_recorded(pidfile: Path) -> None:
 
 
 def alive(pid: int) -> bool:
+    """Running, not merely a zombie: without a reaping PID 1 an exited orphan stays one."""
     try:
         os.kill(pid, 0)
-        return True
     except ProcessLookupError:
         return False
+    stat = mhc.proc_stat(f"/proc/{pid}/stat")
+    return not (stat and stat[0] == b"Z")
 
 
 class MeasureHookCostTest(unittest.TestCase):
