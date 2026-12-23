@@ -73,12 +73,15 @@ def ask_runs_tool(payload: object) -> str | None:
     """The host that runs the tool on "ask" (#693), or None where "ask" prompts.
 
     Measured: Codex 0.179.0 (exec and TUI), Kimi 2.10.2 and agy 1.6.2. Claude Code
-    prompts; Grok refuses the call. Kimi is known only by its stamped chassis."""
+    prompts; Grok refuses the call. Kimi is known by its stamped chassis, else by the
+    client_type its PreToolUse payload carries (Kimi 2.10.2)."""
     if is_codex(payload):
         return "Codex"
     if is_agy(payload):
         return "Antigravity"
-    if os.environ.get("HARNESS_CHASSIS") == "kimi":
+    chassis = os.environ.get("HARNESS_CHASSIS", "")
+    if chassis == "kimi" or (not chassis and isinstance(payload, dict)
+                             and payload.get("client_type") == "kimi_code_cli"):
         return "Kimi"
     return None
 

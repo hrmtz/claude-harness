@@ -152,6 +152,8 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
         ({}, "claude", "ask", None),  # Claude Code
         ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/plugin"}, "claude", "ask", None),
         ({"HARNESS_CHASSIS": "kimi"}, "claude", "deny", "Kimi"),
+        ({}, "kimi", "deny", "Kimi"),  # unstamped Kimi hook: client_type in the payload
+        ({"HARNESS_CHASSIS": "claude"}, "kimi", "ask", None),  # the stamp decides first
         ({"HARNESS_CHASSIS": "grok"}, "claude", "ask", None),  # Grok refuses an ask by itself
         ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "agy", "deny", "Antigravity"),
         # A Codex session that inherited agy's variable from the shell that started it.
@@ -170,6 +172,8 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
                                  "args": {"CommandLine": "true"}}}
         elif shape == "codex":
             data["turn_id"] = "turn"  # Codex's payload, measured on 0.179.0
+        elif shape == "kimi":
+            data.update(client_type="kimi_code_cli", tool_call_id="call")  # Kimi 2.10.2
         result = run_hook(data, tmp_path, host=host)
         assert result.returncode == 0 and not result.stderr, host
         output = json.loads(result.stdout)

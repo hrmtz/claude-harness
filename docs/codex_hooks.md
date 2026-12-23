@@ -190,11 +190,13 @@ protection on Codex. Python guards answer through `hook_compat.permission`,
 which turns `ask` into `deny` on Codex (`HARNESS_CHASSIS=codex`, or the
 `PLUGIN_ROOT` that the Codex plugin host sets) and adds how to proceed: the
 parent agent or the owner runs the call. Kimi 2.10.2 and agy 1.6.2 also run the
-tool on `ask`, so they get the same `deny`. Kimi is recognized only by the
-`HARNESS_CHASSIS=kimi` that `install-kimi-hooks.sh` stamps on each hook command;
-a Kimi hook installed without that stamp looks like Claude Code, still answers
-`ask`, and gives no protection. Claude Code keeps `ask`; Grok refuses an `ask`
-by itself and keeps it.
+tool on `ask`, so they get the same `deny`. Kimi is recognized by the
+`HARNESS_CHASSIS=kimi` that `install-kimi-hooks.sh` stamps on each hook command,
+else by `client_type: "kimi_code_cli"` in its PreToolUse payload (Kimi 2.10.2).
+Claude Code keeps `ask`; Grok refuses an `ask` by itself and keeps it. The
+standard Kimi and Grok hook sets (`plugins/cross_cli_hooks.json`) do not
+register the fabricated-user-turn guard, so there the conversion matters only
+for a guard that answers `ask` and is registered for them.
 A guard that prints its own `ask` JSON must do the same. Probes:
 `experiments/codex-ask-693/`.
 
