@@ -15,6 +15,9 @@ import time
 import uuid
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tmux_server
+
 USAGE = "formation reparent [--approve] OLD NEW WORKER... | --apply ID | --cancel ID"
 IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 PANE = re.compile(r"%[0-9]+")
@@ -89,7 +92,7 @@ def locked(path, directory=False):
 
 
 def tmux(*args):
-    result = subprocess.run(["tmux", *args], capture_output=True, close_fds=True,
+    result = subprocess.run(tmux_server.command(*args), capture_output=True, close_fds=True,
                             timeout=5, text=True)
     require(result.returncode == 0, "tmux command failed", 7)
     return result.stdout
@@ -473,6 +476,8 @@ def command(home, actor, pane, args):
 
     local = registry(read(directory / "registry.jsonl"))
     remote = registry(read(directory / "remote_registry.jsonl"), True)
+    routes = (local.get(name) or remote.get(name, {}) for name in (old, new, *names))
+    tmux_server.bind(routes, same_server=bool(pane))
     live = live_panes()
     interrupted = json.loads(read(pending))["id"] if pending.exists() else None
     if plan:

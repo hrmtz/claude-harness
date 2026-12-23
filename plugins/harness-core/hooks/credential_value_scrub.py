@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -139,6 +140,22 @@ def hook_output(raw, path):
     return None, ""
 
 
+def scrub_input(raw, path):
+    """Read Kimi's structured error for both scanners. Other adapters keep their input."""
+    failure = b"PostToolUseFailure" if isinstance(raw, bytes) else "PostToolUseFailure"
+    if raw and failure in raw:
+        event = json.loads(raw)
+        error = event.get("error")
+        if (event.get("hook_event_name") == "PostToolUseFailure"
+                and isinstance(error, dict) and isinstance(error.get("message"), str)
+                and ("tool_call_id" in event or "client_type" in event)
+                and not {"toolCall", "conversationId", "tool_use_id", "sessionId"} & event.keys()
+                and not os.getenv("ANTIGRAVITY_CONVERSATION_ID")):
+            return None, error["message"], (event.get("session_id"), event.get("tool_call_id"))
+    saved, text = hook_output(raw, path)
+    return saved, text, None
+
+
 def decode_result(row, call_id):
     if call_id.encode("utf-8", "replace") in row:
         try:
@@ -161,6 +178,71 @@ def find_result(path, call_id, offset=0):
             if parts:
                 return parts, offset
     return None, offset
+
+
+def scrub_kimi(path, ids, message, replacement):
+    """A failed call already has a wire row. Never run a transcript-wide filter for it."""
+    session, call = ids
+    path = Path(path)
+    root = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "sessions"
+    parts = path.relative_to(root).parts
+    if (len(parts) != 5 or parts[1:] != (session, "agents", "main", "wire.jsonl")
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", session)
+            or not isinstance(call, str) or not call or ".." in parts
+            or any(p.is_symlink() for p in path.parents[:5])):
+        raise ValueError("invalid Kimi session or call")
+    if not isinstance(replacement, str) or message == replacement:
+        raise ValueError("no Kimi redaction")
+
+    with regular_file(path) as stream:
+        info = os.fstat(stream.fileno())
+        if info.st_nlink != 1:
+            raise ValueError("expected a private Kimi wire file")
+        for line in stream:
+            if not decode_result(line, call):
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("type") != "context.append_loop_event":
+                continue
+            event = row.get("event")
+            if (row.get("agentId") != "main" or not isinstance(event, dict)
+                    or event.get("type") != "tool.result" or event.get("toolCallId") != call):
+                continue
+            result = event.get("result")
+            if (not isinstance(result, dict) or result.get("isError") is not True
+                    or not isinstance(result.get("output"), str)):
+                continue
+            if result["output"] not in (message, replacement):
+                break
+            original = line.removesuffix(b"\n")
+            offset = stream.tell() - len(line)
+            encoded = original
+            if result["output"] == message:
+                # Preserve unrelated JSON tokens, including timestamps and escapes.
+                text = original.decode()
+                start, = (m.end() for m in re.finditer(r'"output"\s*:\s*(?=")', text))
+                value, end = json.JSONDecoder().raw_decode(text, start)
+                if value != message:
+                    break
+                clean = json.dumps(replacement, ensure_ascii=False)
+                encoded = (text[:start] + clean + text[end:]).encode("utf-8", "backslashreplace")
+                result["output"] = replacement
+                if json.loads(encoded) != row:
+                    break
+
+            def replace(data, count):
+                return [encoded if data == original else data]
+
+            # Either scanner can finish first. Even on a no-op, verify the exact
+            # replacement on the original descriptor, not just a redaction marker.
+            only = (call, [info.st_dev, info.st_ino])
+            changed = rewrite(path, replace, replace, "skip", only=only)
+            actual = os.pread(stream.fileno(), len(original), offset)
+            if (changed > 1 or not os.path.samestat(info, os.lstat(path))
+                    or len(actual) != len(original) or actual.strip() != encoded.strip()):
+                break
+            return 1
+    raise ValueError("Kimi failure redaction not confirmed")
 
 
 def wait_for_result(path, call_id):
@@ -324,6 +406,93 @@ def filter_rows(data, program, count):
     return rows
 
 
+def notification_parts(row):
+    # A Read result or a discussion of the markup is not a delivered event.
+    if not isinstance(row, dict):
+        return
+    kind = row.get("type")
+    if kind == "queue-operation":
+        yield row.get("content")
+    elif kind == "attachment" and isinstance(row.get("attachment"), dict):
+        yield row["attachment"].get("prompt")
+    elif isinstance(row.get("message"), dict):
+        content = row["message"].get("content")
+        if kind == "user":
+            yield content
+        elif kind == "api-request-blob" and isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    yield part.get("text")
+
+
+def notification_texts(line):
+    """Yield the delivered task notifications in one transcript row (#539)."""
+    if b"task-notification" not in line:
+        return
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return
+    for text in notification_parts(row):
+        if not isinstance(text, str):
+            continue
+        start = text.find("<task-notification>")
+        if start < 0 or (start and not text.startswith("<system-reminder>")):
+            continue
+        if "<event>" in text[start:]:
+            yield text[start:].removesuffix("</system-reminder>").strip()
+
+
+def tail_marker(path):
+    """Where the rows not yet rechecked start, once a sweep has redacted a trigger.
+
+    A sweep finds copies through the notification rows. After those are redacted,
+    a row appended later (or left unchecked by an interrupted rewrite) can only be
+    found by scanning it, so every later sweep feeds the rows after this offset to
+    both detectors and then moves it to the end it checked (#593). The marker is
+    never removed; it holds an offset, never a value.
+    """
+    digest = hashlib.sha256(os.fsencode(os.fspath(path))).hexdigest()
+    return Path.home() / f".claude/state/credential_scrub/notifications/{digest}.tail"
+
+
+def write_mark(marker, offset, info):
+    # Offset, then the size and inode it was taken from, so a damaged marker shows.
+    temporary = marker.with_name(f"{marker.name}.{os.getpid()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    with os.fdopen(os.open(temporary, flags, 0o600), "w") as file:
+        file.write(f"{offset} {info.st_size} {info.st_ino}")
+        file.flush()
+        os.fsync(file.fileno())
+    os.replace(temporary, marker)
+
+
+def marked_offset(text, info):
+    """The offset in a tail marker, or None if the marker does not fit this transcript."""
+    parts = text.split()
+    if len(parts) != 3 or not all(part.isdigit() for part in parts):
+        return None
+    offset, size, inode = map(int, parts)
+    return offset if inode == info.st_ino and offset <= size <= info.st_size else None
+
+
+def mark_tail(path, offset, info):
+    # Never move the marker forward: only a sweep that read the rows may do that.
+    # An OSError keeps the triggers: the sweep reports a failure and retries later.
+    marker = tail_marker(path)
+    marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        with os.fdopen(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW), "r") as file:
+            previous = marked_offset(file.read(), info)
+        offset = min(offset, 0 if previous is None else previous)
+    except FileNotFoundError:
+        pass
+    except ValueError:
+        offset = 0  # unreadable: the next sweep rechecks every row
+    write_mark(marker, offset, info)
+    return marker
+
+
 def is_json(row):
     try:
         json.loads(row)
@@ -339,9 +508,13 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     so tail="skip" leaves a match in an incomplete last row to a later pass, and
     tail="wait" gives that row a moment to finish, then raises.
     """
-    if tail == "redact" and NOTIFICATION_SWEEP == os.fspath(path):
+    # A sweep finds copies through the notification row, so write that row last: an
+    # interrupted rewrite then leaves the trigger for the next sweep (#593).
+    last = {} if NOTIFICATION_SWEEP == os.fspath(path) else None
+    if tail == "redact" and last is not None:
         tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
+    marker = None
     with regular_file(path, write=True) as stream:
         fd = stream.fileno()
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -386,9 +559,24 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                     after = after.rjust(len(before))
                 else:
                     after = after.ljust(len(before))
+                if last is not None and any(notification_texts(before)):
+                    last[start] = before, after
+                    continue
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
                 changed += 1
+            if last and stream.tell() >= end and not unfinished and os.fstat(fd).st_size == end:
+                # Every row is scanned. A trigger is written only while no row is
+                # unscanned, so a lost marker still leaves one to the next sweep;
+                # rows appended meanwhile are scanned below before the rest.
+                marker = marker or mark_tail(path, end, os.fstat(fd))
+                for start in list(last):
+                    if os.fstat(fd).st_size != end:
+                        break
+                    before, after = last.pop(start)
+                    if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
+                        raise OSError("cannot safely update transcript row")
+                    changed += 1
             if stream.tell() >= end and (unfinished or os.fstat(fd).st_size > end):
                 # Revisit the unfinished row as well as new rows. Coalesce bursts
                 # within 1.275s of total backoff under the 10s hook timeout.
@@ -575,12 +763,22 @@ def supervise(shell, hook, transcript):
     payload = sys.stdin.buffer.read()
     start_rechecks(transcript, payload)
     os.environ.pop("LEAK_SAVED_OUTPUT", None)
-    saved, text = hook_output(payload, transcript)
+    saved, text, kimi = scrub_input(payload, transcript)
+    if not transcript:
+        return int(bool(kimi and text))
     if saved is not None:
         os.environ["LEAK_SAVED_OUTPUT"] = saved
+    args = [shell, hook, "--scan", transcript]
+    if kimi:
+        args.append("--kimi")
     if text:
         event = json.loads(payload)
-        event["tool_output"] = [event.get("tool_output"), text]
+        previous = event.get("tool_output")
+        if kimi and (previous is None or isinstance(previous, str)):
+            # Preserve both fields for the plain-string and multiline scans.
+            event["tool_output"] = previous + "\n" + text if previous else text
+        else:
+            event["tool_output"] = [previous, text]
         payload = json.dumps(event).encode()
     reader, writer = os.pipe()
     if os.fork():
@@ -589,7 +787,7 @@ def supervise(shell, hook, transcript):
             return 0 if status.read(1) else 124
     os.close(reader)
     os.setsid()
-    worker = subprocess.Popen([shell, hook, "--scan", transcript], start_new_session=True,
+    worker = subprocess.Popen(args, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         reply, errors = worker.communicate(payload, timeout=SCAN_TIMEOUT)
@@ -633,7 +831,7 @@ def main(argv):
         if not argv[1]:
             start_rechecks()
         return int(report_failures(argv[1]))
-    if argv[0] in ("--pending", "--now", "--result", "--deferred"):
+    if argv[0] in ("--pending", "--now", "--result", "--deferred", "--kimi"):
         mode, call_id, *argv = argv
     path, *rules = argv
     if mode == "--pending":
@@ -643,7 +841,15 @@ def main(argv):
         return PENDING
     confirmed, error = False, "no confirmed redactions"
     try:
-        if mode == "--now":
+        if mode == "--kimi":
+            _, text, ids = scrub_input(sys.stdin.buffer.read(), path)
+            if not ids or ids[1] != call_id:
+                raise ValueError("inconsistent Kimi call ID")
+            quoted = json.dumps(text, ensure_ascii=False).encode()
+            compact = "\n".join(rules[1::2])
+            clean = json.loads(filter_rows(quoted, compact, 1)[0])
+            confirmed = scrub_kimi(path, ids, text, clean)
+        elif mode == "--now":
             confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
             confirmed = redact_result(
@@ -658,7 +864,7 @@ def main(argv):
     if mode == "--deferred":
         finish_deferred(path, call_id, "value", confirmed)
         return 0
-    if not confirmed:
+    if not confirmed and mode != "--kimi":
         print(f"Transcript scrub failed ({error})", file=sys.stderr)
     return int(not confirmed)
 

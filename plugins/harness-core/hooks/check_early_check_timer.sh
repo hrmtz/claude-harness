@@ -37,8 +37,9 @@ content=$(parse_tool_content)
 [[ -n "$content" ]] || exit 0
 
 if [[ "$tool" == "apply_patch" ]]; then
-    file_path=$(printf '%s\n' "$content" |
-        awk '/^\*\*\* (Add|Update) File: / { sub(/^\*\*\* (Add|Update) File: /, ""); print; exit }')
+    # awk reads the here-string itself: an early exit cannot SIGPIPE a producer (#664).
+    file_path=$(awk '/^\*\*\* (Add|Update) File: / { sub(/^\*\*\* (Add|Update) File: /, ""); print; exit }' \
+        <<<"$content")
     content=$(printf '%s\n' "$content" |
         sed -n 's/^+\([^+].*\)$/\1/p')
 fi
@@ -49,12 +50,12 @@ fi
 if [[ "$file_path" == *.sh || "$file_path" == *.bash ]]; then
     # Strip comment lines before pattern matching.
     # This prevents `# uses safety-rails-beat` from satisfying the heartbeat check.
-    clean=$(echo "$content" | grep -v '^[[:space:]]*#')
+    clean=$(grep -v '^[[:space:]]*#' <<<"$content")
 
     # Detect polling loop patterns
-    if echo "$clean" | grep -qE 'while[[:space:]]+.+[[:space:]]do|until[[:space:]]+.+[[:space:]]do|watch[[:space:]]+-n[[:space:]]+[0-9]'; then
+    if grep -qE 'while[[:space:]]+.+[[:space:]]do|until[[:space:]]+.+[[:space:]]do|watch[[:space:]]+-n[[:space:]]+[0-9]' <<<"$clean"; then
         # Check for heartbeat (on non-comment lines only)
-        if ! echo "$clean" | grep -qE 'safety-rails-beat|discord_notify|discord-bot|_early_check_timer'; then
+        if ! grep -qE 'safety-rails-beat|discord_notify|discord-bot|_early_check_timer' <<<"$clean"; then
             if is_agy_hook; then emit_context PreToolUse "Add a heartbeat to the polling loop."; exit 0; fi
             echo "⚠️  polling loop in ${file_path:-<new file>} — add safety-rails-beat call inside the loop"
             echo "   Example: safety-rails-beat \"\$LABEL\" \"\$i\" \"\$TOTAL\" 2>/dev/null || true"
@@ -67,13 +68,13 @@ fi
 # Block B: Python polling loop detection
 # ============================================================
 if [[ "$file_path" == *.py ]]; then
-    clean=$(echo "$content" | grep -v '^[[:space:]]*#')
+    clean=$(grep -v '^[[:space:]]*#' <<<"$content")
 
     # Detect: while True: combined with time.sleep(N)
-    if echo "$clean" | grep -qE 'while[[:space:]]+True[[:space:]]*:' && \
-       echo "$clean" | grep -qE 'time\.sleep\([0-9]'; then
+    if grep -qE 'while[[:space:]]+True[[:space:]]*:' <<<"$clean" && \
+       grep -qE 'time\.sleep\([0-9]' <<<"$clean"; then
         # Check for heartbeat
-        if ! echo "$clean" | grep -qE '_early_check_timer|safety-rails-beat'; then
+        if ! grep -qE '_early_check_timer|safety-rails-beat' <<<"$clean"; then
             if is_agy_hook; then emit_context PreToolUse "Add a heartbeat to the polling loop."; exit 0; fi
             echo "⚠️  Python polling loop in ${file_path:-<new file>} — add _early_check_timer or safety-rails-beat call inside the loop"
             echo "   Example: from _early_check_timer import start_early_check; start_early_check(label)"

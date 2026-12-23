@@ -6,6 +6,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 TMP="$(mktemp -d)"
 trap '[[ "${KEEP_MAIL_NUDGE_TMP:-0}" == "1" ]] || rm -rf "$TMP"' EXIT
 FAKE="$TMP/bin"
+export TMUX="$TMP/socket,4242,0"
 mkdir -p "$FAKE"
 
 cat >"$FAKE/tmux" <<'PY'
@@ -14,6 +15,8 @@ import json, os, sys
 from pathlib import Path
 cfg = json.loads(Path(os.environ["TMUX_FIXTURE"]).read_text())
 args = sys.argv[1:]
+assert args[:2] == ["-S", os.environ["TMUX"].rsplit(",", 2)[0]]
+args = args[2:]
 cmd = args[0]
 if cmd == "list-panes":
     p = cfg["pane"]
@@ -27,7 +30,9 @@ elif cmd == "show-options":
     else:
         print("")
 elif cmd == "display-message":
-    if "#{pane_mode}" in args:
+    if "#{pid}" in args:
+        print("4242")
+    elif "#{pane_mode}" in args:
         print("0")
     elif "#{pane_id}" in args:
         print(args[args.index("-t") + 1])

@@ -54,11 +54,11 @@ content=$(parse_tool_content)
 
 DOC_EXT='\.(md|markdown|rst|adoc|txt)$'
 if [ -n "$file_path" ]; then
-    echo "$file_path" | grep -qiE "$DOC_EXT" || exit 0
+    grep -qiE "$DOC_EXT" <<<"$file_path" || exit 0
 else
     # apply_patch with no explicit path: only proceed if the patch itself
     # targets a document file.
-    echo "$content" | grep -qiE '^\*\*\* (Add|Update) File: .*\.(md|markdown|rst|adoc|txt)[[:space:]]*$' || exit 0
+    grep -qiE '^\*\*\* (Add|Update) File: .*\.(md|markdown|rst|adoc|txt)[[:space:]]*$' <<<"$content" || exit 0
 fi
 
 # Patch payloads (apply_patch) need +/- line handling; Write/Edit content is
@@ -69,7 +69,7 @@ is_patch=0
 
 # Bash 3.2 parses the Markdown backticks inside a $(...) heredoc as shell syntax.
 find_negative_claims() {
-    CONTENT="$content" IS_PATCH="$is_patch" python3 - <<'PY' 2>/dev/null || true
+    CONTENT="$content" IS_PATCH="$is_patch" python3 -I - <<'PY' 2>/dev/null || true
 import os, re
 
 src = os.environ.get("CONTENT", "")
@@ -178,7 +178,8 @@ mkdir -p "$state_dir" 2>/dev/null || exit 0
 grep -qxF "$cool_key" "$state_file" 2>/dev/null && exit 0
 echo "$cool_key" >> "$state_file" 2>/dev/null || true
 
-matched=$(echo "$findings" | head -3 | sed 's/\t/ /g' | sed 's/^/  /')
+# sed -n 1,3p reads to the end, unlike head: no SIGPIPE under pipefail (#664).
+matched=$(echo "$findings" | sed -n 1,3p | sed 's/\t/ /g' | sed 's/^/  /')
 msg="📉 negative-claim advisory: この文書は母数なしで「不在」を主張している:
 ${matched}
 負の主張 (読み手ゼロ / never called / 参照なし / 到達しない) は、検索が取りこぼした件数を併記できないなら書くな。検索は取りこぼした分だけ常に「不在」を過大評価する。

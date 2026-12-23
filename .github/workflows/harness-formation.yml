@@ -94,6 +94,12 @@ on:
       - "plugins/harness-core/hooks/bash_command_guard.sh"
       - "plugins/harness-core/hooks/powershell_guard.sh"
       - "plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
+      - "plugins/harness-core/hooks/check_psycopg_placeholders.sh"
+      - "plugins/*/hooks/**.sh"
+      - "scripts/check_pipefail_grep_q.py"
+      - "scripts/tests/test_check_pipefail_grep_q.py"
+      - "plugins/harness-core/tests/test_pipefail_sigpipe_guards.py"
+      - "plugins/harness-core/tests/test_write_lint_fail_closed.py"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
@@ -248,6 +254,12 @@ on:
       - "plugins/harness-core/hooks/bash_command_guard.sh"
       - "plugins/harness-core/hooks/powershell_guard.sh"
       - "plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
+      - "plugins/harness-core/hooks/check_psycopg_placeholders.sh"
+      - "plugins/*/hooks/**.sh"
+      - "scripts/check_pipefail_grep_q.py"
+      - "scripts/tests/test_check_pipefail_grep_q.py"
+      - "plugins/harness-core/tests/test_pipefail_sigpipe_guards.py"
+      - "plugins/harness-core/tests/test_write_lint_fail_closed.py"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
@@ -449,6 +461,12 @@ jobs:
           python3 plugins/harness-core/tests/test_fabricated_user_turn_advisor.py
           python3 -m pytest -q plugins/harness-core/tests/test_fabricated_user_turn_guard.py
           python3 -m pytest -q plugins/harness-core/tests/test_monitor_shell_guard.py
+      - name: Reject a pipe into grep -q in hooks that use pipefail (#661)
+        run: |
+          python3 -m pytest -q scripts/tests/test_check_pipefail_grep_q.py
+          python3 scripts/check_pipefail_grep_q.py
+          python3 -m pytest -q plugins/harness-core/tests/test_pipefail_sigpipe_guards.py
+          python3 -m pytest -q plugins/harness-core/tests/test_write_lint_fail_closed.py
       - name: Test identity ownership core
         run: bash plugins/harness-core/tests/test_identity_owner.sh
       # The dispatch suite drives real tmux panes on purpose: #177 survived every
@@ -466,6 +484,10 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
+      - name: Refuse unbound pane writes on colliding private tmux servers
+        run: python3 -IB plugins/harness-formation/tests/test_tmux_context.py
+      - name: Backfill existing registrations on private tmux servers
+        run: python3 -IB plugins/harness-formation/tests/test_registry_backfill.py
       - name: Test interrupted local spawns and offline CLI placements (private tmux)
         run: |
           python3 plugins/harness-formation/tests/test_probe_spawn_claude_real.py

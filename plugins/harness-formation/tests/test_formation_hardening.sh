@@ -1,7 +1,7 @@
 #!/bin/bash
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # A live caller's socket or worker route would override the fixture's operator identity.
-export TMUX="/nonexistent/formation-test-stub-tmux,1,0"
+export TMUX="/nonexistent/formation-test-stub-tmux,4242,0"
 unset FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_SESSION_ID FORMATION_MAILBOX
 # Regression tests for the formation security-hardening layer (PR #43).
 # Covers the codex REVISE findings:
@@ -160,6 +160,8 @@ RELAY_FAKE_BIN="$TMPDIR_T/relay-fake-bin"
 mkdir -p "$RELAY_FAKE_BIN"
 printf '%s\n' \
   '#!/usr/bin/env bash' \
+  '[[ "$1" != -S ]] || shift 2' \
+  'if [[ "${!#}" == "#{pid}" ]]; then echo 4242; exit; fi' \
   'printf "%s\n" "$*" >>"$TMUX_TEST_LOG"' \
   '[[ "$*" != *"-p -t %42 "*formation_identity_locked* ]] || echo worker-a' \
   > "$RELAY_FAKE_BIN/tmux"
@@ -189,7 +191,7 @@ if grep -Fq 'mode=polling' "$TMPDIR_T/live-relay.log"; then
 else
   bad "relay fallback polling fixture did not enter polling mode"
 fi
-tmux() { printf '%s\n' "$*" >> "$TMUX_TEST_LOG"; }
+tmux() { [[ "$1" != -S ]] || shift 2; printf '%s\n' "$*" >> "$TMUX_TEST_LOG"; }
 
 read -r LIVE_FAILURE_STATE LIVE_FAILURE_REASON \
   < <(relay_start_failure_class "$RELAY_PID" "worker-a")
@@ -384,6 +386,7 @@ fi
 registry_add "worker-exclusive" "%45" "formation-worker-exclusive" \
   "$TMPDIR_T/brief.md" sid codex task goal 1
 tmux() {
+  [[ "$1" != -S ]] || shift 2
   printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
   case "${1:-}" in
     show-options)
@@ -459,6 +462,7 @@ TMUX_TEST_LOG="$TMPDIR_T/tmux-badge.log"
 TMUX_PENDING_SEQ=1
 TMUX_RACE_ON_CLEAR=0
 tmux() {
+  [[ "$1" != -S ]] || shift 2
   case "${1:-}" in
     list-panes) printf '%%777|%s\n' "$$" ;;
     show-options) printf '%s\n' "$TMUX_PENDING_SEQ" ;;

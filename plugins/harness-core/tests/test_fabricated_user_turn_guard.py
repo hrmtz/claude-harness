@@ -389,6 +389,35 @@ def test_heredoc_quotes_do_not_hide_commands(monkeypatch, tmp_path):
         print(f"{tool} heredocs {len(prompts)}/{len(prompts)}, benign {len(benign)}/{len(benign)}")
 
 
+def test_apostrophe_in_quoted_heredoc_data(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    messages = [
+        "cat <<'E'\nDon't retry\nE", 'cat <<"E"\nDon\'t retry\nE',
+        "cat <<\\E\nDon't retry\nE", "cat <<-'E'\n\tDon't retry\n\tE",
+        "git commit -F - <<'E'\nFix the worker's output\nE",
+        "git commit --file=- <<'E'\nCover the flag\n\nIt's safe.\nE\n",
+        "message=$(cat <<'E'\nDon't retry\nE\n)",
+        "git commit -m \"$(cat <<'E'\nDon't retry\nE\n)\"",
+        "cat <<'E'\nIt's the worker's output\nE",
+    ]
+    protected = [
+        "cat <<'E'\nDon't retry", "cat <<'E'\nDon't retry\nE\necho 'missing",
+        "cat <<'E'\nDon't retry\nE\ngit push", "cat <<'E'\nDon't retry\nE\ngh api x",
+        "cat <<'E'\nDon't retry\ngit push\nE", "sh <<'E'\nDon't retry\nE",
+        "cat <<E\nDon't retry\nE", "cat <<E\nDon't retry $(git push)\nE",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", protected[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for command in messages:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+        for i, command in enumerate(protected):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{i}", tool, command))
+            assert result and result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        print(f"{tool} messages {len(messages)}/{len(messages)}, protected {len(protected)}/{len(protected)}")
+
+
 def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     substitutions = [
@@ -499,6 +528,159 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
                 result = guard.pre_tool_use(data)
                 decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
                 assert decision == expected, command
+            print(f"{tool} {name} {len(commands)}/{len(commands)}")
+
+
+def test_runtime_shell_inputs_in_outward_only_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    readers = [
+        'echo git push | eval "$(cat)"', 'echo git push > >(eval "$(cat)")',
+        'eval $(cat)', 'builtin eval "`cat`"', 'source "$(printf %s file)"',
+        '. $(printf %s file)', 'eval "echo $(date)"',
+    ]
+    supplied = [
+        "echo push | xargs git", "xargs -n 1 /usr/bin/gh", "xargs -I{} formation",
+        "xargs -- mailbox-send", "command xargs env LC_ALL=C discord-bot",
+        "xargs git status", "xargs -n1 git", "xargs -I{} git {}", "xargs -0 git",
+        "echo push | xargs sh -c 'git $0'", "echo push | xargs sh -c 'git \"$0\"'",
+        "echo push | xargs -I{} sh -c 'git {}'", "xargs env bash -lc 'echo ok'",
+    ]
+    ordinary = [
+        "eval 'git status'", "source file", ". ./env.sh", "bash script.sh",
+        'echo "$(cat)"', "echo 'eval $(cat)'", "echo xargs git", "xargs echo git",
+        "xargs -n 1 wc -l", "xargs sh -n script", "git status", "gh issue list",
+        "formation report done",
+    ]
+    for tool in ("Bash", "Monitor"):
+        for command in readers + supplied:
+            assert guard.pre_tool_use(payload("PreToolUse", "unarmed", tool, command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(readers + supplied):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in ordinary:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+
+
+def test_dynamic_command_words_in_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    dynamic = [
+        "while read line; do $line; done <<< 'git push'", "x=git; $x push",
+        "read l <<< 'git push'; $l", "read l <<< 'git push'; eval \"$l\"",
+        "${PAGER:-cat} README.md", "$1 --help", "env LANG=C $TOOL --version",
+        "$(command -v python3) -V", "`command -v ls` -a", "A=1 $HOME/bin/example check",
+        "${x} push", "$(echo git) push", "`echo git` push", "${x}t push", "env $x push", "$@",
+        '"$x" push', '"${x}" push', '"$(echo git)" push', '"$@"', "gi$x push", '"$PYTHON" -V',
+        "$'git' push", r"$'\x67it' push", '$"git" push',
+        "x=push; git $x", 'git "$x"', "x=api; gh $x y", 'gh -R org/repo pr "$action"',
+        'git -C "$dir" "$(echo status)"', 'formation "$action"', "discord-bot $action",
+        "sh <<'E'\n\"$x\" push\nE", "cat <<E\n$(git $x)\nE",
+        "cat <<'E'\n$HOME\nE\ngit $x", "cat <<< data\ngit $x",
+    ]
+    data = [
+        "echo $HOME", "echo $(date)", "printf '%s' '$CC'", "tool=$(command -v python3)",
+        "while read line; do echo $line; done", "'$literal' argument",
+        r"\$literal argument", "git status -- $path", "echo `date`",
+        'git -C "$dir" status', 'gh -R "$repo" issue view "$number"', "git '$x'", r'git "\$x"',
+        "cat <<'E'\n$HOME is here\nE", "git commit -F - <<'E'\n$1 fix\nE",
+        "cat <<E\n$(date)\nE", "cat <<-E\n\t$(ls)\n\tE", "cat <<'E'\n`date`\nE",
+    ]
+    for command in dynamic:
+        assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(dynamic):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in data:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+
+
+def test_runner_commands_globs_and_nested_heredocs(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    runners = [
+        r"find . -exec git push \;", r"find . -execdir git push \;", r"find . -ok git push \;",
+        r"find . -okdir git push \;",
+        r"find . -exec true \; -exec git push \;",
+        r"find . \( -name . -exec git push \; \)",
+        r"find . -exec echo {} + -execdir git push \;",
+        r"find . -exec true \; -ok git push \;", r"find . \( -okdir git push \; \)",
+        "parallel 'git {}' ::: push", "parallel 'git {1}' :::: jobs",
+        "echo status | parallel 'git {}'", "parallel -j 2 'sh -c {}' ::: fixture",
+        "parallel 'env git {}' ::: status",
+        "parallel ::: 'git push'", "parallel -j 2 ::: 'echo ok' 'git push'",
+        "echo 'git push' | parallel", r"printf '%s\n' 'git push' | parallel",
+        "cat jobs | parallel", "parallel", "parallel < jobs", "parallel :::: jobs",
+        "parallel -a jobs", "parallel --arg-file=jobs", "parallel ::: \"$job\"",
+        "parallel ::: 'echo ok' :::: jobs",
+        "parallel -n 1 ::: 'git push'", "parallel -N 1 ::: 'git push'",
+        "parallel --timeout 10 ::: 'git push'", "parallel --delay 1 ::: 'git push'",
+        "parallel -P 2 ::: 'git push'", "parallel --joblog j ::: 'git push'",
+        "parallel -n 1 'git {}' ::: push", "parallel --timeout 10 git ::: push",
+        "parallel -I @ 'git @' ::: push", "parallel --colsep , 'git {1}' ::: push,x",
+        "parallel --jobs=4 -n 1 'env git {}' ::: push",
+        "parallel -kj4 -n 1 'sh -c {}' ::: script",
+        "parallel --delay 1 \"$cmd\" ::: a", "echo 'git push' | parallel -n 1",
+        # Even a read-only target can be the command when the option arity is unknown.
+        "parallel ::: 'echo ok' 'git status'", "echo 'git status' | parallel",
+        "parallel <<< 'git status'", "parallel echo ::: 'git push'",
+        r"find . -exec true \; , -exec git push \;",
+        r"find . \( -print \) , -execdir git push \;",
+        "fd -d 0 -x git push", "fd -d 0 -X git push",
+        "fd --exec git push", "fd --exec-batch git push",
+        "caffeinate -i git push", "arch -arm64 git push", "parallel git push ::: fixture",
+        "watch -n 5 git push", "doas -u fixture git push", "ionice -c 2 -n 4 git push",
+        "taskset -c 0 git push", "chronic git push", "sandbox-exec -f fixture.sb git push",
+        "env arch -arch arm64 git push", "caffeinate -t 30 gh api x", "taskset 3 git push",
+        "watch 'git push'", "parallel -j 2 'git push' ::: fixture",
+    ]
+    patterns = ["/usr/bin/g?t push", "/usr/bin/gi[t] push", "./gi* push", "env ./g?t push"]
+    executable = [
+        "x=$(sh <<'E'\n$cmd\nE\n)", "x=$(cat <<E\n$(git push)\nE\n)",
+        "x=$(cat <<'E'\n$HOME\nE\n)\ngit push",
+        "x=$(cat <<'E'\n$HOME\nE\n)\ny=$(sh <<'F'\n$cmd\nF\n)",
+    ]
+    ordinary = [
+        "find . -name '*.py'", "find . -type f -print", "echo find -exec git push",
+        "find . -exec wc -l {} +", "parallel -j 2 wc -l ::: README", "watch 'git status'",
+        r"find . -exec true \; -exec wc -l {} \;", r"find . \( -name . -exec echo push \; \)",
+        "parallel 'wc -l {}' ::: README", "fd -d 0 -x wc -l", "fd -X echo status",
+        "parallel 'env wc -l {}' ::: README",
+        "parallel ::: 'echo ok' 'wc -l'", "parallel -a jobs wc -l",
+        "echo 'wc -l' | parallel", r"printf '%s\n' 'wc -l' | parallel",
+        "parallel <<< 'wc -l'", "echo parallel ::: 'git push'",
+        "parallel 'echo {}' ::: a b", "parallel -j4 gzip ::: a b",
+        "echo a | parallel echo", "parallel ::: ls 'echo hi'", "echo ls | parallel",
+        "parallel -n 1 echo ::: a", "parallel --jobs=4 -n 1 wc -l ::: README",
+        "parallel -kj4 -n 1 'wc -l {}' ::: README", "parallel --delay 1 ::: 'echo ok'",
+        r"find . \( -name a \) , -print", "find . -name a , -name b -print",
+        r"find . -exec ls {} \;",
+        r"find . -exec true \; , -exec wc -l {} \;",
+        r"find . \( -print \) , -execdir echo ok \;",
+        "echo fd -x git push", "echo -exec git push",
+        "arch -arm64 git status", "caffeinate -i git status", "chronic git status",
+        "doas -u fixture git status", "taskset -c 0 git status", "ionice -c 2 git status",
+        "sandbox-exec -f fixture.sb git status", "watch -n 5 git status",
+        "git status -- *.py", "echo ./g?t", "'./g?t' status", '"./gi[t]" status', r"./gi\* status",
+        "if [ -f README ]; then git status; fi", "[[ -n $value ]] && echo ok",
+        "x=$(cat <<'E'\n$HOME\nE\n)", 'x="$(cat <<-\'E\'\n\t$HOME\n\tE\n)"',
+    ]
+    for tool in ("Bash", "Monitor"):
+        for command in runners + patterns + executable + ordinary:
+            assert guard.pre_tool_use(payload("PreToolUse", "unarmed", tool, command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for name, commands in (
+            ("runners", runners), ("patterns", patterns),
+            ("executable", executable), ("ordinary", ordinary),
+        ):
+            for i, command in enumerate(commands):
+                result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{name}-{i}", tool, command))
+                decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
+                assert decision == (None if name == "ordinary" else "ask"), command
             print(f"{tool} {name} {len(commands)}/{len(commands)}")
 
 

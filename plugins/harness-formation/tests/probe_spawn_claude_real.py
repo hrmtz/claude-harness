@@ -58,7 +58,8 @@ def probe(directory, cwd):
     briefing.write_text("# Local launch probe\nAfter acknowledgement, wait. No edits or other actions.\n")
     # Only the driver needs a tmux client outside a pane. Bind it to the same private server.
     client = directory / "tmux"
-    client.write_text('#!/bin/bash\nexec "$PROBE_TMUX" -S "$PROBE_SOCKET" "$@"\n')
+    client.write_text('#!/bin/bash\nif [[ "$1" == -S ]]; then [[ "$2" == "$PROBE_SOCKET" ]] || exit 99; shift 2; fi\n'
+                      'exec "$PROBE_TMUX" -S "$PROBE_SOCKET" "$@"\n')
     client.chmod(0o700)
     env = dict(HOME=os.environ["HOME"], SHELL="/bin/bash", LANG=os.environ.get("LANG", "C.UTF-8"),
                PATH=f"{BIN}:{os.environ['PATH']}", TMUX_TMPDIR=str(directory),
@@ -68,6 +69,8 @@ def probe(directory, cwd):
                HARNESS_CROSS_CLI_GUARD=str(ROOT / "plugins/harness-core/bin/harness-cross-cli"))
     driver = dict(env, PATH=f"{directory}:{env['PATH']}",
                   FORMATION_TEST_OPERATOR="1", FORMATION_SELF="probe-owner")
+    assert {k for k in env if k.startswith("TMUX")} == {"TMUX_TMPDIR"}
+    assert Path(env["TMUX_TMPDIR"]) == socket.parent
 
     def tmux(*args):
         return subprocess.check_output([mux, "-S", socket, *args], cwd=cwd, env=env,
@@ -131,6 +134,7 @@ def probe(directory, cwd):
     try:
         owner = tmux("-f", "/dev/null", "new-session", "-dP", "-F", "#{pane_id}", "-c", cwd,
                      "-x", "220", "-y", "80", "/bin/sleep", str(10 * (START_TIMEOUT + 30)))
+        driver["TMUX"] = tmux("display-message", "-p", "#{socket_path},#{pid},0")
         for number in range(1, 11):
             if interrupted:
                 break

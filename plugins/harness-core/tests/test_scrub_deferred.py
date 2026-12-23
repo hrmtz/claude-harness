@@ -76,6 +76,9 @@ class DeferredScrubTest(unittest.TestCase):
                  "tool_input": {"command": "run"}, "tool_use_id": CALL, **fields}
         if "error" not in fields:
             event.setdefault("tool_response", {"stdout": text + "@@"})
+        return self.run_hook(name, event, raw_suffix)
+
+    def run_hook(self, name, event, raw_suffix=""):
         payload = json.dumps(event).replace("@@", raw_suffix)
         result = subprocess.run(["bash", self.hooks / name], input=payload, capture_output=True,
                                 text=True, timeout=30, check=True,
@@ -165,6 +168,147 @@ class DeferredScrubTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.hook(name, hook_event_name="PostToolUseFailure",
                                            error=error, tool_input={"command": TEXT}), "")
+                self.assertEqual(self.path.read_text(), before)
+
+    def kimi_failure(self, text):
+        # Kimi 2.10.2 writes the error before PostToolUseFailure and omits the path.
+        self.path = self.home / ".kimi-code/sessions/work/s/agents/main/wire.jsonl"
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        return {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                "session_id": "s", "tool_call_id": CALL, "tool_input": {"command": "run"},
+                "error": {"code": "failure", "message": text, "retryable": False}}
+
+    @staticmethod
+    def kimi_row(text, call=CALL, failed=True):
+        return json.dumps({"type": "context.append_loop_event", "agentId": "main",
+                           "event": {"type": "tool.result", "toolCallId": call,
+                                     "result": {"output": text, "isError": failed}}}) + "\n"
+
+    def test_kimi_failure_scrubs_only_the_failed_call_and_preserves_the_writer(self):
+        error = "Exit code 7\napiKey:\n  " + VALUE
+        event = self.kimi_failure(error)
+        other = self.kimi_row(error, "another") + self.kimi_row(error, failed=False)
+        tail = self.kimi_row(error).rstrip()[:-2]
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.forget_incidents()
+                self.path.write_text(other + self.kimi_row(error) + tail)
+                original = self.path.stat()
+                with self.path.open("a") as writer:
+                    reply = json.loads(self.run_hook(name, event))["hookSpecificOutput"]
+                    self.assertEqual(reply["hookEventName"], "PostToolUseFailure")
+                    self.assertIn("transcript_sanitized=yes", self.incidents())
+                    writer.write("}}\n")
+                self.assertTrue(os.path.samestat(original, self.path.stat()))
+                self.assertEqual(original.st_size + 3, self.path.stat().st_size)
+                data = self.path.read_text()
+                self.assertTrue(data.startswith(other) and data.endswith(tail + "}}\n"))
+                self.assertEqual(json.loads(data.splitlines()[2]),
+                                 json.loads(self.kimi_row(error.replace(VALUE, "<REDACTED>"))))
+
+    def test_kimi_second_scrubber_confirms_only_the_expected_output(self):
+        event = self.kimi_failure(TEXT)
+        for order in (BOTH, BOTH[::-1]):
+            with self.subTest(order=order):
+                self.forget_incidents()
+                self.path.write_text(self.kimi_row(TEXT))
+                for name in order:
+                    message = self.run_hook(name, event)
+                    self.assertIn("PostToolUseFailure", message)
+                    self.assertNotIn("FAILED", message)
+                self.assertEqual(self.incidents(2).count("transcript_sanitized=yes"), 2)
+                self.assertNotIn(VALUE, self.path.read_text())
+                other = self.kimi_row("different <REDACTED> output")
+                self.path.write_text(other)
+                self.assertIn("FAILED", self.run_hook(order[1], event))
+                self.assertEqual(self.path.read_text(), other)
+
+    def test_kimi_failure_requires_matching_session_and_call(self):
+        event = self.kimi_failure(TEXT)
+        before = self.kimi_row(TEXT)
+        self.path.write_text(before)
+        for name in BOTH:
+            for override in ({"tool_call_id": "another"}, {"tool_call_id": ""},
+                             {"session_id": "other", "transcript_path": str(self.path)}):
+                with self.subTest(name=name, fields=list(override)):
+                    reply = self.run_hook(name, {**event, **override})
+                    self.assertIn("FAILED", reply)
+                    self.assertEqual(self.path.read_text(), before)
+        self.assertFalse(list((self.state / "deferred").glob("*")))
+
+    def test_kimi_readback_and_concurrent_append(self):
+        self.kimi_failure(TEXT)
+        replacement = TEXT.replace(VALUE, "<REDACTED>")
+        # A rewrite must preserve the exact spelling of unrelated JSON fields.
+        prefix = '{"time":1.00e2,"label":"\\u03b1",'
+        before = prefix + self.kimi_row(TEXT)[1:]
+        self.path.write_text(before)
+        args = self.path, ("s", CALL), TEXT, replacement
+        pwrite = os.pwrite
+
+        def writer(fd, data, offset):
+            with self.path.open("a") as other:
+                other.write(self.kimi_row("concurrent", "other"))
+            return pwrite(fd, data, offset)
+
+        with mock.patch.dict(os.environ, KIMI_CODE_HOME=str(self.home / ".kimi-code")):
+            with mock.patch.object(os, "pwrite", side_effect=lambda fd, data, off: len(data)):
+                with self.assertRaises(ValueError):
+                    vs.scrub_kimi(*args)
+            self.assertEqual(self.path.read_text(), before)
+            with mock.patch.object(os, "pwrite", side_effect=writer):
+                self.assertEqual(vs.scrub_kimi(*args), 1)
+        rows = self.path.read_text().splitlines()
+        self.assertEqual(rows[0].rstrip(), before.replace(VALUE, "<REDACTED>").rstrip())
+        self.assertEqual(rows[1:], [self.kimi_row("concurrent", "other").rstrip()])
+
+    def test_kimi_incomplete_or_ambiguous_result_is_not_confirmed(self):
+        event = self.kimi_failure(TEXT)
+        partial = self.kimi_row(TEXT).rstrip()[:-1]
+        self.path.write_text(partial)
+        for name in BOTH:
+            self.assertIn("FAILED", self.run_hook(name, event))
+            self.assertEqual(self.path.read_text(), partial)
+        duplicate = self.home / ".kimi-code/sessions/other/s/agents/main/wire.jsonl"
+        duplicate.parent.mkdir(parents=True)
+        duplicate.write_text(self.kimi_row(TEXT))
+        for name in BOTH:
+            self.assertIn("FAILED", self.run_hook(name, event))
+            self.assertEqual(duplicate.read_text(), self.kimi_row(TEXT))
+            self.assertEqual(self.path.read_text(), partial)
+
+    def test_kimi_failure_keeps_tool_output_in_the_value_scan(self):
+        # A synthetic pattern-only match. The registry contains only VALUE.
+        other = VALUE[::-1]
+        self.assertNotEqual(other, VALUE)
+        output = "apiKey:\n  " + other
+        event = self.kimi_failure("ordinary failure")
+        before = self.kimi_row("ordinary failure")
+        self.path.write_text(before)
+        for extra in (output, {"text": output}):
+            with self.subTest(output_type=type(extra).__name__):
+                reply = self.run_hook("credential_value_scrub.sh", {**event, "tool_output": extra})
+                self.assertIn("PostToolUseFailure", reply)
+                self.assertIn("FAILED", reply)  # The match is absent from the wire result.
+                self.assertNotIn(other, reply)
+                self.assertEqual(self.path.read_text(), before)
+        # A clean tool_output must not hide the multiline error either.
+        event = self.kimi_failure(output)
+        self.path.write_text(self.kimi_row(output))
+        reply = self.run_hook("credential_value_scrub.sh", {**event, "tool_output": "ordinary"})
+        self.assertIn("PostToolUseFailure", reply)
+        self.assertNotIn("FAILED", reply)
+        self.assertNotIn(other, self.path.read_text())
+
+    def test_kimi_ordinary_failure_ignores_unrelated_fields(self):
+        event = self.kimi_failure("ordinary failure")
+        event["error"]["code"] = TEXT
+        event["tool_input"]["command"] = TEXT
+        before = self.kimi_row(TEXT)
+        self.path.write_text(before)
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.assertEqual(self.run_hook(name, event), "")
                 self.assertEqual(self.path.read_text(), before)
 
     def test_failure_shares_registry_warning_with_success(self):

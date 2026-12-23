@@ -7,7 +7,10 @@ LOG="$(mktemp)"
 PAYLOAD_LOG="$(mktemp)"
 trap 'rm -f "$LOG" "$PAYLOAD_LOG"' EXIT
 
+export TMUX="$LOG.socket,4242,0"
 tmux() {
+  [[ "$1" == -S && "$2" == "$LOG.socket" ]] || return 99
+  shift 2
   printf 'tmux %s\n' "$*" >> "$LOG"
   case "${1:-}" in
     display-message) printf '0\n' ;;
@@ -101,7 +104,7 @@ prompt=$'──────────\n❯\302\240 \n────────�
 dialog=$'❯ No, exit\n  Yes, I trust this folder\nenter to confirm · esc to cancel'
 # This empty-editor hint looks like a draft. Suppress it in the launch settings.
 suggestion=$'───── formation-x ─\n❯ Try "how does <filepath> work?"\n─────'
-tmux() {
+formation_tmux() {
   echo "$1" >>"$LOG"
   case "$1" in
     load-buffer) cat >/dev/null ;;

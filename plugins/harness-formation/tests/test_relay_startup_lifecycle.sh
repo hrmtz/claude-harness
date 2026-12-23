@@ -25,12 +25,19 @@ export FORMATION_HOME="$FIXTURE/home"
 # cmd_reap below kills a made-up pane id. Give this test an empty socket
 # directory, or that kill lands on whoever holds the id on the default server.
 export TMUX_TMPDIR="$FIXTURE"
+export TMUX="$FIXTURE/socket,4242,0"
 export FORMATION_SELF="relay-lifecycle-test"
 unset TMUX_PANE
 source "$BIN"
 set -euo pipefail
 
 mkdir -p "$FIXTURE/bin" "$FIXTURE/logs"
+cat >"$FIXTURE/bin/tmux" <<'EOF'
+#!/bin/bash
+[[ "$1" == -S && "${!#}" == '#{pid}' ]] || exit 1
+echo 4242
+EOF
+chmod +x "$FIXTURE/bin/tmux"
 REAL_JQ="$(command -v jq)"
 cat >"$FIXTURE/bin/jq" <<'EOF'
 #!/usr/bin/env bash

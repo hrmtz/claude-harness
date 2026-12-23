@@ -25,10 +25,13 @@ cleanup() {
   rm -rf -- "$fixture"
 }
 trap cleanup EXIT
-# Ingest drops TMUX, so use the socket found via the private TMUX_TMPDIR alone.
+# Ingest drops TMUX. The registering parent supplies the socket in its row.
+[[ -z "${TMUX+x}${TMUX_PANE+x}" && "$TMUX_TMPDIR" == "$fixture" && "$fixture" != /tmp ]]
+socket="$fixture/tmux-$UID/default"
+mkdir -m 700 -p "${socket%/*}"
 env -i PATH=/usr/bin:/bin HOME="$HOME" SHELL=/bin/bash TMUX_TMPDIR="$TMUX_TMPDIR" \
   FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$FORMATION_HOME" \
-  tmux -f /dev/null new-session -d -s fixture 'sleep 300'
+  tmux -S "$socket" -f /dev/null new-session -d -s fixture 'sleep 300'
 [[ "$(tmux display-message -p '#{socket_path}')" == "$fixture/"* ]]
 parent="$(tmux display-message -p '#{pane_id}')"
 other="$(tmux new-window -dP -F '#{pane_id}' 'sleep 300')"
@@ -100,6 +103,8 @@ frame() {
 
 # 1. A proven parent may itself be attached over SSH. Its route comes from the pane.
 expect 0 register worker
+jq -se --arg socket "$socket" --argjson pid "$(tmux -S "$socket" display-message -p '#{pid}')" \
+  '.[0].tmux_socket == $socket and .[0].tmux_server_pid == $pid' "$remote" >/dev/null
 [[ "$(<"$out")" == "id=worker token_file=$canary" && -n "$(find "$canary" -perm 0600)" ]]
 [[ "$(<"$canary")" =~ ^[0-9a-f]{64}$ ]]
 sid="$(jq -er '.session_id' "$remote")"
@@ -297,7 +302,9 @@ grep -q 'remote id reserved' "$err"
 cat >"$fixture/stubs/tmux" <<'STUB'
 #!/bin/bash
 PATH=/usr/bin:/bin
-case "$1" in
+action="$1"
+if [[ "$1" == -S ]]; then action="$3"; fi
+case "$action" in
   new-window)
     "$CLI" remote-register late --host fixture --pane %9 --cli codex >/dev/null || exit 99 ;;
   send-keys) exit 99 ;;
@@ -599,6 +606,16 @@ for broken in $'\xe6\xa4' $'\x80' $'\xf4\x90\x80\x80'; do
   [[ "$(<"$out")" == 'refused=2 reason=body' && "$(rows)" == "$before" ]]
 done
 echo '9b PASS exact ASCII/UTF-8 bodies 17/17, invalid boundary sequences refused 3/3'
+
+# The matching parent lock on the private default is insufficient on its own.
+clear_badge
+before="$(rows)"
+jq -c 'del(.tmux_socket, .tmux_server_pid)' "$remote" >"$fixture/legacy-remote"
+mv "$fixture/legacy-remote" "$remote"
+expect 4 send report legacy-route
+check_attempts 1
+[[ "$(rows)" == "$((before + 1))" && -z "$(badge "$parent")" ]]
+echo '9c PASS 1/1 legacy SSH report durable without a default-server badge'
 
 # 10. Exercise the real checker and prove the client is inside its scan.
 python3 -IB "$here/test_docs_match_dispatch.py" | grep -q 'remote-ingest'

@@ -160,6 +160,7 @@ directory when its case applies:
 formation status          # all workers: task, age, last mailbox report (or last pane line)
 formation integration-audit --repo OWNER/REPO  # read-only reconciliation of work, PRs and issues
 formation registry-check  # read-only: each registry row vs live panes (ok | stale_dead_pane | stale_pane_reused)
+formation registry-backfill [--socket PATH]... [--apply]  # preview legacy tmux bindings before rollout
 formation registry-prune --stale [--apply]   # remove only stale rows; dry run without --apply
 formation inbox           # reports addressed to you
 formation inbox --history # last 50 addressed rows; does not move the unread cursor

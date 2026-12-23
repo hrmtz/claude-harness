@@ -57,9 +57,9 @@ mkdir -p "$(dirname "$LOG")"
 #   group 5: direct keyword (formation skill / spawn worker)
 TRIGGERS='(裏の|他の|別の|違う|もう一人の)(claude|おまえ|お前|キミ|君)|裏で(やっ|や[らり]|走らせ)|並[行列](で|して|に).*(claude|task|やる|走らせ)|別(セッション|pane).*(claude|統合)|formation skill|spawn.*worker'
 
-if echo "$PROMPT" | grep -qiE "$TRIGGERS"; then
+if grep -qiE "$TRIGGERS" <<<"$PROMPT"; then
   ts="$(date '+%Y-%m-%d %H:%M:%S')"
-  matched_phrase="$(echo "$PROMPT" | grep -oiE "$TRIGGERS" | head -1)"
+  matched_phrase="$(grep -oiE "$TRIGGERS" <<<"$PROMPT" | sed -n 1p)"  # not head: no SIGPIPE (#664)
   printf '%s\tmode=%s\tmatched=%q\tprompt_excerpt=%q\n' \
     "$ts" "$MODE" "$matched_phrase" "${PROMPT:0:120}" >> "$LOG"
 

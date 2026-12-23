@@ -22,8 +22,8 @@ from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
 from sandbox import PROTO, REPO, Sandbox, StaticParser, git
-from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, OTHER, SOURCES, SYMLINK_SKIPPED,
-                          UNMATCHED, UNOBSERVED, extract)
+from session_logs import (ALL_CUT, CLAUDE_CLASSES, CUT_EDGE, DEFINITION, OTHER, SOURCES, SYMLINK_SKIPPED,
+                          UNMATCHED, UNOBSERVED, candidates_pass, extract)
 
 
 def exchange(proc, value):
@@ -256,8 +256,8 @@ def save(out, records, real, gate, started):
     raw = b"".join(encode(r) + b"\n" for r in records)
     manifest = {"replay": real, "corpus": gate, "started_utc": started,
                 "records_sha256": sha(raw), "paths": SOURCES,
-                "pass": not real["unexplained"] and not any(
-                    st[UNMATCHED] for st in real["denominators"].values()),
+                "pass": not real["unexplained"] and all(
+                    candidates_pass(st) for st in real["denominators"].values()),
                 "fixture_volume_deleted": True,
                 "frozen_worktree_removed": True}
     files = {"records.jsonl": raw, "coverage.md": report(real, gate).encode(),
@@ -296,6 +296,8 @@ def run(args, output, progress):
             calls, stats = extract(args.log_root, box.static_commands, progress=True)
             fields = (CUT_EDGE, ALL_CUT, UNMATCHED, UNOBSERVED, DEFINITION, OTHER, SYMLINK_SKIPPED)
             print(*(f"{k} {sum(s[k] for s in stats.values())}" for k in fields), flush=True)
+            for name in CLAUDE_CLASSES:
+                print("claude", name, stats["claude"][name], "ceiling", stats["claude"][name + "-ceiling"], flush=True)
             print("selected", len(calls), flush=True)
             path = args.resume or output.with_name(output.name + ".scratch")
             journal = checkpoints.enter_context(replay_checkpoint.checkpoint(

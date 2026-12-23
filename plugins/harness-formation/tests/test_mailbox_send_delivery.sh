@@ -3,7 +3,7 @@
 unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # The pane proof asks the tmux server that $TMUX names; here that is this file's tmux stub.
-export TMUX="/nonexistent/formation-test-stub-tmux,1,0"
+export TMUX="/nonexistent/formation-test-stub-tmux,4242,0"
 # Regression: mailbox-send M0 delivery contract (#166).
 #
 # Default path: append + non-destructive signal only (pane option / display-
@@ -38,6 +38,8 @@ ln -s "$HERE/../lib/mailbox_relay.sh" "$FAKE_BIN/mailbox-relay"
 
 printf '%s\n' \
   '#!/usr/bin/env bash' \
+  '[[ "$1" != -S ]] || shift 2' \
+  'if [[ "${!#}" == "#{pid}" ]]; then echo 4242; exit; fi' \
   'printf "tmux %s\n" "$*" >>"$TMUX_LOG"' \
   'case "${1:-}" in' \
   '  list-panes) printf "%%42\n" ;;' \
@@ -195,6 +197,7 @@ timing_log="$(FORMATION_SUBMIT_SETTLE_S=7 FORMATION_SUBMIT_RETRY_S=8 \
   MAILBOX_SUBMIT_SETTLE_S=9 MAILBOX_SUBMIT_RETRY_S=9 \
   bash -c '
     tmux() {
+      [[ "$1" != -S ]] || shift 2
       case "$1" in
         show-options) printf "1\n" ;;
         display-message) printf "0\n" ;;

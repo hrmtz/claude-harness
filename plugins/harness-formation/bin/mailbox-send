@@ -99,6 +99,9 @@ fi
 TO_LABEL="$MAILBOX_RECIPIENT_LABEL"
 TMUX_TARGET="$MAILBOX_RECIPIENT_PANE"
 REGISTRY_EXCLUSIVE="$MAILBOX_RECIPIENT_EXCLUSIVE"
+if [[ "$NUDGE" == 1 ]]; then
+  mailbox_bind_tmux "$MAILBOX_RECIPIENT_ROW" || exit $?
+fi
 
 # --- canonical append under the shared mailbox lock ---
 if SEQ="$(mailbox_append "$FROM" "$TO_LABEL" "$BODY" "$SESSION" "$FORCE")"; then

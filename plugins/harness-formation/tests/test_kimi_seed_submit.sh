@@ -7,7 +7,10 @@ LOG="$(mktemp)"
 trap 'rm -f "$LOG"' EXIT
 
 PASTE_COUNT=0
+export TMUX="$LOG.socket,4242,0"
 tmux() {
+  [[ "$1" == -S && "$2" == "$LOG.socket" ]] || return 99
+  shift 2
   printf 'tmux %s\n' "$*" >> "$LOG"
   case "${1:-}" in
     display-message) printf '0\n' ;;
@@ -43,6 +46,7 @@ tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed"
 # In a small pane the Session line is gone. A draft must not count as submitted.
 shown='❯ Formation bootstrap. test seed'
 tmux() {
+  shift 2
   case "$1" in
     capture-pane) printf '%s\n' "${displayed:-│ >}" ;;
     load-buffer) cat >/dev/null ;;
