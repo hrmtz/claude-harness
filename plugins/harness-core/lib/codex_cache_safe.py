@@ -16,6 +16,13 @@ import tempfile
 import time
 
 
+def refuse(message):
+    print(f"codex-cache-safe: {message}", file=sys.stderr)
+    raise SystemExit(70)
+
+
+if not os.environ.get("HOME"):
+    refuse("HOME is required")
 HOME = Path(os.environ["HOME"])
 CODEX = Path(os.environ.get("CODEX_HOME") or HOME / ".codex").absolute()
 PLUGINS = CODEX / "plugins"
@@ -27,11 +34,6 @@ LEDGER = STATE / "codex-generations"
 READER = Path(__file__).with_name("codex_local_inventory.sh")
 CURATED = ("openai-curated", "openai-curated-remote")
 RECOVERY = "See docs/codex_plugins.md#recover-a-stale-generation"
-
-
-def refuse(message):
-    print(f"codex-cache-safe: {message}", file=sys.stderr)
-    raise SystemExit(70)
 
 
 def plain(path):
@@ -168,7 +170,21 @@ def inventory(real, phase):
         refuse(f"timed out waiting to {phase} Codex plugin inventory")
     if result.returncode:
         refuse(f"could not {phase} Codex plugin inventory")
-    return json.loads(result.stdout)
+    for row in json.loads(result.stdout)["installed"]:
+        if not row["installed"] or not row["enabled"]:
+            continue
+        if row["marketplaceSource"]["sourceType"] != "local" or row["marketplaceName"] in CURATED:
+            continue
+        market, name, source = local_plugin(row["marketplaceName"], row["name"],
+                                            row["pluginId"], row["source"]["path"])
+        yield market, name, source, segment(row["version"])
+
+
+def snapshot_json(real):
+    return json.dumps([
+        dict(plugin_id=f"{name}@{market}", marketplace=market, plugin_name=name, source_path=str(source))
+        for market, name, source, _ in inventory(real, "read")
+    ]) + "\n"
 
 
 def version(root, name):
@@ -186,7 +202,27 @@ def file_entry(mode, data):
     return ("x" if mode & 0o111 else "f", hashlib.sha256(data).hexdigest())
 
 
-def tree_entries(root, *, source=False):
+def launch_paths(source):
+    # Hooks create ignored bytecode in the checkout. Keep tracked paths and
+    # non-ignored additions visible, even when the cache has no ledger yet.
+    try:
+        names = subprocess.check_output(
+            ["git", "--no-optional-locks", "-C", source, "ls-files", "-z",
+             "--cached", "--others", "--exclude-standard", "--", "."],
+            stderr=subprocess.DEVNULL)
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        return None  # A non-Git marketplace must match the full source tree.
+    paths = set()
+    for name in names.split(b"\0"):
+        if name:
+            path = Path(os.fsdecode(name))
+            paths.add(path)
+            paths.update(path.parents)
+    paths.discard(Path("."))
+    return paths
+
+
+def tree_entries(root, *, source=False, paths=None):
     entries = {}
 
     def visit(folder):
@@ -194,11 +230,14 @@ def tree_entries(root, *, source=False):
             # A plugin can itself be the repository root. Git metadata is never payload.
             if source and folder == root and path.name == ".git":
                 continue
+            relative = path.relative_to(root)
+            if paths is not None and relative not in paths:
+                continue
             if (path.name in (".pytest_cache", "__pycache__", ".venv")
                     or path.name.endswith((".pyc", ".pyo", ".egg-info"))):
                 refuse(f"test residue in plugin tree: {path.name}")
             mode = path.lstat().st_mode
-            key = str(path.relative_to(root))
+            key = str(relative)
             if stat.S_ISDIR(mode):
                 entries[key] = ("d", "")
                 visit(path)
@@ -208,6 +247,8 @@ def tree_entries(root, *, source=False):
                 refuse(f"unsupported plugin entry: {path.name}")
 
     visit(plain(root))
+    if paths is not None and len(entries) != len(paths):
+        refuse("registered source has missing files")
     return entries
 
 
@@ -231,7 +272,7 @@ def verify(market, name, source, active=None):
         refuse(f"{label} missing generation. Deploy the reviewed commit under the host lock. {RECOVERY}")
     if active is not None and active != expected:
         refuse(f"{name}@{market} did not converge: source={expected} active={active}. {RECOVERY}")
-    checksum = digest(tree_entries(source, source=True))
+    checksum = digest(tree_entries(source, source=True, paths=launch_paths(source)))
     if digest(tree_entries(target)) != checksum or (record.exists() and record.read_text().strip() != checksum):
         refuse(f"{label} same version, different bytes. Use a fresh generation. {RECOVERY}")
 
@@ -248,14 +289,7 @@ def preflight(real):
         if source.exists():
             verify(market, name, source)
     for phase in ("read", "verify"):
-        for row in inventory(real, phase)["installed"]:
-            if not row["installed"] or not row["enabled"]:
-                continue
-            if row["marketplaceSource"]["sourceType"] != "local" or row["marketplaceName"] in CURATED:
-                continue
-            market, name, source = local_plugin(row["marketplaceName"], row["name"],
-                                                row["pluginId"], row["source"]["path"])
-            active = segment(row["version"])
+        for market, name, source, active in inventory(real, phase):
             verify(market, name, source, active)
 
 
@@ -335,8 +369,10 @@ def publish(plugin_id, commit):
         target.parent.mkdir(parents=True, exist_ok=True)
         if not record.exists():
             record.parent.mkdir(parents=True, exist_ok=True)
-            with record.open("x") as out:
-                out.write(checksum + "\n")
+            with tempfile.TemporaryDirectory(dir=record.parent) as record_dir:
+                staged = Path(record_dir) / record.name
+                staged.write_text(checksum + "\n")
+                rename_exclusive(staged, record)
         rename_exclusive(stage, target)
         print(f"published {plugin_id} {expected} commit={commit} sha256={checksum}")
 
@@ -365,13 +401,25 @@ def launch(args):
         preflight(real)
         if check_only:
             return
+    if args[:2] in (["plugin", "add"], ["plugin", "remove"]) or args[:3] == ["plugin", "marketplace", "remove"]:
+        # The next launch must not require a generation the operator just removed.
+        rc = subprocess.run([real, *args], close_fds=False).returncode
+        if rc:
+            raise SystemExit(rc if rc > 0 else 128 - rc)
+        rows = snapshot_json(real)
+        with tempfile.TemporaryDirectory(dir=PLUGINS) as temp:
+            stage = Path(temp) / SNAPSHOT.name
+            stage.write_text(rows)
+            stage.chmod(0o600)
+            os.replace(stage, SNAPSHOT)
+        return
     os.execv(real, [real, *args])
 
 
 if __name__ == "__main__":
     try:
         if sys.argv[1] == "inventory":
-            json.dump(inventory(sys.argv[2], "read"), sys.stdout)
+            sys.stdout.write(snapshot_json(sys.argv[2]))
         else:
             launch(sys.argv[2:])
     except subprocess.CalledProcessError:

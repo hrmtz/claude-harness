@@ -33,8 +33,9 @@ install step above ensures the dispatcher and direct-launch guard exist before
 the first plugin-backed session starts.
 
 The installer needs `jq`. The launcher needs Python 3 and `timeout` (or
-`gtimeout`). Publishing also needs Git and an atomic no-replace rename
-on macOS or Linux.
+`gtimeout`). Publishing also needs Git and an atomic no-replace rename.
+The launcher uses `renamex_np` on macOS and requires a libc with `renameat2`
+on Linux. Publication fails if the system cannot perform this operation.
 It discovers configured marketplaces with `codex plugin marketplace list --json`
 and queries each by name, excluding `openai-curated` and `openai-curated-remote`.
 This avoids waiting for the remote catalog on startup. An explicit
@@ -55,8 +56,16 @@ Both direct launches and Formation check the saved local inventory and
 the selected versions. A missing generation, different tree or failed
 probe exits 70 before the session starts. Formation prints the reason and
 creates no pane. Neither preflight writes the snapshot or installs a plugin.
-SessionStart can seed a new profile. After changing which local plugins
-are installed, refresh the snapshot explicitly with the installer above.
+SessionStart can seed a new profile. Successful explicit `codex plugin add`,
+`codex plugin remove` and `codex plugin marketplace remove` commands through
+the launcher refresh the snapshot under the generation lock. If the plugin
+selection changes outside the launcher, refresh it with the installer above.
+
+At launch the source comparison includes Git-tracked files and non-ignored
+additions. The dispatcher can write ignored `__pycache__` files into the
+checkout without blocking the next launch. Without a Git file list the
+launcher checks the entire source. It always checks the entire cache
+generation, including ignored files, and any existing digest record.
 
 Formation's CLI still needs a PATH entry:
 
@@ -120,7 +129,10 @@ verify the reviewed commit and plugin versions. Use the registered source
 in `$CODEX_HOME/plugins/harness-local-inventory.json` (default home
 `~/.codex`). The source plugin must match its committed Git archive,
 including executable bits, with no local edits, extra files or test residue.
-Use separate worktrees for testing. Give changed bundles fresh versions.
+Publication checks even ignored files such as hook bytecode and `.DS_Store`.
+While admission is closed, inspect the registered plugin directory and
+move any such artifacts outside it before publishing. Keep test worktrees
+separate. Give changed bundles fresh versions.
 
 During an authorized deployment, hold the lock across the checkout move
 and all publications. The following shows the publication of one missing
@@ -144,9 +156,10 @@ Existing generations are never replaced, even if identical.
 Compare the printed SHA-256 across hosts for each marketplace, plugin and
 version. The host ledger under
 `~/.local/state/harness/codex-generations/<marketplace>/<plugin>/<version>.sha256`
-covers relative paths, entry types, executable bits and file bytes. Keep
-it outside the plugin cache. Legacy copies without a record must match
-the source exactly. Any digest conflict requires a fresh version.
+covers relative paths, entry types, executable bits and file bytes. The
+publisher installs each complete record with an exclusive rename. Legacy
+copies without a record still undergo the launch comparison above. Any
+digest conflict requires a fresh version.
 
 Release the lock while keeping admission closed. Require the read-only
 check above, review the verified hooks and prove the guard in every

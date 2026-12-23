@@ -14,7 +14,7 @@ trap 'rm -rf "$FIXTURE"' EXIT
 TEST_HOME="$FIXTURE/home"
 export FORMATION_HOME="$FIXTURE/formation" FORMATION_TEST_FIXTURE=1
 REPO="$FIXTURE/source repo"
-SOURCE="$REPO/plugins/safety-hooks"
+SOURCE="$REPO/plugins/harness-core"
 FAKE_CODEX="$FIXTURE/real-codex"
 EXEC_LOG="$FIXTURE/exec.log"
 mkdir -p "$TEST_HOME/.codex/plugins/cache/test-market/safety-hooks/1.0.0"
@@ -42,6 +42,10 @@ if [[ "$*" == "plugin marketplace list --json" ]]; then
   exit 0
 fi
 if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; then
+  if [[ -d "${TEST_REMOVED:-}" ]]; then
+    echo '{"installed":[]}'
+    exit 0
+  fi
   if [[ "$#" == 3 && "${TEST_MARKETS:-}" == multiple ]]; then
     sleep 2  # A slow global catalog would outlast the fixture watchdog.
   fi
@@ -72,7 +76,7 @@ if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; the
         ! -d "$state_home/plugins/cache/test-market/safety-hooks/$expected" ]]; then
     mv "$TEST_DELETE_PATH" "$TEST_DELETE_DEST"
   fi
-  if [[ "${TEST_MALFORMED_VERIFY:-0}" == "1" && "$count" -eq 2 ]]; then
+  if [[ "${TEST_MALFORMED_AT:-0}" == "$count" ]]; then
     jq -cn --arg source "$TEST_PLUGIN_SOURCE" \
       '{installed:[{pluginId:"safety-hooks@test-market",marketplaceName:"test-market",name:"safety-hooks",version:"1.0.0",installed:"yes",enabled:true,marketplaceSource:{sourceType:"local"},source:{path:$source}}]}'
     exit 0
@@ -94,6 +98,11 @@ if [[ "${1:-}" == "plugin" && "${2:-}" == "list" && "${3:-}" == "--json" ]]; the
   done
   jq -cn --arg active "$active" --arg source "$TEST_PLUGIN_SOURCE" \
     '{installed:[{pluginId:"safety-hooks@test-market",marketplaceName:"test-market",name:"safety-hooks",version:$active,installed:true,enabled:true,marketplaceSource:{sourceType:"local"},source:{path:$source}}]}'
+  exit 0
+fi
+if [[ "$*" == "plugin remove safety-hooks@test-market" || "$*" == "plugin marketplace remove test-market" ]]; then
+  [[ -n "${TEST_REMOVED:-}" ]] || exit 13
+  mv "$CODEX_HOME/plugins/cache/test-market/safety-hooks" "$TEST_REMOVED"
   exit 0
 fi
 if [[ "${1:-} ${2:-}" == "plugin add" && -n "${TEST_LOCK_PATH:-}" ]]; then
@@ -186,6 +195,11 @@ blocked_spawn() {
 }
 
 git -C "$REPO" init -q -b fixture
+printf '__pycache__/\n.DS_Store\n' >"$REPO/.gitignore"
+git -C "$REPO" add .gitignore
+mkdir "$SOURCE/bin" "$SOURCE/hooks"
+cp "$HERE/../bin/harness-hook" "$SOURCE/bin/"
+cp "$HERE/../hooks/fabricated_user_turn_guard.py" "$HERE/../hooks/hook_compat.py" "$SOURCE/hooks/"
 printf '#!/bin/bash\n' >"$SOURCE/run"
 chmod +x "$SOURCE/run"
 COMMIT="$(commit_source)"
@@ -198,6 +212,7 @@ readonly_check "Formation missing" 70 "missing generation" blocked_spawn
 grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
 [[ ! -e "$FIXTURE/early-query" && ! -e "$EXEC_LOG" ]] || fail $LINENO
 
+readonly_check "missing HOME" 70 "HOME is required" env -u HOME "$WRAPPER"
 readonly_check "no deploy lock" 70 "requires the host deploy lock" "$WRAPPER" --publish "$ID" "$COMMIT"
 CODEX_CACHE_SAFE_CHECK_ONLY=1 readonly_check "check-only cannot publish" 70 "check-only" publish "$COMMIT"
 refused "working tree path" "full commit ID" publish "$SOURCE"
@@ -222,7 +237,7 @@ for residue in .pytest_cache __pycache__ leftover.pyc stray.txt; do
 done
 printf 'dirty\n' >>"$SOURCE/run"
 refused "tracked edit" "differs from the Git archive" publish "$COMMIT"
-git -C "$REPO" restore plugins/safety-hooks/run
+git -C "$SOURCE" restore -- run
 mkdir "$SOURCE/.pytest_cache"
 touch "$SOURCE/.pytest_cache/committed"
 DIRTY_COMMIT="$(commit_source)"
@@ -284,6 +299,41 @@ readonly_check "Formation match" 0 "" formation_check
 [[ ! -e "$EXEC_LOG" ]] || fail $LINENO
 readonly_check "matching launch" 0 "" "$WRAPPER" exec "safe fixture"
 grep -Fxq 'exec safe fixture' "$EXEC_LOG"
+
+# The live dispatcher imports a sibling module in the registered checkout.
+(
+  unset PYTHONDONTWRITEBYTECODE PYTHONPATH
+  # Apple's system Python otherwise redirects bytecode to ~/Library/Caches.
+  export PYTHONPYCACHEPREFIX="$SOURCE/hooks/__pycache__"
+  echo '{"hook_event_name":"Stop"}' | "$SOURCE/bin/harness-hook" harness-core hooks/fabricated_user_turn_guard.py
+)
+[[ -n "$(find "$SOURCE/hooks/__pycache__" -name 'hook_compat.*.pyc' -print)" ]] || fail $LINENO
+touch "$SOURCE/.DS_Store"
+checkout_before="$(tree_hash "$REPO")"
+TEST_EXEC_LOG="$FIXTURE/relaunch" readonly_check "launch after real hook" 0 "" "$WRAPPER" exec again
+grep -Fxq 'exec again' "$FIXTURE/relaunch"
+readonly_check "Formation after real hook" 0 "" formation_check
+mv "$RECORD" "$FIXTURE/record"
+readonly_check "legacy generation after real hook" 0 "" check
+mv "$FIXTURE/record" "$RECORD"
+[[ "$(tree_hash "$REPO")" == "$checkout_before" ]] || fail $LINENO
+echo "checkout unchanged across three post-hook launches 1/1"
+mv "$SOURCE/hooks/hook_compat.py" "$FIXTURE/tracked"
+readonly_check "missing tracked source" 70 "missing files" check
+mv "$FIXTURE/tracked" "$SOURCE/hooks/hook_compat.py"
+printf '# changed\n' >>"$SOURCE/hooks/hook_compat.py"
+readonly_check "tracked drift alongside bytecode" 70 "different bytes" check
+git -C "$SOURCE" restore -- hooks/hook_compat.py
+touch "$SOURCE/extra.py"
+readonly_check "untracked source file" 70 "different bytes" check
+mv "$SOURCE/extra.py" "$FIXTURE/extra.py"
+refused "publish with dispatcher bytecode" "test residue" publish "$COMMIT"
+mv "$SOURCE/hooks/__pycache__" "$CACHE/1.1.0/hooks/"
+readonly_check "cached hook bytecode" 70 "test residue" check
+mv "$CACHE/1.1.0/hooks/__pycache__" "$FIXTURE/cached-bytecode"
+refused "publish with ignored metadata" "untracked files" publish "$COMMIT"
+mv "$SOURCE/.DS_Store" "$FIXTURE/.DS_Store"
+
 printf 'cache drift\n' >>"$CACHE/1.1.0/run"
 readonly_check "same version at launch" 70 "different bytes" "$WRAPPER" exec blocked
 readonly_check "same version at preflight" 70 "different bytes" check
@@ -297,7 +347,7 @@ refused "reuse version with changed commit" "recorded version has different byte
 mv "$CACHE/1.1.0" "$FIXTURE/missing-active-generation"
 refused "reuse version after deletion" "recorded version has different bytes" publish "$CHANGED"
 readonly_check "removed generation" 70 "missing generation" check
-git -C "$REPO" restore --source="$COMMIT" plugins/safety-hooks/run
+git -C "$SOURCE" restore --source="$COMMIT" -- run
 mv "$FIXTURE/missing-active-generation" "$CACHE/1.1.0"
 cp "$SOURCE/run" "$CACHE/1.1.0/run"
 mkdir "$CACHE/1.1.0/empty"
@@ -327,7 +377,7 @@ cp -R "$CACHE/1.1.0" "$VERIFY_HOME/.codex/plugins/cache/test-market/safety-hooks
 cp "$TEST_HOME/.codex/plugins/harness-local-inventory.json" \
   "$VERIFY_HOME/.codex/plugins/harness-local-inventory.json"
 if HOME="$VERIFY_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
-  TEST_LIST_COUNT_FILE="$VERIFY_COUNT" TEST_MALFORMED_VERIFY=1 \
+  TEST_LIST_COUNT_FILE="$VERIFY_COUNT" TEST_MALFORMED_AT=2 \
   CODEX_REAL_BIN="$FAKE_CODEX" CODEX_CACHE_SAFE_CHECK_ONLY=1 \
   "$WRAPPER" 2>/dev/null; then
   echo "malformed verification inventory unexpectedly passed" >&2
@@ -368,6 +418,36 @@ HOME="$TEST_HOME" TEST_PLUGIN_SOURCE="$SOURCE" TEST_EXEC_LOG="$EXEC_LOG" \
   CODEX_REAL_BIN="$FAKE_CODEX" "$WRAPPER" plugin add fixture
 grep -Fxq 'mutation lock held' "$EXEC_LOG"
 grep -Fxq 'plugin add fixture' "$EXEC_LOG"
+
+# Explicit administration owns snapshot updates, including the last uninstall.
+admin="$TEST_HOME/admin"
+mkdir -p "$admin/plugins/cache/test-market"
+cp -R "$CACHE" "$admin/plugins/cache/test-market/safety-hooks"
+saved="$admin/plugins/harness-local-inventory.json"
+printf '[]\n' >"$saved"
+CODEX_HOME="$admin" "$WRAPPER" plugin add fixture
+jq -e --arg id "$ID" 'map(.plugin_id) == [$id]' "$saved" >/dev/null
+cp "$saved" "$FIXTURE/admin-before"
+rc=0
+CODEX_HOME="$admin" "$WRAPPER" plugin remove "$ID" || rc=$?
+[[ "$rc" == 13 ]] || fail $LINENO
+cmp "$saved" "$FIXTURE/admin-before"
+rc=0
+TEST_LIST_COUNT_FILE="$FIXTURE/admin-count" TEST_MALFORMED_AT=3 CODEX_HOME="$admin" \
+  "$WRAPPER" plugin add fixture 2>"$FIXTURE/admin-err" || rc=$?
+[[ "$rc" == 70 ]] || fail $LINENO
+grep -Fq "could not read Codex plugin inventory" "$FIXTURE/admin-err"
+cmp "$saved" "$FIXTURE/admin-before"
+CODEX_HOME="$admin" TEST_REMOVED="$FIXTURE/removed" "$WRAPPER" plugin remove "$ID"
+jq -e '. == []' "$saved" >/dev/null
+[[ ! -e "$admin/plugins/cache/test-market/safety-hooks" ]] || fail $LINENO
+CODEX_HOME="$admin" TEST_REMOVED="$FIXTURE/removed" readonly_check "post-removal preflight" 0 "" check
+mv "$FIXTURE/removed" "$admin/plugins/cache/test-market/safety-hooks"
+CODEX_HOME="$admin" "$WRAPPER" plugin add fixture
+cmp "$saved" "$FIXTURE/admin-before"
+CODEX_HOME="$admin" TEST_REMOVED="$FIXTURE/removed" "$WRAPPER" plugin marketplace remove test-market
+jq -e '. == []' "$saved" >/dev/null
+echo "explicit add/remove/marketplace remove refresh 3/3, failed mutation or probe preserves snapshot 2/2"
 
 # #326: a discarded checkout left a generation newer than the registered source.
 REWIND="$FIXTURE/rewind"

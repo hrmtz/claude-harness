@@ -37,22 +37,13 @@ fi
 }
 
 reader="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../lib/codex_cache_safe.py"
-inventory="$(python3 -IB "$reader" inventory "$codex_real" 2>/dev/null)" || {
+rows="$(python3 -IB "$reader" inventory "$codex_real" 2>/dev/null)" || {
   echo "cache-safe bootstrap: could not read plugin inventory" >&2
   exit 1
 }
 core_source="$(jq -er '
-  first(
-    .installed[]
-    | select(
-        .pluginId == "harness-core@claude-harness" and
-        .installed == true and
-        .enabled == true and
-        (.source.path | type) == "string"
-      )
-    | .source.path
-  )
-' <<<"$inventory")" || {
+  first(.[] | select(.plugin_id == "harness-core@claude-harness") | .source_path)
+' <<<"$rows")" || {
   echo "cache-safe bootstrap: live harness-core source is unavailable" >&2
   exit 1
 }
@@ -67,31 +58,6 @@ core_source="$(realpath "$core_source")"
 
 codex_state_home="${CODEX_HOME:-$HOME/.codex}"
 inventory_snapshot="$codex_state_home/plugins/harness-local-inventory.json"
-if ! rows="$(jq -e '
-  [
-    .installed[]
-    | select(
-        .installed == true and
-        .enabled == true and
-        (.marketplaceSource.sourceType // "unknown") == "local" and
-        .marketplaceName != "openai-curated" and
-        .marketplaceName != "openai-curated-remote"
-      )
-    | {
-        plugin_id: .pluginId,
-        marketplace: .marketplaceName,
-        plugin_name: .name,
-        source_path: .source.path
-      }
-  ]
-  | if all(.[]; all(.[]; type == "string"))
-    then .
-    else error("invalid inventory snapshot row")
-    end
-' <<<"$inventory")"; then
-  echo "cache-safe bootstrap: malformed plugin inventory" >&2
-  exit 1
-fi
 # SessionStart can bootstrap a new profile but must not update an existing one.
 if [[ "$replace" == 1 || ! -e "$inventory_snapshot" ]]; then
   mkdir -p "$(dirname "$inventory_snapshot")"
