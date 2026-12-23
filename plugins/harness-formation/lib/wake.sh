@@ -2,6 +2,17 @@
 # wake.sh - wake a target pane (local tmux; ssh fallback deferred to v2)
 # Sourced by bin/formation.
 
+# A pane number is local to a server. Never use the default socket (#657).
+# Binding checks the PID before delivery. Separate tmux calls cannot pin a server across a restart.
+formation_tmux() {
+  local mux="${TMUX:-}"
+  [[ "$mux" =~ ^/.+,[0-9]+,[0-9]+$ ]] || {
+    echo "formation: REFUSED (exit 8): no proven tmux server for pane operation" >&2
+    return 8
+  }
+  tmux -S "${mux%,*,*}" "$@"
+}
+
 # If the target pane is in tmux copy-mode (the user scrolled up to read, or a
 # prior interaction left it there), keystrokes sent with `send-keys` are
 # consumed by copy-mode instead of reaching the application: Enter copies the
@@ -11,8 +22,8 @@
 # regardless, but the submit Enter does not, so we must leave copy-mode first.
 _exit_copy_mode() {
   local pane_id="$1"
-  if [[ "$(tmux display-message -p -t "$pane_id" '#{pane_in_mode}' 2>/dev/null)" == "1" ]]; then
-    tmux send-keys -X -t "$pane_id" cancel 2>/dev/null || return
+  if [[ "$(formation_tmux display-message -p -t "$pane_id" '#{pane_in_mode}' 2>/dev/null)" == "1" ]]; then
+    formation_tmux send-keys -X -t "$pane_id" cancel 2>/dev/null || return
     sleep 0.1 || return
   fi
 }
@@ -22,7 +33,7 @@ _exit_copy_mode() {
 _tmux_bootstrap_ready() {
   local pane_id="$1" cli="$2" action="${3:-paste}" screen
   [[ -n "$cli" ]] || return 0
-  screen="$(tmux capture-pane -p -t "$pane_id")" || return 1
+  screen="$(formation_tmux capture-pane -p -t "$pane_id")" || return 1
   # Claude Code uses a non-breaking space after ❯.
   screen="${screen//$'\302\240'/ }"
   case "$screen" in
@@ -52,10 +63,10 @@ _submit_enter_twice() {
   local pane_id="$1" cli="${2:-}"
   sleep "${FORMATION_SUBMIT_SETTLE_S:-0.4}" || return
   _tmux_bootstrap_ready "$pane_id" "$cli" enter || return
-  tmux send-keys -t "$pane_id" Enter || return
+  formation_tmux send-keys -t "$pane_id" Enter || return
   sleep "${FORMATION_SUBMIT_RETRY_S:-0.5}" || return
   _tmux_bootstrap_ready "$pane_id" "$cli" enter || return
-  tmux send-keys -t "$pane_id" Enter || return
+  formation_tmux send-keys -t "$pane_id" Enter || return
 }
 
 # Send text to a pane and force-submit, robustly.
@@ -86,11 +97,11 @@ tmux_send_submit() {
   local buf="njslyr-$$-$(date +%s%N)"
   # Leave copy-mode first, or the submit Enter below is eaten by it.
   _exit_copy_mode "$pane_id" || return "$TMUX_SUBMIT_NOT_PASTED"
-  printf '%s' "$text" | tmux load-buffer -b "$buf" - ||
+  printf '%s' "$text" | formation_tmux load-buffer -b "$buf" - ||
     return "$TMUX_SUBMIT_NOT_PASTED"
   if ! _tmux_bootstrap_ready "$pane_id" "$cli" ||
-     ! tmux paste-buffer -t "$pane_id" -b "$buf" -p -d; then
-    tmux delete-buffer -b "$buf" 2>/dev/null || true
+     ! formation_tmux paste-buffer -t "$pane_id" -b "$buf" -p -d; then
+    formation_tmux delete-buffer -b "$buf" 2>/dev/null || true
     return "$TMUX_SUBMIT_NOT_PASTED"
   fi
   _submit_enter_twice "$pane_id" "$cli" ||
@@ -124,7 +135,7 @@ tmux_send_kimi_bootstrap() {
   sleep "${FORMATION_KIMI_READY_SETTLE_S:-1}" ||
     return "$TMUX_SUBMIT_NOT_PASTED"
   for attempt in $(seq 1 "$attempts"); do
-    screen="$(tmux capture-pane -p -t "$pane_id" 2>/dev/null || true)"
+    screen="$(formation_tmux capture-pane -p -t "$pane_id" 2>/dev/null || true)"
     if [[ "$attempt" -gt 1 && "$screen" == *"Formation bootstrap."* ]]; then
       # The seed may still be a visible draft. Retap submit without pasting a
       # duplicate; Enter on an already-cleared input box is harmless.
@@ -136,7 +147,7 @@ tmux_send_kimi_bootstrap() {
 
     for check in $(seq 1 "$confirm_checks"); do
       sleep "$confirm_sleep" || return "$TMUX_SUBMIT_KIMI_UNCONFIRMED"
-      screen="$(tmux capture-pane -p -t "$pane_id" 2>/dev/null || true)"
+      screen="$(formation_tmux capture-pane -p -t "$pane_id" 2>/dev/null || true)"
       # The Session line scrolls away in a small pane. Kimi marks a submitted
       # message with ❯, while a draft follows the box's │ > prompt.
       if [[ "$screen" =~ Session:[[:space:]]+session_[A-Za-z0-9_-]+ ||

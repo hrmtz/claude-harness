@@ -168,6 +168,22 @@ are refused; window names are not routing identities. Recipients use
 a managed worker. `mailbox-send --no-nudge` stays offline-capable and requires
 a registered id or numeric pane instead of live discovery.
 
+Pane numbers are local to a tmux server. New registrations record the socket
+and server PID. Formation checks the recorded PID before delivery and uses
+`tmux -S` for pane writes. Run interactive sends, `ack`, `resolve`, `spawn`
+and `reap` from a proven pane. `--operator` alone cannot select a server.
+Missing context refuses with exit 8 before a local answer closes its ASK.
+If the recipient's recorded server is down or its PID changed, `formation msg`
+and `mailbox-send` exit 8 without queuing mail. Use `mailbox-send --no-nudge`
+to queue mail offline.
+
+A relay uses its worker's registration. An outside `--operator reparent`
+requires one live server across the affected registrations. Legacy rows
+without socket metadata need an explicit tmux context. After rollout,
+re-register older remote workers from the parent pane with fresh IDs.
+Until then, an SSH report or ASK can return exit 4 because the parent server
+cannot be verified. The row is already in the mailbox. Do not resend it.
+
 Use `formation register` inside a tmux pane that Formation did not spawn, or
 inside a surviving pane after an approved registry reset, when managed-worker
 metadata or parent routing is needed:
@@ -208,6 +224,12 @@ registry reset. If rollback itself fails, the command exits 8 with
 
 ### Optional ignored-badge escalation
 
+`formation-mail-nudge` uses the caller's verified tmux server. Without
+`TMUX`, it requires exactly one live server matching a registered socket
+and PID. It logs and skips workers outside that server. With no unique
+server, a single sweep exits 8 and `--watch` waits for the next interval
+without writing to tmux.
+
 `formation-mail-nudge` is exceptional, opt-in automation for an exclusive
 spawned worker. It requires both the latest registry row and the live pane to
 declare `--exclusive-input`, plus an old badge and a stable pane snapshot. It
@@ -245,7 +267,7 @@ preimage; `--arrange` is separately opt-in. `revert` restores that journal for
 the same tmux server, and `status` is read-only. Because tmux global options
 live only in server memory, a tmux server restart silently drops an applied
 format; when the mail-nudge watcher is running, its watch loop re-applies the
-format for any server that has no journal (#283). An explicit `revert` leaves
+format for the verified server if it has no journal (#283). An explicit `revert` leaves
 a per-server marker the watcher honors, so reverting sticks until the next
 `apply` or server restart. Set `FORMATION_WINDOW_STATUS_AUTO=0` on the watcher
 to disable re-application entirely:

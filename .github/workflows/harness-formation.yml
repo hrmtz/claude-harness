@@ -466,6 +466,8 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
+      - name: Refuse unbound pane writes on colliding private tmux servers
+        run: python3 -IB plugins/harness-formation/tests/test_tmux_context.py
       - name: Test interrupted local spawns and offline CLI placements (private tmux)
         run: |
           python3 plugins/harness-formation/tests/test_probe_spawn_claude_real.py

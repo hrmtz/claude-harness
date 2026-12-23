@@ -28,6 +28,7 @@ TMUX_LOAD_LOG="$FIXTURE/tmux-load.log"
 : >"$TMUX_LOG"
 : >"$TMUX_LOAD_LOG"
 tmux() {
+  [[ "$1" != -S ]] || shift 2
   printf 'tmux %s\n' "$*" >>"$TMUX_LOG"
   case "${1:-}" in
     list-panes)
@@ -486,6 +487,7 @@ grep -Fq '== MAILBOX HISTORY (last 50 addressed rows) ==' <<<"$history"
   STALE_TMUX_LOG="$FIXTURE/stale-pane-tmux.log"
   : >"$STALE_TMUX_LOG"
   tmux() {
+    [[ "$1" != -S ]] || shift 2
     printf 'tmux %s\n' "$*" >>"$STALE_TMUX_LOG"
     case "${1:-}" in
       list-panes) printf '%s|%s\n' "$caller_pane" "$$" ;;

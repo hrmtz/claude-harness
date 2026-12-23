@@ -7,6 +7,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
 STATE="$TMP/tmux-state.json"
+export TMUX="$TMP/socket,4242,0"
 LOG="$TMP/tmux-mutations.log"
 
 jq -n '{
@@ -33,6 +34,8 @@ from pathlib import Path
 path = Path(os.environ["WINDOW_TMUX_STATE"])
 state = json.loads(path.read_text())
 args = sys.argv[1:]
+assert args[:2] == ["-S", os.environ["TMUX"].rsplit(",", 2)[0]]
+args = args[2:]
 cmd = args[0]
 mutating = cmd in ("set-option", "move-window", "refresh-client")
 if mutating:

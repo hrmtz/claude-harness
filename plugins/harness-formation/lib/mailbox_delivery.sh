@@ -15,8 +15,44 @@ if [[ "$OSTYPE" == darwin* ]]; then
 fi
 # shellcheck source=/dev/null
 source "$MAILBOX_DELIVERY_LIB_DIR/mailbox_notify.sh"
-# shellcheck source=/dev/null
-source "$MAILBOX_DELIVERY_LIB_DIR/wake.sh"
+
+# Bind before changing durable state. A caller's pane proof covers legacy
+# routes. A recorded socket must still answer with its original server PID.
+mailbox_bind_tmux() {
+  local row="${1:-}" binding
+  if mailbox_identity_gated; then
+    # --operator can speak for an id, but cannot supply a missing server.
+    if [[ -z "${TMUX:-}" ]]; then
+      echo "formation: REFUSED (exit 8): pane delivery requires a proven tmux server" >&2
+      return 8
+    fi
+    # Legacy rows have no recorded PID to compare. The gate already proved the caller pane.
+    if [[ "$row" != *'"tmux_socket"'* && "$row" != *'"tmux_server_pid"'* &&
+          "$TMUX" =~ ^/.+,[0-9]+,[0-9]+$ ]]; then
+      return 0
+    fi
+  fi
+  binding="$(python3 -I "$MAILBOX_DELIVERY_LIB_DIR/tmux_server.py" <<<"$row")" || return 8
+  export TMUX="$binding"
+}
+
+# The local worker and, for remote registrations, its local parent live here.
+# shellcheck disable=SC2034 # Used by both registry writers in bin/formation.
+FORMATION_TMUX_JQ='def tmux_binding:
+  if $mux == "" then {} else
+    $mux | capture("^(?<tmux_socket>/.+),(?<tmux_server_pid>[0-9]+),[0-9]+$")
+    | .tmux_server_pid |= tonumber
+  end;'
+
+mailbox_same_tmux() {
+  jq -e --arg mux "${TMUX:-}" "$FORMATION_TMUX_JQ"'
+      (has("tmux_socket") or has("tmux_server_pid") | not)
+      or ({tmux_socket, tmux_server_pid} == tmux_binding)
+    ' <<<"$1" >/dev/null || {
+    _mailbox_refuse_identity "the registration belongs to another tmux server"
+    return 8
+  }
+}
 
 # Resolve the sender identity consistently for every public send entrypoint.
 # Priority: explicit flag > launch identity > immutable/legacy pane identity >
@@ -36,7 +72,7 @@ mailbox_resolve_sender() {
     return
   fi
   if [[ -n "${TMUX_PANE:-}" ]]; then
-    identity="$(tmux display-message -p -t "$TMUX_PANE" \
+    identity="$(formation_tmux display-message -p -t "$TMUX_PANE" \
       '#{?#{@formation_identity_locked},#{@formation_identity_locked},#{@formation_id}}' \
       2>/dev/null | tr -d '\000-\037\177' || true)"
     if [[ -n "$identity" ]]; then
@@ -49,7 +85,7 @@ mailbox_resolve_sender() {
     return
   fi
   if [[ -n "${TMUX_PANE:-}" && "$allow_window" == "1" ]]; then
-    window="$(tmux display-message -p -t "$TMUX_PANE" \
+    window="$(formation_tmux display-message -p -t "$TMUX_PANE" \
       '#{window_name}' 2>/dev/null | tr -d '\000-\037\177' || true)"
     window="${window#claude-}"
     window="${window#codex-}"
@@ -76,6 +112,7 @@ mailbox_resolve_sender() {
 #   MAILBOX_RECIPIENT_LABEL
 #   MAILBOX_RECIPIENT_PANE
 #   MAILBOX_RECIPIENT_EXCLUSIVE (0|1)
+#   MAILBOX_RECIPIENT_ROW (empty for direct or discovered panes)
 mailbox_resolve_recipient() {
   local target="$1" registry="$2" allow_direct="${3:-0}"
   local allow_live="${4:-1}" candidate identity dead matches=0 live_pane=""
@@ -87,6 +124,7 @@ mailbox_resolve_recipient() {
   MAILBOX_RECIPIENT_LABEL=""
   MAILBOX_RECIPIENT_PANE=""
   MAILBOX_RECIPIENT_EXCLUSIVE=0
+  MAILBOX_RECIPIENT_ROW=""
 
   if [[ "$allow_direct" == "1" && "$raw" =~ ^[0-9]+$ ]]; then
     MAILBOX_RECIPIENT_LABEL="pane-$raw"
@@ -105,6 +143,8 @@ mailbox_resolve_recipient() {
       "$registry" 2>/dev/null | tail -n1)"
     canonical="$(printf '%s' "$row" | jq -r '.id // empty' 2>/dev/null || true)"
     if [[ -n "$canonical" ]]; then
+      # shellcheck disable=SC2034 # Used by the CLI and mailbox-send before append.
+      MAILBOX_RECIPIENT_ROW="$row"
       MAILBOX_RECIPIENT_LABEL="$canonical"
       MAILBOX_RECIPIENT_PANE="$(printf '%s' "$row" | jq -r '.pane_id // empty')"
       if [[ "$(printf '%s' "$row" | jq -r '.exclusive_input // false')" == "true" ]]; then
@@ -122,7 +162,7 @@ mailbox_resolve_recipient() {
       [[ "$candidate" =~ ^%[0-9]+$ && "$identity" == "$target" && "$dead" == "0" ]] || continue
       matches=$((matches + 1))
       live_pane="$candidate"
-    done < <(tmux list-panes -a -F '#{pane_id}|#{@formation_identity_locked}|#{pane_dead}' 2>/dev/null || true)
+    done < <(formation_tmux list-panes -a -F '#{pane_id}|#{@formation_identity_locked}|#{pane_dead}' 2>/dev/null || true)
     if [[ "$matches" -gt 1 ]]; then
       echo "mailbox: ambiguous live identity '$target' ($matches panes)" >&2
       return 1
@@ -151,7 +191,7 @@ mailbox_resolve_caller_pane() {
 mailbox_resolve_locked_pane_identity() {
   local pane="${1:-}" identity=""
   [[ "$pane" =~ ^%[0-9]+$ ]] || return 1
-  identity="$(tmux display-message -p -t "$pane" \
+  identity="$(formation_tmux display-message -p -t "$pane" \
     '#{@formation_identity_locked}' 2>/dev/null |
     tr -d '\000-\037\177' || true)"
   [[ "$identity" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || return 1
@@ -165,7 +205,7 @@ mailbox_resolve_locked_pane_identity() {
 mailbox_resolve_formation_pane_identity() {
   local pane="${1:-}" identity=""
   [[ "$pane" =~ ^%[0-9]+$ ]] || return 1
-  identity="$(tmux display-message -p -t "$pane" \
+  identity="$(formation_tmux display-message -p -t "$pane" \
     '#{?#{@formation_identity_locked},#{@formation_identity_locked},#{@formation_id}}' \
     2>/dev/null | tr -d '\000-\037\177' || true)"
   [[ "$identity" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || return 1
@@ -549,6 +589,7 @@ mailbox_guard_identity() {
     fi
     MAILBOX_CALLER_CONTEXT="pane"
   else
+    mailbox_same_tmux "$row" || return 8
     # A Codex child shares the worker's pane and Formation SID (#298). The
     # thread markers can reject a claim but never identify or route a caller.
     if [[ -n "${CODEX_SESSION_ID:-}" && -n "${CODEX_THREAD_ID:-}" &&
@@ -650,7 +691,7 @@ mailbox_inject_nudge() {
   local pane="$1" seq="$2" from="$3" registry_exclusive="$4"
   local pane_exclusive
 
-  pane_exclusive="$(tmux show-options -p -v -t "$pane" \
+  pane_exclusive="$(formation_tmux show-options -p -v -t "$pane" \
     @formation_exclusive_input 2>/dev/null || true)"
   if [[ "$registry_exclusive" != "1" || "$pane_exclusive" != "1" ]]; then
     echo "REFUSED (exit 5): row is durable and its signal path was accepted, but pane $pane lacks the registry+pane --exclusive-input contract; prompt injection skipped." >&2

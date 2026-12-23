@@ -63,6 +63,25 @@ if ! relay_publish_pid "$RELAY_STARTING_PID_FILE"; then
   exit 70
 fi
 
+registry="$FORMATION_HOME/formation/registry.jsonl"
+row=""
+if [[ -f "$registry" ]]; then
+  row="$(jq -sc --arg id "$AGENT" --arg pane "$PANE" '
+    map(select(.id == $id)) |
+    if length > 1 or (length == 1 and .[0].pane_id != $pane)
+    then error("ambiguous or mismatched tmux route") else .[] end' "$registry")" || exit 8
+fi
+mailbox_bind_tmux "$row" || exit $?
+
+# A relay can outlive its server. A new process can reuse both socket and pane.
+relay_check_server() {
+  local server="${TMUX%,*}"
+  if [[ "$(formation_tmux display-message -p '#{pid}' 2>/dev/null)" != "${server##*,}" ]]; then
+    echo "$LOG_PREFIX REFUSED: tmux server changed" >&2
+    exit 8
+  fi
+}
+
 # Track the mailbox sequence high-water, not a physical line offset. Retention
 # and recovery may replace/truncate the file; seq remains monotonic in
 # log.jsonl.seq and lets a live relay follow the new generation safely.
@@ -99,12 +118,13 @@ check_approval() {
   prompt="$(mailbox_approval_prompt "$PANE" "$AGENT" "$cli")" || return 0
   # A relay restart during the same dialog must not page the parent twice.
   if [[ -z "${LAST_APPROVAL+x}" ]]; then
-    LAST_APPROVAL="$(tmux show-options -pqv -t "$PANE" @formation_approval_notice 2>/dev/null)" ||
+    LAST_APPROVAL="$(formation_tmux show-options -pqv -t "$PANE" @formation_approval_notice 2>/dev/null)" ||
       { unset LAST_APPROVAL; return 0; }
   fi
   [[ "$prompt" != "$LAST_APPROVAL" ]] || return 0
+  relay_check_server
   if [[ -z "$prompt" ]]; then
-    tmux set-option -pu -t "$PANE" @formation_approval_notice 2>/dev/null || return 0
+    formation_tmux set-option -pu -t "$PANE" @formation_approval_notice 2>/dev/null || return 0
     LAST_APPROVAL=""
     return 0
   fi
@@ -118,15 +138,15 @@ check_approval() {
      "$target" =~ ^%[0-9]+$ && "$target" != "$PANE" &&
      "$sid" =~ ^[A-Za-z0-9._-]{1,128}$ ]] || return 0
   [[ "$(mailbox_last_report "$AGENT" "$sid")" != '[DONE]'* ]] || return 0
-  live="$(tmux display-message -p -t "$PANE" \
+  live="$(formation_tmux display-message -p -t "$PANE" \
     '#{pane_dead}|#{@formation_identity_locked}|#{@formation_cli}|#{@formation_parent_id}|#{@formation_parent_pane}' 2>/dev/null)" || return 0
   [[ "$live" == "0|$AGENT|$cli|$parent|$target" &&
-     "$(tmux display-message -p -t "$target" '#{pane_dead}' 2>/dev/null)" == 0 &&
+     "$(formation_tmux display-message -p -t "$target" '#{pane_dead}' 2>/dev/null)" == 0 &&
      "$(mailbox_resolve_formation_pane_identity "$target")" == "$parent" ]] || return 0
   body="[APPROVAL] worker=$AGENT pane=$PANE $prompt"
   seq="$(MAILBOX_IDENTITY_NOTE="" mailbox_append formation-relay "$parent" "$body" "$sid")" || return 0
   LAST_APPROVAL="$prompt"
-  tmux set-option -p -t "$PANE" @formation_approval_notice "$prompt" 2>/dev/null || true
+  formation_tmux set-option -p -t "$PANE" @formation_approval_notice "$prompt" 2>/dev/null || true
   mailbox_signal_durable_row "$parent" "$target" "$seq" formation-relay "$dir" || return 0
 }
 
@@ -140,6 +160,7 @@ process_new_lines() {
     LAST_SEQ=0
   fi
   if [[ "$current_seq" -le "$LAST_SEQ" ]]; then return 1; fi
+  relay_check_server
   # Bound the read to this snapshot. A later append is handled by the next
   # event instead of being signaled twice.
   jq -Rrc --argjson after "$LAST_SEQ" --argjson through "$current_seq" \
