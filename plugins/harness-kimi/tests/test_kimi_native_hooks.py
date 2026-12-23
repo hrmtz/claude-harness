@@ -15,19 +15,16 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]  # plugins/harness-kimi/tests -> repo root
 CORE_HOOKS = REPO / "plugins" / "harness-core" / "hooks"
-INSTALLER = REPO / "install-kimi-hooks.sh"
-UNINSTALLER = REPO / "uninstall-kimi-hooks.sh"
-
-sys.path.insert(0, str(REPO / "scripts" / "lib"))
-import render_kimi_hooks
+INSTALLER = "install-kimi-hooks.sh"
+UNINSTALLER = "uninstall-kimi-hooks.sh"
 
 
 def run_hook(script: Path, payload: dict, env_extra: dict | None = None):
@@ -120,18 +117,41 @@ class TestInstaller(unittest.TestCase):
     MARK_END = "# <<< harness-kimi hooks <<<"
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="kimi_install_test_"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="kimi_install_test_")).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.kimi_home = self.tmp / "kimi-home"
         self.kimi_home.mkdir()
         self.config = self.kimi_home / "config.toml"
         self.config.write_text(
             'default_model = "kimi-code/k3"\n\n[thinking]\nenabled = true\n')
-        self.env = dict(os.environ, KIMI_CODE_HOME=str(self.kimi_home))
+        # The installer follows Git's primary checkout. Give this worktree's
+        # inputs their own Git root, independent of inherited GIT_* variables.
+        self.repo = self.tmp / "repo"
+        self.env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self.tmp),
+            "TMPDIR": str(self.tmp),
+            "KIMI_CODE_HOME": str(self.kimi_home),
+        }
+        for relative in (
+            INSTALLER, UNINSTALLER,
+            "scripts/lib/chassis_stamp.py",
+            "scripts/lib/cross_cli_externals.py",
+            "scripts/lib/render_kimi_hooks.py",
+            "scripts/lib/resolve_harness_root.sh",
+            "plugins/cross_cli_hooks.json",
+            "plugins/harness-core/hooks/hooks.json",
+            "plugins/harness-rails/hooks/hooks.json",
+        ):
+            target = self.repo / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / relative, target)
+        self.overlay = self.repo / "plugins/cross_cli_hooks.json"
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, env=self.env, check=True)
 
-    def _run(self, script: Path):
+    def _run(self, script: str):
         return subprocess.run(
-            ["bash", str(script)], capture_output=True, text=True,
+            ["bash", script], cwd=self.repo, capture_output=True, text=True,
             env=self.env, timeout=60)
 
     def test_install_is_idempotent_and_preserves_settings(self):
@@ -146,14 +166,13 @@ class TestInstaller(unittest.TestCase):
         self.assertEqual(text.count("# >>> harness-kimi hooks"), 1)
         self.assertEqual(text.count("# <<< harness-kimi hooks <<<"), 1)
         # valid TOML, [[hooks]] entries carry only the four allowed fields
-        import tomllib
         doc = tomllib.loads(text)
         hooks = doc.get("hooks", [])
         self.assertGreater(len(hooks), 0)
         for h in hooks:
             self.assertLessEqual(set(h), {"event", "matcher", "command", "timeout"})
             self.assertIn("event", h)
-            self.assertIn("command", h)
+            self.assertIn(f"{self.repo}/plugins/", h["command"])
         # hooks.json uses a cache-safe dispatcher command for this hook. The
         # installer must still resolve its authoritative event/matcher/timeout.
         sanada = [
@@ -188,8 +207,6 @@ class TestInstaller(unittest.TestCase):
 
         result = self._run(INSTALLER)
         self.assertEqual(result.returncode, 0, result.stderr)
-        import tomllib
-
         text = self.config.read_text()
         hooks = tomllib.loads(text)["hooks"]
         owned = [
@@ -202,7 +219,7 @@ class TestInstaller(unittest.TestCase):
             for item in owned
             if "credential_file_read_guard.sh" in item["command"]
         ]
-        expected = render_kimi_hooks.entries(REPO / "plugins/cross_cli_hooks.json", REPO)
+        expected = json.loads(self.overlay.read_text())["kimi"]["hooks"]
         self.assertEqual(len(owned), len(expected))
         self.assertEqual(len(credential), 2)
         self.assertIn("user-owned-kimi-hook", text)
@@ -246,36 +263,10 @@ class TestInstaller(unittest.TestCase):
         text = self.config.read_text()
         self.assertNotIn("harness-kimi hooks", text)
         self.assertIn('default_model = "kimi-code/k3"', text)
-        import tomllib
         tomllib.loads(text)  # still valid TOML
 
     def test_dispatcher_trailing_args_do_not_enter_hook_name(self):
-        repo = (self.tmp / "repo").resolve()
-        repo.mkdir()
-        shutil.copy2(INSTALLER, repo / "install-kimi-hooks.sh")
-        # The generator imports the shared chassis stamp helper (#177), so a
-        # synthetic repo has to carry it: the installer's dependencies are part
-        # of the contract this fixture stands in for.
-        lib = repo / "scripts" / "lib"
-        lib.mkdir(parents=True)
-        shutil.copy2(REPO / "scripts" / "lib" / "chassis_stamp.py", lib / "chassis_stamp.py")
-        shutil.copy2(REPO / "scripts" / "lib" / "cross_cli_externals.py", lib / "cross_cli_externals.py")
-        shutil.copy2(
-            REPO / "scripts" / "lib" / "resolve_harness_root.sh",
-            lib / "resolve_harness_root.sh",
-        )
-        shutil.copy2(
-            REPO / "scripts" / "lib" / "render_kimi_hooks.py",
-            lib / "render_kimi_hooks.py",
-        )
-        plugins = repo / "plugins"
-        plugins.mkdir(parents=True)
-        shutil.copy2(
-            REPO / "plugins" / "cross_cli_hooks.json",
-            plugins / "cross_cli_hooks.json",
-        )
-        overlay_path = plugins / "cross_cli_hooks.json"
-        overlay = json.loads(overlay_path.read_text())
+        overlay = json.loads(self.overlay.read_text())
         overlay["kimi"]["hooks"] = [
             (
                 hook + " --snapshot 2>/dev/null || exit 0"
@@ -284,45 +275,23 @@ class TestInstaller(unittest.TestCase):
             )
             for hook in overlay["kimi"]["hooks"]
         ]
-        overlay_path.write_text(json.dumps(overlay))
-        for plugin in ("harness-core", "harness-rails"):
-            hooks_dir = plugins / plugin / "hooks"
-            hooks_dir.mkdir(parents=True)
-            shutil.copy2(
-                REPO / "plugins" / plugin / "hooks" / "hooks.json",
-                hooks_dir / "hooks.json",
-            )
+        self.overlay.write_text(json.dumps(overlay))
 
-        core_hooks_path = plugins / "harness-core" / "hooks" / "hooks.json"
+        core_hooks_path = self.repo / "plugins/harness-core/hooks/hooks.json"
         core_hooks = json.loads(core_hooks_path.read_text())
         for block in core_hooks["hooks"]["PreToolUse"]:
             for hook in block["hooks"]:
                 if "hooks/sanada_autobackup.sh" in hook["command"]:
+                    hook["timeout"] = 71  # Distinguish the fixture from the primary checkout.
                     hook["command"] += (
                         " --config /tmp/hooks/config.json"
                         " --snapshot 2>/dev/null || exit 0"
                     )
         core_hooks_path.write_text(json.dumps(core_hooks))
-        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-
-        kimi_home = self.tmp / "trailing-args-kimi-home"
-        kimi_home.mkdir()
-        env = dict(
-            self.env,
-            HOME=str(self.tmp / "home"),
-            KIMI_CODE_HOME=str(kimi_home),
-        )
-        r = subprocess.run(
-            ["bash", str(repo / "install-kimi-hooks.sh")],
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=60,
-        )
+        self.config.unlink()
+        r = self._run(INSTALLER)
         self.assertEqual(r.returncode, 0, r.stderr)
-
-        import tomllib
-        hooks = tomllib.loads((kimi_home / "config.toml").read_text())["hooks"]
+        hooks = tomllib.loads(self.config.read_text())["hooks"]
         sanada = [
             hook for hook in hooks
             if (
@@ -333,7 +302,7 @@ class TestInstaller(unittest.TestCase):
         self.assertEqual(len(sanada), 1)
         self.assertEqual(
             {key: sanada[0][key] for key in ("event", "matcher", "timeout")},
-            {"event": "PreToolUse", "matcher": "Bash|Monitor|monitor", "timeout": 12},
+            {"event": "PreToolUse", "matcher": "Bash|Monitor|monitor", "timeout": 71},
         )
 
 

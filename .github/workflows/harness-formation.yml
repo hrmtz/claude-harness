@@ -93,6 +93,7 @@ on:
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
       - "plugins/harness-core/hooks/hooks.json"
+      - "plugins/harness-core/hooks/lib.sh"
       - "plugins/harness-core/hooks/tmux_self_name_core.sh"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/bin/codex-cache-safe"
@@ -119,7 +120,11 @@ on:
       - "scripts/check_cross_cli_hooks.sh"
       - "install-grok-hooks.sh"
       - "install-kimi-hooks.sh"
+      - "uninstall-kimi-hooks.sh"
+      - "plugins/cross_cli_hooks.json"
+      - "scripts/lib/cross_cli_externals.py"
       - "scripts/lib/render_kimi_hooks.py"
+      - "scripts/lib/resolve_harness_root.sh"
       - "scripts/tests/test_render_kimi_hooks.py"
       - "scripts/tests/test_hook_removal_runbook.py"
       - "docs/hook_removal_stage2_runbook.md"
@@ -129,6 +134,7 @@ on:
       - "plugins/harness-kimi/install-kimi-wrapper.sh"
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
       - "plugins/harness-kimi/tests/test_kimi_agents_load.py"
+      - "plugins/harness-kimi/tests/test_kimi_native_hooks.py"
       - "plugins/harness-core/hooks/credential_scrub.py"
       - "plugins/harness-core/hooks/credential_scrub.sh"
       - "plugins/harness-core/tests/test_credential_scrub_large_payload.py"
@@ -227,6 +233,7 @@ on:
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
       - "plugins/harness-core/hooks/hooks.json"
+      - "plugins/harness-core/hooks/lib.sh"
       - "plugins/harness-core/hooks/tmux_self_name_core.sh"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/bin/codex-cache-safe"
@@ -253,7 +260,11 @@ on:
       - "scripts/check_cross_cli_hooks.sh"
       - "install-grok-hooks.sh"
       - "install-kimi-hooks.sh"
+      - "uninstall-kimi-hooks.sh"
+      - "plugins/cross_cli_hooks.json"
+      - "scripts/lib/cross_cli_externals.py"
       - "scripts/lib/render_kimi_hooks.py"
+      - "scripts/lib/resolve_harness_root.sh"
       - "scripts/tests/test_render_kimi_hooks.py"
       - "scripts/tests/test_hook_removal_runbook.py"
       - "docs/hook_removal_stage2_runbook.md"
@@ -263,6 +274,7 @@ on:
       - "plugins/harness-kimi/install-kimi-wrapper.sh"
       - "plugins/harness-kimi/tests/test_formation_identity.sh"
       - "plugins/harness-kimi/tests/test_kimi_agents_load.py"
+      - "plugins/harness-kimi/tests/test_kimi_native_hooks.py"
       - "plugins/harness-core/hooks/credential_scrub.py"
       - "plugins/harness-core/hooks/credential_scrub.sh"
       - "plugins/harness-core/tests/test_credential_scrub_large_payload.py"
@@ -306,6 +318,8 @@ jobs:
           python3 scripts/tests/test_stage0_tools.py
       - name: Test Kimi wire redaction with synthetic sessions
         run: python3 plugins/harness-kimi/tests/test_kimi_scrub.py
+      - name: Test Kimi native hooks and isolated installation
+        run: python3 plugins/harness-kimi/tests/test_kimi_native_hooks.py
       - name: Test Jev finding verification offline
         run: python3 plugins/harness-magi-codex/tests/test_jev_verdict.py
       - name: Test Codex schema admission and reviewer failure diagnostics
