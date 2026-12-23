@@ -25,8 +25,12 @@ sys.path.insert(0, str(HERE.parent))
 import credential_scrub as cs  # noqa: E402
 import kimi_session_scrub as ks  # noqa: E402
 
-SMB_WARNING = b"lsof: WARNING: can't stat() smbfs file system /Volumes/stale share\n"
-FUSE_WARNING = b"lsof: WARNING: can't stat() fuse.sshfs file system /Volumes/offline\n"
+SMB_HEADER = b"lsof: WARNING: can't stat() smbfs file system /Volumes/stale share\n"
+INCOMPLETE = b"      Output information may be incomplete.\n"
+ASSUMED_DEVICE = b'      assuming "dev=1a00b" from mount table\n'
+SMB_WARNING = SMB_HEADER + INCOMPLETE
+FUSE_WARNING = (b"lsof: WARNING: can't stat() fuse.sshfs file system /Volumes/offline\n"
+                + INCOMPLETE + ASSUMED_DEVICE)
 
 
 class TestKimiScrub(unittest.TestCase):
@@ -583,6 +587,19 @@ class TestKimiScrub(unittest.TestCase):
         self.assertFalse(literal in wire.read_text())
         self.assertEqual(wire.read_text().count(cs.GENERIC_REDACT_MARKER), 2)
 
+    def test_lsof_accepts_one_two_and_three_line_mount_warnings(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        with mock.patch.object(ks.sys, "platform", "darwin"), \
+             mock.patch.object(ks.subprocess, "run") as probe:
+            for i, err in enumerate((SMB_HEADER, SMB_WARNING, FUSE_WARNING), 1):
+                with self.subTest(lines=i):
+                    wire = self._session(literal, f"mount-{i}")
+                    probe.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=err)
+                    self.assertEqual(ks.scrub_file(wire), (2, True))
+                    self.assertFalse(literal in wire.read_text())
+                    self.assertFalse((cs.STATE_DIR / "incidents.log").exists())
+
     def test_lsof_errors_alone_or_mixed_with_mount_warnings_are_unknown(self):
         literal = os.urandom(20).hex()
         self._make_manifest(literal.encode())
@@ -592,7 +609,14 @@ class TestKimiScrub(unittest.TestCase):
             (1, b"", denied),
             (1, b"", SMB_WARNING + denied),
             (1, b"", denied + FUSE_WARNING),
-            (1, b"", SMB_WARNING + b"      Output information may be incomplete.\n"),
+            (1, b"", INCOMPLETE),
+            (1, b"", ASSUMED_DEVICE),
+            (1, b"", SMB_HEADER + ASSUMED_DEVICE),
+            (1, b"", SMB_HEADER + INCOMPLETE[1:]),
+            (1, b"", SMB_WARNING + INCOMPLETE),
+            (1, b"", FUSE_WARNING + ASSUMED_DEVICE),
+            (1, b"", FUSE_WARNING.replace(b"1a00b", b"1g00b")),
+            (1, b"", FUSE_WARNING.rstrip(b"\n") + b" unexpected\n"),
             (1, b"", b"lsof: WARNING: can't stat() smbfs mount\n"),
             (0, b"123\n", denied),
         ]

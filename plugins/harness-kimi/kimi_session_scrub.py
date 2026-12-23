@@ -267,6 +267,21 @@ _LSOF_MOUNT_WARNING = re.compile(
 )
 
 
+def _only_mount_warnings(stderr: bytes) -> bool:
+    # Darwin's readmnt() can add two indented lines in this order after each warning.
+    lines = iter(stderr.splitlines())
+    line = next(lines, None)
+    while line is not None:
+        if not _LSOF_MOUNT_WARNING.fullmatch(line):
+            return False
+        line = next(lines, None)
+        if line == b"      Output information may be incomplete.":
+            line = next(lines, None)
+            if line and re.fullmatch(rb'      assuming "dev=[0-9a-f]+" from mount table', line):
+                line = next(lines, None)
+    return True
+
+
 def _check_wire_owner(path: Path, fd: int) -> None:
     # lsof -t cannot distinguish our locked descriptor from another local writer.
     with os.scandir("/dev/fd") as entries:
@@ -282,7 +297,7 @@ def _check_wire_owner(path: Path, fd: int) -> None:
     probe = subprocess.run([lsof, "-nP", "-t", "-p", f"^{os.getpid()}", "--", str(path)],
                            capture_output=True, timeout=5)
     # A failed process inspection can also exit 1 with empty stdout.
-    if not all(_LSOF_MOUNT_WARNING.fullmatch(line) for line in probe.stderr.splitlines()):
+    if not _only_mount_warnings(probe.stderr):
         raise OSError("wire ownership unknown")
     if probe.returncode == 1 and not probe.stdout:
         return
