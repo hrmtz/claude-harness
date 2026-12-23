@@ -74,6 +74,12 @@ failed pull (for example a checkout not on a tracking branch) stops it too.
 | Grok | `~/.grok/hooks/harness.json` | no | no |
 | agy | its own copy of harness-core and harness-rails | never ran (agy skips UserPromptSubmit) | not installed |
 
+Known exceptions by host:
+
+| Host | CLI | State | In this runbook |
+|---|---|---|---|
+| laddie | Codex | harness hooks not installed: no harness generation in the plugin cache, 0 `[hooks.state]` entries (checked from chichibu, 2026-12-23) | out of scope: there is nothing to remove. Whether to install them is the owner's decision, not part of this procedure; skip the Codex section on laddie |
+
 Grok also runs the entries of `~/.claude/settings.json` unless
 `[compat.claude] hooks = false` is set ([`grok_hooks.md`](grok_hooks.md)); the
 Claude step removes them there too.
