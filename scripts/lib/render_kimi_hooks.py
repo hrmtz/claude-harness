@@ -24,7 +24,7 @@ except ModuleNotFoundError:
     os.execv("/bin/bash", ["bash", str(Path(__file__).with_name("kimi_python.sh")), *sys.argv])
 
 import chassis_stamp
-from cross_cli_externals import plugin_hooks
+from cross_cli_externals import plugin_hooks, resolve
 
 
 MARK_BEGIN = (
@@ -62,6 +62,7 @@ def toml_str(value: str) -> str:
 
 def entries(overlay_path: Path, harness_dir: Path) -> list[dict[str, object]]:
     result = plugin_hooks(overlay_path, "kimi", harness_dir)
+    result.extend(resolve(str(overlay_path), "kimi", shlex.quote(str(harness_dir))))
     for hook in result:
         if hook["event"] in LIFECYCLE or not hook["matcher"]:
             hook["matcher"] = None

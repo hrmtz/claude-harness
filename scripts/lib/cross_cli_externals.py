@@ -129,7 +129,7 @@ def resolve(
 ) -> list:
     """External hooks for `cli` with tokens expanded and optional-absent entries
     dropped. Each item: {event, matcher, command, timeout}. Order preserved."""
-    section = json.load(open(overlay_path)).get(cli, {})
+    section = json.loads(Path(overlay_path).read_text(encoding="utf-8")).get(cli, {})
     out = []
     for ext in section.get("external", []):
         if ext.get("unless_native_hook") in enabled_native_hooks:
