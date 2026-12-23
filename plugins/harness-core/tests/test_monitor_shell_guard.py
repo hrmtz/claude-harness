@@ -69,10 +69,11 @@ def test_shell_guards_registered_for_monitor():
     assert bash - monitor <= BASH_ONLY_ADVISORS, bash - monitor
     assert MONITOR_SCRUBBERS <= registered("PostToolUse", "Monitor")
     # Grok names its tool `monitor` and has no Monitor alias; its matcher is exact.
-    grok = set(json.loads((PLUGINS / "cross_cli_hooks.json").read_text())["grok"]["hooks"])
-    grok = {name.rsplit("/", 1)[-1] for name in grok}
+    grok = json.loads((PLUGINS / "cross_cli_hooks.json").read_text())["grok"]["hooks"]
+    grok = {Path(item if isinstance(item, str) else item["path"]).name for item in grok}
     assert (SHELL_GUARDS & grok) <= registered("PreToolUse", "monitor")
     assert (MONITOR_SCRUBBERS & grok) <= registered("PostToolUse", "monitor")
+    assert (MONITOR_SCRUBBERS & grok) <= registered("PostToolUseFailure", "monitor")
 
 
 def test_grok_monitor_payload_is_guarded(tmp_path):

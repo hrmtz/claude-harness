@@ -1,5 +1,5 @@
 #!/bin/bash
-# PostToolUse hook: scan tool output for credential value patterns,
+# PostToolUse and PostToolUseFailure: scan tool output for credential value patterns,
 # in-place sanitize active jsonl if leak detected.
 # Defense in depth #1: catches silent leaks even if Claude doesn't notice.
 
@@ -22,9 +22,17 @@ if compgen -G "$HOME/.claude/state/credential_scrub/deferred/*" >/dev/null \
     NOTICE="⚠️  an earlier credential match could not be confirmed as redacted: the deferred transcript rewrite FAILED and the value may still be in $JSONL. Check it before continuing. "
 fi
 
+emit_scrub_context() {
+    local event=PostToolUse
+    if _hook_input | jq -e '.hook_event_name == "PostToolUseFailure"' >/dev/null 2>&1; then
+        event=PostToolUseFailure
+    fi
+    emit_context "$event" "$1"
+}
+
 OUTPUT=$(parse_tool_output)
 if [ -z "$OUTPUT" ]; then
-    [ -z "$NOTICE" ] || emit_context "PostToolUse" "$NOTICE"
+    [ -z "$NOTICE" ] || emit_scrub_context "$NOTICE"
     exit 0
 fi
 
@@ -33,7 +41,8 @@ fi
 if [[ "$OUTPUT" == *$'\n'* ]]; then
     serialized=$(printf '%s' "$HOOK_INPUT" | jq -c '
         (.tool_response, .tool_output, .toolResponse, .toolOutput,
-         (select(has("toolCall") and .hookEventName == "PostToolUse") | .error))
+         (select(.hook_event_name == "PostToolUseFailure" or
+                 (has("toolCall") and .hookEventName == "PostToolUse")) | .error))
         | strings | select(contains("\n"))' 2>/dev/null)
     [ -z "$serialized" ] || OUTPUT+=$'\n'"$serialized"
 fi
@@ -278,7 +287,7 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
     *)
         MSG="⚠️  credential leak detected: transcript sanitized in-place; ${INCIDENT_STATUS}. Transcript is safe to continue. NOTE: ${ROTATION_STATUS}." ;;
     esac
-    emit_context "PostToolUse" "$NOTICE$MSG"
+    emit_scrub_context "$NOTICE$MSG"
 elif [ -n "$NOTICE" ]; then
-    emit_context "PostToolUse" "$NOTICE"
+    emit_scrub_context "$NOTICE"
 fi

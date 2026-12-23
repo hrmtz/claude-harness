@@ -167,7 +167,7 @@ emit_deny "$MSG"            # Claude/Codex hookSpecificOutput, OR Grok {"decisio
 | `parse_tool_file_path` | `.tool_input.file_path` // `.toolInput.file_path` // `.toolInput.path` |
 | `parse_tool_content` | `.content` // `.new_string` (either case) |
 | `parse_prompt` | `.prompt` // `.userPrompt` // … |
-| `parse_tool_output` | `.tool_response.*` // `.toolResponse.*` // `.toolOutput` (+ tostring) |
+| `parse_tool_output` | `.tool_response.*` // `.toolResponse.*` // `.toolOutput` (+ tostring). Grok's failure payload is unmeasured ([#581](https://github.com/hrmtz/claude-harness/issues/581)). |
 | `emit_deny` | Grok shape iff `GROK_SESSION_ID`/`GROK_HOOK_EVENT` set, else Claude/Codex shape. Exits 0. |
 | `active_jsonl` | `transcript_path` → Grok sessionId glob → `~/.claude/projects/` scan |
 
@@ -241,7 +241,7 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | `pipeline_preflight_gate.sh` | PreToolUse / Bash | blocks via `exit 2` (Grok honors as deny); reason on stderr scrollback |
 | `phase_review_gate.sh` | PreToolUse / Bash | same `exit 2` block path |
 | `long_task_advisor.sh` | PreToolUse / Bash | advisory (Grok may ignore PreToolUse additionalContext) |
-| `credential_value_scrub.sh` | PostToolUse / Bash, Grep, Task, Agent, WebFetch and MCP | `active_jsonl` resolves Grok `chat_history.jsonl` by sessionId |
+| `credential_value_scrub.sh` | PostToolUse and PostToolUseFailure / Bash, Monitor, monitor, Grep, Task, Agent, WebFetch and MCP | Registered on both events. Failure redaction is unverified. `active_jsonl` resolves Grok `chat_history.jsonl` by sessionId. |
 | `admission_reminder.sh` | UserPromptSubmit | context injection — **Verifier must confirm** Grok honors passive-event stdout |
 
 ---

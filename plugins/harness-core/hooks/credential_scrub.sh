@@ -1,6 +1,6 @@
 #!/bin/bash
 # Unified credential scrubber (= revision after dual-magi round 1)
-# Single PostToolUse hook replacing the L2/L3 split. Sources lib.sh for
+# Handles PostToolUse and PostToolUseFailure. Sources lib.sh for
 # canonical hook semantics (transcript_path, parse_tool_output, hook_log).
 #
 # Operational kill switch: touch ~/.claude/hooks/credential_scrub.disabled

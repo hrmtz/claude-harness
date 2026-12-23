@@ -12,7 +12,7 @@
 #      plugins, so a leftover registration double-fires
 #   4. the harness-kimi marker block in ~/.kimi-code/config.toml contains exactly
 #      the overlay's kimi hook commands
-#   5. ~/.grok/hooks/harness.json contains exactly the overlay's grok hook commands
+#   5. ~/.grok/hooks/harness.json contains the expected Grok commands on each event
 #
 # Exit: 0 in sync, 1 drift found.
 set -uo pipefail
@@ -99,16 +99,13 @@ PYEOF
         echo "skip: $CODEX_CONFIG not present"
     fi
 
-    # 5. grok harness.json carries exactly the overlay set (commands only)
+    # 5. Compare Grok command and event pairs, including duplicate registrations.
     GROK_HOOKS="$HOME/.grok/hooks/harness.json"
     if [[ -f "$GROK_HOOKS" ]]; then
         want=$(mktemp); got=$(mktemp)
-        {
-            jq -r '.grok.hooks[]' "$OVERLAY" \
-                | awk -v root="$PLUGINS_DIR" '{ runner = ($1 ~ /\.py$/ ? "python3" : "bash"); print runner " " root "/" $0 }'
-            python3 "$HARNESS_DIR/scripts/lib/cross_cli_externals.py" "$OVERLAY" grok "$HARNESS_DIR"
-        } | sort > "$want"
-        jq -r '.hooks | to_entries[] | .value[] | .hooks[] | .command' "$GROK_HOOKS" 2>/dev/null \
+        python3 "$HARNESS_DIR/scripts/lib/cross_cli_externals.py" "$OVERLAY" grok "$HARNESS_DIR" \
+            | sort > "$want" || err "unable to resolve Grok hook registrations"
+        jq -r '.hooks | to_entries[] | .key as $event | .value[].hooks[] | .command + "\t" + $event' "$GROK_HOOKS" 2>/dev/null \
             | grep -E 'hooks/' \
             | python3 "$HARNESS_DIR/scripts/lib/chassis_stamp.py" --unstamp | sort > "$got"
         if ! diff -u "$want" "$got" >&2; then
