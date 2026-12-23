@@ -373,14 +373,12 @@ def tail_marker(path):
 
 
 def mark_tail(path, end):
+    # An OSError keeps the triggers: the sweep reports a failure and retries later.
     marker = tail_marker(path)
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-        with os.fdopen(os.open(marker, flags, 0o600), "w") as file:
-            file.write(str(end))
-    except OSError:
-        return None  # Unusable state must not keep the triggers unredacted.
+    marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    with os.fdopen(os.open(marker, flags, 0o600), "w") as file:
+        file.write(str(end))
     return marker
 
 
@@ -476,7 +474,11 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
         final = os.lstat(path)
         if not os.path.samestat(snapshot, final) or final.st_size != end:
             raise OSError("transcript changed during scrub")
-    if marker:
+        partial = last is not None and end and os.pread(fd, 1, end - 1) != b"\n"
+        if partial:
+            # A row still being written was not checked whole (#670): recheck it later.
+            mark_tail(path, end - len(rows[-1]))
+    if marker and not partial:
         marker.unlink()  # Every appended row was rechecked.
     return changed
 

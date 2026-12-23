@@ -22,6 +22,7 @@ HASH = "credential_scrub.sh"
 FAILURE = "Task output credential scan failed. Check the transcript."
 BACKGROUND = "Task output credential scan is still running in the background."
 INTERRUPTED = "An earlier background task output credential scan stopped early. This scan rechecked it."
+RECHECKED = "Task output credential recheck state was unreadable. This scan rechecked the whole transcript."
 WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
@@ -67,10 +68,11 @@ def unchecked_tail(stream, path):
         markers = list(cursor.parent.glob(cursor.name + ".*.tail"))
         offsets = [marker.read_text() for marker in markers]
     except OSError:
-        return "", [], 0  # Unusable state: nothing marks rows as unchecked.
-    if not markers:
-        return "", [], 0
-    start = min(int(offset) if offset.isdigit() else 0 for offset in offsets)  # unreadable: all
+        markers, offsets = [], [""]  # Unreadable state: recheck every row.
+    if not offsets:
+        return "", [], 0, False
+    broken = not all(offset.isdigit() for offset in offsets)
+    start = 0 if broken else min(map(int, offsets))
     if start > os.fstat(stream.fileno()).st_size:
         start = 0  # The transcript was replaced.
     while start:  # Start at the row that holds the offset.
@@ -90,14 +92,14 @@ def unchecked_tail(stream, path):
             texts += [node for node in nodes(json.loads(line)) if isinstance(node, str)]
         except ValueError:
             texts.append(line.decode(errors="replace"))  # still check a malformed row
-    return "\n".join(texts), markers, start
+    return "\n".join(texts), markers, start, broken
 
 
 def scrub_notifications(stream, offset, path, session):
-    tail, markers, checked = unchecked_tail(stream, path)
+    tail, markers, checked, broken = unchecked_tail(stream, path)
     text, end = notifications(stream, offset)
     text = "\n".join(filter(None, (text, tail)))
-    messages = []
+    messages = [RECHECKED] if broken else []
     retry = False
     for script in (VALUE, HASH):
         if not text:

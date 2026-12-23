@@ -577,12 +577,65 @@ def test_tail_recheck_keeps_partial_rows_and_reads_malformed_ones(session, tmp_p
 
 def test_tail_recheck_finds_the_start_of_a_long_row(session, tmp_path):
     path, run = session
-    long_row = lines([echo(TEXT + " " + "y" * (3 << 20))])
+    long_row = lines([echo(TEXT + " " + "y" * (3 << 19))])  # longer than one 1 MiB read
     path.write_text(lines([echo("x")]) + long_row)
     marker = dead_marker(tmp_path, path, path.stat().st_size - 10)
-    run(), run()
-    assert VALUE not in path.read_text() and not marker.exists()
+    run()
+    wait_clean(path, VALUE)  # a slow scan finishes in the background
+    run()
+    assert not marker.exists()
     assert all(map(json.loads, path.read_text().splitlines()))
+
+
+@pytest.mark.parametrize("state", ["empty", "text", "valid and corrupt", "unreadable"])
+def test_a_marker_that_cannot_be_read_means_a_full_recheck(session, tmp_path, state):
+    path, run = session
+    path.write_text(lines([echo(TEXT), echo("x")]))
+    marker = dead_marker(tmp_path, path, path.stat().st_size)
+    if state == "unreadable":
+        marker.unlink()
+        marker.mkdir()
+    else:
+        marker.write_text({"empty": "", "text": "x"}.get(state, ""))
+    if state == "valid and corrupt":
+        dead_marker(tmp_path, path, path.stat().st_size)
+    assert "unreadable" in run()["systemMessage"]
+    assert VALUE not in path.read_text()
+
+
+@pytest.mark.parametrize("newline", [False, True])
+def test_a_row_still_being_written_is_rechecked_after_the_rewrite(session, tmp_path, newline):
+    # #670: the rewrite leaves a partial last row alone and must mark it for later.
+    path, run = session
+    row = lines([echo(TEXT)])
+    cut = row.index(VALUE) + 4
+    path.write_text(lines(notification(TEXT)) + row[:cut])
+    assert "systemMessage" in run()
+    assert path.read_text().endswith("\n" + row[:cut]) and VALUE not in path.read_text()
+    assert list((tmp_path / STATE / "notifications").glob("*.tail"))  # the partial row is pending
+    with path.open("a") as writer:
+        writer.write(row[cut:] if newline else row[cut:-1])
+    run(), run()
+    assert VALUE not in path.read_text() and all(map(json.loads, path.read_text().splitlines()))
+    if newline:
+        assert not list((tmp_path / STATE / "notifications").glob("*.tail"))
+
+
+def test_an_unwritable_marker_keeps_the_triggers_until_state_recovers(session, tmp_path):
+    path, run = session
+    state = tmp_path / STATE / "notifications"
+    state.mkdir(parents=True)
+    path.write_text(lines(notification(TEXT)))
+    state.chmod(0o500)
+    try:
+        assert "failed" in run()["systemMessage"].lower()
+        assert path.read_text().count(VALUE) == 3  # every trigger kept
+    finally:
+        state.chmod(0o700)
+    with path.open("a") as writer:
+        writer.write(lines([echo(TEXT)]))
+    run(), run()
+    assert VALUE not in path.read_text()
 
 
 def test_a_sweep_waiting_for_the_cursor_keeps_its_own_record(session, tmp_path):
