@@ -251,8 +251,16 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
         # The CLI writes this result only after its hooks return (#450). Start the
         # detached pass first: it survives a hook timeout, redacts the result, then
         # runs the follow-up with the outcome. Earlier echoes are redacted right now.
-        run_detached python3 -I "$SCRUBBER" --deferred "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" \
-            || SCRUB_STATE=failed
+        # This call's output goes to the pass on a pipe, never in argv or a file (#698).
+        printf '%s' "$OUTPUT" | python3 -I -c '
+import subprocess, sys
+data = sys.stdin.buffer.read()
+child = subprocess.Popen(sys.argv[1:], start_new_session=True, stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+child.stdin.write(data)
+child.stdin.close()
+' python3 -I "$SCRUBBER" --deferred "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" \
+            || { hook_log "credential_value_scrub" "could not launch the deferred pass"; SCRUB_STATE=failed; }
         python3 -I "$SCRUBBER" --now "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" 2>/dev/null
     else
         python3 -I "$SCRUBBER" ${TOOL_ID:+--result "$TOOL_ID"} "$JSONL" "${SCRUB_RULES[@]}" \
