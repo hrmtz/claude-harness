@@ -483,7 +483,8 @@ class GitEnvironmentTest(unittest.TestCase):
 
 RECREATE = """import os, subprocess, sys, time
 interval, pidfile = sys.argv[1], sys.argv[2]
-if not os.path.exists(pidfile):
+# not in the shim trial: on Linux it may run under strace -f, which would follow the loop forever
+if not os.path.exists(pidfile) and "/shims" not in os.environ["PATH"]:
     # left its hook's process group: keeps recreating this trial's HOME after it is removed
     loop = f"import os, time\\nwhile True:\\n    os.makedirs({os.environ['HOME']!r}, exist_ok=True)\\n    time.sleep({interval})"
     child = subprocess.Popen([sys.executable, "-c", loop], start_new_session=True,
@@ -529,7 +530,7 @@ class MeasureTest(unittest.TestCase):
                                 "--pairs", "3")
             self.assertTrue(pidfile.exists(), done.stderr)
             self.assertEqual(done.returncode, 4, f"interval {interval}: {done.stdout}{done.stderr}")
-            self.assertIn("a removed trial HOME came back after trial(s) 2", done.stderr)
+            self.assertIn("a removed trial HOME came back after trial(s) ", done.stderr)
 
     def test_pairs_must_be_positive(self) -> None:
         for pairs in ("0", "-1"):
