@@ -24,7 +24,7 @@ grep -Fq '(allowed: grok)' "$err"
 for value in '"grok"' '["grok", "qwen"]' '[1]' null; do
   config ".clis = $value"
   reject --cli grok
-  grep -Fq 'invalid remote host configuration' "$err"
+  grep -Fq "invalid \"clis\" for host 'fixture'" "$err"
 done
 config '.clis = ["claude", "codex", "kimi", "grok", "agy"]'
 reject --cli qwen
@@ -57,6 +57,9 @@ args() { mapfile -d '' -t words <"$b/$1.args"; }
 check_seed() {
   [[ "$2" == "Formation bootstrap. "*"'$1'"*"$data/b/$(<"$data/w/$1").md"*"$client report"* ]] || fail "seed for $1"
 }
+# Login startup moves elsewhere. The CLI must still start in the checked folder.
+mkdir "$b/other"
+echo 'case "$FORMATION_SELF" in g-one|a-one) cd "$HOME/other" ;; esac' | tee -a "$b/.zprofile" >>"$b/.bash_profile"
 # shellcheck disable=SC2016 # These metacharacters must survive both shells.
 model='tier#1 $HOME "quoted"'
 spawn 0 g-one --cli grok --model "$model"
@@ -65,8 +68,8 @@ args g-one
 [[ "${#words[@]}" == 7 && "${words[*]:0:5}" == '--no-leader --always-approve --sandbox disabled -m' &&
    "${words[5]}" == "$model" ]]
 check_seed g-one "${words[6]}"
-# Removing a CLI from the list must not strand its running worker.
-config '.clis = []'
+# A later edit of the list, even an invalid one, must not strand a running worker.
+config '.clis = ["qwen"]'
 close_worker g-one
 [[ "$(<"$err")" != *host_cleanup=pending* && ! -e "$data/w/g-one" ]]
 config '.clis = ["claude", "codex", "kimi", "grok", "agy"]'
@@ -76,7 +79,12 @@ args a-one
 [[ "${#words[@]}" == 8 &&
    "${words[*]:0:7}" == '--no-server --dangerously-skip-permissions --model gemini-4-neon-high --effort high -i' ]]
 check_seed a-one "${words[7]}"
+latest a-one | jq -e '.model_family == "google"' >/dev/null
 close_worker a-one
+# Claude has no folder check. tmux still falls back when cwd is missing.
+config '.cwd += "/absent"'
+spawn 0 c-one --cli claude
+close_worker c-one
 echo '3 PASS grok and agy launch lines, one prompt argument, close after the CLI is disallowed'
 
 echo 'test_remote_cli: PASS'

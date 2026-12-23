@@ -73,7 +73,7 @@ tmux_wait_prompt() {
   # shellcheck disable=SC2034 # Only the retry count matters.
   for i in $(seq 1 30); do
     sleep 1
-    screen="$(tmux capture-pane -p -t "$pane_id")" || return 1
+    screen="$(tmux capture-pane -p -t "$pane_id")" || continue
     [[ "$screen" != *'│ >'* ]] || return 0
   done
   return 1

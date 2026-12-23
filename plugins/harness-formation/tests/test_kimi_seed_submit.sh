@@ -58,4 +58,13 @@ if tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed"; then
   exit 1
 fi
 
-echo "test_kimi_seed_submit: 4 passed, 0 failed"
+# One failed capture must not end the wait before the prompt is drawn.
+captures="$(mktemp)"
+trap 'rm -f "$LOG" "$captures"' EXIT
+tmux() { echo >>"$captures"; [[ "$(wc -l <"$captures")" -ge 3 ]] && echo '│ >'; }
+if ! tmux_wait_prompt %42 || [[ "$(wc -l <"$captures")" -ne 3 ]]; then
+  echo "FAIL: prompt wait gave up on a failed capture" >&2
+  exit 1
+fi
+
+echo "test_kimi_seed_submit: 5 passed, 0 failed"
