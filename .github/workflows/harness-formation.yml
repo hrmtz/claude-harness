@@ -52,6 +52,7 @@ on:
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
+      - "plugins/harness-core/tests/test_codex_code_mode_scrub.py"
       - "plugins/harness-core/hooks/credential_notification_scrub.py"
       - "plugins/harness-core/tests/test_credential_notification_scrub.py"
       - "plugins/harness-core/bin/discord-bot"
@@ -206,6 +207,7 @@ on:
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
+      - "plugins/harness-core/tests/test_codex_code_mode_scrub.py"
       - "plugins/harness-core/hooks/credential_notification_scrub.py"
       - "plugins/harness-core/tests/test_credential_notification_scrub.py"
       - "plugins/harness-core/bin/discord-bot"
@@ -429,6 +431,7 @@ jobs:
           python3 plugins/harness-core/tests/test_credential_assignments.py
           python3 -m unittest discover -s plugins/harness-core/tests -p 'test_value_scrub_*.py'
           python3 plugins/harness-core/tests/test_scrub_deferred.py
+          python3 plugins/harness-core/tests/test_codex_code_mode_scrub.py
           python3 -m pytest -q plugins/harness-core/tests/test_credential_notification_scrub.py
       - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
