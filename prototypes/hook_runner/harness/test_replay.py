@@ -10,6 +10,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bindings
+import ere_lines
+import faults
 from evidence import CLIS, Invalid, check_explain, decision, encode, parse
 from replay_worker import (check_run, compare, controls, expectation, request,
                            validate)
@@ -108,6 +110,15 @@ class Logs(unittest.TestCase):
                 self.assertEqual(p["tool_input"]["command"], CMD)
                 self.assertEqual(env["HARNESS_CHASSIS"], "kimi")
 
+    def test_file_uri_and_relative_workdir_do_not_accumulate(self):
+        rows = [{"type": "session_meta", "payload": {"id": SID, "cwd": "/base"}}]
+        for i, cwd in enumerate(("file:///a%20b/c", "file://localhost/a%20b/c", "sub", "sub", "")):
+            rows.append({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+                "type": "CommandExecution", "id": f"call_{i}", "command": ["sh", "-c", CMD], "cwd": cwd}}})
+        self.write(".codex/sessions/day/rollout-uri.jsonl", *rows)
+        calls, _ = extract(self.home)
+        self.assertEqual([c[3] for c in calls], ["/a b/c", "/a b/c", "/base/sub", "/base/sub", "/base"])
+
     def test_empty_and_truncated_fail(self):
         with self.assertRaises(Invalid):
             extract(self.home)
@@ -117,6 +128,15 @@ class Logs(unittest.TestCase):
 
 
 class Comparator(unittest.TestCase):
+    def test_jq_parse_error_is_ere_only(self):
+        failure = subprocess.CompletedProcess([], 5, b"", b"jq: parse error: malformed fixture")
+        with mock.patch("ere_lines.subprocess.run", return_value=failure):
+            self.assertEqual(ere_lines.command(b"{"), (None, "jq-parse-error-5"))
+            for rc in (5, 124, 127):
+                failure.returncode, failure.stderr = rc, b""
+                with self.assertRaises(Invalid):
+                    ere_lines.command(b"{")
+
     def test_protocols(self):
         nested = encode({"hookSpecificOutput": {"hookEventName": "PreToolUse",
                          "permissionDecision": "deny", "permissionDecisionReason": "rule"}})
@@ -174,6 +194,11 @@ class Comparator(unittest.TestCase):
             d.mkdir(parents=True)
             stubs = Path(t) / "stubs"
             stubs.mkdir()
+            stub = stubs / "grep"
+            stub.write_text("exit 2")
+            stub.chmod(0o700)
+            with mock.patch("faults.os.access", side_effect=lambda path, mode: str(path).startswith("/usr/")):
+                self.assertEqual(faults.classify(stubs), ("pattern match=fail", []))
             bindings.prepare(d, b"a", {"PATH": "/bin"}, "/test", "case", stubs)
             (d / "old.ids").write_text("[]")
             proc = subprocess.CompletedProcess([], 0, b"", b"")

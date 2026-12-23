@@ -1,0 +1,126 @@
+# Stage 7b offline Bash replay
+
+This prototype carries the Go decision engine and comparison corpus from
+[#493](https://github.com/hrmtz/claude-harness/pull/493) at `639f8ac`.
+It implements the [offline design](https://github.com/hrmtz/claude-harness/pull/502).
+No installer, hook registration or live configuration uses it.
+
+## Run on yoichi
+
+Run from a clean PR checkout. The local Colima image is `hook-runner-7a`
+from `harness/Dockerfile`. The build directory must be visible to Colima.
+Use a new output directory outside the checkout. The synthetic fixture has
+Git blob ID `739a2881b03a06d96c5602d04ade5ecf9111962c` in hippocampus-mcp
+at `d145635`. The generator checks both the blob and SHA-256 before AST
+parsing. Never put the fixture in the checkout.
+
+```bash
+set -eu
+umask 077
+p=prototypes/hook_runner
+dev=537b0f375443b0a1fae85191dfd12b2d47ce0acc
+build=$(mktemp -d "$PWD/.stage7-build.XXXXXXXX")/build
+out=$(mktemp -d)/report
+python3 -IB "$p/harness/test_replay.py"
+bash "$p/build.sh" "$build"
+python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
+  --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out"
+```
+
+The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
+`build.sh` uses a private Go cache and vendors the existing YAML module in the
+build directory. Only build preparation needs module access. Both Linux
+architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
+`go build -trimpath -buildvcs=false -ldflags='-s -w'`.
+
+## Reconstruction and limits
+
+- Claude uses assistant Bash blocks including sidechains and repeated copies.
+  Prefer a reconstructable original to a repeat for the same CLI and tool ID.
+  Count every other copy, including copies with different command text.
+- Codex uses completed `CommandExecution` items and native shell tool calls.
+  Shell argv supplies the argument to `-c` or `-lc`. A recorded JavaScript
+  wrapper is opaque and counted separately. Only its logged shell executions
+  count. Local file URIs are percent-decoded. Relative overrides resolve
+  against the session cwd and never change it for later calls. The reader
+  never evaluates source. Ephemeral or otherwise unlogged calls are outside
+  the denominator.
+- Kimi uses wire tool events and message copies. Grok uses assistant tool
+  calls and its percent-encoded workspace directory. agy uses JSONL planner
+  calls. Binary conversation stores and CLI diagnostic messages cannot
+  reconstruct a hook. A zero-file CLI has no measured coverage.
+- A log contributes its byte length at open. Later appends wait for another
+  run. Unreadable, malformed or truncated logs invalidate the scan. A
+  recognizable call with malformed arguments or unusable ID is counted as
+  `unparseable`. A missing command or working directory has its own count.
+  Only a session's last known cwd can fill in a missing cwd.
+- Both guards get the same UTF-8 JSON on stdin. The 7a envelope supplies
+  event and tool names, a default Claude permission mode and description,
+  a synthetic Claude transcript path and the Codex model placeholder and
+  null transcript path. Session and tool IDs come from the log. Codex turn
+  IDs are included when available. Grok uses camelCase and agy uses
+  `toolCall.args.CommandLine` and `Cwd`. Exact hook serialization, omitted
+  options, session settings and any rewriting between log and hook are
+  unknown. All directly recorded PreToolUse envelopes with matching IDs
+  form the paired sample. Zero pairs means no estimate.
+- The environment contains a fixed PATH and C.UTF-8 locale plus private
+  HOME and TMPDIR. Claude gets CLAUDE_PLUGIN_ROOT, native Codex gets PLUGIN_ROOT,
+  Kimi and Grok get HARNESS_CHASSIS, Grok also gets its session, event and
+  workspace variables, and agy gets PLUGIN_ROOT and ANTIGRAVITY_CONVERSATION_ID.
+  No user environment is restored. Logged paths are recreated under an
+  empty private cwd. Home-relative lookups see the replay HOME. The command
+  bytes themselves are unchanged.
+- No user files, symlinks, repositories, body files or agy working trees
+  are restored. `fs-dependent` is a conservative count of calls reaching a
+  file probe. The breakdown reports body-file candidates, SOPS target
+  probes, agy cwd checks and symlink probes. The last includes metadata
+  lookups even on plain command names. These overlap and do not imply an
+  original file existed or that a decision changed.
+
+## Evidence
+
+The host opens only local transcripts in the roots above. Inputs stay in
+memory and flow over stdin to a local, network-disabled, read-only container.
+Only the frozen hook sources, runner and binary are mounted for replay.
+Neither a transcript directory nor the host home is mounted. Both guards
+run on fresh 0700 tmpfs paths in alternating order. The same binary's
+`explain` mode supplies rule IDs and file probes. Its result must reproduce
+the observed exit, stdout and stderr. The worker checks cleanup after
+each invocation. The host checks container exit and removal of the
+temporary detached worktree and fixture volume.
+
+Before counting results, the first actual call must match. Appending one
+byte to the new stdout must produce exactly its identity. Dropping and
+duplicating the record must each invalidate the denominator. Each returned
+record is verified against a separate plan and a SHA-256 binding of its
+sequence, identity, exact input, environment, cwd, fault state and outputs.
+Only hashes, protocol decisions, rule IDs and class leave the worker.
+A timeout or a killed process never counts as a block. Only agy and Grok
+accept the top-level deny shape. agy lets an exit-2 hook error through.
+The two permitted replay classes require matching exit and stdout and
+an exact 7a diagnostic hash.
+
+The synthetic gate runs in a separate offline container on the same dev
+worktree and binary. Its raw artifacts, including synthetic fault fixtures,
+stay in private tmpfs. It checks 2,367 generated cases and 949 captured calls
+plus 303 fault twins. The 3,284 byte matches and 335 exact pins account for
+all 3,619 comparisons. A signal observed by the kill test is recorded
+explicitly. The known empty-input tests require a present, bound zero-byte
+file. A missing file, unmatched call, bad fault, stale pin, missing generator
+or skipped Go test fails the gate. The audit test's existing Grep failures
+are compared with the unmodified baseline. Grep file enumeration including
+#499 never enters the Bash decision.
+
+Every malformed fixture goes to both guards. The separate ERE test needs
+a command line, so it excludes payloads without one. `corpus.ere_by_reason`
+in `summary.json` records counts and case IDs, including jq 1.7 parse
+errors with exit 5. The shell and ERE extractor use the same installed jq.
+The Go parser has no jq dependency. The fault cases deliberately replace
+tools on PATH and run a matching injected failure in the Go binary.
+
+`records.jsonl` contains one record per replay. `summary.json` adds counts,
+controls, both sides' classifications, hashes, rule hits and the frozen
+baseline. `coverage.md` compares harness-check decisions and rule hits for
+the two populations. The `raw` corpus row includes cases without a known
+CLI. Exit 0 requires zero unexplained differences and a passing corpus.
+Exit 1 retains evidence of differences. Exit 2 invalidates the measurement.

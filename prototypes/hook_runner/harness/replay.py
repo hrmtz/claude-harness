@@ -24,6 +24,15 @@ def exchange(proc, value):
     if value is None:
         proc.stdin.close()
     result = proc.stdout.readline(65537)
+    if not result:
+        error = proc.stderr.read(512).strip()
+        if re.fullmatch(rb"worker-errno-[0-9]{1,3}", error) or error in (
+                     b"worker-failed", b"bad-exit", b"missing-request", b"source-drift",
+                     b"invalid-verdict", b"wrong-protocol", b"missing-reason", b"bad-call",
+                     b"explain", b"explain-answer", b"explain-kind", b"file-checks",
+                     b"cleanup", b"control-baseline", b"unknown-rule", b"isolation",
+                     b"worker-timeout", b"worker-os-error", b"worker-value-error"):
+            raise Invalid(error.decode())
     require(result.endswith(b"\n") and len(result) <= 65536, "worker-stream")
     return parse(result)
 
@@ -47,8 +56,12 @@ def replay(box, calls, stats):
         for n, call in enumerate(calls):
             spec = expectation(n, call, *request(call))
             expected.append(spec[0])
-            proof = exchange(proc, call)
-            row, flags = validate(spec, proof, rules)
+            try:
+                proof = exchange(proc, call)
+                row, flags = validate(spec, proof, rules)
+            except Exception:
+                print("invalid comparison", *spec[0], file=sys.stderr)
+                raise
             records.append(row)
             chain.update(bytes.fromhex(proof[2]))
             cli, match = row["cli"], row["match"]
@@ -96,11 +109,13 @@ def report(real, gate):
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     for cli, st in real["denominators"].items():
         ex = st["excluded"]
-        sample = f"{st['hook_pairs']} / {st['hook_equal']}" if st["hook_pairs"] else "n/a"
+        sample = (f"{st['hook_pairs']} / {st['hook_equal']} ({st['hook_equal'] / st['hook_pairs']:.1%})"
+                  if st["hook_pairs"] else "n/a")
         lines.append(f"| {cli} | {st['files']} | {st['found']} | {st['replayed']} | {ex['no-command']} | "
                      f"{ex['no-cwd']} | {ex['unparseable']} | {ex['duplicate']} | "
                      f"{real['files'][cli]['fs-dependent']} | {sample} |")
-    lines += ["", "## Coverage", "", "Decisions are from harness-check. Timeouts and killed processes are separate. "
+    lines += ["", "The one-byte mismatch, lost record and duplicate record controls all failed as required.",
+              "", "## Coverage", "", "Decisions are from harness-check. Timeouts and killed processes are separate. "
               "Differences include the exact pins. Unlogged calls, including ephemeral rollouts, are outside these counts.",
               "", "| CLI | source | calls | allow | deny | refuse | timeout | killed | differences | unexplained |",
               "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
@@ -110,6 +125,15 @@ def report(real, gate):
             lines.append(f"| {cli} | {label} | {row['calls']} | {row['allow']} | {row['deny']} | "
                          f"{row['refuse']} | {row['timeout']} | {row['killed']} | {row['mismatches']} | "
                          f"{row['unexplained']} |")
+    lines += ["", f"7a compared {gate['totals']['comparisons']} cases, with "
+              f"{gate['totals']['byte_equal']} byte matches and {sum(gate['pins'].values())} pinned differences. "
+              f"Comparison exclusions were {gate['comparison_excluded']}.",
+              "", f"The auxiliary regex corpus used {gate['ere_included']} of {gate['ere_candidates']} "
+              f"inputs and excluded {gate['ere_excluded']}. The shell and regex generator used "
+              f"{gate['parsers']['shell']}. The Go guard parses JSON independently.",
+              "", "| ERE-only reason | count |", "|---|---:|"]
+    for reason, group in sorted(gate["ere_by_reason"].items()):
+        lines.append(f"| {reason} | {group['count']} |")
     lines += ["", "## Calls per rule", "", "| rule | 7b | 7a |", "|---|---:|---:|"]
     require(set(real["rules"]) == set(gate["rules"]), "rule-drift")
     for rule, n in real["rules"].items():
@@ -159,6 +183,8 @@ def main():
             del calls
             print("worker tmp deleted, replay complete", flush=True)
             gate = box.corpus(args.fixture)
+            require(box.baseline["head"] == git("rev-parse", "HEAD") and
+                    not git("status", "--porcelain", "--", PROTO), "runner-changed")
     require(not scratch.exists(), "scratch-retained")
     passed = save(output, records, real, gate, started)
     print("7a", gate["totals"]["comparisons"], "byte-equal", gate["totals"]["byte_equal"],

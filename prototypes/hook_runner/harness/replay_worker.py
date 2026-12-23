@@ -202,6 +202,12 @@ if __name__ == "__main__":
         # Errors, exception messages and tracebacks can contain input bytes.
         if isinstance(error, Invalid):
             print(str(error), file=sys.stderr)
+        elif isinstance(error, subprocess.TimeoutExpired):
+            print("worker-timeout", file=sys.stderr)
+        elif isinstance(error, OSError):
+            print("worker-errno-" + str(error.errno), file=sys.stderr)
+        elif isinstance(error, ValueError):
+            print("worker-value-error", file=sys.stderr)
         else:
             print("worker-failed", file=sys.stderr)
         sys.exit(1)

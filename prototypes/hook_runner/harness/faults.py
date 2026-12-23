@@ -33,12 +33,13 @@ def classify(stub_dir):
     faults, unknown = {}, []
     for name in sorted(os.listdir(stub_dir)):
         path = os.path.join(stub_dir, name)
-        # Only executables that shadow a real tool are stand-ins.
-        if not (os.path.isfile(path) and os.access(path, os.X_OK)
+        # The evidence copy lives on a noexec mount. Check the recorded mode.
+        if not (os.path.isfile(path) and os.stat(path).st_mode & 0o111
                 and any(os.access(os.path.join(d, name), os.X_OK) for d in SYSTEM_DIRS)):
             continue
         try:
-            body = open(os.path.join(stub_dir, name), errors="replace").read()
+            with open(path, errors="replace") as stream:
+                body = stream.read()
         except OSError:
             unknown.append(name)
             continue

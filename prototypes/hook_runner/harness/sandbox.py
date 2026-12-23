@@ -37,6 +37,7 @@ class Sandbox:
         image, arch = self.call("image", "inspect", "--format", "{{.Id}} {{.Architecture}}", IMAGE).decode().split()
         require(arch in ("arm64", "amd64") and re.fullmatch(r"sha256:[0-9a-f]{64}", image), "image")
         self.binary = build / ("harness-check-" + arch)
+        self.check_build()
         self.image = image
         self.baseline = {"head": git("rev-parse", "HEAD"), "dev": dev,
                          "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
@@ -50,6 +51,17 @@ class Sandbox:
         if not mac:
             self.mounts += ["--user", f"{os.getuid()}:{os.getgid()}"]
         self.owner = "" if mac else f",uid={os.getuid()},gid={os.getgid()}"
+
+    def check_build(self):
+        src = self.build / "src"
+        for part in ("guard", "cmd", "go.mod", "go.sum", "gen_catalog.sh"):
+            def inventory(root):
+                path = root / part
+                files = [path] if path.is_file() else path.rglob("*")
+                return {f.relative_to(root): sha(f.read_bytes()) for f in files if f.is_file()}
+            require(inventory(PROTO) == inventory(src), "stale-build")
+        require((src / "vendor/modules.txt").is_file() and self.binary.is_file()
+                and not self.binary.is_symlink(), "incomplete-build")
 
     def call(self, *args, data=None):
         return subprocess.run([*self.docker, *args], input=data, env=self.env, check=True,
@@ -65,19 +77,24 @@ class Sandbox:
                bind(self.frozen / core / "lib/portable.sh", "/repo/" + core + "/lib/portable.sh") +
                ["-i", self.image, *self.priority, "python3", "-IB", "/runner/harness/replay_worker.py"])
         return subprocess.Popen(cmd, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL)
+                                stderr=subprocess.PIPE)
 
     @contextmanager
     def fixture(self, source):
         # Colima does not share /private/tmp. Pipe only the verified synthetic
         # fixture into a private volume, then mount it read-only for generation.
+        require(source.name == "test_scrub_fixtures.py" and source.is_file() and
+                not source.is_symlink(), "fixture-path")
         data = source.read_bytes()
         verify_fixture(data)
+        if sys.platform == "linux":
+            yield bind(source.resolve(), "/hippo/scripts/test_scrub_fixtures.py")
+            return
         name = "stage7-" + uuid.uuid4().hex
         mount = "type=volume,src=" + name + ",dst=/hippo"
         self.call("volume", "create", name)
         try:
-            writer = ("import os,pathlib,sys; os.umask(0o022); p=pathlib.Path('/hippo/scripts'); "
+            writer = ("import os,pathlib,sys; os.umask(0o077); p=pathlib.Path('/hippo/scripts'); "
                       "p.mkdir(); (p/'test_scrub_fixtures.py').write_bytes(sys.stdin.buffer.read())")
             self.call(*self.base, "--mount", mount, "-i", self.image,
                       "python3", "-IB", "-c", writer, data=data)
@@ -87,6 +104,7 @@ class Sandbox:
             require(name.encode() not in self.call("volume", "ls", "-q"), "volume-retained")
 
     def corpus(self, fixture):
+        self.check_build()
         with self.fixture(fixture) as mount:
             cmd = (self.base + self.tmpfs("/work", 1900, "exec") + self.tmpfs("/out", 1000) +
                    self.tmpfs("/tmp", 512, "exec") + mount + self.mounts +

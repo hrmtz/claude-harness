@@ -5,7 +5,8 @@ them: jq 1.7 on each payload (gate inputs and every captured test call).
 A payload contributes nothing only when today's guard never reaches a pattern
 with it; each such payload is listed with its reason in EXCLUDED_TSV:
   over-size-limit read_guard_input refuses it before parsing
-  jq-rejects      read_guard_input refuses the payload (not one JSON object)
+  jq-parse-error-N / jq-not-one-object-N   invalid JSON or object count
+  jq-command-type-5    command lookup encountered an incompatible type
   no-command      no string command: refused, or allowed as empty, before matching
 NUL bytes are dropped as bash drops them.
 
@@ -30,13 +31,21 @@ def command(data):
     data = data.replace(b"\0", b"")  # HOOK_INPUT=$(head -c ...) drops NULs
     if len(data.replace(b"\0", b"").rstrip(b"\n")) > 4194304:
         return None, "over-size-limit"
-    status = subprocess.run(["jq", "-e", "-s", VALID], input=data, capture_output=True).returncode
-    require(status in (0, 1, 4), "jq-validation")
-    if status:
-        return None, "jq-rejects"
+    valid = subprocess.run(["jq", "-e", "-s", VALID], input=data, capture_output=True)
+    if valid.returncode:
+        # jq 1.7 -s returns 5 on a malformed fixture. A tool failure must stop the gate.
+        require((valid.returncode == 1 and valid.stdout == b"false\n" and not valid.stderr) or
+                (valid.returncode in (4, 5) and valid.stderr.startswith((b"jq: parse error:", b"parse error:"))),
+                "jq-validation")
+        return None, ("jq-not-one-object-1" if valid.returncode == 1 else f"jq-parse-error-{valid.returncode}")
+    require(valid.stdout == b"true\n" and not valid.stderr, "jq-verdict")
     out = subprocess.run(["jq", "-j", COMMAND], input=data, capture_output=True)
-    require(out.returncode in (0, 5), "jq-command")
-    if out.returncode or not out.stdout.replace(b"\0", b"").strip(b"\n"):
+    require((out.returncode == 0 and not out.stderr) or
+            (out.returncode == 5 and out.stderr.startswith(b"jq: error") and b"Cannot index" in out.stderr),
+            "jq-command")
+    if out.returncode:
+        return None, "jq-command-type-5"
+    if not out.stdout.replace(b"\0", b"").strip(b"\n"):
         return None, "no-command"
     return out.stdout.replace(b"\0", b"").rstrip(b"\n"), None
 

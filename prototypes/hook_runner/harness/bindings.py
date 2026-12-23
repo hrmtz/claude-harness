@@ -14,6 +14,7 @@ def prepare(d, data, env, cwd, test, stubs):
         shutil.copytree(stubs, d / "stubs", symlinks=True)
         fault, unknown = faults.classify(d / "stubs")
         require(not unknown, "unknown-stub")
+        require(fault or d.parent.name == "capture", "unmapped-fault")
         # Some tests prepend an empty directory or replace only /bin/sleep's namesake.
         (d / "standin").write_text("yes")
         (d / "fault").write_text(fault or "unchanged")

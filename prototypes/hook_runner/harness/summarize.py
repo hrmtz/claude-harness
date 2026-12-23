@@ -107,8 +107,11 @@ def check_ere(out, plan):
     lines = read(Path("/work/ere_lines.txt"))
     require(sha(excludes) == ere["excluded_sha256"] and sha(lines) == ere["lines_sha256"], "ere-binding")
     rows = [row.split("\t") for row in excludes.decode().splitlines()]
-    valid = {d.name if cid.startswith("gate/") else "capture-" + d.name for cid, d, _, _ in plan}
-    require(all(k in valid and v in ("over-size-limit", "no-command", "jq-rejects") for k, v in rows) and
+    valid = {(d.name if cid.startswith("gate/") else "capture-" + d.name): cid
+             for cid, d, _, _ in plan}
+    reasons = {"over-size-limit", "no-command", "jq-not-one-object-1",
+               "jq-parse-error-4", "jq-parse-error-5", "jq-command-type-5"}
+    require(all(k in valid and v in reasons for k, v in rows) and
             len({k for k, v in rows}) == len(rows) > 0, "ere-exclusions")
     require(ere["cases"] == 2367 and ere["captures"] == 949 and
             ere["with_command"] == len(plan) - len(rows) > 0 and
@@ -119,6 +122,10 @@ def check_ere(out, plan):
             all(b"ok  \tharnesscheck/" + pkg in log for pkg in (b"guard", b"cmd/harness-check")) and
             re.findall(rb"\b([0-9]+) lines, [0-9]+ rule hits", log) == [str(ere["lines"]).encode()],
             "go-test")
+    by_reason = collections.defaultdict(list)
+    for key, reason in rows:
+        by_reason[reason].append(valid[key])
+    ere["exclusions"] = {k: {"count": len(ids), "ids": ids} for k, ids in by_reason.items()}
     return ere
 
 
@@ -228,9 +235,13 @@ def summarize(out, baseline):
             totals["byte_equal"] == 3284, "gate-denominator")
     require(all(len(unique[i]) >= 20 for i in rules), "rule-coverage")
     check_values(values)
+    jq = subprocess.check_output(["jq", "--version"]).decode().strip()
+    require(re.fullmatch(r"jq-[0-9]+(?:\.[0-9]+)+", jq), "jq-version")
     return {"baseline": evidence, "per_cli": stats, "old_per_cli": previous,
             "rules": hits, "pins": reasons, "totals": totals, "ere_lines": ere["lines"],
-            "ere_excluded": len(plan) - ere["with_command"]}
+            "parsers": {"shell": jq, "ere": jq, "harness-check": "Go"},
+            "comparison_excluded": 0, "ere_candidates": len(plan), "ere_included": ere["with_command"],
+            "ere_excluded": len(plan) - ere["with_command"], "ere_by_reason": ere["exclusions"]}
 
 
 if __name__ == "__main__":

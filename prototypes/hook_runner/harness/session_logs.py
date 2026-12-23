@@ -6,7 +6,7 @@ from pathlib import Path
 import posixpath
 import re
 import stat
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from evidence import CLIS, Invalid, parse, require, sha
 
@@ -166,6 +166,11 @@ def sample(row):
 
 def absolute(cwd, parent=""):
     cwd = string(cwd)
+    if cwd.startswith("file:"):
+        u = urlsplit(cwd)
+        require(u.netloc in ("", "localhost") and u.path.startswith("/") and
+                not u.query and not u.fragment, "invalid-cwd-uri")
+        cwd = unquote(u.path, errors="strict")
     if cwd and not cwd.startswith("/") and parent:
         cwd = posixpath.join(parent, cwd)
     if not cwd.startswith("/") or "\0" in cwd:
@@ -234,8 +239,6 @@ def extract(home):
                             continue
                         cmd = obj(a).get("CommandLine" if cli == "agy" else "command")
                         current = absolute(override, cwd or last.get(sid, "")) or cwd
-                        if sid and current:
-                            last[sid] = current
                         folder = current or last.get(sid, "")
                         error = ""
                         if a is None or not IDENT.fullmatch(sid):
