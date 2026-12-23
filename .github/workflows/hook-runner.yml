@@ -1,0 +1,44 @@
+name: hook-runner
+
+on:
+  pull_request:
+    paths: &hook_runner_paths
+      - "prototypes/hook_runner/**"
+      - "plugins/harness-core/hooks/**"
+      - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
+      - ".github/workflows/hook-runner.yml"
+  push:
+    branches: [main, dev]
+    paths: *hook_runner_paths
+
+permissions:
+  contents: read
+
+jobs:
+  go-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: prototypes/hook_runner/go.mod
+          cache-dependency-path: prototypes/hook_runner/go.sum
+      - name: Use GNU grep for TestEREMatchesGrep
+        if: runner.os == 'macOS'
+        run: |
+          brew list grep >/dev/null 2>&1 || brew install grep
+          echo "$(brew --prefix grep)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Test hook runner and guard catalog
+        working-directory: prototypes/hook_runner
+        run: |
+          # Use the checked-in Bash fixtures for the native ERE comparison.
+          export HC_ERE_LINES="$RUNNER_TEMP/ere_lines.txt"
+          jq -r 'select(.type == "bash") | .payload' \
+            ../../plugins/harness-core/tests/fp_corpus/corpus.jsonl > "$HC_ERE_LINES"
+          # TestCatalogDrift reads shell sources outside the Go module.
+          go test -count=1 -v ./...
