@@ -29,36 +29,32 @@ source "$lib/requests.sh"
 # No mailbox_init, cursor, badge or writer lock on host 1. Keep the rendered
 # bytes in the pipe, including jq -r's extra newline after each envelope.
 remote_inbox() {
-  [[ "$body" =~ ^after=(0|[1-9][0-9]{0,17})$ ]] || refuse 2 after
-  local after="${BASH_REMATCH[1]}"
+  [[ "$body" =~ ^(meta_)?after=(0|[1-9][0-9]{0,17})$ ]] || refuse 2 after
+  local metadata="${BASH_REMATCH[1]}" after="${BASH_REMATCH[2]}"
   (( after >= mail_floor )) || after="$mail_floor"
   [[ -f "$MAILBOX_LOG" ]] || refuse 2 mailbox
-  jq -Rnj --arg worker "$worker" --arg after "$after" "$MAILBOX_REMOTE_JQ"'
+  jq -nj --rawfile log "$MAILBOX_LOG" --arg worker "$worker" --arg after "$after" \
+    --arg metadata "$metadata" "$MAILBOX_ROWS_JQ $MAILBOX_REMOTE_JQ"'
     def render: '"$MAILBOX_RENDER_JQ"';
-    # jq slices by code point. Find the longest whole UTF-8 prefix that fits.
-    def prefix:
-      . as $s | {lo:0, hi:24576}
-      | until(.lo == .hi;
-          ((.lo + .hi + 1) / 2 | floor) as $mid
-          | if ($s[:$mid] | utf8bytelength) <= 24576
-            then .lo = $mid else .hi = ($mid - 1) end)
-      | $s[:.lo];
+    # Monitor receives only bounded fields. Never interpolate a free-text marker.
+    def notice:
+      ((.from | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z"))) // "unknown") as $sender
+      | (.body // "" | tostring) as $text
+      | (($text | capture("^\\[(?<k>ASK|ACK|RESOLVE|DONE|REVIEW(-COPY)?|VERDICT(-COPY)?|APPROVAL)[] ]") | .k) // "MSG") as $kind
+      | "seq=\(.seq) from=\($sender) kind=\($kind) bytes=\($text | utf8bytelength)";
     ($after | tonumber) as $minimum
-    | [inputs | fromjson? | objects | select(.to == $worker)
+    | [mailbox_rows | select(.to == $worker)
       | select(.seq | valid_seq and . > $minimum)]
     | sort_by(.seq) | .[:51] as $rows
     | {n:0, through:$after, text:""}
     | until(.stop or .n == 50 or .n == ($rows | length);
         $rows[.n] as $row
-        | ($row.body // "" | tostring | utf8bytelength) as $size
-        | (.n == 0 and $size > 24576) as $cut
-        | ($row | if $cut then .body = ((.body | tostring | prefix)
-            + "… [truncated: \($size) bytes total, seq \(.seq)]") else . end
-          | render + "\n") as $next
+        | ($row | (if $metadata == "meta_" then notice else render end) + "\n") as $next
+        # Always deliver the first row whole, even if it needs its own large page.
         | if .n > 0 and ((.text + $next) | utf8bytelength) > 32768 then .stop = true
-          else .text += $next | .through = $row.seq | .n += 1 | .stop = $cut end)
+          else .text += $next | .through = $row.seq | .n += 1 end)
     | "\(.through) \(if .n < ($rows | length) then 1 else 0 end)\n", .text
-  ' "$MAILBOX_LOG" | perl -MMIME::Base64 -e '
+  ' | perl -MMIME::Base64 -e '
     my $header = <STDIN> // exit 1;
     chomp $header;
     my ($through, $more) = split / /, $header;
@@ -147,8 +143,8 @@ if read_bytes 1 byte; then
 else
   [[ $? == 1 ]] || refuse 2 timeout
 fi
-# jq replaces invalid UTF-8. Never accept a body whose bytes it would change.
-IFS= read -r -d '' normalized < <(printf '%s' "$body" | jq -Rsj '., "\u0000"') || refuse 2 body
+# jq -R can split valid UTF-8 at byte 4095. Compare the complete input, including final LFs.
+IFS= read -r -d '' normalized < <(printf '%s' "$body" | jq -nj --rawfile text /dev/stdin '$text, "\u0000"') || refuse 2 body
 [[ "$normalized" == "$body" ]] || refuse 2 body
 
 for key in worker pane msg_id to; do

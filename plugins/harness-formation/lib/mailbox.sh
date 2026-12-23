@@ -14,6 +14,11 @@ MAILBOX_CURSOR_DIR="$MAILBOX_DIR/cursor"
 MAILBOX_LOCK="${MAILBOX_LOG}.lock"
 MAILBOX_SEQ_STATE="${MAILBOX_LOG}.seq"
 
+# jq -R can replace a code point split between input buffers. Decode with
+# --rawfile before splitting lines wherever the body must survive intact (#529).
+# shellcheck disable=SC2016 # jq supplies $log via --rawfile.
+MAILBOX_ROWS_JQ='def mailbox_rows: $log | split("\n")[] | fromjson? | objects;'
+
 # Mailbox bodies are attacker-controllable free text (any pane can write to
 # the log). Render the structured metadata (seq/ts/from/to/subject) on a
 # header line, then fence the body inside a fixed, clearly-delimited
@@ -104,13 +109,14 @@ mailbox_append() {
       write_error=75  # Once the row write starts, ingest cannot promise a refusal.
       set -o pipefail
       # Compare the JSON strings here. A shell substitution drops trailing LFs.
-      hit="$(jq -Rne --arg f "$from" --arg m "$msg_id" --arg to "$to" --arg body "$body" '
-        [inputs | fromjson? | objects | select(.from? == $f and .msg_id? == $m)]
+      hit="$(jq -ne --rawfile log "$MAILBOX_LOG" --arg f "$from" --arg m "$msg_id" \
+        --arg to "$to" --arg body "$body" "$MAILBOX_ROWS_JQ"'
+        [mailbox_rows | select(.from? == $f and .msg_id? == $m)]
         | if length == 0 then 0
           elif length == 1 and (.[0] | .to == $to and .body == $body
                  and (.seq | type == "number" and . > 0 and . == floor))
           then .[0].seq
-          else error("conflicting or invalid mailbox message id") end' "$MAILBOX_LOG")" || exit 2
+          else error("conflicting or invalid mailbox message id") end')" || exit 2
       if [[ "$hit" != 0 ]]; then
         [[ "$hit" =~ ^[1-9][0-9]*$ ]] || exit 2
         printf '%s 1\n' "$hit" || exit 75
@@ -148,9 +154,8 @@ mailbox_append() {
 
 # The typed DONE row that the caller just appended, as one compact JSON line.
 mailbox_done_row() {
-  jq -Rc --argjson seq "$1" --arg from "$2" \
-    'fromjson? | objects | select(.seq == $seq and .from == $from and .kind == "done")' \
-    "$MAILBOX_LOG" | tail -n1
+  jq -nc --rawfile log "$MAILBOX_LOG" --argjson seq "$1" --arg from "$2" \
+    "$MAILBOX_ROWS_JQ"'mailbox_rows | select(.seq == $seq and .from == $from and .kind == "done")' | tail -n1
 }
 
 # A DONE from an earlier incarnation of the same worker cannot hide a dialog.
@@ -169,10 +174,10 @@ mailbox_read() {
   local after=0
   [[ -f "$cursor_file" ]] && after="$(cat "$cursor_file")"
   [[ "$after" =~ ^[0-9]+$ ]] || after=0
-  jq -Rrc --arg self "$self" --arg pane "$pane_alias" --argjson after "$after" \
-        'fromjson?
+  jq -nc --rawfile log "$MAILBOX_LOG" --arg self "$self" --arg pane "$pane_alias" --argjson after "$after" \
+        "$MAILBOX_ROWS_JQ"'mailbox_rows
          | select((.to == $self or ($pane != "" and .to == $pane))
-                  and ((.seq? | type) == "number") and .seq > $after)' "$MAILBOX_LOG"
+                  and ((.seq? | type) == "number") and .seq > $after)'
 }
 
 mailbox_mark_read() {

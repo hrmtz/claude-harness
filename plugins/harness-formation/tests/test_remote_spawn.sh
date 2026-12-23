@@ -76,7 +76,8 @@ mapfile -d '' -t words <"$b/primary.args"
 [[ "${#words[@]}" == 7 && "${words[0]}" == --no-daemon && "${words[1]}" == --dangerously-bypass-approvals-and-sandbox &&
    "${words[2]}" == -m && "${words[3]}" == "$model" && "${words[4]}" == -c && "${words[5]}" == model_reasoning_effort==high ]]
 seed="${words[6]}"
-for part in "'primary'" "'lead'" fixture "$data/b/$sid.md" "$client report" "$client done" 'Exit 4' 'Exit 75' 'do not resend' "$client inbox" "$client ask" 'after each report' 'while waiting'; do
+for part in "'primary'" "'lead'" fixture "$data/b/$sid.md" "$client report" "$client done" 'Exit 4' 'Exit 75' 'do not resend' "$client inbox" "$client ask" 'after each report' 'while waiting' \
+    "$client inbox --follow" 'Pull bodies outside Monitor' "$client inbox --from <seq>"; do
   [[ "$seed" == *"$part"* ]] || fail 'seed missing required content'
 done
 [[ "$seed" != *'inbox/ask/msg are not available'* ]]

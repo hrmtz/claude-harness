@@ -1193,7 +1193,7 @@ remote_launch() {
   seed="Formation bootstrap. Your Formation identity is '$id' (routing id and self-reference; introduce yourself as '$id'). Parent routing id is '$parent_id'.
 Host label: $host
 Briefing copy on host 2: $copy
-Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt before starting work. Read mail with '$remote_client inbox' after each report and while waiting. Message a peer on this host with '$remote_client msg <id> \"<text>\"'. Ask your parent with '$remote_client ask \"<question>\"' and wait for ACK or RESOLVE in your inbox. Finish with '$remote_client done \"<summary>\"'. For sends, Exit 4 means the row is durable. Exit 75 means outcome unknown. In either case do not resend. Retrying inbox is safe. Subagents return results only to you and skip Formation commands. Keep credentials out of messages."
+Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt before starting work. Read mail with '$remote_client inbox' after each report and while waiting. In Monitor use only '$remote_client inbox --follow' for metadata. Pull bodies outside Monitor with inbox. Re-read from a sequence with '$remote_client inbox --from <seq>' without moving the cursor. Message a peer on this host with '$remote_client msg <id> \"<text>\"'. Ask your parent with '$remote_client ask \"<question>\"' and wait for ACK or RESOLVE in your inbox. Finish with '$remote_client done \"<summary>\"'. For sends, Exit 4 means the row is durable. Exit 75 means outcome unknown. In either case do not resend. Retrying inbox is safe. Subagents return results only to you and skip Formation commands. Keep credentials out of messages."
   if [[ "$cli" == codex ]]; then
     read -r -a args <<<"codex $(codex_isolation_flags) --dangerously-bypass-approvals-and-sandbox"
     [[ -z "$model" ]] || args+=(-m "$model")
@@ -3209,10 +3209,10 @@ cmd_inbox() {
   local unread read_through unresolved unacked done_row done_lost=0
   unresolved="$(request_unresolved "" "$self" || true)"
   if [[ "$history" == "1" ]]; then
-    unread="$(jq -Rrc --arg self "$self" --arg pane "$pane_alias" '
-      fromjson?
+    unread="$(jq -nc --rawfile log "$MAILBOX_LOG" --arg self "$self" --arg pane "$pane_alias" "$MAILBOX_ROWS_JQ"'
+      mailbox_rows
       | select(.to == $self or ($pane != "" and .to == $pane))
-    ' "$MAILBOX_LOG" 2>/dev/null | tail -n 50 || true)"
+    ' 2>/dev/null | tail -n 50 || true)"
   else
     unread="$(mailbox_read "$self" "$pane_alias")"
     # Normally a no-op: the sender already opened these. It repairs a sender
@@ -3470,7 +3470,8 @@ cmd_request_transition() {
     request_current_one "$request_id" 10 | jq -se 'length == 1 and .[0].closed' >/dev/null || return 2
   fi
   persisted_action="$(printf '%s\n' "$result" | jq -r '.event')"
-  persisted_summary="$(printf '%s\n' "$result" | jq -r '.summary // "acknowledged"')"
+  # A command substitution would strip trailing newlines from the reply.
+  IFS= read -r -d '' persisted_summary < <(jq -j '(.summary // "acknowledged"), "\u0000"' <<<"$result") || return 2
   state="$(printf '%s\n' "$result" | jq -r '.state')"
   transitioned="$(printf '%s\n' "$result" | jq -r '._transitioned // false')"
   marker="[$(printf '%s' "$persisted_action" | tr '[:lower:]' '[:upper:]') request_id=$request_id]"
