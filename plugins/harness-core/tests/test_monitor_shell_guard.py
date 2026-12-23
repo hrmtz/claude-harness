@@ -1,8 +1,19 @@
 #!/usr/bin/env python3
 """Claude Code's Monitor tool runs tool_input.command as a shell stream (#525).
 
-Every PreToolUse shell guard must be registered for Monitor as well as Bash,
-and must give a Monitor payload the same decision it gives the Bash payload.
+Claude Code 2.1.314 and later already deliver a shell-backed Monitor call to
+Bash-only PreToolUse hooks as tool_name "Bash". This file does not show a
+runtime bypass on those hosts. It requires the explicit registration instead,
+so the guards also hold on hosts without that conversion and on Grok, whose
+tool is `monitor`:
+
+- every PreToolUse shell guard is registered for Monitor (and Grok's monitor);
+- each guard gives the real Monitor payload the same decision as the Bash
+  payload. The Bash payload is also the host-dispatch control: it is what a
+  converting host sends a Bash-only hook for the same Monitor call.
+
+Calling a hook directly skips the host's conversion, so a failure here on an
+older revision is a registration gap, not proof of a live bypass.
 Run: python3 -m pytest -q plugins/harness-core/tests/test_monitor_shell_guard.py
 """
 from __future__ import annotations
@@ -24,7 +35,8 @@ SHELL_GUARDS = {
     "pg_rotation_propagation_guard.sh", "sanada_autobackup.sh",
     "pipeline_preflight_gate.sh", "phase_review_gate.sh",
 }
-# Allowlist of Bash PreToolUse hooks that intentionally skip Monitor (advice only).
+# Bash PreToolUse hooks not registered for Monitor by name (advice only). A
+# converting host still delivers Monitor calls to them as Bash.
 BASH_ONLY_ADVISORS = {"long_task_advisor.sh", "fat_output_advisor.sh"}
 MONITOR_SCRUBBERS = {"credential_value_scrub.sh", "credential_scrub.sh"}
 
@@ -163,13 +175,19 @@ def test_preflight_gate_monitor_parity(tmp_path):
 
 def test_sanada_backs_up_monitor_command(tmp_path):
     hook = CORE / "sanada_autobackup.sh"
+    original = b"DATA-525\x00\xff\n"
+    cases = (("rm target.txt", True), ("date > target.txt", True), ("date >> target.txt", False))
     for tool in ("Bash", "Monitor"):
-        work, home = tmp_path / f"work-{tool}", tmp_path / f"home-{tool}"
-        work.mkdir()
-        home.mkdir()
-        (work / "target.txt").write_text("DATA")
-        payload = {"tool_name": tool, "cwd": str(work), "hook_event_name": "PreToolUse",
-                   "tool_input": {"command": "rm target.txt", "description": "x", "timeout_ms": 1000}}
-        assert decision(run(hook, payload, home, work)) == "allow"
-        backups = [p.name for p in (home / "sanada_backup_persistent").rglob("*") if p.is_file()]
-        assert "target.txt" in backups, (tool, backups)
+        for index, (command, want_backup) in enumerate(cases):
+            work, home = tmp_path / f"work-{tool}-{index}", tmp_path / f"home-{tool}-{index}"
+            work.mkdir()
+            home.mkdir()
+            (work / "target.txt").write_bytes(original)
+            payload = {"tool_name": tool, "cwd": str(work), "hook_event_name": "PreToolUse",
+                       "tool_input": {"command": command, "description": "x", "timeout_ms": 1000}}
+            assert decision(run(hook, payload, home, work)) == "allow"
+            saved = [p for p in (home / "sanada_backup_persistent").rglob("target.txt") if p.is_file()]
+            if want_backup:
+                assert saved and all(p.read_bytes() == original for p in saved), (tool, command, saved)
+            else:
+                assert not saved, (tool, command, saved)

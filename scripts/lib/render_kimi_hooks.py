@@ -238,17 +238,21 @@ def merge_config(
     tomllib.loads(old)
     begin, end = _validate_markers(old)
     owned = {identity(hook) for hook in expected}
-    # #362 added Grep to three matchers; installs written before that carry the
-    # same hook under the old matcher and must be migrated, not duplicated.
+    # #362 added Grep and #525 added Monitor|monitor to existing matchers;
+    # installs written before that carry the same hook under the old matcher
+    # and must be migrated, not duplicated.
     for hook in expected:
         matcher = hook.get("matcher")
         if (hook.get("event") == "PostToolUse"
                 and owned_path(str(hook["command"])) == "harness-core/hooks/credential_value_scrub.sh"):
             for legacy in ("Bash", "Bash|Grep"):
                 owned.add(identity({**hook, "matcher": legacy}))
-        elif isinstance(matcher, str) and "Grep" in matcher.split("|"):
-            legacy = "|".join(m for m in matcher.split("|") if m != "Grep")
-            owned.add(identity({**hook, "matcher": legacy}))
+        if isinstance(matcher, str):
+            names = matcher.split("|")
+            for added in ({"Grep"}, {"Monitor", "monitor"}, {"Grep", "Monitor", "monitor"}):
+                if added & set(names):
+                    legacy = "|".join(m for m in names if m not in added)
+                    owned.add(identity({**hook, "matcher": legacy}))
     if begin is None:
         outside = old
         post = ""

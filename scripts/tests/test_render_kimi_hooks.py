@@ -111,6 +111,29 @@ class RenderKimiHooksTest(unittest.TestCase):
         self.assertEqual(MODULE.verify_config(new, expected), [])
         self.assertEqual(MODULE.merge_config(new, expected), (new, 0))
 
+    def test_migrates_pre_monitor_matchers(self) -> None:
+        # #525 widened the shell matchers with Monitor|monitor. A copy of the
+        # previous generated entries outside the markers is migrated.
+        expected = MODULE.entries(ROOT / "plugins/cross_cli_hooks.json", ROOT)
+        widened = [entry for entry in expected
+                   if "Monitor" in str(entry.get("matcher") or "").split("|")]
+        self.assertGreaterEqual(len(widened), 8)
+        old = "".join(
+            self.table(
+                str(entry["command"]), event=str(entry["event"]),
+                matcher="|".join(m for m in str(entry["matcher"]).split("|")
+                                 if m not in ("Monitor", "monitor")),
+                timeout=int(entry["timeout"]),
+            )
+            for entry in widened
+        )
+        user = self.table("printf user", event="Stop", matcher=None)
+        new, removed = MODULE.merge_config(user + old, expected)
+        self.assertEqual(removed, len(widened))
+        self.assertIn(user.strip(), new)
+        self.assertEqual(MODULE.verify_config(new, expected), [])
+        self.assertEqual(MODULE.merge_config(new, expected), (new, 0))
+
     def test_full_file_duplicate_is_drift(self) -> None:
         duplicate = self.table(
             "bash /old-worktree/plugins/harness-core/hooks/"
