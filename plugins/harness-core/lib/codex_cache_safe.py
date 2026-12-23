@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -163,6 +164,16 @@ def inventory(real, phase, pending=()):
         view = Path(tmp)
         if (CODEX / "config.toml").is_file():
             (view / "config.toml").symlink_to(CODEX / "config.toml")
+        # Git marketplace discovery resolves these manifests relative to CODEX_HOME.
+        # Copy only regular manifests so a probe cannot write into a live checkout.
+        home = CODEX.resolve()
+        for name in (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"):
+            for manifest in home.glob(f".tmp/marketplaces/*/{name}"):
+                if not manifest.is_file() or manifest.resolve() != manifest:
+                    continue
+                target = view / manifest.relative_to(home)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(manifest, target)
         if plain(CACHE).is_dir():
             for market in CACHE.iterdir():
                 if market.name in CURATED or market.is_symlink() or not market.is_dir():

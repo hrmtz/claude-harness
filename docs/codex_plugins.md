@@ -50,7 +50,10 @@ applies the same budget to preflight and worker startup. The generation lock
 waits up to 30 seconds and the SessionStart hook keeps its own deadline.
 Both fresh checks must succeed. The probes use a disposable `CODEX_HOME`
 with a link to the user config and empty directories for the installed
-version names. This keeps Codex's probe files out of the shared cache.
+version names. Git marketplace discovery also needs the manifests under
+`.tmp/marketplaces`. The probes copy only regular `.agents/plugins/marketplace.json`
+and `.claude-plugin/marketplace.json` files there. A registered marketplace
+with no usable manifest still blocks launch.
 
 Both direct launches and Formation check the saved local inventory and
 the selected versions. A missing generation, different tree or failed
