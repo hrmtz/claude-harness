@@ -11,9 +11,11 @@ the wrapper loops):
     bash credential_scrub_build_all.sh   # → loops, invokes single-file per .enc.yaml
 
 The standard-library reader accepts one KEY: ENC[AES256_GCM,...] per line
-followed by a final, indented sops metadata block. For example.enc.yaml,
+followed by a final, indented sops metadata block. Simple names outside the
+reader's identifier set and quoted empty strings are counted as coverage gaps.
+Use --classify FILE --explain for ciphertext-only diagnostics. For example.enc.yaml,
 example.scrub.yaml may contain include: [KEY, OTHER] and exclude: [OMIT],
-or a block list with one identifier per dash. Exclusions take precedence.
+or a block list with one identifier per dash. Exclusions also cover JSON and PEM fields.
 Unsupported sidecar syntax fails the build without replacing the manifest.
 
 Revision rationale (= dual-magi round 1 fixes baked in):
@@ -54,7 +56,7 @@ Property invariants (build-side):
 """
 
 from __future__ import annotations
-import os, sys, re, math, json, argparse, datetime, secrets, hmac as _hmac, hashlib, tempfile
+import os, sys, re, math, json, argparse, datetime, secrets, hmac as _hmac, hashlib, tempfile, stat
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -233,8 +235,7 @@ def extract_url_password(value: str) -> str | None:
     return None
 
 
-def select_value(key: str, value: str, include_set: set[str] | None,
-                 exclude_set: set[str] | None) -> tuple[str, str | None, str]:
+def select_value(key: str, value: str, include_set: set[str] | None) -> tuple[str, str | None, str]:
     """
     Returns (decision, hashable_value, reason).
       decision ∈ {"include", "skip", "url_pw"}
@@ -243,13 +244,8 @@ def select_value(key: str, value: str, include_set: set[str] | None,
     """
     name_upper = key.upper()
 
-    # explicit lists win
-    if exclude_set and key in exclude_set:
-        return "skip", None, "explicit_exclude"
     if include_set and key in include_set:
-        # User explicitly listed → hash if non-empty; bypass heuristic
-        if not value:
-            return "skip", None, "explicit_include_empty"
+        # User explicitly listed → bypass heuristic
         if is_placeholder(value):
             return "skip", None, "placeholder"
         # URL extraction still applies for explicit-include URL keys
@@ -336,45 +332,86 @@ class AmbientEnvCollision(RuntimeError):
     pass
 
 
-def content_lines(path: Path) -> Iterator[str]:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+class SourceChanged(RuntimeError):
+    pass
+
+
+class EnvelopeError(ValueError):
+    def __init__(self, line: int, kind: str):
+        self.line = line
+        self.kind = kind
+
+
+class NestedValue(EnvelopeError):
+    pass
+
+
+def read_source(path: Path) -> bytes:
+    limit = 1024 * 1024
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError
+        data = f.read(limit + 1)
+    if len(data) > limit:
         raise ValueError
-    text = path.read_text(encoding="utf-8")
-    # A YAML line break hidden in a comment or metadata must not start another key.
-    if re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff]", text):
-        raise ValueError
-    for line in text.split("\n"):
+    return data
+
+
+def content_lines(path: Path) -> Iterator[tuple[int, str]]:
+    text = read_source(path).decode("utf-8", errors="surrogateescape")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for number, line in enumerate(text.split("\n"), 1):
+        # A line break hidden in a comment or metadata must not start another key.
+        if re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff\udc80-\udcff]", line):
+            raise EnvelopeError(number, "invalid character")
         line = line.partition(" #")[0].rstrip(" ")
         if line and not line.startswith("#"):
-            yield line
+            yield number, line
 
 
-def envelope_keys(path: Path, baseline_env_keys: set[str] | None) -> set[str] | None:
-    """Return keys for a proven flat envelope, None for nested data, or raise."""
-    keys = set()
+def envelope_keys(path: Path, baseline_env_keys: set[str] | None) -> dict[str, str | None]:
+    """Validate every row, including the ones the reader cannot cover."""
+    keys = {}
     lines = content_lines(path)
-    for line in lines:
+    number = 0
+    for number, line in lines:
         if line == "sops:":
             # Metadata is the last top-level key. Its nested contents are opaque.
-            first = re.match(r"( +)[a-z_][a-z0-9_]*:(?: |$)", next(lines, ""))
-            if not keys or not first or any(not row.startswith(first[1]) for row in lines):
-                raise ValueError
+            if not keys:
+                raise EnvelopeError(number, "missing data")
+            first_number, row = next(lines, (number, ""))
+            first = re.match(r"( +)[a-z_][a-z0-9_]*:(?: |$)", row)
+            if not first:
+                raise EnvelopeError(first_number, "invalid metadata")
+            for n, row in lines:
+                if not row.startswith(first[1]):
+                    raise EnvelopeError(n, "invalid metadata indentation")
             break
         key, sep, value = line.partition(":")
-        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key):
-            raise ValueError
+        if not sep or key == "sops" or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key):
+            raise EnvelopeError(number, "invalid mapping entry")
+        if key in keys:
+            raise EnvelopeError(number, "duplicate key")
         if not value:
-            if re.match(r"(?: +[A-Za-z_][A-Za-z0-9_.-]*:| *- )", next(lines, "")):
-                return None
-            raise ValueError
+            _, row = next(lines, (number, ""))
+            if re.match(r" *- ", row):
+                raise NestedValue(number, "list")
+            if re.match(r" +[A-Za-z_][A-Za-z0-9_.-]*:", row):
+                raise NestedValue(number, "nested mapping")
+            raise EnvelopeError(number, "missing scalar")
         if re.fullmatch(r" +(?:\[.*\]|\{.*\})", value):
-            return None
-        if key in keys or not KEY_NAME_REGEX.fullmatch(key) or not ENCRYPTED_SCALAR.fullmatch(value):
-            raise ValueError
-        keys.add(key)
+            raise NestedValue(number, "list" if value.lstrip().startswith("[") else "nested mapping")
+        empty = re.fullmatch(r""" +(?:""|'')""", value)
+        if not empty and not ENCRYPTED_SCALAR.fullmatch(value):
+            kinds = {"|": "block scalar", ">": "block scalar", "!": "tag", "&": "anchor", "*": "alias"}
+            raise EnvelopeError(number, kinds.get(value.lstrip(" ")[:1], "unsupported scalar"))
+        if not KEY_NAME_REGEX.fullmatch(key):
+            keys[key] = "invalid_identifier"
+        else:
+            keys[key] = "empty_value" if empty else None
     else:
-        raise ValueError
-    if baseline_env_keys and keys & baseline_env_keys:
+        raise EnvelopeError(number or 1, "missing metadata")
+    if baseline_env_keys and keys.keys() & baseline_env_keys:
         raise AmbientEnvCollision
     return keys
 
@@ -384,7 +421,7 @@ def read_sidecar(path: Path) -> tuple[set[str], set[str]]:
     rules: dict[str, set[str]] = {}
     block = None
     indent = None
-    for line in content_lines(path):
+    for _, line in content_lines(path):
         header = re.fullmatch(r"(include|exclude):(?: +\[(.*)\])?", line)
         if header:
             field, inline = header.groups()
@@ -419,10 +456,9 @@ def read_sidecar(path: Path) -> tuple[set[str], set[str]]:
 # ----------------------------------------------------------------------------
 def build_manifest(source_file: Path, salt: bytes, algorithm: str,
                    include_manifest_path: Path | None = None,
-                   baseline_env_keys: set[str] | None = None) -> dict:
-    valid_keys = envelope_keys(source_file, baseline_env_keys)
-    if valid_keys is None:
-        raise ValueError
+                   baseline_env_keys: set[str] | None = None,
+                   snapshot: Path | None = None) -> dict:
+    keys = envelope_keys(snapshot or source_file, baseline_env_keys)
 
     # Load include manifest if present (Phase A explicit list)
     include_set: set[str] | None = None
@@ -441,7 +477,13 @@ def build_manifest(source_file: Path, salt: bytes, algorithm: str,
     entries: list[dict] = []
     skipped: list[dict] = []
 
-    for k in valid_keys:
+    for k, gap in keys.items():
+        if gap:
+            skipped.append({"reason": gap})
+            continue
+        if exclude_set and k in exclude_set:
+            skipped.append({"key": k, "reason": "explicit_exclude"})
+            continue
         v = os.environ.get(k)
         if v is None:
             skipped.append({"key": k, "reason": "not_in_env"})
@@ -450,10 +492,11 @@ def build_manifest(source_file: Path, salt: bytes, algorithm: str,
             skipped.append({"key": k, "reason": "non_string_value"})
             continue
 
-        # H3 (round 2): ALWAYS attempt inner extraction first — independent of
-        # parent placeholder check. A GA4 JSON whose client_email happens to
-        # contain 'example.iam.gserviceaccount.com' (= legit Google form) used
-        # to fail parent placeholder, skipping inner private_key entirely.
+        if not v:
+            skipped.append({"reason": "empty_value"})
+            continue
+
+        # Parent heuristics must not suppress inner JSON or PEM credentials.
         inner_secrets = extract_inner_secrets(k, v)
         for sub_key, sub_val, sub_reason in inner_secrets:
             sub_bytes = sub_val.encode("utf-8")
@@ -471,7 +514,7 @@ def build_manifest(source_file: Path, salt: bytes, algorithm: str,
                 "extracted_from": sub_reason,
             })
 
-        decision, hashable, reason = select_value(k, v, include_set, exclude_set)
+        decision, hashable, reason = select_value(k, v, include_set)
         if decision == "skip":
             skipped.append({"key": k, "reason": reason})
             continue
@@ -504,7 +547,7 @@ def build_manifest(source_file: Path, salt: bytes, algorithm: str,
         ).strftime("%FT%TZ"),
         "phase": "A",
         "entries": sorted(entries, key=lambda e: (e["key"], e["byte_length"])),
-        "skipped": sorted(skipped, key=lambda s: s["key"]),
+        "skipped": sorted(skipped, key=lambda s: s.get("key", "")),
     }
 
 
@@ -559,10 +602,29 @@ def check_staleness(manifest_dir: Path) -> list[tuple[str, str]]:
 # ----------------------------------------------------------------------------
 # Main
 # ----------------------------------------------------------------------------
+def skip_summary(reasons) -> str:
+    labels = {"invalid_identifier": "name not an identifier", "empty_value": "empty value"}
+    return ", ".join(
+        f"{count} key{'s' if count != 1 else ''} skipped: {labels.get(reason, reason)}"
+        for reason, count in sorted(Counter(reasons).items())
+    )
+
+
+def write_report(path: Path | None, status: str, gaps: str = "") -> None:
+    """Private wrapper channel. Neither stream from sops is safe to replay."""
+    if path:
+        with path.open("x", encoding="ascii") as out:
+            print(status, gaps, sep="\n", file=out)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--classify", type=Path,
                     help="classify ciphertext without decrypting it or reading the salt")
+    ap.add_argument("--explain", action="store_true",
+                    help="show only the structure class and line number on classification errors")
+    ap.add_argument("--snapshot", type=Path, help=argparse.SUPPRESS)
+    ap.add_argument("--report-file", type=Path, help=argparse.SUPPRESS)
     ap.add_argument("--source-file", type=Path,
                     help="path to .enc.yaml (single-file mode)")
     ap.add_argument("--output", type=Path,
@@ -585,6 +647,8 @@ def main() -> int:
     ap.add_argument("--baseline-env-file", type=Path,
                     help="newline-separated env key names from BEFORE sops exec-env (for ambient-collision detection)")
     args = ap.parse_args()
+    if args.explain and not args.classify:
+        ap.error("--explain requires --classify")
 
     baseline_env_keys = None
     if args.baseline_env_file:
@@ -594,17 +658,35 @@ def main() -> int:
 
     if args.classify:
         try:
-            keys = envelope_keys(args.classify, baseline_env_keys)
+            if args.snapshot:
+                data = read_source(args.classify)
+                with args.snapshot.open("xb") as copy:
+                    copy.write(data)
+            keys = envelope_keys(args.snapshot or args.classify, baseline_env_keys)
+        except EnvelopeError as e:
+            if args.explain:
+                print(f"line {e.line}: {e.kind}", file=sys.stderr)
+            if isinstance(e, NestedValue):
+                print("nested")
+                return 0
+            if not args.explain:
+                print("classification failed: ValueError", file=sys.stderr)
+            return 2
         except (OSError, ValueError, AmbientEnvCollision) as e:
             print(f"classification failed: {type(e).__name__}", file=sys.stderr)
             return 2
-        print("nested" if keys is None else "flat")
+        gaps = skip_summary(reason for reason in keys.values() if reason)
+        if args.explain and gaps:
+            print(gaps, file=sys.stderr)
+        write_report(args.report_file, "", gaps)
+        print("flat")
         return 0
 
     # B5: hard preflight
     try:
         preflight_algorithm(args.algorithm)
     except RuntimeError as e:
+        write_report(args.report_file, f"build preflight failed: {type(e).__name__}")
         print(f"build preflight failed ({args.algorithm}): {type(e).__name__}", file=sys.stderr)
         return 2
 
@@ -621,6 +703,7 @@ def main() -> int:
     try:
         salt = ensure_salt(init=args.init_salt)
     except RuntimeError as e:
+        write_report(args.report_file, f"salt error: {type(e).__name__}")
         print(f"salt error: {type(e).__name__}", file=sys.stderr)
         return 2
 
@@ -643,9 +726,13 @@ def main() -> int:
             args.source_file, salt, args.algorithm,
             include_manifest_path=args.include_manifest,
             baseline_env_keys=baseline_env_keys,
+            snapshot=args.snapshot,
         )
+        if args.snapshot and read_source(args.source_file) != read_source(args.snapshot):
+            raise SourceChanged
     except Exception as e:
         # B2: class name only, no str(e) on credential-bearing exceptions
+        write_report(args.report_file, f"build failed: {type(e).__name__}")
         print(f"build failed: {type(e).__name__}", file=sys.stderr)
         hook_log(f"build_failed file={args.source_file.name} kind={type(e).__name__}")
         return 1
@@ -664,13 +751,22 @@ def main() -> int:
     try:
         write_manifest_atomic(manifest, output_path)
     except Exception as e:
+        write_report(args.report_file, f"write failed: {type(e).__name__}")
         print(f"write failed: {type(e).__name__}", file=sys.stderr)
         return 1
 
     n_inc = len(manifest["entries"])
     n_skip = len(manifest["skipped"])
-    print(f"manifest written: {output_path} ({n_inc} hashed, {n_skip} skipped)")
-    hook_log(f"build_ok file={args.source_file.name} included={n_inc} skipped={n_skip}")
+    counts = f"{n_inc} hashed, {n_skip} skipped"
+    gaps = skip_summary(s["reason"] for s in manifest["skipped"] if "key" not in s)
+    other = skip_summary(s["reason"] for s in manifest["skipped"] if "key" in s)
+    if other:
+        counts += f" ({other})"
+    write_report(args.report_file, counts, gaps)
+    print(f"manifest written: {output_path} ({counts})")
+    if gaps:
+        print(f"NO HMAC COVERAGE — {gaps}", file=sys.stderr)
+    hook_log(f"build_ok file={args.source_file.name} included={n_inc} skipped={n_skip} {gaps} {other}".rstrip())
     return 0
 
 
