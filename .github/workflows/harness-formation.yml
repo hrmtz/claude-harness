@@ -109,6 +109,8 @@ on:
       - "install-kimi-hooks.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/tests/test_render_kimi_hooks.py"
+      - "scripts/tests/test_hook_removal_runbook.py"
+      - "docs/hook_removal_stage2_runbook.md"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -229,6 +231,8 @@ on:
       - "install-kimi-hooks.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/tests/test_render_kimi_hooks.py"
+      - "scripts/tests/test_hook_removal_runbook.py"
+      - "docs/hook_removal_stage2_runbook.md"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -323,6 +327,7 @@ jobs:
           bash plugins/harness-core/tests/test_harness_hook_resolution.sh
           python3 scripts/tests/test_cross_cli_canonical_root.py
           python3 scripts/tests/test_render_kimi_hooks.py
+          python3 scripts/tests/test_hook_removal_runbook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
