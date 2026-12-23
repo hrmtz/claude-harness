@@ -13,6 +13,9 @@ import time
 import unicodedata
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import tmux_server
+
 GLOBAL_OPTIONS = (
     "window-status-format",
     "window-status-current-format",
@@ -53,7 +56,7 @@ class UsageParser(argparse.ArgumentParser):
 
 
 def tmux(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run(["tmux", *args], text=True, capture_output=True, check=False)
+    result = subprocess.run(tmux_server.command(*args), text=True, capture_output=True, check=False)
     if check and result.returncode:
         detail = result.stderr.strip() or "tmux command failed"
         raise RuntimeError(f"{' '.join(args)}: {detail}")
@@ -81,16 +84,8 @@ def atomic_json(path: Path, value: dict[str, object]) -> None:
     os.replace(temporary, path)
 
 
-def server_pid() -> int:
-    result = tmux("display-message", "-p", "#{pid}")
-    value = result.stdout.strip()
-    if not value.isdigit() or int(value) <= 1:
-        raise RuntimeError("tmux returned an invalid server pid")
-    return int(value)
-
-
 def journal_path() -> tuple[int, Path]:
-    pid = server_pid()
+    pid = tmux_server.bind(())
     home = Path(os.getenv("FORMATION_HOME", Path.home() / ".formation"))
     return pid, home / "state" / "window-status" / f"{pid}.json"
 

@@ -6,6 +6,12 @@
 set -u
 GATE="$(cd "$(dirname "$0")/../hooks" && pwd)/pipeline_preflight_gate.sh"
 PASS=0; FAIL=0
+# Private HOME: the gate lets a trigger through while ~/.local/state/pipeline-preflight/
+# <trigger>.ack is under 30 minutes old, so the owner's real ack made every BLOCK
+# case pass as ALLOW (#663).
+HOME=$(mktemp -d) || exit 1
+export HOME
+trap 'rm -rf "$HOME"' EXIT
 blocks() {
   printf '%s' "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":$(printf '%s' "$1" | jq -Rs .)}}" \
     | bash "$GATE" >/dev/null 2>&1
@@ -32,6 +38,13 @@ check BLOCK 'for i in $(seq 0 9); do x & done'
 
 echo "== git/gh prose whitelist unchanged (ALLOW) =="
 check ALLOW "gh issue create --body '$L'"
+
+echo "== control: a fresh ack lets the trigger through (the reason for the private HOME) =="
+mkdir -p "$HOME/.local/state/pipeline-preflight"
+: >"$HOME/.local/state/pipeline-preflight/bulk-parallel-loop.ack"
+check ALLOW "$L"
+rm -f "$HOME/.local/state/pipeline-preflight/bulk-parallel-loop.ack"
+check BLOCK "$L"
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

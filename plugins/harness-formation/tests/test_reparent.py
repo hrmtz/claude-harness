@@ -77,6 +77,8 @@ class Handoff(unittest.TestCase):
                         TMUX_TMPDIR=str(self.root), TMPDIR=str(self.root),
                         FORMATION_HOME=str(self.home), FORMATION_TEST_FIXTURE="1",
                         FORMATION_BIN=str(CLI), CODEX_HOME=str(self.root / "codex"))
+        self.assertEqual({k for k in self.env if k.startswith("TMUX")}, {"TMUX_TMPDIR"})
+        self.assertEqual(self.socket.parent.parent, Path(self.env["TMUX_TMPDIR"]))
         self.driver = self.root / "driver"
         self.driver.write_text(DRIVER)
         self.slot = 0
@@ -84,6 +86,7 @@ class Handoff(unittest.TestCase):
         self.fifos = {}
         self.mux("-f", "/dev/null", "new-session", "-ds", "test", "sleep 900")
         self.addCleanup(self.mux, "kill-server")
+        self.server = self.mux("display-message", "-p", "#{socket_path},#{pid},0")
         for name in ("old", "new", "worker", "sibling"):
             self.add_pane(name)
         for name in ("worker", "sibling"):
@@ -110,7 +113,9 @@ class Handoff(unittest.TestCase):
                         self.panes[name], "@formation_" + key, *value)
 
     def seed(self):
+        pid = int(self.mux("display-message", "-p", "#{pid}"))
         workers = [dict(id=w, pane_id=self.panes[w], parent_id="old", parent_pane=self.panes["old"],
+                        tmux_socket=str(self.socket), tmux_server_pid=pid,
                         parent_route_state="ROUTABLE", parent_route_reason=None,
                         session_id="sid-" + w, session_name="test", cli="claude", spawned=STAMP,
                         relay_state="RUNNING", relay_pid=123, exclusive_input=False)
@@ -423,7 +428,7 @@ echo done >"$HOME/returned"
         shim.chmod(0o700)
         command = [sys.executable, "-IB", ROOT / "lib/reparent.py", self.home, "old",
                    self.panes["old"], "--apply", hid]
-        env = dict(self.env, PATH=str(shim.parent) + ":" + self.env["PATH"])
+        env = dict(self.env, TMUX=self.server, PATH=str(shim.parent) + ":" + self.env["PATH"])
         owner = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         with (self.directory / "registry.lock").open() as lock:
             try:
@@ -472,8 +477,9 @@ echo done >"$HOME/returned"
         self.assertEqual([r["to"] for r in load(self.log) if "req-one" in r["body"]], ["worker"])
 
     def fault(self, hid, stage, code=88):
+        env = dict(self.env, TMUX=self.server)
         result = subprocess.run([sys.executable, "-IB", __file__, "fault", self.home,
-                                 self.panes["old"], hid, stage], env=self.env,
+                                 self.panes["old"], hid, stage], env=env,
                                 timeout=20, capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr[:400])
         with (self.directory / "registry.lock").open() as lock:

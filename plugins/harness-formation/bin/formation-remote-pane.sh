@@ -338,7 +338,7 @@ seed_pane() {
   # shellcheck source=../lib/wake.sh
   source "${helper%/*}/../lib/wake.sh" || refuse io
   # shellcheck disable=SC2317,SC2329 # Called by wake.sh.
-  tmux() {
+  formation_tmux() {
     [[ -e "$state/started" && ! -e "$state/exited" ]] || return 1
     mux_in=/dev/null
     [[ "$1" != load-buffer ]] || mux_in=/dev/stdin

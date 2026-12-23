@@ -27,25 +27,25 @@ state_file="$state_dir/${session//[^a-zA-Z0-9_-]/_}"
 
 pattern="" advice=""
 
-if echo "$cmd" | grep -qE '\bgh pr diff\b'; then
+if grep -qE '\bgh pr diff\b' <<<"$cmd"; then
     # 全 file 全 hunk が一括で返る。絞り済み (pipe / --name-only) は対象外
-    if ! echo "$cmd" | grep -qE '\-\-name-only|\|'; then
+    if ! grep -qE '\-\-name-only|\|' <<<"$cmd"; then
         pattern="gh_pr_diff"
         advice="\`gh pr diff\` は全 file 全 hunk を一括で返す (実測 5-14k chars)。まず \`--name-only\` で file 一覧を取り、対象 file だけ \`| grep -A/-B\` や \`| head -N\` で絞るか、必要 file を直接 Read する方が context 効率が良い。"
     fi
-elif echo "$cmd" | grep -qE '\bgh (issue|pr) list\b'; then
-    if ! echo "$cmd" | grep -qE '\-L[[:space:]=]?[0-9]|--limit'; then
+elif grep -qE '\bgh (issue|pr) list\b' <<<"$cmd"; then
+    if ! grep -qE '\-L[[:space:]=]?[0-9]|--limit' <<<"$cmd"; then
         pattern="gh_list"
         advice="\`gh issue list\` / \`gh pr list\` は default 30 件返す。目的の件数が分かっているなら \`--limit N\` (または \`-L N\`) を付けて絞ると context 効率が良い。--search / --label / --state での絞り込みも有効。"
     fi
-elif echo "$cmd" | grep -qE '\bgit log\b'; then
+elif grep -qE '\bgit log\b' <<<"$cmd"; then
     # -n 5 / -n5 / --max-count / -5 いずれか、または pipe 済みなら対象外
-    if ! echo "$cmd" | grep -qE '\-n[[:space:]=]?[0-9]|--max-count|[[:space:]]-[0-9]+|\|'; then
+    if ! grep -qE '\-n[[:space:]=]?[0-9]|--max-count|[[:space:]]-[0-9]+|\|' <<<"$cmd"; then
         pattern="git_log"
         advice="\`git log\` は無制限に返す。\`-n N\` (例 \`-n 10\`) や \`--oneline -N\` を付けて必要件数だけ取ると context 効率が良い。"
     fi
-elif echo "$cmd" | grep -qE '\bformation status\b'; then
-    if ! echo "$cmd" | grep -qE '\|'; then
+elif grep -qE '\bformation status\b' <<<"$cmd"; then
+    if ! grep -qE '\|' <<<"$cmd"; then
         pattern="formation_status"
         advice="\`formation status\` は全 worker 全行を返す。特定 pane だけ見たいなら \`| grep <worker-id>\` 等で絞ると context 効率が良い。"
     fi

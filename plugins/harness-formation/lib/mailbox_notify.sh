@@ -7,6 +7,8 @@
 
 # shellcheck source=/dev/null
 source "${BASH_SOURCE[0]%/*}/portable.sh"
+# shellcheck source=/dev/null
+source "${BASH_SOURCE[0]%/*}/wake.sh"
 
 # Only return fixed labels. Never pass the captured screen to argv, logs or
 # the mailbox. A failed observation is distinct from a cleared dialog.
@@ -14,12 +16,12 @@ mailbox_approval_prompt() (
   local pane="$1" worker="$2" cli="$3" live
   [[ "$pane" =~ ^%[0-9]+$ && "$worker" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || return 1
   case "$cli" in codex|claude|kimi) ;; *) return 1 ;; esac
-  live="$(tmux display-message -p -t "$pane" \
+  live="$(formation_tmux display-message -p -t "$pane" \
     '#{pane_dead}|#{@formation_identity_locked}|#{@formation_cli}|#{@formation_status}' 2>/dev/null)" || return 1
   [[ "$live" == "0|$worker|$cli|"* ]] || return 1
   case "${live#*|*|*|}" in ✅*|DONE|'[DONE]'*) return 0 ;; esac
   set -o pipefail
-  tmux capture-pane -p -J -t "$pane" 2>/dev/null | awk -v cli="$cli" '
+  formation_tmux capture-pane -p -J -t "$pane" 2>/dev/null | awk -v cli="$cli" '
     function mark(label) { found=label; at=n }
     {
       line=tolower($0)
@@ -63,7 +65,7 @@ mailbox_signal_pane() {
   lock_path="$(mailbox_notify_lock_path "$pane")"
   (
     h_flock -x 201 || exit 1
-    current="$(tmux show-options -p -v -t "$pane" @formation_mail_pending 2>/dev/null || true)"
+    current="$(formation_tmux show-options -p -v -t "$pane" @formation_mail_pending 2>/dev/null || true)"
     # Never move the badge backwards when two senders signal concurrently.
     if [[ "$current" =~ ^[0-9]+$ && "$current" -ge "$seq" ]]; then
       return 0
@@ -75,8 +77,8 @@ mailbox_signal_pane() {
     fi
     # This pane option is the durable, inspectable signal and therefore the
     # required success point. display-message is only a short human-facing flash.
-    tmux set-option -p -t "$pane" @formation_mail_pending "$seq" 2>/dev/null || return 1
-    tmux display-message -t "$pane" \
+    formation_tmux set-option -p -t "$pane" @formation_mail_pending "$seq" 2>/dev/null || return 1
+    formation_tmux display-message -t "$pane" \
       "✉ mail seq=${seq} from=${from} — formation inbox / mailbox pull" \
       2>/dev/null || true
   ) 201>"$lock_path"

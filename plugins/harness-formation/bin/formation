@@ -89,9 +89,10 @@ registry_init() {
   touch "$REGISTRY"
 }
 
-# Remote registration validates the stores before initializing the registry.
+# Remote registration validates the stores first. A backfill preview must not touch them.
 if [[ "${BASH_SOURCE[0]}" != "$0" ||
       ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account && "${1:-}" != reparent &&
+        "${1:-}" != registry-backfill &&
         ( "${1:-}" != msg || -z "${FORMATION_REMOTE_DIR:-}" ) ) ]]; then
   registry_init
 fi
@@ -126,8 +127,8 @@ registry_row_json() {
          --arg task "$task" --arg goal "$goal" --arg exclusive "$exclusive_input" \
          --arg parent_id "$parent_id" --arg parent_pane "$parent_pane" \
          --arg relay_state "$relay_state" --arg relay_reason "$relay_reason" \
-         --arg model_family "${14:-}" --arg account "${15:-}" \
-    '{id: $id, pane_id: $pane, session_name: $sess,
+         --arg model_family "${14:-}" --arg account "${15:-}" --arg mux "${16:-}" \
+    "$FORMATION_TMUX_JQ"'{id: $id, pane_id: $pane, session_name: $sess,
       briefing: $brief, spawned: $ts,
       session_id: (if $sid == "" then null else $sid end), cli: $cli,
       task: (if $task == "" then null else $task end),
@@ -143,7 +144,7 @@ registry_row_json() {
          else "missing-parent-route" end),
       relay_state: $relay_state, relay_pid: null,
       relay_reason: (if $relay_reason == "" then null else $relay_reason end),
-      relay_log: null, relay_updated: $ts}
+      relay_log: null, relay_updated: $ts} + tmux_binding
     + (if $model_family == "" then {} else {model_family: $model_family} end)
     + (if $account == "" then {} else {account: $account} end)'
 }
@@ -243,9 +244,9 @@ pane_option_snapshot() {
 restore_pane_option() {
   local pane="$1" option="$2" was_set="$3" value="$4"
   if [[ "$was_set" == "1" ]]; then
-    tmux set-option -p -t "$pane" "$option" "$value" >/dev/null
+    formation_tmux set-option -p -t "$pane" "$option" "$value" >/dev/null
   else
-    tmux set-option -p -u -t "$pane" "$option" >/dev/null
+    formation_tmux set-option -p -u -t "$pane" "$option" >/dev/null
   fi
 }
 
@@ -299,6 +300,7 @@ registry_repair_parent_route() {
       exit 5
     fi
     current="$(registry_get "$worker_id")"
+    mailbox_same_tmux "$current" || exit $?
     current_parent="$(printf '%s\n' "$current" | jq -r '.parent_id // empty')"
     current_pane="$(printf '%s\n' "$current" | jq -r '.parent_pane // empty')"
     current_route_state="$(printf '%s\n' "$current" | jq -r '.parent_route_state // empty')"
@@ -391,9 +393,9 @@ registry_repair_parent_route() {
       echo "formation: refusing parent repair: target pane identity changed before mutation; backup=$backup_dir" >&2
       exit 5
     fi
-    if ! tmux set-option -p -t "$worker_pane" \
+    if ! formation_tmux set-option -p -t "$worker_pane" \
         @formation_parent_id "$parent_id" >/dev/null ||
-       ! tmux set-option -p -t "$worker_pane" \
+       ! formation_tmux set-option -p -t "$worker_pane" \
         @formation_parent_pane "$parent_pane" >/dev/null; then
       rollback_parent_pane_options "$worker_pane" \
         "$id_set" "$id_value" "$pane_set" "$pane_value" || rollback_failed=1
@@ -610,15 +612,11 @@ install_bypass_theme() {
 }
 
 # Reflect a worker's latest report into its own pane border (@formation_status).
-# Resolves the pane via the registry (NOT $TMUX_PANE, which can be stale /
-# inherited from a sibling — see #59). Best-effort: never fails the caller.
+# Use the pane already proven against the registry. $TMUX_PANE can be stale (#59).
 update_own_status() {
-  local text="$1" row pane
-  row="$(registry_get "$(self_id)")" || true
-  [[ -n "$row" ]] || return 0
-  pane="$(echo "$row" | jq -r '.pane_id // empty')"
+  local text="$1" pane="${MAILBOX_CALLER_PANE:-}"
   [[ "$pane" =~ ^%[0-9]+$ ]] || return 0
-  tmux set-option -p -t "$pane" @formation_status "${text:0:48}" 2>/dev/null || true
+  formation_tmux set-option -p -t "$pane" @formation_status "${text:0:48}" 2>/dev/null || true
 }
 
 usage() {
@@ -718,6 +716,9 @@ Parent (lead) commands:
   formation status                        List workers and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
+  formation registry-backfill [--socket PATH]... [--apply]
+                                          Preview missing tmux bindings. Include every custom
+                                          socket. --apply backs up both registries first.
   formation registry-prune --stale [--apply]
                                           Remove only stale rows (dry run without --apply; a
                                           backup is written first). Never closes a pane.
@@ -950,9 +951,10 @@ remote_active_row() {
   jq -cn --arg id "$id" --arg host "$host" --arg pane "$pane" \
     --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
     --arg cli "$cli" --arg hash "${digest%% *}" --arg origin "${1:-}" --argjson floor "${2:-0}" \
-    --argjson interval "${3:-0}" --arg account "${4:-}" --arg family "${model_family:-}" '
+    --argjson interval "${3:-0}" --arg account "${4:-}" --arg family "${model_family:-}" \
+    --arg mux "${TMUX:-}" "$FORMATION_TMUX_JQ"'
     {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
-     session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}
+     session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)} + tmux_binding
     + (if $origin == "spawn" then {origin:$origin,mail_floor:$floor,heartbeat_interval_s:$interval} else {} end)
     + (if $family == "" then {} else {model_family:$family} end)
     + (if $account == "" then {} else {account:$account} end)'
@@ -1462,13 +1464,13 @@ cmd_register() {
     echo "formation: REFUSED (exit 8): register from pane $pane with FORMATION_HOME / FORMATION_REGISTRY pointing away from the canonical Formation home (a stale variable?). Nothing was changed." >&2
     return 8
   fi
-  reported_pane="$(tmux display-message -p -t "$pane" '#{pane_id}' 2>/dev/null || true)"
+  reported_pane="$(formation_tmux display-message -p -t "$pane" '#{pane_id}' 2>/dev/null || true)"
   [[ "$reported_pane" == "$pane" ]] || {
     echo "formation: refusing registration: targeted tmux pane did not confirm $pane" >&2
     return 2
   }
 
-  session_name="$(tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null |
+  session_name="$(formation_tmux display-message -p -t "$pane" '#{session_name}' 2>/dev/null |
     tr -d '\000-\037\177' || true)"
   [[ -n "$session_name" ]] || {
     echo "formation: refusing registration: cannot resolve tmux session for $pane" >&2
@@ -1495,7 +1497,7 @@ cmd_register() {
   local row
   if ! row="$(registry_row_json "$worker_id" "$pane" "$session_name" "" \
       "$session_id" "$cli" "$task" "$goal" 0 "$parent_id" "$parent_pane" \
-      DEAD manual-registration-no-relay)" || [[ -z "$row" ]]; then
+      DEAD manual-registration-no-relay "" "" "$TMUX")" || [[ -z "$row" ]]; then
     echo "formation: registration row generation failed" >&2
     return 2
   fi
@@ -1513,6 +1515,7 @@ cmd_register() {
         echo "formation: refusing registration: parent route is absent or disagrees with registry; register the parent first" >&2
         exit 2
       }
+      mailbox_same_tmux "$parent_row" || exit $?
       parent_locked="$(mailbox_resolve_locked_pane_identity "$parent_pane" || true)"
       [[ "$parent_locked" == "$parent_id" ]] || {
         echo "formation: refusing registration: parent pane identity does not confirm $parent_id" >&2
@@ -1544,32 +1547,32 @@ cmd_register() {
     fi
 
     local pane_update_failed=0
-    tmux set-option -p -t "$pane" @formation_identity_locked "$worker_id" >/dev/null ||
+    formation_tmux set-option -p -t "$pane" @formation_identity_locked "$worker_id" >/dev/null ||
       pane_update_failed=1
-    tmux set-option -p -t "$pane" @formation_id "$worker_id" >/dev/null ||
+    formation_tmux set-option -p -t "$pane" @formation_id "$worker_id" >/dev/null ||
       pane_update_failed=1
-    tmux set-option -p -t "$pane" @formation_cli "$cli" >/dev/null ||
+    formation_tmux set-option -p -t "$pane" @formation_cli "$cli" >/dev/null ||
       pane_update_failed=1
-    tmux set-option -p -t "$pane" @formation_status registered >/dev/null ||
+    formation_tmux set-option -p -t "$pane" @formation_status registered >/dev/null ||
       pane_update_failed=1
-    tmux set-option -p -u -t "$pane" @formation_exclusive_input >/dev/null ||
+    formation_tmux set-option -p -u -t "$pane" @formation_exclusive_input >/dev/null ||
       pane_update_failed=1
     if [[ -n "$task" ]]; then
-      tmux set-option -p -t "$pane" @formation_task "$task" >/dev/null ||
+      formation_tmux set-option -p -t "$pane" @formation_task "$task" >/dev/null ||
         pane_update_failed=1
     else
-      tmux set-option -p -u -t "$pane" @formation_task >/dev/null ||
+      formation_tmux set-option -p -u -t "$pane" @formation_task >/dev/null ||
         pane_update_failed=1
     fi
     if [[ -n "$parent_id" ]]; then
-      tmux set-option -p -t "$pane" @formation_parent_id "$parent_id" >/dev/null ||
+      formation_tmux set-option -p -t "$pane" @formation_parent_id "$parent_id" >/dev/null ||
         pane_update_failed=1
-      tmux set-option -p -t "$pane" @formation_parent_pane "$parent_pane" >/dev/null ||
+      formation_tmux set-option -p -t "$pane" @formation_parent_pane "$parent_pane" >/dev/null ||
         pane_update_failed=1
     else
-      tmux set-option -p -u -t "$pane" @formation_parent_id >/dev/null ||
+      formation_tmux set-option -p -u -t "$pane" @formation_parent_id >/dev/null ||
         pane_update_failed=1
-      tmux set-option -p -u -t "$pane" @formation_parent_pane >/dev/null ||
+      formation_tmux set-option -p -u -t "$pane" @formation_parent_pane >/dev/null ||
         pane_update_failed=1
     fi
     if [[ "$pane_update_failed" -ne 0 ]]; then
@@ -2171,6 +2174,7 @@ cmd_spawn() {
     parent_id="$FORMATION_SELF"
     echo "formation: warning: no ancestry-proven parent pane; parent=$parent_id will use pull-only delivery." >&2
   fi
+  mailbox_bind_tmux || return $?
   guard_path="$(resolve_cross_cli_guard)"
   # Generate a spawn-scoped UUID so mailbox entries from this worker are
   # distinguishable from a different session that happened to pick the same codename.
@@ -2187,7 +2191,7 @@ cmd_spawn() {
     # The new pane passes its own tmux id as $1 to the guard command.
     guard_pane='"$1"'
   else
-    pane_id="$(tmux "${pane_args[@]}")" || return
+    pane_id="$(formation_tmux "${pane_args[@]}")" || return
     guard_pane="$(printf '%q' "$pane_id")"
   fi
 
@@ -2335,7 +2339,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     fi
     local launch_home="$FORMATION_HOME"
     [[ "$launch_home" == /* ]] || launch_home="$PWD/$launch_home"
-    pane_id="$(tmux "${pane_args[@]}" /bin/bash "$LIB_DIR/wait_for_spawn.sh" \
+    pane_id="$(formation_tmux "${pane_args[@]}" /bin/bash "$LIB_DIR/wait_for_spawn.sh" \
       "$(command -v tmux)" "$launch_channel" "$$" "$launch_home" "$guard_command $launch_command")" || return
   fi
 
@@ -2349,43 +2353,43 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   # transaction (identity_owner.sh:311,517,547). Seeding the value we already
   # know from --cli makes the existing foreign-owner-nested refusal
   # (identity_owner.sh:400) fire instead. harness#280.
-  tmux set-option -p -t "$pane_id" @harness_chassis "$cli" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_identity_locked "$name" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @harness_chassis "$cli" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_identity_locked "$name" >/dev/null
   # remote-register checks live locks. Wait for any registration that checked
   # this pane before the lock was set, before launching even the first CLI.
   if ! (h_flock -s 202 && registry_check_available "$name" "$pane_id") 202>"$REGISTRY_LOCK"; then
-    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
     return 2
   fi
   if [[ "$cli" == codex ]]; then
     pending="$FORMATION_DIR/codex-gate-$spawn_id"
     if ! codex_hold "$pending" "$pane_id"; then
       echo "formation: could not hold Codex briefing for '$name'" >&2
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
       return 1
     fi
-    if ! tmux set-option -p -t "$pane_id" @formation_gate "$spawn_id"; then
+    if ! formation_tmux set-option -p -t "$pane_id" @formation_gate "$spawn_id"; then
       rm -f "$pending"
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
       return 1
     fi
     task_label="hook check"
     goal=""
     briefing=""
   fi
-  tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_bypass "$bypass" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_exclusive_input "$exclusive_input" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_parent_id "$parent_id" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_parent_pane "$parent_pane" >/dev/null
-  tmux set-option -p -t "$pane_id" @formation_status "spawned" >/dev/null
-  tmux select-pane -t "$pane_id" -T "$name: $task_label"
+  formation_tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_bypass "$bypass" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_exclusive_input "$exclusive_input" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_parent_id "$parent_id" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_parent_pane "$parent_pane" >/dev/null
+  formation_tmux set-option -p -t "$pane_id" @formation_status "spawned" >/dev/null
+  formation_tmux select-pane -t "$pane_id" -T "$name: $task_label"
   # Always-on label strip: window-scoped so every pane in the worker's window
   # self-identifies; non-formation panes render their plain title (#93).
-  tmux set-option -w -t "$pane_id" pane-border-status top >/dev/null
-  tmux set-option -w -t "$pane_id" pane-border-format "$FORMATION_BORDER_FORMAT" >/dev/null
+  formation_tmux set-option -w -t "$pane_id" pane-border-status top >/dev/null
+  formation_tmux set-option -w -t "$pane_id" pane-border-format "$FORMATION_BORDER_FORMAT" >/dev/null
 
   if [[ "$cli" == "kimi" ]]; then
     # Kimi: launch the interactive TUI, then inject the seed. Kimi has no
@@ -2400,7 +2404,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     else
       echo "formation: spawning kimi worker '$name' with -y (auto-approve tool calls, agent may still ask). harness-kimi guard active." >&2
     fi
-    tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter
+    formation_tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter
     local kimi_seed_rc=0
     if tmux_wait_prompt "$pane_id" kimi; then
       tmux_send_kimi_bootstrap "$pane_id" "$seed" || kimi_seed_rc=$?
@@ -2409,16 +2413,16 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     fi
     if [[ "$kimi_seed_rc" != 0 ]]; then
       echo "formation: kimi worker '$name' did not confirm seed submission (rc=$kimi_seed_rc). Review any startup dialog in kimi before retrying." >&2
-      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
       return "$kimi_seed_rc"
     fi
   fi
 
   if ! registry_add_unique "$name" "$pane_id" "$session_name" "$briefing" "$spawn_id" "$cli" \
-       "$task_label" "$goal" "$exclusive_input" "$parent_id" "$parent_pane" STARTING "" "$model_family" "$account"; then
+       "$task_label" "$goal" "$exclusive_input" "$parent_id" "$parent_pane" STARTING "" "$model_family" "$account" "$TMUX"; then
     # The other spawn owns the name; this pane would be a second worker with
     # the same identity, which the identity gate refuses anyway.
-    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
     echo "formation: spawn of '$name' lost a race with another spawn of the same name; its pane $pane_id was closed." >&2
     [[ -z "$pending" ]] || rm -f "$pending"
     return 2
@@ -2430,7 +2434,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
     fi
     # Record successful release on the server even if the waiting client wakes late.
-    if ! tmux wait-for -S "$launch_channel" \; \
+    if ! formation_tmux wait-for -S "$launch_channel" \; \
          set-option -pt "$pane_id" @formation_released_session "$spawn_id"; then
       echo "formation: could not release $cli worker '$name' in pane $pane_id" >&2
       launch_rc=1
@@ -2455,10 +2459,10 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       fi
     fi
   elif [[ "$cli" == qwen ]]; then
-    tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter || launch_rc=1
+    formation_tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter || launch_rc=1
   fi
   if [[ "$launch_rc" != 0 ]]; then
-    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
     # A simultaneous reap and respawn may already own the same name.
     registry_remove "$name" "$spawn_id"
     [[ -z "$pending" ]] || rm -f "$pending"
@@ -2526,6 +2530,7 @@ remote_local_child() {
     select(.parent_id == $parent and .parent_pane == $pane)
     | if .pane_id == "" then error("missing child pane") else .pane_id end' <<<"$row")" || return 8
   [[ -n "$MAILBOX_RECIPIENT_PANE" ]] || return 0
+  mailbox_same_tmux "$row" || return $?
   if [[ "$(mailbox_resolve_locked_pane_identity "$MAILBOX_RECIPIENT_PANE")" != "$id" ]]; then
     _mailbox_refuse_identity "the local child pane does not confirm $id"
     return 8
@@ -2533,8 +2538,8 @@ remote_local_child() {
 
   # Pane numbers repeat across servers. Bind the local route to the current
   # spawn claim without reading the remote transport token.
-  spawn="$(tmux show-options -pqv -t "$pane" @formation_spawn_id)" || return 8
-  server="$(tmux display-message -p -t "$pane" '#{pid}')" || return 8
+  spawn="$(formation_tmux show-options -pqv -t "$pane" @formation_spawn_id)" || return 8
+  server="$(formation_tmux display-message -p -t "$pane" '#{pid}')" || return 8
   if [[ "$dir" != /* || ! "$spawn" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ||
         ! "$server" =~ ^[1-9][0-9]*$ || ! -f "$dir/w/$FORMATION_SELF" ||
         "$(<"$dir/w/$FORMATION_SELF")" != "$spawn" || ! -f "$dir/s/$spawn/pane" ||
@@ -2543,6 +2548,7 @@ remote_local_child() {
     return 8
   fi
   MAILBOX_RECIPIENT_LABEL="$id"
+  MAILBOX_RECIPIENT_ROW="$row"
   MAILBOX_RECIPIENT_EXCLUSIVE=0
 }
 
@@ -2612,6 +2618,7 @@ cmd_msg() {
       echo "signal=unavailable (remote worker reads it with inbox)"
       return 0
     fi
+    mailbox_bind_tmux || return $?
     if ! mailbox_resolve_recipient "$worker_id" "$REGISTRY" 0; then
       echo "no such worker: $worker_id" >&2
       exit 2
@@ -2625,6 +2632,7 @@ msg_to_pane() {
   local worker_id="$MAILBOX_RECIPIENT_LABEL"
   local pane_id="$MAILBOX_RECIPIENT_PANE"
   local exclusive_input="$MAILBOX_RECIPIENT_EXCLUSIVE"
+  mailbox_bind_tmux "$MAILBOX_RECIPIENT_ROW" || return $?
 
   # The mailbox row, not prompt injection, is the delivery guarantee. The
   # worker's relay is the single signal owner for worker-id addressed mail.
@@ -2644,12 +2652,14 @@ msg_to_pane() {
 
 signal_review_recipient() {
   local recipient="$1" pane="$2" seq="$3" from="$4"
+  local TMUX="${TMUX:-}"
   local row registry_pane
   row="$(registry_get "$recipient" || true)"
   if [[ -n "$row" ]]; then
     registry_pane="$(printf '%s\n' "$row" | jq -r '.pane_id // empty')"
     if [[ "$registry_pane" =~ ^%[0-9]+$ ]]; then
       pane="$registry_pane"
+      mailbox_bind_tmux "$row" || return 4
     fi
   fi
   mailbox_signal_durable_row "$recipient" "$pane" "$seq" "$from" \
@@ -2813,6 +2823,8 @@ cmd_review_request() {
   fi
   reviewer="$MAILBOX_RECIPIENT_LABEL"
   reviewer_pane="$MAILBOX_RECIPIENT_PANE"
+  local requester_tmux="${TMUX:-}"
+  mailbox_bind_tmux "$MAILBOX_RECIPIENT_ROW" || return $?
   result="$(review_create "$reviewer" "$requester" "$manager" \
     "$requester_pane" "$manager_pane" "$subject")"
   request_id="$(printf '%s\n' "$result" | jq -r '.request_id')"
@@ -2826,6 +2838,7 @@ cmd_review_request() {
     "$seq" "$requester" "$FORMATION_DIR" >&2 || signal_rc=$?
 
   if [[ "$manager" != "$requester" && "$manager" != "$reviewer" ]]; then
+    TMUX="$requester_tmux"
     local copy_marker copy_body copy_result copy_notified copy_seq
     copy_marker="[REVIEW-COPY request_id=$request_id]"
     copy_body="$copy_marker requester=$requester reviewer=$reviewer $subject"
@@ -2858,6 +2871,7 @@ cmd_verdict() {
     refuse_credential verdict "$actor" "review=$request_id"
     return 3
   fi
+  mailbox_bind_tmux || return $?
   result="$(review_close "$request_id" "$actor" "$verdict" "$summary")" ||
     return $?
   transitioned="$(printf '%s\n' "$result" | jq -r '._transitioned // false')"
@@ -2942,9 +2956,9 @@ clear_mailbox_badge_through() {
   (
     h_flock -x 201 || exit 1
     local pending
-    pending="$(tmux show-options -p -v -t "$pane_target" @formation_mail_pending 2>/dev/null || true)"
+    pending="$(formation_tmux show-options -p -v -t "$pane_target" @formation_mail_pending 2>/dev/null || true)"
     if [[ "$pending" =~ ^[0-9]+$ && "$pending" -le "$read_through" ]]; then
-      tmux set-option -p -u -t "$pane_target" @formation_mail_pending 2>/dev/null \
+      formation_tmux set-option -p -u -t "$pane_target" @formation_mail_pending 2>/dev/null \
         || echo "WARN: inbox read through seq=$read_through but mail badge could not be cleared" >&2
       # Row append happens before signaling. Under the same pane lock used by
       # every signaler, reconcile any row that arrived before/during clear;
@@ -2956,7 +2970,7 @@ clear_mailbox_badge_through() {
                    and ((.seq? | type) == "number") and .seq > $after)
           | .seq] | max // 0' "$MAILBOX_LOG" 2>/dev/null || echo 0)"
       if [[ "$newer" =~ ^[0-9]+$ && "$newer" -gt "$read_through" ]]; then
-        tmux set-option -p -t "$pane_target" @formation_mail_pending "$newer" 2>/dev/null \
+        formation_tmux set-option -p -t "$pane_target" @formation_mail_pending "$newer" 2>/dev/null \
           || echo "WARN: newer unread mail seq=$newer exists but badge could not be restored" >&2
       fi
     fi
@@ -3046,6 +3060,10 @@ cmd_registry_check() {
   }
   if [[ -z "$out" ]]; then echo "(registry is empty)"; return 0; fi
   awk -F'|' '{ printf "%-18s %-24s %-6s lock=%s\n", $1, ($2 == "" ? "-" : $2), ($3 == "" ? "-" : $3), ($4 == "" ? "-" : $4) }' <<<"$out"
+}
+
+cmd_registry_backfill() {
+  python3 -IB "$LIB_DIR/registry_backfill.py" "$FORMATION_DIR" "$@"
 }
 
 # Remove ONLY rows classified stale. Never touches a pane (formation reap
@@ -3574,6 +3592,7 @@ cmd_reap() {
     echo "warn: force-reaping $worker_id with unresolved review state preserved in the review log" >&2
   fi
   local pane_id; pane_id="$(echo "$row" | jq -r '.pane_id // empty')"
+  mailbox_bind_tmux "$row" || return $?
 
   # Stop relay daemon first; otherwise it keeps inotifywait open on a
   # pane that is about to die.
@@ -3601,7 +3620,7 @@ cmd_reap() {
   rm -f "$relay_pid_file" "$relay_ready_file" "$relay_starting_pid_file"
 
   if [[ "$pane_id" =~ ^%[0-9]+$ ]]; then
-    tmux kill-pane -t "$pane_id" 2>/dev/null || true
+    formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
   fi
   registry_remove "$worker_id"
   local sid
@@ -3744,8 +3763,8 @@ cmd_request_transition() {
     return 5
   fi
   local remote=null
-  # A local route is still looked up at notification time, after the writes.
-  if [[ ( -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ) && -z "$(registry_get "$worker" || true)" ]]; then
+  row="$(registry_get "$worker")" || return 2
+  if [[ ( -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ) && -z "$row" ]]; then
     remote="$(remote_recipient "$worker")" || return 2
     if [[ "$remote" != null ]]; then
       remote_require_stores || return $?
@@ -3755,6 +3774,9 @@ cmd_request_transition() {
       fi
     fi
   fi
+  # A refused answer must leave the ASK open. Keep the pane and socket from
+  # the same registration through status, badge and the one-shot wake.
+  if [[ -n "$row" ]]; then mailbox_bind_tmux "$row" || return $?; fi
   result="$(request_transition "$request_id" "$action" "$actor" "$summary")"
   if [[ "$remote" != null ]]; then
     request_current_one "$request_id" 10 | jq -se 'length == 1 and .[0].closed' >/dev/null || return 2
@@ -3773,12 +3795,11 @@ cmd_request_transition() {
     echo "request=$request_id event=$persisted_action state=$state notified=$notified signal=unavailable"
     return 0
   fi
-  row="$(registry_get "$worker" || true)"
   pane=""
   if [[ -n "$row" ]]; then
     pane="$(printf '%s\n' "$row" | jq -r '.pane_id // empty')"
     if [[ "$pane" =~ ^%[0-9]+$ ]]; then
-      tmux set-option -p -t "$pane" @formation_status "$state" 2>/dev/null || true
+      formation_tmux set-option -p -t "$pane" @formation_status "$state" 2>/dev/null || true
     fi
   fi
   mailbox_signal_durable_row "$worker" "$pane" "$notify_seq" "$actor" \
@@ -3866,6 +3887,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     msg)    cmd_msg    "$@" ;;
     status) cmd_status "$@" ;;
     registry-check) cmd_registry_check "$@" ;;
+    registry-backfill) cmd_registry_backfill "$@" ;;
     registry-prune) cmd_registry_prune "$@" ;;
     repair-parent) cmd_repair_parent "$@" ;;
     reparent) cmd_reparent "$@" ;;

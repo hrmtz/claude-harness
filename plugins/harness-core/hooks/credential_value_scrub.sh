@@ -20,7 +20,8 @@ scan_failed() {
           ( "$HOOK_INPUT" == *'"conversationId"'* && "$HOOK_INPUT" == *'"hookEventName"'* ) ]]; then
         printf '{"overwriteResult":"%s"}\n' "$FAILED_MSG"
     else
-        [[ "$HOOK_INPUT" =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"PostToolUseFailure\" ]] &&
+        [[ "$HOOK_INPUT" =~ \"hook_event_name\"[[:space:]]*:[[:space:]]*\"PostToolUseFailure\" ||
+           "$HOOK_INPUT" =~ \"hookEventName\"[[:space:]]*:[[:space:]]*\"post_tool_use_failure\" ]] &&
             event=PostToolUseFailure
         printf '{"hookSpecificOutput":{"hookEventName":"%s","additionalContext":"%s"}}\n' "$event" "$FAILED_MSG"
     fi
@@ -29,7 +30,8 @@ scan_failed() {
 
 emit_scrub_context() {
     local event=PostToolUse
-    if _hook_input | jq -e '.hook_event_name == "PostToolUseFailure"' >/dev/null 2>&1; then
+    if _hook_input | jq -e '.hook_event_name == "PostToolUseFailure" or
+        .hookEventName == "post_tool_use_failure"' >/dev/null 2>&1; then
         event=PostToolUseFailure
     fi
     emit_context "$event" "$1"
@@ -50,7 +52,12 @@ if [[ ${1:-} != --scan ]]; then
     if [ -z "$JSONL" ]; then
         OUTPUT=$(parse_tool_output) || scan_failed "cannot parse tool output"
         [ -z "$OUTPUT" ] || scan_failed "no transcript"
-        exit 0
+        if _hook_input | jq -e '.hookEventName == "post_tool_use_failure" or
+            (.hookEventName == "post_tool_use" and has("toolResult"))' >/dev/null 2>&1; then
+            scan_failed "no transcript"
+        fi
+        # The supervisor also checks Kimi's structured failure message.
+        [[ "$HOOK_INPUT" == *PostToolUseFailure* ]] || exit 0
     fi
 
     # The scanner has its own session so it can finish after the CLI's reply deadline.
@@ -233,11 +240,14 @@ if [ "$LEAK_DETECTED" -eq 1 ]; then
     LEAK_DETAIL="$(printf '%b' "$LEAK_SUMMARY" | tr '\n' ' ' | sed 's/  */ /g')"
     export LEAK_DETAIL
 
-    if [ -n "$TOOL_ID" ]; then
+    if [ -n "$TOOL_ID" ] && [[ ${3:-} != --kimi ]]; then
         python3 -I "$SCRUBBER" --pending "$TOOL_ID" "$JSONL"
         [ "$?" -ne 3 ] || SCRUB_STATE=pending
     fi
-    if [ "$SCRUB_STATE" = pending ]; then
+    if [[ ${3:-} == --kimi ]]; then
+        printf '%s' "$HOOK_INPUT" | python3 -I "$SCRUBBER" --kimi "$TOOL_ID" "$JSONL" "${SCRUB_RULES[@]}" \
+            || SCRUB_STATE=failed
+    elif [ "$SCRUB_STATE" = pending ]; then
         # The CLI writes this result only after its hooks return (#450). Start the
         # detached pass first: it survives a hook timeout, redacts the result, then
         # runs the follow-up with the outcome. Earlier echoes are redacted right now.

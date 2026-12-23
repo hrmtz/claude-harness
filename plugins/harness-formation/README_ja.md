@@ -69,6 +69,44 @@ tmux と jq は PATH、`/opt/homebrew/bin`、`/usr/local/bin` の順に探す。
 `formation whoami` は実際の tmux server と pane の PID、祖先のセッション ID を照合する。
 別 pane の指定、pane 内での `TMUX` 欠落、祖先を検証できない場合は終了コード 8 で拒否する。
 
+新規の登録には tmux のソケットとサーバー PID を保存する。配送時に PID を照合し、
+書き込みは `tmux -S` で対象を固定する。`msg`、`ack`、`resolve`、`spawn`、`reap`
+は呼び出し元の pane を確認できる環境で実行する。`--operator` 単独ではサーバーを
+指定できない。対象を確定できないローカルの回答は ASK を閉じる前に終了コード 8 で拒否する。
+宛先の登録先サーバーが停止した場合や PID が変わった場合、`formation msg` と
+`mailbox-send` はメールを保存せず終了コード 8 を返す。オフラインの追記には
+`mailbox-send --no-nudge` を使う。
+
+relay は worker の登録を参照する。外部からの `--operator reparent` は
+関係する登録から単一の稼働中サーバーを確定する。ソケット情報のない旧登録では
+明示した tmux 環境が必要。親のサーバーを検証できず、SSH 経由の報告や ASK が
+終了コード 4 を返した場合もメールは保存済み。`formation inbox` で読み、再送しない。
+
+**旧登録の一括移行（#677）**　稼働中の CLI を切り替える前に、ホスト 1 に
+更新版のチェックアウトを別途用意する。稼働中と同じアカウントと `FORMATION_HOME` で、
+そのルートから `./plugins/harness-formation/bin/formation registry-backfill` を実行する。
+対象外の ID と、未一致（`unmatched`）・非アクティブなリモート登録（`inactive`）の
+各件数を確認してから、同じコマンドに `--apply` を付ける。worker の ID は変わらない。
+ホスト 2 のリモート用ヘルパーは起動状態を別に保持するため、移行は不要。
+独自の Formation レジストリを管理するホストが他にもある場合は、各ホストで移行する。
+
+呼び出し元のソケット、登録済みソケット、`TMUX_TMPDIR`（既定は `/tmp`）配下にある
+ユーザーの tmux ディレクトリを調べる。**それ以外のソケットはすべて、両方の実行で
+パスごとに `--socket /absolute/path` を指定する。** 省略したサーバーとの重複は
+検出できない。停止したサーバーのソケットが残り、OS が接続を拒否した場合はそのソケットを
+除外する。呼び出し元の PID が古い場合や接続先のサーバーを検証できない場合は、
+レジストリの更新前に停止する。稼働中の pane が一つだけ worker の ID を `@formation_identity_locked`
+に持ち、pane 番号も一致する場合に限って補完する。remote worker の最新の active 行は
+ホスト 1 の `parent_pane` と `parent_id` で照合する。重複、古い PID、片方だけ記録済みの
+行、終了済みの行はそのまま残す。
+
+プレビューは両レジストリの読み取り後に `registry.lock` を解放する。
+`--apply` はロックを保持したまま、更新対象があれば両レジストリを
+`~/sanada_backup_persistent/` に退避する。`backup=` に退避先を表示し、pane を
+再確認してからソケットと PID を補完する。未作成のファイルには `.absent` の印を残す。
+ファイルの置換中にクラッシュすると片方だけ更新されることがある。中断後は再度プレビューする。
+復元時は書き込みを止め、退避後の新規登録がないか確認し、同じロック下で両方を戻す。
+
 メモリ上限は `--memory-mib`、`FORMATION_WORKER_MEMORY_MIB`、8192 MiB の順に適用する。
 `FORMATION_RSS_INTERVAL_S`（既定 1 秒）ごとに、worker の pane のシェルと子孫の RSS を合算する。
 監視プロセス自身と計測用の `ps` は除く。子が `setsid()` で別セッションに移っても追跡する。
@@ -177,6 +215,11 @@ fail-closed のまま残し、調査後の approved registry reset を要求す�
 と registry を調査してから再実行する。
 
 ### 任意の ignored-badge escalation / window status
+
+`formation-mail-nudge` は呼び出し元の tmux サーバーを検証して使う。`TMUX` が
+ない場合は、登録済みのソケットと PID が一致する稼働中のサーバーが 1 台だけのときに
+処理する。対象外の worker はログに記録して飛ばす。サーバーを特定できない場合は
+tmux に書き込まず、単発実行は終了コード 8 を返し、`--watch` は次の監視周期まで待つ。
 
 mailbox は既定で badge-only、prompt keystroke はゼロ。`formation-mail-nudge`
 は `--exclusive-input` で spawn した worker に限る例外で、最新 registry と

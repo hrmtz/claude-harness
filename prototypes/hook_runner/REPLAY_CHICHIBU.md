@@ -250,8 +250,12 @@ Each fragment contributes once to `unobserved-candidate`. Its call
 count is unknown. Invalid interior UTF-8, malformed interior rows and
 malformed logs outside those brain roots invalidate the run.
 
-Exit 0 requires zero `unrecognized-unmatched` records. Full replay also
-requires both comparison gates to pass. Exit 1 retains negative results.
+Exit 0 requires zero `unrecognized-unmatched` records. Check the Claude
+`rejected-tool-name` and `dataflow-only` counts next to that column. Each
+class has its own ceiling of `max(10, found // 10000)` distinct IDs.
+Exceeding either ceiling fails both full replay and the candidate proof.
+The `-records` columns count every named record for those IDs. Full replay
+also requires both comparison gates to pass. Exit 1 retains negative results.
 Exit 2 invalidates the measurement or indicates an incomplete proof.
 Missing historical bytes require a new run to prove that CLI. Investigate
 nonzero `unobserved-hook` or `symlink-skipped` counts. ID-less records
