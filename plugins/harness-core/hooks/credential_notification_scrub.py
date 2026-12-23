@@ -31,7 +31,9 @@ EARLIER_FILES = 8  # newest first
 EARLIER_BYTES = 256 << 20  # not yet swept, across those files
 SESSION_FILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl")
 SKIPPED = ("Task output credential scan left {count} earlier transcript(s) of this project unchecked "
-           "(over its limit). The next session start checks them.")
+           "(over its limit). Each session start checks the newest ones first.")
+UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
+              "{names}: the session stopped while writing it. Check the end of those files before sharing them.")
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
 
@@ -200,26 +202,81 @@ def cursor_file(path):
     return nullcontext()
 
 
-def unswept_bytes(path, info):
-    """Bytes after the notification cursor; the whole file without a usable cursor."""
+def cursor_offset(path, info):
+    """The notification cursor of `path`, or 0 without a usable one."""
     try:
         with open(state_file(path), "rb") as file:
             previous, _, saved = file.read(128).partition(b" ")
     except OSError:
-        return info.st_size
+        return 0
     if previous == f"{info.st_dev}:{info.st_ino}".encode() and saved.isdigit() and int(saved) <= info.st_size:
-        return info.st_size - int(saved)
-    return info.st_size
+        return int(saved)
+    return 0
+
+
+def unswept_bytes(path, info):
+    """Bytes some sweep still owes this file: after the notification cursor, after a
+    tail marker (a damaged one means the whole file), or all of it while a late
+    record waits to be reported."""
+    pending = info.st_size - cursor_offset(path, info)
+    try:
+        with open(tail_marker(path), "r") as file:
+            marked = marked_offset(file.read(), info)
+        pending = max(pending, info.st_size - (marked if marked is not None else 0))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        pending = info.st_size
+    if state_file(path, ".late").exists():
+        pending = max(pending, 1)
+    return pending
+
+
+def partial_tail(path, info):
+    """The start of an unterminated last row, or None when the file ends in a newline."""
+    if not info.st_size:
+        return None
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if os.pread(fd, 1, info.st_size - 1) == b"\n":
+            return None
+        start = info.st_size
+        while start:
+            size = min(start, 1 << 20)
+            head = os.pread(fd, size, start - size)
+            if b"\n" in head:
+                return start - size + head.rfind(b"\n") + 1
+            start -= size
+        return 0
+    finally:
+        os.close(fd)
+
+
+def note_unfinished(path, info):
+    """True once per file state: report a last row nobody will finish (#583)."""
+    seen = state_file(path, ".partial")
+    mark = f"{info.st_dev}:{info.st_ino}:{info.st_size}"
+    try:
+        if seen.read_text() == mark:
+            return False
+    except OSError:
+        pass
+    try:
+        seen.write_text(mark)
+    except OSError:
+        pass  # reported again next time
+    return True
 
 
 def earlier_transcripts(current):
     """Earlier session transcripts in the folder of this one (same configuration and
     project), never this one, newest first, within the file and byte limits. Returns
-    them and the number left over the limits (#583)."""
+    them, the number left over the limits and the names of files whose only unchecked
+    part is an unterminated last row (#583)."""
     folder = current.parent
     if folder.parent.name != "projects":
-        return [], 0
-    candidates = []
+        return [], 0, []
+    candidates, unfinished = [], []
     with os.scandir(folder) as entries:
         for entry in entries:
             if entry.name == current.name or not SESSION_FILE.fullmatch(entry.name):
@@ -227,20 +284,31 @@ def earlier_transcripts(current):
             info = entry.stat(follow_symlinks=False)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
                 continue
-            if pending := unswept_bytes(entry.path, info):
-                candidates.append((info.st_mtime_ns, pending, entry.path))
+            pending = unswept_bytes(entry.path, info)
+            if not pending:
+                continue
+            tail = partial_tail(entry.path, info)
+            if tail is not None and info.st_size - pending >= tail:
+                # Only a row the stopped session never finished is left: the sweep
+                # cannot check it, so say so once instead of retrying forever.
+                if note_unfinished(entry.path, info):
+                    unfinished.append(entry.name)
+                continue
+            candidates.append((info.st_mtime_ns, pending, entry.path))
     candidates.sort(reverse=True)
     chosen, total = [], 0
     for _, pending, path in candidates:
-        if len(chosen) == EARLIER_FILES or total + pending > EARLIER_BYTES:
+        if len(chosen) == EARLIER_FILES:
             break
+        if chosen and total + pending > EARLIER_BYTES:
+            continue  # a smaller, older file may still fit; the newest always runs
         chosen.append(path)
         total += pending
-    return chosen, len(candidates) - len(chosen)
+    return chosen, len(candidates) - len(chosen), unfinished
 
 
 def sweep_earlier(current):
-    paths, skipped = earlier_transcripts(current)
+    paths, skipped, unfinished = earlier_transcripts(current)
     messages = []
     for path in paths:
         session = Path(path).name.removesuffix(".jsonl")
@@ -256,6 +324,8 @@ def sweep_earlier(current):
             messages.append(FAILURE)  # never silent; the next session start retries
     if skipped:
         messages.append(SKIPPED.format(count=skipped))
+    if unfinished:
+        messages.append(UNFINISHED.format(names=", ".join(sorted(unfinished))))
     return messages
 
 

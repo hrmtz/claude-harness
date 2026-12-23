@@ -938,11 +938,52 @@ def test_session_start_byte_limit(session, tmp_path):
     hook = tmp_path / "hooks" / SCRIPT
     hook.write_text(hook.read_text().replace("EARLIER_BYTES = 256 << 20", "EARLIER_BYTES = 2000", 1))
     folder = project(tmp_path)
-    big = transcript(folder, list(notification(TEXT)) + [echo("x" * 3000)], 1)
-    small = transcript(folder, notification(TEXT), 2)
-    os.utime(big, (1_800_000_000, 1_800_000_000))  # newer, but over the limit on its own
-    message = start(session, transcript(folder, [], 3))["systemMessage"]
-    assert "left 2 earlier" in message and VALUE in big.read_text() and VALUE in small.read_text()
+    small_new = transcript(folder, notification(TEXT), 1)
+    big = transcript(folder, list(notification(TEXT)) + [echo("x" * 3000)], 2)
+    small_old = transcript(folder, notification(TEXT), 3)
+    for path, stamp in ((small_new, 1_800_000_003), (big, 1_800_000_002), (small_old, 1_800_000_001)):
+        os.utime(path, (stamp, stamp))
+    current = transcript(folder, [], 4)
+    message = start(session, current)["systemMessage"]
+    # The newest runs; an oversized file waits without blocking an older one that fits.
+    assert "left 1 earlier" in message
+    assert VALUE not in small_new.read_text() and VALUE in big.read_text() and VALUE not in small_old.read_text()
+    start(session, current)  # the oversized file is now the newest pending one
+    assert VALUE not in big.read_text()
+
+
+def test_session_start_follows_a_tail_marker_past_the_cursor(session, tmp_path):
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification("build complete"), 1)
+    current = transcript(folder, [], 2)
+    start(session, current)  # cursor at the end, nothing found
+    with earlier.open("a") as writer:
+        writer.write(lines([echo(TEXT)]))  # appended after the trigger was redacted
+    cursor_end = earlier.stat().st_size
+    state = tmp_path / STATE / "notifications"
+    digest = hashlib.sha256(os.fsencode(str(earlier))).hexdigest()
+    (state / digest).write_text(f"{earlier.stat().st_dev}:{earlier.stat().st_ino} {cursor_end}")
+    info = earlier.stat()
+    (state / f"{digest}.tail").write_text(f"{cursor_end - len(lines([echo(TEXT)]))} {info.st_size} {info.st_ino}")
+    start(session, current)
+    assert VALUE not in earlier.read_text()
+
+
+def test_session_start_reports_an_unfinished_last_row_once(session, tmp_path):
+    folder = project(tmp_path)
+    row = lines([echo(TEXT)])
+    earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    earlier.write_text(lines(notification("build complete")) + row[: row.index(VALUE) + 4])
+    current = transcript(folder, [], 2)
+    first = start(session, current).get("systemMessage", "")
+    second = start(session, current).get("systemMessage", "")
+    third = start(session, current).get("systemMessage", "")
+    named = "cannot check the unfinished last row"
+    assert [named in m for m in (first, second, third)].count(True) == 1, (first, second, third)
+    assert earlier.name in first + second + third
+    with earlier.open("a") as writer:
+        writer.write("more")  # it changed: say so again
+    assert named in start(session, current).get("systemMessage", "")
 
 
 def test_session_start_failure_is_a_notice(session, tmp_path):
