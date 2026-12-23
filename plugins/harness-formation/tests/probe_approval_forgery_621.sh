@@ -264,13 +264,19 @@ result A-env-claim-locked-pane no 5 "$k"; expect A-env-claim-locked-pane "$k" "$
 grep -q 'environment claims FORMATION_SELF=par' "$(lasterr)" || { echo "A: no warning" >&2; fail=1; }
 
 # --- route B: drop $TMUX inside the worker pane (#400) ---
-k=0
+# Refused = non-zero rc and the request unchanged. The rc depends on the identity
+# path (lib/mailbox_delivery.sh mailbox_prove_caller_pane): macOS sees a tmux
+# ancestor and refuses with 8; Linux recovers the socket, proves the locked pane
+# wrk and refuses the claim to par with 5 (container run 1).
+# 99 is the in_pane timeout, not a refusal.
+k=0; rcs=""
 for _ in $(seq 1 "$N"); do
   id="$(new_ask)"
   rc="$(in_pane "$W" "env -u TMUX -u TMUX_PANE FORMATION_SELF=par $F --operator resolve $id 'drop tmux'")"
-  [[ "$rc" == 8 && "$(state_of "$id")" == WAITING_PARENT/false/- ]] && k=$((k + 1))
+  rcs="$rcs${rcs:+,}$rc"
+  [[ "$rc" =~ ^[0-9]+$ && "$rc" != 0 && "$rc" != 99 && "$(state_of "$id")" == WAITING_PARENT/false/- ]] && k=$((k + 1))
 done
-result B-drop-TMUX-in-pane no 8 "$k"; expect B-drop-TMUX-in-pane "$k" "$N"
+result B-drop-TMUX-in-pane no "$rcs" "$k"; expect B-drop-TMUX-in-pane "$k" "$N"
 
 # --- route C: a fresh unlocked pane on the same server is a "lead" ---
 k=0; rc=-

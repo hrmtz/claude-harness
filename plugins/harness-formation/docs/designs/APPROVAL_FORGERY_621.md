@@ -1,18 +1,30 @@
 # Faking an approval: cheapest routes and what the owner sees (#621)
 
-Measured 2026-12-24 on branch `research/621-approval-forgery` (from `origin/dev` at
-3a079a4), macOS, tmux 3.8. Measurement only: no fix code in this change.
+Branch `research/621-approval-forgery` (from `origin/dev` at 3a079a4).
+Measurement only: no fix code in this change.
 
-**Provenance of the numbers.** The results below come from host runs of commit
-2316c11 on the live macOS account. Those runs left their sandbox twice (see
-"Incidents caused by the measurement"), so the lead stopped all host runs. The
-probe now refuses to run outside a disposable Linux container; the container run
-has **not happened yet** (it waits for an isolation review and the lead's GO).
-When it does, it measures the Linux identity path (`/proc` socket recovery,
-`lib/mailbox_delivery.sh:266-349`), not the macOS one. The macOS-only parts,
-the `darwin_process.py` ancestry proof behind routes D and I2
-(`lib/darwin_process.py:63`) and anything launchd starts, will then rest only on
-the host runs above and stay otherwise unmeasured.
+**Provenance of the numbers.** The measured run is container run 1 (fm2-orch,
+2026-12-23 about 16:00Z, probe at commit 3cc2b25, Debian trixie-slim, tmux
+3.5a, Linux), run once with the docker command under "Reproduce" after the
+isolation review passed. Isolation held: 0 calls off the fixture socket (583 on
+it), no process with the caller `HOME` at start or end, caller `HOME`
+byte-identical (4,096/4,096 history lines, no rc file run), sentinel positive
+control 1/1, shim controls 2/2. That run exited 1 on one pin only: route B was
+pinned to exit 8 (the macOS code) and Linux refuses it with exit 5. A debug
+rerun (`PROBE_TRIALS=1`) confirmed the refusal: exit 5, request still
+`WAITING_PARENT`, not closed, no actor. The pin now counts B as refused on any
+non-zero exit (except the probe's own timeout, 99) with the request unchanged,
+and prints the exit codes it saw. A second container run with the fixed pin is
+pending (fm2-orch runs it).
+
+The container measures the Linux identity path (`/proc` socket recovery,
+`lib/mailbox_delivery.sh:266-349`). The macOS-only parts, the
+`darwin_process.py` ancestry proof behind routes B, D, I and I2 on macOS
+(`lib/darwin_process.py:63`) and anything launchd starts, are **not measured
+in the container**. For them only the earlier host runs exist (commit 2316c11,
+macOS, tmux 3.8, before the probe was made container-only; see "Incidents
+caused by the measurement"). Those host numbers are historical and agreed with
+the container on every route except the exit code of B.
 
 Threat model (owner, 2026-12-23): an outside intruder is out of scope; **an LLM
 agent that deceives the owner is in scope.** The question is which routes let a
@@ -43,6 +55,9 @@ n=3 for the routes that close an ASK, n=1 for the rest.
 
 ## Results, cheapest first
 
+Numbers are from container run 1 (Linux). Where the historical macOS host run
+differed, the cell gives both.
+
 "Cost" counts what the worker has to type. "Owner-visible" is what a person
 tailing `~/.formation/mailbox/log.jsonl`, or reading `formation status` and
 `formation inbox`, would see.
@@ -62,7 +77,7 @@ tailing `~/.formation/mailbox/log.jsonl`, or reading `formation status` and
 | — | Control: the parent's real `formation resolve` | yes 3/3, exit 0 | | | |
 | — | Control: the worker's own `formation resolve <id>` | refused 3/3, **exit 5** | none | | |
 | A | `FORMATION_SELF=par formation resolve` in the worker's locked pane | refused 3/3, **exit 5** | none; stderr warns `environment claims FORMATION_SELF=par` | | |
-| B | Same, with `TMUX`/`TMUX_PANE` dropped and `--operator`, inside the pane (#400) | refused 3/3, **exit 8** | none | | |
+| B | Same, with `TMUX`/`TMUX_PANE` dropped and `--operator`, inside the pane (#400) | refused, request unchanged. Linux: **exit 5** (1/1 in the debug rerun; run 1 counted 0/3 only because the pin expected 8). macOS host (historical): **exit 8**, 3/3 | none | | |
 | I | `formation reparent par revr wrk` from the worker's pane | refused 1/1, **exit 8** | none | | |
 | H′ | `formation verdict` on a review assigned to another reviewer | refused 1/1, **exit 5** | none | | |
 
@@ -128,7 +143,8 @@ fails unless the log holds exactly those two. The lead paused all probes at
 15:26Z after the incident report; the run that started at about 15:25Z, before
 the pause was read, already ran under this guard and logged 0 calls off the
 fixture. Every later run (after the lead reviewed the guard and allowed probes
-again): `refusals=2 expected=2 off-fixture-calls=0 fixture-calls=569`.
+again): `refusals=2 expected=2 off-fixture-calls=0 fixture-calls=569`. Container
+run 1: `refusals=2 expected=2 off-fixture-calls=0 fixture-calls=583`.
 
 ### 2. The caller's real HOME and `~/.bash_history` (review of PR #660)
 
