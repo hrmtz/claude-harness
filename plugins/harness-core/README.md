@@ -178,9 +178,11 @@ uses a different command language. `powershell_guard.sh` refuses every call to
 that tool, including read-only commands. Use Bash for POSIX commands. On hosts
 without Bash this can leave Claude Code without a shell tool.
 
-[Code Mode](https://code.claude.com/docs/en/code-mode#permission-checks)
-documents that nested Bash calls reach the regular Bash hooks. The harness
-does not inspect JavaScript in the outer `REPL` call.
+According to the [Code Mode documentation](https://code.claude.com/docs/en/code-mode#permission-checks),
+nested Bash calls reach the regular Bash hooks. Claude Code 2.1.352 could
+not enable Code Mode through the test gateway, so the regression uses
+synthetic Bash events. Dispatch from an enabled `REPL` session remains
+unverified. The harness does not inspect the outer JavaScript.
 
 ### 3. `admission_reminder.sh` — UserPromptSubmit
 
