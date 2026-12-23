@@ -52,8 +52,9 @@ plan's criterion), and clearly when every paired difference is below zero.
 
 Exit 0 on success, 2 on unusable input, 3 if any trial was invalid, 4 if the
 temporary root could not be cleanly removed: a hook process group this run
-started still has a member, or a process that left its group recreated the
-directory. Only children this script started are ever signalled.
+started still has a member (zombies do not count), or a process that left its
+group recreated a removed trial HOME or the directory. Only children this
+script started are ever signalled.
 """
 
 from __future__ import annotations
@@ -106,6 +107,8 @@ SHIM_COMMANDS = (
 LIVE: dict = {}
 LIVE_LOCK = threading.Lock()
 GROUPS: list = []  # every hook process group started in this run
+TRIALS_DONE: list = []  # one entry per completed trial, in order (shim and warm-up included)
+RECREATED: list = []  # numbers of the trials after which the temporary root was not empty
 
 
 def spawn(argv, group: bool, **kw) -> subprocess.Popen:
@@ -155,17 +158,35 @@ def stop_all() -> None:
 def group_alive(pgid: int) -> bool:
     try:
         os.killpg(pgid, 0)  # signal 0 only checks; nothing is sent
-        return True
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    return not zombies_only(pgid)
+
+
+def zombies_only(pgid: int) -> bool:
+    """Linux: True when no member of the group is more than a zombie. Without a
+    PID 1 that reaps orphans, exited members stay as zombies and signal 0 still
+    finds the group. Elsewhere (no /proc) False: the group counts as alive."""
+    if not os.path.isdir("/proc/self"):
+        return False
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            fields = Path("/proc", name, "stat").read_text().rsplit(")", 1)[1].split()
+        except (OSError, IndexError):
+            continue  # exited while scanned
+        if int(fields[2]) == pgid and fields[0] != "Z":
+            return False
+    return True
 
 
 def remove_root(root: Path) -> str | None:
     """Remove the run's temporary root. None on success, else why not: a
-    process group this run started still has a member, or the directory
-    is still there.
+    process group this run started still has a member, a removed trial
+    HOME came back while trials ran, or the directory is still there.
     shortcut: a descendant that left its group outside a PID namespace and
     writes only after this check is not seen; run on Linux with a namespace
     when that matters."""
@@ -174,6 +195,9 @@ def remove_root(root: Path) -> str | None:
     shutil.rmtree(root, ignore_errors=True)
     if running:
         return f"{len(running)} hook process group(s) it started still run"
+    if RECREATED:
+        return (f"a removed trial HOME came back after trial(s) {', '.join(map(str, RECREATED))} "
+                "(a process that left its hook's process group writes into it)")
     if root.exists():
         return "it is still being written to by a process that left its hook's process group"
     return None
@@ -184,6 +208,13 @@ def on_signal(signum, _frame) -> None:
     for other in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(other, signal.SIG_IGN)
     sys.exit(128 + signum)
+
+
+def positive(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be at least 1, not {value}")
+    return value
 
 
 def die(message: str) -> None:
@@ -455,6 +486,16 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
 
 
 def run_trial(spec: str, args, root: Path, shim: bool) -> dict:
+    """Run one trial; afterwards the temporary root must be empty again, as the
+    trial removed its HOME and trials never overlap."""
+    row = one_trial(spec, args, root, shim)
+    TRIALS_DONE.append(spec)
+    if any(root.iterdir()):
+        RECREATED.append(len(TRIALS_DONE))
+    return row
+
+
+def one_trial(spec: str, args, root: Path, shim: bool) -> dict:
     """Run one trial, in a fresh PID namespace when the host allows it."""
     if args.pid_namespace:
         cmd = [*args.pid_namespace, sys.executable, os.path.abspath(__file__), "--inner",
@@ -570,7 +611,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--a", help="wiring A: REPO or REPO=SETTINGS.json")
     ap.add_argument("--b", help="wiring B for paired mode")
-    ap.add_argument("--pairs", type=int, default=7, help="timed trials per wiring (default 7)")
+    ap.add_argument("--pairs", type=positive, default=7, help="timed trials per wiring (default 7)")
     ap.add_argument("--warmup", type=int, default=1, help="untimed trials per wiring first (default 1)")
     ap.add_argument("--command", default=DEFAULT_COMMAND, help="tool_input.command of the sample call")
     ap.add_argument("--transcript", help="sample transcript copied into each scratch HOME")

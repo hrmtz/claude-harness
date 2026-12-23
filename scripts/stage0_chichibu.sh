@@ -12,7 +12,8 @@
 # in the last 30 days of transcripts. Git runs with the user's and the
 # system's config ignored and no hooks. TMPDIR points inside the mktemp
 # directory. On exit, SIGINT, SIGTERM and SIGHUP included, the measurement is
-# stopped and waited for, then that recorded directory is removed; nothing
+# stopped and waited for, then that recorded directory is removed (further
+# signals are ignored until it is); nothing
 # else is ever deleted, and nothing is written to <tree> or the live
 # settings; no .pyc is written.
 #
@@ -27,6 +28,8 @@ work= out= child=
 
 cleanup() {
   local rc=$?
+  # a further signal must not re-enter or cut short this cleanup
+  trap '' TERM HUP INT
   # each step runs whatever the previous one did
   if [ -n "$child" ]; then
     kill -TERM "$child" 2>/dev/null
@@ -73,9 +76,9 @@ main() {
     return 2
   fi
   trap cleanup EXIT
-  trap 'exit 143' TERM
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
+  trap "trap '' TERM HUP INT; exit 143" TERM
+  trap "trap '' TERM HUP INT; exit 129" HUP
+  trap "trap '' TERM HUP INT; exit 130" INT
   work=$(mktemp -d "${TMPDIR:-/tmp}/lt_s0_stage0.XXXXXX") || return 2
   mkdir "$work/tree" "$work/tmp"
   "${git[@]}" archive "$sha" scripts plugins | tar -x -C "$work/tree" || return 2

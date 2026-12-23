@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import issue218_verdict as v218  # noqa: E402
+import measure_hook_cost as mhc  # noqa: E402
 
 RESULTS = ROOT / "docs/designs/harness_lightening_stage0_results.md"
 COUNTER = ROOT / "scripts/count_advisory_injections.py"
@@ -176,6 +177,11 @@ import os, subprocess, sys, time
 hook = sys.argv[2]
 if hook == "hooks/fail.sh":
     sys.exit(5)
+if hook == "hooks/hang.sh":
+    ns = os.stat("/proc/self/ns/pid").st_ino if os.path.exists("/proc/self/ns/pid") else "-"
+    with open(PIDS, "a") as f:
+        f.write(f"{os.getpid()} {ns}\\n")
+    time.sleep(60)
 if hook == "hooks/spawn.sh":
     # a detached child that keeps writing into the scratch HOME
     loop = ("import os, time\\nwhile True:\\n    os.makedirs(os.environ['HOME'], exist_ok=True)\\n"
@@ -189,6 +195,13 @@ if hook == "hooks/spawn.sh":
 """
 GIT_ISOLATED = 'env -i PATH="$PATH" HOME=<DIR> GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git '
 URL = "https://github.com/hrmtz/claude-harness.git"
+
+
+def no_git_env(**extra: str) -> dict:
+    """The test's environment without any GIT_* variable, user or system Git config."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", **extra)
+    return env
 
 
 def pid_ns() -> str:
@@ -242,8 +255,9 @@ class WrapperTest(unittest.TestCase):
         dispatcher = repo / "plugins/harness-core/bin/harness-hook"
         dispatcher.write_text(DISPATCHER.replace("PIDS", repr(str(self.pids))))
         dispatcher.chmod(0o755)
-        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        clean = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+               "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+        clean = no_git_env()  # an inherited GIT_DIR or GIT_INDEX_FILE would aim these at another repository
         subprocess.run(["git", "init", "-q", str(repo)], check=True, env=clean)
         subprocess.run([*git, "add", "."], check=True, env=clean)
         subprocess.run([*git, "commit", "-qm", "stub"], check=True, env=clean)
@@ -268,13 +282,12 @@ class WrapperTest(unittest.TestCase):
         self.decoy = self.tmp / "decoy"
         subprocess.run(["git", "init", "-q", str(self.decoy)], check=True, env=clean)
         self.decoy_config = (self.decoy / ".git/config").read_bytes()
-        self.env = dict(os.environ, TMPDIR=str(self.outer), HOME=str(self.home),
+        self.env = dict({k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+                        TMPDIR=str(self.outer), HOME=str(self.home),
                         GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.hooksPath", GIT_CONFIG_VALUE_0=str(hooks),
                         GIT_CONFIG_PARAMETERS=f"'core.fsmonitor'='{hooks}/fsmonitor'",
                         GIT_DIR=str(self.decoy / ".git"), GIT_WORK_TREE=str(self.decoy),
                         GIT_INDEX_FILE=str(self.tmp / "outside_index"))
-        self.env.pop("GIT_CONFIG_GLOBAL", None)
-        self.env.pop("GIT_CONFIG_NOSYSTEM", None)
         # a directory that only looks like an earlier clone name: never touched
         self.bystander = self.outer / "lt_s0_src_notes"
         self.bystander.mkdir()
@@ -427,6 +440,119 @@ class WrapperTest(unittest.TestCase):
             os.kill(child, 0)
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
         self.check_untouched()
+
+    def test_a_second_term_during_cleanup_leaves_nothing(self) -> None:
+        self.hooks("hang.sh")
+        for gap in (0.0, 0.01, 0.03, 0.1):
+            proc = self.start(self.sha)
+            deadline = time.time() + 60
+            while time.time() < deadline and not self.spawned():
+                time.sleep(0.05)
+            self.assertTrue(self.spawned(), "the hook did not start")
+            os.killpg(proc.pid, signal.SIGTERM)
+            time.sleep(gap)
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):  # already gone (macOS: EPERM for a zombie)
+                pass
+            out = proc.communicate(timeout=60)[0]
+            self.assertNotEqual(proc.returncode, 0, out)
+            self.assertEqual(self.leftovers(), [], f"gap {gap}: {out}")
+            self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [], f"gap {gap}: {out}")
+            kill_recorded(self.pids)
+            self.pids.unlink()
+        self.check_untouched()
+
+
+class GitEnvironmentTest(unittest.TestCase):
+    def test_an_inherited_git_environment_reaches_no_other_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "other"
+            subprocess.run(["git", "init", "-q", str(other)], check=True, env=no_git_env())
+            (other / "untracked").write_text("x")
+            before = sorted(str(p.relative_to(other)) for p in other.rglob("*"))
+            env = dict(os.environ, GIT_DIR=str(other / ".git"), GIT_WORK_TREE=str(other),
+                       GIT_INDEX_FILE=str(Path(tmp) / "index"))
+            done = subprocess.run([sys.executable, "-B", __file__,
+                                   "WrapperTest.test_cleanup_never_signals_a_pid_from_another_namespace"],
+                                  capture_output=True, text=True, env=env, timeout=300)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(sorted(str(p.relative_to(other)) for p in other.rglob("*")), before)
+            self.assertFalse((Path(tmp) / "index").exists())
+
+
+RECREATE = """import os, subprocess, sys, time
+interval, pidfile = sys.argv[1], sys.argv[2]
+if not os.path.exists(pidfile):
+    # left its hook's process group: keeps recreating this trial's HOME after it is removed
+    loop = f"import os, time\\nwhile True:\\n    os.makedirs({os.environ['HOME']!r}, exist_ok=True)\\n    time.sleep({interval})"
+    child = subprocess.Popen([sys.executable, "-c", loop], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(pidfile, "w") as f:
+        f.write(str(child.pid))
+time.sleep(0.2)
+"""
+
+
+class MeasureTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self.temp.name).resolve()
+        self.repo = self.tmp / "repo"
+        (self.repo / "plugins/harness-core/bin").mkdir(parents=True)
+        (self.repo / "plugins/harness-core/bin/harness-hook").write_text(DISPATCHER.replace("PIDS", "''"))
+        (self.tmp / "recreate.py").write_text(RECREATE)
+        (self.tmp / "measure").mkdir()
+
+    def tearDown(self) -> None:
+        for pidfile in self.tmp.glob("pid.*"):
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        time.sleep(0.2)  # a write already under way lands before the directory goes
+        self.temp.cleanup()
+
+    def measure(self, command: str, *extra: str) -> subprocess.CompletedProcess:
+        settings = self.tmp / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": command}]}]}}))
+        return subprocess.run([sys.executable, "-B", str(ROOT / "scripts/measure_hook_cost.py"),
+                               "--a", f"{self.repo}={settings}", "--trust-commands", "--no-namespace",
+                               "--warmup", "0", *extra], capture_output=True, text=True, timeout=120,
+                              env=dict(os.environ, TMPDIR=str(self.tmp / "measure")))
+
+    def test_a_recreated_trial_home_fails_the_run(self) -> None:
+        for interval in ("0.02", "0.06", "0.12"):
+            pidfile = self.tmp / f"pid.{interval}"
+            done = self.measure(f"{sys.executable} -B {self.tmp / 'recreate.py'} {interval} {pidfile}",
+                                "--pairs", "3")
+            self.assertTrue(pidfile.exists(), done.stderr)
+            self.assertEqual(done.returncode, 4, f"interval {interval}: {done.stdout}{done.stderr}")
+            self.assertIn("a removed trial HOME came back after trial(s) 2", done.stderr)
+
+    def test_pairs_must_be_positive(self) -> None:
+        for pairs in ("0", "-1"):
+            done = self.measure("true", "--pairs", pairs)
+            self.assertEqual(done.returncode, 2, done.stdout)
+            self.assertIn("argument --pairs: must be at least 1", done.stderr)
+        self.assertEqual(self.measure("true", "--pairs", "1").returncode, 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "zombies stay unreaped only on Linux")
+    def test_a_group_of_only_zombies_is_not_alive(self) -> None:
+        zombie = subprocess.Popen(["true"], start_new_session=True)
+        stat = Path(f"/proc/{zombie.pid}/stat")
+        deadline = time.time() + 10
+        while time.time() < deadline and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z":
+            time.sleep(0.01)
+        live = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            self.assertFalse(mhc.group_alive(zombie.pid))  # signal 0 alone would find it
+            self.assertTrue(mhc.group_alive(live.pid))
+        finally:
+            live.kill()
+            live.wait()
+            zombie.wait()
 
 
 if __name__ == "__main__":
