@@ -274,6 +274,24 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertIn("line=1 private_key", out)
         self.assertIn("scan incomplete", err)
 
+    def test_ack_cannot_hide_an_unread_pem_continuation(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        self.file.write_text(header + "\n")
+        before, = self.digests(self.invoke()[0])
+        self.ack.write_text(before + "\n")
+        args = ("--ack-file", str(self.ack))
+        self.invoke(*args, status=0)
+        for blank in (" ", "\t"):
+            self.file.write_text(header + "\n" + blank * 8_000_001)
+            out, err, _ = self.invoke(*args)
+            after, = self.digests(out)
+            self.assertNotEqual(after, before)
+            self.assertIn("Acknowledged hits suppressed: 0", out)
+            self.assertIn("oversized line=1", err)
+        # An ack of the exact record, unread line included, still applies.
+        self.ack.write_text(after + "\n")
+        self.assertIn("Acknowledged hits suppressed: 1", self.invoke(*args, status=2)[0])
+
     def digests(self, out):
         matches = re.findall(r"\back=([0-9a-f]{64})\b", out)
         self.assertEqual(len(matches), out.count("file="))
@@ -373,14 +391,16 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertEqual(len(self.digests(out)), 2)
         acked, = (self.digests(row)[0] for row in out.splitlines() if self.shas[1] in row)
         self.ack.write_text(acked + "\n")
-        # The first file's issue is already filed; it goes unread while another hit is acknowledged.
-        self.file.chmod(0)
-        self.addCleanup(self.file.chmod, 0o600)
+        # The first file's issue is already filed; it vanishes while another hit is acknowledged.
+        original = self.file.read_text()
+        self.file.unlink()
+        self.file.symlink_to(self.home / "vanished")
         out, err, calls = self.invoke(*args, status=2)
         self.assertIn("Acknowledged hits suppressed: 1", out)
-        self.assertIn("PermissionError=1", err)
+        self.assertIn("FileNotFoundError=1", err)
         self.assertIn(self.shas[0], self.state.read_text())
-        self.file.chmod(0o600)
+        self.file.unlink()
+        self.file.write_text(original)
         out, _, calls = self.invoke(*args)
         self.assertIn(self.shas[0], out)
         self.assertNotIn("CALL gh", calls)

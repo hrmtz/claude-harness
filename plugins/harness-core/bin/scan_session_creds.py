@@ -169,6 +169,9 @@ def scan_file(path, file_id, errors):
             if len(line) > MAX_BYTES:
                 errors.append("oversized line")
                 if pending:
+                    # Bind the unread line too, so an ack made before it was appended cannot match.
+                    line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
+                    pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
                     yield pem_hit(file_id, pending)
                     pending = None
                 continue
