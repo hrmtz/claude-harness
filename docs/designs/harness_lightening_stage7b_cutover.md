@@ -85,8 +85,11 @@ section 5. Leave absent CLIs absent.
 
 Numbers give the order of eligible promotions. Each requires a complete
 local run with **at least one retained real launch** for that CLI in each
-required lane, all gates in sections 4–8 and the same CLI passing on yoichi
-before chichibu. One call is the nonempty floor, never a statistical claim.
+required lane. **yoichi requires YL + YD. chichibu requires CH + CN**
+unless the section 4 userland match is recorded, in which case CH suffices
+on chichibu. Apply all gates in sections 4–8 and require the same CLI to
+pass on yoichi before chichibu. One call is the nonempty floor, never a
+statistical claim.
 Keep zero-replay cells on shell. Kimi and agy remain on shell on both hosts
 until a separate decision with positive real coverage and the same gates.
 
@@ -186,7 +189,8 @@ with identical guards. Fill from the final verified report only.
 | agy | {CHICHIBU_ALLOW_AGY} | {CHICHIBU_DENY_AGY} | {CHICHIBU_REFUSE_AGY} | {CHICHIBU_BLOCKED_UNRESOLVED_AGY} | {CHICHIBU_CANDIDATES_AGY} | {CHICHIBU_NO_ID_OTHER_AGY} |
 
 Use the exclusion, warning and pin breakdown in section 4 with prefix
-`C6` for this baseline. It cannot qualify any cell for promotion.
+`C6` for this baseline, including Codex explicit blocks {C6_CX_EXPLICIT}
+and recovered {C6_CX_RECOVERED}. It cannot qualify any cell for promotion.
 
 - Real calls {CHICHIBU_BYTE_EQUAL}/{CHICHIBU_REPLAYED}, unexplained
   {CHICHIBU_UNEXPLAINED}, timeout {CHICHIBU_TIMEOUT}, killed {CHICHIBU_KILLED}.
@@ -352,8 +356,13 @@ expected values from that PR for the integrated plan review.
 | Unexplained | 0 | {YL_UNEXPLAINED} | {YD_UNEXPLAINED} | {CH_UNEXPLAINED} | {CN_UNEXPLAINED} |
 | Unexpected timeouts or kills | 0 | {YL_UNEXPECTED} | {YD_UNEXPECTED} | {CH_UNEXPECTED} | {CN_UNEXPECTED} |
 
-Match each approved value on each lane. Reconcile **2,451 + 951 + 303 =
-3,705 = 3,370 + 335** and the pin breakdown below. Accept a block → allow
+The **7a numeric gate is aggregate per lane** across all five CLIs and
+`raw`. Also require the verifier's per-CLI and `raw` checks on both sides,
+including decisions summing to calls and zero unexplained per row
+(`prototypes/hook_runner/harness/verify_outputs.py:51-59`). The 7b sheets
+below gate each CLI separately. Reconcile **2,451 + 951 + 303 =
+3,705 = 3,370 + 335** and match all approved values, including the pin
+breakdown below. Accept a block → allow
 only for `no-dependency` with its verified blocking twin. For intentional
 timeouts and kills require the exact approved case IDs on each side.
 
@@ -414,6 +423,8 @@ The agy promotion count is fixed independently of the replay totals.
 | Parser item too large | {YL_CC_BIG} | {YL_CX_BIG} | {YL_GR_BIG} | {YL_KI_BIG} | {YL_AG_BIG} |
 | Unknown record shape | {YL_CC_SHAPE} | {YL_CX_SHAPE} | {YL_GR_SHAPE} | {YL_KI_SHAPE} | {YL_AG_SHAPE} |
 | Blocked unresolved | {YL_CC_BLOCK} | {YL_CX_BLOCK} | {YL_GR_BLOCK} | {YL_KI_BLOCK} | {YL_AG_BLOCK} |
+| Explicit blocks | 0 | {YL_CX_EXPLICIT} | 0 | 0 | 0 |
+| Recovered | 0 | {YL_CX_RECOVERED} | 0 | 0 | 0 |
 | Unobserved hook | {YL_CC_UH} | {YL_CX_UH} | {YL_GR_UH} | {YL_KI_UH} | {YL_AG_UH} |
 | Unrecognized candidate | {YL_CC_UC} | {YL_CX_UC} | {YL_GR_UC} | {YL_KI_UC} | {YL_AG_UC} |
 | No-ID other | {YL_CC_NI} | {YL_CX_NI} | {YL_GR_NI} | {YL_KI_NI} | {YL_AG_NI} |
@@ -441,6 +452,8 @@ The agy promotion count is fixed independently of the replay totals.
 | Parser item too large | {YD_CC_BIG} | {YD_CX_BIG} | {YD_GR_BIG} | {YD_KI_BIG} | {YD_AG_BIG} |
 | Unknown record shape | {YD_CC_SHAPE} | {YD_CX_SHAPE} | {YD_GR_SHAPE} | {YD_KI_SHAPE} | {YD_AG_SHAPE} |
 | Blocked unresolved | {YD_CC_BLOCK} | {YD_CX_BLOCK} | {YD_GR_BLOCK} | {YD_KI_BLOCK} | {YD_AG_BLOCK} |
+| Explicit blocks | 0 | {YD_CX_EXPLICIT} | 0 | 0 | 0 |
+| Recovered | 0 | {YD_CX_RECOVERED} | 0 | 0 | 0 |
 | Unobserved hook | {YD_CC_UH} | {YD_CX_UH} | {YD_GR_UH} | {YD_KI_UH} | {YD_AG_UH} |
 | Unrecognized candidate | {YD_CC_UC} | {YD_CX_UC} | {YD_GR_UC} | {YD_KI_UC} | {YD_AG_UC} |
 | No-ID other | {YD_CC_NI} | {YD_CX_NI} | {YD_GR_NI} | {YD_KI_NI} | {YD_AG_NI} |
@@ -468,6 +481,8 @@ The agy promotion count is fixed independently of the replay totals.
 | Parser item too large | {CH_CC_BIG} | {CH_CX_BIG} | {CH_GR_BIG} | {CH_KI_BIG} | {CH_AG_BIG} |
 | Unknown record shape | {CH_CC_SHAPE} | {CH_CX_SHAPE} | {CH_GR_SHAPE} | {CH_KI_SHAPE} | {CH_AG_SHAPE} |
 | Blocked unresolved | {CH_CC_BLOCK} | {CH_CX_BLOCK} | {CH_GR_BLOCK} | {CH_KI_BLOCK} | {CH_AG_BLOCK} |
+| Explicit blocks | 0 | {CH_CX_EXPLICIT} | 0 | 0 | 0 |
+| Recovered | 0 | {CH_CX_RECOVERED} | 0 | 0 | 0 |
 | Unobserved hook | {CH_CC_UH} | {CH_CX_UH} | {CH_GR_UH} | {CH_KI_UH} | {CH_AG_UH} |
 | Unrecognized candidate | {CH_CC_UC} | {CH_CX_UC} | {CH_GR_UC} | {CH_KI_UC} | {CH_AG_UC} |
 | No-ID other | {CH_CC_NI} | {CH_CX_NI} | {CH_GR_NI} | {CH_KI_NI} | {CH_AG_NI} |
@@ -495,6 +510,8 @@ The agy promotion count is fixed independently of the replay totals.
 | Parser item too large | {CN_CC_BIG} | {CN_CX_BIG} | {CN_GR_BIG} | {CN_KI_BIG} | {CN_AG_BIG} |
 | Unknown record shape | {CN_CC_SHAPE} | {CN_CX_SHAPE} | {CN_GR_SHAPE} | {CN_KI_SHAPE} | {CN_AG_SHAPE} |
 | Blocked unresolved | {CN_CC_BLOCK} | {CN_CX_BLOCK} | {CN_GR_BLOCK} | {CN_KI_BLOCK} | {CN_AG_BLOCK} |
+| Explicit blocks | 0 | {CN_CX_EXPLICIT} | 0 | 0 | 0 |
+| Recovered | 0 | {CN_CX_RECOVERED} | 0 | 0 | 0 |
 | Unobserved hook | {CN_CC_UH} | {CN_CX_UH} | {CN_GR_UH} | {CN_KI_UH} | {CN_AG_UH} |
 | Unrecognized candidate | {CN_CC_UC} | {CN_CX_UC} | {CN_GR_UC} | {CN_KI_UC} | {CN_AG_UC} |
 | No-ID other | {CN_CC_NI} | {CN_CX_NI} | {CN_GR_NI} | {CN_KI_NI} | {CN_AG_NI} |
@@ -513,8 +530,11 @@ The agy promotion count is fixed independently of the replay totals.
 - **Accounting.** Use nonnegative counts. Found equals replayed plus the
   sum of all seven exclusions (Duplicate through Blocked unresolved).
   Account for every exclusion by its stated reason. Parser oversize and
-  unresolved blocks apply only to Codex. Its explicit blocks must equal
-  recovered + oversized + unresolved. Require the old verdict and available
+  unresolved blocks apply only to Codex. Its Explicit blocks (`blocked_outputs`)
+  must equal Recovered (`blocked_recovered`) + Parser item too large +
+  Blocked unresolved. Explicit blocks and Recovered are zero for other CLIs.
+  Recovered calls already count in Replayed. Never add either block
+  counter to Found or Excluded. Require the old verdict and available
   reason match for every recovery. No mismatch may be discarded
   (`prototypes/hook_runner/harness/verify_outputs.py:126-133`,
   `prototypes/hook_runner/harness/replay.py:179-197`).
@@ -581,7 +601,8 @@ content, as a deploy. The Stage 2 freeze and file-only preflight apply
    the installer cannot render and verify. Require one owner-controlled
    release root per host, outside the plugin sources and caches.
 3. Take the Sanada backup below and rehearse the full install undo on
-   isolated copies **before** installing. Prebuild the all-shell directory
+   isolated copies **before** installing. Stage and rehearse the private
+   timer and its spare (sections 6–7). Prebuild the all-shell directory
    and one directory per approved step. Only one CLI changes per step.
    Each directory contains a separate executable per CLI. Resolve `current`
    once per call, then use fixed absolute paths for that directory's CLI
@@ -601,6 +622,13 @@ content, as a deploy. The Stage 2 freeze and file-only preflight apply
    activation. Abort on ambiguity, drift or duplicate invocation. Check
    other hooks with the dispatcher present and absent. Require exactly one
    native Grok entry with Claude compatibility disabled in every profile.
+   At install and in **every drift check**, compare the exact decoded
+   command bytes in each effective registration to independent, reviewed
+   golden bytes for that host and CLI, including the agy conversion.
+   Run `/bin/sh -n` on each rendered shell program, including nested
+   `-c` bodies. Require both checks to pass. A truncation can still parse.
+   A syntax error can exit 2 and allow on agy. Block activation or freeze
+   submissions on either failure, before probing the changed registration.
 6. Verify source and installed hashes before trust. For **each retained
    Codex session** and a fresh one per profile, inspect `/hooks`, re-approve
    reviewed content, restart stale sessions and verify the active generation
@@ -628,9 +656,10 @@ absent-file markers, modes, symlinks and verified hashes.
   marketplace/source/generation inventory, manifests and versions.
 - Grok `$GROK_HOME/hooks/harness.json` and `$GROK_HOME/config.toml`, Kimi
   `$KIMI_CODE_HOME/config.toml` and the agy converted core and rails copies.
-- Guard directory listing, link targets, hashes, release manifest and
-  retained release directories. Keep private data local. No config contents
-  in evidence. The Grok installer already backs up its own JSON
+- Guard directory listing, link targets, hashes, release manifest, golden
+  commands, private timer and spare, and retained release directories.
+  Keep private data local and config contents out of evidence.
+  The Grok installer already backs up its own JSON
   (`install-grok-hooks.sh:51-56`).
 
 **Step 0 undo is a plugin deploy.** If migration, approval, controls or
@@ -640,9 +669,15 @@ Use fm-orch's #528 procedure to republish the prior Codex contents as a
 fresh reviewed generation, re-approve and repeat all session checks.
 A pointer move alone cannot undo registration. Time freeze to restored
 wiring, first denial and all-session clearance on both hosts during the
-pre-install rehearsal. Record `{YOICHI_INSTALL_UNDO_MS}` and
-`{CHICHIBU_INSTALL_UNDO_MS}` and require all profiles restored and all
-checks passing within the owner's predeclared maintenance window.
+pre-install rehearsal. The proposed limit per host is **30 minutes**
+from freeze to all profiles restored and all session checks passing.
+Before live installation the owner records each elapsed time and verifies
+both bounds. An overrun blocks installation.
+
+| Host | Measured install undo | Maximum window |
+|---|---|---:|
+| yoichi | {YOICHI_INSTALL_UNDO_MS} | 1,800,000 ms |
+| chichibu | {CHICHIBU_INSTALL_UNDO_MS} | 1,800,000 ms |
 
 The owner builds and approves each versioned release from G. Managed
 shell and Go leaves stay pinned. Direct repo invocations and legacy
@@ -671,25 +706,44 @@ It remains the **sole host writer**. On any fault, discard all child
 output and use only shell builtins. No dependency on the release root,
 parser, timer, Go binary or stdin to construct this answer.
 
-| Receiving registration | Literal POSIX-sh fault and identity-conflict branch |
-|---|---|
-| Claude, Codex, Kimi, Grok | `printf '%s\n' 'Bash guard unavailable.' >&2; exit 2` |
-| agy, even without its environment marker | `printf '%s\n' '{"decision":"deny","reason":"Bash guard unavailable."}'; exit 0` |
+**Check agy first.** In each of the four non-agy prologues, if
+`test -n "${ANTIGRAVITY_CONVERSATION_ID:-}"` succeeds, immediately emit
+the agy literal below and exit 0, even if Grok signals are also present.
+This rejects the wrong registration before any timer, leaf or input read.
+The current slot sends this case to the trapped guard
+(`plugins/harness-core/hooks/hooks.json:78`,
+`plugins/harness-core/hooks/bash_command_guard.sh:25-36`).
+On faults the agy-bound prologue uses the agy branch even with no marker.
+A valid agy registration still evaluates normal requests.
 
-This is the non-agy `refuse_tool` contract
+| Receiving registration and environment | Literal POSIX-sh fault and identity-conflict branch |
+|---|---|
+| Claude, Codex, Kimi, Grok with no agy marker | `printf '%s\n' 'Bash guard unavailable.' >&2; exit 2` |
+| agy slot or any nonempty agy marker | `printf '%s\n' '{"decision":"deny","reason":"Bash guard unavailable."}'; exit 0` |
+
+An unmarked agy host running the wrong slot cannot be identified reliably
+by that slot. Its exit 2 could allow. Require the agy-bound golden command
+after every conversion and before starting or resuming agy. Conversely,
+block a non-agy launcher inheriting the agy marker before starting it.
+Do not assume that an agy JSON response blocks a different host.
+
+The stderr and exit-2 branch follows the non-agy `refuse_tool` contract
 (`plugins/harness-core/hooks/lib.sh:321-326`). Grok honors exit 2 and
 supplies its own environment even on the Claude compatibility path
 (`docs/grok_hooks.md:108-130`). Before launching a leaf, reject any
-identity conflict. In particular `GROK_SESSION_ID` or `GROK_HOOK_EVENT`
-on a Claude entry requires exit 2. Grok ignores Claude deny JSON
-(`plugins/harness-core/hooks/lib.sh:278-285`). Keep native Grok presence
-and compatibility checks in the daily controls.
+identity conflict. Without an agy marker, `GROK_SESSION_ID` or
+`GROK_HOOK_EVENT` on a Claude or Codex entry requires exit 2. Grok ignores
+Claude deny JSON (`plugins/harness-core/hooks/lib.sh:278-285`). This
+intentionally blocks Bash in nested `claude -p` and `codex exec` sessions
+that inherit Grok signals, including reviewer sessions. Never strip
+identity in the slot. Keep native Grok presence and compatibility checks
+in the daily controls.
 
 1. Use a separate **outer** deadline in the prologue. Run a child shell
-   under an absolute, tested GNU `timeout` (macOS `gtimeout`), kill signal
-   KILL at 3.5 s, in its own process group. Start it before reading links,
-   configuration or stdin. Missing timer, setup or exec error takes the
-   literal fault path. Bind its paths at install, with no PATH search.
+   under the host's private GNU `timeout` at the absolute path in section 7,
+   kill signal KILL at 3.5 s, in its own process group. Start it before
+   reading links, configuration or stdin. Missing timer, setup or exec
+   error takes the literal fault path. No PATH search or fallback.
 2. In the timed shell resolve `current` once to a permitted local release
    directory without changing the guard's cwd. Check the manifest, receiving
    CLI, file type, digest, nonzero length and execute bit. The launch
@@ -711,10 +765,37 @@ and compatibility checks in the daily controls.
    fields with a final marker. Validate the complete record, status and
    tag before releasing either stream. Only the encoded ASCII receipt
    may enter a shell variable. Never put raw bytes through command
-   substitution. Restore bytes with builtin `printf '%b'` on validated
-   octets only, without `eval`. Only an explicit allow with status 0 and
-   no decision output succeeds silently. A partial receipt followed by
-   death yields the fixed fault once.
+   substitution. Encode **every byte** of each output field as `\0ooo`
+   with three octal digits (`\0000` through `\0377`). Reject raw characters,
+   short escapes and length mismatches. Decode once with the shell builtin
+   `printf '%b' "$field"` directly to the stream. Never use `eval`. The
+   bytes for literal `\c` travel as `\0134\0143` so `%b` cannot stop early.
+   Only an explicit allow with status 0 and no decision output succeeds
+   silently. A partial receipt followed by death yields the fixed fault once.
+
+Gate the codec on byte-for-byte parity under Bash 3.2, dash and each
+host's `/bin/sh`. Compare captured bytes directly with a binary fixture
+covering all 256 values, embedded NUL, literal `\c`, high bytes and trailing
+newlines. Check empty fields and reject malformed escapes before output.
+The codec fixture does not relax the JSON or verdict validation below.
+
+### Private timer on each host
+
+At step 0 copy the approved native GNU timer (yoichi `gtimeout`, chichibu
+`timeout`) into the owner-only `guard/bin/` directory as `timeout`.
+Pre-stage a second verified copy as `timeout.restore` on the same filesystem.
+Require separate regular files with distinct inodes, outside Homebrew,
+package-managed paths and `current`. Require only platform system libraries,
+with no dependency on the original package. Record both absolute paths,
+owner, mode, architecture and SHA-256 in the pinned release manifest.
+Verify both copies and exercise
+normal completion and deadline expiry before install, with the package
+source unavailable. Repeat after host maintenance and daily.
+
+The fixed timer starts the deadline. Inside it verify the active timer
+against the pinned digest before launching a leaf. A restart or link
+swap cannot repair a missing timer. Rehearse its independent restore
+in section 7.
 
 ### Timed decision and output validation
 
@@ -727,9 +808,9 @@ and compatibility checks in the daily controls.
   helper in the release manifest under `guard/manifests/<release>/`,
   outside `current`. Pin the digest covering all approved step directories
   in the reviewed slot, retain an independent owner copy and verify it at
-  install and before exec. Reject
-  wrong-machine images even under translation. A user-owned tree is
-  versioned by convention. These checks catch accidental damage. A process
+  install and before leaf execution. Reject wrong-machine images even
+  under translation. A user-owned tree is versioned by convention.
+  These checks catch accidental damage. A process
   able to rewrite the user's trusted settings is outside this guarantee
   (`plugins/harness-core/hooks/bash_command_guard.sh:17-22`).
 - The supervisor has a monotonic 3 s budget including input, verification,
@@ -793,16 +874,29 @@ both the shell adapter and Go supervisor. No skips.
 | Empty exit 0, unexpected leaf status, or verdict without completion | 5 deny | 5 deny |
 | Two JSON objects, NUL, trailing bytes or partial output | 5 deny | 5 deny |
 | Full pipe, early stdin close or delayed child cleanup | 5 deny | 5 deny |
-| Damaged supervisor or unavailable external timer | 5 deny | 5 deny |
+| Damaged supervisor | 5 deny | 5 deny |
+| Missing private timer, non-executable timer or wrong timer digest | 5 deny | 5 deny |
 | Leaf X under receiving CLI Y, X ≠ Y | 20 deny | 20 deny |
+| Non-agy slot under agy with a nonempty marker, also with conflicting Grok signals | 4 agy JSON denies | 4 agy JSON denies |
+| Nested `claude -p` or `codex exec` inheriting `GROK_SESSION_ID` or `GROK_HOOK_EVENT` | 2 exit-2 refusals | 2 exit-2 refusals |
 
-Minimum **250** results (21 rows × 5 CLIs × 2 OSes plus 20 ordered mismatches
-per OS), before expanding variants. Include agy with and without its
+Minimum **272 runtime denials** (22 × 5 + 20 + 4 + 2 per OS), before
+expanding variants. Include the agy-bound slot with and without its
 marker and the Claude slot under Grok compatibility with the native entry
 absent. Require the receiving protocol, exact bytes and status, one
 response within 4 s, no leaked data or child and no marker side effect in
 the actual client. Bracket each injection with a healthy allow and a rule
 deny. Model refusal, host timeout or denial by another guard fails.
+
+Run these additional cases at install and again in the drift check. Each
+must stop the profile **before any tool submission**. Inspect the effective
+slot without executing it. These stops cannot count as runtime denials.
+
+| Registration fault | macOS arm64 | Linux amd64 |
+|---|---|---|
+| Non-agy slot under agy without the marker, one for each wrong binding | 4 stops | 4 stops |
+| Syntax-broken rendered slot | 5 stops | 5 stops |
+| Truncated but syntactically valid slot | 5 stops | 5 stops |
 
 ## 7. One-command rollback per host
 
@@ -812,7 +906,8 @@ complete, tested all-shell directory at G. Verify ownership, hashes,
 permissions, helpers and available space. Keep the prior target and a
 persistent backup. Serialize promotion and recovery from an independent
 operator terminal. In an incident halt promotion and new tool submissions.
-Use only the affected host's **rollback** command below, even if Go is missing.
+For a Go failure use only the affected host's **rollback** command below,
+even if Go is missing. Timer loss has its own repair below.
 
 These are the proposed absolute install roots. The owner verifies the
 account, root, filesystem, permissions and platform tools and records the
@@ -844,9 +939,26 @@ already started calls under the deadline. Verify the link, release hashes, shell
 execution, allow and guard-specific deny per CLI and retained session.
 No reinstall or checkout move. The command consumes the prepared link.
 If it fails or a probe fails, keep the host quiesced, follow #528 for any
-lost approvals and repeat verification. If a missing root or timer prevents
-recovery, the fixed slot keeps denying. Use the rehearsed step 0 undo.
-Re-arm before any later promotion.
+lost approvals and repeat verification. Re-arm before any later promotion.
+
+### One-command timer restore
+
+Both engines share the timer, so `to-shell` cannot repair it. For timer
+loss freeze submissions and use the independent owner terminal. Check the
+spare against the owner-held manifest. Replace the timer with one atomic
+rename, leaving `current` and `to-shell` untouched.
+
+| Host | Restore private timer, one owner command |
+|---|---|
+| yoichi | `/bin/mv -fh /Users/hrmtz/.local/libexec/claude-harness/guard/bin/timeout.restore /Users/hrmtz/.local/libexec/claude-harness/guard/bin/timeout` |
+| chichibu | `/bin/mv -Tf /home/hrmtz/.local/libexec/claude-harness/guard/bin/timeout.restore /home/hrmtz/.local/libexec/claude-harness/guard/bin/timeout` |
+
+Recheck the digest, permissions, normal completion and expiry. Replenish
+and verify the spare. If Go also failed, perform the link rollback after
+timer repair. Repeat the session controls before resuming. A missing
+root, bad spare or failed repair requires the rehearsed step 0 undo.
+
+### Link rollback timings
 
 **Dry measurement, 2026-12-23.** In a private scratch HOME each swap
 replaced a link to an empty candidate directory with one to a copy of the
@@ -879,7 +991,11 @@ Include the interval to quiesce and revalidate all sessions separately.
 - On **each host, CLI and profile** the owner proves a benign allow and
   guard-specific deny at baseline, immediately after each move, at 24 h
   and **daily through all 14 clean days**. Repeat on session start and
-  after any content change. Recheck a single native Grok guard, disabled
+  after any content change. Before probes, run the section 5 drift checks
+  (golden bytes and `/bin/sh -n`). Verify the actual agy converted copy
+  carries exactly one agy-bound slot, including after every reinstall.
+  Check both private timer files against the manifest and exercise normal
+  completion and expiry daily. Recheck a single native Grok guard, disabled
   Claude compatibility, active Codex trust in every retained session and
   the actual engine. Record G, executable hashes, routes, CLI versions,
   load and time window. Run the same fixed
@@ -901,9 +1017,13 @@ Include the interval to quiesce and revalidate all sessions separately.
   `scripts/measure_hook_cost.py:9-23` models Claude and restricts command
   shapes. Extend its fixtures for the new entry and measure other CLIs
   natively. Never enable unrestricted commands on live settings.
-- Roll back immediately on a missed or duplicate guard, a lost approval,
+- Freeze work immediately on a missed or duplicate guard, a lost approval,
   wrong protocol, lost deny, binary failure, missed deadline or missing
-  control evidence. Pause on ambiguous coverage or a performance regression.
+  control evidence. For an isolated timer failure use the section 7 timer
+  restore. For all other incidents roll back immediately, repairing the
+  timer first if needed. Use step 0 undo under #528 for broken registrations.
+  Keep the host frozen until the session checks pass. Pause on ambiguous
+  coverage or a performance regression.
   Advance one cell only after 24 clean hours and a measured guard improvement
   (paired median below zero by more than the IQR) with no material regression
   in event wait or CPU (a median increase greater than the IQR). Repeat
