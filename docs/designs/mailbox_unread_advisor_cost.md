@@ -40,6 +40,27 @@ for a full probe. That gives `47 × (1 − p) + 299 × p` ms per call, saving
 **7 ms × (1 − p)**. This conservative estimate credits no reduction on
 probing calls until measured.
 
+### Can yoichi's records give us `p`?
+
+**`p` is unknown, including whether it exceeds 0.2.** In the 24 hours
+ending 2026-12-23 10:30 UTC (exclusive), counting raw attachment rows under
+`~/.claude/projects` with hook event PostToolUse and a command containing
+`mailbox_unread_advisor.sh` gave 136 rows. All 133 successes had output.
+The other three were nonblocking errors. Neither of the two logs under
+`~/.claude/state/hook_logs` recorded an advisor invocation.
+
+The denominator is **all PostToolUse advisor invocations**, including
+silent exits. The numerator counts those that attempted `inbox --count`,
+including refusals and timeouts. A throttled call exits silently. So does
+a probe that finds no unread mail or suppresses a repeat ([advisor][advisor],
+lines 41–46 and 64–85). Duration cannot identify the branch, so the 136
+rows supply neither total. At 10:33 UTC all 259 files in
+`/tmp/claude-mailbox-advisor` held just the latest
+high-water mark and two timestamps shared across events (lines 24–34 and
+48–55). Computing `p` would require two aggregate counts for the same
+window, one at PostToolUse advisor entry and one at its probe attempt.
+Neither requires message bodies or IDs.
+
 ## What a reminder prevents
 
 - [#232](https://github.com/hrmtz/claude-harness/issues/232) records a parent
