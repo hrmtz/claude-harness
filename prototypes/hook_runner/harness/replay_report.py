@@ -85,6 +85,10 @@ def report(real, gate):
                       "", f"In agy brain logs `{CUT_EDGE}` counts clipped rows around intact rows and "
                       f"`{ALL_CUT}` counts single-line files clipped at {edges}. Each contributes once to "
                       f"`{UNOBSERVED_CANDIDATE}`. The number of calls lost is unknown and outside the denominator."]
+            if real["denominators"]["agy"].get("bom_marks_start"):
+                lines += ["", "A UTF-8 BOM on the first row rules out a clipped start. Without it, "
+                          "leading junk such as a NUL byte can make a corrupt object look clipped. "
+                          f"Each such exclusion counts as an `{UNOBSERVED_CANDIDATE}`."]
         else:
             lines += ["", f"`{CUT_EDGE}` counts excluded fragments at the boundaries of agy brain logs. "
                   f"Every fragment also counts once as an `{UNOBSERVED_CANDIDATE}` because a tool name "
