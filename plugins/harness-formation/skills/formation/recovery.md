@@ -393,5 +393,7 @@ The pane stays open, `spawn` returns nonzero and the parent gets one
    worker first. Do not resend the briefing or paste into the pane.
 
 The check uses Codex CLI 0.179.0's `state_5.sqlite`, rollout format and
-`codex queue --thread`. Unsupported formats fail closed. This covers local
-starts only. Existing workers and `--host` launches have separate controls.
+`codex queue --thread`. Unsupported formats fail closed. The check applies
+only to new local workers. **Remote `--host` Codex launches are not gated.**
+They receive the bootstrap and briefing path in the initial prompt.
+[`--host` gating is tracked in #611](https://github.com/hrmtz/claude-harness/issues/611).
