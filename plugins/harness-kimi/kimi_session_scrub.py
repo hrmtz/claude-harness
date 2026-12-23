@@ -44,6 +44,7 @@ STATE_FILE = KIMI_SESSIONS.parent / "harness-guard" / "scrub.state"
 QUIESCENCE_SECONDS = float(os.environ.get("HARNESS_KIMI_SCRUB_QUIESCENCE", "120"))
 # Soft limit between wires. Leave room for the last scan in the minute.
 RUN_BUDGET_SECONDS = 15.0
+NOTICE_PERIOD_SECONDS = 3 * 86400
 
 CORE_HOOKS = Path(__file__).resolve().parents[1] / "harness-core" / "hooks"
 sys.path.insert(0, str(CORE_HOOKS))
@@ -250,6 +251,22 @@ def _wire_edits(path: Path, literals: list[bytes]):
                 consumed = end
 
 
+def _check_wire_owner(path: Path, fd: int) -> None:
+    # cron's PATH can omit /usr/sbin on macOS.
+    lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
+    probe = subprocess.run([lsof, "-nP", "-Fpf", "--", str(path)], capture_output=True, timeout=5)
+    if probe.returncode or probe.stderr or not re.fullmatch(rb"(?:p\d+\n(?:f\d+\n)+)+", probe.stdout):
+        raise OSError("wire ownership unknown")
+    # A second descriptor in this same process can also be a writer.
+    if probe.stdout != f"p{os.getpid()}\nf{fd}\n".encode():
+        raise BlockingIOError("wire busy")
+
+
+def _check_wire_stamp(path: Path, fd: int, before) -> None:
+    if _stamp(os.fstat(fd)) != _stamp(before) or _stamp(path.lstat()) != _stamp(before):
+        raise BlockingIOError("wire changed")
+
+
 def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
     # Plan edits before acquiring a lease, so new writers wait only for the
     # actual writes. Never rename or truncate an append-only wire.
@@ -258,15 +275,6 @@ def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
         return 0
     # macOS exposes F_SETLEASE but rejects Linux write leases.
     lease = sys.platform == "linux" and hasattr(fcntl, "F_SETLEASE")
-    if not lease:
-        # cron's PATH can omit /usr/sbin on macOS.
-        lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
-        # lsof returns 1 with no diagnostics when no process holds the file.
-        probe = subprocess.run([lsof, "-nP", "-t", "--", str(path)], capture_output=True, timeout=5)
-        if probe.returncode == 0 and probe.stdout:
-            raise BlockingIOError("wire busy")
-        if probe.returncode != 1 or probe.stdout or probe.stderr:
-            raise OSError("wire ownership unknown")
     if lease:
         previous = signal.signal(signal.SIGIO, signal.SIG_IGN)
     try:
@@ -276,8 +284,10 @@ def _redact_idle(path: Path, before, literals: list[bytes]) -> int:
             if lease:
                 # The kernel refuses this even for an idle, non-locking writer.
                 fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-            if _stamp(os.fstat(fd)) != _stamp(before) or _stamp(path.lstat()) != _stamp(before):
-                raise BlockingIOError("wire changed")
+            _check_wire_stamp(path, fd, before)
+            if not lease:
+                _check_wire_owner(path, fd)
+                _check_wire_stamp(path, fd, before)
             for offset, old, new, _ in edits:
                 if lease and fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_WRLCK:
                     raise BlockingIOError("lease break requested")
@@ -306,22 +316,51 @@ def _incident_file(path: Path):
         yield stream
 
 
-def _report_redact_error(path: Path) -> None:
-    # The timer has no interactive hook. Record one local incident per wire.
+def _notice_marker(path: Path | None) -> Path:
+    directory = cs.STATE_DIR / "kimi_warnings"
+    if cs.STATE_DIR.is_symlink() or directory.is_symlink():
+        raise OSError("unsafe notice directory")
+    if path is None:
+        return directory / "kimi-registry"
     session = hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
+    return directory / f"kimi-redact-{session}"
+
+
+def _clear_redact_error(path: Path) -> None:
     try:
+        _notice_marker(path).unlink(missing_ok=True)
+    except OSError as exc:
+        cs.hook_log(f"kimi_scrub marker cleanup error: {type(exc).__name__}")
+
+
+def _report_once(path: Path | None = None) -> None:
+    # The timer has no interactive hook. Registry failures affect all wires.
+    try:
+        notice = _notice_marker(path)
         cs.STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with _incident_file(cs.STATE_DIR / f"kimi-redact-{session}") as marker:
+        notice.parent.mkdir(mode=0o700, exist_ok=True)
+        cutoff = time.time() - NOTICE_PERIOD_SECONDS
+        with _incident_file(notice) as marker:
             fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            if os.fstat(marker.fileno()).st_size:
+            info = os.fstat(marker.fileno())
+            if info.st_size and info.st_mtime > cutoff:
                 return
+            if path is None:
+                detail = "registry_unavailable scan=skipped"
+            else:
+                session = notice.name.removeprefix("kimi-redact-")
+                detail = f"redact_error replacements=unconfirmed session={session} transcript_sanitized=unconfirmed"
+            timestamp = time.strftime("%Y-%m-%d_%H:%M:%S")
             with _incident_file(cs.STATE_DIR / "incidents.log") as log:
-                log.write((
-                    f"[{time.strftime('%Y-%m-%d_%H:%M:%S')}] source=kimi_scrub detail=redact_error "
-                    f"replacements=unconfirmed session={session} transcript_sanitized=unconfirmed\n"
-                ).encode())
+                log.write(f"[{timestamp}] source=kimi_scrub detail={detail}\n".encode())
             # A failed append must leave the next timer run free to retry.
             marker.write(b"1")
+        for old in notice.parent.iterdir():
+            try:
+                if re.fullmatch(r"kimi-redact-[0-9a-f]{32}", old.name) and old.lstat().st_mtime <= cutoff:
+                    old.unlink()
+            except OSError:
+                pass
     except OSError as exc:
         cs.hook_log(f"kimi_scrub incident error: {type(exc).__name__}")
 
@@ -341,6 +380,8 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
         return 0, False
 
     if not hits:
+        if scan_complete:
+            _clear_redact_error(path)
         return 0, scan_complete
 
     if time.time() - before.st_mtime < QUIESCENCE_SECONDS:
@@ -354,10 +395,11 @@ def scrub_file(path: Path, rules=None, progress=None) -> tuple[int, bool]:
         return 0, False
     except Exception as exc:
         cs.hook_log(f"kimi_scrub redact error on {path}: {type(exc).__name__}")
-        _report_redact_error(path)
+        _report_once(path)
         return 0, False
 
     if replaced > 0:
+        _clear_redact_error(path)
         key_names = sorted({k for _, names in hits for k in names})
         cs.hook_log(
             f"kimi_scrub redacted path={path} matches={len(hits)} "
@@ -462,8 +504,13 @@ def _scan_sessions(rules, state) -> int:
 def main() -> int:
     if KILL_SWITCH.exists() or not KIMI_SESSIONS.is_dir():
         return 0
-    rules = scan_rules()
+    try:
+        rules = scan_rules()
+    except Exception as exc:
+        cs.hook_log(f"kimi_scrub registry error: {type(exc).__name__}")
+        rules = None
     if not rules:
+        _report_once()
         return 0
     try:
         STATE_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
