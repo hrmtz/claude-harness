@@ -104,11 +104,14 @@ failed pull (for example a checkout not on a tracking branch) stops it too.
 | Grok | `~/.grok/hooks/harness.json` | no | no |
 | agy | its own copy of harness-core and harness-rails | never ran (agy skips UserPromptSubmit) | not installed |
 
-Known exceptions by host:
+State by host (2026-12-23). Update this table, or note on #497, as each host and CLI is done:
 
 | Host | CLI | State | In this runbook |
 |---|---|---|---|
 | yoichi | Codex | removal already applied: moving the primary checkout from `537b0f3` to `ee2f842` on 2026-12-23 17:02 JST let the next `codex` start publish `harness-core 0.1.0+codex.20261223120000`, which has neither target (the previous generation `0.1.0+codex.20261215172927` has each once); the Bash guard is still registered once. The checkout stays at `ee2f842` | run the Codex section: it reports the generation as already published, skips the launcher and verifies only (review if pending, second session, probe). Rollback is the general one below: revert step 1 with a fresh version suffix later than `20261223120000` and publish it. Do not check out `537b0f3` again to get the old generation back: its versions are cached, so nothing is published, and Codex can keep selecting the newer cached generation, which the launcher reports as `did not converge` ([`codex_plugins.md`](codex_plugins.md#recover-a-stale-generation)); never edit or delete cache directories by hand |
+| yoichi | Claude Code | not applied yet: both entries still registered | to do: the Claude section |
+| chichibu | Claude Code | not applied yet | to do: the Claude section |
+| chichibu | Codex | not applied yet | to do: the Codex section |
 | laddie | Codex | harness hooks not installed: no harness generation in the plugin cache, 0 `[hooks.state]` entries (checked from chichibu, 2026-12-23) | out of scope: there is nothing to remove. Whether to install them is the owner's decision, not part of this procedure; skip the Codex section on laddie |
 
 Grok also runs the entries of `~/.claude/settings.json` unless
