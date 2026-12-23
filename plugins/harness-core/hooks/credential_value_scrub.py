@@ -241,7 +241,7 @@ def _codex_turn(payload):
     return meta.get("turn_id") if isinstance(meta, dict) else None
 
 
-def codex_outer_result(path, inner_id):
+def codex_outer_calls(path, inner_id):
     """Codex code mode (#578): the hook names the inner exec_command, whose id is only
     the item id of an event_msg item_completed row. The output lives in the
     custom_tool_call_output of the outer `exec` call of the same turn. Candidates are
@@ -249,7 +249,8 @@ def codex_outer_result(path, inner_id):
     Several candidates cannot be told apart, so all of them count as this result; the
     caller redacts the whole transcript, so every candidate output is covered. Return
     their result parts once every candidate has answered, else None (keep waiting).
-    No item, no turn id or no candidate: None, so the caller's timeout reports FAILED."""
+    No item, no turn id or no candidate: None, so the caller's timeout reports FAILED.
+    Returns {call id: result parts} once every candidate has answered."""
     turn, calls, answered, outputs = None, [], set(), {}
     with regular_file(path) as stream:
         for row in stream:
@@ -277,7 +278,12 @@ def codex_outer_result(path, inner_id):
                     outputs[call] = result_parts(json.loads(row), call)
     if turn is None or not calls or any(not outputs.get(call) for call in calls):
         return None
-    return [part for call in calls for part in outputs[call]]
+    return {call: outputs[call] for call in calls}
+
+
+def codex_outer_result(path, inner_id):
+    outputs = codex_outer_calls(path, inner_id)
+    return [part for parts in outputs.values() for part in parts] if outputs else None
 
 
 def lookup_result(path, call_id):
@@ -462,8 +468,34 @@ def redacted_by_other(path, call_id, source):
     return False
 
 
+def scan_rules(path, parts):
+    """The sed rules a standalone scan of these result parts produces (empty: no match)."""
+    text = "\n".join(node for node in nodes(parts) if isinstance(node, str))
+    payload = json.dumps({"tool_response": parts, "tool_output": text}).encode()
+    output = subprocess.check_output(
+        ["bash", Path(__file__).with_suffix(".sh"), "--scan", path, "--rules"],
+        input=payload, timeout=SCAN_LIMIT)
+    return output.decode().rstrip("\0").split("\0") if output else []
+
+
+def scan_and_redact_row(path, call, identity):
+    """Redact one row with exactly the rules a standalone scan of that row gives,
+    so an allow-listed example beside it stays as the plain path would leave it."""
+    parts = find_result(path, call)[0]
+    rules = scan_rules(path, parts) if parts else []
+    return sed_rewrite(path, rules, "wait", (call, identity)) if rules else 0
+
+
+def redact_outer_rows(path, outer, row_redact, identity):
+    """Code mode (#578): redact each candidate row on its own, then confirm only when a
+    fresh scan of every candidate row finds nothing left."""
+    changed = sum(row_redact(path, call, identity) for call in outer)
+    left = [call for call in outer if scan_rules(path, find_result(path, call)[0] or [])]
+    return changed if changed and not left else 0
+
+
 def redact_result(path, call_id, source, redact, session, saved=None, *, before=None,
-                  deferred=False, rechecking=False):
+                  deferred=False, rechecking=False, row_redact=None):
     """Count changes only if this result was redacted. A preview cannot prove it."""
     early = 0
     original = os.lstat(path)
@@ -476,6 +508,10 @@ def redact_result(path, call_id, source, redact, session, saved=None, *, before=
         before = wait_for_result(path, call_id)
         if before is None:
             return queue_recheck(path, call_id, session, source, original, saved)
+    if row_redact and before and not find_result(path, call_id)[0]:
+        outer = codex_outer_calls(path, call_id)
+        if outer:
+            return redact_outer_rows(path, outer, row_redact, [original.st_dev, original.st_ino])
     try:
         changed = redact(path, "wait")
     finally:
@@ -1229,7 +1265,7 @@ def main(argv):
                 path, call_id, "value", lambda p, tail: sed_rewrite(p, rules, tail),
                 os.getenv("LEAK_SESSION_ID"), os.getenv("LEAK_SAVED_OUTPUT"),
                 before=find_result(path, call_id)[0] if mode == "--result" else None,
-                deferred=mode == "--deferred")
+                deferred=mode == "--deferred", row_redact=scan_and_redact_row)
         else:
             confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:

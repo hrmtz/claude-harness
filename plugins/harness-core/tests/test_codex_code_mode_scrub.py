@@ -23,6 +23,7 @@ cvs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cvs)
 
 CANARY = "postgresql://probe578:" + "Zq8xK2mWv9TfLp3R@127.0.0.1/db"
+EXAMPLE = "postgresql://user:" + "changeme@db/app"  # the match holds an allow-listed word
 TURN = "turn-1"
 
 
@@ -131,8 +132,48 @@ def check_deferred_redaction():
     case("missing output: state", cvs.state_file(missing, "exec-a", "value").read_text(), "queued")
 
 
+def deferred_cli(rows, target_text):
+    """Run the regex scrubber's real deferred pass on a synthetic rollout; return its rows."""
+    import subprocess
+    path = rollout(rows)
+    env = dict(os.environ, HOME=HOME)
+    payload = json.dumps({"tool_response": [target_text], "tool_output": target_text}).encode()
+    rules = subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
+                           input=payload, capture_output=True, env=env).stdout.decode().rstrip("\0").split("\0")
+    assert rules and rules[0], "the target must be detected"
+    alone = json.dumps({"tool_response": ["doc " + EXAMPLE], "tool_output": "doc " + EXAMPLE}).encode()
+    assert not subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
+                              input=alone, capture_output=True, env=env).stdout.strip(b"\0"), \
+        "control: a standalone scan of the example finds nothing"
+    subprocess.run([sys.executable, "-I", str(HOOKS / "credential_value_scrub.py"), "--deferred", "exec-a",
+                    path, *rules], env=env, capture_output=True, timeout=120)
+    state = cvs.state_file(path, "exec-a", "value")
+    return [json.loads(l) for l in Path(path).read_text().splitlines()], state.read_text()
+
+
+def check_allowlisted_example_on_another_candidate():
+    """#698 r1 probe: an allow-listed example in another candidate row is left as the
+    plain path would leave it; the target row is redacted; identical copies are too."""
+    example = EXAMPLE
+    target = "row " + CANARY
+    rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                output("call_2", "doc " + example), output("call_1", target)], target)
+    by_call = {r["payload"]["call_id"]: json.dumps(r) for r in rows if r["payload"]["type"].endswith("_output")}
+    case("probe: target redacted", CANARY in by_call["call_1"], False)
+    case("probe: example kept", example in by_call["call_2"], True)
+    case("probe: state", state, "done")
+    rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                output("call_2", "copy " + CANARY), output("call_1", target)], target)
+    case("copy in other candidate: redacted", any(CANARY in json.dumps(r) for r in rows), False)
+    case("copy in other candidate: state", state, "done")
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", "doc " + example + " " + target)],
+                               target)
+    case("example beside target in one row: target redacted", any(CANARY in json.dumps(r) for r in rows), False)
+
+
 def main():
-    tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction]
+    tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
+             check_allowlisted_example_on_another_candidate]
     if sys.argv[1:] == ["--deferred-only"]:  # also runs against the hook before #578
         tests = [check_deferred_redaction]
     for test in tests:
