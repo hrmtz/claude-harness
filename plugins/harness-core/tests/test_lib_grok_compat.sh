@@ -106,6 +106,9 @@ eq "Grok conflicting IDs" "$(GROK_SESSION_ID=a HOOK_INPUT='{"sessionId":"b"}' ac
 eq "Mixed session fields" "$(HOOK_INPUT='{"sessionId":"b","session_id":"a"}' active_jsonl)" ""
 eq "Grok ID with a trailing newline" "$(HOOK_INPUT='{"sessionId":"a\n"}' active_jsonl)" ""
 eq "Kimi payload ID" "$(HOOK_INPUT='{"session_id":"a","tool_output":"ok"}' active_jsonl)" "$kimi"
+kimi_post='{"hook_event_name":"PostToolUse","session_id":"a","tool_call_id":"tc_1",
+            "cwd":"/work","tool_name":"Bash","tool_input":{"command":"echo ok"},"tool_output":"ok"}'
+eq "Kimi PostToolUse resolves its wire" "$(HOOK_INPUT="$kimi_post" active_jsonl)" "$kimi"
 eq "Kimi ID with path components" "$(HOOK_INPUT='{"session_id":"a/../a"}' active_jsonl)" ""
 eq "Kimi missing ID" "$(GROK_SESSION_ID=a HOOK_INPUT='{"tool_output":"ok"}' active_jsonl)" ""
 eq "Claude missing path" "$(HOOK_INPUT='{"session_id":"a","tool_response":{}}' active_jsonl)" ""
