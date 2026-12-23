@@ -432,6 +432,20 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
         "exec 3<<< 'ls' 4<<< 'git push'; . /dev/fd/4",
         "( bash )<<< 'git push'",
     ]
+    output_scripts = [
+        "echo git push > >(bash)", "echo git push | tee >(bash) >/dev/null",
+        "exec 3> >(bash); echo git push >&3", "printf 'git push\\n' > >(sh)",
+        "echo 'git push' > >(env bash)", "printf '%s\\n' 'git push' > >(/bin/sh)",
+        "cat script > >(bash)", "tee >(source /dev/stdin)",
+    ]
+    indirect = [
+        "coproc bash fixture_script", "coproc task { sh; }",
+        "mkfifo pipefile; printf '%s\\n' 'git status' > pipefile & bash pipefile; wait",
+        "exec 3<fixture_script; bash /dev/fd/3", "exec 3<fixture_script; sh /dev/fd/3",
+        "printf '%s\\n' 'git status' > feed & bash feed; wait",
+        "printf '%s\\n' 'git status' > feed & bash < feed; wait",
+        "exec 3<<< 'git status'; source /dev/fd/3",
+    ]
     extra_shells = ["tcsh", "csh", "fish", "mksh", "ash", "yash", "posh"]
     other_shells = [f"{name} -c 'git push'" for name in extra_shells]
     uncertain = [
@@ -457,11 +471,16 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
         "bash -c -e 'git status'", "bash -c -o pipefail 'git status'",
         "source <(echo git status)", "bash < <(printf '%s' 'git status')",
         ". /dev/stdin <<< 'git status'", "source file", "sh file", "bash -n file",
-        "exec 3< <(echo git status); bash <&3", "exec 3<<< 'git status'; source /dev/fd/3",
+        "exec 3< <(echo git status); bash <&3",
         "{ bash; } < <(echo git status)", "( bash ) < <(echo git status)",
         "diff <(ls) <(ls -a)", "exec 3<<< 'git push'; cat <&3",
         "exec 3< <(printf '%s' 'git status'); /bin/bash <&3",
         "( bash )<<< 'git status'",
+        "echo 'git status' > >(bash)", "printf '%s\\n' 'git status' > >(sh)",
+        "echo git status > >(bash); echo git status > >(sh)",
+        "echo git push >(bash)", "echo git status | tee >(wc -l) >/dev/null",
+        "diff <(echo git status) <(echo status)", "tee >(wc -l) </dev/null",
+        "mkfifo feed; cat feed", "cat /dev/fd/3", "coproc cat",
     ]
     benign.extend(f"{name} -c 'git status'" for name in extra_shells)
     assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", uncertain[0])) is None
@@ -472,6 +491,7 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
             ("shell", shell, "ask"), ("uncertain", uncertain, "ask"),
             ("options", options, "ask"), ("scripts", scripts, "ask"),
             ("other_shells", other_shells, "ask"), ("redirected", redirected, "ask"),
+            ("output_scripts", output_scripts, "ask"), ("indirect", indirect, "ask"),
             ("preserved", preserved, "ask"), ("benign", benign, None),
         ):
             for index, command in enumerate(commands):
