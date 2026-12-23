@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -123,6 +124,7 @@ class Backfill(unittest.TestCase):
         self.assertIn("dry-run", preview)
         self.assertIn("local=2/6", preview)
         self.assertIn("remote=1/4", preview)
+        self.assertIn("unmatched=6 inactive=1", preview)
         for worker_id in ("ambiguous", "stale", "mismatch", "partial", "bad-route", "bad-pid", "closed"):
             self.assertIn(f"id={worker_id} ", preview)
         for path, data in originals.items():
@@ -130,6 +132,7 @@ class Backfill(unittest.TestCase):
         self.assertEqual(set(self.directory.iterdir()), set(originals))
         self.assertFalse((self.root / "sanada_backup_persistent").exists())
         applied = self.call(*args, "--apply")
+        self.assertIn("unmatched=6 inactive=1", applied)
         backup = Path(next(line[7:] for line in applied.splitlines() if line.startswith("backup=")))
         self.assertEqual(backup.parent, self.root / "sanada_backup_persistent")
         updates = {(self.local, 0): self.binding, (self.remote, 1): self.binding,
@@ -155,7 +158,7 @@ class Backfill(unittest.TestCase):
                 shutil.copyfile(backup / path.name, path)
                 self.assertEqual(path.read_bytes(), data)
         print("detached #669 bindings 0/3 -> 3/3, unchanged lines 9/9, dry-run hashes 2/2, "
-              "unmatched IDs 7/7, backup restore 2/2, repeat apply 2/2")
+              "unmatched IDs 6/6, inactive IDs 1/1, backup restore 2/2, repeat apply 2/2")
 
     def test_pane_lock(self):
         self.assert_private()
@@ -250,53 +253,72 @@ class Backfill(unittest.TestCase):
 
     def test_rollback(self):
         self.assert_private()
-        self.local.write_text(json.dumps(self.parent) + "\n")
-        self.remote.write_text(json.dumps(self.child) + "\n")
-        before = {p: p.read_bytes() for p in (self.local, self.remote)}
         fault = """
-import os, sys
+import os, signal, sys
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 import registry_backfill as backfill
 directory = Path(os.environ["FORMATION_HOME"]) / "formation"
+signum = int(sys.argv[2])
+if signum:
+    signal.signal(signum, signal.SIG_DFL)
 original = os.replace
 def fail_second(src, dst):
     if dst == directory / "remote_registry.jsonl":
         assert b'tmux_socket' in (directory / "registry.jsonl").read_bytes()
-        print("second replace")
-        raise OSError("fixture failure")
+        print("second replace", flush=True)
+        if not signum:
+            raise OSError("fixture failure")
+        signal.raise_signal(signum)
     original(src, dst)
 os.replace = fail_second
 sys.exit(backfill.main(directory, ["--apply"]))
 """
-        result = subprocess.run([sys.executable, "-IB", "-c", fault, ROOT / "lib"],
-                                env=self.env, capture_output=True, timeout=15)
-        self.assertEqual(result.returncode, 7)
-        self.assertIn(b"second replace", result.stdout)
-        for path, data in before.items():
-            self.assertEqual(path.read_bytes(), data)
-        print("second replace failure injected 1/1, original registries after rollback 2/2")
+        rows = ((self.local, self.parent), (self.remote, self.child))
+        for signum in (0, signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(signum=signum):
+                for path, row in rows:
+                    path.write_text(json.dumps(row) + "\n")
+                result = subprocess.run([sys.executable, "-IB", "-c", fault, ROOT / "lib", str(int(signum))],
+                                        env=self.env, capture_output=True, timeout=15)
+                self.assertEqual(result.returncode, -signum if signum else 7)
+                self.assertIn(b"second replace", result.stdout)
+                for path, row in rows:
+                    if signum:
+                        self.assertEqual(json.loads(path.read_bytes()), dict(row, **self.binding))
+                    else:
+                        self.assertEqual(path.read_bytes(), (json.dumps(row) + "\n").encode())
+        print("second replace failure rolled back 2/2, signals deferred through both writes 3/3")
 
-    def paused_apply(self, change_lock):
+    def paused_probe(self, *, preview=False, change_lock=False):
         self.assert_private()
         self.local.write_text(json.dumps(self.parent) + "\n")
         self.remote.write_text(json.dumps(self.child) + "\n")
+        command = [CLI, "registry-backfill"]
+        backups = self.root / "sanada_backup_persistent"
+        if preview:
+            backups.mkdir()  # Pause the shim on the first probe instead of the recheck.
+        else:
+            command.append("--apply")
         pause = self.root / "pause"
         pause.touch()
         with self.lock.open("a") as writer, subprocess.Popen(
-                [CLI, "registry-backfill", "--apply"], env=self.env, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE) as owner:
+                command, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as owner:
             try:
                 deadline = time.monotonic() + 4
                 while not (self.root / "held").exists():
                     self.assertIsNone(owner.poll())
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(.01)
-                with self.assertRaises(BlockingIOError):
+                if preview:
                     fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                backup, = (self.root / "sanada_backup_persistent").iterdir()
-                for path in (self.local, self.remote):
-                    self.assertEqual((backup / path.name).read_bytes(), path.read_bytes())
+                    self.assertFalse(list(backups.iterdir()))
+                else:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    backup, = backups.iterdir()
+                    for path in (self.local, self.remote):
+                        self.assertEqual((backup / path.name).read_bytes(), path.read_bytes())
                 if change_lock:
                     self.mux(self.owner, "set-option", "-pt", "%0", "@formation_identity_locked", "recycled")
             finally:
@@ -305,16 +327,22 @@ sys.exit(backfill.main(directory, ["--apply"]))
             self.assertEqual(owner.returncode, 8 if change_lock else 0)
             fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
             for path, row in ((self.local, self.parent), (self.remote, self.child)):
-                self.assertEqual(json.loads(path.read_bytes()), row if change_lock else dict(row, **self.binding))
+                expected = row if preview or change_lock else dict(row, **self.binding)
+                self.assertEqual(json.loads(path.read_bytes()), expected)
+
+    def test_preview_writer(self):
+        self.assert_private()
+        self.paused_probe(preview=True)
+        print("concurrent writer during preview probes 1/1, unchanged registries 2/2")
 
     def test_writer(self):
         self.assert_private()
-        self.paused_apply(False)
+        self.paused_probe()
         print("preimages before writes 2/2, concurrent writer blocked 1/1, released after updates 1/1")
 
     def test_lock_changed(self):
         self.assert_private()
-        self.paused_apply(True)
+        self.paused_probe(change_lock=True)
         print("changed lock refused 1/1, unchanged registries 2/2")
 
 

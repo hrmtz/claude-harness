@@ -1,11 +1,12 @@
 """Bind legacy local workers and remote parents to their live tmux server (#677)."""
 import argparse
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import ExitStack
 import errno
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -101,6 +102,7 @@ def plan(data, extra):
     local, remote = registry(data[0]), registry(data[1], remote=True)
     live = inventory(extra, local, remote)
     outputs, skipped, counts = [], [], []
+    inactive = 0
     for label, raw, rows in zip(("local", "remote"), data, (local, remote)):
         lines = raw.splitlines(keepends=True)
         # Remote registrations can be superseded or closed. Preserve all earlier lines.
@@ -114,8 +116,11 @@ def plan(data, extra):
                 changed += 1
             elif reason != "bound":
                 skipped.append(f"{label} id={name} reason={reason}")
+                if reason == "inactive":
+                    inactive += 1
         outputs.append(b"".join(lines))
         counts.append(f"{label}={changed}/{len(rows)}")
+    counts.extend((f"unmatched={len(skipped) - inactive}", f"inactive={inactive}"))
     return outputs, skipped, counts
 
 
@@ -131,6 +136,8 @@ def apply(paths, before, after, extra):
     print(f"backup={backup}", flush=True)
     # registry.lock cannot keep a pane alive or prevent a socket from being reused.
     require(plan(before, extra)[0] == after, "tmux bindings changed before commit", 8)
+    # Deliver pending interrupts only after both replacements or their rollback.
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
     try:
         for path, original, updated in zip(paths, before, after):
             if original != updated:
@@ -141,6 +148,8 @@ def apply(paths, before, after, extra):
             if read(path) != original:
                 replace(path, original)
         raise
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def main(directory, args):
@@ -156,15 +165,19 @@ def main(directory, args):
     lock = directory / "registry.lock"
     try:
         require(directory.is_dir() and not directory.is_symlink(), "missing or invalid registry directory", 2)
-        with locked(lock) if opts.apply or lock.exists() else nullcontext():
+        with ExitStack() as stack:
+            if opts.apply or lock.exists():
+                stack.enter_context(locked(lock))
             require(not (directory / "reparent/pending").exists(), "resume interrupted reparent first", 75)
             before = [read(p) for p in paths]
+            if not opts.apply:
+                stack.close()  # Preview probes must not block registry heartbeats.
             after, skipped, counts = plan(before, opts.socket)
             for message in skipped:
                 print("skip", message)
             if opts.apply and after != before:
                 apply(paths, before, after, opts.socket)
-            print("applied" if opts.apply else "dry-run", *counts, f"unmatched={len(skipped)}")
+            print("applied" if opts.apply else "dry-run", *counts)
     except Refused as error:
         print(f"formation: registry-backfill: {error}", file=sys.stderr)
         return error.code

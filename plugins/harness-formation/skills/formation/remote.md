@@ -428,10 +428,12 @@ by `FORMATION_REMOTE_WATCHDOG_S` (default 30 seconds). Host 1 reads the
 whole frame within `FORMATION_REMOTE_READ_TIMEOUT_S` (default 10 seconds).
 `FORMATION_REMOTE_SSH` selects a substitute transport for tests.
 The ingest checks the parent server PID and uses the socket recorded on
-host 1, including custom `-L` and `-S` sockets. Before rollout, run
-`formation registry-backfill` on host 1 with the updated CLI. Include
-every custom socket with a separate `--socket /absolute/path`. Check
-the skipped IDs and counts, then repeat with `--apply`. This preserves
+host 1, including custom `-L` and `-S` sockets. Before switching the installed
+CLI, run `./plugins/harness-formation/bin/formation registry-backfill` from
+the root of a separate checkout of the new version on host 1. The host 2
+helper has no second registration to migrate. Include every custom socket
+with a separate `--socket /absolute/path`. Check the skipped IDs and counts,
+then repeat with `--apply`. This preserves
 worker IDs and checks the local parent's pane lock and server for the
 latest active registration. See the [upgrade steps](../../README.md#registering-an-existing-pane).
 Pull with `formation inbox` if signaling fails.
