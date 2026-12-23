@@ -120,13 +120,13 @@ def hook_output(raw, path):
         return None, ""
     payload = json.loads(raw)
     call = hook_call_id(payload)
-    if not call:
-        return None, ""
     session = payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId")
     try:
         parts = [payload.get(key) for key in ("tool_response", "tool_output", "toolResponse", "toolOutput")]
         saved = saved_output(path, session, parts)
-        if not saved and session_root(path).name == session:
+        if saved and not call:
+            raise ValueError("missing call ID for saved output")
+        if not saved and call and session_root(path).name == session:
             saved = saved_output(path, session, find_result(path, call)[0] or [])
         if saved:
             try:

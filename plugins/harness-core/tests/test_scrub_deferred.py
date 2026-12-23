@@ -664,6 +664,16 @@ class DeferredScrubTest(unittest.TestCase):
         self.settle()
         self.assertNotIn("found no matches", self.hook("credential_value_scrub.sh", "clean"))
 
+    def test_slow_scan_cannot_clear_a_saved_output_without_a_call_id(self):
+        target = self.home / "sess/tool-results/output.txt"
+        target.parent.mkdir(parents=True)
+        target.write_text(TEXT)
+        self.slow_scan("clean preview", session_id="sess", tool_use_id=None,
+                       tool_response={"persistedOutputPath": str(target)})
+        self.settle()
+        self.assertNotIn("found no matches", self.hook("credential_value_scrub.sh", "clean"))
+        self.assertEqual(target.read_text(), TEXT)
+
     def test_slow_scan_warns_and_still_redacts_the_late_result(self):
         self.slow_scan(TEXT)
         self.assertIn("transcript_sanitized=yes", self.incidents())
