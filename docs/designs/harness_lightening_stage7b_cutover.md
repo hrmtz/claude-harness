@@ -6,7 +6,7 @@ Only then may the owner enable Go for one existing PreToolUse entry,
 starting with Claude on yoichi. No live shadow, extra hook or automatic
 promotion. This design authorizes no host change. Current-behavior references use
 [origin/dev at c66de05](https://github.com/hrmtz/claude-harness/tree/c66de051d07737845559ebc351d488030f104833).
-The versioned PR references in section 4 describe pending changes.
+Section 4 distinguishes merged changes from the remaining work for G.
 Paths, deadlines and thresholds below are proposed release requirements.
 
 ## 1. Blocking criteria before round 1
@@ -289,15 +289,24 @@ manifest. Hash the list in bytewise sorted order, one full lowercase
 commit ID per line with an LF after each ID. Record the baseline, replay-day
 tip, G, each post-baseline commit's attribution and the approval references.
 
-Verify approval for the merged change and the planned guard fixes below.
-The fixes appear in planned merge order. Wait for them and their Go
-mirrors to land. Add one line per additional qualifying PR and recheck
-the history.
+Verify approval for each PR in both lists. Wait for the remaining fixes
+and their Go mirror changes to land before selecting G. Add one line per
+additional qualifying PR and recheck the history.
+
+**Attribution for changes already merged into `dev`**
 
 - [#577](https://github.com/hrmtz/claude-harness/pull/577) introduced `6901d3a` in `plugins/harness-core/hooks/lib.sh` via merge `c66de05`.
-- [#576](https://github.com/hrmtz/claude-harness/pull/576) (#541) covers Codex shell launches.
-- [#602](https://github.com/hrmtz/claude-harness/pull/602) (#543) covers agy shells reading commands from task input.
-- [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495) covers agy watchdog refusals.
+- [#576](https://github.com/hrmtz/claude-harness/pull/576) (#541, merge `70faedc`) covers Codex shell launches.
+- [#602](https://github.com/hrmtz/claude-harness/pull/602) (#543, merge `3b13f61`) covers agy shells reading commands from task input.
+- [#623](https://github.com/hrmtz/claude-harness/pull/623) (#609, merge `fcf941e`) updated `plugins/harness-core/hooks/lib.sh` and `prototypes/hook_runner/guard/catalog.json`.
+
+**Known PRs still required for G, in merge order**
+
+1. [#664](https://github.com/hrmtz/claude-harness/pull/664) (#661)
+   changes how `lib.sh` handles large inputs.
+2. [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495)
+   fixes agy watchdog refusals in the shell guard and Go mirror. Regenerate
+   `prototypes/hook_runner/guard/catalog.json` in #565 on top of #664.
 
 At G, require a fresh `go test ./...` in `prototypes/hook_runner` to pass
 with GNU grep. For this check, point `HC_ERE_LINES` at a file containing
@@ -396,6 +405,14 @@ CN only with a recorded match of OS/arch, executable and library hashes,
 Bash, jq, Python/modules, grep, sed, locale, PATH resolution and applicable
 limits against the target host. Otherwise run CN separately or hold Linux.
 A native launch smoke test cannot fill these cells.
+
+### Held: #508 (Stage 3 one-pass grep)
+
+Keep [#508](https://github.com/hrmtz/claude-harness/pull/508) out of G.
+If the replay of record fails the YD comparison (native Darwin) and
+yoichi stays on the shell guard, resume work on #508 and require its own
+full replay on both hosts before merging it. If YD passes, close #508.
+Kimi and agy have low traffic and stay on shell on both hosts either way.
 
 ### Constants to approve before running
 
