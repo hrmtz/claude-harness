@@ -4,9 +4,9 @@ mux="$1" channel="$2" spawner="$3" result=""
 
 # The spawner and tmux server must share a PID namespace.
 # Keep one wait-for client across timeouts so a release cannot fall between waits.
-until IFS= read -r -t 1 result; do
-  if ! kill -0 "$spawner" 2>/dev/null || [[ "$(ps -o stat= -p "$spawner")" == *Z* ]]; then
-    # The spawner can finish before the client gets scheduled. Check the server's decision.
+until IFS= read -r -t 1 result && [[ "$result" == released ]]; do
+  if [[ "$result" == failed ]] || ! kill -0 "$spawner" 2>/dev/null || [[ "$(ps -o stat= -p "$spawner")" == *Z* ]]; then
+    # The client can die or wake late after release. Check the server's decision.
     released="$("$mux" display-message -p -t "$TMUX_PANE" '#{@formation_released_session}')" || continue
     if [[ "$released" == "${FORMATION_SESSION_ID:?}" ]]; then result=released; fi
     break

@@ -43,6 +43,9 @@ def exercise(home):
 
     # Pause setup in the spawner or delay the real wait-for client's reply in the pane.
     (home / "tmux").write_text(r"""#!/bin/bash
+if [[ "$1" == wait-for && "$2" != -S ]]; then
+  echo "$$" > "$HOME/client"
+fi
 if [[ "$1" == wait-for && "$2" != -S && -e "$HOME/slow" ]]; then
   "$FIXTURE_TMUX" -S "$HOME/socket" "$@" || exit 1
   touch "$HOME/woken"
@@ -55,6 +58,14 @@ if [[ "$1" == wait-for && "$2" != -S && -e "$HOME/slow" ]]; then
 fi
 case "$PAUSE:$1:$2:$5" in
   create:new-window:*) "$FIXTURE_TMUX" -S "$HOME/socket" "$@" >/dev/null || exit 1 ;;
+  client-*:wait-for:-S:*)
+    for i in {1..500}; do [[ -s "$HOME/client" ]] && break; sleep 0.02; done
+    client="$(<"$HOME/client")"
+    kill -STOP "$client" || exit 1
+    if [[ "$PAUSE" == client-after ]]; then
+      "$FIXTURE_TMUX" -S "$HOME/socket" "$@" || exit 1
+    fi
+    kill -KILL "$client" || exit 1 ;;
   release:wait-for:-S:*|setup:set-option:-p:@harness_chassis) ;;
   *) exec "$FIXTURE_TMUX" -S "$HOME/socket" "$@" ;;
 esac
@@ -116,6 +127,31 @@ exit 1
                 mux("kill-pane", "-t", pane)
             registry.write_text("")
         print(f"Interrupted spawns cleaned up: {passed}/{len(cases)}", flush=True)
+        client_passed = 0
+        for when in ("before", "after"):
+            for path in (paused, resume, home / "client"):
+                path.unlink(missing_ok=True)
+            fault = dict(env, PAUSE=f"client-{when}", PAUSE_RC="0")
+            with subprocess.Popen(command, env=fault) as process:
+                try:
+                    assert until(paused.exists, 10)
+                    # Keep the spawner alive until the client failure alone decides the outcome.
+                    if when == "before":
+                        ok = until(lambda: panes() == [owner] and not rows()) and not (home / "started").exists()
+                    else:
+                        ok = until((home / "started").exists) and rows()[0]["pane_id"] in panes()
+                    ok = ok and process.poll() is None
+                    print(f"Wait-for client killed {when} release: {int(ok)}/1", flush=True)
+                    client_passed += ok
+                finally:
+                    process.terminate()
+                    resume.touch()
+                assert process.wait(timeout=10) == 143
+            if rows():
+                subprocess.run([FORMATION, "reap", "probe"], env=env, check=True, timeout=10)
+            assert panes() == [owner] and not rows()
+        print(f"Wait-for client killed before and after release: {client_passed}/2", flush=True)
+        assert client_passed == 2
         for delayed in (False, True):
             (home / "started").unlink(missing_ok=True)
             if delayed:
