@@ -50,6 +50,14 @@
       {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUseFailure"},
       {"path": "harness-core/hooks/credential_scrub.sh", "event": "PostToolUseFailure"},
       "harness-core/hooks/secret_delivery_prompt.py"
+    ],
+    "external": [
+      {
+        "event": "PreToolUse",
+        "matcher": "^TowerExec$",
+        "command": "bash ${HARNESS_DIR}/plugins/harness-kimi/tower_exec_guard.sh",
+        "timeout": 5
+      }
     ]
   }
 }

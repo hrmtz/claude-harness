@@ -146,6 +146,7 @@ class TestInstaller(unittest.TestCase):
             "scripts/lib/resolve_harness_root.sh",
             "plugins/cross_cli_hooks.json",
             "plugins/harness-core/hooks/hooks.json",
+            "plugins/harness-kimi/tower_exec_guard.sh",
             "plugins/harness-rails/hooks/hooks.json",
         ):
             target = self.repo / relative
@@ -276,6 +277,29 @@ class TestInstaller(unittest.TestCase):
             if h["event"] == "UserPromptSubmit":
                 self.assertNotIn("matcher", h)
 
+    def test_tower_exec_denied_by_a_dedicated_kimi_hook(self):
+        installed = self._run(INSTALLER)
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        hooks = self._read_config()["hooks"]
+        tower, = (h for h in hooks if h["command"].endswith("/tower_exec_guard.sh"))
+        self.assertEqual((tower["event"], tower["matcher"]), ("PreToolUse", "^TowerExec$"))
+        bash, = (h for h in hooks if h["command"].endswith("/bash_command_guard.sh"))
+        self.assertEqual(bash["matcher"], "Bash|Monitor|monitor")
+        for data in ({"code": "return 42"}, {"code": "x" * 64000, "timeout_ms": 1000}, {}):
+            payload = dict(hook_event_name="PreToolUse", tool_name="TowerExec", tool_input=data)
+            result = subprocess.run(
+                ["sh", "-c", tower["command"]], input=json.dumps(payload), env=self.env,
+                text=True, capture_output=True, timeout=tower["timeout"])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            decision = json.loads(result.stdout)["hookSpecificOutput"]
+            self.assertEqual(decision["hookEventName"], "PreToolUse")
+            self.assertEqual(decision["permissionDecision"], "deny")
+            self.assertIn("TowerExec", decision["permissionDecisionReason"])
+            self.assertIn("JavaScript", decision["permissionDecisionReason"])
+            if data:
+                self.assertNotIn(data["code"], result.stdout + result.stderr)
+        print("TowerExec denied 3/3, Bash matcher preserved 1/1")
+
     def test_install_migrates_legacy_duplicates_and_preserves_user_hook(self):
         self.assertEqual(self._run(INSTALLER).returncode, 0)
         generated = self.config.read_text()
@@ -306,8 +330,8 @@ class TestInstaller(unittest.TestCase):
             for item in owned
             if "credential_file_read_guard.sh" in item["command"]
         ]
-        expected = json.loads(self.overlay.read_text())["kimi"]["hooks"]
-        self.assertEqual(len(owned), len(expected))
+        expected = json.loads(self.overlay.read_text())["kimi"]
+        self.assertEqual(len(owned), len(expected["hooks"]) + len(expected["external"]))
         self.assertEqual(len(credential), 2)
         self.assertIn("user-owned-kimi-hook", text)
         first = self.config.read_bytes()
