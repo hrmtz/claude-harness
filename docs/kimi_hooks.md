@@ -31,10 +31,11 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
-Both credential scrubbers select `PostToolUse` and `PostToolUseFailure` separately
-in the overlay. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
-lists the failure event for failed or blocked tools. The scrubbers read the
-top-level `error` on failure and keep reading `tool_output` on success.
+The overlay registers both credential scrubbers on `PostToolUse` and
+`PostToolUseFailure`. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
+lists the failure event for failed or blocked tools. The scrubbers read
+`tool_output` on success. Kimi's failure payload and transcript redaction
+remain unmeasured ([#581](https://github.com/hrmtz/claude-harness/issues/581)).
 
 Not ported: the Stop/SubagentStop gates (`sr_depth_gate.py`,
 `stall_autocontinue.sh`) parse Claude transcript structure and stay

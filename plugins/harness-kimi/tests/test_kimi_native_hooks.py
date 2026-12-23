@@ -26,6 +26,9 @@ CORE_HOOKS = REPO / "plugins" / "harness-core" / "hooks"
 INSTALLER = REPO / "install-kimi-hooks.sh"
 UNINSTALLER = REPO / "uninstall-kimi-hooks.sh"
 
+sys.path.insert(0, str(REPO / "scripts" / "lib"))
+import render_kimi_hooks
+
 
 def run_hook(script: Path, payload: dict, env_extra: dict | None = None):
     env = dict(os.environ)
@@ -199,7 +202,8 @@ class TestInstaller(unittest.TestCase):
             for item in owned
             if "credential_file_read_guard.sh" in item["command"]
         ]
-        self.assertEqual(len(owned), 16)
+        expected = render_kimi_hooks.entries(REPO / "plugins/cross_cli_hooks.json", REPO)
+        self.assertEqual(len(owned), len(expected))
         self.assertEqual(len(credential), 2)
         self.assertIn("user-owned-kimi-hook", text)
         first = self.config.read_bytes()

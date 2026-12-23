@@ -99,7 +99,7 @@ PYEOF
         echo "skip: $CODEX_CONFIG not present"
     fi
 
-    # 5. The same scrubber command must occur on both post-tool events.
+    # 5. Compare Grok command and event pairs, including duplicate registrations.
     GROK_HOOKS="$HOME/.grok/hooks/harness.json"
     if [[ -f "$GROK_HOOKS" ]]; then
         want=$(mktemp); got=$(mktemp)
