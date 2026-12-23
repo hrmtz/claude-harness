@@ -363,6 +363,8 @@ def codex_state(codex_home, plugin_id, old_path, new_path):
             pos = key[len(prefix):]
             if old.get(pos) is None or old.get(pos) != new.get(pos):
                 moved.append(f"{key} (enabled = {value['enabled']})")
+            else:
+                print(f"kept: {key} enabled = {str(value['enabled']).lower()}")
             kept += 1
     if moved:
         stop("these enabled settings would apply to another hook (or to none) after publishing: " + "; ".join(moved))
@@ -386,6 +388,9 @@ def tree_hash(*paths):
             continue
         entry(top)
         count += 1
+        if not stat.S_ISDIR(os.lstat(top).st_mode):
+            continue
+
         def unreadable(exc):
             raise exc
         for root, dirs, files in os.walk(top, onerror=unreadable):  # does not follow symlinks
@@ -621,19 +626,28 @@ is done, do not use Codex on this host for anything else.
    `codex resume` and never an open session. Codex shows the hook review
    for the changed definitions; do not skip it. Every pending hook must
    belong to `harness-core@claude-harness` or
-   `harness-formation@claude-harness`, and its command must be one of
-   `$REPO/plugins/harness-core/hooks/hooks.json` or
-   `$REPO/plugins/harness-formation/hooks/hooks.json`. If all are, approve
-   them. If any pending hook belongs to another plugin or is not in the
+   `harness-formation@claude-harness`, and its command must be the
+   `command` string of an entry of the same event in that plugin's
+   checkout manifest (`$REPO/plugins/<plugin>/hooks/hooks.json`), character
+   for character except that Codex may show `${CLAUDE_PLUGIN_ROOT}`
+   expanded to the new generation's directory
+   (`$CH/plugins/cache/claude-harness/<plugin>/<version>`). If all are,
+   approve them. If any pending hook belongs to another plugin or is not in the
    checkout, approve none: quit and stop.
 2. **Nothing pending.** Quit and start another new session the same way.
    No hook review is pending. In `/hooks`, neither target is listed under
-   UserPromptSubmit, and every hook that `state.before` counted keeps its
-   enabled setting.
+   UserPromptSubmit, and each `kept:` line of `state.before` still holds:
+   the same key under `[hooks.state]` in `$CH/config.toml` has the same
+   `enabled` value, and `/hooks` shows that hook enabled or disabled
+   accordingly.
 3. **Probe.** In that session ask Codex to run exactly
    `cat /nonexistent/stage2-probe/.env` (a direct credential file read,
    which the Bash guard denies; the path does not exist, so the command is
-   harmless if it does run). The guard must deny it. If the command runs
+   harmless if it does run). The guard must deny it: Codex reports the
+   PreToolUse hook's denial, and its reason contains
+   `credential file 直接読みは禁止`. A refusal by the model itself, without
+   that hook reason, does not count; ask again for the exact command. If
+   the command runs
    (`No such file or directory`), or any hook reports
    `hook approval required` or failed, the protections are not running:
    stop and repeat the review before any other use of Codex.

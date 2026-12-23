@@ -78,7 +78,10 @@ class RunbookCheck(unittest.TestCase):
     def test_codex_plan_reads_files_only(self):
         ch, bindir = self.make_codex()
         paths = (ch / "plugins", ch / "config.toml", ch / "hooks.json")
-        before = self.run_check("tree-hash", *paths).stdout
+        first = self.run_check("tree-hash", *paths)
+        self.assertEqual(first.returncode, 0, first.stderr)  # a file argument (config.toml) is hashed, not walked
+        self.assertRegex(first.stdout, r"^[0-9a-f]{64} \d+ entries\n$")
+        before = first.stdout
         plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
                               path_dir=bindir, codex_home=ch)
         self.assertEqual(plan.returncode, 0, plan.stderr)
