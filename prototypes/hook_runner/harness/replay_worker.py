@@ -241,6 +241,11 @@ NATIVE_ENV = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "STAGE7_ROOT", "STAGE7
               "STAGE7_BASH", "STAGE7_PROBE", "STAGE7_LIVE_HOME"}
 
 
+def read(path):
+    with open(path, "rb") as stream:
+        return stream.read()
+
+
 def no_tty():
     try:
         os.close(os.open("/dev/tty", os.O_RDWR))
@@ -260,9 +265,9 @@ def native_isolated():
         offline = denied(lambda: sock.connect(("127.0.0.1", 9)))
     return (offline and os.path.dirname(probe) == os.path.dirname(root) and probe != root and
             os.path.dirname(root) != home and
-            denied(lambda: open(probe, "rb").close()) and denied(lambda: os.listdir(home)) and
+            denied(lambda: read(probe)) and denied(lambda: os.listdir(home)) and
             denied(lambda: open(at("/repo/.isolation-probe"), "xb").close()) and no_tty() and
-            os.getcwd() == os.path.realpath(at("/work")))
+            os.path.samefile(".", at("/work")))
 
 
 def serve():

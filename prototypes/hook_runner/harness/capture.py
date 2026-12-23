@@ -9,7 +9,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bindings import dump, fault_env, prepare
 from faults import SYSTEM_DIRS
 
-ROOT = str(Path(__file__).resolve().parents[2]).rstrip("/")
+def plan_root(script):
+    """<root>/runner/harness/capture.py, kept logical: the plan never sees a resolved root."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(script)))).rstrip("/")
+
+
+ROOT = plan_root(__file__)
 
 
 def main():

@@ -392,7 +392,8 @@ plan requires a newly approved G and full replays on both hosts.
 | Lane | Required platform and execution | Independent report digest |
 |---|---|---|
 | YL | yoichi Colima Linux arm64 | {YOICHI_G_REPORT_SHA256} |
-| YD | yoichi native Darwin arm64, host Bash and BSD userland | {YOICHI_DARWIN_G_REPORT_SHA256} |
+| YD-F | yoichi native Darwin arm64, the hook PATH of a Formation-started Claude | {YOICHI_DARWIN_F_G_REPORT_SHA256} |
+| YD-L | yoichi native Darwin arm64, the hook PATH of a login-shell-started Claude | {YOICHI_DARWIN_L_G_REPORT_SHA256} |
 | CH | chichibu Linux amd64, local container | {CHICHIBU_G_REPORT_SHA256} |
 | CN | chichibu native Linux amd64 when userland differs or is unproved | {CHICHIBU_NATIVE_G_REPORT_SHA256} |
 
@@ -405,8 +406,14 @@ plan under one recorded root below HOME instead of the container paths
 (`docs/designs/harness_lightening_stage7b_yd.md`). Record that root and the
 plan hash. YD bindings and input hashes are therefore not comparable row by
 row with YL. A path-dependent difference counts like any other difference;
-there is no YD-only exclusion class. Without a
-complete native Darwin shell-vs-Go report keep macOS on shell. Reuse CH for
+there is no YD-only exclusion class. A hook PATH probe found two
+different userlands (Formation-started and login-shell-started Claude), so
+YD is **two** reports, YD-F and YD-L, each with its own digest; one digest
+never fills both cells, and every YD column in the sheets below is
+required for each. Without both complete native Darwin shell-vs-Go
+reports keep macOS on shell. The probe covered Claude only: Codex, Grok,
+Kimi and agy stay on shell on macOS until a probe of their own hook PATH
+gives its own complete YD report. Reuse CH for
 CN only with a recorded match of OS/arch, executable and library hashes,
 Bash, jq, Python/modules, grep, sed, locale, PATH resolution and applicable
 limits against the target host. Otherwise run CN separately or hold Linux.

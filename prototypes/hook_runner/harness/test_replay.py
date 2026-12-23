@@ -1703,6 +1703,40 @@ class NativeLane(unittest.TestCase):
         (self.bin / "jq").write_text("#!/bin/sh\necho jq-1.1\n")
         self.assertNotEqual(sandbox.userland("/bin/bash", str(self.bin)), record)  # drift is visible
 
+    def test_capture_root_and_worker_cwd_stay_logical(self):
+        import capture
+        import replay_worker
+        link = self.home / "logical"
+        link.symlink_to(self.private)
+        script = link / "root/runner/harness/capture.py"
+        self.assertEqual(capture.plan_root(str(script)), str(link / "root"))
+        self.assertEqual(capture.plan_root("/runner/harness/capture.py"), "")
+        root = link / "root"
+        (self.private / "root/work").mkdir(parents=True)
+        probe = link / "root.outside"
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "TMPDIR": str(root / "work"),
+               "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "STAGE7_ROOT": str(root), "STAGE7_PATH": "/usr/bin:/bin",
+               "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": "/bin/bash", "STAGE7_PROBE": str(probe),
+               "STAGE7_LIVE_HOME": str(self.home)}
+        cwd = os.getcwd()
+        self.addCleanup(os.chdir, cwd)
+        os.chdir(root / "work")
+        with (mock.patch.dict(os.environ, env, clear=True), mock.patch("replay_worker.denied", return_value=True),
+              mock.patch("replay_worker.no_tty", return_value=True),
+              mock.patch("os.path.realpath", side_effect=AssertionError("realpath")),
+              mock.patch("pathlib.Path.resolve", side_effect=AssertionError("resolve"))):
+            self.assertTrue(replay_worker.native_isolated())
+
+    def test_firmlink_only_stderr_pairs_are_never_pinnable(self):
+        from evidence import firmlink_only
+        logical = b"cd: /Users/u/root/work/wd/x: No such file or directory\n"
+        physical = b"cd: /System/Volumes/Data/Users/u/root/work/wd/x: No such file or directory\n"
+        self.assertTrue(firmlink_only(logical, physical))
+        self.assertTrue(firmlink_only(physical, logical))
+        self.assertFalse(firmlink_only(logical, logical))
+        self.assertFalse(firmlink_only(logical, b"bash: line 1: cd: /Users/u/root/work/wd/x: No such file\n"))
+        self.assertFalse(firmlink_only(b"/System/Volumes/Database", b"base"))
+
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
     def test_real_profile_denies_network_sibling_home_and_tty(self):
         root = self.private / "root"
@@ -1710,6 +1744,8 @@ class NativeLane(unittest.TestCase):
             (root / part).mkdir(parents=True)
         sibling = self.private / "root.outside"
         sibling.write_text("outside\n")
+        child = self.home / "child"  # another existing HOME child: its data stays unreadable
+        child.write_text("child\n")
         script = """import errno, os, socket, sys
 def code(attempt):
     try:
@@ -1720,17 +1756,20 @@ def code(attempt):
 s = socket.socket()
 print(code(lambda: s.connect(("127.0.0.1", 9))), code(lambda: open(sys.argv[1]).read()),
       code(lambda: os.listdir(sys.argv[2])), code(lambda: open(sys.argv[3] + "/repo/x", "x")),
-      code(lambda: open(sys.argv[3] + "/work/x", "x").close()), code(lambda: os.open("/dev/tty", os.O_RDWR)))
+      code(lambda: open(sys.argv[3] + "/work/x", "x").close()), code(lambda: os.open("/dev/tty", os.O_RDWR)),
+      code(lambda: open(sys.argv[4]).read()), code(lambda: os.listdir(sys.argv[5])))
 """
         reads = [*sandbox.SYSTEM_READ, sys.prefix, sys.base_prefix]
         argv = ["/usr/bin/sandbox-exec", "-p", sandbox.profile(str(root), reads),
-                sys.executable, "-IB", "-c", script, str(sibling), str(Path.home()), str(root)]
+                sys.executable, "-IB", "-c", script, str(sibling), str(Path.home()), str(root), str(child),
+                str(self.home)]
         out = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=root / "work",
                              stdin=subprocess.DEVNULL, start_new_session=True,
                              env={"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "LANG": "C.UTF-8"})
         self.assertEqual(out.returncode, 0, out.stderr)
-        net, read, listing, repo, work, tty = map(int, out.stdout.split())
-        self.assertEqual((net, read, listing, repo, work), (errno.EPERM, errno.EPERM, errno.EPERM, errno.EPERM, 0))
+        net, read, listing, repo, work, tty, child_read, home_listing = map(int, out.stdout.split())
+        self.assertEqual((net, read, listing, repo, work, child_read, home_listing),
+                         (errno.EPERM, errno.EPERM, errno.EPERM, errno.EPERM, 0, errno.EPERM, errno.EPERM))
         self.assertNotEqual(tty, 0)
 
 

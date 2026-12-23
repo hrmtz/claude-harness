@@ -30,9 +30,12 @@ unset and their plan is byte-identical to today.
   the root (0700, fresh, not a symlink), refuses the live HOME, `/`, the
   checkout and the CLI log directories, fills it as the container mounts do
   and removes it afterwards.
-- The plan embeds the **logical** root as given. Nothing is passed through
-  `realpath`: `/Users` is a firmlink, and a resolved plan would never feed
-  the guards the logical paths live hooks receive. stdout and stderr are
+- The plan embeds the **logical** root as given. Nothing in the plan or its
+  checks is passed through `realpath`: `/Users` is a firmlink, and a
+  resolved plan would never feed the guards the logical paths live hooks
+  receive. `capture.py` keeps the path it was started with (`abspath`,
+  not `resolve`); the worker checks its cwd with `samefile`, not by
+  comparing a resolved string. stdout and stderr are
   compared raw. A difference that exists only between logical and resolved
   paths stays `unexplained`.
 - Layout matches the container: guard HOME, TMPDIR and cwd are siblings
@@ -45,14 +48,20 @@ unset and their plan is byte-identical to today.
 ## Isolation
 
 Every worker **and** the 7a script run under `/usr/bin/sandbox-exec` with an
-allowlist profile: deny by default and network; process fork/exec; reads of
-the system prefixes, the hook PATH directories and the tools' resolved
-directories, and the root; writes only below `<root>/work`, `<root>/out`
-and `/dev/null`. The runner writes a probe file beside the root. Inside the
-worker (before any call) and at the start of the 7a script the runner's
-code proves: a loopback connect, a write below `<root>/repo`, a read of the
-sibling probe file and a listing of the live HOME each answer EPERM. Any
-other answer is `Invalid`.
+allowlist profile: deny by default and network; process fork/exec; no
+`/dev/tty`; read-data only on named system prefixes (not `/System` as a
+whole, which holds `/System/Volumes/Data`), the hook PATH directories, the
+tools' resolved directories and the root; metadata (search) only on the
+literal ancestors of those, including the root's parents inside HOME, so
+every other HOME child stays unreadable; writes only below `<root>/work`,
+`<root>/out` and `/dev/null`. Children start in a new session. The runner
+writes a probe file beside the root: an existing live-HOME child. Inside
+the worker (before any call) and at the start of the 7a script the
+runner's code proves: a loopback connect, a write below `<root>/repo`,
+reading the probe file's data, listing the live HOME and opening
+`/dev/tty` all fail, the first four with EPERM. Any other answer is
+`Invalid`. The real `sandbox-exec` test also reads another existing HOME
+child file.
 
 ## Userland
 
@@ -75,8 +84,11 @@ and after the run and must not change.
 The probe (lead-approved, done): a throwaway Claude Code session with one
 SessionStart hook wrote only `PATH`, once started the Formation way and once
 from a plain login shell. They differ (Homebrew Bash 5 and Python first vs
-`/bin/bash` 3.2 and `/usr/bin/python3`), so YD runs once per PATH, each with
-its own report. Values stay in local notes.
+`/bin/bash` 3.2 and `/usr/bin/python3`). YD is therefore two required
+reports, YD-F and YD-L, each with its own digest in the cutover memo; one
+never fills both cells. The probe covered Claude only: Codex, Grok, Kimi
+and agy stay on shell on macOS until a probe of their own hook PATH gives
+its own complete report. Values stay in local notes.
 
 ## Fail-closed
 
@@ -93,8 +105,14 @@ is `Invalid`, with no host-parser fallback.
 A separate Darwin allowed-differences list, same class (stderr wording),
 new pins. An entry is allowed only when both decisions, exit codes and
 stdout are equal, and carries its reason; a verdict difference always
-fails. Candidates come only from a real YD run, reviewed by Grok, then the
-lead. Until then YD has no Darwin pins.
+fails. A pair whose stderr differs only by a firmlink spelling
+(`/Users` vs `/System/Volumes/Data/Users`, `evidence.firmlink_only`) is
+never pinnable: that is the logical-vs-resolved difference above, and it
+stays `unexplained`. Pins are hash pairs, so the worker, which holds the
+raw bytes, applies `firmlink_only` before any Darwin pin and the verifier
+rejects a pin list entry marked firmlink-only; both land with the list.
+Candidates come only from a real YD run, reviewed by Grok, then the lead.
+Until then YD has no Darwin pins.
 
 ## Tests (`test_replay.py`, run only on the lead's go)
 
@@ -104,11 +122,16 @@ symlinked parent is not resolved into the plan); HOME, TMPDIR and cwd are
 siblings and the plugin is outside HOME; root checks (live HOME, `/`,
 existing, symlink, public parent); PATH file checks; worker refuses a
 `STAGE7_BASH` that its PATH does not resolve, and the old side's argv is
-that bash; container lanes keep `/bin/bash`, `/work` and their PATH; one
-real `sandbox-exec` run of the generated profile denies the sibling read,
-the HOME listing and loopback; userland drift is `Invalid`.
+that bash; container lanes keep `/bin/bash`, `/work` and their PATH;
+capture's root and the worker's cwd check work with `realpath` and
+`resolve` disabled; firmlink-only stderr pairs are recognized; one real
+`sandbox-exec` run of the generated profile denies loopback, the sibling
+read, another HOME child's read, the HOME listing and `/dev/tty`;
+userland drift is `Invalid`.
 
 ## Cutover memo
 
-The same PR amends the YD paragraph: the same binding scheme with the root
-and plan hash recorded; YD rows are not comparable row by row with YL.
+The same PR amends the YD paragraph and the lane table: the same binding
+scheme with the root and plan hash recorded; YD rows are not comparable row
+by row with YL; YD is two reports (YD-F, YD-L); unprobed CLIs stay on shell
+on macOS.

@@ -43,6 +43,15 @@ def hook_path(default):
     return path
 
 
+FIRMLINK = re.compile(rb"/System/Volumes/Data(?=/)")
+
+
+def firmlink_only(old, new):
+    """True when two stderr texts differ only by a data-volume firmlink spelling
+    (/Users vs /System/Volumes/Data/Users). No Darwin pin may accept such a pair."""
+    return old != new and FIRMLINK.sub(b"", old) == FIRMLINK.sub(b"", new)
+
+
 def unique(pairs):
     result = {}
     for k, v in pairs:
