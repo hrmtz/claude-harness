@@ -98,8 +98,8 @@ list with every orchestrator.
 
 ## Inventory first
 
-Run each phase separately. Require exit 0 and the indicated counts before
-moving on. Exit 2 is a validation or I/O failure. Exit 3 is a hold. Leave
+Run each deployer phase separately. Require exit 0 and the indicated counts
+before moving on. Exit 2 is a validation or I/O failure. Exit 3 is a hold. Leave
 the pause in place and resolve the cause. The initial inventory only reads
 deployment state. Never use the old launcher's check mode as a dry run.
 That launcher can still publish.
@@ -182,9 +182,12 @@ Confirm any retained jobs still match their PID and start time. Keep each
 exception paused. After all its workers are accounted for, each parent
 runs the exact `formation resolve` command printed in its ASK. ACK,
 ordinary mail and a different summary cannot grant approval. The per-run
-sender has no pane. If notification fails, inspect the durable decision
-before retrying. Repeating `announce` checks the same requests. Use
-`announce --retry` only after clearing a declined decision with its parent.
+sender has no pane. **Exit 4 from `formation resolve` means the reply
+is durable but notification failed. Do not resend.** This applies to
+both rounds. Have the operator repeat the corresponding `announce` or
+`reopen` phase with the same run ID and check for `status=confirmed`
+on that request. Use `announce --retry` only after clearing a declined
+decision with its parent.
 
 ```bash
 "${DEPLOY[@]}" quiet
@@ -218,10 +221,14 @@ to the approved absolute home and `PROBE` to the corresponding printed ID.
 Only now run the check-only launcher and a no-work probe.
 
 ```bash
-CODEX_HOME="${PROFILE:?home required}" CODEX_CACHE_SAFE_CHECK_ONLY=1 "$HOME/.local/bin/codex-cache-safe"
-BRIEF="$(mktemp -d)/check.md"
-printf '%s\n' '## Mission' 'Gate rehearsal only. Report ready and hold. Do no project work.' > "$BRIEF"
-CODEX_HOME="$PROFILE" formation spawn --cli codex "$BRIEF" "${PROBE:?printed probe ID required}"
+(
+  set -euo pipefail
+  umask 077
+  CODEX_HOME="${PROFILE:?home required}" CODEX_CACHE_SAFE_CHECK_ONLY=1 "$HOME/.local/bin/codex-cache-safe"
+  BRIEF="$(mktemp -d)/check.md"
+  printf '%s\n' '## Mission' 'Gate rehearsal only. Report ready and hold. Do no project work.' > "$BRIEF"
+  CODEX_HOME="$PROFILE" formation spawn --cli codex "$BRIEF" "${PROBE:?printed probe ID required}"
+)
 ```
 
 On a review hold, inspect the changed handlers at the probe's own prompt.
@@ -271,23 +278,28 @@ reviewed recovery run with the owner.
 ```
 
 Each parent pulls the new ASK. Set `PROFILE` to the worker's original home.
-Recreate the launch options, use the same fleet, parent and worker ID, and return to the recorded
-worktree. Verify the original briefing digest, branch, HEAD and local
-changes. Combine the briefing and handoff under a **hold** instruction.
+Recreate the launch options, use the same fleet, parent and worker ID,
+and return to the recorded worktree. Verify the original briefing digest,
+branch, HEAD and local changes. Combine the briefing and handoff under a
+**hold** instruction.
 Retain the old thread ID for reference. Use a fresh Formation spawn so
 the gate runs before any task reaches the worker.
 
 ```bash
-cd -- "${WORKTREE:?original worktree required}"
-NEXT="$(mktemp -d)/restart.md"
-{
-  printf '%s\n' 'Deployment hold. Read the context, verify the worktree, report ready and stop. Wait for parent release before acting on the original task.'
-  cat -- "${ORIGINAL:?original briefing required}"
-  printf '\n## Restart handoff\n'
-  cat -- "${HANDOFF:?verified handoff required}"
-  printf '\nRemain paused until your parent releases this deployment hold.\n'
-} > "$NEXT"
-CODEX_HOME="${PROFILE:?original home required}" formation spawn --cli codex "$NEXT" "${WORKER:?original worker ID required}"
+(
+  set -euo pipefail
+  umask 077
+  cd -- "${WORKTREE:?original worktree required}"
+  NEXT="$(mktemp -d)/restart.md"
+  {
+    printf '%s\n' 'Deployment hold. Read the context, verify the worktree, report ready and stop. Wait for parent release before acting on the original task.'
+    cat -- "${ORIGINAL:?original briefing required}"
+    printf '\n## Restart handoff\n'
+    cat -- "${HANDOFF:?verified handoff required}"
+    printf '\nRemain paused until your parent releases this deployment hold.\n'
+  } > "$NEXT"
+  CODEX_HOME="${PROFILE:?original home required}" formation spawn --cli codex "$NEXT" "${WORKER:?original worker ID required}"
+)
 ```
 
 A new prompt for review after a successful probe deserves investigation.
