@@ -9,11 +9,12 @@ import os
 from contextlib import nullcontext
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import sys
 
-from credential_value_scrub import is_json, notification_texts
+from credential_value_scrub import is_json, nodes, notification_texts
 
 HERE = Path(__file__).resolve().parent
 VALUE = "credential_value_scrub.sh"
@@ -58,8 +59,38 @@ def scrub(script, payload, *, sweep=False):
                           env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True).stdout
 
 
+def unchecked_tail(stream, path):
+    """The strings in the rows a rewrite left unchecked, and their markers (tail_marker)."""
+    try:
+        cursor = state_file(path)
+        markers = list(cursor.parent.glob(cursor.name + ".*.tail"))
+        offsets = [int(marker.read_text() or 0) for marker in markers]
+    except (OSError, ValueError):
+        return "", []  # Without a marker the rows were rechecked or the state is unusable.
+    if not markers:
+        return "", []
+    start = min(offsets)
+    if start > os.fstat(stream.fileno()).st_size:
+        start = 0  # The transcript was replaced.
+    # Start at the row that holds the offset.
+    head = os.pread(stream.fileno(), min(start, 1 << 20), start - min(start, 1 << 20))
+    start -= len(head) - head.rfind(b"\n") - 1 if b"\n" in head else len(head)
+    stream.seek(start)
+    texts = []
+    for line in stream:
+        if not line.endswith(b"\n"):
+            break  # The cursor revisits a partial row.
+        try:
+            texts += [node for node in nodes(json.loads(line)) if isinstance(node, str)]
+        except ValueError:
+            continue
+    return "\n".join(texts), markers
+
+
 def scrub_notifications(stream, offset, path, session):
+    tail, markers = unchecked_tail(stream, path)
     text, end = notifications(stream, offset)
+    text = "\n".join(filter(None, (text, tail)))
     messages = []
     retry = False
     for script in (VALUE, HASH):
@@ -82,7 +113,15 @@ def scrub_notifications(stream, offset, path, session):
             retry = True
         if script == VALUE:
             # A pattern rewrite may already have removed a known value.
-            text, _ = notifications(stream, offset)
+            text = "\n".join(filter(None, (notifications(stream, offset)[0], unchecked_tail(stream, path)[0])))
+    if not retry:
+        for marker in markers:
+            try:
+                os.kill(int(marker.name.split(".")[1]), 0)
+            except ProcessLookupError:
+                marker.unlink(missing_ok=True)  # Its rewrite died; this sweep rechecked the rows.
+            except (OSError, ValueError):
+                pass  # Its rewrite is still running and removes it.
     return (offset if retry else end), messages
 
 
@@ -95,8 +134,9 @@ def state_file(path, suffix=""):
 def note_late(path, record):
     """Append to the record of sweeps whose hook stopped waiting (#593).
 
-    The hook appends "?" when it stops waiting. A sweep that cannot deliver its
-    reply appends "?" and its messages: counts and key names, never a value.
+    The hook appends "? <run>" when it stops waiting. A sweep that cannot deliver
+    its reply appends "? <run>" and "<run> <messages>": counts and key names,
+    never a value.
     """
     try:
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
@@ -106,23 +146,25 @@ def note_late(path, record):
         pass
 
 
-def late_messages(path):
-    # Report what a sweep found after its hook stopped waiting, or that it died.
+def late_messages(path, run):
+    # Report what other sweeps found after their hook stopped waiting, or that they died.
     late = state_file(path, ".late")
     taken = late.with_suffix(".taken")
     try:
-        late.rename(taken)  # a later append starts a new record
+        late.rename(taken)  # A later append starts a new record.
         with os.fdopen(os.open(taken, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
-            records = file.read().splitlines()
+            records = [record.decode().partition(" ") for record in file.read().splitlines()]
         taken.unlink()
     except FileNotFoundError:
         return []
-    if b"?" not in records:
-        return []
+    own = [record for record in records if run in (record[0], record[2])]
+    if own:  # This run's outcome is not known yet.
+        note_late(path, "\n".join(map("".join, own)).encode())
+    waited = dict.fromkeys(rest for key, _, rest in records if key == "?" and rest != run)
+    found = {key: json.loads(rest) for key, _, rest in records if key not in ("?", run)}
     # shortcut: a reply written just as the hook stopped waiting is lost and reads
     # as INTERRUPTED; this sweep has already rechecked from the saved cursor.
-    found = [json.loads(record) for record in records if record != b"?"]
-    return [message for messages in found for message in messages] if found else [INTERRUPTED]
+    return [message for key in waited for message in found.get(key, [INTERRUPTED])]
 
 
 def cursor_file(path):
@@ -156,7 +198,7 @@ def sweep(path, session):
                 offset = int(saved)
         if offset and os.pread(stream.fileno(), 1, offset - 1) != b"\n":
             offset = 0
-        earlier = late_messages(path) if checkpoint else []
+        earlier = late_messages(path, sys.argv[2]) if checkpoint else []
         end, messages = scrub_notifications(stream, offset, path, session)
         if checkpoint and end != offset:
             checkpoint.seek(0)
@@ -171,12 +213,13 @@ def detach(payload):
     The CLI kills a hook at its timeout and may exit at SessionEnd. The sweep then
     keeps its locks and finishes; an interrupted sweep is redone by the next one.
     """
-    worker = subprocess.Popen([sys.executable, __file__, "--sweep"], start_new_session=True,
+    run = secrets.token_hex(8)
+    worker = subprocess.Popen([sys.executable, __file__, "--sweep", run], start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         reply = worker.communicate(json.dumps(payload).encode(), timeout=WAIT)[0]
     except subprocess.TimeoutExpired:
-        note_late(str(Path(payload["transcript_path"])), b"?")  # the next sweep reports the outcome
+        note_late(str(Path(payload["transcript_path"])), f"? {run}".encode())  # reported by a later sweep
         return json.dumps({"systemMessage": BACKGROUND}).encode()
     # A sweep killed before it saved the cursor is redone by the next one.
     if worker.returncode:
@@ -196,13 +239,13 @@ def main():
     if event == "PostToolUse" and task_read(payload, session):
         # Preserve the real Read call ID for the shared deferred rewrite.
         sys.stdout.buffer.write(scrub(VALUE, payload))
-    elif event in ("Stop", "SessionEnd") and sys.argv[1:] == ["--sweep"]:
+    elif event in ("Stop", "SessionEnd") and sys.argv[1:2] == ["--sweep"] and len(sys.argv) == 3:
         path = str(Path(path))  # Match the manifest writer's path spelling.
         messages = sweep(path, session) or []
         try:
             print(json.dumps({"systemMessage": "\n".join(messages)} if messages else {}), flush=True)
         except OSError:  # The hook stopped waiting: the next sweep reports this one.
-            note_late(path, b"?\n" + json.dumps(messages).encode())
+            note_late(path, f"? {sys.argv[2]}\n{sys.argv[2]} {json.dumps(messages)}".encode())
     elif event in ("Stop", "SessionEnd"):
         sys.stdout.buffer.write(detach(payload))
 

@@ -99,6 +99,7 @@ def test_all_copies(session, tmp_path, busy, text):
     before = path.stat()
     output = run()
     after = path.read_text()
+    assert not list((tmp_path / STATE / "notifications").glob("*.tail"))  # every row rechecked
     assert (before.st_ino, before.st_size) == (path.stat().st_ino, path.stat().st_size)
     if VALUE in text:
         assert set(output) == {"systemMessage"}
@@ -344,7 +345,7 @@ def test_deferred_read_only_for_this_sessions_task_output(session, tmp_path, nam
         assert not result and not run() and path.read_text() == original
 
 
-def shorten_wait(tmp_path, seconds=3):
+def shorten_wait(tmp_path, seconds=1):
     # Keep CI fast; test_wait_fits_the_registered_timeout checks the real value.
     hook = tmp_path / "hooks" / SCRIPT
     hook.write_text(hook.read_text().replace("\nWAIT = 30 ", f"\nWAIT = {seconds} ", 1))
@@ -496,6 +497,79 @@ def test_a_late_sweep_that_dies_is_reported(session, tmp_path):
     assert VALUE in path.read_text()
     message = run()["systemMessage"]
     assert "stopped early" in message and VALUE not in path.read_text() and known not in path.read_text()
+
+
+@pytest.mark.parametrize("stop", ["killed after the last trigger", "append before the final check"])
+def test_an_append_after_the_last_trigger_is_rechecked(session, tmp_path, monkeypatch, stop):
+    # Once every trigger is redacted, only the tail marker leads the next sweep to
+    # the appended copy. Both detectors must find it there.
+    path, run = session
+    known = "qA8" * 12
+    install_manifest(tmp_path, known)
+    scrub = import_value_scrub(monkeypatch, path)
+    monkeypatch.setenv("HOME", str(tmp_path))  # where the tail marker goes
+
+    def both(data, count):
+        return data.replace(VALUE.encode(), b"<REDACTED>").replace(known.encode(), b"<REDACTED>").split(b"\n")
+    copy = TEXT + "\n" + known
+    path.write_text(lines(notification(copy)) + lines([echo(copy)]))
+    real_write, real_lstat, triggers = os.pwrite, os.lstat, []
+
+    def append():
+        with path.open("a") as writer:
+            writer.write(lines([echo(copy)]))
+
+    def pwrite(fd, data, offset):
+        if b"task-notification" in data:
+            if not triggers and stop.startswith("killed"):
+                append()
+            triggers.append(offset)
+        elif len(triggers) == 3:
+            raise OSError("simulated kill")  # before the appended row is rewritten
+        return real_write(fd, data, offset)
+
+    def lstat(name):
+        if len(triggers) == 3 and stop.startswith("append") and not triggers.append(0):
+            append()
+        return real_lstat(name)
+
+    monkeypatch.setattr(scrub.os, "pwrite", pwrite)
+    monkeypatch.setattr(scrub.os, "lstat", lstat)
+    with pytest.raises(OSError):
+        scrub.rewrite(path, both, both, "skip")
+    monkeypatch.setattr(scrub.os, "pwrite", real_write)
+    monkeypatch.setattr(scrub.os, "lstat", real_lstat)
+    data = path.read_text()
+    assert data.count(VALUE) == data.count(known) == 1 and data.count("<REDACTED>") == 8
+    assert list((tmp_path / STATE / "notifications").glob("*.tail"))
+    run("SessionEnd")
+    data = path.read_text()
+    assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
+
+
+def test_a_sweep_waiting_for_the_cursor_keeps_its_own_record(session, tmp_path):
+    path, run = session
+    detector = tmp_path / "hooks/credential_value_scrub.sh"
+    detector.rename(str(detector) + ".real")
+    detector.write_text('kill -9 $PPID\n')  # dies after it read the late records
+    shorten_wait(tmp_path)
+    path.write_text(lines(notification(TEXT)))
+    state = tmp_path / STATE / "notifications"
+    state.mkdir(parents=True)
+    cursor = state / hashlib.sha256(os.fsencode(str(path))).hexdigest()
+    with cursor.open("wb") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        hook = start_hook(tmp_path, path)
+        assert hook.wait(10) == 0 and "background" in json.loads(hook.stdout.read())["systemMessage"]
+    hook.stdout.close(), hook.stderr.close()
+    deadline = time.monotonic() + 10
+    while list(state.glob("*.taken")) or not (state / (cursor.name + ".late")).exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    time.sleep(1)  # the sweep reads the records, then dies in its detector
+    Path(str(detector) + ".real").rename(detector)
+    message = run()["systemMessage"]
+    assert "stopped early" in message and VALUE not in path.read_text()
 
 
 def test_detached_sweep_survives_a_killed_hook(session, tmp_path):

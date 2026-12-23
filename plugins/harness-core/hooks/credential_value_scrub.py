@@ -361,6 +361,29 @@ def notification_texts(line):
             yield text[start:].removesuffix("</system-reminder>").strip()
 
 
+def tail_marker(path):
+    """Mark the bytes after `end` as not rechecked once a sweep rewrites its triggers.
+
+    A sweep finds copies through the notification rows. After those are redacted,
+    a row appended later can only be found by scanning it, so the next sweep feeds
+    the rows after the offset to both detectors (#593). It holds an offset, no value.
+    """
+    digest = hashlib.sha256(os.fsencode(os.fspath(path))).hexdigest()
+    return Path.home() / f".claude/state/credential_scrub/notifications/{digest}.{os.getpid()}.tail"
+
+
+def mark_tail(path, end):
+    marker = tail_marker(path)
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+        with os.fdopen(os.open(marker, flags, 0o600), "w") as file:
+            file.write(str(end))
+    except OSError:
+        return None  # Unusable state must not keep the triggers unredacted.
+    return marker
+
+
 def is_json(row):
     try:
         json.loads(row)
@@ -382,6 +405,7 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     if tail == "redact" and last is not None:
         tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
+    marker = None
     with regular_file(path, write=True) as stream:
         fd = stream.fileno()
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -434,6 +458,7 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                 changed += 1
             if last and stream.tell() >= end and not unfinished and os.fstat(fd).st_size == end:
                 # Every row is scanned. An append after this point is scanned below.
+                marker = marker or mark_tail(path, end)
                 for start, (before, after) in last.items():
                     if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
                         raise OSError("cannot safely update transcript row")
@@ -451,6 +476,8 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
         final = os.lstat(path)
         if not os.path.samestat(snapshot, final) or final.st_size != end:
             raise OSError("transcript changed during scrub")
+    if marker:
+        marker.unlink()  # Every appended row was rechecked.
     return changed
 
 
