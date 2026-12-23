@@ -37,11 +37,25 @@ ALL_TOOL_QUARANTINE_REASONS = frozenset({"fabricated_user_turn"})
 SHELL_PUNCTUATION = "();<>|&"
 WORD_BREAKS = " \t\n" + SHELL_PUNCTUATION
 DOLLAR_EXPANSION = re.compile(r"\$[A-Za-z0-9_{(@*#?$!-]")
+# Keep standalone [ and [[ test commands literal.
+UNQUOTED_EXPANSION = re.compile(r"""[$]['"]|[*?]|\[(?=[^\s\[();<>|&])""")
+HEREDOC_STDIN = re.compile(r" \x00stdin(\d+)\x00 ")
 CONTROL_TOKENS = {";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "(", ")"}
 RESERVED_PREFIXES = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
+RUNNER_VALUE_OPTIONS = {
+    "arch": {"-arch", "-d", "-e"},
+    "caffeinate": {"-t", "-w"},
+    "chronic": set(),
+    "doas": {"-C", "-u"},
+    "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"},
+    "parallel": {"-j", "--jobs", "-a", "--arg-file", "-S", "--sshlogin"},
+    "sandbox-exec": {"-f", "-n", "-p", "-D"},
+    "taskset": set(),
+    "watch": {"-n", "--interval"},
+}
 WRAPPERS = {
     "builtin", "command", "env", "exec", "flock", "nice", "nohup", "setsid", "stdbuf",
-    "sudo", "time", "timeout", "xargs",
+    "sudo", "time", "timeout", "xargs", "find", *RUNNER_VALUE_OPTIONS,
 }
 SHELLS = {"ash", "bash", "csh", "dash", "fish", "ksh", "mksh", "posh", "sh", "tcsh", "yash", "zsh"}
 SCRIPT_READERS = SHELLS | {"source", "."}
@@ -369,7 +383,7 @@ def _shell_command_option(token: str) -> bool:
 
 def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
     index = 0
-    via_xargs = False
+    supplied_args = False
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
     while index < len(tokens):
         while index < len(tokens) and assignment.fullmatch(tokens[index]):
@@ -391,12 +405,12 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
             raise GuardError("ambiguous compound prefix")
         base = os.path.basename(word)
         if base not in WRAPPERS:
-            # xargs can supply the subcommand at runtime, even through another wrapper.
-            if via_xargs:
+            # A runner can supply the subcommand at runtime, even through another wrapper.
+            if supplied_args:
                 if base in {"git", "gh", "formation", "mailbox-send", "discord-bot"}:
-                    raise GuardError("xargs supplies target arguments")
+                    raise GuardError("runner supplies target arguments")
                 if base in SHELLS and any(_shell_command_option(t) for t in tokens[index + 1:]):
-                    raise GuardError("xargs supplies shell arguments")
+                    raise GuardError("runner supplies shell arguments")
             return tokens[index:]
         index += 1
         if base == "env":
@@ -442,8 +456,30 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                     index += 2
                 else:
                     index += 1
+        elif base == "find":
+            while index < len(tokens) and tokens[index] not in {"-exec", "-execdir", "-ok", "-okdir"}:
+                index += 1
+            index += 1
+            supplied_args = True
+        elif base in RUNNER_VALUE_OPTIONS:
+            while index < len(tokens) and tokens[index].startswith("-"):
+                option = tokens[index]
+                index += 1
+                if option == "--":
+                    break
+                if option in RUNNER_VALUE_OPTIONS[base]:
+                    index += 1
+            if base == "taskset":
+                index += 1  # CPU mask or list
+            if base == "parallel":
+                supplied_args = True
+            if base in {"parallel", "watch"} and index < len(tokens) and any(
+                char.isspace() for char in tokens[index]
+            ):
+                # These runners accept a shell command as a single argument.
+                return ["eval", *tokens[index:]]
         elif base == "xargs":
-            via_xargs = True
+            supplied_args = True
             value_options = {
                 "-a", "--arg-file", "-d", "--delimiter", "-E", "-I",
                 "--replace", "-L", "--max-lines", "-n", "--max-args", "-P",
@@ -635,18 +671,27 @@ def _check_dynamic_words(args: list[str]) -> None:
 
 def _heredoc_commands(command: str) -> Iterator[tuple[str, bool]]:
     try:
-        from guard_heredocs import data_only, without_heredoc_data
+        from guard_heredocs import command_substitutions, data_only, without_heredoc_data
 
-        shell, data, programs = without_heredoc_data(command, mark_programs=True)
+        marked, data, programs = without_heredoc_data(command, mark_programs=True)
         if not data:
             return
         # The helper appends marked stdin bodies after sender-side substitutions.
         # The sender expands $(date) even when cat just copies the resulting text.
-        shell, bodies = re.subn(r" \x00stdin\d+\x00 ", " ", shell)
+        shell, bodies = HEREDOC_STDIN.subn(" ", marked)
         yield shell, True
-        inert = bodies if bodies and data_only(shell) else 0
+        inert = set()
+        if bodies and data_only(shell):
+            inert.update(range(len(programs) - bodies, len(programs)))
+        elif bodies:
+            # In x=$(cat ...) only the inner shell receives the marked stdin.
+            # Do not exempt other inputs in the same command.
+            for receiver in command_substitutions(marked):
+                ids = HEREDOC_STDIN.findall(receiver)
+                if ids and data_only(HEREDOC_STDIN.sub(" ", receiver)):
+                    inert.update(map(int, ids))
         for index, program in enumerate(programs):
-            yield program, index < len(programs) - inert
+            yield program, index not in inert
     except (ImportError, ValueError) as exc:
         raise GuardError("ambiguous here-document") from exc
 
@@ -721,9 +766,9 @@ def _nested_commands(command: str, *, mark_dynamic: bool, strip_comments: bool =
             word_start = index + 1
             if char in ";&|":
                 producer_start = index + 1
-        if mark_dynamic and not single and char in "$`" and (
+        if mark_dynamic and not single and char in "$`*?[" and (
             char == "`" or DOLLAR_EXPANSION.match(command, index)
-            or (not double and command.startswith(("$'", '$"'), index))
+            or (not double and UNQUOTED_EXPANSION.match(command, index))
         ):
             # shlex removes quotes. Mark expansions before splitting, including
             # inside double quotes. NUL cannot occur in the original command.

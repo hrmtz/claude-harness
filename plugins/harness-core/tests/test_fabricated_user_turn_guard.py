@@ -569,6 +569,50 @@ def test_dynamic_command_words_in_quarantine(monkeypatch, tmp_path):
             assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
 
 
+def test_runner_commands_globs_and_nested_heredocs(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    runners = [
+        r"find . -exec git push \;", r"find . -execdir git push \;", r"find . -ok git push \;",
+        r"find . -okdir git push \;",
+        "caffeinate -i git push", "arch -arm64 git push", "parallel git push ::: fixture",
+        "watch -n 5 git push", "doas -u fixture git push", "ionice -c 2 -n 4 git push",
+        "taskset -c 0 git push", "chronic git push", "sandbox-exec -f fixture.sb git push",
+        "env arch -arch arm64 git push", "caffeinate -t 30 gh api x", "taskset 3 git push",
+        "watch 'git push'", "parallel -j 2 'git push' ::: fixture",
+    ]
+    patterns = ["/usr/bin/g?t push", "/usr/bin/gi[t] push", "./gi* push", "env ./g?t push"]
+    executable = [
+        "x=$(sh <<'E'\n$cmd\nE\n)", "x=$(cat <<E\n$(git push)\nE\n)",
+        "x=$(cat <<'E'\n$HOME\nE\n)\ngit push",
+        "x=$(cat <<'E'\n$HOME\nE\n)\ny=$(sh <<'F'\n$cmd\nF\n)",
+    ]
+    ordinary = [
+        "find . -name '*.py'", "find . -type f -print", "echo find -exec git push",
+        "find . -exec wc -l {} +", "parallel -j 2 wc -l ::: README", "watch 'git status'",
+        "arch -arm64 git status", "caffeinate -i git status", "chronic git status",
+        "doas -u fixture git status", "taskset -c 0 git status", "ionice -c 2 git status",
+        "sandbox-exec -f fixture.sb git status", "watch -n 5 git status",
+        "git status -- *.py", "echo ./g?t", "'./g?t' status", '"./gi[t]" status', r"./gi\* status",
+        "if [ -f README ]; then git status; fi", "[[ -n $value ]] && echo ok",
+        "x=$(cat <<'E'\n$HOME\nE\n)", 'x="$(cat <<-\'E\'\n\t$HOME\n\tE\n)"',
+    ]
+    for tool in ("Bash", "Monitor"):
+        for command in runners + patterns + executable + ordinary:
+            assert guard.pre_tool_use(payload("PreToolUse", "unarmed", tool, command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for name, commands in (
+            ("runners", runners), ("patterns", patterns),
+            ("executable", executable), ("ordinary", ordinary),
+        ):
+            for i, command in enumerate(commands):
+                result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{name}-{i}", tool, command))
+                decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
+                assert decision == (None if name == "ordinary" else "ask"), command
+            print(f"{tool} {name} {len(commands)}/{len(commands)}")
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.
