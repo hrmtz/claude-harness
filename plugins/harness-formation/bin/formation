@@ -89,9 +89,10 @@ registry_init() {
   touch "$REGISTRY"
 }
 
-# Remote registration validates the stores before initializing the registry.
+# Remote registration validates the stores first. A backfill preview must not touch them.
 if [[ "${BASH_SOURCE[0]}" != "$0" ||
       ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account && "${1:-}" != reparent &&
+        "${1:-}" != registry-backfill &&
         ( "${1:-}" != msg || -z "${FORMATION_REMOTE_DIR:-}" ) ) ]]; then
   registry_init
 fi
@@ -715,6 +716,9 @@ Parent (lead) commands:
   formation status                        List workers and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
+  formation registry-backfill [--socket PATH]... [--apply]
+                                          Preview missing tmux bindings. Include every custom
+                                          socket. --apply backs up both registries first.
   formation registry-prune --stale [--apply]
                                           Remove only stale rows (dry run without --apply; a
                                           backup is written first). Never closes a pane.
@@ -3058,6 +3062,10 @@ cmd_registry_check() {
   awk -F'|' '{ printf "%-18s %-24s %-6s lock=%s\n", $1, ($2 == "" ? "-" : $2), ($3 == "" ? "-" : $3), ($4 == "" ? "-" : $4) }' <<<"$out"
 }
 
+cmd_registry_backfill() {
+  python3 -IB "$LIB_DIR/registry_backfill.py" "$FORMATION_DIR" "$@"
+}
+
 # Remove ONLY rows classified stale. Never touches a pane (formation reap
 # would close the pane a row names, which for a reused pane id is someone
 # else's pane) and never removes a row whose pane carries the row's id.
@@ -3879,6 +3887,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     msg)    cmd_msg    "$@" ;;
     status) cmd_status "$@" ;;
     registry-check) cmd_registry_check "$@" ;;
+    registry-backfill) cmd_registry_backfill "$@" ;;
     registry-prune) cmd_registry_prune "$@" ;;
     repair-parent) cmd_repair_parent "$@" ;;
     reparent) cmd_reparent "$@" ;;

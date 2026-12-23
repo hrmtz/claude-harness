@@ -179,10 +179,38 @@ to queue mail offline.
 
 A relay uses its worker's registration. An outside `--operator reparent`
 requires one live server across the affected registrations. Legacy rows
-without socket metadata need an explicit tmux context. After rollout,
-re-register older remote workers from the parent pane with fresh IDs.
-Until then, an SSH report or ASK can return exit 4 because the parent server
-cannot be verified. The row is already in the mailbox. Do not resend it.
+without socket metadata need an explicit tmux context. If an SSH report
+or ASK returns exit 4 because the parent server cannot be verified, the
+row is already in the mailbox. Pull with `formation inbox`. Do not resend it.
+
+**One-time upgrade for existing registrations (#677).** Before switching the
+installed CLI, run `./plugins/harness-formation/bin/formation registry-backfill`
+from the root of a separate checkout of the new version on host 1. Use the
+same account and `FORMATION_HOME` as the running service. This previews the
+changes and lists skipped IDs. Review `unmatched` separately from `inactive`
+remote IDs, then repeat the same command with `--apply`. Worker IDs stay intact.
+Host 2's remote helper keeps its own spawn state and needs no registry update.
+Repeat the upgrade on each host that manages its own Formation registry.
+
+The search covers the caller's socket, registered sockets and the user's
+tmux directory under `TMUX_TMPDIR` (default `/tmp`), including named servers.
+**Pass `--socket /absolute/path` for every other custom socket on both runs.**
+An omitted server cannot be checked for duplicate locks. A leftover socket
+file is skipped when the OS refuses the connection. A stale caller PID or
+a listener that cannot be verified stops the run before any registry changes.
+Each local worker ID must appear in exactly one live pane's own
+`@formation_identity_locked` option, at the registered pane number.
+For each remote ID, the check uses the local `parent_pane` and `parent_id`
+of the latest row if it is active.
+Ambiguous, stale, partial and inactive registrations stay unchanged.
+
+Preview releases `registry.lock` after reading the registries. `--apply` holds
+the lock throughout. When it finds matches, it backs up both registries under
+`~/sanada_backup_persistent/`, prints `backup=`, rechecks the panes and fills
+only missing socket/PID pairs. An `.absent` marker records a missing file.
+After an interruption, preview again. A crash between file replacements can
+leave only one registry updated. To roll back, pause writers, check for newer
+registrations and restore both originals from the backup under the same lock.
 
 Use `formation register` inside a tmux pane that Formation did not spawn, or
 inside a surviving pane after an approved registry reset, when managed-worker
