@@ -36,7 +36,7 @@ git -C "$repo" archive "$BASE" plugins | tar -x -C "$D/old"
 git -C "$repo" ls-files -z plugins | (cd "$repo" && xargs -0 tar -c) | tar -x -C "$D/new"
 git -C "$repo" archive "$S7A_REV" prototypes/hook_runner/harness | tar -x -C "$D"
 git -C "$hippo" show "$HIPPO_REV:scripts/test_scrub_fixtures.py" > "$D/hippo/scripts/test_scrub_fixtures.py"
-cp "$here"/equiv.py "$here"/forms.sh "$here"/in_ctr.sh "$here"/count.sh "$here"/timeit.sh "$D/"
+cp "$here"/equiv.py "$here"/forms.sh "$here"/in_ctr.sh "$here"/mac.sh "$here"/judge.py "$here"/count.sh "$here"/timeit.sh "$D/"
 g=plugins/harness-core/hooks/bash_command_guard.sh
 case $MODE in
     "") ;;

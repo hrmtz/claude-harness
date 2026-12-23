@@ -1587,8 +1587,8 @@ if guard_match "$DEOBF" '\.env\.(example|sample|template|dist|test|local-example
         TEMPLATE_ALLOW=1
     fi
 fi
-CATALOG_PATTERNS=("${PATTERNS_REASONS[@]%%:::*}")  # one grep over all (argv: <() is a syntax error in POSIX mode) gates the walk
-{ echo "$SCRUBBED"; echo; echo "$DEOBF"; } | grep -qE "${CATALOG_PATTERNS[@]/#/-e}"; CATALOG_RC=$?; [ "$CATALOG_RC" -le 1 ] || guard_scan_failed "pattern match"; [ "$CATALOG_RC" -eq 0 ] && for entry in "${PATTERNS_REASONS[@]}"; do
+CATALOG_PATTERNS=("${PATTERNS_REASONS[@]%%:::*}"); { echo "$SCRUBBED"; echo; echo "$DEOBF"; } 2>/dev/null | grep -qE "${CATALOG_PATTERNS[@]/#/--regexp=}"; CATALOG_RC=("${PIPESTATUS[@]}")  # one grep over all patterns gates the walk (argv: <() is a syntax error in POSIX mode)
+case "${CATALOG_RC[1]}:${CATALOG_RC[0]}" in 1:0) CATALOG_RC=1 ;; 0:*|1:*) CATALOG_RC=0 ;; *) guard_scan_failed "pattern match" ;; esac; [ "$CATALOG_RC" -eq 0 ] && for entry in "${PATTERNS_REASONS[@]}"; do  # skip only on a miss of fully sent input; a match may cut the writer (SIGPIPE)
     pattern="${entry%%:::*}"
     rest="${entry#*:::}"
     reason="${rest%%:::*}"

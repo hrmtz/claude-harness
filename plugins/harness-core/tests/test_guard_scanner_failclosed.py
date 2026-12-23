@@ -329,22 +329,39 @@ exec "{shutil.which("grep")}" "$@"''')
         self.assert_refused(command, "credential value scan")
 
     def test_catalog_pass_grep_fault(self):
-        # The one grep -qE -e... over the whole catalog errors or hangs while every
-        # other grep works: an error refuses, a hang hits the overall deadline.
+        # The one grep -qE --regexp=... over the whole catalog errors or hangs while
+        # every other grep works: an error refuses, a hang hits the overall deadline
+        # (the watchdog reports it either way round, depending on which side ends first).
         real_grep = shutil.which("grep")
-        for body, message in (("exit 2", "pattern match failed; refusing tool execution"),
-                              ("exec sleep 30", "run timed out")):
+        for body, messages in (("exit 2", ("pattern match failed; refusing tool execution",)),
+                               ("exec sleep 30", ("run timed out", "run failed (status 137)"))):
             with self.subTest(body=body):
                 write_exe(self.shim / "grep", f'''case "$1 $2" in
-"-qE -e"*) {body} ;;
+"-qE --regexp="*) {body} ;;
 esac
 exec "{real_grep}" "$@"''')
                 start = time.monotonic()
                 r = self.run_guard("ls")
                 self.assertEqual(r.returncode, 2, (r.stdout[-200:], r.stderr[-200:]))
-                self.assertIn(message, r.stderr)
+                self.assertTrue(any(m in r.stderr for m in messages), r.stderr[-300:])
                 self.assertLess(time.monotonic() - start, 4.8)
                 self.assert_no_strays()
+
+    def test_catalog_pass_match_under_inherited_pipefail(self):
+        # With SHELLOPTS=pipefail inherited, grep -q matching on the first form ends
+        # before the long second form is written: the writer dies of SIGPIPE (141).
+        # That is a match, not a failed scan; today's guard allows this metadata read.
+        command = "ls -la .env " + "x" * 98304
+        old = os.environ.get("SHELLOPTS")
+        os.environ["SHELLOPTS"] = "pipefail"
+        try:
+            for _ in range(3):
+                self.assert_allowed(command)
+        finally:
+            if old is None:
+                del os.environ["SHELLOPTS"]
+            else:
+                os.environ["SHELLOPTS"] = old
 
     def test_ordinary_commands_still_allowed(self):
         for command in ("ls -la", "git status", "echo hello", "python3 -V",

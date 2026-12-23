@@ -10,7 +10,7 @@ grep --version | head -1 >&2
 bash --version | head -1 >&2
 rc=0
 python3 /x/equiv.py --cases /work/cases.jsonl --old /x/old --new /x/new --work /work --forms /x/forms.sh \
-    --out /work/result.json --expect-cases 2367 ${IDS:+--ids /x/$IDS} >&2 || rc=$?
+    --out /work/result.json --expect-cases 2367 --record ${IDS:+--ids /x/$IDS} >&2 || rc=$?
 echo "__RESULT__"
 [ -f /work/result.json ] && cat /work/result.json
 exit $rc

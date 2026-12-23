@@ -2,15 +2,18 @@
 """Run two plugin trees' bash_command_guard.sh on every stage 7a gate case and
 compare exit code, stdout and stderr byte for byte (raw; nothing normalised).
 
-Both sides run from the same path: WORK/guard is a symlink switched to the old
-or new tree before each call, so bash's own diagnostics (script path, line)
-are comparable. Each case with a command and no stand-in tools runs once more
-as a "DEOBF twin": the command replaced by the guard's own de-obfuscated form,
-so catalog hits that only DEOBF had now sit in SCRUBBED as well.
+Both sides run from the same path: a symlink, switched to the old or new tree
+before each call, inside a new directory this run makes under --work (nothing
+outside it is written except --out, which must not exist yet), so bash's own
+diagnostics (script path, line) are comparable. Each case with a command and
+no stand-in tools runs once more as a "DEOBF twin": the command replaced by the
+guard's own de-obfuscated form, so catalog hits that only DEOBF had now sit in
+SCRUBBED as well.
 
 Fails (exit 1) on any difference, a case count other than --expect-cases, a
-duplicate id, or a failing forms.sh step. Every differing call is written to
---out with both sides' full outputs.
+duplicate id, an empty selection, or a failing forms.sh step. Every differing
+call is written to --out with both sides' full outputs (every call with
+--record). Whether a difference is timing-bound is judged by judge.py.
 
 usage: equiv.py --cases cases.jsonl --old OLD_TREE --new NEW_TREE --work W --forms forms.sh
                 --out result.json [--expect-cases 2367] [--ids FILE]
@@ -21,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 GUARD = "plugins/harness-core/hooks/bash_command_guard.sh"
 
@@ -46,14 +50,17 @@ def main():
     ap.add_argument("--ids", help="file of case ids to run (others skipped)")
     ap.add_argument("--record", action="store_true", help="keep both sides' outputs of every call, not only differences")
     args = ap.parse_args()
-    work = args.work
-    home = f"{work}/home"
-    os.makedirs(home, exist_ok=True)
-    os.makedirs(f"{work}/tmp", exist_ok=True)
+    # Everything this run writes goes into a new directory of its own under --work.
+    own = tempfile.mkdtemp(prefix="equiv.", dir=args.work)
+    print(own, flush=True)
+    home = f"{own}/home"
+    os.mkdir(home)
+    os.mkdir(f"{own}/tmp")
+    os.mkdir(f"{own}/stubs")
     base_env = {"PATH": os.environ.get("EQ_PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
                 "HOME": home, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     trees = {"old": os.path.abspath(args.old), "new": os.path.abspath(args.new)}
-    link = f"{work}/guard"
+    link = f"{own}/guard"
     guard = f"{link}/{GUARD}"
     cases = [json.loads(l) for l in open(args.cases)]
     ids = [c["id"] for c in cases]
@@ -64,6 +71,8 @@ def main():
     if args.ids:
         want = set(open(args.ids).read().split())
         cases = [c for c in cases if c["id"] in want]
+        if not want:
+            sys.exit("empty --ids selection")
         if {c["id"] for c in cases} != want:
             sys.exit("ids not in cases: " + " ".join(sorted(want - {c["id"] for c in cases})))
     stats = collections.Counter()
@@ -73,15 +82,13 @@ def main():
     forms = collections.Counter()
 
     def point(side):
-        tmp = f"{link}.tmp"
-        if os.path.lexists(tmp):
-            os.unlink(tmp)
+        tmp = f"{link}.tmp"  # only ever made here, inside our own directory
         os.symlink(trees[side], tmp)
         os.replace(tmp, link)
 
     def run(side, case, data, env):
         point(side)
-        cwd = case["cwd"] if os.path.isdir(case["cwd"]) else work
+        cwd = case["cwd"] if os.path.isdir(case["cwd"]) else own
         p = subprocess.run(["bash", guard], input=data, capture_output=True,
                            env=dict(base_env, **case["env"], **env), cwd=cwd, timeout=300)
         return p.returncode, p.stdout, p.stderr
@@ -103,8 +110,8 @@ def main():
             data = case["payload"].replace('"pad": ""', '"pad": "' + "x" * max(pad, 0) + '"').encode()
         env = {}
         if case.get("stubs"):
-            d = f"{work}/stubs/{case['id']}"
-            os.makedirs(d, exist_ok=True)
+            d = f"{own}/stubs/{case['id']}"
+            os.mkdir(d)
             for name, body in case["stubs"].items():
                 with open(os.path.join(d, name), "w") as f:
                     f.write("#!/bin/sh\n" + body + "\n")
@@ -130,16 +137,14 @@ def main():
         except UnicodeEncodeError:  # lone surrogate: no byte form to hand to forms.sh
             stats["twin_skip_unencodable"] += 1
             continue
-        cf, of = f"{work}/tmp/cmd.{n}", f"{work}/tmp/deobf.{n}"
-        for p in (cf, of):
-            if os.path.lexists(p):
-                os.unlink(p)
-        with open(cf, "wb") as f:
+        cf, of = f"{own}/tmp/cmd.{n}", f"{own}/tmp/deobf.{n}"
+        with open(cf, "xb") as f:
             f.write(raw)
         r = subprocess.run(["bash", args.forms, f"{trees['new']}/{GUARD}", cf, of],
                            capture_output=True, env=dict(base_env), timeout=120)
         out = r.stdout.decode()
-        if r.returncode != 0 or not out.startswith("FORMS_OK ") or not os.path.exists(of):
+        if r.returncode != 0 or out not in ("FORMS_OK S\n", "FORMS_OK D\n", "FORMS_OK SD\n", "FORMS_OK -\n") \
+                or not os.path.exists(of):
             sys.exit(f"forms.sh failed on {case['id']}: rc={r.returncode} {r.stderr[-300:]!r}")
         forms[out.split()[1]] += 1
         with open(of, "rb") as f:
@@ -151,6 +156,8 @@ def main():
         stats["twins"] += 1
         compare(case["id"] + "+deobf", case, json.dumps(obj).encode(), env, n + 1)
 
+    if not cases:
+        sys.exit("no cases selected")
     stats["cases"] = len(cases)
     stats["calls"] = len(compared)
     stats["differ"] = len(diffs)
@@ -159,7 +166,7 @@ def main():
     result = {"stats": dict(stats), "catalog_forms": dict(forms), "diffs": diffs}
     if args.record:
         result["same"] = same
-    with open(args.out, "w") as f:
+    with open(args.out, "x") as f:  # never replaces an existing file
         json.dump(result, f, ensure_ascii=False, indent=1)
     print(json.dumps({"stats": dict(stats), "catalog_forms": dict(forms),
                       "differ_ids": [d["id"] for d in diffs]}))

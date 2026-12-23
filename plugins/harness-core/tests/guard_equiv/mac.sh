@@ -12,4 +12,4 @@ sed "s#/work#$W#g" "$D/prototypes/hook_runner/harness/gen_inputs.py" > "$W/gen/g
 grep --version | head -1
 /bin/bash --version | head -1
 EQ_PATH=/usr/bin:/bin:/usr/sbin:/sbin python3 "$D/equiv.py" --cases "$W/cases.jsonl" --old "$D/old" --new "$D/new" \
-    --work "$W" --forms "$D/forms.sh" --out "$W/result.json" --expect-cases 2367 ${2:+--ids "$2"}
+    --work "$W" --forms "$D/forms.sh" --out "$W/result.json" --expect-cases 2367 --record ${2:+--ids "$2"}
