@@ -655,9 +655,11 @@ def load_registry(session_id: str | None = None, *, detached: bool = False):
         return None
     if first_registry_warning(session_id or session_id_from_raw(raw_hook_input()), state):
         append_log(STATE_DIR / "incidents.log", f"source=hash_registry detail={state} scan=skipped")
+        init = "python3 credential_scrub_build.py --init-salt then " if salt is None else ""
         emit_generic_context(
             f"⚠️  credential_scrub: registry check FAILED ({state}). The hash scan did not run. "
-            "A credential may remain in the transcript. Run credential_scrub_build_all.sh (see #563)."
+            "A credential may remain in the transcript. "
+            f"Ask the registry owner to run {init}credential_scrub_build_all.sh (see #563)."
         )
     return None
 

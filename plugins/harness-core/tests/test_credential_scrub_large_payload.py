@@ -88,6 +88,7 @@ class LargePayloadScrubTest(unittest.TestCase):
                 context = json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
                 for part in (reason, "hash scan did not run", "credential_scrub_build_all.sh", "#563"):
                     self.assertIn(part, context)
+                self.assertEqual("--init-salt" in context, reason == "no salt")
             log = self.log.read_text()
             self.assertEqual(log.count("hash scan did not run"), i)
             self.assertIn(reason, log)
