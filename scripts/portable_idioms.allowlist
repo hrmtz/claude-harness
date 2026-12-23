@@ -52,7 +52,6 @@ plugins/harness-magi-codex/uninstall-codex-skills.sh
 plugins/harness-rails/hooks/phase_review_gate.sh
 plugins/harness-rails/hooks/pipeline_preflight_gate.sh
 plugins/harness-rails/hooks/vastai_create_followup_check.sh
-scripts/backup_jsonl_to_r2.sh
 scripts/check_symlink_safe_entrypoints.sh
 scripts/install_hook_wiring_drift_cron.sh
 scripts/install_sanada_backup_retention_cron.sh
