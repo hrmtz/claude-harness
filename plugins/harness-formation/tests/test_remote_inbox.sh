@@ -23,7 +23,8 @@ local_registry="$FORMATION_HOME/formation/registry.jsonl"
 mkdir "$b/login"
 cat >"$b/login/claude" <<'SH'
 #!/bin/bash
-while IFS= read -r slot <"$HOME/probe"; do
+# Keep a writer open between slots so a transient EOF cannot orphan a client.
+while IFS= read -r slot; do
   if [[ "$slot" == exit ]]; then exit 0; fi
   (
     export SLOT="$slot"
@@ -34,7 +35,7 @@ while IFS= read -r slot <"$HOME/probe"; do
     "$FORMATION_REMOTE_CLIENT" "${args[@]}"
     echo "$?" >"$HOME/$slot.rc"
   ) >"$HOME/$slot.out" 2>"$HOME/$slot.err" &
-done
+done <>"$HOME/probe"
 SH
 cat >"$b/login/ssh" <<'SH'
 #!/bin/bash
