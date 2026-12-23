@@ -49,6 +49,8 @@ def main():
     ap.add_argument("--expect-cases", type=int, default=0)
     ap.add_argument("--ids", help="file of case ids to run (others skipped)")
     ap.add_argument("--record", action="store_true", help="keep both sides' outputs of every call, not only differences")
+    ap.add_argument("--plan-only", action="store_true",
+                    help="run no guard; write the call ids (cases and DEOBF twins) a run would make to --out")
     args = ap.parse_args()
     # Everything this run writes goes into a new directory of its own under --work.
     own = tempfile.mkdtemp(prefix="equiv.", dir=args.work)
@@ -79,6 +81,7 @@ def main():
     diffs = []
     same = []  # --record: identical calls, with their outputs
     compared = []
+    planned = []
     forms = collections.Counter()
 
     def point(side):
@@ -94,6 +97,9 @@ def main():
         return p.returncode, p.stdout, p.stderr
 
     def compare(cid, case, data, env, n):
+        planned.append(cid)
+        if args.plan_only:
+            return
         order = ["old", "new"] if n % 2 == 0 else ["new", "old"]
         res = {s: run(s, case, data, env) for s in order}
         o, w = res["old"], res["new"]
@@ -161,8 +167,15 @@ def main():
     stats["cases"] = len(cases)
     stats["calls"] = len(compared)
     stats["differ"] = len(diffs)
-    if len(compared) != len(cases) + stats["twins"] or len(set(compared)) != len(compared):
+    if len(planned) != len(cases) + stats["twins"] or len(set(planned)) != len(planned):
         sys.exit("call count does not add up")
+    if args.plan_only:
+        with open(args.out, "x") as f:
+            f.write("".join(i + "\n" for i in planned))
+        print(json.dumps({"stats": dict(stats), "planned": len(planned)}))
+        return 0
+    if compared != planned:
+        sys.exit("compared calls differ from the plan")
     result = {"stats": dict(stats), "catalog_forms": dict(forms), "diffs": diffs}
     if args.record:
         result["same"] = same

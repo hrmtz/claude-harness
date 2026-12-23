@@ -9,6 +9,7 @@
 # hippocampus-mcp#297 fixture pinned to HIPPO_REV ($HIPPO_REPO, default
 # ~/projects/hippocampus-mcp).
 # MODE broken: new/ never walks the catalog (a known-wrong guard; must differ).
+# MODE control: new/ is BASE as well (today's guard against itself).
 # MODE lift:   old/ and new/ get the same edit raising the 3 s watchdog and the
 #              step deadlines to 120 s, to read each case's verdict without timing.
 #
@@ -36,10 +37,14 @@ git -C "$repo" archive "$BASE" plugins | tar -x -C "$D/old"
 git -C "$repo" ls-files -z plugins | (cd "$repo" && xargs -0 tar -c) | tar -x -C "$D/new"
 git -C "$repo" archive "$S7A_REV" prototypes/hook_runner/harness | tar -x -C "$D"
 git -C "$hippo" show "$HIPPO_REV:scripts/test_scrub_fixtures.py" > "$D/hippo/scripts/test_scrub_fixtures.py"
-cp "$here"/equiv.py "$here"/forms.sh "$here"/in_ctr.sh "$here"/mac.sh "$here"/judge.py "$here"/count.sh "$here"/timeit.sh "$D/"
+cp "$here"/equiv.py "$here"/forms.sh "$here"/in_ctr.sh "$here"/mac.sh "$here"/judge.py "$here"/judge_selftest.py "$here"/count.sh "$here"/timeit.sh "$D/"
 g=plugins/harness-core/hooks/bash_command_guard.sh
 case $MODE in
     "") ;;
+    control)  # new/ is BASE too: today's guard against itself
+        rm -r "$D/new"
+        mkdir "$D/new"
+        git -C "$repo" archive "$BASE" plugins | tar -x -C "$D/new" ;;
     broken)
         perl -0pi -e 's/\[ "\$CATALOG_RC" -eq 0 \] && for/[ "\$CATALOG_RC" -eq 7 ] && for/' "$D/new/$g"
         grep -q 'CATALOG_RC" -eq 7' "$D/new/$g" ;;

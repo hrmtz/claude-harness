@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Known answers for judge.py: passing records pass; each broken rule fails.
 Run: python3 judge_selftest.py (exit 0 when every expectation holds)."""
+import copy
 import json
 import os
 import subprocess
@@ -8,65 +9,91 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CLAUDE_DENY = [0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                     "permissionDecisionReason": "- rule"}}) + "\n", ""]
+AGY_DENY = [0, '{"decision":"deny","reason":"- rule"}\n', ""]
+AGY_SCANFAIL = [0, '{"decision":"deny","reason":"bash command guard symlink target scan failed; refusing tool execution"}\n', ""]
 ALLOW = [0, "", ""]
-DENY = [0, '{"decision":"deny","reason":"- rule"}\n', ""]
 TIMEOUT = [2, "", "bash command guard run timed out or its watchdog could not start; refusing tool execution\n"]
-SCANFAIL_AGY = [0, '{"decision":"deny","reason":"bash command guard symlink target scan failed; refusing tool execution"}\n', ""]
+KILLED137 = [2, "", "bash command guard run failed (status 137); refusing tool execution\n"]
+AGY_PAYLOAD = json.dumps({"conversationId": "x", "hookEventName": "PreToolUse", "toolCall": {"args": {"CommandLine": "ls"}}})
+CLAUDE_PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+CASES = [  # id, cli, payload, env
+    ("c", "claude", CLAUDE_PAYLOAD, {}),
+    ("g", "agy", AGY_PAYLOAD, {}),
+    ("e", "agy-env", AGY_PAYLOAD, {"ANTIGRAVITY_CONVERSATION_ID": "x"}),
+    ("r", "raw", AGY_PAYLOAD, {}),            # agy-shaped payload, cli says raw
+]
+LIFT = {"c": ALLOW, "g": AGY_DENY, "e": AGY_DENY, "r": ALLOW}
+BASE = {"c": (ALLOW, ALLOW), "g": (AGY_DENY, AGY_DENY), "e": (AGY_DENY, AGY_DENY), "r": (ALLOW, ALLOW)}
 
 
-def rec(pairs, record=True):
-    rows = [{"id": i, "old": o, "new": n} for i, o, n in pairs]
-    r = {"stats": {"calls": len(rows)}, "diffs": [x for x in rows if x["old"] != x["new"]]}
+def rec(pairs, record=True, calls=None):
+    rows = [{"id": i, "old": o, "new": n} for i, (o, n) in pairs.items()]
+    r = {"stats": {"calls": len(rows) if calls is None else calls},
+         "diffs": [x for x in rows if x["old"] != x["new"]]}
     if record:
         r["same"] = [x for x in rows if x["old"] == x["new"]]
     return r
 
 
-def judge(d, normal, lift, cases):
-    paths = []
-    for name, obj in [("cases", None)] + [(f"n{i}", x) for i, x in enumerate(normal)] + [(f"l{i}", x) for i, x in enumerate(lift)]:
-        p = os.path.join(d, name + ".json")
-        with open(p, "w") as f:
-            if obj is None:
-                f.write("".join(json.dumps({"id": i, "cli": c}) + "\n" for i, c in cases))
-            else:
-                json.dump(obj, f)
-        paths.append(p)
-    n = len(normal)
-    args = [sys.executable, os.path.join(HERE, "judge.py"), paths[0], "--normal", *paths[1:1 + n], "--lift", *paths[1 + n:]]
+def with_(**changes):
+    p = copy.deepcopy(BASE)
+    p.update(changes)
+    return p
+
+
+def judge(d, normal, plan=None, strict=False):
+    files = {}
+
+    def put(name, text):
+        path = os.path.join(d, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+    files["cases"] = put("cases.jsonl", "".join(json.dumps({"id": i, "cli": c, "payload": p, "env": e}) + "\n"
+                                               for i, c, p, e in CASES))
+    files["plan"] = put("plan", "\n".join(plan or [c[0] for c in CASES]) + "\n")
+    files["lplan"] = put("lplan", "\n".join(LIFT) + "\n")
+    files["lift"] = put("lift.json", json.dumps(rec({k: (v, v) for k, v in LIFT.items()})))
+    normals = [put(f"n{i}.json", json.dumps(x)) for i, x in enumerate(normal)]
+    args = [sys.executable, os.path.join(HERE, "judge.py"), files["cases"], "--plan", files["plan"],
+            "--normal", *normals, "--lift-plan", files["lplan"], "--lift", files["lift"]] + (["--strict-pass"] if strict else [])
     return subprocess.run(args, capture_output=True, text=True).returncode
 
 
 def main():
-    cases = [("a", "claude"), ("b", "claude"), ("g", "agy")]
-    lift = rec([("a", ALLOW, ALLOW), ("b", ALLOW, ALLOW), ("g", DENY, DENY)])
-    expect = [
-        ("all identical", [rec([("a", ALLOW, ALLOW), ("b", DENY, DENY), ("g", DENY, DENY)])], 0),
-        ("old timed out, new finished as lifted", [rec([("a", TIMEOUT, ALLOW), ("b", ALLOW, ALLOW), ("g", DENY, DENY)])], 0),
-        ("both failed, both block", [rec([("a", TIMEOUT, TIMEOUT), ("b", ALLOW, ALLOW), ("g", SCANFAIL_AGY, [2, "", TIMEOUT[2]])])], 0),
-        ("both finished, differ", [rec([("a", ALLOW, DENY), ("b", ALLOW, ALLOW), ("g", DENY, DENY)])], 1),
-        ("finished side differs from lifted", [rec([("a", ALLOW, ALLOW), ("b", TIMEOUT, DENY), ("g", DENY, DENY)])], 1),
-        ("mixed without lifted run", [rec([("a", ALLOW, ALLOW), ("b", ALLOW, ALLOW), ("g", DENY, DENY), ("z", TIMEOUT, ALLOW)])], 1),
-        ("record missing (--record not used)", [rec([("a", ALLOW, ALLOW)], record=False)], 1),
-        ("runs with different id sets", [rec([("a", ALLOW, ALLOW)]), rec([("b", ALLOW, ALLOW)])], 1),
+    expect = [  # name, normal runs, expected (0 pass, 1 fail), kwargs
+        ("identical", [rec(BASE)], 0, {}),
+        ("old timed out, new finished as lifted (tolerated)", [rec(with_(c=(TIMEOUT, ALLOW)))], 0, {}),
+        ("agy exit 2 on both sides, diagnostics differ (#495 listed)", [rec(with_(g=(TIMEOUT, KILLED137)))], 0, {}),
+        ("same, with --strict-pass", [rec(with_(g=(TIMEOUT, KILLED137)))], 1, {"strict": True}),
+        ("both failed, both block", [rec(with_(c=(TIMEOUT, KILLED137)))], 0, {}),
+        ("old scan-failure deny JSON, new agy exit 2", [rec(with_(g=(AGY_SCANFAIL, TIMEOUT)))], 1, {}),
+        ("agy-env: deny JSON lost to exit 2", [rec(with_(e=(AGY_DENY, TIMEOUT)))], 1, {}),
+        ("raw cli with agy payload: deny lost to exit 2", [rec(with_(r=(AGY_DENY, TIMEOUT)))], 1, {}),
+        ("both finished, differ", [rec(with_(c=(ALLOW, CLAUDE_DENY)))], 1, {}),
+        ("finished side differs from lifted", [rec(with_(c=(TIMEOUT, CLAUDE_DENY)))], 1, {}),
+        ("agy deny JSON in claude protocol (wrong protocol)", [rec(with_(g=([0, CLAUDE_DENY[1], ""], [0, CLAUDE_DENY[1], ""])))], 1, {}),
+        ("stdout holds \"deny\" but no decision field", [rec(with_(g=([0, '{"x":"deny"}\n', ""],) * 2))], 1, {}),
+        ("same odd exit 127 on both sides", [rec(with_(c=([127, "", ""], [127, "", ""])))], 1, {}),
+        ("agy killed by a signal (-9)", [rec(with_(g=([-9, "", ""], [-9, "", ""])))], 1, {}),
+        ("record missing (--record not used)", [rec(BASE, record=False)], 1, {}),
+        ("one record dropped, counts made to agree", [rec({k: v for k, v in BASE.items() if k != "r"})], 1, {}),
+        ("runs with different id sets", [rec(BASE), rec({k: v for k, v in BASE.items() if k != "c"})], 1, {}),
     ]
-    cases.append(("z", "claude"))
     bad = 0
     with tempfile.TemporaryDirectory() as d:
-        for name, normal, want in expect:
-            got = judge(d, normal, [lift], cases)
-            got = 0 if got == 0 else 1
+        for name, normal, want, kw in expect:
+            got = 0 if judge(d, normal, **kw) == 0 else 1
             print(("ok  " if got == want else "BAD ") + name)
             bad += got != want
-        # an empty record set and a duplicate id stop judge.py too
-        empty = {"stats": {"calls": 0}, "diffs": [], "same": []}
-        got = judge(d, [empty], [lift], cases)
-        print(("ok  " if got != 0 else "BAD ") + "empty records")
-        bad += got == 0
-        dup = {"stats": {"calls": 2}, "diffs": [], "same": [{"id": "a", "old": ALLOW, "new": ALLOW}] * 2}
-        got = judge(d, [dup], [lift], cases)
-        print(("ok  " if got != 0 else "BAD ") + "duplicate id")
-        bad += got == 0
+        got = judge(d, [rec(BASE)], plan=["c", "g", "e", "r", "z"])
+        print(("ok  " if got else "BAD ") + "planned call missing from the records")
+        bad += not got
+        got = judge(d, [rec(BASE, calls=99)])
+        print(("ok  " if got else "BAD ") + "stats.calls disagrees")
+        bad += not got
     return 1 if bad else 0
 
 

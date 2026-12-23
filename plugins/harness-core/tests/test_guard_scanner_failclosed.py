@@ -347,6 +347,26 @@ exec "{real_grep}" "$@"''')
                 self.assertLess(time.monotonic() - start, 4.8)
                 self.assert_no_strays()
 
+    def test_hang_under_inherited_shellopts_leaves_nothing(self):
+        # An exported SHELLOPTS carries the watchdog's `set -m` into the guard body;
+        # job control there put a stalled grep in its own process group, out of the
+        # watchdog's kill, and it held the output pipe open until it ended (~6 s).
+        real_grep = shutil.which("grep")
+        write_exe(self.shim / "grep", f'case "$1" in -qE) exec sleep 6 ;; esac\nexec "{real_grep}" "$@"')
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
+        env["PATH"] = f"{self.shim}:{env['PATH']}"
+        env["SHELLOPTS"] = "pipefail"
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+        start = time.monotonic()
+        proc = subprocess.Popen([BASH, str(GUARD)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, env=env, cwd=self.tmp, start_new_session=True)
+        self.last_pgid = proc.pid
+        out, err = proc.communicate(payload, timeout=30)  # returns at EOF of both pipes
+        self.assertEqual(proc.returncode, 2, (out[-200:], err[-200:]))
+        self.assertTrue(any(m in err for m in ("run timed out", "run failed (status 137)")), err[-300:])
+        self.assertLess(time.monotonic() - start, 4.0)
+        self.assert_no_strays()
+
     def test_catalog_pass_match_under_inherited_pipefail(self):
         # With SHELLOPTS=pipefail inherited, grep -q matching on the first form ends
         # before the long second form is written: the writer dies of SIGPIPE (141).

@@ -64,7 +64,7 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     printf '%s\n' "bash command guard run failed (status $_guard_rc); refusing tool execution" >&2
     exit 2
 fi
-
+set +m  # an inherited SHELLOPTS carries the watchdog's set -m here: keep every child in the group it kills
 GUARD_HOOKS="$(dirname "$0")"
 if ! source "$GUARD_HOOKS/lib.sh"; then
     printf '%s\n' "bash command guard helper load failed; refusing tool execution" >&2
