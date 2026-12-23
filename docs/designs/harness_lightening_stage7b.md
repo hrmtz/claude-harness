@@ -2,245 +2,275 @@
 
 Stage 7a (PR #493) built `harness-check`, a Go port of the whole decision of
 `plugins/harness-core/hooks/bash_command_guard.sh`, and a container gate that
-compares it byte for byte with today's guard. The owner approved 7b: make
-harness-check the live Bash guard, first in shadow, then by cutover. This memo
-fixes the shape of the 7b implementation PR and of the live steps.
+compares it byte for byte with today's guard. The owner approved 7b: first
+shadow, then an owner-decided cutover per CLI. This memo fixes the shape of
+the 7b implementation PR and the live steps. Cost figures marked "yoichi"
+were measured in the colima Linux container and on macOS on yoichi; chichibu
+remeasures them at step 7 of section 7.
 
-## 1. Placement
+## 1. Threat model and what each check is for
 
-Move `prototypes/hook_runner/` to **`plugins/harness-core/hook_runner/`**,
-beside the plugin's `bin/`, `hooks/`, `lib/` and `tests/`:
+Everything below runs as the user. The same uid can replace the binary,
+`SHA256SUMS`, the conf, the guard script and `lib.sh`. No check here is a
+boundary against that user or code acting as that user; the guard's own
+header already scopes that out.
 
-```
-plugins/harness-core/hook_runner/
-  go.mod  go.sum  vendor/        module deps vendored (gopkg.in/yaml.v3): no network to build
-  guard/                         the library (Decide), catalog.json with the guard files' sha256
-  cmd/harness-check/             the executable
-  gen_catalog.sh                 regenerates guard/catalog.json from the live guard
-  harness/                       container gate, pins, selftest (as in #493)
-  SHA256SUMS                     expected sha256 of each release build (section 2)
-```
+The checks exist for these failures:
 
-The tiny Go/Rust bench (`bench/`) is not moved. No binary is committed.
+- a stale, partial or wrong-architecture binary;
+- a conf typo;
+- a hung or crashed child;
+- the shadow disturbing the live answer.
 
-The implementation PR rebases on the current `dev` (537b0f3 or later). The
-gate's shell baseline is always the dev head the PR is rebased on:
-`run_gates.sh` already records the merge base in `baseline.txt` and stops if
-`plugins/` differs from it. Since 0e10124, #499 (#462, agy `grep_search`
-Includes in the read guard's enumeration) and #501 merged. #499 changes
-`grep_files.py`, which the read guard runs on the Grep path; the bash guard
-reaches the read guard only through `credential_file_read_guard.sh
---classify-path`, which #499 did not change. The 7b PR still:
+The binary's own hash of itself can only detect corruption or staleness,
+because a replaced binary could simply skip that check. The trusted side is
+the shell parent (section 3).
 
-- adds `grep_files.py` to the drift hash list (`gen_catalog.sh` "sources"), so
-  any later change to it fails `go test` and the gate until it is reviewed;
-- ports #499's behaviour wherever harness-check's read-guard code path
-  reaches it;
-- adds #499's deny cases to the comparison corpus as agy `grep_search`
-  payloads compared against today's read guard: Includes `["*","!x"]`,
-  `["*.ENV"]`, `["./*"]` and `Includes: null`.
+## 2. Shadow: never in the live path
 
-## 2. Builds and distribution
+`bash_command_guard.sh` keeps reading stdin, deciding, writing stdout and
+stderr, and exiting exactly as today. The only change is in the inner guard's
+EXIT trap, after the answer is written:
 
-Hosts: chichibu `linux/amd64`; yoichi and laddie `darwin/arm64`.
+1. **Live capture.** Every answer path of the inner guard (`emit_deny`,
+   `refuse_tool`, and the few direct `printf; exit` refusals) records the
+   answer it prints in shell variables: exit code, stdout, stderr. This adds
+   no write and no subprocess. Bash's own diagnostics (`cd:`, NUL warnings)
+   are not captured, so they show as #493's pinned byte-only classes.
+2. **Conf read.** If the conf (section 3) says `shadow=on`, the trap hands
+   off and returns.
+3. **Hand-off.** In the hand-off, `set -m` gives the child its own process
+   group, so the watchdog's group kill and the host cannot take it down.
+   The command is
+   `{ printf '%s' "<frame>" | harness-check shadow-record; } </dev/null >/dev/null 2>&1 &`.
+   - The frame carries: a header line with the lengths of the input, live
+     stdout and live stderr; the live exit code; the CLI; the guard's sha256
+     from the conf; and the bytes themselves.
+   - `HOOK_INPUT` is already in memory and capped at 4 MiB + 1 by
+     `read_guard_input`.
+   - There is no heredoc, no here-string and no temp file.
+   - The live process never reads the child's output and never waits for it.
+4. **Hand-off cost (yoichi, bash 5.2)**: a fork of about 170 µs for a 2 KB
+   input and 770 µs for 200 KB. The writer is the background subshell, so a
+   stopped or hung child blocks only that subshell, never the live process.
+   The bound to measure in the PR is p99 ≤ 1 ms at ≤ 200 KB, and ≤ 5 ms at
+   4 MiB.
+5. **The child.** `harness-check shadow-record` does all of the following,
+   and nothing else in the call path does any of it:
+   - lowers its own priority (`setpriority` +10; Linux `ioprio_set` IDLE);
+   - sets a 2 s deadline for itself;
+   - decides on the same input with `Decide`, and compares exit code, stdout
+     and stderr byte for byte, plus the decision kind by the host's protocol;
+   - appends one record (section 6).
+6. **What a child failure can change**: a crash, hang, SIGSTOP, signal or
+   huge output in the child changes nothing on the live side. Its stdout and
+   stderr go to `/dev/null`, its stdin is a pipe from a background writer,
+   and its process group is its own.
+7. **Timeout calls.** The watchdog's timeout path in the outer shell knows no
+   input. It hands off a record with `live=timeout` and no payload, so
+   timeouts are counted, not lost.
 
-- **Build** (the same command on every host):
-  `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor go build -trimpath -buildvcs=false -ldflags='-s -w' -o harness-check ./cmd/harness-check`.
-  The Go version is pinned in `go.mod` (`toolchain go1.27.5`). With `-trimpath`,
-  no cgo, no VCS stamp and vendored deps, the output is reproducible: the same
-  commit gives the same bytes on any build host.
-- **Pin**: the 7b PR commits `SHA256SUMS` with one line per target. These are
-  built on yoichi by cross-compiling both targets, and a second build in the
-  colima Linux container must give the same `linux/amd64` hash.
-- **Install**: each host builds from the merged commit and installs the
-  binary with `install -m 0555` at
-  `~/.local/libexec/claude-harness/harness-check`, but only if `shasum -a 256`
-  equals that target's `SHA256SUMS` line. A host without Go 1.27.5 gets the
-  yoichi-built file by `scp`, and the same hash check applies.
-- **Verify on install**:
-  - `harness-check sources` equals the sha256 of the checkout's guard files;
-  - `harness-check rules` lists the expected ids;
-  - `harness/smoke_live.sh`, a new script with fake payloads only, passes:
-    one allow and one deny per CLI shape (Claude, Codex, Kimi, Grok, agy with
-    and without the env var).
-- **No network at hook time.** The hook runs only the installed file.
-- **Per-call integrity check**: the hook passes the expected sha256
-  (section 3), and harness-check hashes its own executable before deciding
-  (about 2 ms for 3.3 MB; measure it in shadow). On a mismatch it refuses.
+**Proof required in the PR** (one test file):
 
-## 3. Registration
+- every #493 gate input and existing-test call is run with shadow off and
+  with shadow on, under three child variants: normal, hung (`sleep 30`), and
+  SIGSTOPped right after the fork;
+- live stdout, stderr and exit must be byte-equal in every variant;
+- the added wall time per call must stay within the hand-off bound above.
 
-Today every CLI reaches the same script:
+## 3. Conf and cutover mode: the shell parent owns the call
 
-| CLI | how it reaches the guard |
-|---|---|
-| Claude, Codex | `hooks.json` runs `~/.local/bin/harness-hook harness-core hooks/bash_command_guard.sh`. The dispatcher (`plugins/harness-core/bin/harness-hook`) checks the plugin name and the relative path, sets `CLAUDE_PLUGIN_ROOT`, and does `exec bash <live checkout>/plugins/harness-core/hooks/bash_command_guard.sh`. |
-| agy | With `ANTIGRAVITY_CONVERSATION_ID` set, it skips the dispatcher and runs `exec bash "${CLAUDE_PLUGIN_ROOT}/hooks/bash_command_guard.sh"`. |
-| Grok, Kimi | Their installers derive the script path from `hooks.json`. |
+**Conf.** The path is fixed: `$HOME/.config/claude-harness/bash_guard.conf`,
+with no environment override. The parent reads it with builtins only, at the
+first step of the inner guard, under the existing 3 s watchdog.
 
-**What changes:**
+- **Validity**: it must pass `[ -f ] && [ ! -L ] && [ -O ]`, and its mode
+  must be readable only by its owner.
+- **Format**: lines `key=value`, with keys `shadow=on|off`,
+  `binary_clis=<comma list of claude,codex,kimi,grok,agy>` and
+  `sha256=<64 hex>`.
+- **Fallback to shell**: an unreadable file, a wrong owner, a symlink, an
+  unknown key or value, or a missing file all mean `shadow=off` with an empty
+  `binary_clis`. That is today's guard.
+- **Atomic writes**: the conf is always written to a temp file in the same
+  directory, then `mv`'d over the old one.
 
-- The dispatcher does not change, and neither do `hooks.json`,
-  `cross_cli_hooks.json` or any installed CLI config. Special-casing the guard
-  in the dispatcher would miss agy, which bypasses it.
-- The only change is a selector at the very top of `bash_command_guard.sh`. It
-  runs before the watchdog and before `source lib.sh`, and it reads one host
-  file: `${HARNESS_BASH_GUARD_CONF:-$HOME/.config/claude-harness/bash_guard.conf}`.
+**Binary mode** (the call's CLI is in `binary_clis`). The parent is the inner
+guard shell, under the existing watchdog, and it owns the whole call:
 
-```
-mode=shell|shadow|binary        # missing file, or any other value = shell
-sha256=<64 hex>                 # expected harness-check hash for this host
-```
+1. **CLI.** The parent determines the CLI before touching input. `agy` if
+   `ANTIGRAVITY_CONVERSATION_ID` is set. `grok` if `GROK_SESSION_ID` or
+   `GROK_HOOK_EVENT` is set. Otherwise it is decided after the read, by
+   builtin substring tests matching `is_agy_hook`'s keys, and on a read
+   failure it falls back to Claude-shape.
+   - Real agy sets the env var; agy's registration already relies on it.
+   - A payload-only agy call whose input cannot be read is the one case
+     answered in the Claude shape. It is listed in section 4.
+2. **Integrity.** The parent checks the binary's sha256 against the conf's
+   `sha256` line and the committed `SHA256SUMS`, before running it. The tool
+   is `sha256sum` on Linux (yoichi container p50 2.3 ms for 3.3 MB) and
+   `/usr/bin/openssl dgst -sha256` on macOS (p50 3.2 ms; `shasum` would
+   cost 15 ms). The PR measures it on each host. A missing binary, an
+   unreadable one, a mismatch, or a missing `sha256` line all mean deny.
+3. **Read.** `HOOK_INPUT` is read as `read_guard_input` reads it today, with
+   NULs dropped the same way.
+4. **Run.** `harness-check bash-guard --framed` gets the input through a
+   pipe. Its stdout is captured, capped at 1 MiB with `head -c`, and stderr
+   goes to `/dev/null`.
+   - `--framed` prints `HC1 <exit> <len_out> <len_err>\n`, then the two
+     byte strings, then `HC1-END\n`.
+   - With `LC_ALL=C`, the parent accepts the answer only if all of these
+     hold: the frame is complete; the lengths match; exit is 0 or 2; agy has
+     exit 0 with an empty stdout or a JSON deny; the others have exit 0 with
+     an empty stdout or the shape's deny, or exit 2 with an empty stdout.
+5. **Write once.** The parent prints stdout, prints stderr to fd 2, and
+   exits with the code.
 
-The selector uses only bash builtins (`read` from the file, `case`, `[ -x ]`):
-no subprocess, no here-string, no temp file. It is skipped in two cases: in
-the guard's inner re-exec (`BASH_COMMAND_GUARD_INNER`), and in the shadow's
-own child (`HARNESS_CHECK_SHADOW_CHILD=1`).
+Any other outcome makes the parent deny on its own in the CLI's protocol,
+without jq: agy gets exit 0 and a fixed `{"decision":"deny","reason":"..."}`;
+the others get one stderr line and exit 2. The 0 or 2 exit code is never
+passed through from the child.
 
-- `shell`: falls through. Today's guard, byte for byte.
-- `shadow`: runs `harness-check shadow --guard "$0" --expect-sha256 <hex>` as
-  a child, not with `exec` (section 4).
-- `binary`: runs `harness-check bash-guard --expect-sha256 <hex>` as a child,
-  not with `exec` (section 7).
-
-Installing 7b with no conf file changes nothing live.
-
-## 4. Shadow
-
-The live decision stays with `bash_command_guard.sh`. `harness-check shadow`
-is the parent process:
-
-1. It streams stdin to a child `bash bash_command_guard.sh`, which starts at
-   normal priority with `HARNESS_CHECK_SHADOW_CHILD=1`. On the way it tees the
-   first 4 MiB + 1 bytes into memory, all that harness-check's own decision
-   needs.
-2. It forwards the child's stdout, stderr and exit code verbatim. **These
-   are the hook's answer.**
-3. After starting the child, it lowers its own priority: `setpriority` +10,
-   and on Linux `ioprio_set` IDLE. The child keeps normal priority, since it
-   was forked first.
-4. It decides in process (the same `Decide` as `bash-guard`) and compares
-   exit code, stdout and stderr, and the decision kind read by the host's
-   protocol (agy blocks only on exit 0 with a JSON deny).
-5. **The mismatch log is the only write.** It is written by the shadow
-   parent itself, not via `lib.sh` (no `mkdir`, no `hooks.log`, no
-   `$TMPDIR` files):
-   - **Where**: `${HARNESS_CHECK_SHADOW_LOG:-$HOME/.local/state/claude-harness/harness-check-shadow.jsonl}`.
-     The directory is created once at install, mode 0700. If it is missing,
-     the shadow writes nothing.
-   - **How**: `open(O_WRONLY|O_APPEND|O_CREAT, 0600)`, then one `write` of one
-     line of at most 4 KiB.
-   - **Cap**: if `fstat` shows the file at 16 MiB or more, nothing is written.
-   - **What**: only on a byte or decision mismatch, or a shadow error.
-   - **Record**: time; CLI; sha256 of the payload; for each side, exit code,
-     sha256 of stdout and of stderr, kind and wall ms; harness-check's rule
-     ids; and the binary's sha256.
-   - **Never in the log**: command text, stdout text or stderr text. The log
-     cannot hold a credential. A mismatch is investigated on chichibu from
-     that session's own transcript, which stays on the host.
-6. **Bounds:**
-   - harness-check's decision normally finishes inside the old guard's run
-     (1.4 ms vs 61–90 ms, #493 gate).
-   - After the child exits, the parent waits at most **100 ms** for its own
-     decision. Past that it records `shadow-timeout` and exits with the
-     child's answer.
-   - The hard added latency is therefore 100 ms plus one append. The
-     expected p99 added latency is at most 10 ms; shadow measures it.
-7. **A shadow failure never changes the live decision:**
-   - If harness-check cannot start (missing, not executable, wrong
-     architecture: exit 126/127 before it reads stdin), the selector falls
-     through to today's guard on the untouched stdin.
-   - If the hash is wrong, or harness-check's own decision panics or times
-     out, harness-check still forwards the child's answer and records the
-     failure.
-   - Residual risk: a Go runtime fatal error after stdin was read and before
-     the answer is forwarded. Then the selector sees an exit code that is not
-     0 or 2 and refuses through `lib.sh` `refuse_tool`. That is a deny, never
-     an allow.
-
-This avoids each item of #480's cause P:
-
-- `lib.sh`'s `mkdir -p ~/.claude/state` runs only inside the live child, as
-  it does today. The shadow does not source `lib.sh`.
-- The selector and the shadow use no heredoc or here-string, so bash 3.2
-  writes no `$TMPDIR` files for them. The child guard writes what it writes
-  today.
-- No installed script needs to stay byte-identical: the selector is the 7b
-  change itself, reviewed in its PR.
-- Nothing on the shadow's path writes the live `hooks.log`.
-
-## 5. Cutover criteria
-
-Measured on chichibu in shadow; the owner decides cutover after seeing them.
-
-| criterion | bound |
-|---|---|
-| shadow duration | ≥ 72 h continuous, after the last binary or guard change |
-| calls per CLI, counted from each CLI's own session logs in the window | Claude ≥ 2,000; Codex ≥ 500; Kimi, Grok, agy ≥ 100 each (or every call in 7 days if fewer) |
-| decision mismatches per CLI | **0** |
-| shadow errors (hash, panic, `shadow-timeout`) | **0** |
-| byte-only mismatches | only the pinned classes of #493 (bash's own `cd:` / NUL warning lines on stderr) |
-| harness-check's own decision time | p50 ≤ 5 ms, p99 ≤ 25 ms (#493 gate: 1.4 ms typical, 10.9 ms for an 8 KiB command) |
-| added hook latency in shadow | p50 ≤ 5 ms, p99 ≤ 20 ms, max ≤ 110 ms |
-
-`harness/shadow_report.py` (new, read-only) prints these numbers from the
-mismatch log and the session logs.
-
-## 6. Rollback
-
-One line in `~/.config/claude-harness/bash_guard.conf`:
-
-```
-mode=shell
-```
-
-This takes effect on the next hook call, with no restart, reinstall or
-settings edit. Deleting the file has the same effect.
-
-## 7. Fail-closed in `binary` mode
-
-In `binary` mode the selector reads stdin once (`HOOK_INPUT=$(head -c
-4194305)`, NULs dropped exactly as today's guard drops them) and pipes it to
-harness-check. On anything but exit 0 or 2 it refuses through `lib.sh`
-`refuse_tool`. That function denies in the host's shape: stderr plus exit 2
-for Claude, Codex and Kimi; agy's JSON deny with exit 0; and for Grok,
-stderr plus exit 2.
+## 4. Fail-closed (binary mode)
 
 | failure | answer |
 |---|---|
-| binary missing or not executable | the selector refuses (`refuse_tool`) |
-| wrong sha256 (self-hash ≠ `--expect-sha256`) | harness-check refuses in the host's protocol |
-| crash: Go panic | recovered; harness-check refuses |
-| crash: runtime fatal error or signal | exit not 0/2; the selector refuses |
-| timeout | harness-check's 3 s deadline refuses (agy: JSON deny), 2 s before the hook's 5 s kill |
-| unreadable or oversized input, invalid JSON | harness-check refuses, as today's guard does (#493 `TestFailClosed`) |
+| conf unreadable, symlink, wrong owner, unknown value | shell (today's guard), not binary |
+| binary missing, not executable, sha256 mismatch, `sha256` line missing | parent deny |
+| stdin unreadable (`head` fails) | parent deny (CLI from env; payload-only agy gets the Claude shape: residual) |
+| harness-check exits 2 from a Go fatal error, or killed by a signal | malformed frame, so parent deny |
+| partial output, a frame over 1 MiB, wrong lengths | parent deny |
+| hang, deadlock, SIGSTOP of the child | the existing watchdog kills the group at 3 s and refuses (agy env: JSON deny) |
+| timeout inside harness-check | its 3 s answer is a well-formed refuse frame, or the watchdog |
+| jq or `lib.sh` broken | the parent's deny path uses neither |
+| E2BIG | not reachable: input goes by pipe, not argv |
 
-Each row gets one test in `plugins/harness-core/tests/` that runs the
-selector with a stand-in binary.
+Each row gets one test per CLI shape, with and without the agy env var, in
+`plugins/harness-core/tests/`, using a stand-in binary.
 
-## 8. Out of 7b acceptance
+## 5. Placement, equivalence and drift
 
-#489 (the per-CLI protection inventory) is not part of 7b acceptance. 7b
-accepts equivalence with today's `bash_command_guard.sh` per CLI, not new
+- **Placement**: move `prototypes/hook_runner/` to
+  `plugins/harness-core/hook_runner/`. It holds `go.mod`, `vendor/`,
+  `guard/`, `cmd/harness-check/`, `gen_catalog.sh`, `harness/` and
+  `SHA256SUMS`.
+- **Rebase and baseline**: the PR rebases on the current dev (537b0f3 or
+  later). The gate's shell baseline is always that dev head, kept as a
+  frozen, unmodified checkout (`git worktree add --detach <dev head>`)
+  mounted read-only as the old side. The PR's own tree, with the move and
+  the selector, is the new side, so `run_gates.sh` no longer requires
+  `plugins/` to equal the merge base.
+- **Gate scripts**: the PR updates the moved paths in `gen_catalog.sh` and in
+  `in_container.sh`'s source list, and catalog generation failures are
+  errors, not skips.
+- **Drift hashes** add `lib/portable.sh` (sourced by `lib.sh`) and
+  `hooks/grep_files.py`.
+- **#499**: #499 changed `grep_files.py`, which the read guard runs on the
+  Grep path (`credential_file_read_guard.sh:360`). The bash guard reaches the
+  read guard only through `--classify-path`, which returns before any
+  Includes enumeration (`:65-71`). So harness-check has nothing of #499 to
+  port. The PR's agy `grep_search` comparison runs the read guard itself
+  (unchanged by 7b) on the old frozen tree and on the PR tree, byte for
+  byte, to prove the move and the selector leave it alone. The cases come
+  from `test_audit0803_guard_holes.py:536-556`:
+  - all 11 deny cases: `["*","!.env"]`, `["*","!*"]`, `["*.ENV"]` and
+    `["./*"]`, then, with `.ignore`: `["*"]`, `["*.py","*"]`, `"*"`,
+    `"*.py,*"`, `false`, `null` and `["*.py",1]`;
+  - the allow controls: `["*.py"]`, `"*.py"`, `["* notes"]` and `[]`, and
+    `["*.py"]` with `.ignore`.
+
+## 6. Shadow log and cutover criteria
+
+**One content-free record per call**, written by the child only. The fields:
+
+- time;
+- CLI;
+- live kind and binary kind;
+- decision match and byte match;
+- guard sha256 and binary sha256;
+- live wall time (from the frame), the binary's decide ms, and the
+  hand-off µs;
+- outcome: `ok`, `fault:<what>` or `live=timeout`;
+- for a selector fallthrough, `fallthrough:<reason>`.
+
+No command, stdout or stderr text goes in the log.
+
+**Where and how it is written:**
+
+- **Path**: `$HOME/.local/state/claude-harness/harness-check-shadow.jsonl`.
+  The directory is created at install with mode 0700. The child checks that
+  the directory and the file are owned by the user and are not symlinks;
+  otherwise it writes nothing, and the gap shows as missing calls.
+- **Append**: under `flock` on the file, as one `write`.
+- **Cap**: 64 MiB. The child counts the line's length against the cap; a
+  line that would cross it is replaced by one
+  `{"sentinel":"cap-reached"}` line, and nothing is written after that.
+
+`harness/shadow_report.py` prints all criteria per CLI from this log alone.
+Cutover **fails** for a CLI on any of these:
+
+| criterion | bound |
+|---|---|
+| shadow duration | ≥ 72 h after the last binary or guard change |
+| calls in the log | ≥ 300 per CLI, absolute (no "all calls if fewer") |
+| decision mismatches | 0 |
+| byte-only mismatches | only #493's pinned classes |
+| faults, `live=timeout` from shadow, any fallthrough | 0 |
+| `cap-reached` sentinel, or a gap in the log | none |
+| binary decide time | p50 ≤ 5 ms, p99 ≤ 25 ms, max ≤ 100 ms |
+| hand-off cost | p99 ≤ 1 ms |
+
+A CLI that fails stays off `binary_clis`. The owner decides each CLI after
+seeing the report. #489 (per-CLI protection inventory) is not part of 7b
+acceptance: 7b accepts equivalence with today's guard per CLI, not new
 protections.
 
-## 9. Live changes on chichibu (the parent runs these; yoichi never touches live)
+**Rollback**: remove the CLI from `binary_clis`, or write `binary_clis=`. It
+takes effect on the next call. It does not need the Bash tool: if a broken
+binary denies everything, the user edits the file in a terminal or an
+editor, or deletes it (missing conf = today's guard).
 
-1. Back up `~/.config/claude-harness/`, if it exists, to
-   `~/sanada_backup_persistent/stage7b_<ts>/`.
-2. Update the live checkout that `~/.local/bin/harness-hook` resolves to the
-   merged `dev` commit. The selector is now present; with no conf file it is
-   inert.
-3. Build (section 2), check the hash against `SHA256SUMS` `linux/amd64`, and
-   `install -m 0555` to `~/.local/libexec/claude-harness/harness-check`.
-4. `mkdir -m 0700 -p ~/.local/state/claude-harness ~/.config/claude-harness`.
-5. Run `harness/smoke_live.sh` against the installed binary (fake payloads
-   only).
-6. Write `~/.config/claude-harness/bash_guard.conf`: `mode=shadow` and
-   `sha256=<linux/amd64 hash>`.
-7. Check one real call of each CLI: the answer is unchanged, and the log stays
-   empty or holds only expected records.
-8. After at least 72 h, run `harness/shadow_report.py` and give the numbers to
-   the owner.
-9. On the owner's go: change the line to `mode=binary`. Rollback is
-   `mode=shell` (section 6).
+## 7. Live steps on chichibu (the parent runs these)
+
+yoichi builds the binary and hands the file and its sha256 to the parent;
+yoichi never installs anything live.
+
+1. **Back up** to `~/sanada_backup_persistent/stage7b_<ts>/`:
+   - the live checkout's `HEAD` sha;
+   - `~/.config/claude-harness/`;
+   - `~/.local/libexec/claude-harness/`;
+   - agy's installed plugin hook copies (`agy plugin list`, and the plugin
+     directories).
+2. **Assert no conf**: `~/.config/claude-harness/bash_guard.conf` must not
+   exist. If it does, stop.
+3. **Update the live checkout** to the merged dev commit. With no conf, the
+   selector is inert.
+4. **Install the binary**:
+   - `mkdir -m 0700 -p ~/.local/libexec/claude-harness ~/.local/state/claude-harness ~/.config/claude-harness`;
+   - copy the yoichi-built binary to a temp name in that directory, check
+     its sha256 equals `SHA256SUMS` `linux/amd64`, `chmod 0555`, then `mv`
+     it to `harness-check`.
+5. **Reinstall agy**: `agy plugin install` for harness-core and
+   harness-rails (docs/agy_hooks.md), then `python3
+   scripts/check_agy_plugin_drift.py` shows no drift. Start a new agy
+   conversation.
+6. **Enable shadow**: write the conf through a temp file and `mv`, with
+   `shadow=on`, `binary_clis=` and `sha256=<hash>`.
+7. **Smoke each CLI's real path**: Claude, Codex, Kimi, Grok and agy each run
+   one harmless command and one fake-credential command.
+   - Live answers are unchanged.
+   - The log shows exactly one record per call, with `ok` and decision
+     match.
+   - Remeasure the hand-off and the sha256 cost.
+8. **Report**: after at least 72 h, run `shadow_report.py` and give it to the
+   owner.
+9. **Cutover, per CLI** on the owner's go: rewrite the conf with that CLI
+   added to `binary_clis`, then smoke it as in step 7.
+10. **Rollback check**, right after step 9: set `binary_clis=` and confirm
+    the next call is today's guard. Then set it back.
+
+**Full restore**: write `binary_clis=`, then `shadow=off`; or delete the
+conf. Reset the live checkout to the backed-up `HEAD`, restore
+`~/.local/libexec/claude-harness/` and `~/.config/claude-harness/` from the
+backup, reinstall agy from the restored checkout, and start a new agy
+conversation.
