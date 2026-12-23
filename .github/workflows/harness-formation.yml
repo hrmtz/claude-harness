@@ -302,8 +302,7 @@ jobs:
           bash plugins/harness-magi-codex/tests/test_grok_provider.sh
   test:
     runs-on: ubuntu-latest
-    # The remote spawn tests wait out transport and registry lock deadlines.
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Test Discord argument validation with stubbed SOPS
@@ -382,6 +381,12 @@ jobs:
         run: |
           bash plugins/harness-kimi/tests/test_formation_identity.sh
           python3 plugins/harness-kimi/tests/test_kimi_agents_load.py
+  guards-and-panes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - *python-deps
       - name: Test cross-CLI launch guard
         run: bash plugins/harness-core/tests/test_cross_cli_guard.sh
       - name: Test Bash command guard
@@ -430,20 +435,10 @@ jobs:
           tmux ls
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
-      - name: Test remote mailbox ingest (private tmux, fake SSH)
-        run: bash plugins/harness-formation/tests/test_remote_ingest.sh
-      - name: Test remote dispatch (stub tmux and SSH)
-        run: bash plugins/harness-formation/tests/test_remote_dispatch.sh
-      - name: Test remote spawn (private tmux, fake SSH)
-        run: bash plugins/harness-formation/tests/test_remote_spawn.sh
       - name: Test remote Kimi, Grok and agy workers (private tmux, fake SSH)
         run: |
           bash plugins/harness-formation/tests/test_remote_cli.sh
           bash plugins/harness-formation/tests/test_remote_kimi.sh
-      - name: Test remote inbox and ask (private tmux, fake SSH)
-        run: bash plugins/harness-formation/tests/test_remote_inbox.sh
-      - name: Test remote heartbeat alerts in inbox --follow (private tmux)
-        run: bash plugins/harness-formation/tests/test_follow_heartbeats.sh
       - name: Test worker approval alerts (private tmux)
         run: bash plugins/harness-formation/tests/test_worker_approval.sh
       - name: Test mailbox without registration (real tmux)
@@ -460,3 +455,21 @@ jobs:
         run: python3 plugins/harness-formation/tests/test_docs_match_dispatch.py
       - name: Test integration audit
         run: python3 plugins/harness-formation/tests/test_integration_audit.py
+  # Spawn and inbox exercise real transport and registry lock deadlines.
+  remote-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - *python-deps
+      - *tmux-deps
+      - name: Test remote mailbox ingest (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_ingest.sh
+      - name: Test remote dispatch (stub tmux and SSH)
+        run: bash plugins/harness-formation/tests/test_remote_dispatch.sh
+      - name: Test remote spawn (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_spawn.sh
+      - name: Test remote inbox and ask (private tmux, fake SSH)
+        run: bash plugins/harness-formation/tests/test_remote_inbox.sh
+      - name: Test remote heartbeat alerts in inbox --follow (private tmux)
+        run: bash plugins/harness-formation/tests/test_follow_heartbeats.sh
