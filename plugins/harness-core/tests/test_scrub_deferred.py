@@ -182,6 +182,16 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertIn("no salt", log)
         self.assertIn("no manifests", log)
 
+    def test_subagent_cannot_consume_the_main_registry_warning(self):
+        self.path.touch()
+        (self.state / "salt.bin").unlink()
+        for fields in ({"agent_id": "agent-a"}, {}, {"agent_id": "agent-b"}):
+            with self.subTest(**fields):
+                self.assertIn("no salt", self.hook("credential_scrub.sh", **fields))
+                self.assertEqual(self.hook("credential_scrub.sh", **fields), "")
+        self.assertEqual(self.incidents(expected=3).count("no salt"), 3)
+        self.assertEqual((self.state.parent / "hook_logs/hooks.log").read_text().count("no salt"), 6)
+
     def test_deferred_registry_loss_still_redacts_known_match(self):
         (self.state / "salt.bin").unlink()
         self.path.write_text("".join(rows()))

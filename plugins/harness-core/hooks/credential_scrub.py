@@ -559,7 +559,7 @@ def run_deferred() -> int:
         "LEAK_SESSION_ID": session_id,
     })
     # Registry loss must never prevent a rewrite using already matched literals.
-    load_registry(session_id, detached=job.get("detached", False))
+    load_registry(job)
     return 0
 
 
@@ -591,20 +591,25 @@ def emit_generic_context(message: str) -> None:
     sys.stdout.write(json.dumps(out))
 
 
-def session_id_from_raw(raw_input: str) -> str:
+def session_id_from_raw(raw_input: str | dict, *, for_warning: bool = False) -> str:
     try:
-        payload = json.loads(raw_input)
+        payload = json.loads(raw_input) if isinstance(raw_input, str) else raw_input
         session = payload.get("session_id") or payload.get("conversationId") or payload.get("sessionId")
-        return session if isinstance(session, str) and session else "unknown"
+        if not isinstance(session, str) or not session or session == "unknown":
+            return "unknown"
+        # Subagents share the parent's session ID but receive their own hook context.
+        if for_warning:
+            return json.dumps([session, payload.get("agent_id") or ""])
+        return session
     except Exception:
         return "unknown"
 
 
-def first_registry_warning(session_id: str, state: str) -> bool:
-    if not session_id or session_id == "unknown":
+def first_registry_warning(identity: str, state: str) -> bool:
+    if identity == "unknown":
         return True
     directory = STATE_DIR / "registry_warnings"
-    marker = directory / hashlib.sha256(session_id.encode("utf-8", "surrogatepass")).hexdigest()
+    marker = directory / hashlib.sha256(identity.encode()).hexdigest()
     try:
         STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
         if STATE_DIR.is_symlink() or directory.is_symlink():
@@ -621,7 +626,7 @@ def first_registry_warning(session_id: str, state: str) -> bool:
             marker.unlink()
             return True
 
-        # Only a new session pays for pruning.
+        # Only a new marker pays for pruning.
         cutoff = time.time() - 3 * 86400
         for old in directory.iterdir():
             try:
@@ -634,7 +639,7 @@ def first_registry_warning(session_id: str, state: str) -> bool:
     return True
 
 
-def load_registry(session_id: str | None = None, *, detached: bool = False):
+def load_registry(job: dict | None = None):
     """Return scan rules or report why the hash scan cannot run (#563)."""
     salt = load_salt()
     if salt is None:
@@ -651,9 +656,10 @@ def load_registry(session_id: str | None = None, *, detached: bool = False):
 
     hook_log(f"{state}, hash scan did not run")
     # Detached stdout goes to /dev/null. Leave the notice for the next visible hook.
-    if detached:
+    if job is not None and job.get("detached"):
         return None
-    if first_registry_warning(session_id or session_id_from_raw(raw_hook_input()), state):
+    identity = session_id_from_raw(job if job is not None else raw_hook_input(), for_warning=True)
+    if first_registry_warning(identity, state):
         append_log(STATE_DIR / "incidents.log", f"source=hash_registry detail={state} scan=skipped")
         init = "python3 credential_scrub_build.py --init-salt then " if salt is None else ""
         emit_generic_context(
