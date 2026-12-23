@@ -58,7 +58,7 @@ def test_code_mode_inner_commands():
                 assert "pgrep" in out["permissionDecisionReason"]
             else:
                 assert not proc.stdout.strip()
-    print(f"Codex code mode (#542) inner Bash controls {index}/{len(cases)}")
+    print(f"Codex 0.179.0 code mode (#542) inner Bash controls {index}/{len(cases)}")
 
 
 def main():

@@ -72,14 +72,23 @@ currently traverse the local tool-hook path.
 
 ### Shell calls from code mode
 
-On codex-cli 0.179.0, each `tools.exec_command` inside a JavaScript `exec`
-invokes `PreToolUse` as `Bash`. Its only `tool_input` field is `command`
-(string). Keep the existing Bash matcher. A denial rejects the inner call
-before the shell starts, as described in [Codex hooks](https://learn.chatgpt.com/docs/hooks).
+In non-interactive `codex --no-daemon exec` on codex-cli 0.179.0, each
+`tools.exec_command` inside a JavaScript `exec` triggered `PreToolUse` as
+`Bash`. The only `tool_input` field was `command` (string). The existing
+Bash matcher caught the marker command. Its denial rejected the inner
+promise and the marker produced no output, consistent with
+[Codex hooks](https://learn.chatgpt.com/docs/hooks).
 
-The [#542](https://github.com/hrmtz/claude-harness/issues/542) measurement
-used a loopback Responses provider and fresh homes. `codex features list`
-showed `code_mode_host` enabled and `code_mode` disabled by default.
+The [#542](https://github.com/hrmtz/claude-harness/issues/542) probe used a
+loopback Responses provider, fresh homes, `--sandbox read-only` and
+`--strict-config --json --no-subagents --skip-git-repo-check --ephemeral`.
+Only the isolated runs with reviewed fixture hooks used
+`--dangerously-bypass-hook-trust`. Normal sessions require
+[hook approval](#trust-step-one-time-per-machine). The interactive TUI,
+shared daemon and other sandbox modes were not measured.
+
+`codex features list` showed `code_mode_host` enabled and `code_mode`
+disabled by default.
 `--enable code_mode` exposed the custom `exec` tool. Counts below are
 invocations per matcher in one run of each case.
 
