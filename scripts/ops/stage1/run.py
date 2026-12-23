@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""One approved operation per invocation. Never emit configuration, paths or child diagnostics."""
+"""One approved operation per invocation. Scheduled jobs append diagnostics to their logs."""
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -17,6 +18,11 @@ HOME = Path.home()
 CONF = HOME / ".config/agent-session-backup/stage1"
 CREDS = HOME / "projects/creds-migration/secrets-template"
 HIPPO = HOME / "projects/hippocampus-mcp"
+STAGE = HOME / ".local/share/agent-session-backup/hippocampus-stage1"
+CRON = ["/bin/bash", str(HIPPO / "scripts/cron_ingest.sh")]
+DATABASE = [str(HIPPO / ".venv/bin/python3"), str(HERE / "database.py")]
+JST = timezone(timedelta(hours=9))
+INGEST_HOURS = (3, 13, 19)
 READER = CONF / "receiver.enc.yaml"
 IDENTITY = "HIPPOCAMPUS_BACKUP_IDENTITY_FILE"
 PATH = f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -89,7 +95,7 @@ def grant(mode):
     return CREDS / "r2.enc.yaml" if mode == "existing" else CONF / "writer.enc.yaml"
 
 
-def protected(profile, files, command):
+def protected(profile, files, command, *, stderr=sp.DEVNULL, budget=None):
     # Keep each consumer a single quoted argument even when files are nested.
     for file in reversed(files):
         fields, keys = metadata(file)
@@ -99,8 +105,10 @@ def protected(profile, files, command):
             expected = {IDENTITY} if file == READER else {"RCLONE_CONFIG_R2_" + k for k in R2_KEYS}
             require(fields == expected, "local-fields")
         command = ["sops", "exec-env", str(file), shlex.join(command)]
+    if budget is not None:
+        command = ["/usr/bin/timeout", "--kill-after=30s", str(budget), *command]
     clean = dict(HOME=str(HOME), PATH=PATH, SOPS_AGE_KEY_FILE=str(HOME / ".config/sops/age/keys.txt"))
-    rc = sp.run(command, env=clean, stderr=sp.DEVNULL).returncode
+    rc = sp.run(command, env=clean, stderr=stderr).returncode
     require(rc == 0, f"operation-exit={rc}")
 
 
@@ -159,7 +167,7 @@ def backup(profile, env, source):
         if host == "chichibu":
             # The installed wrapper may still point to the pre-#523 script.
             cmd = ["/usr/bin/flock", "-n", f"/tmp/agent-session-backup-{name}.lock", *cmd]
-        result = sp.run(cmd, env=env, capture_output=True)
+        result = sp.run(cmd, env=env, stdout=sp.PIPE)
         summary = re.fullmatch(rb"[\dTZ:-]+ backup: total=(\d+) uploaded=(\d+) skipped=(\d+) failed=0 "
                                rb"bytes=\d+ unmatched=\d+ excluded=\d+ symlinks=\d+\n", result.stdout)
         require(result.returncode == 0 and summary, name + "-backup")
@@ -237,7 +245,57 @@ def oracle(profile, env, mode, project):
     print("project=ok history=ok encrypted-import=ok")
 
 
+def db_seconds(now, scheduled):
+    # Leave half an hour before the next primary cron plus a minute for timeout cleanup.
+    require(scheduled or now.hour >= 20 or now.hour < 3, "db-window")
+    next_run = next((h for h in INGEST_HOURS if h > now.hour), 24 + INGEST_HOURS[0])
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = midnight + timedelta(hours=next_run, minutes=-31)
+    seconds = int((cutoff - now).total_seconds())
+    require(seconds > 0, "db-window")
+    return seconds
+
+
+def database(profile, action, *args):
+    files = [CREDS / "hippocampus.enc.yaml"]
+    if action in ("smoke", "full", "cron"):
+        files.append(CREDS / "llm.enc.yaml")
+    if action in ("gate", "smoke", "full", "cron"):
+        files.append(READER)
+    scheduled = action == "cron"
+    protected(profile, files, [*DATABASE, action, *args], budget=db_seconds(datetime.now(JST), scheduled),
+              stderr=None if scheduled else sp.DEVNULL)
+
+
+def cron():
+    # Check only the primary job's own SOPS inputs before running it independently of the Mac reader.
+    for name in ("hippocampus", "llm"):
+        metadata(CREDS / (name + ".enc.yaml"))
+    env = os.environ.copy()
+    env.pop(IDENTITY, None)
+    env["HIPPOCAMPUS_MAC_INGEST"] = "0"
+    local = sp.run(CRON, env=env).returncode
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as tmp:
+        started = Path(tmp) / "started"
+        try:
+            profile = json.loads((CONF / "profile.json").read_text())
+            require(profile["host"] == "chichibu", "coordinator")
+            grant((CONF / "binding").read_text())
+            database(profile, "cron", str(started))
+            require(started.exists(), "reader-start")
+        except (Exception, SystemExit):
+            if not started.exists():
+                print("mac=skipped reason=reader", file=sys.stderr, flush=True)
+            raise
+    if local:
+        raise SystemExit(local)
+
+
 def main(action, *args):
+    if action == "cron":
+        require(not args and sys.platform == "linux", "coordinator")
+        return cron()
     os.umask(0o077)
     os.environ["PATH"] = PATH
     if action == "configure":
@@ -262,7 +320,8 @@ def main(action, *args):
         files = [grant(mode)]
         if action in ("verify", "oracle"):
             files.append(READER)
-        return protected(profile, files, [str(HERE / "run.py"), "_" + action, *args])
+        return protected(profile, files, [str(HERE / "run.py"), "_" + action, *args],
+                         stderr=None if action == "backup" else sp.DEVNULL)
     if action.startswith("_"):
         env = rclone_env(profile, mode)
         if action == "_backup":
@@ -290,17 +349,8 @@ def main(action, *args):
             print("dated-object=present")
             return
     require(profile["host"] == "chichibu" and not args, "coordinator")
-    files = [CREDS / "hippocampus.enc.yaml"]
-    if action in ("smoke", "full"):
-        files.append(CREDS / "llm.enc.yaml")
-    if action in ("gate", "smoke", "full", "cron"):
-        if action == "cron":
-            for file in (*files, CREDS / "llm.enc.yaml"):
-                metadata(file)
-            files = []
-        files.append(READER)
-    require(action in ("seed", "gate", "snapshot", "counts", "smoke", "full", "cron"), "action")
-    protected(profile, files, [str(HIPPO / ".venv/bin/python3"), str(HERE / "database.py"), action])
+    require(action in ("seed", "gate", "snapshot", "counts", "smoke", "full"), "action")
+    database(profile, action)
 
 
 if __name__ == "__main__":

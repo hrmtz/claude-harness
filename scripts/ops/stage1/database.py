@@ -12,11 +12,12 @@ import sys
 import tempfile
 import time
 
-from run import CONF, HERE, HIPPO, HOME, PATH, identity, require
+from run import CONF, HERE, HIPPO, HOME, PATH, STAGE, identity, require
 
 STATE = HOME / ".local/state/hippocampus/session-fetch"
+LOCK = Path("/tmp/hippocampus_ingest.lock")
 BACKUPS = HOME / "sanada_backup_persistent"
-FETCH = HIPPO / "scripts/session_fetch.py"
+FETCH = STAGE / "scripts/session_fetch.py"
 COUNT_SQL = """
     SELECT c.source_host, count(DISTINCT c.conv_id), count(m.id),
            count(DISTINCT c.conv_id) FILTER (WHERE c.project_slug = '__excluded__'),
@@ -61,6 +62,7 @@ def read_counts(conn):
 
 def prefixes(cur, fetch, seed):
     if seed:
+        recovery_point()
         cur.execute("SET LOCAL lock_timeout = '5s'")
         cur.execute("LOCK TABLE personal.conversation_inject_excluded_paths IN SHARE ROW EXCLUSIVE MODE")
     old = fetch.load_excluded_prefixes(cur, require_mac=False)
@@ -101,6 +103,14 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def recovery_point():
+    marker = CONF / "snapshot"
+    require(marker.is_file(), "recovery-point")
+    dest = BACKUPS / marker.read_text()
+    require((dest / "sha256").read_text() == digest(dest / "database.dump"), "recovery-point")
+    return dest
+
+
 def snapshot(cur, dsn):
     from psycopg2.extensions import parse_dsn
     totals = counts(cur)
@@ -116,8 +126,8 @@ def snapshot(cur, dsn):
     require(settings.keys() <= set("host hostaddr port dbname user password sslmode sslrootcert sslcert "
                                    "sslkey connect_timeout application_name options channel_binding".split())
             and settings.get("dbname"), "dsn")
-    env = {"PG" + k.upper(): v for k, v in settings.items()}
-    env["PGDATABASE"] = env.pop("PGDBNAME")
+    names = {"dbname": "PGDATABASE", "application_name": "PGAPPNAME", "channel_binding": "PGCHANNELBINDING"}
+    env = {names.get(k, "PG" + k.upper()): v for k, v in settings.items()}
     env["PATH"] = PATH
     archive = dest / "database.dump"
     sp.run(["pg_dump", "--no-password", "--format=custom", "--snapshot", token, "--file", archive],
@@ -137,7 +147,7 @@ def snapshot(cur, dsn):
 def run_fetch(fetch, smoke):
     args = ["yoichi", "claude", "--smoke"] if smoke else ["--all"]
     start = time.monotonic()
-    proc = sp.run([sys.executable, FETCH, *args], capture_output=True, text=True)
+    proc = sp.run([sys.executable, FETCH, *args], cwd=HIPPO, capture_output=True, text=True)
     expected = {("yoichi", "claude")} if smoke else {(h, s) for h in fetch.HOSTS for s in fetch.SOURCES}
     staged = 0
     for line in proc.stdout.splitlines():
@@ -181,9 +191,25 @@ def replay_one(fetch, conn):
         fetch.ingest("yoichi", "claude", stage)
 
 
+def check_config():
+    from hippocampus.config import Settings
+    from hippocampus.embed.client import EmbedClient
+    require(Path.cwd().samefile(HIPPO), "ingest-cwd")
+    require(os.environ.get("BGE_EMBED_URL") and os.environ.get("BGE_EMBED_TOKEN")
+            and os.environ.get("CF_ANTHROPIC_API_KEY"), "provider")
+    # The CLI loads its cwd defaults after staging. Keep them out of the fetcher's environment.
+    env = os.environ.copy()
+    try:
+        settings = Settings.load()
+        require(EmbedClient().is_remote, "provider")
+        print(f"cwd=repo embed=http multiuser={int(settings.multiuser)}", flush=True)
+    finally:
+        os.environ.clear()
+        os.environ.update(env)
+
+
 def ingest(fetch, conn, smoke):
-    dest = BACKUPS / (CONF / "snapshot").read_text()
-    require((dest / "sha256").read_text() == digest(dest / "database.dump"), "recovery-point")
+    dest = recovery_point()
     before = read_counts(conn)
     if smoke:
         require(before["yoichi"][0] == before["laddie"][0] == 0 and
@@ -191,9 +217,7 @@ def ingest(fetch, conn, smoke):
     else:
         require(before["yoichi"][0] == 1 and before["laddie"][0] == 0 and
                 (dest / "smoke-ok").exists(), "smoke-required")
-    require(os.environ.get("BGE_EMBED_URL") and os.environ.get("BGE_EMBED_TOKEN")
-            and os.environ.get("CF_ANTHROPIC_API_KEY"), "provider")
-    print("embed=http", flush=True)
+    check_config()
     staged = run_fetch(fetch, smoke)
     after = read_counts(conn)
     require(before["chichibu"] == after["chichibu"], "local-growth")
@@ -211,21 +235,28 @@ def ingest(fetch, conn, smoke):
     print("replay=growth-zero")
 
 
-def main(action):
+def main(action, started=None):
     os.umask(0o077)
+    os.chdir(HIPPO)
     os.environ["PATH"] = f"{HERE}/bin:{PATH}"
-    os.environ["HF_HOME"] = str(HOME / ".hf_cache")
+    os.environ["HF_HOME"] = os.environ.get("HF_HOME") or str(HOME / ".hf_cache")
     if action in ("gate", "smoke", "full", "cron"):
         identity()
-    if action == "cron":
-        os.environ["HIPPOCAMPUS_MAC_INGEST"] = "1"
-        os.execv("/bin/bash", ["bash", str(HIPPO / "scripts/cron_ingest.sh")])
     sys.path.insert(0, str(FETCH.parent))
     import session_fetch as fetch
     import psycopg2
+    require(Path(fetch.__file__).resolve() == FETCH.resolve() and Path(fetch.SRC) == STAGE.resolve() / "src",
+            "fetch-worktree")
     require(fetch.REMOTE == json.loads((CONF / "profile.json").read_text())["base"], "destination")
-    with open("/tmp/hippocampus_ingest.lock", "a") as lock:
+    with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("ingest-lock=acquired", flush=True)
+        if action == "cron":
+            check_config()
+            os.environ["HIPPOCAMPUS_MAC_INGEST"] = "1"
+            Path(started).touch(exist_ok=False)
+            sp.run([sys.executable, FETCH, "--all"], cwd=HIPPO, check=True)
+            return
         with closing(psycopg2.connect(os.environ["PG_URL"], connect_timeout=10)) as conn:
             conn.set_session(readonly=action != "seed", isolation_level="REPEATABLE READ")
             if action in ("seed", "gate"):

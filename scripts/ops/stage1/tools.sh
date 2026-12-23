@@ -18,6 +18,7 @@ case "$(uname -s)" in
     if ! command -v rclone; then command -v brew; echo 'rclone=absent'; exit 0; fi ;;
   Linux)
     for tool in rclone pg_dump pg_restore; do command -v "$tool"; done
+    [[ -x "/usr/bin/timeout" && -x "/usr/bin/flock" ]]
     h="$HOME/projects/hippocampus-mcp"
     [[ -x $h/.venv/bin/hippocampus && -r $h/config/diary_formation.env ]]
     "$h/.venv/bin/python3" -I -c 'import anthropic, psycopg2, sys; assert sys.version_info >= (3, 11)'

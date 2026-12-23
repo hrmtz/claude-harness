@@ -9,7 +9,7 @@ import subprocess as sp
 import sys
 import time
 
-from run import CONF, HERE, HOME, PATH, require
+from run import CONF, HERE, HOME, INGEST_HOURS, PATH, require
 
 RUN = HERE / "run.py"
 LABEL = "org.agent-session-backup.stage1"
@@ -27,12 +27,19 @@ def launch_agent():
     })
 
 
-def cron_plan(original):
+def cron_plan(original, *, report=False):
     output, backups, hours = [], [], []
-    for line in original.decode().splitlines(keepends=True):
+    lines = original.decode().splitlines(keepends=True)
+    assignments = [m[1] for line in lines if (m := re.match(r"\s*([^\s=#]+)\s*=", line))]
+    if report:
+        print(f"cron-assignments={len(assignments)}")
+    require(set(assignments) <= {"SHELL", "MAILTO", "PATH"}, "cron-environment")
+    before, after = [], []
+    for line in lines:
         stripped = line.lstrip()
         require(stripped.startswith("#") or "HIPPOCAMPUS_MAC_INGEST" not in line, "existing-mac-flag")
-        if stripped.startswith("#") or not any(name in line for name in ("agent-session-backup", "cron_ingest.sh")):
+        if (stripped.startswith("#") or re.match(r"\w+\s*=", stripped)
+                or not any(name in line for name in ("agent-session-backup", "cron_ingest.sh"))):
             output.append(line)
             continue
         minute, hour, dom, month, dow, cmd = stripped.split(None, 5)
@@ -41,21 +48,32 @@ def cron_plan(original):
             r'(?:(?:/bin/)?bash\s+)?(?:"?)([~$\w/.-]+)"?(?:\s+(claude|codex))?'
             r'(\s+>>\s*["~$\w/.-]+(?:\s+2>&1)?)?(?:\s+#.*)?\s*', cmd)
         require(match, "unknown-command")
+        before.append(line.partition("#")[0].rstrip())
         path = match[1].replace("$HOME", str(HOME)).replace("~/", str(HOME) + "/")
         if path in ("agent-session-backup", str(HOME / ".local/bin/agent-session-backup")):
             backups.append((int(minute), int(hour), match[2]))
+            jobs = [backups[-1]]
+            if match[2] == "codex":
+                jobs.extend([(0, 5, "grok"), (15, 5, "kimi"), (30, 5, "agy")])
+            for m, h, name in jobs:
+                job = f"{m} {h} * * * {RUN} backup {name} >>{LOG} 2>&1"
+                after.append(job)
+                output.append(job + "\n")
             continue
         require(path == str(HOME / "projects/hippocampus-mcp/scripts/cron_ingest.sh")
                 and not match[2] and int(minute) == 0, "unknown-ingest")
         hours.extend(map(int, hour.split(",")))
-        log = match[3] or f" >>{HOME}/logs/personal-memory-ingest.log 2>&1"
-        output.append(f"0 {hour} * * * {RUN} cron{log}\n")
+        log = match[3] or f" >>{HOME}/logs/personal-memory-ingest.log"
+        if not log.endswith("2>&1"):
+            log += " 2>&1"
+        job = f"0 {hour} * * * {RUN} cron{log}"
+        after.append(job)
+        output.append(job + "\n")
     require(sorted(backups) == [(30, 4, "claude"), (45, 4, "codex")] and
-            sorted(hours) == [3, 13, 19], "cron-shape")
+            tuple(sorted(hours)) == INGEST_HOURS, "cron-shape")
     require(original.endswith(b"\n"), "cron-eol")
-    for minute, hour, name in [(30, 4, "claude"), (45, 4, "codex"), (0, 5, "grok"),
-                               (15, 5, "kimi"), (30, 5, "agy")]:
-        output.append(f"{minute} {hour} * * * {RUN} backup {name} >>{LOG} 2>&1\n")
+    if report:
+        print("before", *before, "after", *after, sep="\n")
     return "".join(output).encode()
 
 
@@ -75,7 +93,7 @@ def main(action):
     if action == "inspect":
         require(sys.platform == "linux", "platform")
         current = installed(False)
-        cron_plan(current)
+        cron_plan(current, report=True)
         calls = [line for line in current.decode().splitlines() if not line.lstrip().startswith("#")
                  and "backup_claude_sessions_r2.sh" in line]
         require(len(calls) == 1 and calls[0].split()[:5] == ["30", "3", "*", "*", "*"]
@@ -98,7 +116,7 @@ def main(action):
         dest = BACKUPS / time.strftime("logs_schedule_%Y%m%d_%H%M%S")
         dest.mkdir(mode=0o700, parents=True)
         (dest / "before").write_bytes(current)
-        (dest / "after").write_bytes(launch_agent() if mac else cron_plan(current))
+        (dest / "after").write_bytes(launch_agent() if mac else cron_plan(current, report=True))
         if mac:
             sp.run(["plutil", "-lint", "--", dest / "after"], check=True, capture_output=True)
         with marker.open("x") as file:
