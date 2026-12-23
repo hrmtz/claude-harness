@@ -156,6 +156,9 @@ mailbox_prove_caller_pane || refuse 8 identity
 digest="$(printf '%s' "${fields[token]}" | sha256sum)" || refuse 8 token
 remote_registry="$formation_dir/remote_registry.jsonl"
 [[ -f "$remote_registry" ]] || refuse 8 registry
+case "$verb" in
+  report|done|ask) formation_route_lock || refuse 75 busy ;;
+esac
 # Release the shared lock before touching the mailbox. Close may race a frame
 # that already passed this gate, but cannot expose a half-written registry row.
 route="$(
@@ -194,6 +197,9 @@ route="$(
 }
 IFS='|' read -r recipient parent_pane mail_floor session <<<"$route"
 [[ -n "$recipient" ]] || refuse 2 recipient
+case "$verb" in
+  report|done|ask) formation_route_ready "$worker" || refuse 75 busy ;;
+esac
 if [[ "$verb" == heartbeat ]]; then
   [[ "$body" == alive ]] || refuse 2 body
   tick="${fields[msg_id]#*.}"

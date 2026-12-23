@@ -117,7 +117,8 @@ directory when its case applies:
   `--model`, `--effort`, `--orchestrator`.
 - [remote.md](remote.md): host 2 workers with `formation spawn --host`,
   `formation remote-register`, `formation remote-ingest`, `formation remote-close`,
-  `formation remote-check`.
+  `formation remote-check`, and [handing local or remote workers to another
+  lead](remote.md#hand-off-a-lead-with-remote-children-538) with `formation reparent`.
 - [recovery.md](recovery.md): `formation register`, the identity gate behind
   `formation whoami` and exit 8, `formation repair-parent`, relay, mail nudge,
   `formation requests-compact`, troubleshooting.

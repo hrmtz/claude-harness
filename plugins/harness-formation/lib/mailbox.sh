@@ -66,6 +66,25 @@ mailbox_init() {
   touch "$MAILBOX_LOG"
 }
 
+# A short-lived command holds this shared lock through its final write.
+# Lock the existing directory so remote readers need no new state.
+formation_route_lock() {
+  exec 206<"$FORMATION_HOME/formation" || return 75
+  h_flock -s 206 10 || { echo 'formation: parent routes busy' >&2; return 75; }
+}
+
+formation_route_ready() {
+  local pending="$FORMATION_HOME/formation/reparent/pending"
+  [[ -e "$pending" ]] || return 0
+  if [[ "$1" != "*" ]] && jq -e --arg actor "$1" --arg target "${2:-}" '
+      .participants | type == "array" and (index($actor) == null and index($target) == null)
+    ' "$pending" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "formation: interrupted handoff, resume with formation reparent --apply <id> from $pending" >&2
+  return 75
+}
+
 mailbox_append() {
   local from="$1" to="$2" body="$3"
   # session_id: 4th arg > env FORMATION_SESSION_ID > empty.

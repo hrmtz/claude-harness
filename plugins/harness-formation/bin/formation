@@ -49,6 +49,10 @@ message_usage() {
     resolve) args='<request_id> <summary>' ;;
     review-request) args='<reviewer_id> <subject>' ;;
     verdict) args='<review_id> <PASS|BLOCK> <summary>' ;;
+    reparent) printf '%s\n' 'usage: formation [--operator] reparent <old> <new> <worker_id>...' \
+      '       formation reparent --approve <old> <new> <worker_id>...' \
+      '       formation [--operator] reparent --apply|--cancel <handoff_id>'
+      return 0 ;;
     *) return 1 ;;
   esac
   printf 'usage: formation %s %s\nUse -- immediately before option-like text.\n' "$1" "$args"
@@ -85,7 +89,7 @@ registry_init() {
 
 # Remote registration validates the stores before initializing the registry.
 if [[ "${BASH_SOURCE[0]}" != "$0" ||
-      ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account &&
+      ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account && "${1:-}" != reparent &&
         ( "${1:-}" != msg || -z "${FORMATION_REMOTE_DIR:-}" ) ) ]]; then
   registry_init
 fi
@@ -145,6 +149,7 @@ registry_row_json() {
 # Call under registry.lock. Only a missing remote registry means no reservations.
 registry_check_remote_id() {
   local reserved
+  formation_route_ready "$1" || return $?
   [[ -e "$REMOTE_REGISTRY" || -L "$REMOTE_REGISTRY" ]] || return 0
   if [[ ! -f "$REMOTE_REGISTRY" || ! -r "$REMOTE_REGISTRY" ]] ||
      ! reserved="$(jq -Rnr --arg id "$1" "$FORMATION_REMOTE_ROWS_JQ"' | any(.[]; .id == $id)' \
@@ -712,6 +717,12 @@ Parent (lead) commands:
                                           (falls back to last pane line if no report yet)
   formation repair-parent <worker_id>     Repair one legacy null parent route from the
                                           verified current caller pane's locked identity
+  formation reparent [--approve] <old> <new> <worker_id>...
+                                          Move direct children, open ASKs and unread mail.
+                                          The old parent can approve for later application.
+                                          Outside tmux use --operator before reparent.
+  formation reparent --apply <handoff_id> Apply or resume a recorded handoff.
+  formation reparent --cancel <handoff_id> Revoke an unused approval.
   formation inbox                         Read unread reports addressed to self
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows
@@ -1109,6 +1120,7 @@ cmd_remote_close() {
   result="$(
     exec 202>>"$REGISTRY_LOCK" || exit 2
     h_flock -x 202 10 || exit 2
+    formation_route_ready "$1" || exit $?
     if [[ -f "$REMOTE_REGISTRY" ]] && ! row="$(remote_latest "$1")"; then
       exit 2
     fi
@@ -2467,6 +2479,7 @@ cmd_msg() {
     "$SCRIPT_DIR/formation-remote.sh" msg "$worker_id" "$text"
     return $?
   fi
+  formation_route_lock || return $?
   mailbox_require_identity || return $?
   if [[ "$MAILBOX_CALLER_CONTEXT" != worker &&
         -n "${FORMATION_PARENT:-}${FORMATION_PARENT_PANE:-}${FORMATION_SESSION_ID:-}" ]]; then
@@ -2479,6 +2492,7 @@ cmd_msg() {
     return 8
   fi
   local from; from="$(self_id)"
+  formation_route_ready "$from" || return $?
   if is_credential_like "$text"; then
     refuse_credential msg "$from" "to=$worker_id"
     exit 3
@@ -3117,6 +3131,18 @@ cmd_status() {
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
 }
 
+cmd_reparent() {
+  mailbox_require_identity || return $?
+  remote_require_stores || return $?
+  local actor="$MAILBOX_CALLER_WORKER"
+  case "$MAILBOX_CALLER_CONTEXT:${MAILBOX_OPERATOR_FLAG:-}" in
+    operator:1) actor="" ;;
+    worker:|pane:) ;;
+    *) echo 'formation: reparent requires a proven locked pane or an outside --operator' >&2; return 8 ;;
+  esac
+  python3 -I "$LIB_DIR/reparent.py" "$FORMATION_HOME" "$actor" "$MAILBOX_CALLER_PANE" "$@"
+}
+
 cmd_repair_parent() {
   mailbox_require_identity || return $?
   [[ $# -eq 1 ]] || {
@@ -3709,6 +3735,21 @@ cmd_requests_compact() {
 # without spawning tmux panes).
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   cmd="${1:-help}"; shift || true
+  # A parent lookup and its delivery, or an inbox read and its cursor advance,
+  # must stay on the same side of a handoff. Never pin a lock in a follower.
+  case "$cmd:${1:-}" in
+    inbox:--follow) ;;
+    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|registry-prune:*)
+      formation_route_lock || exit $?
+      if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
+        actor="$(mailbox_require_identity && self_id)" || exit 8
+        case "$cmd" in
+          registry-prune) formation_route_ready "*" ;;
+          reap|repair-parent) formation_route_ready "$actor" "${!#}" ;;
+          *) formation_route_ready "$actor" ;;
+        esac
+      fi ;;
+  esac
   case "$cmd" in
     spawn)  cmd_spawn  "$@" ;;
     claude-account) cmd_claude_account "$@" ;;
@@ -3720,6 +3761,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     registry-check) cmd_registry_check "$@" ;;
     registry-prune) cmd_registry_prune "$@" ;;
     repair-parent) cmd_repair_parent "$@" ;;
+    reparent) cmd_reparent "$@" ;;
     inbox)  cmd_inbox  "$@" ;;
     remote-check) cmd_remote_check "$@" ;;
     reap)   cmd_reap   "$@" ;;

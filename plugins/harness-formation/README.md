@@ -308,6 +308,12 @@ Set-option or registry failures roll pane options back; closed/recycled child
 panes and mismatched non-null routes are refused. An already exact pane+row
 pair is a byte-for-byte no-op.
 
+To hand off live local and remote children, the old lead runs
+`formation reparent <old> <new> <worker_id>...` on host 1. Open ASKs and
+unread mail follow the selected children. For prior approval, recovery
+after a lead disappears and safe retries, see the
+[handoff procedure](skills/formation/remote.md#hand-off-a-lead-with-remote-children-538).
+
 Review work has a separate durable lifecycle. The requester runs
 `formation review-request <reviewer-id> <subject>` and retains the printed
 review id. Formation sends the id to the reviewer and copies the request to
