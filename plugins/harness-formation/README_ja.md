@@ -275,6 +275,12 @@ child pane の parent option 2個と registry row を registry lock 下で同期
 へ保存して recovery path を表示する。set-option / registry 失敗時は pane
 option を rollback し、closed/recycled child pane と異なる non-null route は
 拒否する。pane と row が既に一致する再実行は byte-for-byte no-op になる。
+
+稼働中のローカル・リモートの子を引き継ぐ場合は、旧親がホスト 1 で
+`formation reparent <old> <new> <worker_id>...` を実行する。指定した子の
+未解決の ASK と未読メールも新親に移る。事前承認、旧親消失時の復旧、
+中断後の再実行は[引き継ぎ手順](skills/formation/remote.md#hand-off-a-lead-with-remote-children-538)を参照。
+
 既知 pane の signal に失敗した場合、row/state は durable のまま exit `4`
 を返す。この code で `report` / `done` を自動 retry すると重複 row を作る
 ため再送しない。pane route が欠落または検証不能なら pull-only の exit `0`

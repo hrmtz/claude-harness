@@ -172,6 +172,9 @@ def main() -> int:
                 print("mailbox-retention: a mailbox_relay is active — skipping (truncation would "
                       "churn the live IPC file). Try again in a quiet window.")
                 return 0
+            if os.path.exists(os.path.join(FORMATION_HOME, "formation/reparent/pending")):
+                print("mailbox-retention: skipping during handoff recovery")
+                return 0
             return trim_locked(a)
     except OSError as e:
         print(f"mailbox-retention: lock/IO failed ({e}); aborting without trimming")

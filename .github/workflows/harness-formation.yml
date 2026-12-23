@@ -438,6 +438,10 @@ jobs:
         run: |
           bash plugins/harness-formation/tests/test_parent_route_repair.sh
           bash plugins/harness-formation/tests/test_parent_route_repair_real_tmux.sh
+      - name: Test live worker handoff (private tmux, fake SSH)
+        run: |
+          python3 plugins/harness-formation/tests/test_reparent.py
+          bash plugins/harness-formation/tests/test_reparent_remote.sh
       - name: Check documented CLI dispatch
         run: python3 plugins/harness-formation/tests/test_docs_match_dispatch.py
       - name: Test integration audit

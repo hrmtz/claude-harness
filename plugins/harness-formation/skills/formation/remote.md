@@ -191,10 +191,45 @@ sends finish before reusing an id.
 
 #### Hand off a lead with remote children (#538)
 
-Until [reparenting](../../docs/designs/REPARENT_VERB.md) ships, the old id
-remains the parent. Keep its pane and inbox available through the handoff.
-Do not swap identities, edit either registry, restart relays or move cursors.
-`formation repair-parent` only fills a missing local route.
+On host 1, agree on the direct children to transfer. Both leads should
+run `formation whoami` in their own locked panes. The old lead can move
+local and remote children together in one command.
+
+```bash
+formation reparent lead-a lead-b local-worker remote-worker
+```
+
+For a planned departure the old lead can instead run
+`formation reparent --approve lead-a lead-b local-worker remote-worker`
+and give the printed handoff id to the successor. The successor runs
+`formation reparent --apply <handoff_id>`. The old lead can revoke unused
+consent with `formation reparent --cancel <handoff_id>`.
+If the old lead already disappeared without approving a move, an operator
+outside tmux runs `formation --operator reparent lead-a lead-b local-worker remote-worker`.
+The old lead needs no live pane or registry row for operator recovery.
+
+The whole batch moves together. Each child's open ASKs and messages to
+the old id above its inbox cursor move to the new lead. New sequences
+make these messages visible past the successor's cursor. Read history and
+other children's mail stay put. The successor should run `formation inbox`
+and check open ASKs and a fresh report from each child. Host 2 keeps using
+the same client and registration. Its `msg` still targets eligible peers.
+Reverse the two lead ids for a handback from the current parent.
+
+On interruption use `formation reparent --apply <handoff_id>` again
+(`formation --operator reparent --apply <handoff_id>` for operator recovery).
+The id is in `$FORMATION_HOME/formation/reparent/pending` while recovery is
+required. Keep the private preimages below `formation/reparent/<handoff_id>/`
+local. Exit 75 means busy or pending recovery. Exit 8 means a failed
+identity or authority check, 5 a state conflict, 2 bad arguments or an
+unknown child and 7 a transaction error. See the
+[handoff design](../../docs/designs/REPARENT_VERB.md) for recovery checks.
+
+##### Older installations without reparent
+
+The old id remains the parent. Keep its pane and inbox available through
+the handoff. Do not swap identities, edit either registry, restart relays
+or move cursors. `formation repair-parent` only fills a missing local route.
 
 1. On host 1, both leads run `formation whoami`. Agree on the children.
    For each id, check its **last** row in

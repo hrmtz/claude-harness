@@ -179,8 +179,11 @@ _request_append_unlocked() {
 # multibyte character in a long row, which would give one DONE two ids.
 request_open_done() {
   local row="$1" key id
+  # Reparent can move an unread DONE several times. Its original id survives.
   key="$(jq -ce 'select(.kind == "done")
-    | [.seq, .ts, .from, .to, .session_id] + if has("row_id") then [.row_id] else [] end' <<<"$row")" || return 1
+    | [(.reparented_from.original_seq // .seq), .ts, .from,
+       (.reparented_from.original_to // .to), .session_id]
+      + if has("row_id") then [.row_id] else [] end' <<<"$row")" || return 1
   id="$(cksum <<<"$key")" || return 1
   id="done-$(jq -r '.[0]' <<<"$key")-${id%% *}"
   request_init || return 1
@@ -221,6 +224,10 @@ request_transition() {
       echo "no such request: $request_id" >&2
       return 2
     }
+    if ! jq -e --arg actor "$actor" '.parent_id == $actor' <<<"$current" >/dev/null; then
+      echo "REFUSED: request $request_id belongs to another parent" >&2
+      return 5
+    fi
     if [[ "$(printf '%s\n' "$current" | jq -r '.closed // false')" == "true" ]]; then
       # A repeated ACK/resolve is a safe no-op. Do not send another mailbox row.
       printf '%s\n' "$current" | jq -c '. + {_transitioned:false}'
