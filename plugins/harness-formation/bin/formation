@@ -2059,17 +2059,66 @@ cmd_spawn() {
   # Generate a spawn-scoped UUID so mailbox entries from this worker are
   # distinguishable from a different session that happened to pick the same codename.
   local spawn_id; spawn_id="$(python3 -c 'import uuid; print(uuid.uuid4())' 2>/dev/null || date +%s%N)"
-  local pane_id session_name="formation-$name"
+  local pane_id session_name="formation-$name" guard_pane
+  local -a pane_args=("$placement" -d -P -F '#{pane_id}')
   if [[ "$placement" == "new-window" ]]; then
-    pane_id="$(tmux new-window -d -P -F '#{pane_id}' -n "$(formation_window_name "$cli" "$name")" \
-                -e "FORMATION_SELF=$name" -e "FORMATION_PARENT=$parent_id" \
-                -e "FORMATION_PARENT_PANE=$parent_pane" \
-                -e "FORMATION_SESSION_ID=$spawn_id")"
+    pane_args+=(-n "$(formation_window_name "$cli" "$name")")
+  fi
+  pane_args+=(-e "FORMATION_SELF=$name" -e "FORMATION_PARENT=$parent_id"
+              -e "FORMATION_PARENT_PANE=$parent_pane" -e "FORMATION_SESSION_ID=$spawn_id")
+  if [[ "$cli" == codex ]]; then
+    # The new pane passes its own tmux id as $1 to the guard command.
+    guard_pane='"$1"'
   else
-    pane_id="$(tmux split-window -d -P -F '#{pane_id}' \
-                -e "FORMATION_SELF=$name" -e "FORMATION_PARENT=$parent_id" \
-                -e "FORMATION_PARENT_PANE=$parent_pane" \
-                -e "FORMATION_SESSION_ID=$spawn_id")"
+    pane_id="$(tmux "${pane_args[@]}")" || return
+    guard_pane="$(printf '%q' "$pane_id")"
+  fi
+
+  local guard_command expected_window memory_command
+  guard_command="$(printf '%q' "$guard_path") --target-pane $guard_pane --allow-self-name"
+  if [[ "$placement" == "new-window" ]]; then
+    expected_window="$(formation_window_name "$cli" "$name")"
+    guard_command="$guard_command --expected-window $(printf '%q' "$expected_window")"
+  fi
+  memory_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib"
+  if [[ "$OSTYPE" == darwin* ]]; then
+    # A new pane inherits the tmux server's environment, not this invocation's.
+    memory_command="env FORMATION_RSS_INTERVAL_S=$rss_interval $memory_command --pane $guard_pane"
+  fi
+  guard_command="$memory_command $guard_command --"
+
+  # Seed prompt shared by all CLIs.
+  local seed
+  seed="Formation bootstrap. Your Formation identity is '$name' (routing id and self-reference; introduce yourself as '$name'). Parent routing id is '$parent_id'.
+Briefing: $briefing
+Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt before starting work. If it exits 4, the row is already durable; do not resend it automatically. Subagents return results only to you. Tell them to skip all Formation commands, including this acknowledgement. Memory MCP is shared with parent. Credentials go through SOPS only; the mailbox/msg paths hard-refuse credential-shaped bodies."
+
+  if [[ "$cli" == "codex" ]]; then
+    # Codex: pass seed as initial prompt argument.
+    local codex_model_flag="" codex_config_flags="" codex_command
+    local codex_sandbox_flag="--dangerously-bypass-approvals-and-sandbox"
+    [[ -n "$model" ]] && codex_model_flag="-m $(printf '%q' "$model")"
+    # Reasoning effort is a config key, not a flag: codex reads
+    # model_reasoning_effort from ~/.codex/config.toml. Overriding it per-worker
+    # with -c keeps concurrent workers on their own tiers instead of forcing a
+    # global edit that would retune every running pane. harness#281.
+    [[ -n "$effort" ]] && codex_config_flags="-c model_reasoning_effort=$(printf '%q' "$effort")"
+    if [[ -n "$compact_window_arg" ]]; then
+      codex_config_flags+=" -c model_auto_compact_token_limit=$compact_window_arg"
+      echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Codex clamps to 90% of the resolved model window." >&2
+    fi
+    # A new pane inherits the tmux server environment, not the calling shell.
+    if [[ -n "${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" ]]; then
+      guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
+    fi
+    echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
+    # A long line can overflow the tty before zsh starts reading (#510).
+    # Keep login startup, then let Bash parse its own %q words with the fresh pane id.
+    codex_command="$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$seed")"
+    pane_id="$(tmux "${pane_args[@]}" /bin/bash -c '
+      "$1" wait-for "formation-codex-$FORMATION_SESSION_ID" || exit 1
+      exec "$SHELL" -lic "$2" formation "$3" "$TMUX_PANE"
+    ' _ "$(command -v tmux)" '/bin/bash -c "$1" formation "$2"; exec "$SHELL" -l' "$codex_command")" || return
   fi
 
   local task_label goal
@@ -2107,48 +2156,8 @@ cmd_spawn() {
   # self-identifies; non-formation panes render their plain title (#93).
   tmux set-option -w -t "$pane_id" pane-border-status top >/dev/null
   tmux set-option -w -t "$pane_id" pane-border-format "$FORMATION_BORDER_FORMAT" >/dev/null
-  local guard_command expected_window memory_command
-  guard_command="$(printf '%q' "$guard_path") --target-pane $(printf '%q' "$pane_id") --allow-self-name"
-  if [[ "$placement" == "new-window" ]]; then
-    expected_window="$(formation_window_name "$cli" "$name")"
-    guard_command="$guard_command --expected-window $(printf '%q' "$expected_window")"
-  fi
-  memory_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib"
-  if [[ "$OSTYPE" == darwin* ]]; then
-    # A new pane inherits the tmux server's environment, not this invocation's.
-    memory_command="env FORMATION_RSS_INTERVAL_S=$rss_interval $memory_command --pane $(printf '%q' "$pane_id")"
-  fi
-  guard_command="$memory_command $guard_command --"
 
-  # Seed prompt shared by all CLIs.
-  local seed
-  seed="Formation bootstrap. Your Formation identity is '$name' (routing id and self-reference; introduce yourself as '$name'). Parent routing id is '$parent_id'.
-Briefing: $briefing
-Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt before starting work. If it exits 4, the row is already durable; do not resend it automatically. Subagents return results only to you. Tell them to skip all Formation commands, including this acknowledgement. Memory MCP is shared with parent. Credentials go through SOPS only; the mailbox/msg paths hard-refuse credential-shaped bodies."
-
-  if [[ "$cli" == "codex" ]]; then
-    # Codex: pass seed as initial prompt argument.
-    session_name="codex-$name"
-    local codex_model_flag="" codex_config_flags=""
-    local codex_sandbox_flag="--dangerously-bypass-approvals-and-sandbox"
-    [[ -n "$model" ]] && codex_model_flag="-m $model"
-    # Reasoning effort is a config key, not a flag: codex reads
-    # model_reasoning_effort from ~/.codex/config.toml. Overriding it per-worker
-    # with -c keeps concurrent workers on their own tiers instead of forcing a
-    # global edit that would retune every running pane. harness#281.
-    [[ -n "$effort" ]] && codex_config_flags="-c model_reasoning_effort=$effort"
-    if [[ -n "$compact_window_arg" ]]; then
-      codex_config_flags+=" -c model_auto_compact_token_limit=$compact_window_arg"
-      echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Codex clamps to 90% of the resolved model window." >&2
-    fi
-    # A new pane inherits the tmux server environment, not the calling shell.
-    if [[ -n "${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" ]]; then
-      guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
-    fi
-    echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
-    tmux send-keys -t "$pane_id" "$guard_command $(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$seed")" Enter
-    sleep 2
-  elif [[ "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
+  if [[ "$cli" == codex || "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
     # These workers can start tools immediately. Launch after registration.
     session_name="$cli-$name"
   elif [[ "$cli" == "kimi" ]]; then
@@ -2260,7 +2269,15 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     return 2
   fi
 
-  if [[ "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
+  if [[ "$cli" == codex ]]; then
+    # Release only the pane whose identity and registry row are now established.
+    if ! tmux wait-for -S "formation-codex-$spawn_id"; then
+      echo "formation: could not release Codex worker '$name' in pane $pane_id" >&2
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      registry_remove "$name" "$spawn_id"
+      return 1
+    fi
+  elif [[ "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
     # Pin tool shells to this pane even when a shared server is running.
     local -a launch_args
     local launch_command

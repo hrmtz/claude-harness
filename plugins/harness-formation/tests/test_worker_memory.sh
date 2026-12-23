@@ -21,6 +21,7 @@ printf '# fixture\n' >"$work/brief.md"
 printf '#!/bin/bash\nexit 1\n' >"$work/systemd-run"
 cat >"$work/guard" <<'SH'
 #!/bin/bash
+[[ "$1" == --target-pane && "$2" == %99 ]] || exit 1
 while [[ "$1" != -- ]]; do shift; done
 printf '%s\0' "${@:2}" >"$HOME/argv"
 printf '%s\n' "$PWD" "$(command -v formation)" >"$HOME/context"
@@ -90,9 +91,17 @@ tmux_send_kimi_bootstrap() { :; }
 sleep() { :; }
 tmux() {
   case "$1" in
-    new-window|split-window) touch "$work/pane-created"; echo '%99' ;;
-    send-keys)
-      if [[ "$4" == *' --no-leader '* || "$4" == *' --no-server '* || "$4" == *'/formation-qwen '* ]]; then
+    new-window|split-window)
+      if [[ "$cli" == codex ]]; then
+        printf 'set -- %%99\n%s\n' "${!#}" >"$work/pending"
+      fi
+      touch "$work/pane-created"; echo '%99' ;;
+    send-keys|wait-for)
+      if [[ "$cli" == codex ]]; then
+        [[ "$1" == wait-for && "$2" == -S &&
+           "$3" == "formation-codex-$(registry_get fixture | jq -r .session_id)" ]] || return 1
+      fi
+      if [[ "$cli" == codex || "$cli" == grok || "$cli" == agy || "$cli" == qwen ]]; then
         registry_get fixture | jq -e --arg cli "$cli" '.cli == $cli' >/dev/null || return 1
         case "${failed_launch:-}" in
           fail) return 1 ;;
@@ -102,7 +111,11 @@ tmux() {
             return 1 ;;
         esac
       fi
-      printf '%s\n' "$4" >"$work/launch" ;;
+      if [[ "$cli" == codex ]]; then
+        mv "$work/pending" "$work/launch"
+      else
+        printf '%s\n' "$4" >"$work/launch"
+      fi ;;
     kill-pane) echo "$3" >"$work/killed" ;;
     capture-pane) echo '│ >' ;;
   esac
@@ -225,10 +238,10 @@ check_account acct-a unset --orchestrator --model opus --account acct-a
 
 # Codex resolves the model window itself. Keep both -c options before the bootstrap.
 mapfile -d '' -t base <"$work/codex.argv"
-cmd_spawn --cli codex --model test-model --effort high --compact-window 1000000 \
+cmd_spawn --cli codex --model 'test model; false' --effort high --compact-window 1000000 \
   "$work/brief.md" fixture 2>"$work/err"
 EXPECTED_MIB=8192 bash "$work/launch"
-printf '%s\0' "${base[@]:0:3}" -m test-model -c model_reasoning_effort=high \
+printf '%s\0' "${base[@]:0:3}" -m 'test model; false' -c model_reasoning_effort=high \
   -c model_auto_compact_token_limit=1000000 "${base[3]}" | cmp - "$work/argv"
 grep -Fq 'window=1000000 tokens (source=--compact-window)' "$work/err"
 grep -Fq '90%' "$work/err"
@@ -404,7 +417,7 @@ done
 # An inherited lower soft limit must survive as a hard ceiling too.
 (ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
 rm "$work/preflight" "$work/launch"
-for cli in grok agy qwen; do
+for cli in codex grok agy qwen; do
   for failed_launch in fail replaced; do
     rc=0
     (cmd_spawn --cli "$cli" "$work/brief.md" fixture) 2>"$work/err" || rc=$?
@@ -417,6 +430,8 @@ for cli in grok agy qwen; do
   done
 done
 unset failed_launch
+rm "$work/preflight"
+echo 'PASS: 8/8 launch failures closed the original pane and preserved any replacement row'
 rc=0
 (cmd_spawn --cli agy --effort bogus "$work/brief.md" fixture) 2>"$work/err" || rc=$?
 [[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]
