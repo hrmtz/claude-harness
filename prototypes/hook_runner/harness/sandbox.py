@@ -7,7 +7,8 @@ import subprocess
 import sys
 import uuid
 
-from evidence import encode, parse, require, sha
+from codex_blocks import parse_batches
+from evidence import Invalid, encode, parse, require, sha
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 PROTO = Path(__file__).resolve().parents[1]
@@ -19,8 +20,23 @@ def image_tag():
     return "hook-runner-7b:" + digest, digest
 
 
-def git(*args):
-    return subprocess.check_output(["git", "-C", REPO, *args], stderr=subprocess.DEVNULL).decode().strip()
+def failed(step, program, rc):
+    # Only fixed step names and executables. Exceptions can include the entire argv.
+    print(f"step={step} argv[0]={program} rc={rc}", file=sys.stderr, flush=True)
+
+
+def checked(step, argv, **kwargs):
+    try:
+        return subprocess.run(argv, capture_output=True, check=True, **kwargs).stdout
+    except subprocess.CalledProcessError as error:
+        failed(step, argv[0], error.returncode)
+    except OSError as error:
+        failed(step, argv[0], f"unavailable errno={error.errno}")
+    raise Invalid("subprocess-failed")
+
+
+def git(step, *args):
+    return checked(step, ["git", "-C", REPO, *args]).decode().strip()
 
 
 def bind(src, dst):
@@ -40,13 +56,13 @@ class Sandbox:
         self.priority = [] if mac else ["nice", "-n", "19", "ionice", "-c3"]
         tag, digest = image_tag()
         fmt = '{{.Id}} {{.Architecture}} {{index .Config.Labels "stage7.dockerfile"}}'
-        image, arch, label = self.call("image", "inspect", "--format", fmt, tag).decode().strip().split(" ", 2)
+        image, arch, label = self.call("image-inspect", "image", "inspect", "--format", fmt, tag).decode().strip().split(" ", 2)
         require(label == digest, "stale-image")
         require(arch in ("arm64", "amd64") and re.fullmatch(r"sha256:[0-9a-f]{64}", image), "image")
         self.binary = build / ("harness-check-" + arch)
         self.check_build()
         self.image = image
-        self.baseline = {"head": git("rev-parse", "HEAD"), "dev": dev,
+        self.baseline = {"head": git("runner-head", "rev-parse", "HEAD"), "dev": dev,
                          "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
                          "binary_sha256": sha(self.binary.read_bytes()), "image": image, "arch": arch,
                          "dockerfile_sha256": digest}
@@ -71,14 +87,13 @@ class Sandbox:
         require((src / "vendor/modules.txt").is_file() and self.binary.is_file()
                 and not self.binary.is_symlink(), "incomplete-build")
 
-    def call(self, *args, data=None):
-        return subprocess.run([*self.docker, *args], input=data, env=self.env, check=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
+    def call(self, step, *args, data=None):
+        return checked(step, [*self.docker, *args], input=data, env=self.env)
 
     def tmpfs(self, path, size, mode="noexec"):
         return ["--tmpfs", f"{path}:{mode},nosuid,nodev,mode=0700,size={size}m{self.owner}"]
 
-    def static_commands(self, batches):
+    def static_commands(self, items):
         # The parser sees only code-mode input strings on stdin. No logs are mounted.
         probe = [
             ['store("f", "async (cmd,o={})=>tools.exec_command({cmd,...o})")', False],
@@ -92,19 +107,27 @@ class Sandbox:
         cmd = (self.base + bind(PROTO / "harness/codex_static.js", "/parser.js") +
                ["-i", self.image, *self.priority, "node", "--disallow-code-generation-from-strings",
                 "--no-addons", "--max-old-space-size=256", "/parser.js"])
-        results = parse(self.call(*cmd, data=encode([probe, *batches])))
-        require(results and results[0] == [["a\nb", "/dir"], [r"a\nb", ""], None, None, None],
-                "static-controls")
-        return results[1:]
+        return parse_batches(items, probe, lambda data: self.call("codex-static", *cmd, data=data))
 
+    @contextmanager
     def worker(self):
         core = "plugins/harness-core"
         cmd = (self.docker + self.base + self.tmpfs("/work", 192) + self.mounts +
                bind(self.frozen / core / "hooks", "/repo/" + core + "/hooks") +
                bind(self.frozen / core / "lib/portable.sh", "/repo/" + core + "/lib/portable.sh") +
                ["-i", self.image, *self.priority, "python3", "-IB", "/runner/harness/replay_worker.py"])
-        return subprocess.Popen(cmd, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE)
+        try:
+            proc = subprocess.Popen(cmd, env=self.env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE)
+        except OSError as error:
+            failed("replay-worker", cmd[0], f"unavailable errno={error.errno}")
+            raise Invalid("worker-start") from None
+        try:
+            with proc:
+                yield proc
+        finally:
+            if proc.returncode:
+                failed("replay-worker", cmd[0], proc.returncode)
 
     @contextmanager
     def fixture(self, source):
@@ -119,16 +142,16 @@ class Sandbox:
             return
         name = "stage7-" + uuid.uuid4().hex
         mount = "type=volume,src=" + name + ",dst=/hippo"
-        self.call("volume", "create", name)
+        self.call("fixture-create", "volume", "create", name)
         try:
             writer = ("import os,pathlib,sys; os.umask(0o077); p=pathlib.Path('/hippo/scripts'); "
                       "p.mkdir(); (p/'test_scrub_fixtures.py').write_bytes(sys.stdin.buffer.read())")
-            self.call(*self.base, "--mount", mount, "-i", self.image,
+            self.call("fixture-write", *self.base, "--mount", mount, "-i", self.image,
                       "python3", "-IB", "-c", writer, data=data)
             yield ["--mount", mount + ",readonly"]
         finally:
-            self.call("volume", "rm", name)
-            require(name.encode() not in self.call("volume", "ls", "-q"), "volume-retained")
+            self.call("fixture-remove", "volume", "rm", name)
+            require(name.encode() not in self.call("fixture-check", "volume", "ls", "-q"), "volume-retained")
 
     def corpus(self, fixture):
         self.check_build()
@@ -138,7 +161,7 @@ class Sandbox:
                    bind(self.build / "src", "/build/src") + bind(self.frozen, "/repo") +
                    [self.image, *self.priority, "bash", "/runner/harness/in_container.sh",
                     encode(self.baseline).decode()])
-            result = parse(self.call(*cmd))
+            result = parse(self.call("7a-corpus", *cmd))
         require(result["baseline"] == self.baseline and result["totals"]["comparisons"] == 3619 and
                 result["totals"]["byte_equal"] == 3284 and sum(result["pins"].values()) == 335,
                 "corpus-summary")

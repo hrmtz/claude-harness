@@ -1,15 +1,18 @@
 """Read only session logs. The host never invokes a command from a transcript."""
 import collections
+import errno
 import fnmatch
+import hashlib
 import os
 from pathlib import Path
 import posixpath
 import re
 import shlex
 import stat
+import tempfile
 from urllib.parse import unquote, urlsplit
 
-from codex_blocks import CodeMode
+from codex_blocks import CodeMode, OVERSIZE
 from evidence import CLIS, Invalid, parse, require, sha
 
 # Each root is walked recursively, including Claude and Kimi subagents.
@@ -27,30 +30,52 @@ SKIP = re.compile(r"^(?:\.env|\.aws$|\.netrc|credentials?(?:[._-]|$)|rclone\.con
 IDENT = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_call_)[a-zA-Z0-9_-]{1,148}"
                      r"|[a-fA-F0-9-]{16,64})")
-EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
+LEGACY_EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
+UNKNOWN_SHAPE = "unknown-record-shape"
+UNRECOGNIZED = "unrecognized-candidate"
+SHELL_NAME = re.compile(r"(?:functions\.)?(?:bash|shell|shell_command|exec_command|local_shell_call|"
+                        r"run_terminal_command|run_command)", re.I)
+COMMAND_FIELD = re.compile(r"(?:cmd|command|command_?line)", re.I)
+EXCLUSIONS = (*LEGACY_EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE)
 DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+VANISHED = "vanished-before-snapshot"
+CHANGED = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE)
 
 
 def logs(home, root, pattern):
-    """Use directory descriptors so a changed symlink cannot redirect a read."""
+    """Yield live entries relative to open directories. None denotes a lost entry."""
     def walk(fd, relative):
-        with os.scandir(fd) as entries:
-            for e in sorted(entries, key=lambda x: x.name):
-                if SKIP.search(e.name) or e.is_symlink():
-                    continue
-                path = relative / e.name
-                if e.is_dir(follow_symlinks=False):
-                    child = os.open(e.name, DIR, dir_fd=fd)
+        try:
+            names = sorted(os.listdir(fd))
+        except OSError as error:
+            if error.errno not in CHANGED:
+                raise
+            yield None
+            return
+        if not names and not os.fstat(fd).st_nlink:
+            yield None
+        for name in names:
+            if SKIP.search(name):
+                continue
+            path = relative / name
+            try:
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISDIR(info.st_mode):
+                    child = os.open(name, DIR, dir_fd=fd)
                     try:
-                        yield from walk(child, path)
+                        if os.path.samestat(info, os.fstat(child)):
+                            yield from walk(child, path)
+                        else:
+                            yield None
                     finally:
                         os.close(child)
-                elif fnmatch.fnmatchcase(e.name, pattern) and e.is_file(follow_symlinks=False):
-                    f = os.open(e.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-                    with os.fdopen(f, "rb") as stream:
-                        info = os.fstat(f)
-                        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unsafe-log")
-                        yield path, stream, info.st_size
+                elif stat.S_ISREG(info.st_mode) and fnmatch.fnmatchcase(name, pattern):
+                    yield path, fd, info
+            except OSError as error:
+                if error.errno not in CHANGED:
+                    raise
+                yield None
 
     fd = os.open(home, DIR)
     try:
@@ -64,6 +89,70 @@ def logs(home, root, pattern):
         yield from walk(fd, Path(root))
     finally:
         os.close(fd)
+
+
+def copy_log(parent, name, before, dest):
+    """Copy at most the original size. A changing file contributes no prefix."""
+    def version(s):
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_nlink
+
+    require(before.st_nlink == 1, "unsafe-log")
+    try:
+        source = os.open(name, READ, dir_fd=parent)
+    except OSError as error:
+        if error.errno in CHANGED:
+            return None
+        raise
+    try:
+        if version(os.fstat(source)) != version(before):
+            return None
+        digest = hashlib.sha256()
+        left = before.st_size
+        with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+            while left:
+                try:
+                    data = os.read(source, min(left, 1024 * 1024))
+                except OSError as error:
+                    if error.errno in CHANGED:
+                        return None
+                    raise
+                if not data:
+                    return None
+                out.write(data)
+                digest.update(data)
+                left -= len(data)
+        try:
+            after = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in CHANGED:
+                return None
+            raise
+        if version(before) == version(os.fstat(source)) == version(after):
+            return digest.hexdigest()
+    finally:
+        os.close(source)
+
+
+def snapshot(home, folder):
+    files = {cli: [] for cli in CLIS}
+    lost = collections.Counter()
+    with (folder / "SHA256SUMS").open("x") as manifest:
+        for cli, sources in SOURCES.items():
+            for root, pattern in sources:
+                for entry in logs(home, root, pattern):
+                    if entry is None:
+                        lost[cli] += 1
+                        continue
+                    path, parent, info = entry
+                    dest = folder / sha(os.fsencode(path))
+                    digest = copy_log(parent, path.name, info, dest)
+                    if digest is None:
+                        dest.unlink(missing_ok=True)
+                        lost[cli] += 1
+                        continue
+                    files[cli].append((path, dest, info.st_size, digest))
+                    print(digest, dest.name, sep="  ", file=manifest)
+    return files, lost
 
 
 def obj(x):
@@ -95,6 +184,22 @@ def args(value):
         except (ValueError, Invalid):
             return None
     return value if isinstance(value, dict) else None
+
+
+def shell_candidate(row):
+    """Look for structural hints only. Never search prose or parse a guessed payload."""
+    pending = [row]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if any(COMMAND_FIELD.fullmatch(k) for k in value):
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+        elif isinstance(value, str) and SHELL_NAME.fullmatch(value):
+            return True
+    return False
 
 
 def calls(cli, row):
@@ -136,15 +241,17 @@ def calls(cli, row):
                     yield tc.get("toolCallId") or tc.get("id"), args(tc.get("args")), "", False
     elif cli == "grok":
         m = obj(row.get("message")) or row
-        if m.get("role") == "assistant" or m.get("type") == "assistant":
-            for tc in items(m.get("tool_calls", m.get("toolCalls"))):
-                fn = obj(tc.get("function")) or tc
-                if fn.get("name") == "run_terminal_command":
-                    yield tc.get("id") or tc.get("toolCallId"), args(fn.get("arguments", fn.get("args"))), "", True
-    elif cli == "agy" and row.get("type") == "PLANNER_RESPONSE" and row.get("source") == "MODEL":
+        assistant = m.get("role") == "assistant" or m.get("type") == "assistant"
+        for tc in items(m.get("tool_calls", m.get("toolCalls"))):
+            fn = obj(tc.get("function")) or tc
+            if fn.get("name") == "run_terminal_command":
+                a = args(fn.get("arguments", fn.get("args"))) if assistant else None
+                yield tc.get("id") or tc.get("toolCallId"), a, "", True
+    elif cli == "agy":
+        planner = row.get("type") == "PLANNER_RESPONSE" and row.get("source") == "MODEL"
         for tc in items(row.get("tool_calls")):
             if tc.get("name") == "run_command":
-                a = args(tc.get("args"))
+                a = args(tc.get("args")) if planner else None
                 yield (tc.get("id") or tc.get("tool_call_id"), a, obj(a).get("Cwd"), True)
 
 
@@ -194,18 +301,34 @@ def cd_copy(blob, command):
 
 
 def extract(home, recover=None):
+    # Raw snapshots never enter the checkout or a Colima bind mount.
+    with tempfile.TemporaryDirectory(prefix=".stage7-logs-", dir="/tmp") as tmp:
+        folder = Path(tmp)
+        require(stat.S_IMODE(folder.stat().st_mode) == 0o700, "unsafe-snapshot")
+        files, lost = snapshot(home, folder)
+        return extract_snapshot(files, lost, recover)
+
+
+def extract_snapshot(files, lost, recover):
     selected = {}
     stats = {}
-    for cli, sources in SOURCES.items():
+    for cli, entries in files.items():
         excluded = dict.fromkeys(EXCLUSIONS, 0)
         stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
+                           VANISHED: lost[cli], UNRECOGNIZED: 0,
+                           "snapshot": {f.name: digest for _, f, _, digest in entries},
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
                            "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
         last, samples, best = {}, {}, {}
+        unknown, recognized = set(), set()
         code = CodeMode(st) if cli == "codex" else None
         blobs = []
-        for root, pattern in sources:
-            for path, stream, left in logs(home, root, pattern):
+        for path, dest, left, file_hash in entries:
+            with os.fdopen(os.open(dest, READ), "rb") as stream:
+                info = os.fstat(stream.fileno())
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == left,
+                        "unsafe-snapshot-file")
+                actual = hashlib.sha256()
                 if code:
                     code.start_file()
                 st["files"] += 1
@@ -220,6 +343,7 @@ def extract(home, recover=None):
                 while left:
                     raw = stream.readline(left)
                     require(raw, "short-log")
+                    actual.update(raw)
                     left -= len(raw)
                     if not raw.strip():
                         continue
@@ -230,6 +354,7 @@ def extract(home, recover=None):
                         # Do not turn a truncated log into a successful empty scan.
                         raise Invalid("malformed-log") from None
                     if not isinstance(row, dict):
+                        st[UNRECOGNIZED] += shell_candidate(row)
                         continue
                     if cli == "codex" and row.get("type") == "session_meta":
                         sid = string(obj(row.get("payload")).get("id"))
@@ -249,7 +374,17 @@ def extract(home, recover=None):
                         code.observe(row, p, sid, cwd or last.get(sid, ""), turn)
                     for uid, digest in sample(row):
                         samples.setdefault(uid, set()).add(digest)
-                    for uid, a, override, primary in calls(cli, row):
+                    found = list(calls(cli, row))
+                    if not found:
+                        st[UNRECOGNIZED] += shell_candidate(row)
+                    for uid, a, override, primary in found:
+                        if cli in ("kimi", "grok", "agy"):
+                            if string(uid):
+                                (unknown if a is None else recognized).add(uid)
+                            elif a is None:
+                                excluded[UNKNOWN_SHAPE] += 1
+                            if a is None:
+                                continue
                         st["found"] += 1
                         st["sidechain_calls"] += "subagents" in path.parts
                         if not TOOL_ID.fullmatch(string(uid)):
@@ -274,8 +409,12 @@ def extract(home, recover=None):
                             if best[uid][0] >= rank:
                                 continue
                         best[uid] = rank, error, cmd, folder, sid, not current, turn
+                require(actual.hexdigest() == file_hash, "snapshot-drift")
                 if code:
                     code.finish_file()
+        # An unsupported echo can precede or follow the usable copy in another file.
+        excluded[UNKNOWN_SHAPE] += len(unknown - recognized)
+        st["found"] += excluded[UNKNOWN_SHAPE]
         if cli == "claude":
             st.update(api_request_copies=0, api_request_different=0, api_request_cd=0)
             for uid, blob in blobs:
@@ -301,7 +440,7 @@ def extract(home, recover=None):
                 best[uid] = (True, True, True), "", cmd, folder, sid, False, turn
             if pending:
                 st["blocked_pending"] = pending
-            excluded["blocked-unresolved"] = st["blocked_outputs"] - len(pending)
+            excluded["blocked-unresolved"] = st["blocked_outputs"] - len(pending) - excluded[OVERSIZE]
             del code
         for uid, (_, error, cmd, cwd, sid, fallback, turn) in best.items():
             if error:
@@ -328,7 +467,8 @@ def denominator(stats, keys):
     require(set(stats) == set(CLIS) and set(counts) <= set(CLIS), "unknown-cli")
     for cli, st in stats.items():
         ex = st["excluded"]
-        require(set(ex) == set(EXCLUSIONS) and all(type(n) is int and n >= 0 for n in ex.values()) and
+        expected = LEGACY_EXCLUSIONS if "files" in st and "snapshot" not in st else EXCLUSIONS
+        require(set(ex) == set(expected) and all(type(n) is int and n >= 0 for n in ex.values()) and
                 st["replayed"] == counts[cli] and st["found"] == counts[cli] + sum(ex.values()),
                 "denominator")
     require(seen, "empty-plan")

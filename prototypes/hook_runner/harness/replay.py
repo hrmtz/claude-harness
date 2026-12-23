@@ -19,7 +19,7 @@ from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
 from sandbox import PROTO, REPO, Sandbox, git
-from session_logs import SOURCES, extract
+from session_logs import SOURCES, VANISHED, extract
 
 
 def exchange(proc, value):
@@ -114,31 +114,31 @@ def replay(box, calls, stats):
 
 
 def check_tree(tree, dev):
-    require(git("-C", tree, "rev-parse", "HEAD") == dev and
-            not git("-C", tree, "status", "--porcelain", "--untracked-files=all"), "frozen-tree")
+    require(git("frozen-head", "-C", tree, "rev-parse", "HEAD") == dev and
+            not git("frozen-status", "-C", tree, "status", "--porcelain", "--untracked-files=all"), "frozen-tree")
 
 
 @contextmanager
 def frozen_tree(scratch, dev):
-    require(re.fullmatch("[a-f0-9]{40}", dev) and git("rev-parse", dev + "^{commit}") == dev,
+    require(re.fullmatch("[a-f0-9]{40}", dev) and git("resolve-dev", "rev-parse", dev + "^{commit}") == dev,
             "dev-commit")
     # A linked PR checkout still shares its git-common-dir with the live repo.
     # Register the frozen worktree only in a disposable local object borrower.
     private, tree = scratch / "git", scratch / "frozen"
-    git("clone", "--bare", "--local", "--shared", "--no-tags", REPO, private)
-    git("-C", private, "worktree", "add", "--detach", tree, dev)
+    git("frozen-clone", "clone", "--bare", "--local", "--shared", "--no-tags", REPO, private)
+    git("frozen-add", "-C", private, "worktree", "add", "--detach", tree, dev)
     try:
         check_tree(tree, dev)
         yield tree
         check_tree(tree, dev)
     finally:
-        git("-C", private, "worktree", "remove", tree)
+        git("frozen-remove", "-C", private, "worktree", "remove", tree)
 
 
 def check_checkout():
     if sys.platform != "linux":
         return
-    require((REPO / ".git").is_file() and git("rev-parse", "--abbrev-ref", "HEAD") == "HEAD",
+    require((REPO / ".git").is_file() and git("checkout", "rev-parse", "--abbrev-ref", "HEAD") == "HEAD",
             "detached-worktree-required")
     for dispatcher in (shutil.which("harness-hook"), Path.home() / ".local/bin/harness-hook"):
         if dispatcher:
@@ -189,20 +189,23 @@ def main():
     output = args.out.resolve()
     require(not output.is_relative_to(REPO) and not any(output.is_relative_to(home / p)
             for p in (".claude", ".codex", ".kimi-code", ".grok", ".gemini", ".local")), "unsafe-output")
-    require(not git("status", "--porcelain", "--", PROTO), "uncommitted-runner")
+    require(not git("runner-status", "status", "--porcelain", "--", PROTO), "uncommitted-runner")
     output.mkdir(mode=0o700)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with replay_scratch() as scratch:
         with frozen_tree(scratch, args.dev) as tree:
             box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
+            print("snapshotting logs", flush=True)
             calls, stats = extract(home, box.static_commands)
+            print("snapshot files", sum(s["files"] for s in stats.values()),
+                  VANISHED, sum(s[VANISHED] for s in stats.values()), flush=True)
             print("selected", len(calls), flush=True)
             records, real = replay(box, calls, stats)
             del calls
             print("worker tmp deleted, replay complete", flush=True)
             gate = box.corpus(args.fixture)
-            require(box.baseline["head"] == git("rev-parse", "HEAD") and
-                    not git("status", "--porcelain", "--", PROTO), "runner-changed")
+            require(box.baseline["head"] == git("runner-head", "rev-parse", "HEAD") and
+                    not git("runner-status", "status", "--porcelain", "--", PROTO), "runner-changed")
     passed = save(output, records, real, gate, started)
     print("7a", gate["totals"]["comparisons"], "byte-equal", gate["totals"]["byte_equal"],
           "7b", len(records), "unexplained", len(real["unexplained"]), "scratch deleted")

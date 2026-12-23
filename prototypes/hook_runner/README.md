@@ -19,12 +19,14 @@ parsing. Never put the fixture in the checkout.
 set -eu
 umask 077
 p=prototypes/hook_runner
-dev=537b0f375443b0a1fae85191dfd12b2d47ce0acc
+dev=430490c684b0d1439bc980602bdaa0623f1b9433
 build=$(mktemp -d "$PWD/.stage7-build.XXXXXXXX")/build
 out=$(mktemp -d)/report
 python3 -IB "$p/harness/test_replay.py"
+bash "$p/harness/test_replay_failure.sh"
 bash "$p/harness/build_image.sh"
 bash "$p/build.sh" "$build"
+python3 -IB "$p/harness/test_static_batches.py" "$build"
 python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
   --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out"
 ```
@@ -60,15 +62,37 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   guard denies or refuses it. When a notice carries a reason, its SHA-256
   must also match the old JSON reason or exit-2 stderr without its final LF.
   Other attempts count as `blocked-unresolved`. The new verdict never
-  influences eligibility. Matching reasons cannot establish the runtime
+  influences eligibility. Excluding a candidate whose results differ
+  invalidates the run. Matching reasons cannot establish the runtime
   state of previous cells. Unresolved calls prevent a Codex deny-side
   equivalence claim. Use 7a for deny coverage.
+- Each static parser invocation receives at most 256 cells and 4 MiB of
+  encoded JSON including its probe and saved bindings. Node keeps its
+  256 MiB heap limit. Replies must cover each rollout and call ID exactly
+  once, including context cells. The parser carries up to 512 KiB of
+  serializable literal bindings across splits within a rollout. Missing
+  bindings remain unknown. A cell too large for a fresh batch clears prior
+  bindings. Its targeted call counts as `parser-item-too-large`. Oversized
+  context cells are counted separately. The container test exercises
+  more than 120 MiB of synthetic strings across both limits.
 - Kimi uses wire tool events and message copies. Grok uses assistant tool
   calls and its percent-encoded workspace directory. agy uses JSONL planner
   calls. Binary conversation stores and CLI diagnostic messages cannot
-  reconstruct a hook. A zero-file CLI has no measured coverage.
-- A log contributes its byte length at open. Later appends wait for another
-  run. Unreadable, malformed or truncated logs invalidate the scan. A
+  reconstruct a hook. A named shell call without a supported record
+  shape counts as `unknown-record-shape` once per ID unless another
+  copy supplies a recognized call. A row without an ID cannot be paired.
+  Across all CLIs, `unrecognized-candidate` counts rows with a shell
+  tool name or a command field at any depth that yielded no call. This
+  warning is outside the call denominator. Check nonzero counts for
+  unsupported formats, schemas and echoes before relying on coverage.
+  A zero-file CLI has no measured coverage.
+- The host copies selected logs once into a private 0700 directory under
+  `/tmp` before parsing any of them. It checks identity, link count, size
+  and nanosecond change and modification times across the copy. A vanished
+  directory, a missing file or a file that changes during copying counts
+  once under `vanished-before-snapshot`. Such entries have an unknown
+  number of calls and are outside the call denominator. Stable malformed
+  logs, permission failures and snapshot hash mismatches invalidate the scan. A
   recognizable call with malformed arguments or unusable ID is counted as
   `unparseable`. A missing command or working directory has its own count.
   Only a session's last known cwd can fill in a missing cwd.
@@ -101,8 +125,12 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
 
 ## Evidence
 
-The host opens only local transcripts in the roots above. Inputs stay in
-memory and flow over stdin to a local, network-disabled, read-only container.
+The host opens only local transcripts in the roots above. The temporary
+snapshot uses hashed relative paths as file IDs, with a SHA-256 for each
+file. Only the snapshot is parsed. Its contents are verified during the
+scan and removed on success or failure. The file IDs and hashes remain
+in `summary.json`. Reconstructed inputs flow over stdin to a local,
+network-disabled, read-only container.
 Only the static parser is mounted while reading code-mode calls. Only the
 frozen hook sources, runner and binary are mounted for replay.
 Neither a transcript directory nor the host home is mounted. Both guards
@@ -151,6 +179,8 @@ baseline. `coverage.md` compares harness-check decisions and rule hits for
 the two populations. The `raw` corpus row includes cases without a known
 CLI. Exit 0 requires zero unexplained differences and a passing corpus.
 Exit 1 retains evidence of differences. Exit 2 invalidates the measurement.
+Host subprocess failures identify the step, executable and return code on
+stderr. Arguments, captured output and transcript text stay private.
 
 The runner verifies its own files and prints the SHA-256 of `SHA256SUMS`.
 Keep that digest separately. Verify a received report without access to logs
