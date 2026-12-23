@@ -198,7 +198,7 @@ expect 2 "$fake" <"$raw"
 frame x; printf 'junk' >>"$raw"
 expect 2 "$fake" <"$raw"
 frame x
-for extra in 'verb=done' 'extra=unknown'; do
+for extra in 'verb=done' 'extra=unknown' 'to=worker' 'to='; do
   { printf 'FORMATION-REMOTE 1\n%s\n' "$extra"; tail -n +2 "$raw"; } >"$fixture/bad"
   expect 2 "$fake" <"$fixture/bad"
 done

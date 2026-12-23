@@ -96,13 +96,14 @@ flag, only Claude receives a window from Formation.
 
 #### Fixed Claude accounts
 
-With `~/.config/harness/claude_accounts.json`, Claude uses `--account <label>`
+For local launches with `~/.config/harness/claude_accounts.json`, Claude uses `--account <label>`
 first, then the `orchestrator` role for `--orchestrator` or `worker` otherwise.
 An unassigned role uses the default `~/.claude`. A missing file preserves
 the usual single-account launch. Quota never switches a pane's account.
 An unknown label, missing directory, missing login marker or `--account`
 on another CLI exits 2 before launch. `formation status` shows the selected
-label as `[claude@acct-b]`.
+label as `[claude@acct-b]`. With [`--host`](remote.md), the remote host
+resolves explicit labels and otherwise keeps its login environment.
 
 Register the existing default login in the JSON file first for capacity
 reporting. The [setup guide](../../../../docs/claude_accounts.md) includes

@@ -101,15 +101,17 @@ the same login everywhere.
 is missing or names another label. Then check both rows with
 `formation claude-account list`.
 
-`formation spawn --host` refuses `--account` with exit 2 on host 1, before any
-SSH connection, and host 1's roles never apply to the remote launch. The remote
-launcher neither sets nor clears `CLAUDE_CONFIG_DIR`, so the worker sees
-whatever the login shell ends up with: the tmux server's environment as
-modified by the login shell's startup files (zsh, or Bash when `/bin/zsh` is
-missing). For the worker to use host 2's default directory, the variable must
-end up unset or pointing at that directory. `tmux show-environment -g
-CLAUDE_CONFIG_DIR` shows only the tmux server's value (`unknown variable` when
-absent); also search the zsh and Bash startup files for the variable.
+With `formation spawn --host mac-worker --cli claude --account acct-b work.md builder`,
+host 1 sends the label to host 2. The remote helper runs Python 3 and
+`../lib/claude_accounts.py` from its installation to check the account on
+host 2 before opening the pane. The launcher sets `CLAUDE_CONFIG_DIR` after
+login startup, or clears it for the default directory. An unknown label or
+missing login marker on host 2 exits 2. Only the label appears in the registry
+and `formation status`.
+
+Without `--account`, remote launches keep the login shell's environment.
+Neither host's role settings apply. Check both the tmux server environment
+and the login shell's startup files if the worker uses an unexpected directory.
 
 On a host where people start Claude by hand, the shell's default decides
 which login those sessions use. Exporting `CLAUDE_CONFIG_DIR` to the

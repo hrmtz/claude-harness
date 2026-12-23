@@ -7,7 +7,7 @@ sections cover `formation spawn --host`, `formation remote-register`,
 ### Spawn a worker on host 2
 
 From a named parent pane on host 1, run
-`formation spawn --host <label> [--cli claude|codex] <briefing.md> <id>`.
+`formation spawn --host <label> [--cli claude|codex] [--account <label>] <briefing.md> <id>`.
 Host 1 owns the registry and mailbox. The parent needs a verified locked or
 legacy pane identity and the canonical mailbox, request and review stores.
 The id is required, starts with a letter or digit and contains at most 64 ASCII letters,
@@ -74,6 +74,11 @@ for Codex. Remote workers have no memory limit. `--memory-mib`,
 `--compact-window`, `--split`, `--orchestrator`, `--exclusive-input` and
 `--task` are refused.
 
+For Claude, `--account` selects a [configured login](../../../../docs/claude_accounts.md)
+on host 2. Install Python 3 and keep `../lib/claude_accounts.py` beside the
+helper's `bin/` directory for this option. The helper checks the account before
+opening a pane. Without the option the login environment is unchanged.
+
 Host 2 stores one mode-0600 token under `~/.formation-remote/s/<uuid>/`
 and the briefing under `~/.formation-remote/b/`. A nonempty
 `FORMATION_REMOTE_DIR` puts `formation-remote.sh` in proof mode. It ignores
@@ -86,11 +91,12 @@ same frame through a pipe.
 
 #### Read mail and ask the parent
 
-Run the configured client inside the spawned pane on host 2. Both commands
+Run the configured client inside the spawned pane on host 2. These commands
 require proof mode. A manual client exits 2 before sending a frame.
 
 ```bash
 "$FORMATION_REMOTE_CLIENT" inbox
+"$FORMATION_REMOTE_CLIENT" msg <id> "<text>"
 "$FORMATION_REMOTE_CLIENT" ask "<question>"
 ```
 
@@ -108,7 +114,13 @@ Credential-like questions are refused with exit 3. Wait for an `[ACK …]` or
 a missing ASK row even if the parent already answered. A new invocation creates
 a new request. If a send exits 4 or 75, follow the delivery guidance below
 and avoid resending.
-Host 2 has no badge, `msg`, `inbox --follow`, `inbox --count`, `ask --next-state`
+
+With the full plugin installed, `formation msg <id> "<text>"` also sends
+peer mail from a spawned pane. Host 1 verifies both registrations under the
+same lock. Only active spawned peers on the same host label can receive
+the message. The recipient pulls it with `"$FORMATION_REMOTE_CLIENT" inbox`.
+Use `report` or `ask` to reach the parent. Host 2 has no badge,
+`msg --inject`, `inbox --follow`, `inbox --count`, `ask --next-state`
 or remote status.
 
 On host 1 use `formation msg <id> "<text>"`, `formation ack <request-id>` or
