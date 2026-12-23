@@ -48,6 +48,14 @@ def claude(uid=UID, command=CMD, cwd=CWD, typ="assistant"):
                 {"type": "tool_use", "name": "Bash", "id": uid, "input": {"command": command}}]}}
 
 
+def claude_started(command=CMD):
+    return {"type": "call-started", "name": "Bash", "toolUseId": UID,
+            "input": {"command": command}, "sessionId": SID,
+            "lastRowUuid": "11111111-1111-4111-8111-111111111111",
+            "promptUuid": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:00.000Z"}
+
+
 class Logs(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory()
@@ -88,6 +96,36 @@ class Logs(unittest.TestCase):
         broken["claude"]["found"] -= 1
         with self.assertRaises(Invalid):
             denominator(broken, [call[:2] for call in calls])
+
+    def test_claude_call_started_at_eof_without_assistant(self):
+        started = claude_started()
+        self.assertEqual(list(session_logs.calls("claude", started)), [(UID, started["input"], "", False)])
+        self.assertEqual(list(session_logs.calls("claude", dict(started, name="Read"))), [])
+        log = self.write(".claude/projects/a.jsonl", {"type": "user", "sessionId": SID, "cwd": CWD})
+        with log.open("ab") as stream:
+            stream.write(encode(started))  # Complete JSON without a trailing newline.
+        calls, stats = extract(self.home)
+        self.assertEqual(calls, [CALL])
+        st = stats["claude"]
+        self.assertEqual((st["found"], st["replayed"], st["cwd_fallback"], st[UNMATCHED]), (1, 1, 1, 0))
+
+    def test_claude_assistant_outranks_call_started_in_either_order(self):
+        started, assistant = claude_started("different"), claude(cwd=None)
+        for rows in ((started, assistant), (assistant, started)):
+            with self.subTest(first=rows[0]["type"]):
+                self.write(".claude/projects/a.jsonl", {"type": "user", "sessionId": SID, "cwd": CWD}, *rows)
+                calls, stats = extract(self.home)
+                self.assertEqual(calls, [CALL])
+                st = stats["claude"]
+                self.assertEqual((st["found"], st["replayed"], st["excluded"]["duplicate"]), (2, 1, 1))
+                self.assertEqual((st["shell_records"], st["shell_yielded"], st[UNMATCHED]), (2, 2, 0))
+
+    def test_claude_truncated_call_started_at_eof_is_fatal(self):
+        log = self.write(".claude/projects/a.jsonl", claude(UID + "b"))
+        with log.open("ab") as stream:
+            stream.write(encode(claude_started())[:-1])
+        with self.assertRaisesRegex(Invalid, "^malformed-log cli=claude kind=plain site=decode position=last$"):
+            extract(self.home)
 
     def test_api_request_copy_before_or_after_assistant(self):
         blob = claude(command="cd /checkout && " + CMD, typ="api-request-blob")
@@ -287,7 +325,8 @@ class Logs(unittest.TestCase):
         self.assertEqual(calls, [CALL])
         st = stats["claude"]
         self.assertEqual((st[UNRECOGNIZED], st["shell_records"], st["shell_yielded"], st[UNMATCHED]),
-                         (2, 6, 4, 2))
+                         (1, 6, 4, 2))
+        self.assertEqual(st["excluded"]["duplicate"], 1)
         for cli in ("kimi", "grok", "agy"):
             self.assertEqual(stats[cli][UNMATCHED], 1)
         self.assertNotIn(b"call_missing", encode(stats))

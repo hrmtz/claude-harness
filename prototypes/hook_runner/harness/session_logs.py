@@ -333,6 +333,8 @@ class CandidateProof:
 def calls(cli, row):
     """Yield id, arguments, cwd override, and source preference within copies."""
     if cli == "claude":
+        if row.get("type") == "call-started" and row.get("name") == "Bash":
+            yield row.get("toolUseId"), args(row.get("input")), "", False
         m = obj(row.get("message"))
         if m.get("role") == "assistant" or row.get("type") == "assistant":
             for block in items(m.get("content")):
