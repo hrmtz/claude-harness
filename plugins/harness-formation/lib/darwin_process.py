@@ -1,6 +1,7 @@
 """Darwin process checks for the local Formation host."""
 
 import collections
+import contextlib
 import ctypes
 import errno
 import math
@@ -165,8 +166,9 @@ def resident_kib(pid):
 def tree_rss_libproc(root, worker, started, limit, budget=1.0):
     """The tree_rss() sum without a subprocess, for when the listing is late (#722).
 
-    A partial sum is a lower bound: return it as soon as it exceeds the limit,
-    so neither an unreadable process nor the time budget hides an overrun.
+    A partial sum is a lower bound: return it as soon as the readable part
+    exceeds the limit. A walk that cannot read or reach every process and stays
+    at or below the limit is no reading (raises), so the worker is kept.
     """
     deadline = time.monotonic() + budget
     if process_start(root) != started:
@@ -279,7 +281,9 @@ def supervise(mib, command):
                     notice = f"cannot measure worker RSS, keeping the worker unmonitored and retrying: {reason}"
                 else:
                     notice = f"worker RSS listing recovered after {missed} samples"
-                print(f"formation: {notice}", file=sys.stderr)
+                # A closed stderr must not turn a notice into a stop.
+                with contextlib.suppress(OSError):
+                    print(f"formation: {notice}", file=sys.stderr)
                 state = now
             missed = 0 if now == "ps" else missed + 1
             if total is not None and total > mib * 1024:
@@ -291,7 +295,7 @@ def supervise(mib, command):
             except subprocess.TimeoutExpired:
                 pass
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        # Only the worker handle itself failing reaches here, not a measurement.
+        # Signal setup or waiting on the worker failed; measurements are caught above.
         print(f"formation: cannot monitor worker RSS: {error}", file=sys.stderr)
         return 70
     finally:
