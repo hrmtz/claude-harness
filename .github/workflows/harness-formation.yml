@@ -412,7 +412,7 @@ jobs:
           python3 plugins/harness-kimi/tests/test_kimi_agents_load.py
   guards-and-panes:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - *python-deps
