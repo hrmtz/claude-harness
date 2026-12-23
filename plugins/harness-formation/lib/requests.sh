@@ -45,11 +45,12 @@ FORMATION_REQUEST_EVENT_JQ='
 
 # Reduce the append-only event log to one validated current snapshot per request.
 _request_snapshot_unlocked() {
-  jq -Rrcs "$FORMATION_REQUEST_EVENT_JQ"'
-    reduce (split("\n")[] | fromjson? | select(valid_request_event)) as $event
+  # jq -R can damage a long UTF-8 question and turn a valid ASK retry into a conflict.
+  jq -nc --rawfile log "$FORMATION_REQUEST_LOG" "$FORMATION_REQUEST_EVENT_JQ"'
+    reduce ($log | split("\n")[] | fromjson? | select(valid_request_event)) as $event
       ({}; .[$event.request_id] = $event)
     | [.[]] | sort_by(.created_at // .ts // "")
-  ' "$FORMATION_REQUEST_LOG"
+  '
 }
 
 # The 0-based line of each event in that snapshot, in first-seen request order.

@@ -27,7 +27,7 @@ pane_helper() { "${host[@]}" /bin/bash "$helper" "$mux" 5 "$@"; }
 # Check byte framing and the fixed receiver command. Drop one report receipt.
 cat >"$home/transport" <<'PY'
 #!/usr/bin/python3 -I
-import os, sys
+import base64, os, sys
 from pathlib import Path
 
 home = Path(os.environ["HOME"])
@@ -59,8 +59,14 @@ elif verb == "ask":
     assert body == b"ready?"
     print("ok verb=ask request_id=req-test seq=2 dup=0 signal=sent")
 elif verb == "inbox":
-    if body == b"after=0":
+    if body in (b"after=0", b"after=2"):
         print("ok verb=inbox through=3 more=0 bytes=4 data=QUNLCg==")
+    elif body == b"meta_after=3":
+        line = b"seq=4 from=lead kind=ACK bytes=4\n"
+        print(f"ok verb=inbox through=4 more=1 bytes={len(line)} data={base64.b64encode(line).decode()}")
+    elif body == b"meta_after=4":
+        print("refused=2 reason=after")
+        sys.exit(2)
     else:
         assert body == b"after=3"
         print("ok verb=inbox through=3 more=0 bytes=0 data=")
@@ -107,6 +113,11 @@ PY
 [[ "$("$client" ask 'ready?')" == req-test ]]
 "$client" inbox >"$HOME/page"
 [[ "$("$client" inbox)" == '(empty)' ]]
+[[ "$("$client" inbox --from 3)" == ACK ]]
+rc=0
+"$client" inbox --follow >"$HOME/notices" 2>"$HOME/follow.err" || rc=$?
+[[ "$rc" == 2 && "$(<"$HOME/notices")" == 'seq=4 from=lead kind=ACK bytes=4' &&
+   "$(<"$HOME/follow.err")" == *'update the host 1 ingest'* ]]
 # Start after inbox so the transport order is deterministic.
 exec "$client" heartbeat-loop "$(<"$FORMATION_REMOTE_DIR/w/worker")" 90 >"$HOME/heartbeat"
 SH
@@ -118,7 +129,7 @@ for _ in {1..200}; do [[ ! -s "$home/heartbeat" && ! -e "$home/failure" ]] || br
 [[ -s "$home/heartbeat" && "$(<"$home/heartbeat")" == 'ok verb=heartbeat' &&
     "$(<"$dir/s/$uuid/cursor")" == 3 ]]
 printf 'ACK\n' | cmp - "$home/page"
-[[ "$(<"$home/calls")" == $'done\nreport\nreport\nask\ninbox\ninbox\nheartbeat' ]]
+[[ "$(<"$home/calls")" == $'done\nreport\nreport\nask\ninbox\ninbox\ninbox\ninbox\ninbox\nheartbeat' ]]
 [[ "$(pane_helper close worker "$uuid")" == 'ok verb=close' ]]
 [[ ! -e "$dir/s/$uuid" && ! -e "$dir/w/worker" && ! -e "$dir/b/$uuid.md" ]]
-echo 'PASS: manual done, open, launch, pane proof, report retry, ask, inbox cursor, heartbeat and close'
+echo 'PASS: manual done, open, launch, pane proof, report retry, ask, inbox cursor, replay, follow, heartbeat and close'

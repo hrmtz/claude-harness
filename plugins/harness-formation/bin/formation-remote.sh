@@ -1,5 +1,5 @@
 #!/bin/bash
-# Host 2, including Bash 3.2. One invocation owns one immutable retry frame.
+# Host 2, including Bash 3.2. Each request retries the same frame.
 set +x +a
 set -euo pipefail
 export LC_ALL=C
@@ -15,6 +15,7 @@ transport="${FORMATION_REMOTE_SSH:-ssh}"
 watch="${FORMATION_REMOTE_WATCHDOG_S:-30}"
 verb="${1:-}"
 recipient=''
+inbox_mode=unread
 if [[ "$verb" == heartbeat-loop ]]; then
   [[ $# == 3 && "$dir" == /* && "$2" =~ ^[0-9a-f-]{36}$ && "$3" =~ ^[1-9][0-9]{0,4}$ ]] || exit 2
   state="$dir/s/$2"
@@ -34,13 +35,17 @@ elif [[ "$verb" == heartbeat && $# == 3 && -n "$dir" && "$3" =~ ^[1-9][0-9]{0,14
   : # One tick of the launcher's loop.
 elif [[ "$verb" == inbox && $# == 1 && -n "$dir" ]]; then
   : # The proven spawn supplies the cursor below.
+elif [[ "$verb" == inbox && $# == 2 && -n "$dir" && "$2" == --follow ]]; then
+  inbox_mode=follow
+elif [[ "$verb" == inbox && $# == 3 && -n "$dir" && "$2" == --from && "$3" =~ ^[1-9][0-9]{0,17}$ ]]; then
+  inbox_mode=replay
 elif [[ "$verb" == msg && $# == 3 && -n "$dir" && "$2" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ &&
         ${#3} -ge 1 && ${#3} -le 65536 ]]; then
   printf -v recipient 'to=%s\n' "$2"
   set -- msg "$3"
 elif [[ $# != 2 || ! "$verb" =~ ^(report|done|ask)$ || ${#2} -lt 1 || ${#2} -gt 65536 ||
         ( "$verb" == ask && -z "$dir" ) ]]; then
-  echo 'usage: formation-remote.sh report|done|ask "<text>" | msg <id> "<text>" | inbox' >&2
+  echo 'usage: formation-remote.sh report|done|ask "<text>" | msg <id> "<text>" | inbox [--follow | --from <seq>]' >&2
   exit 2
 fi
 # Follow the same session rule as mailbox_prove_caller_pane on host 1.
@@ -92,12 +97,15 @@ prove_pane() {
   [[ "$rc" == 1 && "$token" =~ ^[0-9a-f]{64}$ ]]
 }
 
-if [[ -n "$dir" ]]; then
+require_pane() {
   pane=''
-  if ! prove_pane 2>/dev/null; then
+  if ! prove_pane 2>/dev/null || [[ -n "${1:-}" && "$1" != "$spawn" ]]; then
     echo 'formation-remote: cannot prove the spawned pane and registration' >&2
     exit 8
   fi
+}
+if [[ -n "$dir" ]]; then
+  require_pane
 else
   worker="${FORMATION_SELF:-}"
   pane="${TMUX_PANE:-}"
@@ -146,25 +154,46 @@ cursor() {
 }
 
 if [[ "$verb" == inbox ]]; then
-  after="$(cursor)" || { echo 'formation-remote: unreadable cursor' >&2; exit 2; }
-  set -- inbox "after=$after"
+  if [[ "$inbox_mode" == replay ]]; then
+    after=$(($3 - 1))
+  else
+    after="$(cursor)" || { echo 'formation-remote: unreadable cursor' >&2; exit 2; }
+  fi
+  if [[ "$inbox_mode" == follow ]]; then
+    set -- inbox "meta_after=$after"
+  else
+    set -- inbox "after=$after"
+  fi
 fi
 
 # MIME::Base64 decodes permissively. Require a canonical round trip before
 # writing any bytes, and distinguish invalid input from a failed stdout.
 print_page() {
   printf '%s' "$4" | perl -MMIME::Base64 -e '
-    my ($through, $more, $bytes, $after) = @ARGV;
+    my ($through, $more, $bytes, $after, $mode) = @ARGV;
     local $/;
     my $data = <STDIN> // "";
     exit 2 if length($data) % 4 or $through < $after;
     my $text = decode_base64($data);
     exit 2 unless length($text) == $bytes && encode_base64($text, "") eq $data;
     exit 2 if $bytes ? $through == $after : $more;
-    print($bytes ? $text : "(empty)\n") or exit 1;
-    print "(more unread: run inbox again)\n" or exit 1 if $more;
+    if ($mode eq "follow") {
+      # Validate the entire page before emitting any Monitor notifications.
+      my $last = $after;
+      for (split /(?<=\n)/, $text) {
+        /\Aseq=([1-9][0-9]{0,17}) from=[A-Za-z0-9][A-Za-z0-9._-]{0,127} kind=[A-Z-]{1,16} bytes=[0-9]{1,18}\n\z/
+          && $1 > $last or exit 2;
+        $last = $1;
+      }
+      exit 2 if $bytes && $last != $through;
+      print $text or exit 1;
+    } else {
+      print($bytes ? $text : "(empty)\n") or exit 1;
+      print($mode eq "replay" ? "(more: run inbox --from ".($through+1).")\n"
+                              : "(more unread: run inbox again)\n") or exit 1 if $more;
+    }
     close(STDOUT) or exit 1;
-  ' "$1" "$2" "$3" "$after"
+  ' "$1" "$2" "$3" "$after" "$inbox_mode"
 }
 
 stop_child() {
@@ -188,14 +217,18 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 mkfifo "$work/watch"
+new_msg_id() {
+  local nonce
+  nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "${#nonce}" == 32 ]] || exit 2
+  msg_id="$(date +%s)-$$-$nonce"
+}
 if [[ "$verb" == heartbeat ]]; then
   [[ "$2" == "$spawn" ]] || exit 8
   msg_id="$spawn.$3"
   set -- heartbeat alive
 else
-  nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"
-  [[ "${#nonce}" == 32 ]] || exit 2
-  msg_id="$(date +%s)-$$-$nonce"
+  new_msg_id
 fi
 frame() {
   printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\n%slen=%s\n\n%s' \
@@ -215,7 +248,9 @@ case "$verb" in
   ask) ok="ok verb=ask request_id=(req-[a-z0-9-]+) $delivery" ;;
   *) ok="ok $delivery" ;;
 esac
-for attempt in 1 2 3; do
+attempt=0
+while (( attempt < 3 )); do
+  attempt=$((attempt + 1))
   if [[ "$verb" == heartbeat && ( ! -f "$state/started" || -e "$state/exited" ) ]]; then exit 8; fi
   if [[ -n "$dir" ]]; then
     "${send[@]}" < <(frame "$@") >"$work/reply" &
@@ -255,6 +290,14 @@ for attempt in 1 2 3; do
   done < <(tr '\000' '\001' <"$work/reply")
   [[ -n "${reply[2]:-}" ]] || continue
   if [[ "$rc" != 0 && "$rc" != 4 ]]; then
+    if [[ "$inbox_mode" == follow ]]; then
+      if [[ "${reply[2]}" == 'refused=2 reason=after' ]]; then
+        echo 'formation-remote: update the host 1 ingest before using inbox --follow (meta_after unsupported)' >&2
+      else
+        printf '%s\n' "${reply[2]}" >&2
+      fi
+      exit "$rc"
+    fi
     # Closing an id between attempts cannot disprove an earlier commit.
     [[ "$attempt" == 1 ]] || break
     printf '%s\n' "${reply[2]}"
@@ -263,7 +306,25 @@ for attempt in 1 2 3; do
   if [[ "$verb" == inbox ]]; then
     [[ "$rc" == 0 ]] || continue
     if print_page "${reply[@]:3}"; then
-      cursor "${reply[3]}" || { echo 'formation-remote: cursor update failed' >&2; exit 1; }
+      if [[ "$inbox_mode" == follow ]]; then
+        # Only this watcher moves forward. Re-prove the same spawn on every poll.
+        after="${reply[3]}"
+        set -- inbox "meta_after=$after"
+        unset token
+        if [[ "${reply[4]}" == 0 ]]; then
+          sleep 15 &
+          timer=$!
+          wait "$timer"
+          timer=''
+        fi
+        require_pane "$spawn"
+        new_msg_id
+        attempt=0
+        continue
+      fi
+      if [[ "$inbox_mode" == unread ]]; then
+        cursor "${reply[3]}" || { echo 'formation-remote: cursor update failed' >&2; exit 1; }
+      fi
       exit 0
     else
       [[ $? == 2 ]] || exit 1

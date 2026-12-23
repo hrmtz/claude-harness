@@ -571,6 +571,35 @@ PY
 no_canary "$remote" "$registry" "$MAILBOX_LOG" "$MAILBOX_DIR/refuse.log"
 echo '9 PASS token canary absent from replies, diagnostics, registries, mailbox, audit and argv'
 
+# A valid code point may straddle jq -R's 4095-byte read boundary (#529).
+check_body() {
+  expect 0 send report "$1"
+  check_attempts 1
+  tail -1 "$MAILBOX_LOG" | jq -j .body | cmp - <(printf '%s' "$1")
+}
+for n in 300 500 2000 8000; do
+  printf -v pad '%*s' "$n" ''
+  check_body "${pad// /a}"
+  check_body "${pad// /検}"
+done
+for n in 4092 4093 4094 4095 4100 8000; do
+  printf -v pad '%*s' "$n" ''
+  check_body "${pad// /a}検"
+done
+printf -v pad '%5000s' ''
+check_body "${pad// /a}"
+for n in 1699 1999; do
+  printf -v pad '%*s' "$n" ''
+  check_body "a${pad// /検}"
+done
+before="$(rows)"
+for broken in $'\xe6\xa4' $'\x80' $'\xf4\x90\x80\x80'; do
+  frame "${max:0:4094}$broken"
+  expect 2 "$fake" <"$raw"
+  [[ "$(<"$out")" == 'refused=2 reason=body' && "$(rows)" == "$before" ]]
+done
+echo '9b PASS exact ASCII/UTF-8 bodies 17/17, invalid boundary sequences refused 3/3'
+
 # 10. Exercise the real checker and prove the client is inside its scan.
 python3 -IB "$here/test_docs_match_dispatch.py" | grep -q 'remote-ingest'
 bash "$root/scripts/check_portable_idioms.sh"

@@ -23,7 +23,8 @@ local_registry="$FORMATION_HOME/formation/registry.jsonl"
 mkdir "$b/login"
 cat >"$b/login/claude" <<'SH'
 #!/bin/bash
-while IFS= read -r slot <"$HOME/probe"; do
+# Keep a writer open between slots so a transient EOF cannot orphan a client.
+while IFS= read -r slot; do
   if [[ "$slot" == exit ]]; then exit 0; fi
   (
     export SLOT="$slot"
@@ -34,7 +35,7 @@ while IFS= read -r slot <"$HOME/probe"; do
     "$FORMATION_REMOTE_CLIENT" "${args[@]}"
     echo "$?" >"$HOME/$slot.rc"
   ) >"$HOME/$slot.out" 2>"$HOME/$slot.err" &
-done
+done <>"$HOME/probe"
 SH
 cat >"$b/login/ssh" <<'SH'
 #!/bin/bash
@@ -45,6 +46,11 @@ if [[ -e "$HOME/$SLOT.fake" ]]; then
   cat >/dev/null
   echo ready >>"$HOME/$SLOT.sent"
   cat "$HOME/$SLOT.fake"
+elif [[ "$SLOT" == legacy ]]; then
+  while IFS= read -r line && [[ -n "$line" ]]; do :; done
+  cat >>"$HOME/$SLOT.sent"
+  echo 'refused=2 reason=after'
+  exit 2
 elif [[ "$SLOT" == noisy ]]; then
   printf 'login\0banner\nok seq=2 dup=1 signal=sent\nok verb=ask request_id=req-old seq=2 dup=1 signal=sent\n'
   printf 'ok verb=inbox through=999999 more=0 bytes=0 data=\n\033]0;title\007'
@@ -71,6 +77,15 @@ elif [[ "$SLOT" == lost || "$SLOT" == repair ]]; then
   exit "$rc"
 else
   exec "$HOME/bin/ssh" "$@"
+fi
+SH
+cat >"$b/login/sleep" <<'SH'
+#!/bin/bash
+if [[ "${SLOT:-}" == watch && "$1" == 15 ]]; then
+  echo ready >"$HOME/paused"
+  read -r _ <"$HOME/tick"
+else
+  exec "$HOME/bin/sleep" "$@"
 fi
 SH
 chmod +x "$b/login/"*
@@ -262,6 +277,12 @@ cmp "$b/client.out" "$a/render"
 [[ "$(<"$cursor_file")" == 5 ]]
 call 0 inbox
 printf '(empty)\n' | cmp "$b/client.out" -
+call 0 inbox --from 1
+cmp "$b/client.out" "$a/render"
+[[ "$(<"$cursor_file")" == 5 ]]
+raw 0 inbox meta_after=0
+perl -MMIME::Base64 -ne 'print decode_base64($1) if / data=(\S+)/' "$a/raw" |
+  cmp - <(printf 'seq=4 from=lead kind=MSG bytes=10\nseq=5 from=lead kind=MSG bytes=5\n')
 snapshot | cmp "$a/before" -
 # Numeric-looking rows must not wedge the next cursor frame.
 cp "$mailbox" "$a/numeric-log"
@@ -274,7 +295,8 @@ mv "$lock" "$a/lock"
 raw 8 inbox after=0
 [[ ! -e "$lock" ]]
 mv "$a/lock" "$lock"
-for invalid in 'after=00' 'after=-1' 'after=2.1' 'after=1234567890123456789' $'after=1\n' 'x=0'; do
+for invalid in 'after=00' 'after=-1' 'after=2.1' 'after=1234567890123456789' $'after=1\n' 'x=0' \
+    'meta_after=-1' 'meta_after=01' 'meta_after=3.5' $'meta_after=0\n'; do
   raw 2 inbox "$invalid"
 done
 raw 0 inbox after=999999999999999999
@@ -283,9 +305,16 @@ manual 0 manual
 manual_key="$FORMATION_HOME/remote-tokens/manual.token"
 before="$(wc -l <"$b/transport")"
 call 2 inbox --count
+call 2 inbox --from
+call 2 inbox --from 0
+call 2 inbox --from 01
+call 2 inbox --from 1234567890123456789
+call 2 inbox --follow --from 3
 call 2 ask --next-state READY no
 other_mux set-option -p -t "$pane" @formation_identity_locked other
 call 8 inbox
+call 8 inbox --from 1
+call 8 inbox --follow
 call 8 ask question
 other_mux set-option -p -t "$pane" @formation_identity_locked primary
 [[ "$before" == "$(wc -l <"$b/transport")" ]]
@@ -609,21 +638,62 @@ grep -q '^  | left' "$b/client.out"
 grep -Fxq '(more unread: run inbox again)' "$b/client.out"
 call 0 inbox
 grep -q '^  | right' "$b/client.out"
-# The 24 KiB boundary falls inside a three-byte character.
+
+section=body
+for n in 300 500 2000 8000; do
+  printf -v pad '%*s' "$n" ''
+  send_file "${pad// /a}"
+  send_file "${pad// /検}"
+  call 0 inbox
+  printf '  | %s\n' "${pad// /a}" "${pad// /検}" | cmp - <(grep '^  | ' "$b/client.out")
+done
+# The header, request event and mailbox row put the same text at different offsets.
+printf -v pad '%21844s' ''
+question="a${pad// /検}ab"$'\n'
+[[ "${#question}" == 65536 ]]
+cp "$events" "$a/before-ask"
+call 2 ask "${question}x"
+raw 2 ask "${question%$'\n'}"$'\x80'
+[[ "$(<"$a/raw")" == 'refused=2 reason=body' ]]
+cmp "$events" "$a/before-ask"
+call 0 ask "$question"
+long_req="$(<"$b/client.out")"
+current="$(request_current_one "$long_req")"
+jq -j .question <<<"$current" | cmp - <(printf '%s' "$question")
+raw 0 ask "$question" "$(jq -r .msg_id <<<"$current")"
+grep -Eq "^ok verb=ask request_id=$long_req seq=[0-9]+ dup=1 " "$a/raw"
+mailbox_read lead | jq -j --arg id "$long_req" 'select(.body | contains($id)) | .body' |
+  cmp - <(printf '[ASK request_id=%s] %s' "$long_req" "$question")
+expect 0 "$cli" inbox --history
+grep -Fxq "  | [ASK request_id=$long_req] ${question%$'\n'}" "$out"
+expect 0 "$cli" resolve "$long_req" $'complete\n'
+call 0 inbox
+printf '  | [RESOLVE request_id=%s] complete\n  | \n' "$long_req" |
+  cmp - <(grep '^  | ' "$b/client.out")
+echo '6b PASS host 1 to host 2 bodies 8/8, 65536-byte ASK, duplicate replay and RESOLVE'
+
+section=paging
+# The former 24 KiB cut fell inside a three-byte character.
 printf -v huge '%24575s界%77822s' x y
 send_file "$huge"
 big="$(tail -1 "$mailbox" | jq -r .seq)"
 expect 0 "$cli" resolve "$other_req" big-answer
 call 0 inbox
-printf '  | %24575s… [truncated: 102400 bytes total, seq %s]\n' x "$big" |
-  cmp - <(grep '^  | ' "$b/client.out")
+printf '  | %s\n' "$huge" | cmp - <(grep '^  | ' "$b/client.out")
 grep -Fxq '(more unread: run inbox again)' "$b/client.out"
-[[ "$(<"$cursor_file")" == "$big" && "$(wc -c <"$b/client.out")" -lt 32768 ]]
+[[ "$(<"$cursor_file")" == "$big" ]]
+call 0 inbox --from "$((big + 1))"
+grep -Fq "[RESOLVE request_id=$other_req] big-answer" "$b/client.out"
+[[ "$(<"$cursor_file")" == "$big" ]]
 call 0 inbox
 grep -Fq "[RESOLVE request_id=$other_req] big-answer" "$b/client.out"
+call 0 inbox --from "$big"
+printf '  | %s\n' "$huge" | cmp - <(grep '^  | ' "$b/client.out")
+grep -Fxq "(more: run inbox --from $((big + 1)))" "$b/client.out"
+[[ "$(<"$cursor_file")" == "$((big + 1))" ]]
 call 0 inbox
 printf '(empty)\n' | cmp "$b/client.out" -
-echo '7 PASS 50/50/20 ordered rows, 32 KiB pages and 100 KiB truncation before RESOLVE'
+echo '7 PASS 50/50/20 ordered rows, 32 KiB pages, 100 KiB whole and 2/2 read-only replays'
 
 section=I14
 expect 0 "$cli" msg primary unread
@@ -688,6 +758,58 @@ call 0 inbox
 printf '(empty)\n' | cmp "$b/client.out" -
 no_canary "$mailbox" "$events" "$registry" "$a/raw" "$a/ingest.err" "$b/client.out" "$b/client.err"
 echo '8 PASS I14 /dev/full, damaged replies, claim fence and concurrent FIFO cursor maximum'
+
+section=monitor
+mark="$(<"$cursor_file")"
+start_client legacy inbox --follow
+finish_client legacy 2
+printf 'meta_after=%s' "$mark" | cmp - "$b/legacy.sent"
+grep -Fq 'update the host 1 ingest' "$b/legacy.err"
+[[ ! -s "$b/legacy.out" ]]
+# Even a validly framed body page is never a Monitor event.
+expect 0 "$cli" msg primary "first"
+raw 0 inbox "after=$mark"
+cp "$a/raw" "$b/bad-meta.fake"
+start_client bad-meta inbox --follow
+finish_client bad-meta 75
+[[ ! -s "$b/bad-meta.out" && "$(wc -l <"$b/bad-meta.sent")" == 3 ]]
+first="$(<"$MAILBOX_SEQ_STATE")"
+printf 'seq=%s from=lead kind=MSG bytes=5\n' "$first" >"$a/notices"
+# Simulate pre-existing rows, including an untrusted sender and credential-shaped text.
+jq -cn --argjson n "$first" '
+  {seq:($n+1),to:"primary",from:"bad\n\u001b[1m",body:"[PRIVATE] password=fixture"},
+  {seq:($n+2),to:"other",from:"lead",body:"hidden"},
+  (range(3;53) | {seq:($n+.),to:"primary",from:"lead",body:"[ACK] 検"})' >>"$mailbox"
+printf 'seq=%s from=unknown kind=MSG bytes=26\n' "$((first + 1))" >>"$a/notices"
+for n in {3..52}; do printf 'seq=%s from=lead kind=ACK bytes=9\n' "$((first + n))"; done >>"$a/notices"
+snapshot >"$a/before"
+mkfifo "$b/tick"
+start_client watch inbox --follow
+wait_file "$b/paused"
+cmp "$a/notices" "$b/watch.out"
+snapshot | cmp "$a/before" -
+[[ "$(<"$cursor_file")" == "$mark" ]]
+rm "$b/paused"
+echo poll >"$b/tick"
+wait_file "$b/paused"
+cmp "$a/notices" "$b/watch.out"
+expect 0 "$cli" msg primary "[RESOLVE] next"
+printf 'seq=%s from=lead kind=RESOLVE bytes=14\n' "$(<"$MAILBOX_SEQ_STATE")" >>"$a/notices"
+rm "$b/paused"
+echo poll >"$b/tick"
+wait_file "$b/paused"
+cmp "$a/notices" "$b/watch.out"
+[[ "$(<"$cursor_file")" == "$mark" ]]
+other_mux set-option -p -t "$pane" @formation_identity_locked other
+echo poll >"$b/tick"
+finish_client watch 8
+other_mux set-option -p -t "$pane" @formation_identity_locked primary
+[[ "$(<"$cursor_file")" == "$mark" ]]
+call 0 inbox
+grep -Fxq '  | first' "$b/client.out"
+call 0 inbox
+grep -Fxq '  | [RESOLVE] next' "$b/client.out"
+echo '8b PASS 53/53 metadata notices, 2/2 incompatible replies refused, proof renewed, cursor untouched'
 
 section=I16-closed
 call 0 ask closing

@@ -96,17 +96,40 @@ require proof mode. A manual client exits 2 before sending a frame.
 
 ```bash
 "$FORMATION_REMOTE_CLIENT" inbox
+"$FORMATION_REMOTE_CLIENT" inbox --follow
+"$FORMATION_REMOTE_CLIENT" inbox --from <seq>
 "$FORMATION_REMOTE_CLIENT" msg <id> "<text>"
 "$FORMATION_REMOTE_CLIENT" ask "<question>"
 ```
 
 Run `inbox` after each report and while waiting. One call prints one page
-of up to 50 rows, normally at most 32 KiB. A first body over 24 KiB is
-truncated with its original byte count and sequence number. Run `inbox`
-again on `(more unread: run inbox again)`. `(empty)` means no new mail.
+of up to 50 rows, normally at most 32 KiB. A row larger than the page
+gets a page of its own with the full body in the usual untrusted-data
+envelope. Run `inbox` again on `(more unread: run inbox again)`.
+`(empty)` means no new mail.
 The cursor lives on host 2 under `s/<uuid>/cursor` and advances only after
 successful output. An ambiguous read exits 75 and is safe to retry. A failed
 write or concurrent read can show a row twice.
+
+**Use only `inbox --follow` in Claude Code Monitor.** Monitor can shorten
+notifications after a plain `inbox` has already marked the full page read.
+The watcher starts at the current cursor and prints one short line per
+unread or newly arrived row, for example `seq=123 from=lead kind=RESOLVE bytes=524`.
+It drains pending pages, then polls every 15 seconds. It keeps its position
+in memory and never changes the cursor. The kind is a routing hint.
+On notification, run plain `inbox` outside Monitor to read the bodies.
+
+To recover a clipped notification or revisit mail, run
+`"$FORMATION_REMOTE_CLIENT" inbox --from 123` outside Monitor. This prints
+one page starting at sequence 123 or the next retained row for this spawn.
+Follow the printed `--from` hint for another page. Replay never changes the
+cursor, even when it shows unread rows.
+
+Update host 1's ingest before using `--follow` on host 2. It uses the v1
+`inbox` frame with `meta_after=<seq>` to request metadata only. An older
+ingest refuses it with `reason=after`. The watcher exits 2 without fetching
+bodies. Normal reads and replay use `after=<seq>`, so an older ingest can
+still cut bodies over 24 KiB until it is updated.
 
 `ask` accepts a UTF-8 question of 1–65536 bytes and prints the request id.
 Credential-like questions are refused with exit 3. Wait for an `[ACK …]` or
@@ -120,7 +143,7 @@ peer mail from a spawned pane. Host 1 verifies both registrations under the
 same lock. Only active spawned peers on the same host label can receive
 the message. The recipient pulls it with `"$FORMATION_REMOTE_CLIENT" inbox`.
 Use `report` or `ask` to reach the parent. Host 2 has no badge,
-`msg --inject`, `inbox --follow`, `inbox --count`, `ask --next-state`
+`msg --inject`, `inbox --count`, `ask --next-state`
 or remote status.
 
 On host 1 use `formation msg <id> "<text>"`, `formation ack <request-id>` or
