@@ -232,7 +232,8 @@ def rewrite(path, normal, compact, tail="redact"):
 
 
 def sed_rewrite(path, rules, tail):
-    normal, compact = (";".join(rules[i::2]) for i in (0, 1))
+    # BSD sed truncates long script lines when adjacent rules share a line.
+    normal, compact = ("\n".join(rules[i::2]) for i in (0, 1))
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
                    lambda data, count: filter_rows(data, compact, count), tail)
 

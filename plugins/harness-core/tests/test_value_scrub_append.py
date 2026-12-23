@@ -50,6 +50,10 @@ class ValueScrubTest(unittest.TestCase):
         sed = self.bin / "sed"
         sed.rename(self.bin / "real-sed")
         sed.write_text("""#!/bin/sh
+# Exercise the macOS sed script line limit on GNU sed too.
+if [ "$1" = -E ]; then
+    printf '%s\\n' "$2" | LC_ALL=C awk 'length > 2048 { exit 1 }' || exit 1
+fi
 real-sed "$@" || exit 1
 if [ "$1" = -E ] && [ -s "$HOME/append" ]; then
     cat "$HOME/append" >> "$HOME/session.jsonl"
@@ -57,6 +61,24 @@ if [ "$1" = -E ] && [ -s "$HOME/append" ]; then
 fi
 """)
         sed.chmod(0o700)
+
+    def test_many_provider_rules_fit_bsd_sed_lines(self):
+        # Together these rules exceed 2048 bytes if joined with semicolons.
+        self.append_during_filter(b"")
+
+        def output(userinfo, key):
+            schemes = "postgresql postgres mysql mongodb mongodb+srv redis amqp libsql".split()
+            dsns = [scheme + sep + userinfo + "@db.invalid"
+                    for scheme in schemes for sep in ("://", "::")]
+            return "\n".join(dsns + [key])
+
+        label = "PRIVATE KEY-----"
+        pem = "-----BEGIN " + label + "\n" + "aB2" * 24 + "\n-----END " + label
+        text = output("fixture:" + VALUE, pem)
+        self.log.write_text(json.dumps({"out": text}) + "\n")
+        self.assertIn("sanitized", self.invoke(text))
+        self.assertEqual(json.loads(self.log.read_text()),
+                         {"out": output("<REDACTED>:<REDACTED>", "<REDACTED>")})
 
     def test_open_writer_keeps_appending_to_the_visible_transcript(self):
         # Append after the filter has consumed its input, then again via an old fd.
@@ -112,6 +134,23 @@ fi
             writer.write(record[split:] + b"\n")
         self.assertEqual(json.loads(self.log.read_bytes()),
                          {"out": YAML.replace(VALUE, "<REDACTED>"), "tail": "a\nb"})
+
+    def test_references_in_earlier_rows_survive_an_assignment_scrub(self):
+        # Each row needs its own reference check, even when the tool output has none.
+        references = (
+            "key: " + "ab19" * 10, "token_count: " + "9" * 22, "input_tokens: " + "9" * 18,
+            "token_type: bearer_access_refresh", "secretName: my-app-tls-certificate",
+            "key_name: release-2026-12-22", "ADVISORY_LOCK_KEY=1234567890123456789",
+            "token = settings.service_access_token", "token = load_service_config(value)",
+            "tool --private-key=/home/service/server.pem", "tool --auth-token-file=/home/service/config.json",
+            "secrets:\n  a_long_settings_field: public",
+        )
+        earlier = "".join(json.dumps({"out": text}) + "\n" for text in references)
+        self.log.write_text(earlier + json.dumps({"out": YAML}) + "\n")
+        self.assertIn("sanitized", self.invoke(YAML))
+        result = self.log.read_text()
+        self.assertTrue(result.startswith(earlier))
+        self.assertNotIn(VALUE, result)
 
     def test_followup_and_rotation_run_without_setsid(self):
         for script in ("credential_leak_followup.sh", "autorotate_leaked_cred.sh"):

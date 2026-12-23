@@ -33,7 +33,8 @@ class CatalogControls(unittest.TestCase):
                  "transcript_path": str(self.path)}
         event.update({"tool_output": text} if plain else {"tool_response": response})
         # An assistant echo and a tool result can both contain the value.
-        self.path.write_text(json.dumps({"command": text}) + "\n" + json.dumps(response) + "\n")
+        metadata = {"cwd": "/work/fixture", "timestamp": "2026-12-23T08:00:00.001Z"}
+        self.path.write_text(json.dumps({"command": text, **metadata}) + "\n" + json.dumps(response) + "\n")
         result = subprocess.run(
             ["bash", self.home / "credential_value_scrub.sh"], input=json.dumps(event),
             env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
@@ -44,6 +45,7 @@ class CatalogControls(unittest.TestCase):
         echo, record = map(json.loads, self.path.read_text().splitlines())
         output = record["content"][0]["text"] if content else record["stdout"]
         self.assertTrue(echo["command"] == output, "inconsistent rewrite across rows")
+        self.assertEqual({key: echo[key] for key in metadata}, metadata)
         return result.stdout, output
 
     def check_cases(self, cases, **kwargs):
