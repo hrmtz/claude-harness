@@ -388,6 +388,29 @@ class Logs(unittest.TestCase):
             self.assertIs(session_logs.decode_row(prefix + b'{"x":', "agy", path, False, True),
                           session_logs.LAST_CUT)
 
+    def test_brain_bom_after_file_start(self):
+        path = Path(".gemini/antigravity-cli/brain/window.jsonl")
+        bom = b"\xef\xbb\xbf"
+        for raw, expected in ((bom + b'{"x":"ab"}', "ab"), (b'{"x":"a' + bom + b'b"}', "a\ufeffb")):
+            row = session_logs.decode_row(raw, "agy", path, first=False, last=False)
+            self.assertEqual(row, {"x": expected})
+        with self.assertRaisesRegex(Invalid, "kind=brain site=decode position=mid$"):
+            session_logs.decode_row(b'{"x":' + bom + b'1}', "agy", path, first=False, last=False)
+
+    def test_brain_bom_first_row_and_single_prefix(self):
+        self.write(".claude/projects/ok.jsonl", claude())
+        log = self.write(".gemini/antigravity-cli/brain/window.jsonl")
+        bom = b"\xef\xbb\xbf"
+        for rest in (b"", b"{}\n"):
+            for corrupt in (b'{"x":1,,}', bom + b'{"x":1,,}', b'tail"}', b'\x00{"x":1,,}'):
+                log.write_bytes(bom + corrupt + b"\n" + rest)
+                with self.assertRaisesRegex(Invalid, "^malformed-log cli=agy kind=brain "):
+                    extract(self.home)
+        for data in (b'\xef\xbb\xbf{"x":', b'\x00{"x":1,,}'):
+            log.write_bytes(data)
+            _, stats = extract(self.home)
+            self.assertEqual([stats["agy"][k] for k in (ALL_CUT, UNOBSERVED_CANDIDATE, CUT_EDGE)], [1, 1, 0])
+
     def test_wholly_corrupt_files_and_interior_utf8_are_fatal(self):
         self.write(".claude/projects/ok.jsonl", claude())
         brain = ".gemini/antigravity-cli/brain/window.jsonl"
@@ -682,6 +705,7 @@ class Logs(unittest.TestCase):
         self.assertIn(UNMATCHED.encode(), original["coverage.md"])
         self.assertIn(UNOBSERVED.encode(), original["coverage.md"])
         self.assertIn(b"one or both ends", original["coverage.md"])
+        self.assertIn(b"leading junk such as a NUL byte", original["coverage.md"])
         for key in (DEFINITION, OTHER, ALL_CUT, SYMLINK_SKIPPED, "Codex shell-ID proof is vacuous (0 records)"):
             self.assertIn(key.encode(), original["coverage.md"])
         self.assertIn(b"700,000", original["coverage.md"])
@@ -694,7 +718,7 @@ class Logs(unittest.TestCase):
         verify(failed)
         for fault in ("missing", "alter", "drop", "duplicate", "schema", "match", "summary", "table",
                       "snapshot", "candidate", "source", "unmatched", "hook", "cut", "anchor",
-                      ALL_CUT, NO_ID, SYMLINK_SKIPPED, OTHER, "snapshot_bytes", "sum", "bound", "non-agy"):
+                      ALL_CUT, NO_ID, SYMLINK_SKIPPED, OTHER, "snapshot_bytes", "sum", "bound", "non-agy", "bom"):
             with self.subTest(fault=fault):
                 files = original.copy()
                 summary = parse(files["summary.json"])
@@ -727,6 +751,8 @@ class Logs(unittest.TestCase):
                     summary["replay"]["denominators"]["claude"][UNOBSERVED] = 0
                 elif fault == "cut":
                     summary["replay"]["denominators"]["claude"][CUT_EDGE] = 1
+                elif fault == "bom":
+                    summary["replay"]["denominators"]["agy"]["bom_marks_start"] = False
                 elif fault in ("sum", "bound", "non-agy"):
                     info = summary["replay"]["denominators"]["claude" if fault == "non-agy" else "agy"]
                     info[UNOBSERVED_CANDIDATE] += 1

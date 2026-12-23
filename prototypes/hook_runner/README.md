@@ -114,8 +114,10 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   malformed last line starting with `{` where the decoder encounters
   an unterminated string or reaches EOF. Keep complete JSON even without
   a trailing LF. A single-row window cut at its start, end or both
-  counts once as `all-cut-file`. A malformed single row with an opening
-  `{` or `[` and a closing `}` still invalidates the scan. Only partial
+  counts once as `all-cut-file`. A malformed single row starting with
+  `[` is fatal. One starting with `{` must be a truncated prefix with
+  no closing `}`. A UTF-8 BOM rules out a clipped start. Without a BOM,
+  leading junk can look like a cut and is counted as unobserved. Only partial
   UTF-8 characters at the clipped ends are allowed. The sum of both
   counts is `unobserved-candidate`. Each excluded fragment could have
   lost a tool name. All other malformed rows, duplicate keys, permission

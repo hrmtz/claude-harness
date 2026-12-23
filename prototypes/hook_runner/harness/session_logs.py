@@ -221,7 +221,8 @@ def malformed(cli, brain, first, last, site):
 
 def decode_row(raw, cli, path, first, last):
     brain = cli == "agy" and any(root in path.parents for root in AGY_BRAIN)
-    if brain:
+    has_bom = brain and raw.startswith(codecs.BOM_UTF8)
+    if has_bom:
         raw = raw.removeprefix(codecs.BOM_UTF8)
     try:
         return parse(raw.decode("utf-8") if brain else raw)
@@ -239,13 +240,14 @@ def decode_row(raw, cli, path, first, last):
             malformed(cli, brain, first, last, "edge-utf8")
         text = error.object[:error.start].decode("utf-8")
     line = data.strip()
-    missing_start = not line.startswith((b"{", b"["))
+    # A BOM on the first row identifies the actual start, even before another BOM.
+    clipped_start = not has_bom and not line.startswith((b"{", b"["))
     if first and last:
-        if missing_start:
+        if clipped_start:
             return SINGLE_CUT  # The window can lose its start or both ends.
         if not line.startswith(b"{") or line.endswith(b"}"):
             malformed(cli, brain, first, last, "single-shape")
-    elif not ((first and missing_start and line.endswith(b"}")) or (last and line.startswith(b"{"))):
+    elif not ((first and clipped_start and line.endswith(b"}")) or (last and line.startswith(b"{"))):
         malformed(cli, brain, first, last, "edge-shape")
     if last:
         # A truncated code point cannot excuse a syntax error earlier in the row.
@@ -540,6 +542,7 @@ def extract_snapshot(files, lost, recover):
         st.update(proof.counts())
         if cli == "agy":
             st["allow_single_edge"] = True
+            st["bom_marks_start"] = True
         # An unsupported echo can precede or follow the usable copy in another file.
         excluded[UNKNOWN_SHAPE] += len(unknown - recognized)
         st["found"] += excluded[UNKNOWN_SHAPE]

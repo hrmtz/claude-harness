@@ -97,6 +97,8 @@ def reconcile(m, raw):
     for cli, info in st.items():
         if "allow_single_edge" in info:
             require(cli == "agy" and info["allow_single_edge"] is True and ALL_CUT in info, "brain-window")
+        if "bom_marks_start" in info:
+            require(info["bom_marks_start"] is True and info.get("allow_single_edge") is True, "brain-bom")
         if proof:
             single = info.get(ALL_CUT, 0)
             require(all(type(info.get(k)) is int and info[k] >= 0 for k in fields) and

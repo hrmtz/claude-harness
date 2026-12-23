@@ -173,8 +173,15 @@ logs only, the reader recognizes two disjoint exclusions.
   string. A valid last row counts even without a newline.
 - `all-cut-file` counts a single-row window with either cut shape or
   both ends missing. A trailing newline is optional. A malformed single
-  row starting with `{` or `[` and ending with `}` is fatal. A multi-row
-  window with cuts and no intact row is also fatal.
+  row starting with `[` is always fatal. One starting with `{` must lack
+  a closing `}` and fail only at EOF or inside an unterminated string.
+  A multi-row window with cuts and no intact row is fatal.
+
+A UTF-8 BOM on the first row rules out a missing start. A second BOM
+or junk before the opening delimiter then invalidates the row. An agy
+brain file containing only a BOM or a BOM followed by LF is fatal.
+Without a BOM, leading junk such as a NUL byte before a corrupt object
+can mimic a clipped start. Such exclusions count under `unobserved-candidate`.
 
 Each fragment contributes once to `unobserved-candidate`. Its call
 count is unknown. Invalid interior UTF-8, malformed interior rows and
