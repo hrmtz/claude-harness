@@ -37,7 +37,9 @@ def native():
     config = json.loads((Path.home() / "fixture.json").read_text())
     args = sys.argv[2:]
     source = dict(sourceType="local")
-    if args == ["plugin", "marketplace", "list", "--json"]:
+    if args == ["--version"]:
+        print("codex-cli", config.get("cli_version", "0.179.0"))
+    elif args == ["plugin", "marketplace", "list", "--json"]:
         print(json.dumps(dict(marketplaces=[dict(name=MARKET, marketplaceSource=source)])))
     elif args == ["plugin", "list", "--json", "--marketplace", MARKET]:
         rows = []
@@ -262,6 +264,30 @@ class Deploy(unittest.TestCase):
         write(self.profile / "plugins/harness-local-inventory.json", [])
         self.assertIn("covered=0/2 unknown=2", self.phase("inventory", 3))
         print("inventory 2/2, unowned and shared held 2/2, missing gate 1/1, missing generation 2/2, read-only 2/2")
+
+    def test_cli_pin(self):
+        self.data["cli_version"] = "0.180.0"
+        self.assertIn("codex-cli-0.179.0-required", self.phase("announce", 3))
+        self.assertFalse((self.fleets[0] / "requests").exists())
+        self.data["cli_version"] = "0.179.0"
+        self.quiet()
+        self.assertEqual(self.state()["runtime"]["version"], "0.179.0")
+        self.data["cli_version"] = "0.180.0"
+        self.assertIn("codex-cli-0.179.0-required", self.phase("switch", 3))
+        self.data["cli_version"] = "0.179.0"
+        native = self.home / ".local/libexec/claude-harness-codex-real"
+        original = native.read_bytes()
+        native.write_bytes(original + b"\n")
+        self.assertIn("native-binary-changed", self.phase("switch", 3))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        self.assertFalse((self.cache / NAMES[0] / NEW).exists())
+        native.write_bytes(original)
+        self.assertIn("codex-cli=0.179.0 native_sha256=", self.phase("switch"))
+        self.data["cli_version"] = "0.180.0"
+        self.assertIn("codex-cli-0.179.0-required", self.phase("probe", 3))
+        self.data["cli_version"] = "0.179.0"
+        self.reopen()
+        print("wrong CLI held before ASK, switch and probe 3/3, binary drift held 1/1, recovery 2/2")
 
     def test_two_homes(self):
         second = self.home / "other-profile"
@@ -569,12 +595,12 @@ class Discovery(unittest.TestCase):
                 env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation",
                            CODEX_HOME=tmp + "/codex")
                 for name in names[:4]:
-                    binary = shutil.copy2(shutil.which("sleep"), Path(tmp) / name)
-                    # Multicall coreutils dispatches by argv[0]. Linux comm still uses the executable.
-                    child = subprocess.Popen(["sleep", "30"], executable=binary, env=env)
-                    cleanup.callback(child.wait)
-                    cleanup.callback(child.terminate)
-                    self.assertIsNone(child.poll())
+                    # A renamed multicall sleep can exit before discovery. Bash waits on our pipe.
+                    binary = shutil.copy2("/bin/bash", Path(tmp) / name)
+                    child = cleanup.enter_context(subprocess.Popen(
+                        [binary, "-c", "echo ready; read -r -t 30"], env=env,
+                        stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+                    self.assertEqual(child.stdout.readline(), b"ready\n")
                     self.assertEqual(Path(f"/proc/{child.pid}/comm").read_text().strip(), name[:15])
                     children.append(str(child.pid))
                 # Restrict discovery to our own children, including on slim images without ps.

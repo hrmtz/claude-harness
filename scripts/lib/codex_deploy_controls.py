@@ -95,7 +95,7 @@ def paired(row, since, nonce=None):
             if tail > stream.tell():
                 stream.seek(tail - 1)
                 stream.readline(8 * 1024 * 1024 + 1)
-        elif not row["released"]:
+        elif not row["has_briefing"]:
             return False
         first = True
         attempt = None

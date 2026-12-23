@@ -152,9 +152,13 @@ def perform(args, state, save, scan, homes, locks):
     hold_readers(locks, state.get("before", []) + rows, phase == "switch")
     require(scan() == rows, "roster-changed")
     homes = sorted(set(homes) | {row["home"] for row in rows})
+    runtime = release.runtime(repo)
     if not state:
         announce(args, state, rows, homes)
+        state["runtime"] = runtime
         save()
+    require(runtime == state.get("runtime"), "native-binary-changed")
+    print(f"codex-cli={runtime['version']} native_sha256={runtime['sha256']}")
     require((state["host"], state["repo"], state["commit"]) ==
             (platform.node(), str(repo), commit) and set(homes) <= set(state["generations"]),
             "run-binding-changed")

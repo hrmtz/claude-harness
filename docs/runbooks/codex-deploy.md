@@ -35,9 +35,11 @@ plugin add, remove a generation or try to publish from a worker.
 Use the machine's normal deploy account and its local Formation stores.
 Run one host through release or rollback before starting the next. Obtain
 the full reviewed Git commit from the lead. Use Bash, Python 3.9+, Git, jq,
-tmux and `timeout` or `gtimeout`. Darwin also needs `lsof`. Confirm the
-native Codex build matches the TUIs and supports `queue --thread`. Use
-the registered native binary, without a launcher override.
+tmux and `timeout` or `gtimeout`. Darwin also needs `lsof`. The startup
+gate relies on the thread index, queue and event format verified with
+**Codex CLI 0.179.0** ([#641](https://github.com/hrmtz/claude-harness/issues/641)).
+Freeze CLI upgrades and shell changes until release. Use the registered
+native binary without a launcher override.
 
 | Host | Initial local command | Required check before the first switch |
 | --- | --- | --- |
@@ -129,6 +131,56 @@ a home or Formation path to its printed digest, use its absolute path.
 python3 -IB -c 'import hashlib,json,pathlib,sys; print(hashlib.sha256(json.dumps(str(pathlib.Path(sys.argv[1]).resolve())).encode()).hexdigest())' "${CODEX_HOME:-$HOME/.codex}"
 ```
 
+### Verify the CLI and shell before anyone stops
+
+From the operator shell, check the same native path used by the launcher.
+Record the following output alongside the approved generation digests.
+
+```bash
+(
+  set -euo pipefail
+  NATIVE="$HOME/.local/libexec/claude-harness-codex-real"
+  if [[ ! -x "$NATIVE" ]]; then NATIVE="$HOME/.codex/packages/standalone/current/bin/codex"; fi
+  test -x "$NATIVE"
+  test "$(resolve_path "$NATIVE")" != "$REPO/plugins/harness-core/bin/codex-cache-safe"
+  test "$("$NATIVE" --version)" = "codex-cli 0.179.0"
+  python3 -IB - "$NATIVE" "$RELEASE" <<'PY'
+import hashlib, sys
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as binary:
+    for block in iter(lambda: binary.read(1024 * 1024), b""):
+        digest.update(block)
+print(f"commit={sys.argv[2]} codex-cli=0.179.0 native_sha256={digest.hexdigest()}")
+PY
+)
+```
+
+Each spawning parent, including the probe owner, checks its own target
+tmux session. Run `formation whoami` there and set `PARENT_PANE` to the
+verified pane ID. Check the session's inherited search path without
+printing it. Record the resulting pane and shell with the release.
+
+```bash
+python3 -IB - "${PARENT_PANE:?verified parent pane required}" <<'PY'
+import shutil, subprocess, sys
+pane = sys.argv[1]
+data = subprocess.check_output(["tmux", "display-message", "-p", "-t", pane,
+                                "#{pane_id}\t#{PATH}"], text=True, timeout=5)
+actual, path = data.rstrip("\n").split("\t", 1)
+if actual != pane or shutil.which("bash", path=path) != "/bin/bash":
+    sys.exit("HOLD: expected /bin/bash in the parent tmux session")
+print(f"pane={pane} shell=/bin/bash")
+PY
+```
+
+Require exit 0 from both checks. Compare the native build with the
+private rehearsal and the TUIs, including retained exceptions. Resolve
+any conflicting launcher overrides, shell startup changes or additional
+daemon versions before announcing. Repeat these checks before the probe
+and the replacement spawns. The deployer records the CLI version and
+binary SHA-256 at `announce`, checks them on every later phase and
+rechecks under the deploy lock before the move.
+
 ## Announce the window and checkpoint
 
 Set `SWITCH_UTC` to the agreed future time in `YYYY-MM-DDTHH:MM:SSZ`.
@@ -141,6 +193,7 @@ fallback with the handoff.
 "${DEPLOY[@]}" announce --at "${SWITCH_UTC:?agreed UTC time required}" --owner "${PROBE_PARENT:-fm-orch}"
 ```
 
+Match `codex-cli=0.179.0 native_sha256=...` to the release record.
 Expect an ASK per parent in each fleet with the time, target, worker,
 pane and thread list. `parents=0/P` is normal on the first call. Have
 each parent pull `formation inbox` in its own store. Check the complete
@@ -267,7 +320,8 @@ python3 -IB "$KIT/plugins/harness-formation/lib/codex_gate.py" prompt "${CHALLEN
 ```
 
 Wait for completion and keep the exception paused. The deployer verifies
-each fresh pair before reopening and again in the report. If the turn
+each fresh pair before reopening and again in the report. The challenge
+must remain in the final 8 MiB of the thread log at both checks. If the turn
 fails, keep the host closed. Do not reuse its nonce. Coordinate a new
 reviewed recovery run with the owner.
 
@@ -325,6 +379,18 @@ IDs, counts and digests. Only fm-orch releases admission and tasks after
 the host is green. Parents relay the release to their own workers.
 
 ## Rollback and recovery
+
+**CLI or shell drift.** Keep the fleet paused. Have the host operator
+pin or reinstall the recorded native CLI and restore the verified shell
+resolution. Repeat both pre-announcement checks, including the binary
+digest. Before publication, retry the held phase with the same run ID.
+After publication, repeat from the probe with the recorded CLI. If a
+failed probe needs replacing, resolve its delivery status first, retire
+only that probe and reuse its printed ID for a fresh gated start. A
+previously verified probe is cached for the run. If workers may have
+started with a different build after that pass, account for them and
+start a new approved window with a fresh probe. Retain the earlier
+handoffs and denominator. A plugin version bump cannot fix a CLI mismatch.
 
 Before the move, abort by leaving the checkout and cache untouched.
 Each actual parent closes its outstanding ASK with

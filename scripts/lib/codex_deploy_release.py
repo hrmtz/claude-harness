@@ -1,6 +1,7 @@
 """Prepare all destinations, fast-forward once, then publish under the #601 lock."""
 
 from contextlib import ExitStack
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -11,6 +12,8 @@ import time
 import codex_cache_safe as cache
 
 
+# The startup gate parses the thread index and event format verified with this CLI (#641).
+CLI_VERSION = "0.179.0"
 KIT = ("scripts/codex_deploy.py", "scripts/lib/codex_deploy_host.py",
        "scripts/lib/codex_deploy_release.py", "scripts/lib/codex_deploy_controls.py",
        "plugins/harness-core/lib/codex_cache_safe.py", "plugins/harness-core/lib/codex_local_inventory.sh",
@@ -66,12 +69,29 @@ def sources(repo):
     return registered
 
 
-def selected(repo, pending=(), verify=False):
-    registered = sources(repo)
-    result = {}
+def native_binary(repo):
     native = Path(cache.native_binary())
     require(native.is_absolute() and native.resolve() != repo / "plugins/harness-core/bin/codex-cache-safe",
             "native-binary-required")
+    return native
+
+
+def runtime(repo):
+    native = native_binary(repo).resolve(strict=True)
+    version = subprocess.check_output([native, "--version"], stdin=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, timeout=10)
+    require(version.strip() == f"codex-cli {CLI_VERSION}".encode(), f"codex-cli-{CLI_VERSION}-required")
+    digest = hashlib.sha256()
+    with native.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return dict(version=CLI_VERSION, sha256=digest.hexdigest())
+
+
+def selected(repo, pending=(), verify=False):
+    registered = sources(repo)
+    result = {}
+    native = native_binary(repo)
     # #601 lets the native selector choose between empty version directories
     # in a disposable home. No launcher, plugin install or shared cache writes.
     for market, name, source, version in cache.inventory(str(native), "read", pending):
@@ -156,6 +176,7 @@ def switch(state, recheck, save):
             require(current == before, "generation-changed")
             backup(repo, head)
         recheck()
+        require(runtime(repo) == state["runtime"], "native-binary-changed")
         state["moving"] = plan
         save()
         require(checkout(repo, commit) == (head, branch), "checkout-changed")
