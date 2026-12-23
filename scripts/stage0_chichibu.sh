@@ -12,9 +12,11 @@
 # in the last 30 days of transcripts. Git runs with the user's and the
 # system's config ignored and no hooks. TMPDIR points inside the mktemp
 # directory. On exit, SIGINT, SIGTERM and SIGHUP included, the measurement is
-# stopped and waited for, then that recorded directory is removed (further
-# signals are ignored until it is); nothing
-# else is ever deleted, and nothing is written to <tree> or the live
+# stopped and waited for (further signals are ignored until cleanup ends).
+# The extracted tree and the scratch TMPDIR are then removed; the
+# measurement's own temporary parent is removed only if it is empty, and
+# whatever is left in it (not made by this run) is reported and kept.
+# Nothing else is ever deleted, and nothing is written to <tree> or the live
 # settings; no .pyc is written.
 #
 # Outputs of this run go to a second new directory, named on the last line
@@ -36,9 +38,11 @@ cleanup() {
     wait "$child" 2>/dev/null
   fi
   if [ -n "$work" ]; then
-    rm -rf "$work" 2>/dev/null
+    rm -rf "$work/tree" "$work/tmp" 2>/dev/null
+    rmdir "$work/measure" "$work" 2>/dev/null
     if [ -e "$work" ]; then
-      echo "stage0_chichibu: $work could not be removed (still being written to?); left in place" >&2
+      echo "stage0_chichibu: $work not removed: something not made by this run is in it" \
+        "(or still being written to); left in place" >&2
       [ "$rc" -ne 0 ] || rc=1
     fi
   fi
@@ -80,7 +84,7 @@ main() {
   trap "trap '' TERM HUP INT; exit 129" HUP
   trap "trap '' TERM HUP INT; exit 130" INT
   work=$(mktemp -d "${TMPDIR:-/tmp}/lt_s0_stage0.XXXXXX") || return 2
-  mkdir "$work/tree" "$work/tmp"
+  mkdir "$work/tree" "$work/tmp" "$work/measure"
   "${git[@]}" archive "$sha" scripts plugins | tar -x -C "$work/tree" || return 2
   out=$(mktemp -d "${TMPDIR:-/tmp}/lt_s0_stage0_out.XXXXXX") || return 2
   export TMPDIR="$work/tmp" PYTHONDONTWRITEBYTECODE=1
@@ -90,7 +94,7 @@ main() {
   nproc 2>/dev/null || sysctl -n hw.ncpu
   uptime
   local measure=0 count=0 idle=(nice -n 19)
-  run python3 -B "$work/tree/scripts/measure_hook_cost.py" \
+  run env TMPDIR="$work/measure" python3 -B "$work/tree/scripts/measure_hook_cost.py" \
     --a "$work/tree=$HOME/.claude/settings.json" --b "$work/tree=$HOME/.claude/settings.json" \
     --pairs 9 --json "$out/measure.json" || measure=$?
   echo "measure_hook_cost exit=$measure"

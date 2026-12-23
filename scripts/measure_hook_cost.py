@@ -195,9 +195,15 @@ def proc_stat(path: str):
 def zombie_members(pgid: int) -> frozenset | None:
     """The PIDs of the group's members if every task (thread) of each is a
     zombie, else None: a live task (a member whose main thread exited shows
-    Z while its other threads run) or anything that cannot be read."""
+    Z while its other threads run), a listed task that vanished meanwhile
+    (a thread may hand over to a successor), or anything that cannot be
+    read or listed."""
     members = set()
-    for name in os.listdir(PROC):
+    try:
+        names = os.listdir(PROC)
+    except OSError:
+        return None
+    for name in names:
         if not name.isdigit():
             continue
         stat = proc_stat(f"{PROC}/{name}/stat")
@@ -215,7 +221,7 @@ def zombie_members(pgid: int) -> frozenset | None:
             return None
         for tid in tasks:
             task = proc_stat(f"{PROC}/{name}/task/{tid}/stat")
-            if task is False or (task is not None and task[0] != b"Z"):
+            if task is None or task is False or task[0] != b"Z":
                 return None
         members.add(int(name))
     return frozenset(members)

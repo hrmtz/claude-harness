@@ -89,12 +89,17 @@ def alive(pid: int) -> bool:
         return False
     if not os.path.isdir("/proc/self"):
         return True
-    try:
-        tasks = os.listdir(f"/proc/{pid}/task")
-    except FileNotFoundError:
-        return False
-    states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
-    return any(st is False or (st is not None and st[0] != b"Z") for st in states)
+    for _ in range(100):  # a listed task that vanished may have handed over: look again
+        try:
+            tasks = os.listdir(f"/proc/{pid}/task")
+        except FileNotFoundError:
+            return False
+        states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
+        if any(st is False or (st is not None and st[0] != b"Z") for st in states):
+            return True
+        if None not in states:
+            return False  # every task a zombie
+    return True
 
 
 class MeasureHookCostTest(unittest.TestCase):
@@ -344,6 +349,16 @@ class MeasureHookCostTest(unittest.TestCase):
             while time.time() < deadline and mhc.proc_stat(f"/proc/{proc.pid}/stat")[0] != b"Z":
                 time.sleep(0.01)
             self.assertTrue(alive(proc.pid))
+        finally:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc tasks are Linux only")
+    def test_alive_counts_threads_that_keep_handing_over(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", 'import ctypes, threading, time\ndef work():\n    time.sleep(0.001)\n    threading.Thread(target=work).start()  # hand over to a successor thread, then end\nthreading.Thread(target=work).start()\ntime.sleep(0.1)\nctypes.CDLL(None).pthread_exit(None)\n'], start_new_session=True)
+        try:
+            time.sleep(0.3)
+            self.assertTrue(all(alive(proc.pid) for _ in range(300)))
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()

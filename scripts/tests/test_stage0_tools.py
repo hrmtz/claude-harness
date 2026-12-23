@@ -182,6 +182,16 @@ if hook == "hooks/hang.sh":
     with open(PIDS, "a") as f:
         f.write(f"{os.getpid()} {ns}\\n")
     time.sleep(60)
+if hook == "hooks/comeback.sh" and "/shims" not in os.environ["PATH"] and not os.path.exists(PIDS + ".comeback"):
+    # once, outside the shim trial: a detached child that remakes this trial's HOME after it is removed
+    open(PIDS + ".comeback", "w").close()
+    loop = ("import os, sys, time\\nwhile os.path.exists(sys.argv[1]):\\n    time.sleep(0.005)\\n"
+            "os.makedirs(sys.argv[1])\\nopen(sys.argv[1] + '/receipt', 'w').write('x')")
+    child = subprocess.Popen([sys.executable, "-c", loop, os.environ["HOME"]], start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ns = os.stat("/proc/self/ns/pid").st_ino if os.path.exists("/proc/self/ns/pid") else "-"
+    with open(PIDS, "a") as f:
+        f.write(f"{child.pid} {ns}\\n")
 if hook == "hooks/spawn.sh":
     # a detached child that keeps writing into the scratch HOME
     loop = ("import os, time\\nwhile True:\\n    os.makedirs(os.environ['HOME'], exist_ok=True)\\n"
@@ -213,12 +223,17 @@ def alive(pid: int) -> bool:
         return False
     if not os.path.isdir("/proc/self"):
         return True
-    try:
-        tasks = os.listdir(f"/proc/{pid}/task")
-    except FileNotFoundError:
-        return False
-    states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
-    return any(st is False or (st is not None and st[0] != b"Z") for st in states)
+    for _ in range(100):  # a listed task that vanished may have handed over: look again
+        try:
+            tasks = os.listdir(f"/proc/{pid}/task")
+        except FileNotFoundError:
+            return False
+        states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
+        if any(st is False or (st is not None and st[0] != b"Z") for st in states):
+            return True
+        if None not in states:
+            return False  # every task a zombie
+    return True
 
 
 def fake_proc(root: Path, table: dict) -> None:
@@ -471,6 +486,26 @@ class WrapperTest(unittest.TestCase):
         self.assertEqual(list(self.outer.glob("lt_s0_stage0_out.*")), [])
         self.check_untouched()
 
+    def test_what_the_measurement_leaves_is_kept_by_the_wrapper(self) -> None:
+        self.hooks("comeback.sh")
+        code, out = self.run_wrapper(self.sha)
+        own, other = recorded(self.pids)
+        if other:  # ran in a PID namespace: the child died with its trial; nothing came back
+            self.skipTest("trials ran in a PID namespace")
+        self.assertTrue(own, out)
+        deadline = time.time() + 10
+        while time.time() < deadline and alive(own[0]):
+            time.sleep(0.05)
+        self.assertNotEqual(code, 0, out)
+        self.assertIn("measure_hook_cost exit=4", out)
+        self.assertIn("not removed: something not made by this run", out)
+        receipts = list(self.outer.glob("lt_s0_stage0.*/measure/*/trial.*/receipt"))
+        self.assertEqual([r.read_text() for r in receipts], ["x"], out)
+        self.assertEqual(list(self.outer.glob("lt_s0_stage0.*/tree")), [])  # its own extract is gone
+        for work in self.outer.glob("lt_s0_stage0.*"):
+            shutil.rmtree(work)
+        self.check_untouched()
+
     def test_a_second_term_during_cleanup_leaves_nothing(self) -> None:
         self.hooks("hang.sh")
         # an rm that reports its start and holds until the second TERM has been sent
@@ -641,6 +676,39 @@ class MeasureTest(unittest.TestCase):
             fake_proc(fake, {102: ("S", 7, ["S"])})
             self.assertTrue(mhc.group_alive(pgid))  # signal 0 found a member no scan sees
         self.assertTrue(self.handover_chain(fake, pgid))  # never settles: counted as alive
+
+    def test_a_thread_handing_over_or_a_failed_listing_counts_as_alive(self) -> None:
+        fake = self.tmp / "proc"
+        pgid = 4242
+        real = mhc.proc_stat
+
+        def stat(path):  # each listed worker thread hands over to a new one before its stat is read
+            tid = int(path.split("/")[-2]) if "/task/" in path else 100
+            if tid != 100:
+                shutil.rmtree(fake / f"100/task/{tid}")
+                (fake / f"100/task/{tid + 1}").mkdir()
+                (fake / f"100/task/{tid + 1}/stat").write_bytes(f"{tid + 1} (x) S 1 {pgid} 0".encode())
+            return real(path)
+
+        listdir = os.listdir
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch("os.killpg"):
+            fake_proc(fake, {100: ("Z", pgid, ["Z", "S"])})
+            with mock.patch.object(mhc, "proc_stat", stat):
+                self.assertTrue(mhc.group_alive(pgid))
+            fake_proc(fake, {100: ("Z", pgid, ["Z"])})
+            self.assertFalse(mhc.group_alive(pgid))  # control: a single zombie
+
+            calls = []
+
+            def second_fails(path):
+                if path == str(fake):
+                    calls.append(path)
+                    if len(calls) == 2:
+                        raise PermissionError(path)
+                return listdir(path)
+
+            with mock.patch.object(mhc.os, "listdir", second_fails):
+                self.assertTrue(mhc.group_alive(pgid))  # undecided, not an exception
 
     def handover_chain(self, fake: Path, pgid: int) -> bool:
         """Members that keep forking a successor and exiting: a new zombie set every scan."""
