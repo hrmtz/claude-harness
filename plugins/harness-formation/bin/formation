@@ -3026,7 +3026,7 @@ cmd_status() {
   if [[ ! -s "$REGISTRY" && -z "$remote" ]]; then
     echo "(no workers)"; return
   fi
-  local gone
+  local gone account_mismatches=unchecked
   gone="$(registry_classify 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
   while IFS= read -r row; do
     local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
@@ -3035,6 +3035,13 @@ cmd_status() {
     pane="$(echo "$row" | jq -r '.pane_id // empty')"
     cli="$(echo "$row" | jq -r '.cli // "claude"')"
     account="$(echo "$row" | jq -r '.account // empty')"
+    if [[ "$cli" == claude && -n "$account" ]]; then
+      # Probe once, only when a local label needs checking. Unknown stays unmarked.
+      if [[ "$account_mismatches" == unchecked ]]; then
+        account_mismatches="$(python3 -I -B "$LIB_DIR/claude_status.py" <"$REGISTRY" 2>/dev/null)" || account_mismatches=""
+      fi
+      if [[ "$account_mismatches" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
+    fi
     task="$(echo "$row" | jq -r '.task // "-"')"
     spawned="$(echo "$row" | jq -r '.spawned // empty')"
     relay="$(relay_effective_state "$id" "$row")"

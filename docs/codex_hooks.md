@@ -65,16 +65,16 @@ Supported command-hook events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`,
 `PermissionRequest`, `PreCompact`, `PostCompact`, `SessionStart`,
 `SessionEnd`, `SubagentStart`, `SubagentStop`, and `Stop`.
 
-Tool matchers cover shell launches and `exec_command` as `Bash`, `apply_patch` (also aliased
-as `Edit` and `Write`), MCP tool names, and most local function tools.
+Tool matchers cover shell launches and `exec_command` as `Bash`, `apply_patch`
+(also aliased as `Edit` and `Write`), MCP tool names, and most local function tools.
 `spawn_agent` also matches `Agent`. Hosted tools such as `WebSearch` do not
 currently traverse the local tool-hook path.
 
 ### Unified exec and stdin (#541)
 
-On macOS with codex-cli 0.179.0, `--no-daemon exec --sandbox read-only`
-and approval policies `never` and `on-request`, only the launch triggered
-`PreToolUse`. The TTY launch carried `tool_name: "Bash"`, a top-level
+In non-interactive `codex --no-daemon exec` on macOS with codex-cli 0.179.0,
+`--sandbox read-only` and approval policies `never` and `on-request`, only
+the launch triggered `PreToolUse`. The TTY launch carried `tool_name: "Bash"`, a top-level
 `turn_id` and only `command` in `tool_input`. Sending input with `write_stdin`
 produced no further pre-hook event or visible approval request. The
 [Codex tool coverage guide](https://learn.chatgpt.com/docs/hooks#tool-coverage)
@@ -97,6 +97,49 @@ check cannot determine how arbitrary programs use later input. Additional
 shells, implicit shell wrappers, REPLs, `script`, `tmux`, remote sessions
 and container consoles have no general protection from this check. See
 [#580](https://github.com/hrmtz/claude-harness/issues/580).
+
+### Shell calls from code mode
+
+In non-interactive `codex --no-daemon exec` on codex-cli 0.179.0, each
+`tools.exec_command` inside a JavaScript `exec` triggered `PreToolUse` as
+`Bash`. The only `tool_input` field was `command` (string). The existing
+Bash matcher caught the marker command. Its denial rejected the inner
+promise and the marker produced no output, consistent with
+[Codex hooks](https://learn.chatgpt.com/docs/hooks).
+
+The [#542](https://github.com/hrmtz/claude-harness/issues/542) probe used a
+loopback Responses provider, fresh homes, `--sandbox read-only` and
+`--strict-config --json --no-subagents --skip-git-repo-check --ephemeral`.
+Only the isolated runs with reviewed fixture hooks used
+`--dangerously-bypass-hook-trust`. Normal sessions require
+[hook approval](#trust-step-one-time-per-machine). The interactive TUI,
+shared daemon and other sandbox modes were not measured.
+
+`codex features list` showed `code_mode_host` enabled and `code_mode`
+disabled by default.
+`--enable code_mode` exposed the custom `exec` tool. Counts below are
+invocations per matcher in one run of each case.
+
+| Model request | `Bash` | `exec` | `*` | Observed result |
+| --- | ---: | ---: | ---: | --- |
+| Plain `exec_command` with code mode disabled | 1 | 0 | 1 | Marker denied |
+| `exec` calling only `text()` | 0 | 0 | 0 | Text returned |
+| `exec` with one harmless command | 1 | 0 | 1 | Output returned |
+| `exec` with one marker command | 1 | 0 | 1 | Promise rejected |
+| `exec` starting a TTY reader and calling `tools.write_stdin` | 1 | 0 | 1 | Reader returned the synthetic line |
+| `exec` with two commands | 2 | 0 | 2 | First allowed, second denied |
+| Same pair with `--enable code_mode_only` as well | 2 | 0 | 2 | First allowed, second denied |
+| `exec` with the repository's `bash_command_guard.sh` | 2 | 0 | 2 | `printf` allowed, synthetic `pgrep` probe denied |
+
+The probe passed 8/8 cases. Neither the outer script nor the TTY input generated
+a separate `PreToolUse` event. The `exec_command` and `write_stdin` matchers
+had zero hits. Input to an existing session is tracked in
+[#541](https://github.com/hrmtz/claude-harness/issues/541).
+
+`python3 plugins/harness-core/tests/test_codex_hook_contract_smoke.py`
+replays the last pair with synthetic Bash events and the null
+`transcript_path` observed under `--ephemeral`. It checks guard decisions
+offline. Repeat the CLI measurement to verify dispatch on a new version.
 
 ---
 

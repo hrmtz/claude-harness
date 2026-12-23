@@ -76,7 +76,14 @@ and clears it for the default directory or an unassigned role. With no config
 file and no explicit account, the launch is unchanged. A bad configuration,
 unknown label, missing directory, missing login marker or `--account` on
 another CLI exits 2. Named accounts appear in the registry's `account` field
-and in `formation status` as `[claude@acct-a]`. Only new launches read changes.
+and in `formation status` as `[claude@acct-a]`.
+
+For local workers, `[claude@acct-b?]` means the running Claude process uses a
+different configuration directory from the one currently mapped to `acct-b`.
+This can happen after restarting Claude inside the pane. An unset
+`CLAUDE_CONFIG_DIR` selects `~/.claude`. If Formation cannot identify the
+process or read its environment, it leaves the label unchanged. The check
+does not verify the login, change the registry or query remote workers.
 
 `formation pick-reviewer` prints a provider per line and gives the spawn
 arguments for a labelled Claude pick on stderr. For example, use

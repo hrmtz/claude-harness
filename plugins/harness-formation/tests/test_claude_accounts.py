@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -26,9 +27,9 @@ class ClaudeAccounts(unittest.TestCase):
             stub.write_text('#!/bin/bash\ntouch "$HOME/attempted"\nexit 99\n')
             stub.chmod(0o700)
 
-    def cli(self, *args, rc=0):
+    def cli(self, *args, rc=0, timeout=10):
         result = subprocess.run([BIN, *args], env=self.env, cwd=self.home,
-                                capture_output=True, text=True, timeout=10)
+                                capture_output=True, text=True, timeout=timeout)
         self.assertEqual(result.returncode, rc)
         if rc:
             self.assertTrue(result.stderr)
@@ -36,6 +37,79 @@ class ClaudeAccounts(unittest.TestCase):
 
     def setup_account(self, *args):
         return self.cli("claude-account", "init", "acct-b", self.second, *args)
+
+    def test_status_account_labels(self):
+        self.env.update(FORMATION_HOME=str(self.home / "state"), FORMATION_TEST_FIXTURE="1")
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"accounts": [
+            {"label": "default", "config_dir": str(self.primary)},
+            {"label": "alternate", "config_dir": str(self.second)},
+        ]}))
+        registry = self.home / "state/formation/registry.jsonl"
+        registry.parent.mkdir(parents=True)
+
+        # Stub the tree but read real, isolated process environments on each OS.
+        def child(directory=None):
+            env = {"OTHER": "private-fixture CLAUDE_CONFIG_DIR=/wrong"}
+            if directory:
+                env["CLAUDE_CONFIG_DIR"] = str(directory)
+            proc = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()",
+                                     "CLAUDE_CONFIG_DIR=" + str(self.second)], env=env, stdin=subprocess.PIPE)
+            self.addCleanup(proc.wait, timeout=5)
+            self.addCleanup(proc.stdin.close)
+            return proc.pid
+
+        cases = [
+            ("match", "alternate", child(self.second), "[claude@alternate]"),
+            ("different", "alternate", child(self.home / "other"), "[claude@alternate?]"),
+            ("missing", "alternate", child(), "[claude@alternate?]"),
+            ("unlabelled", "", child(), "[claude]"),
+            ("absent", "alternate", None, "[claude@alternate]"),
+            ("primary", "default", child(), "[claude@default]"),
+            ("switched", "default", child(self.second), "[claude@default?]"),
+            ("reused", "alternate", child(), "[claude@alternate]"),
+            ("unreadable", "alternate", 2147483647, "[claude@alternate]"),
+            ("siblings", "alternate", child(), "[claude@alternate]"),
+            ("nested", "alternate", child(), "[claude@alternate?]"),
+            ("codex", "alternate", child(), "[codex@alternate]"),
+        ]
+        panes, tree, rows = [], [], []
+        for index, (worker, account, pid, _) in enumerate(cases, 1):
+            pane, root = f"%{index}", 10000000 + index
+            cli = "codex" if worker == "codex" else "claude"
+            rows.append(json.dumps(dict(id=worker, cli=cli, pane_id=pane, account=account)))
+            owner = "other-worker" if worker == "reused" else worker
+            panes.append(f"{pane}|{root}|0|{owner}")
+            tree.append(f"{root} 1 S /bin/bash")
+            if pid:
+                tree.append(f"{root + 100} {root} S /usr/bin/python3")
+                tree.append(f"{pid} {root + 100} S+ /fixture path/claude")
+            if worker == "missing":
+                tree.append(f"{root + 200} {root} Z claude")
+            if worker == "siblings":
+                tree.append(f"{child()} {root} S claude")
+            if worker == "nested":
+                tree.append(f"{child(self.second)} {pid} S claude")
+        registry.write_text("\n".join(rows) + "\n")
+        (self.home / "panes").write_text("\n".join(panes) + "\n")
+        (self.home / "tree").write_text("\n".join(tree) + "\n")
+        (self.home / "tmux").write_text("""#!/bin/bash
+[[ "$1" == list-panes ]] || exit 1
+if [[ "$*" == *'#{pane_pid}'* ]]; then cat "$HOME/panes"
+else cut -d'|' -f1,3,4 "$HOME/panes"; fi
+""")
+        ps = self.home / "ps"
+        ps.write_text('#!/bin/bash\necho "$*" >>"$HOME/scans"\ncat "$HOME/tree"\n')
+        ps.chmod(0o700)
+        out, err = self.cli("status", timeout=30)
+        self.assertNotIn("private-fixture", out + err)
+        self.assertNotIn(str(self.home), out + err)
+        labels = {line.split()[0]: line.split()[2] for line in out.splitlines()}
+        for worker, _, _, expected in cases:
+            self.assertEqual(labels.get(worker), expected, worker)
+        self.assertEqual((self.home / "scans").read_text().splitlines(), ["-eo pid=,ppid=,stat=,comm="])
+        self.assertEqual(registry.read_text().splitlines(), rows)
+        print(f"{sys.platform} status account controls: {len(cases)}/{len(cases)}")
 
     def test_init_list_repeat_and_update(self):
         shared = ("projects", "plugins", "hooks", "skills", "settings.json", "CLAUDE.md", ".other")

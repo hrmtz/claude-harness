@@ -88,6 +88,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
+      - "plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
@@ -102,6 +103,7 @@ on:
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
       - "plugins/harness-core/tests/codex_shell_launches.json"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
@@ -121,6 +123,8 @@ on:
       - "install-kimi-hooks.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/tests/test_render_kimi_hooks.py"
+      - "scripts/tests/test_hook_removal_runbook.py"
+      - "docs/hook_removal_stage2_runbook.md"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -220,6 +224,7 @@ on:
       - "plugins/harness-magi-codex/tests/test_jev_verdict.py"
       - "plugins/harness-core/hooks/codex_tmux_self_name.sh"
       - "plugins/harness-core/hooks/bash_command_guard.sh"
+      - "plugins/harness-core/hooks/check_zsh_reserved_vars.sh"
       - "plugins/harness-core/hooks/guard_heredocs.py"
       - "plugins/harness-core/hooks/credential_file_read_guard.sh"
       - "plugins/harness-core/hooks/grep_files.py"
@@ -234,6 +239,7 @@ on:
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
       - "plugins/harness-core/tests/codex_shell_launches.json"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
@@ -253,6 +259,8 @@ on:
       - "install-kimi-hooks.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/tests/test_render_kimi_hooks.py"
+      - "scripts/tests/test_hook_removal_runbook.py"
+      - "docs/hook_removal_stage2_runbook.md"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -351,6 +359,7 @@ jobs:
           bash plugins/harness-core/tests/test_harness_hook_resolution.sh
           python3 scripts/tests/test_cross_cli_canonical_root.py
           python3 scripts/tests/test_render_kimi_hooks.py
+          python3 scripts/tests/test_hook_removal_runbook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
@@ -365,6 +374,7 @@ jobs:
       - name: Test Bash command guard
         run: |
           bash plugins/harness-core/tests/test_credential_guard.sh
+          python3 plugins/harness-core/tests/test_codex_hook_contract_smoke.py
           python3 plugins/harness-core/tests/test_codex_shell_guard.py
           python3 plugins/harness-core/tests/test_tmux_isolation.py
       - name: Test credential assignment detection and JSONL redaction

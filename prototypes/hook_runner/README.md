@@ -209,8 +209,9 @@ an exact 7a diagnostic hash.
 The synthetic gate runs in a separate offline container on the same dev
 worktree and binary. Its raw artifacts, including synthetic fault fixtures,
 stay in private tmpfs. It checks 2,451 generated cases (including the 84 Codex
-shell launch controls from #541) and 949 captured calls plus 303 fault twins.
-The gate requires 3,368 byte matches and 335 exact pins across all 3,703
+shell launch controls from #541) and 951 captured calls (including the two
+code mode controls from #542) plus 303 fault twins.
+The gate requires 3,370 byte matches and 335 exact pins across all 3,705
 comparisons. A signal observed by the kill test is recorded
 explicitly. The known empty-input tests require a present, bound zero-byte
 file. A missing file, unmatched call, bad fault, stale pin, missing generator

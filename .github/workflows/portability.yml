@@ -18,6 +18,7 @@ on:
       - "plugins/harness-core/lib/**"
       - "plugins/harness-formation/bin/**"
       - "plugins/harness-formation/lib/**"
+      - "plugins/harness-formation/tests/test_claude_accounts.py"
       - "plugins/harness-rails/hooks/**"
       - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_agy_hooks.py"
@@ -75,6 +76,8 @@ jobs:
           /bin/bash plugins/harness-formation/tests/test_remote_portable.sh
       - name: Test local Formation with system Bash and a private tmux server
         run: /bin/bash plugins/harness-formation/tests/test_host_portable.sh
+      - name: Check local Claude labels with isolated process environments
+        run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH
         if: runner.os == 'macOS'
         run: /bin/bash plugins/harness-formation/tests/test_remote_dispatch.sh

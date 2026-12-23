@@ -102,7 +102,9 @@ An unassigned role uses the default `~/.claude`. A missing file preserves
 the usual single-account launch. Quota never switches a pane's account.
 An unknown label, missing directory, missing login marker or `--account`
 on another CLI exits 2 before launch. `formation status` shows the selected
-label as `[claude@acct-b]`. With [`--host`](remote.md), the remote host
+label as `[claude@acct-b]`. A local `[claude@acct-b?]` means the running
+Claude process uses a different config directory. An unavailable process
+or environment leaves the label unmarked. With [`--host`](remote.md), the remote host
 resolves explicit labels and otherwise keeps its login environment.
 
 Register the existing default login in the JSON file first for capacity
