@@ -900,13 +900,17 @@ def register(path, state):
         pid, started = child.pid, "gone"
     else:
         pid = os.getpid()
-        started = " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
-                                          text=True).stdout.split())
+        started = process_start(pid)
     home = path.parents[3]  # <home>/.claude/projects/<project>/<file>
     folder = home / STATE / "notifications"
     folder.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256(os.fsencode(str(path))).hexdigest()
     (folder / f"{digest}.live").write_text(f"{pid} {started}")
+
+
+def process_start(pid, tz="UTC"):
+    return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                   env=dict(os.environ, LC_ALL="C", TZ=tz)).stdout.split())
 
 
 def transcript(folder, rows, index=0, session="dead"):
@@ -941,6 +945,10 @@ def test_session_start_sweeps_earlier_transcripts_of_the_project_only(session, t
 
 
 def test_session_start_is_bounded_newest_first_and_says_what_it_left(session, tmp_path):
+    # The notice is checked in the synchronous reply, so a loaded host must not push
+    # the reply into the background: this copy of the hook waits longer.
+    hook = tmp_path / "hooks" / SCRIPT
+    hook.write_text(hook.read_text().replace("START_WAIT = 3 ", "START_WAIT = 25 ", 1))
     folder = project(tmp_path)
     files = []
     for index in range(1, 11):
@@ -966,11 +974,12 @@ def test_session_start_byte_limit(session, tmp_path):
         os.utime(path, (stamp, stamp))
     current = transcript(folder, [], 4)
     message = start(session, current)["systemMessage"]
-    # The newest runs; an oversized file waits without blocking an older one that fits.
-    assert "left 1 earlier" in message
-    assert VALUE not in small_new.read_text() and VALUE in big.read_text() and VALUE not in small_old.read_text()
-    start(session, current)  # the oversized file is now the newest pending one
-    assert VALUE not in big.read_text()
+    # Never read past the budget: the oversized file is reported once and not read;
+    # smaller files around it still fit.
+    assert big.name in message and "more unchecked bytes than one session start" in message
+    assert VALUE not in small_new.read_text() and VALUE not in small_old.read_text()
+    assert big.read_text().count(VALUE) == 3
+    assert big.name not in start(session, current).get("systemMessage", "")  # once per file state
 
 
 def test_session_start_follows_a_tail_marker_past_the_cursor(session, tmp_path):
@@ -1016,7 +1025,7 @@ def test_session_start_failure_is_a_notice(session, tmp_path):
         message = start(session, transcript(folder, [], 2))["systemMessage"]
     finally:
         locked.chmod(0o600)
-    assert "failed" in message or os.geteuid() == 0
+    assert "cannot be opened" in message or os.geteuid() == 0
 
 
 def test_session_start_on_a_clean_project_says_nothing(session, tmp_path):
@@ -1038,7 +1047,7 @@ def test_session_start_unreadable_file_does_not_stop_the_others(session, tmp_pat
     finally:
         locked.chmod(0o600)
     assert VALUE not in readable.read_text()
-    assert "failed" in message or os.geteuid() == 0
+    assert "cannot be opened" in message or os.geteuid() == 0
 
 
 def test_session_start_reads_a_complete_last_row_without_newline(session, tmp_path):
@@ -1100,3 +1109,105 @@ def test_session_start_with_hundreds_of_old_transcripts_is_quiet(session, tmp_pa
     elapsed = (time.monotonic() - began) / 3
     assert outputs == [{}, {}, {}]
     print(f"300 unseen transcripts: {elapsed * 1000:.0f} ms per start, no notice")
+
+
+def live_record(tmp_path, path, record):
+    folder = tmp_path / STATE / "notifications"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / (hashlib.sha256(os.fsencode(str(path))).hexdigest() + ".live")).write_text(record)
+
+
+@pytest.mark.parametrize("case", ["no start recorded", "pid only", "reader in another timezone",
+                                  "start unreadable now", "same"])
+def test_session_start_never_sweeps_a_live_or_unjudgeable_session(session, tmp_path, case):
+    # A live process counts as running unless its start time provably differs.
+    folder = project(tmp_path)
+    live = transcript(folder, notification(TEXT), 1, session=None)
+    pid = os.getpid()
+    record = {"no start recorded": f"{pid} ", "pid only": f"{pid}"}.get(case, f"{pid} {process_start(pid)}")
+    live_record(tmp_path, live, record)
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": "claude"}
+    if case == "reader in another timezone":
+        env["TZ"] = "Asia/Tokyo"  # the writer recorded UTC
+    if case == "start unreadable now":
+        tools = tmp_path / "broken_ps"
+        tools.mkdir()
+        (tools / "ps").write_text("#!/bin/sh\nexit 1\n")  # prints no start time
+        (tools / "ps").chmod(0o755)
+        env["PATH"] = f"{tools}:{os.environ['PATH']}"
+    payload = dict(session_id="x", transcript_path=str(transcript(folder, [], 2)),
+                   hook_event_name="SessionStart", source="startup")
+    subprocess.run([sys.executable, tmp_path / "hooks" / SCRIPT], input=json.dumps(payload), text=True,
+                   capture_output=True, env=env, timeout=60, check=True)
+    assert live.read_text().count(VALUE) == 3, case
+
+
+def test_session_start_skips_a_hard_link_and_reports_it(session, tmp_path):
+    folder = project(tmp_path)
+    other = transcript(project(tmp_path, "-other"), notification(TEXT), 7, session=None)
+    linked = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    os.link(other, linked)
+    register(linked, "dead")
+    before = other.stat()
+    message = start(session, transcript(folder, [], 2))["systemMessage"]
+    assert other.read_text().count(VALUE) == 3 and other.stat().st_mtime_ns == before.st_mtime_ns
+    assert linked.name in message and "more than one link" in message
+    assert linked.name not in start(session, transcript(folder, [], 3)).get("systemMessage", "")
+
+
+def test_session_start_unreadable_newest_files_do_not_starve_older_ones(session, tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads unreadable files")
+    folder = project(tmp_path)
+    locked = []
+    for index in range(1, 9):
+        path = transcript(folder, notification(TEXT), index)
+        os.utime(path, (1_800_000_000 + index, 1_800_000_000 + index))
+        locked.append(path)
+    readable = transcript(folder, notification(TEXT), 20)
+    os.utime(readable, (1_700_000_000, 1_700_000_000))  # the oldest
+    for path in locked:
+        path.chmod(0)
+    try:
+        message = start(session, transcript(folder, [], 99))["systemMessage"]
+        again = start(session, transcript(folder, [], 98)).get("systemMessage", "")
+    finally:
+        for path in locked:
+            path.chmod(0o600)
+    assert VALUE not in readable.read_text() and "cannot be opened" in message
+    assert "cannot be opened" not in again  # once per file state
+
+
+def test_session_start_reports_an_unfinished_row_on_the_first_pass(session, tmp_path):
+    folder = project(tmp_path)
+    row = lines([echo(TEXT)])
+    earlier = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    earlier.write_text(lines(notification(TEXT)) + row[: row.index(VALUE) + 4])
+    register(earlier, "dead")
+    message = start(session, transcript(folder, [], 2))["systemMessage"]
+    assert "unfinished last row" in message and earlier.name in message  # on this start
+
+
+def test_session_start_stops_when_the_session_is_resumed_under_the_lock(session, tmp_path):
+    # A resume between the selection and the cursor lock: the sweep re-reads the
+    # start record under the lock and leaves the file alone.
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1)
+    cursor = tmp_path / STATE / "notifications" / hashlib.sha256(os.fsencode(str(earlier))).hexdigest()
+    cursor.touch()
+    hook = tmp_path / "hooks" / SCRIPT
+    hook.write_text(hook.read_text().replace("START_WAIT = 3 ", "START_WAIT = 25 ", 1))
+    with cursor.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        path, run = session
+        payload = dict(session_id="x", transcript_path=str(transcript(folder, [], 2)),
+                       hook_event_name="SessionStart", source="startup")
+        proc = subprocess.Popen([sys.executable, tmp_path / "hooks" / SCRIPT], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True,
+                                env={"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": "claude"})
+        proc.stdin.write(json.dumps(payload))
+        proc.stdin.close()
+        time.sleep(1.5)  # the sweep has chosen the file and waits for the lock
+        live_record(tmp_path, earlier, f"{os.getpid()} {process_start(os.getpid())}")  # resumed
+    proc.wait(30)
+    assert earlier.read_text().count(VALUE) == 3

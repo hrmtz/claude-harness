@@ -573,6 +573,16 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
         snapshot = os.fstat(fd)
         if only and [snapshot.st_dev, snapshot.st_ino] != only[1]:
             raise OSError("transcript replaced before recheck")
+        if last is not None and os.environ.get("HARNESS_SWEEP_OWNER"):
+            # An earlier session's transcript (#583): it must still be this file
+            # alone, and its session must not have been resumed meanwhile.
+            try:
+                with open(os.environ["HARNESS_SWEEP_OWNER"]) as record:
+                    resumed = record.read() != os.environ.get("HARNESS_SWEEP_RECORD")
+            except OSError:
+                resumed = True
+            if resumed or snapshot.st_nlink != 1:
+                raise OSError("earlier transcript resumed or linked; left alone")
         end = snapshot.st_size
         rechecks = 0
         while stream.tell() < end:

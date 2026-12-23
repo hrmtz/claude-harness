@@ -32,6 +32,9 @@ EARLIER_BYTES = 256 << 20  # not yet swept, across those files
 SESSION_FILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl")
 SKIPPED = ("Task output credential scan left {count} earlier transcript(s) of this project unchecked "
            "(over its limit). Each session start checks the newest ones first.")
+NOT_CHECKED = "Task output credential scan did not check earlier transcript(s) {names}: {why}."
+UNRECORDED = ("Task output credential scan could not record this session's process, so a later "
+              "session start cannot tell whether this transcript is still being written.")
 UNDECIDED = ("Task output credential scan did not touch earlier transcript(s) {names} with unchecked "
              "rows: it cannot tell whether their sessions are still running.")
 UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
@@ -217,10 +220,12 @@ def cursor_offset(path, info):
 
 
 def process_start(pid):
-    """The start time of a process as `ps` prints it, or None if it is gone."""
+    """The start time of a process, read in UTC with the C locale so the text does
+    not depend on the reader's timezone (#583); None if it cannot be read."""
     try:
         result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, timeout=5)
+                                stderr=subprocess.DEVNULL, timeout=5,
+                                env=dict(os.environ, LC_ALL="C", TZ="UTC"))
     except (OSError, subprocess.SubprocessError):
         return None
     return " ".join(result.stdout.decode(errors="replace").split()) or None
@@ -228,31 +233,43 @@ def process_start(pid):
 
 def register_live(path):
     """Record which process writes this transcript: the Claude CLI that runs this hook
-    (#583). A later session start leaves the file alone while that process runs."""
+    (#583). A later session start leaves the file alone while that process runs. The
+    record is always written, with an empty start time if it cannot be read; returns
+    a warning when it cannot be written."""
     pid = os.getppid()
-    if pid > 1 and (started := process_start(pid)):
-        try:
-            state_file(path, ".live").write_text(f"{pid} {started}")
-        except OSError:
-            pass
-
-
-def liveness(path):
-    """True while the session that wrote `path` runs, False once it is gone, None
-    when no session start was recorded for it."""
     try:
-        pid, _, started = state_file(path, ".live").read_text().partition(" ")
+        state_file(path, ".live").write_text(f"{pid} {process_start(pid) or ''}")
+    except OSError:
+        return UNRECORDED
+    return None
+
+
+def owner_record(path):
+    try:
+        return state_file(path, ".live").read_text()
     except OSError:
         return None
-    if not pid.isdigit():
+
+
+def liveness(record):
+    """For a session-start record: False only when its process is provably gone (the
+    pid is dead, or it is alive with a different start time); True when it is alive
+    or cannot be judged (no start time recorded or readable); None without a record."""
+    if record is None:
         return None
+    pid, _, started = record.partition(" ")
+    if not pid.isdigit() or int(pid) <= 1:
+        return True  # damaged: never sweep on it
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
         return False
     except OSError:
         pass  # exists, owned by someone else
-    return process_start(int(pid)) == started  # a reused pid starts later
+    now = process_start(int(pid))
+    if not started.strip() or now is None:
+        return True
+    return now == started.strip()
 
 
 def seen(path):
@@ -322,16 +339,22 @@ def note_once(path, info, kind):
 
 def earlier_transcripts(current):
     """Earlier session transcripts in the folder of this one (same configuration and
-    project), never this one, newest first, within the file and byte limits. Returns
-    them, the number left over the limits, the names of files whose only unchecked
-    part is an unterminated last row, and of files whose session may still run (#583).
+    project), never this one, newest first, within the file and byte limits (#583).
 
     Only files this hook has seen are considered, silently skipping the rest; a file
-    whose session still runs is left to that session's own sweeps (#609, #623)."""
+    whose session may still run is never rewritten (#609, #623). Returns the chosen
+    (path, owner record) pairs, the number left over the limits, and the names to
+    report once per file state, by reason."""
     folder = current.parent
+    report = {"partial": [], "undecided": [], "linked": [], "unreadable": [], "oversize": []}
     if folder.parent.name != "projects":
-        return [], 0, [], []
-    candidates, unfinished, undecided = [], [], []
+        return [], 0, report
+
+    def once(entry, info, kind):
+        if note_once(entry.path, info, "." + kind):
+            report[kind].append(entry.name)
+
+    candidates = []
     with os.scandir(folder) as entries:
         for entry in entries:
             if entry.name == current.name or not SESSION_FILE.fullmatch(entry.name):
@@ -342,63 +365,92 @@ def earlier_transcripts(current):
             pending = unswept_bytes(entry.path, info)
             if not pending:
                 continue
-            live = liveness(entry.path)
+            record = owner_record(entry.path)
+            live = liveness(record)
             if live:
-                continue  # another running session writes it
+                continue  # its session may still write it
             if live is None:
-                if note_once(entry.path, info, ".undecided"):
-                    undecided.append(entry.name)
+                once(entry, info, "undecided")
+                continue
+            if info.st_nlink != 1:
+                once(entry, info, "linked")  # it is also another file, maybe another project's
                 continue
             try:
+                os.close(os.open(entry.path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK))
                 tail = partial_tail(entry.path, info)
             except FileNotFoundError:
                 continue
             except OSError:
-                tail = None  # the sweep reports what it cannot read
+                once(entry, info, "unreadable")  # and leave the slot to readable files
+                continue
             if tail is not None and info.st_size - pending >= tail:
                 # Only a row the stopped session never finished is left: the sweep
                 # cannot check it, so say so once instead of retrying forever.
-                if note_once(entry.path, info, ".partial"):
-                    unfinished.append(entry.name)
+                once(entry, info, "partial")
                 continue
-            candidates.append((info.st_mtime_ns, pending, entry.path))
+            if pending > EARLIER_BYTES:
+                once(entry, info, "oversize")  # never read past the budget in one start
+                continue
+            candidates.append((info.st_mtime_ns, pending, entry.path, record))
     candidates.sort(reverse=True)
     chosen, total = [], 0
-    for _, pending, path in candidates:
+    for _, pending, path, record in candidates:
         if len(chosen) == EARLIER_FILES:
             break
-        if chosen and total + pending > EARLIER_BYTES:
-            continue  # a smaller, older file may still fit; the newest always runs
-        chosen.append(path)
+        if total + pending > EARLIER_BYTES:
+            continue  # a smaller, older file may still fit
+        chosen.append((path, record))
         total += pending
-    return chosen, len(candidates) - len(chosen), unfinished, undecided
+    return chosen, len(candidates) - len(chosen), report
+
+
+REASONS = {
+    "linked": "they have more than one link, so another file shares them",
+    "unreadable": "they cannot be opened for reading and writing",
+    "oversize": "each has more unchecked bytes than one session start may read",
+}
 
 
 def sweep_earlier(current):
-    paths, skipped, unfinished, undecided = earlier_transcripts(current)
+    chosen, skipped, report = earlier_transcripts(current)
     messages = []
-    for path in paths:
+    for path, record in chosen:
         session = Path(path).name.removesuffix(".jsonl")
+        # The detectors' writer checks the record again under the transcript lock.
+        os.environ.update(HARNESS_SWEEP_OWNER=str(state_file(path, ".live")), HARNESS_SWEEP_RECORD=record)
         try:
-            if found := sweep(path, session) or []:
+            if found := sweep(path, session, owner=record) or []:
                 messages += found
                 # A match keeps the cursor for a confirming pass; run it now so this
                 # file does not take a place under the limits again.
-                messages += sweep(path, session) or []
+                messages += sweep(path, session, owner=record) or []
+            info = os.stat(path, follow_symlinks=False)
+            tail = partial_tail(path, info)
+            if tail is not None and cursor_offset(path, info) >= tail and note_once(path, info, ".partial"):
+                report["partial"].append(Path(path).name)  # reported on this start, not the next
         except FileNotFoundError:
             continue  # removed meanwhile
         except ERRORS:
             messages.append(FAILURE)  # never silent; the next session start retries
+        finally:
+            os.environ.pop("HARNESS_SWEEP_OWNER", None)
+            os.environ.pop("HARNESS_SWEEP_RECORD", None)
     if skipped:
         messages.append(SKIPPED.format(count=skipped))
-    if unfinished:
-        messages.append(UNFINISHED.format(names=", ".join(sorted(unfinished))))
-    if undecided:
-        messages.append(UNDECIDED.format(names=", ".join(sorted(undecided))))
+    if report["partial"]:
+        messages.append(UNFINISHED.format(names=", ".join(sorted(report["partial"]))))
+    if report["undecided"]:
+        messages.append(UNDECIDED.format(names=", ".join(sorted(report["undecided"]))))
+    for kind, why in REASONS.items():
+        if report[kind]:
+            messages.append(NOT_CHECKED.format(names=", ".join(sorted(report[kind])), why=why))
     return messages
 
 
-def sweep(path, session):
+def sweep(path, session, owner=None):
+    """Sweep one transcript. With `owner` (an earlier session's start record), stop
+    unless that session is still provably gone and the file has one link, both
+    checked again after the cursor lock is taken (#583)."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as stream, cursor_file(path) as checkpoint:
         if checkpoint:
@@ -406,6 +458,10 @@ def sweep(path, session):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             return
+        if owner is not None:
+            record = owner_record(path)
+            if record != owner or liveness(record) is not False or info.st_nlink != 1:
+                return  # resumed, or no longer this file alone: leave it
         identity = f"{info.st_dev}:{info.st_ino}".encode()
         offset = 0
         if checkpoint:
@@ -468,8 +524,12 @@ def main():
     elif event in ("Stop", "SessionEnd"):
         sys.stdout.buffer.write(detach(payload))
     elif event == "SessionStart":
-        register_live(str(Path(path)))
-        sys.stdout.buffer.write(detach(payload, START_WAIT))
+        warning = register_live(str(Path(path)))
+        reply = detach(payload, START_WAIT)
+        if warning:
+            found = json.loads(reply).get("systemMessage") if reply.strip() else None
+            reply = json.dumps({"systemMessage": "\n".join(filter(None, (warning, found)))}).encode()
+        sys.stdout.buffer.write(reply)
 
 
 if __name__ == "__main__":
