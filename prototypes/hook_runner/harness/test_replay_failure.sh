@@ -2,10 +2,23 @@
 # Exercise the chichibu pipeline with a real Git failure before any log access.
 set -euo pipefail
 umask 077
+here=$(dirname "$0")
+guide=$here/../REPLAY_CHICHIBU.md
+# One Bash procedure for every kit. A copied commit silently changed the baseline once.
+awk '
+  /^```bash$/ { printing=1; blocks++; next }
+  /^```$/ { printing=0 }
+  printing { print }
+  END { if (blocks != 1 || printing) exit 1 }
+' "$guide" | /bin/bash -n
+if grep -Eq '(^|[^[:xdigit:]])[[:xdigit:]]{40}([^[:xdigit:]]|$)' "$guide"; then exit 1; fi
+grep -Fq 'dev=${DEV_HEAD:?' "$guide"
+grep -Fq -- '--dev "$dev"' "$guide"
+grep -Fq 'link=$(find "$LOG_ROOT" -type l -print -quit' "$guide"
 base=$(mktemp -d /tmp/stage7b-diagnostic.XXXXXXXX)
 trap 'rm -f "$base/stderr" "$base/progress"; rmdir "$base/report" "$base"' EXIT
 rc=0
-HOME="$base" python3 -IB -u "$(dirname "$0")/replay.py" \
+HOME="$base" python3 -IB -u "$here/replay.py" \
     --dev 0000000000000000000000000000000000000000 \
     --build "$base/build" --fixture "$base/fixture" --out "$base/report" \
     2>"$base/stderr" | tee "$base/progress" >/dev/null || rc=$?

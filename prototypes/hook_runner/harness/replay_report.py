@@ -1,6 +1,27 @@
 """Aggregate-only view. Its bytes can be reproduced from the checked summary."""
 from evidence import CLIS, counters, require
-from session_logs import OVERSIZE, UNKNOWN_SHAPE, UNRECOGNIZED, VANISHED
+from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, NO_ID, OTHER, OVERSIZE, SYMLINK_SKIPPED, UNKNOWN_SHAPE,
+                          UNMATCHED, UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED)
+
+
+def candidate_table(stats):
+    columns = [("shell_records", "shell records with ID"), ("shell_yielded", "yielded"), (UNMATCHED, UNMATCHED),
+               ("tool_hooks", "tool hooks"), ("hook_yielded", "yielded shell"), ("hook_non_shell", "other tool"),
+               (UNOBSERVED, UNOBSERVED)]
+    extra = (NO_ID, CUT_EDGE, ALL_CUT) if any(ALL_CUT in s for s in stats.values()) else (CUT_EDGE,)
+    if any(OTHER in s for s in stats.values()):
+        extra = (DEFINITION, OTHER, CUT_EDGE, ALL_CUT)
+    columns.extend((key, key) for key in (*extra, UNOBSERVED_CANDIDATE))
+    lines = ["| CLI | " + " | ".join(label for _, label in columns) + " |", "|---|" + "---:|" * len(columns)]
+    for cli in CLIS:
+        if cli not in stats:
+            continue
+        s = stats[cli]
+        lines.append(f"| {cli} | " + " | ".join(str(s[key]) for key, _ in columns) + " |")
+    if "codex" in stats and ALL_CUT in stats["codex"] and not stats["codex"]["shell_records"]:
+        lines += ["", "The Codex shell-ID proof is vacuous (0 records). Code-mode `exec` has no shell tool name. "
+                  "See the separate blocked-output counts for its coverage limits."]
+    return lines
 
 
 def report(real, gate):
@@ -24,21 +45,52 @@ def report(real, gate):
                      f"{real['files'][cli]['fs-dependent']} | {sample} |")
     blocked = real["codex_blocked"]
     if "snapshot" in a:
+        links = f" {SYMLINK_SKIPPED} |" if SYMLINK_SKIPPED in a else ""
         lines += ["", f"`{UNRECOGNIZED}` counts rows with a shell tool name or command field that yielded "
                   "no call. Each row counts once, outside the call denominator. Tool definitions and echoes "
                   "can also match. Explain every nonzero count before claiming coverage for that CLI.",
                   "", f"`{VANISHED}` counts files that disappeared or changed and directories lost "
                   "during discovery. Their call counts are unknown and outside the call denominator. "
                   "The last two columns count excluded calls.",
-                  "", f"| CLI | {VANISHED} | {OVERSIZE} | {UNKNOWN_SHAPE} |", "|---|---:|---:|---:|"]
+                  "", f"| CLI | {VANISHED} |{links} {OVERSIZE} | {UNKNOWN_SHAPE} |",
+                  "|---|---:|---:|---:|" + ("---:|" if links else "")]
         for cli in CLIS:
             st = real["denominators"][cli]
-            lines.append(f"| {cli} | {st[VANISHED]} | {st['excluded'][OVERSIZE]} | "
+            skipped = f" {st[SYMLINK_SKIPPED]} |" if links else ""
+            lines.append(f"| {cli} | {st[VANISHED]} |{skipped} {st['excluded'][OVERSIZE]} | "
                          f"{st['excluded'][UNKNOWN_SHAPE]} |")
+        if links:
+            lines += ["", f"`{SYMLINK_SKIPPED}` counts links inside the log trees. Targets are never followed. "
+                      "The number of calls behind a link is unknown."]
         lines += ["", "The 4 MiB limit counts ASCII-escaped JSON bytes. A typical CJK character uses "
                   f"six bytes, so about 700,000 such characters can trigger `{OVERSIZE}`. "
                   f"Codex also skipped {c['oversize_context']} oversized context cells "
                   "without a target block notice. They are outside the blocked-call count."]
+    if UNMATCHED in a:
+        base = gate["baseline"]
+        changed = [name for name, item in sorted(base["source_comparison"].items()) if not item["equal"]]
+        lines += ["", "## Record checks", "", *candidate_table(real["denominators"]), "",
+                  "Every shell record with an ID is checked, including siblings in a row that yielded a call. "
+                  "Yielded IDs include explicitly excluded calls. Each unmatched record fails the gate. "
+                  "Tool-hook rows are checked separately. An unobserved hook ID has no matching shell call "
+                  "or non-shell tool_use in the snapshot. These rows could indicate missing calls. "
+                  "They do not enter the denominator or block the gate."]
+        if ALL_CUT in a:
+            missing = (f"`{DEFINITION}` counts shell records without an ID that contain input_schema, parameters or "
+                       f"schema. Explain every `{OTHER}` record before claiming coverage." if OTHER in a else
+                       f"`{NO_ID}` counts shell-named records without an ID. Investigate these alongside "
+                       f"`{UNOBSERVED}`. Neither count fails the gate.")
+            lines += ["", missing,
+                      "", f"In agy brain logs `{CUT_EDGE}` counts clipped rows around intact rows and "
+                      f"`{ALL_CUT}` counts single-line files clipped at both ends. Each contributes once to "
+                      f"`{UNOBSERVED_CANDIDATE}`. The number of calls lost is unknown and outside the denominator."]
+        else:
+            lines += ["", f"`{CUT_EDGE}` counts excluded fragments at the boundaries of agy brain logs. "
+                  f"Every fragment also counts once as an `{UNOBSERVED_CANDIDATE}` because a tool name "
+                  "could be missing. Its call count is unknown and outside the denominator."]
+        lines += ["", "Runner commit " + base["head"] + ". " +
+                  ("Frozen files differing from the runner include " + ", ".join(changed) + "."
+                   if changed else "All checked guard and library files match the runner byte for byte.")]
     lines += ["", f"Claude kept the assistant form over {a['api_request_copies']} api-request-blob "
               f"copies with the same tool_use ID. Of {a['api_request_different']} differing copies, "
               f"{a['api_request_cd']} differed only by a `cd <dir> && ` prefix.",

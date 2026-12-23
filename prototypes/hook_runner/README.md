@@ -19,7 +19,7 @@ parsing. Never put the fixture in the checkout.
 set -eu
 umask 077
 p=prototypes/hook_runner
-dev=430490c684b0d1439bc980602bdaa0623f1b9433
+dev=${DEV_HEAD:?supply the frozen dev commit}
 build=$(mktemp -d "$PWD/.stage7-build.XXXXXXXX")/build
 out=$(mktemp -d)/report
 python3 -IB "$p/harness/test_replay.py"
@@ -32,6 +32,9 @@ python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
 ```
 
 The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
+Ship that file verbatim as the kit's only runbook. The kit's checksummed
+`PR_HEAD` selects the runner. Supply the full `DEV_HEAD` explicitly for
+both comparison gates, using the same commit for a merged-head run.
 `build.sh` uses a private Go cache and vendors the existing YAML module in the
 build directory. Only build preparation needs network access. Both Linux
 architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
@@ -76,7 +79,9 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   context cells are counted separately. The container test exercises
   more than 120 MiB of synthetic strings across both limits.
 - Kimi uses wire tool events and message copies. Grok uses assistant tool
-  calls and its percent-encoded workspace directory. agy uses JSONL planner
+  calls and its percent-encoded workspace directory. Only Grok also
+  accepts `call-` followed by a lowercase hexadecimal UUID, a hyphen
+  and a one- or two-digit index. agy uses JSONL planner
   calls. Binary conversation stores and CLI diagnostic messages cannot
   reconstruct a hook. A named shell call without a supported record
   shape counts as `unknown-record-shape` once per ID unless another
@@ -86,14 +91,35 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   warning is outside the call denominator. Check nonzero counts for
   unsupported formats, schemas and echoes before relying on coverage.
   A zero-file CLI has no measured coverage.
+- Check each shell-named record with a call ID, including siblings of a
+  recognized call, against all IDs yielded by that CLI's extractor.
+  Excluded calls still have yielded IDs. Count each missed record under
+  `unrecognized-unmatched`. For tool hooks, match `toolUseID` to a yielded
+  call or an explicit non-shell `tool_use`. Count remaining hook rows
+  under `unobserved-hook`. Split shell-named records lacking an ID into
+  `no-id-definition` (has `input_schema`, `parameters` or `schema`) and
+  `no-id-other`. Explain every record in the latter group.
+  Session hooks such as Stop do not reference a tool. A Codex
+  snapshot with no shell-named IDs makes the ID proof vacuous. Code-mode
+  `exec` is measured separately. These checks retain only aggregate counts.
 - The host copies selected logs once into a private 0700 directory under
   `/tmp` before parsing any of them. It checks identity, link count, size
   and nanosecond change and modification times across the copy. A vanished
   directory, a missing file or a file that changes during copying counts
-  once under `vanished-before-snapshot`. Such entries have an unknown
-  number of calls and are outside the call denominator. Stable malformed
-  logs, permission failures and snapshot hash mismatches invalidate the scan. A
-  recognizable call with malformed arguments or unusable ID is counted as
+  once under `vanished-before-snapshot`. Count links inside log trees
+  under `symlink-skipped` without following them. Such entries have an
+  unknown number of calls and are outside the call denominator.
+- In agy brain windows with intact rows, `cut-edge-row` counts a malformed
+  first line lacking an opening `{` or `[` and ending with `}`, or a
+  malformed last line starting with `{` where the decoder encounters
+  an unterminated string or reaches EOF. Keep complete JSON even without
+  a trailing LF. A single malformed line lacking both the opening and
+  closing delimiters counts separately as `all-cut-file`. Only partial
+  UTF-8 characters at the clipped ends are allowed. The sum of both
+  counts is `unobserved-candidate`. Each excluded fragment could have
+  lost a tool name. All other malformed rows, duplicate keys, permission
+  failures and snapshot hash mismatches invalidate the scan.
+  A recognizable call with malformed arguments or unusable ID is counted as
   `unparseable`. A missing command or working directory has its own count.
   Only a session's last known cwd can fill in a missing cwd.
 - Both guards get the same UTF-8 JSON on stdin. The 7a envelope supplies
@@ -126,7 +152,7 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
 ## Evidence
 
 The host opens only local transcripts in the roots above. The temporary
-snapshot uses hashed relative paths as file IDs, with a SHA-256 for each
+snapshot uses hashed relative paths as file IDs, with a SHA-256 and byte count for each
 file. Only the snapshot is parsed. Its contents are verified during the
 scan and removed on success or failure. The file IDs and hashes remain
 in `summary.json`. Reconstructed inputs flow over stdin to a local,
@@ -175,10 +201,14 @@ tools on PATH and run a matching injected failure in the Go binary.
 
 `records.jsonl` contains one record per replay. `summary.json` adds counts,
 controls, both sides' classifications, hashes, rule hits and the frozen
-baseline. `coverage.md` compares harness-check decisions and rule hits for
+baseline. `corpus.baseline.source_comparison` records each frozen guard
+and library file's SHA-256, the committed runner blob's SHA-256 and a
+byte-equality flag. This also identifies older dev comparisons.
+`coverage.md` compares harness-check decisions and rule hits for
 the two populations. The `raw` corpus row includes cases without a known
-CLI. Exit 0 requires zero unexplained differences and a passing corpus.
-Exit 1 retains evidence of differences. Exit 2 invalidates the measurement.
+CLI. Exit 0 requires zero unexplained differences, zero unmatched shell
+records and a passing corpus. Exit 1 retains evidence of a failed check.
+Exit 2 invalidates the measurement.
 Host subprocess failures identify the step, executable and return code on
 stderr. Arguments, captured output and transcript text stay private.
 
@@ -192,3 +222,11 @@ also binds facts absent from per-call records, including discovery and
 file-probe counts and the 7a baseline. Omitting it checks internal
 consistency only. A fully replaced report needs that external digest to
 detect the replacement.
+
+To prove candidate IDs for an earlier snapshot-based report on the
+original host, use `python3 -IB "$p/harness/prove_candidates.py" "$out" --sha256 "$digest"`.
+It verifies the original report, copies one selected file at a time
+privately and accepts only bytes matching the recorded SHA-256. An
+unchanged prefix is sufficient after an append. A missing or changed
+prefix makes that CLI incomplete and the command exits 2. It never runs
+a guard or writes to the supplied report.

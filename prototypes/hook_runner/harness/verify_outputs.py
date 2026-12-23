@@ -13,8 +13,9 @@ from evidence import CLIS, DECISIONS, HEX, ID, Invalid, counters, encode, parse,
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from replay_report import report
 from replay_worker import PROBES, validate_record
-from sandbox import image_tag
-from session_logs import OVERSIZE, SOURCES, UNRECOGNIZED, VANISHED, denominator
+from sandbox import SOURCE_FILES, image_tag
+from session_logs import (ALL_CUT, CUT_EDGE, DEFINITION, NO_ID, OTHER, OVERSIZE, SOURCES, SYMLINK_SKIPPED, UNMATCHED,
+                          UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED, denominator)
 
 NAMES = ("coverage.md", "records.jsonl", "summary.json")
 
@@ -37,6 +38,13 @@ def check_corpus(g, pins):
             and all(re.fullmatch("[a-f0-9]{40}", base[k]) for k in ("head", "dev"))
             and HEX.fullmatch(base["binary_sha256"]) and re.fullmatch("sha256:[a-f0-9]{64}", base["image"]),
             "baseline")
+    if "source_comparison" in base:
+        sources = base["source_comparison"]
+        require(set(sources) == set(SOURCE_FILES), "source-list")
+        for item in sources.values():
+            require(set(item) == {"frozen_sha256", "head_sha256", "equal"} and
+                    HEX.fullmatch(item["frozen_sha256"]) and HEX.fullmatch(item["head_sha256"]) and
+                    item["equal"] is (item["frozen_sha256"] == item["head_sha256"]), "source-comparison")
     require(g["pins"] == Counter(p["reason"] for p in pins) and len(pins) == 335 and
             g["totals"] == {"standins": 303, "comparisons": 3619, "byte_equal": 3284,
                             "block_to_allow": 240} and g["comparison_excluded"] == 0, "corpus-counts")
@@ -76,6 +84,32 @@ def reconcile(m, raw):
             set(r["files"]) == set(CLIS), "replay-state")
     st = r["denominators"]
     codex, claude = st["codex"], st["claude"]
+    proof = "source_comparison" in g["baseline"]
+    fields = ("shell_records", "shell_yielded", UNMATCHED, "tool_hooks", "hook_yielded",
+              "hook_non_shell", UNOBSERVED, CUT_EDGE, UNOBSERVED_CANDIDATE)
+    details = (ALL_CUT, NO_ID, SYMLINK_SKIPPED)
+    if any(k in info for info in st.values() for k in details):
+        fields += details
+    sized = any(k in info for info in st.values() for k in (DEFINITION, OTHER, "snapshot_bytes"))
+    if sized:
+        require(proof and NO_ID in fields, "partial-proof")
+        fields += (DEFINITION, OTHER)
+    for cli, info in st.items():
+        if proof:
+            single = info.get(ALL_CUT, 0)
+            require(all(type(info.get(k)) is int and info[k] >= 0 for k in fields) and
+                    info[UNOBSERVED_CANDIDATE] == info[CUT_EDGE] + single and
+                    info[CUT_EDGE] + 2 * single <= (2 * info["files"] if cli == "agy" else 0) and
+                    info["shell_records"] == info["shell_yielded"] + info[UNMATCHED] and
+                    info["tool_hooks"] == info["hook_yielded"] + info["hook_non_shell"] + info[UNOBSERVED],
+                    "candidate-proof")
+            if sized:
+                sizes = info.get("snapshot_bytes")
+                require(info[NO_ID] == info[DEFINITION] + info[OTHER] and isinstance(sizes, dict) and
+                        sizes.keys() == info["snapshot"].keys() and
+                        all(type(n) is int and 0 <= n <= sys.maxsize for n in sizes.values()), "snapshot-sizes")
+        else:
+            require(not any(k in info for k in fields), "partial-proof")
     if any("snapshot" in info for info in st.values()):
         for info in st.values():
             files = info["snapshot"]
@@ -136,7 +170,8 @@ def reconcile(m, raw):
                 set(probes) == {"fs-dependent", *PROBES} and
                 all(type(v) is int and 0 <= v <= probes["fs-dependent"] <= n for v in probes.values()) and
                 probes["fs-dependent"] <= sum(probes[k] for k in PROBES), "probe-counts")
-    require(blocked["calls"] == len(recovered) and r["unexplained"] == bad and m["pass"] is (not bad),
+    passed = not bad and not any(s.get(UNMATCHED, 0) for s in st.values())
+    require(blocked["calls"] == len(recovered) and r["unexplained"] == bad and m["pass"] is passed,
             "result")
     for key, expected in (("per_cli", tables["new"]), ("old_per_cli", tables["old"]),
                           ("classes", classes), ("rules", hits), ("codex_blocked", blocked)):
@@ -145,7 +180,7 @@ def reconcile(m, raw):
                               "dropped": "rejected", "duplicated": "rejected"}, "controls")
 
 
-def verify(out, expected=None):
+def read_verified(out, expected):
     require(not out.is_symlink() and {p.name for p in out.iterdir()} == {*NAMES, "SHA256SUMS"},
             "file-set")
     sums = read_file(out / "SHA256SUMS")
@@ -156,7 +191,11 @@ def verify(out, expected=None):
     require(files["summary.json"] == encode(summary) + b"\n", "summary-format")
     reconcile(summary, files["records.jsonl"])
     require(files["coverage.md"] == report(summary["replay"], summary["corpus"]).encode(), "coverage")
-    return sha(sums)
+    return sha(sums), summary
+
+
+def verify(out, expected=None):
+    return read_verified(out, expected)[0]
 
 
 if __name__ == "__main__":

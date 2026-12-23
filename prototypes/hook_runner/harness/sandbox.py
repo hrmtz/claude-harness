@@ -13,6 +13,8 @@ from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 PROTO = Path(__file__).resolve().parents[1]
 REPO = PROTO.parents[1]
+SOURCE_FILES = ("hooks/bash_command_guard.sh", "hooks/lib.sh", "lib/portable.sh",
+                "hooks/guard_heredocs.py", "hooks/credential_patterns.sh", "hooks/credential_file_read_guard.sh")
 
 
 def image_tag():
@@ -37,6 +39,18 @@ def checked(step, argv, **kwargs):
 
 def git(step, *args):
     return checked(step, ["git", "-C", REPO, *args]).decode().strip()
+
+
+def source_comparison(frozen, head):
+    result = {}
+    for name in SOURCE_FILES:
+        path = Path("plugins/harness-core") / name
+        require((frozen / path).resolve().is_relative_to(frozen.resolve()), "source-path")
+        actual = (frozen / path).read_bytes()
+        # Read the committed blob, with the final newline intact, even in a dirty checkout.
+        original = checked("head-source", ["git", "-C", REPO, "cat-file", "blob", f"{head}:{path}"])
+        result[name] = {"frozen_sha256": sha(actual), "head_sha256": sha(original), "equal": actual == original}
+    return result
 
 
 def bind(src, dst):
@@ -66,6 +80,7 @@ class Sandbox:
                          "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
                          "binary_sha256": sha(self.binary.read_bytes()), "image": image, "arch": arch,
                          "dockerfile_sha256": digest}
+        self.baseline["source_comparison"] = source_comparison(frozen, self.baseline["head"])
         self.base = ["run", "--rm", "--pull", "never", "--init", "--network", "none",
                      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--pids-limit", "1024", "--ulimit", "core=0", "--log-driver", "none"]
