@@ -146,6 +146,8 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     # A 2 from the body (it printed its reason) becomes agy's deny in the trap.
     case "$_guard_rc" in
         0) if [ -s "$_guard_out" ]; then
+               # emit_deny's fixed answer when jq itself is broken, else one deny object.
+               [ "$(<"$_guard_out")" = '{"decision":"deny","reason":"Harness could not serialize the guard decision."}' ] ||
                guard_bounded jq -e -s 'length == 1 and (.[0] | type == "object" and
                    keys == ["decision", "reason"] and .decision == "deny" and
                    (.reason | type == "string"))' <"$_guard_out" ||

@@ -28,6 +28,8 @@ var deadline = 3 * time.Second
 const (
 	timeoutMsg    = "bash command guard run timed out or its watchdog could not start; refusing tool execution"
 	agyTimeoutMsg = `{"decision":"deny","reason":"Bash guard failed or timed out."}`
+	// lib.sh emit_deny's fixed answer when jq is broken; the bash trap passes it as is.
+	staticDeny = `{"decision":"deny","reason":"Harness could not serialize the guard decision."}`
 )
 
 func main() {
@@ -141,7 +143,7 @@ func boundary(res guard.Result, registered, noJq bool) guard.Result {
 		return res
 	case res.Exit != 0:
 		res.Kind, res.Stdout, res.Exit = guard.Refuse, agyTimeoutMsg+"\n", 0
-	case res.Stdout != "" && (noJq || !agyDecision(res.Stdout)):
+	case res.Stdout != "" && res.Stdout != staticDeny+"\n" && (noJq || !agyDecision(res.Stdout)):
 		res.Kind, res.Stdout = guard.Refuse, agyTimeoutMsg+"\n"
 		res.IDs = append(res.IDs, guard.IDInternal)
 		res.Stderr += "bash command guard answer is not an agy decision; refusing tool execution\n"

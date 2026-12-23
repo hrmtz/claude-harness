@@ -125,6 +125,13 @@ class AgyGuardBoundary(unittest.TestCase):
                 (guard.parent / "lib.sh").write_text(body + "\n")
                 self.assert_agy_deny(self.run_guard(guard))
 
+    def test_broken_jq_keeps_the_fixed_deny(self):
+        # With jq broken, lib.sh emit_deny answers with its fixed deny; the
+        # boundary cannot check it with jq and passes exactly that answer.
+        write_exe(self.shim / "jq", "exit 1")
+        rc, out, err, _ = self.run_guard(HOOKS / "bash_command_guard.sh", env={"ANTIGRAVITY_CONVERSATION_ID": "c"})
+        self.assertEqual((rc, out), (0, '{"decision":"deny","reason":"Harness could not serialize the guard decision."}\n'), err)
+
     def test_env_marker_from_a_checkout(self):
         self.hang_pattern_grep()
         self.assert_agy_deny(self.run_guard(HOOKS / "bash_command_guard.sh",
