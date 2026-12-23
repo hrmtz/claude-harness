@@ -7,7 +7,7 @@ import re
 
 CLIS = ("claude", "codex", "kimi", "grok", "agy")
 DECISIONS = ("allow", "deny", "refuse", "timeout", "killed")
-KILLED = "capture/test_guard_scanner_failclosed.py#0019"
+KILLED = "capture/test_guard_scanner_failclosed.py#0023"
 ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,63}")
 HEX = re.compile(r"[0-9a-f]{64}")
 

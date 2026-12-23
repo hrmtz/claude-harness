@@ -182,7 +182,7 @@ class Sandbox(StaticParser):
                    [self.image, *self.priority, "bash", "/runner/harness/in_container.sh",
                     encode(self.baseline).decode()])
             result = parse(self.call("7a-corpus", *cmd))
-        require(result["baseline"] == self.baseline and result["totals"]["comparisons"] == 3705 and
-                result["totals"]["byte_equal"] == 3370 and sum(result["pins"].values()) == 335,
+        require(result["baseline"] == self.baseline and result["totals"]["comparisons"] == 3729 and
+                result["totals"]["byte_equal"] == 3379 and sum(result["pins"].values()) == 350,
                 "corpus-summary")
         return result

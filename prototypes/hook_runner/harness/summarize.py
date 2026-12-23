@@ -83,7 +83,7 @@ def inputs(out):
                 set(b["failures"]) <= set(a["failures"]), "test-regression")
     rows = [line.split("\t") for line in read(cap / "started.tsv").decode().splitlines()]
     names = {name for name, _ in rows}
-    require(len(names) == len(rows) == 951 and
+    require(len(names) == len(rows) == 963 and
             {p.name for p in cap.iterdir()} == names | {"started.tsv"}, "capture-plan")
     ordinal = collections.Counter()
     empty_tests = []
@@ -113,7 +113,7 @@ def check_ere(out, plan):
                "jq-parse-error-4", "jq-parse-error-5", "jq-command-type-5"}
     require(all(k in valid and v in reasons for k, v in rows) and
             len({k for k, v in rows}) == len(rows) > 0, "ere-exclusions")
-    require(ere["cases"] == 2451 and ere["captures"] == 951 and
+    require(ere["cases"] == 2451 and ere["captures"] == 963 and
             ere["with_command"] == len(plan) - len(rows) > 0 and
             ere["lines"] == lines.count(b"\n") > 0, "ere-coverage")
     log = read(out / "go_test.txt")
@@ -171,7 +171,7 @@ def summarize(out, baseline):
     plan = list(inputs(out))
     ere = check_ere(out, plan)
     pins = parse(read(HERE / "allowed_differences.json"))
-    require(len(pins) == 335, "pin-count")
+    require(len(pins) == 350, "pin-count")
     hits = collections.Counter(dict.fromkeys(rules, 0))
     unique = collections.defaultdict(set)
     reasons = collections.Counter()
@@ -231,8 +231,8 @@ def summarize(out, baseline):
                 if not twin and old == new:
                     require(set(old_ids) == {"value.leak" if i == "value.bodyfile" else i for i in names},
                             "attribution " + cid)
-    require(not pins and totals["standins"] == 303 and totals["comparisons"] == 3705 and
-            totals["byte_equal"] == 3370, "gate-denominator")
+    require(not pins and totals["standins"] == 315 and totals["comparisons"] == 3729 and
+            totals["byte_equal"] == 3379, "gate-denominator")
     require(all(len(unique[i]) >= 20 for i in rules), "rule-coverage")
     check_values(values)
     jq = subprocess.check_output(["jq", "--version"]).decode().strip()
