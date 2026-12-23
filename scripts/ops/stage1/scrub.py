@@ -104,6 +104,17 @@ def snapshot(path, mtime, size):
     return None
 
 
+def uploads(host, source):
+    tsv = HOME / ".local/state/agent-session-backup" / host / source / "manifest.tsv"
+    for row in tsv.read_text().splitlines():
+        path, mt, size, *proof = row.split("\t")
+        if not re.fullmatch(INPUTS[source], path):
+            continue
+        require(all(part not in ("", ".", "..") for part in path.split("/")), "scrub-path")
+        require(not proof or (len(proof) == 1 and re.fullmatch("[a-f0-9]{64}", proof[0])), "scrub-digest")
+        yield path, int(mt), int(size), proof[0] if proof else None
+
+
 def publish(profile, env, *, enroll=None):
     host = profile["host"]
     require(host in MACS, "scrub-host")
@@ -116,42 +127,47 @@ def publish_locked(profile, env, host, enroll):
     head, hooks = active()
     cache = CONF / "scrubbed.json"
     if enroll is not None:
-        # Only unchanged files from the first completed manual backup may use the owner exception.
         require(enroll == head and not cache.exists(), "scrub-enrollment")
-        cutoff = (CONF / "manual-ok").stat().st_mtime_ns
-        known = set()
-    else:
-        known = set(json.loads(cache.read_bytes()))
+    proof = CONF / "manual-ok" if enroll is not None else cache
+    info = proof.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == (0o400 if enroll is not None else 0o600), "scrub-proof")
+    known = json.loads(proof.read_bytes())
+    require(isinstance(known, list) and all(re.fullmatch("[a-f0-9]{64}", d) for d in known), "scrub-proof")
+    known = set(known)
     scanner = None
     checked = set()
+    retained = set()
     pending = 0
-    for source, pattern in INPUTS.items():
+    for source in INPUTS:
         root = HOME / SOURCES[source]
         if source == "kimi":
             root = root.parent
-        tsv = HOME / ".local/state/agent-session-backup" / host / source / "manifest.tsv"
-        for row in tsv.read_text().splitlines():
-            path, mt, size = row.split("\t")
-            if not re.fullmatch(pattern, path):
-                continue
-            require(all(part not in ("", ".", "..") for part in path.split("/")), "scrub-path")
+        for path, mt, size, uploaded in uploads(host, source):
+            if uploaded in known:
+                retained.add(uploaded)
             try:
-                data = snapshot(root / path, int(mt), int(size))
-                if data is not None:
-                    digest = hashlib.sha256(f"{host}\0{source}\0{path}\0".encode() + data).hexdigest()
-                    if digest in known or (enroll is not None and (root / path).lstat().st_ctime_ns <= cutoff):
-                        checked.add(digest)
+                data = snapshot(root / path, mt, size)
+                prefix = f"{host}\0{source}\0{path}\0".encode()
+                if data is not None and hashlib.sha256(prefix + data).hexdigest() == uploaded:
+                    if uploaded in known:
+                        checked.add(uploaded)
                         continue
                     scanner = scanner or rules(hooks)
                     if clean(data, scanner, jsonl=path.endswith(".jsonl")):
-                        checked.add(digest)
+                        checked.add(uploaded)
                         continue
+            except FileNotFoundError:
+                # An archived original needs an exact prior proof as well as its upload row.
+                if uploaded in known and not os.path.lexists(root / path):
+                    checked.add(uploaded)
+                    continue
             except (OSError, ValueError, sp.TimeoutExpired):
                 pass
             pending += 1
     require(active()[0] == head, "scrubber-drift")
     with tempfile.NamedTemporaryFile(dir=CONF, mode="w", delete=False) as out:
-        json.dump(sorted(checked), out)
+        json.dump(sorted(checked | retained), out)
     os.replace(out.name, cache)
     receipt = json.dumps(dict(host=host, active=head, checked=sorted(checked))).encode()
     args = [arg for recipient in profile["recipients"].split() for arg in ("-r", recipient)]

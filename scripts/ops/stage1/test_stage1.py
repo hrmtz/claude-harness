@@ -58,6 +58,7 @@ class FixtureCursor(sqlite3.Cursor):
                                    (params[0].split(".")[1],))
         sql = sql.replace("extract(epoch FROM added_at)::text", "added_at")
         sql = sql.replace("extract(epoch FROM rebuilt_at)::text", "rebuilt_at")
+        sql = sql.replace('COLLATE "C"', 'COLLATE BINARY')
         sql = sql.replace("= ANY(%s)", "IN (SELECT value FROM json_each(?))")
         sql = sql.replace("SELECT unnest(%s::text[]), %s", "SELECT value, ?2 FROM json_each(?1) WHERE true")
         sql = sql.replace("%(id)s", ":id").replace("%s", "?")
@@ -402,11 +403,14 @@ class Cases(unittest.TestCase):
 
     def test_mac_scope_blocks_manual_and_scheduled_imports_before_protected_inputs(self):
         with patch.object(sp, "run") as probe, patch.object(run, "protected") as protected:
-            for result in (sp.CompletedProcess([], 78, stderr=b"backup error=mac-scope-507\n"),
-                           sp.CompletedProcess([], 0, b"other\n")):
+            for result, stop in ((sp.CompletedProcess([], 78, b"", b"backup error=mac-withdrawn-507\n"),
+                                  "mac-withdrawn-507"),
+                                 (sp.CompletedProcess([], 78, b"", b"backup error=mac-scope-507\n"), "scope-probe"),
+                                 (sp.CompletedProcess([], 1, b"", b"backup error=mac-scope-507\n"), "scope-probe"),
+                                 (sp.CompletedProcess([], 0, b"other\n"), "scope-probe")):
                 probe.return_value = result
-                for action in ("smoke", "inventory", "full", "cron", "reclassify"):
-                    with self.assertRaisesRegex(SystemExit, "mac-scope-507" if result.returncode else "scope-probe"):
+                for action in run.MAC_ACTIONS:
+                    with self.assertRaisesRegex(SystemExit, stop):
                         run.database({}, action)
             protected.assert_not_called()
             self.assertEqual(probe.call_args.args[0][-1], "--check-scope")
@@ -422,12 +426,14 @@ class Cases(unittest.TestCase):
         encrypted(reader, run.IDENTITY)
         (self.conf / "profile.json").write_text(json.dumps({"host": "chichibu", "own": FP}))
         (self.conf / "binding").write_text("owner")
-        (self.conf / "schedule").write_text(self.point().name)
+        plan = self.point()
+        (plan / "accepted").touch()
+        (self.conf / "schedule").write_text(plan.name)
         env = dict(HOME=str(self.home), PATH="/fixture", HF_HOME="/custom", MAILTO="fixture",
                    HIPPOCAMPUS_SOURCE_HOST="chichibu", HIPPOCAMPUS_MAC_INGEST="1",
                    HIPPOCAMPUS_BACKUP_IDENTITY_FILE="stale")
 
-        def night(start, local_rc=0, mac_rc=0, withdrawn=False):
+        def night(start, local_rc=0, mac_rc=0, withdrawn=False, damaged=False):
             jobs = []
 
             def execute(args, **kwargs):
@@ -441,6 +447,13 @@ class Cases(unittest.TestCase):
                         self.assertEqual(local[name], env[name])
                     return sp.CompletedProcess(args, local_rc)
                 self.assertEqual(jobs, ["local"])
+                if args[-1] == "--check-scope":
+                    if withdrawn:
+                        return sp.CompletedProcess(args, 78, b"", b"backup error=mac-withdrawn-507\n")
+                    if damaged:
+                        return sp.CompletedProcess(args, 1, b"", b"backup error=mac-scope-507\n")
+                    return sp.CompletedProcess(args, 0, b"mac-scope=cleared\n", b"")
+                self.assertFalse(damaged or withdrawn)
                 self.assertEqual(args[:3], ["/usr/bin/timeout", "--kill-after=30s", "60"])
                 cmd = args[3:]
                 for file in (creds / "hippocampus.enc.yaml", creds / "llm.enc.yaml", reader):
@@ -453,7 +466,14 @@ class Cases(unittest.TestCase):
                 return sp.CompletedProcess(args, mac_rc)
 
             with patch.object(sp, "run", side_effect=execute), contextlib.redirect_stderr(io.StringIO()) as log:
-                if local_rc or mac_rc or (not start and not withdrawn):
+                if damaged:
+                    with self.assertRaisesRegex(SystemExit, "STOP scope-probe"):
+                        run.main("cron")
+                elif withdrawn and local_rc:
+                    with self.assertRaises(SystemExit) as result:
+                        run.main("cron")
+                    self.assertEqual(result.exception.code, local_rc)
+                elif local_rc or mac_rc or (not start and not withdrawn):
                     with self.assertRaises((SystemExit, FileNotFoundError)):
                         run.main("cron")
                 else:
@@ -466,7 +486,7 @@ class Cases(unittest.TestCase):
 
         with patch.multiple(run, CONF=self.conf, CREDS=creds, READER=reader, BACKUPS=self.home), \
                 patch.dict(os.environ, env, clear=True), patch.object(run, "pins", return_value=PINS) as pins, \
-                patch.object(run, "alert") as alert, patch.object(run, "mac_scope") as scope, \
+                patch.object(run, "alert") as alert, \
                 contextlib.redirect_stdout(io.StringIO()), \
                 patch.object(sys, "platform", "linux"), patch.object(run, "db_seconds", return_value=60):
             night(True)
@@ -483,12 +503,12 @@ class Cases(unittest.TestCase):
             self.assertEqual(command.call_args.args[0], run.CRON)
             self.assertEqual(alert.call_count, 4)
             pins.return_value = PINS
-            scope.side_effect = SystemExit("STOP mac-scope-507")
             night(False, withdrawn=True)
             self.assertEqual(alert.call_count, 4)
             night(False, withdrawn=True, local_rc=7)
             self.assertEqual(alert.call_count, 5)
-            scope.side_effect = None
+            night(False, damaged=True)
+            self.assertEqual(alert.call_count, 6)
             for file in (reader, self.conf / "binding", self.conf / "profile.json"):
                 file.unlink()
                 night(False)
@@ -567,6 +587,8 @@ class Cases(unittest.TestCase):
             self.assertFalse(writes)
             schedule.main("install", "backup", "--exclusive")
             self.assertEqual(table, backup)
+            with self.assertRaisesRegex(SystemExit, "backup-required"):
+                schedule.main("rebase", "backup", "--exclusive")
             with self.assertRaisesRegex(SystemExit, "scheduled-evidence"):
                 schedule.main("first", "backup")
             with schedule.LOG.open("a") as stream:
@@ -581,14 +603,37 @@ class Cases(unittest.TestCase):
             point = self.point()
             (self.conf / "snapshot").write_text(point.name)
             ingest.write_text("STOP previous-install\n")
-            scope.side_effect = SystemExit("STOP mac-scope-507")
-            with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
+            # A cooperating installer can legitimately run between the two approval windows.
+            extra = b"35 4 * * * bash /private/run_hook_wiring_drift_cron.sh\n"
+            table = backup + extra
+            with self.assertRaisesRegex(SystemExit, "backup-drift"):
+                schedule.main("plan", "ingest")
+            self.assertFalse((self.conf / "schedule").exists())
+            with self.assertRaisesRegex(SystemExit, "exclusive-crontab-window"):
+                schedule.main("rebase", "backup")
+            for altered in (table.replace(b"backup kimi", b"backup other"), table.replace(b"PATH=", b"PATH=/new:"),
+                            table.replace(b">>~/logs/ingest", b">>~/logs/other"), table.replace(CAPACITY, b"")):
+                with patch.object(schedule, "installed", return_value=altered), \
+                        self.assertRaisesRegex(SystemExit, "managed-drift"):
+                    schedule.main("rebase", "backup", "--exclusive")
+            with patch.object(schedule, "installed", side_effect=[table, table + b"# changed\n"]), \
+                    self.assertRaisesRegex(SystemExit, "schedule-drift"):
+                schedule.main("rebase", "backup", "--exclusive")
+            schedule.main("rebase", "backup", "--exclusive")
+            schedule.main("check", "backup")
+            self.assertEqual(writes, [backup])
+            self.assertEqual(table, backup + extra)
+            both += extra
+            scope.side_effect = SystemExit("STOP mac-withdrawn-507")
+            with self.assertRaisesRegex(SystemExit, "mac-withdrawn-507"):
                 schedule.main("plan", "ingest")
             self.assertFalse((self.conf / "schedule").exists())
             scope.side_effect = None
             schedule.main("plan", "ingest")
             dest = self.home / (self.conf / "schedule").read_text()
             self.assertEqual(stat.S_IMODE((dest / ".keep").stat().st_mode), 0o600)
+            with self.assertRaisesRegex(SystemExit, "undo-ingest-first"):
+                schedule.main("rebase", "backup", "--exclusive")
 
             def edit():
                 nonlocal table
@@ -598,7 +643,7 @@ class Cases(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "schedule-drift"):
                 schedule.main("install", "ingest", "--exclusive")
             self.assertEqual(writes, [backup])
-            table = backup
+            table = backup + extra
             scope.side_effect = None
             schedule.main("install", "ingest", "--exclusive")
             self.assertEqual(table, both)
@@ -627,12 +672,31 @@ class Cases(unittest.TestCase):
                 schedule.main("undo", "ingest", "--exclusive")
             self.assertEqual(writes, [backup, both])
             schedule.main("undo", "ingest", "--exclusive")
-            self.assertEqual(table, backup)
+            self.assertEqual(table, backup + extra)
             self.assertFalse((self.conf / "schedule").exists())
             schedule.main("check", "backup")
             schedule.main("undo", "backup", "--exclusive")
-            self.assertEqual(writes, [backup, both, backup, TABLE])
+            self.assertEqual(writes, [backup, both, backup + extra, TABLE + extra])
             self.assertFalse((self.conf / "backup-schedule").exists())
+
+    def test_rebased_backup_preserves_interleaved_work_and_rejects_a_damaged_inverse(self):
+        plan = self.point()
+        (plan / "accepted").touch()
+        after = schedule.cron_plan(TABLE, "backup")
+        (plan / "before").write_bytes(TABLE)
+        (plan / "after").write_bytes(after)
+        extra = b"50 4 * * * unrelated # independent\n"
+        changed = after.replace(b"15 5 * * *", extra + b"15 5 * * *")
+        expected = TABLE.replace(b"0 3,13,19", extra + b"0 3,13,19")
+        with patch.object(schedule, "CONF", self.conf), patch.object(schedule, "installed", return_value=changed), \
+                contextlib.redirect_stdout(io.StringIO()):
+            schedule.backup_pair(plan, adopt=changed)
+            self.assertEqual(schedule.backup_pair(plan), (expected, changed))
+            saved = plan / "rebased.json"
+            self.assertEqual(stat.S_IMODE(saved.stat().st_mode), 0o600)
+            saved.write_text(json.dumps(dict(before=TABLE.decode(), after=changed.decode())))
+            with self.assertRaisesRegex(SystemExit, "plan-changed"):
+                schedule.backup_pair(plan)
 
     def test_smoke_rejects_pending_and_missing_pair(self):
         class Fetch:
@@ -663,13 +727,21 @@ class Cases(unittest.TestCase):
             process.returncode = 75
             self.assertIsNone(database.run_fetch(Fetch, limit=1))
             process.stdout[0] = good.replace("pending=0", "pending=1")
-            for cycle in range(1, 6):
-                if cycle == 3:
+            for cycle in range(1, 7):
+                if cycle in (3, 6):
                     with self.assertRaisesRegex(SystemExit, "persistent-pending"):
                         database.run_fetch(Fetch, limit=1, schedule=self.home)
                 else:
                     self.assertIsNone(database.run_fetch(Fetch, limit=1, schedule=self.home))
             process.stdout[0] = good
+            for n in (3, 4):
+                process.stdout[-1] = f"deferred={n}\n"
+                database.run_fetch(Fetch, limit=1, schedule=self.home)
+            process.stdout[-1] = "deferred=5\n"
+            with self.assertRaisesRegex(SystemExit, "growing-deferral"):
+                database.run_fetch(Fetch, limit=1, schedule=self.home)
+            process.stdout.pop()
+            process.returncode = 0
             database.run_fetch(Fetch, limit=1, schedule=self.home)
             self.assertEqual(json.loads((self.home / "pending.json").read_bytes()), {})
             process.stdout[0] = good.replace("failed=0", "failed=1")
@@ -685,7 +757,10 @@ class Cases(unittest.TestCase):
         fetch.BACKUP_TARGET = "BACKUP_TARGET"
         fetch.BACKUP_POLICY = "BACKUP_POLICY"
         fetch.database_target.return_value = TARGET
+        fetch.HOSTS = run.MACS
+        fetch.mac_import_scope.return_value = {"yoichi": "one", "laddie": "two"}
         point = self.point()
+        (point / "gate-ok").touch()
         (self.conf / "schedule").write_text(point.name)
         stage = self.home.resolve() / "detached"
         fetch.__file__ = stage / "scripts/session_fetch.py"
@@ -693,7 +768,7 @@ class Cases(unittest.TestCase):
         (self.conf / "profile.json").write_text('{"base":"fixture"}')
         modules = {"session_fetch": fetch, "psycopg2": MagicMock(), "hippocampus.config": config,
                    "hippocampus.embed.client": client}
-        env = dict(PG_URL="fixture", BGE_EMBED_URL="fixture", BGE_EMBED_TOKEN="fixture",
+        env = dict(HOME=str(self.home), PG_URL="fixture", BGE_EMBED_URL="fixture", BGE_EMBED_TOKEN="fixture",
                    CF_ANTHROPIC_API_KEY="fixture", HF_HOME="/custom")
 
         def load():
@@ -709,14 +784,27 @@ class Cases(unittest.TestCase):
                 patch.object(database, "pins", return_value=PINS), \
                 patch.object(database, "recovery_point", return_value=point), \
                 patch.object(database, "run_fetch") as child, \
-                patch.object(database, "ingest", side_effect=lambda *_: database.check_config()), \
+                patch.object(database, "ingest", side_effect=lambda *_: database.check_config()) as ingest, \
                 contextlib.redirect_stdout(io.StringIO()) as report:
             fetch.mac_import_cleared.return_value = False
-            for action in ("smoke", "inventory", "full", "cron", "reclassify"):
+            for action in run.MAC_ACTIONS:
                 with self.assertRaisesRegex(SystemExit, "mac-scope-507"):
                     database.main(action)
             modules["psycopg2"].connect.assert_not_called()
             fetch.mac_import_cleared.return_value = True
+            for action in ("receipts", "smoke"):
+                fetch.checked_inputs.side_effect = [("one", {"a"}), PermissionError()]
+                with self.assertRaises(PermissionError):
+                    database.main(action)
+                for bad in (("two", set()), ("stale", {"b"})):
+                    fetch.checked_inputs.side_effect = [("one", {"a"}), bad]
+                    with self.assertRaisesRegex(SystemExit, "scrub-receipt"):
+                        database.main(action)
+            fetch.checked_inputs.side_effect = [("one", {"a"}), ("two", {"b"})] * 2
+            database.main("receipts")
+            self.assertEqual([c.args[0] for c in fetch.checked_inputs.call_args_list[-2:]], list(run.MACS))
+            ingest.assert_not_called()
+            child.assert_not_called()
             for action in ("smoke", "full"):
                 os.chdir(self.home)
                 database.main(action)
@@ -975,6 +1063,45 @@ class Cases(unittest.TestCase):
             self.assertEqual(scrub.snapshot(wire, stamp, 3), b"{}\n")
             self.assertIsNone(scrub.snapshot(wire, stamp + 1, 3))
 
+    def test_manual_retry_keeps_only_confirmed_uploads_and_never_recreates_a_lost_set(self):
+        state = self.home / ".local/state/agent-session-backup/laddie"
+        for source, root in run.SOURCES.items():
+            (self.home / root).mkdir(parents=True)
+            (state / source).mkdir(parents=True)
+            (state / source / "manifest.tsv").touch()
+        (state / "claude/manifest.tsv").write_text(
+            "p/prior.jsonl\t1\t2\t" + "a" * 64 + "\np/current.jsonl\t2\t3\t" + "b" * 64 + "\n")
+        manual = self.conf / "manual-ok"
+        journal = self.conf / "manual-uploads"
+        profile = dict(host="laddie", base="r2:fixture", recipients=PUBLIC)
+
+        def upload(args, *, env, **kwargs):
+            if not retry and args[-1] == "agy":
+                return sp.CompletedProcess(args, 1, b"")
+            if not retry and args[-1] == "claude":
+                with Path(env["HARNESS_JSONL_BACKUP_INITIAL"]).open("a") as stream:
+                    print("b" * 64, file=stream)
+            summary = (f"2026-12-23T20:00:00Z backup: total=1 uploaded={int(not retry)} skipped={int(retry)} "
+                       "failed=0 bytes=0 unmatched=0 excluded=0 symlinks=0\n")
+            return sp.CompletedProcess(args, 0, summary.encode())
+
+        with patch.multiple(run, HOME=self.home, CONF=self.conf), patch.object(scrub, "HOME", self.home), \
+                patch.object(sp, "run", upload), contextlib.redirect_stdout(io.StringIO()):
+            retry = False
+            with self.assertRaisesRegex(SystemExit, "agy-backup"):
+                run.backup(profile, {}, "all")
+            self.assertFalse(manual.exists())
+            retry = True
+            run.backup(profile, {}, "all")
+            self.assertEqual(json.loads(manual.read_bytes()), ["b" * 64])
+            self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o400)
+            manual.unlink()
+            with self.assertRaisesRegex(SystemExit, "initial-uploads"):
+                run.backup(profile, {}, "all")
+            (self.conf / "schedule").touch()
+            run.backup(profile, {}, "all")
+            self.assertFalse(manual.exists())
+
     @unittest.skipUnless(shutil.which("age") and shutil.which("age-keygen"), "age tools required")
     def test_only_verified_new_bytes_get_an_encrypted_receipt(self):
         home = self.home.resolve()
@@ -986,50 +1113,91 @@ class Cases(unittest.TestCase):
         fake.write_text(FAKE_RCLONE)
         fake.chmod(0o700)
         env = dict(HOME=str(home), PATH=str(home) + ":" + run.PATH, RCLONE_CONFIG="/dev/null")
-        for source in run.SOURCES:
-            tsv = home / ".local/state/agent-session-backup/yoichi" / source / "manifest.tsv"
-            tsv.parent.mkdir(parents=True)
-            tsv.touch()
-        path = "project/session.jsonl"
-        file = home / run.SOURCES["claude"] / path
-        file.parent.mkdir(parents=True)
-        file.write_bytes(b'{"data":"old"}\n')
-        os.utime(file, (1, 1))
-        tsv = home / ".local/state/agent-session-backup/yoichi/claude/manifest.tsv"
-        tsv.write_text(f"{path}\t{file.stat().st_mtime_ns}\t{file.stat().st_size}\n")
-        (self.conf / "manual-ok").touch()
+        roots = {source: home / root for source, root in run.SOURCES.items()}
+        for root in roots.values():
+            root.mkdir(parents=True)
+        roots["kimi"] = roots["kimi"].parent
+        old = b'{"data":"old"}\n'
+        new = b'{"data":"new"}\n'
+        primary = "project/session.jsonl"
+        rollout = "rollout-one-" + "a" * 36 + ".jsonl"
+        wire = "sessions/hash/session_id/agents/main/wire.jsonl"
+        late = "project/new.jsonl"
+
+        def write(source, path, data):
+            file = roots[source] / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+            os.utime(file, (1 if data == old else 2,) * 2)
+            return file
+
+        def digest(source, path, data):
+            return hashlib.sha256(f"yoichi\0{source}\0{path}\0".encode() + data).hexdigest()
+
+        transcript = write("claude", primary, old)
+        archive = write("codex", rollout, old)
+        write("grok", "other", old)
+        write("kimi", wire, old)
+        write("agy", "other", old)
+        manual = self.conf / "manual-ok"
         head = "a" * 40
+        execute = sp.run
+
+        def command(args, **kwargs):
+            if args[0] == "lsof":
+                return sp.CompletedProcess(args, 1, b"", b"")
+            result = execute(args, **kwargs)
+            if args[-1] == "kimi" and not manual.exists():
+                # Both edits precede completion of agy, but missed their own manual passes.
+                write("kimi", wire, new)
+                write("claude", late, old)
+            return result
+
         def checked():
             receipt = home / "objects/agent-sessions-enc/yoichi/_scrub.age"
             with key.open("rb") as stream:
                 data = sp.run(["age", "-d", "-i", "-", receipt], stdin=stream, capture_output=True, check=True)
             self.assertNotIn(b"project", data.stdout)
             self.assertNotIn(b"data", data.stdout)
-            return json.loads(data.stdout)["checked"]
-        with patch.multiple(scrub, HOME=home, CONF=self.conf), patch.object(scrub, "active", return_value=(head, None)), \
-                patch.object(scrub, "rules"), patch.object(scrub, "clean") as clean, \
-                contextlib.redirect_stdout(io.StringIO()):
+            return set(json.loads(data.stdout)["checked"])
+
+        with patch.multiple(run, HOME=home, CONF=self.conf), patch.multiple(scrub, HOME=home, CONF=self.conf), \
+                patch.object(scrub, "active", return_value=(head, None)), patch.object(sp, "run", command), \
+                patch.object(scrub, "rules"), patch.object(scrub, "clean", return_value=False) as clean, \
+                contextlib.redirect_stdout(io.StringIO()) as report:
+            run.backup(profile, env, "all")
+            initial = {digest("claude", primary, old), digest("codex", rollout, old)}
+            frozen = manual.read_bytes()
+            self.assertEqual(stat.S_IMODE(manual.stat().st_mode), 0o400)
+            self.assertEqual(set(json.loads(frozen)), initial | {digest("kimi", wire, old)})
+            run.backup(profile, env, "all")
+            self.assertEqual(manual.read_bytes(), frozen)
+            self.assertEqual(next(scrub.uploads("yoichi", "kimi"))[-1], digest("kimi", wire, new))
+            archive.rename(home / "archived-before")
             scrub.publish(profile, env, enroll=head)
-            self.assertEqual(len(checked()), 1)
-            scrub.publish(profile, env)
-            clean.assert_not_called()
-            file.write_bytes(b'{"data":"new"}\n')
-            os.utime(file, (1, 1))
+            self.assertEqual(checked(), initial)
+            self.assertEqual([call.args[0] for call in clean.call_args_list], [old, new])
+            self.assertIn("checked=2 pending=2", report.getvalue())
             with self.assertRaisesRegex(SystemExit, "scrub-enrollment"):
                 scrub.publish(profile, env, enroll=head)
-            clean.return_value = False
-            scrub.publish(profile, env)
-            self.assertEqual(checked(), [])
             clean.return_value = True
             scrub.publish(profile, env)
-            expected = hashlib.sha256(f"yoichi\0claude\0{path}\0".encode() + file.read_bytes()).hexdigest()
-            self.assertEqual(checked(), [expected])
-            # Even a newly provisioned sender cannot grandfather a post-backup edit.
-            (self.conf / "scrubbed.json").unlink()
-            os.utime(self.conf / "manual-ok", (1, 1))
-            clean.return_value = False
-            scrub.publish(profile, env, enroll=head)
-            self.assertEqual(checked(), [])
+            approved = initial | {digest("kimi", wire, new), digest("claude", late, old)}
+            self.assertEqual(checked(), approved)
+            transcript.rename(home / "archived-after")
+            (roots["claude"] / late).rename(home / "archived-checked")
+            clean.reset_mock()
+            scrub.publish(profile, env)
+            clean.assert_not_called()
+            self.assertEqual(checked(), approved)
+            self.assertIn("checked=4 pending=0", report.getvalue())
+            # A missing original with an upload row but no proof remains pending.
+            write("claude", late, new)
+            run.backup(profile, env, "claude")
+            (roots["claude"] / late).rename(home / "archived-unchecked")
+            scrub.publish(profile, env)
+            self.assertEqual(checked(), approved - {digest("claude", late, old)})
+            self.assertIn("checked=3 pending=1", report.getvalue())
             with (self.conf / "scrub.lock").open("a") as lock:
                 scrub.fcntl.flock(lock, scrub.fcntl.LOCK_EX)
                 with self.assertRaises(BlockingIOError):

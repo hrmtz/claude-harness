@@ -26,6 +26,7 @@ JST = timezone(timedelta(hours=9))
 INGEST_HOURS = (3, 13, 19)
 MACS = ("yoichi", "laddie")
 HOSTS = ("chichibu", *MACS)
+MAC_ACTIONS = ("receipts", "smoke", "inventory", "full", "cron", "reclassify")
 READER = CONF / "receiver.enc.yaml"
 IDENTITY = "HIPPOCAMPUS_BACKUP_IDENTITY_FILE"
 PATH = f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -161,6 +162,19 @@ def reader_check(profile):
 def backup(profile, env, source):
     host = profile["host"]
     require(source in (*SOURCES, "all"), "source")
+    manual = CONF / "manual-ok"
+    first = source == "all" and not manual.exists()
+    capture = first and host in MACS and not any((CONF / name).exists() for name in ("schedule", "scrubbed.json"))
+    if capture:
+        # Retain successful PUTs across a partial manual retry, never trust a pre-existing TSV alone.
+        journal = CONF / "manual-uploads"
+        if not journal.exists():
+            journal.touch(mode=0o600, exist_ok=False)
+        info = journal.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1, "initial-uploads")
+        env = dict(env, HARNESS_JSONL_BACKUP_INITIAL=str(journal))
+        initial = set()
     env.update(HARNESS_JSONL_BACKUP_HOST=host, HARNESS_JSONL_BACKUP_DEST=profile["base"],
                HARNESS_JSONL_BACKUP_LEGACY=str(int(host == "chichibu")),
                HARNESS_JSONL_BACKUP_MTIME_NS=str(int(host in MACS)),
@@ -180,8 +194,21 @@ def backup(profile, env, source):
         total, uploaded, skipped = map(int, summary.groups())
         require(total == uploaded + skipped and total > 0, name + "-empty")
         print(name, summary[0].decode().strip(), flush=True)
-    if source == "all" and not (CONF / "manual-ok").exists():
-        (CONF / "manual-ok").touch(exist_ok=False)
+        if capture:
+            import scrub
+            initial.update(digest for _, _, _, digest in scrub.uploads(host, name) if digest)
+    if first and host == "chichibu":
+        manual.touch(exist_ok=False)
+    if capture:
+        initial.intersection_update(journal.read_text().splitlines())
+        # Publish the complete first set once, without replacing an earlier run.
+        with tempfile.NamedTemporaryFile(dir=CONF, mode="w") as out:
+            json.dump(sorted(initial), out)
+            out.flush()
+            os.fchmod(out.fileno(), 0o400)
+            os.link(out.name, manual)
+        journal.chmod(0o400)
+        print(f"initial-eligible={len(initial)}", flush=True)
     if source == "all" and host in MACS and (CONF / "scrubbed.json").is_file():
         # An unavailable sender check must not invalidate the five successful backups.
         try:
@@ -307,12 +334,13 @@ def restore_receipt(point):
 def mac_scope():
     result = sp.run([DATABASE[0], STAGE / "scripts/session_fetch.py", "--check-scope"],
                     env={"HOME": str(HOME), "PATH": PATH}, capture_output=True, timeout=15)
-    require(result.returncode != 78 or result.stderr != b"backup error=mac-scope-507\n", "mac-scope-507")
-    require(result.returncode == 0 and result.stdout == b"mac-scope=cleared\n", "scope-probe")
+    if result.returncode == 78 and not result.stdout and result.stderr == b"backup error=mac-withdrawn-507\n":
+        raise SystemExit("STOP mac-withdrawn-507")
+    require(result.returncode == 0 and result.stdout == b"mac-scope=cleared\n" and not result.stderr, "scope-probe")
 
 
 def database(profile, action, *args):
-    if action in ("smoke", "inventory", "full", "cron", "reclassify"):
+    if action in MAC_ACTIONS:
         mac_scope()
     if action in ("restore", "close", "quarantine"):
         seconds = db_seconds(datetime.now(JST), False)
@@ -322,7 +350,7 @@ def database(profile, action, *args):
     files = [CREDS / "hippocampus.enc.yaml"]
     if action in ("smoke", "full", "cron", "reclassify"):
         files.append(CREDS / "llm.enc.yaml")
-    if action in ("gate", "smoke", "inventory", "full", "cron", "reclassify"):
+    if action == "gate" or action in MAC_ACTIONS:
         files.append(READER)
     scheduled = action == "cron"
     protected(profile, files, [*DATABASE, action, *args], budget=db_seconds(datetime.now(JST), scheduled),
@@ -356,7 +384,7 @@ def cron():
             require(started.exists(), "reader-start")
             print("stage1-mac=ok", flush=True)
         except (Exception, SystemExit) as exc:
-            if isinstance(exc, SystemExit) and exc.code == "STOP mac-scope-507":
+            if isinstance(exc, SystemExit) and exc.code == "STOP mac-withdrawn-507":
                 print("mac=skipped reason=scope", file=sys.stderr, flush=True)
                 if local:
                     raise SystemExit(local)
@@ -454,8 +482,8 @@ def main(action, *args):
             print("dated-object=present")
             return
     require(profile["host"] == "chichibu", "coordinator")
-    require(action in ("seed", "gate", "snapshot", "retire", "restore", "close", "quarantine", "counts", "smoke", "inventory",
-                       "full", "reclassify", "revert"), "action")
+    require(action in ("seed", "gate", "snapshot", "retire", "restore", "close", "quarantine", "counts", "revert",
+                       *MAC_ACTIONS), "action")
     require((not args and action != "close")
             or (action == "close" and len(args) == 1 and re.fullmatch(r"logs_stage1_\d{8}_\d{6}", args[0]))
             or (action in ("smoke", "full") and args == ("--resume",))

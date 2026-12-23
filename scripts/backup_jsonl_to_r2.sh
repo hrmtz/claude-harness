@@ -31,7 +31,7 @@ if [[ -z $STATE ]]; then
   fi
   STATE="$HOME/.local/state/hippocampus_backup"
 fi
-MANIFEST="$STATE/manifest.tsv"            # relpath \t mtime \t bytes
+MANIFEST="$STATE/manifest.tsv"            # relpath \t mtime \t bytes [\t Stage 1 Mac digest]
 read -r -a recipients <<<"${REC//$'\n'/ }"
 RARGS=(); for r in "${recipients[@]}"; do RARGS+=(-r "$r"); done
 mkdir -p "$STATE" "$(dirname "$LOG")"
@@ -42,6 +42,29 @@ h_flock -x 9 0 || { echo "error: cannot lock backup state" >&2; exit 1; }
 FULL=0; [ "${1:-}" = "--full" ] && FULL=1
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/agent-session-backup.XXXXXXXXXX")
 trap 'rm -rf "$TMP"' EXIT
+stage1_mac=0
+prior=$MANIFEST
+if [[ ${HARNESS_JSONL_BACKUP_MTIME_NS:-} == 1 && -n ${HARNESS_JSONL_BACKUP_HOST:-} ]]; then
+  stage1_mac=1
+  prior="$TMP/prior"
+  cut -f1-3 "$MANIFEST" >"$prior"
+fi
+
+# Hash the very stream age receives. A second read can see a later append.
+mac_stream() {
+  python3 -I -c '
+import hashlib, os, sys
+path, host, source, rel, proof = sys.argv[1:]
+digest = hashlib.sha256(f"{host}\0{source}\0{rel}\0".encode())
+with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        sys.stdout.buffer.write(block)
+        digest.update(block)
+sys.stdout.buffer.flush()
+with open(proof, "w") as out:
+    out.write(digest.hexdigest())
+' "$input" "$HARNESS_JSONL_BACKUP_HOST" "${DEST##*/}" "$rel" "$TMP/digest"
+}
 
 total=0; uploaded=0; skipped=0; failed=0; bytes=0
 jsonl=0; unmatched=0; excluded=0; symlinks=0
@@ -107,7 +130,7 @@ print(mtime if os.environ.get("HARNESS_JSONL_BACKUP_MTIME_NS") == "1" else mtime
   read -r mt sz <<<"$meta"
   printf -v row '%s\t%s\t%s' "$rel" "$mt" "$sz"
   if [ "$FULL" -eq 0 ]; then
-    if grep -qxF -- "$row" "$MANIFEST"; then
+    if grep -qxF -- "$row" "$prior"; then
       skipped=$((skipped+1)); continue
     elif [ "$?" -ne 1 ]; then
       exit 1
@@ -128,9 +151,20 @@ with sqlite3.connect(uri, uri=True) as src, sqlite3.connect(sys.argv[2]) as dst:
       fi ;;
   esac
   enc="$TMP/enc.age"
-  if ! age "${RARGS[@]}" -o "$enc" "$input" 2>/dev/null; then failed=$((failed+1)); continue; fi
+  if ((stage1_mac)); then
+    if ! mac_stream 2>/dev/null | age "${RARGS[@]}" -o "$enc" 2>/dev/null; then
+      failed=$((failed+1)); continue
+    fi
+    digest=$(<"$TMP/digest")
+    row+=$'\t'"$digest"
+  elif ! age "${RARGS[@]}" -o "$enc" "$input" 2>/dev/null; then
+    failed=$((failed+1)); continue
+  fi
   if [[ $input != "$f" ]]; then rm -f "$input"; fi
   if h_timeout 120 rclone copyto "$enc" "$DEST/$rel.age" 2>>"$LOG"; then
+    if [[ $stage1_mac == 1 && -n ${HARNESS_JSONL_BACKUP_INITIAL:-} ]]; then
+      printf '%s\n' "$digest" >>"$HARNESS_JSONL_BACKUP_INITIAL"
+    fi
     # Match the first field literally, including brackets and backslashes.
     REL="$rel" awk 'index($0, ENVIRON["REL"] "\t") != 1' "$MANIFEST" > "$MANIFEST.new"
     printf '%s\n' "$row" >> "$MANIFEST.new"

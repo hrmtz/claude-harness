@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess as sp
 import sys
+import tempfile
 import time
 
 from run import (BACKUPS, CONF, HERE, HOME, HOSTS, INGEST_HOURS, MACS, PATH, SOURCES, keep, mac_scope, pins,
@@ -32,7 +33,7 @@ def launch_agent():
     })
 
 
-def cron_plan(original, phase, *, report=False):
+def cron_plan(original, phase, *, report=False, rollback=None):
     require(phase in ("backup", "ingest"), "phase")
     output, backups, hours = [], [], []
     jobs = [f"{m} {h} * * * /usr/bin/python3 {RUN} backup {name} >>{LOG} 2>&1\n"
@@ -65,7 +66,9 @@ def cron_plan(original, phase, *, report=False):
             require(phase == "backup", "backup-required")
             before.append(line.partition("#")[0].rstrip())
             backups.append((int(minute), int(hour), match[2]))
-            for job in jobs[:1] if match[2] == "claude" else jobs[1:]:
+            for index, job in enumerate(jobs[:1] if match[2] == "claude" else jobs[1:]):
+                if rollback is not None:
+                    rollback[job] = line if index == 0 else ""
                 after.append(job.rstrip())
                 output.append(job)
             continue
@@ -88,6 +91,39 @@ def cron_plan(original, phase, *, report=False):
     if report:
         print("before", *before, "after", *after, sep="\n")
     return "".join(output).encode()
+
+
+def backup_pair(dest, *, adopt=None):
+    """Keep the original approval and reverse only its five exact rows after an independent edit."""
+    before, after = (dest / "before").read_bytes(), (dest / "after").read_bytes()
+    rollback = {}
+    require(cron_plan(before, "backup", rollback=rollback) == after, "plan-changed")
+    revised = dest / "rebased.json"
+    if adopt is None and not revised.exists():
+        return before, after
+    require((dest / "accepted").is_file(), "backup-required")
+    saved = None
+    if adopt is None:
+        saved = json.loads(revised.read_bytes())
+        adopt = saved["after"].encode()
+
+    def managed(table):
+        names = (bytes(RUN), b"agent-session-backup", b"cron_ingest.sh", b"backup_claude_sessions_r2.sh")
+        return [line for line in table.splitlines(keepends=True)
+                if re.match(rb"\s*PATH\s*=", line) or any(name in line.partition(b"#")[0] for name in names)]
+
+    require(managed(adopt) == managed(after), "managed-drift")
+    original = "".join(rollback.get(line, line) for line in adopt.decode().splitlines(keepends=True))
+    if saved is not None:
+        require(original == saved["before"], "plan-changed")
+    else:
+        require(not (CONF / "schedule").exists(), "undo-ingest-first")
+        inspect(adopt, "ingest")
+        require(installed(False) == adopt, "schedule-drift")
+        with tempfile.NamedTemporaryFile(dir=dest, mode="w", delete=False) as out:
+            json.dump(dict(before=original, after=adopt.decode()), out)
+        os.replace(out.name, revised)
+    return original.encode(), adopt
 
 
 def inspect(current, phase):
@@ -171,7 +207,9 @@ def main(action, phase=None, exclusive=None):
     mac = host != "chichibu"
     require(mac == (sys.platform == "darwin"), "platform")
     require(phase is None if mac else phase in ("backup", "ingest"), "phase")
-    if not mac and action in ("install", "undo"):
+    if action == "rebase":
+        require(phase == "backup", "phase")
+    if not mac and action in ("install", "undo", "rebase"):
         # The operator also suspends legacy and third-party editors that ignore this lock.
         require(exclusive == "--exclusive", "exclusive-crontab-window")
         CRON_LOCK.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -197,6 +235,7 @@ def schedule(action, phase, mac):
             backup = BACKUPS / (CONF / "backup-schedule").read_text()
             keep(backup)
             require((backup / "accepted").is_file(), "backup-required")
+            require(current == backup_pair(backup)[1], "backup-drift")
             point = BACKUPS / (CONF / "snapshot").read_text()
             keep(point)
             require((point / "full-ok").is_file() and not (point / "reverting").exists()
@@ -225,8 +264,14 @@ def schedule(action, phase, mac):
         return
     dest = BACKUPS / marker.read_text()
     keep(dest)
-    before, after = (dest / "before").read_bytes(), (dest / "after").read_bytes()
-    require(after == (launch_agent() if mac else cron_plan(before, phase)), "plan-changed")
+    if phase == "backup":
+        before, after = backup_pair(dest, adopt=current if action == "rebase" else None)
+        if action == "rebase":
+            print("backup=rebased")
+            return
+    else:
+        before, after = (dest / "before").read_bytes(), (dest / "after").read_bytes()
+        require(after == (launch_agent() if mac else cron_plan(before, phase)), "plan-changed")
     require(action in ("install", "check", "undo", "cancel") or (not mac and action == "first"), "action")
     if action == "cancel":
         require(current == before and (not mac or not loaded()), "schedule-drift")

@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from run import (BACKUPS, CONF, HERE, HIPPO, HOME, JST, PATH, STAGE, db_seconds, identity, keep,
+from run import (BACKUPS, CONF, HERE, HIPPO, HOME, JST, MAC_ACTIONS, PATH, STAGE, db_seconds, identity, keep,
                  pins, require, restore_receipt)
 
 STATE = HOME / ".local/state/hippocampus/session-fetch"
@@ -72,7 +72,7 @@ def topic_state(cur):
     catalog = cur.fetchall()
     cur.execute("""
         SELECT conv_id, topic_cluster_id, topic_cluster_sim FROM personal.conversations
-        WHERE topic_cluster_id IS NOT NULL OR topic_cluster_sim IS NOT NULL ORDER BY conv_id
+        WHERE topic_cluster_id IS NOT NULL OR topic_cluster_sim IS NOT NULL ORDER BY conv_id COLLATE "C"
     """)
     return hashlib.sha256(json.dumps([catalog, cur.fetchall()]).encode()).hexdigest()
 
@@ -80,7 +80,7 @@ def topic_state(cur):
 def exclusion_state(cur):
     cur.execute("""
         SELECT path_prefix, reason, extract(epoch FROM added_at)::text
-        FROM personal.conversation_inject_excluded_paths ORDER BY path_prefix
+        FROM personal.conversation_inject_excluded_paths ORDER BY path_prefix COLLATE "C"
     """)
     return hashlib.sha256(json.dumps(cur.fetchall()).encode()).hexdigest()
 
@@ -261,10 +261,15 @@ def run_fetch(fetch, smoke=False, *, pin=None, limit=None, replay=False, schedul
         counter = schedule / "pending.json"
         previous = json.loads(counter.read_bytes()) if counter.exists() else {}
         streaks = {pair: previous.get(pair, 0) + 1 for pair in pending}
+        if deferred:
+            streaks["deferred"] = deferred
+            if deferred > previous.get("deferred", 0):
+                streaks["growth"] = previous.get("growth", 0) + 1
         with tempfile.NamedTemporaryFile(dir=schedule, mode="w", delete=False) as out:
             json.dump(streaks, out)
         os.replace(out.name, counter)
-        require(3 not in streaks.values(), "persistent-pending")
+        require(not any(streaks[pair] % 3 == 0 for pair in pending), "persistent-pending")
+        require("growth" not in streaks or streaks["growth"] % 3 != 0, "growing-deferral")
     return None if deferred else staged
 
 
@@ -344,6 +349,19 @@ def checkpoint_coverage(fetch, conn):
     with conn, conn.cursor() as cur:
         cur.execute("SELECT conv_id FROM personal.conversations WHERE source_host IN ('yoichi','laddie')")
         require(all(row[0] in ids for row in cur.fetchall()), "checkpoint-coverage")
+
+
+def receipts(fetch, dest):
+    require((dest / "gate-ok").is_file(), "gate-required")
+    env = {k: os.environ[k] for k in ("HOME", "PATH")}
+    with fetch.locked_state(STATE), fetch.preflight() as key:
+        approved = fetch.mac_import_scope()
+        require(approved and tuple(approved) == fetch.HOSTS, "mac-scope-507")
+        for host in fetch.HOSTS:
+            active, checked = fetch.checked_inputs(host, STATE, key, env)
+            require(active == approved[host] and checked, "scrub-receipt")
+            print(f"receipt={host} checked={len(checked)}", flush=True)
+        require(fetch.mac_import_scope() == approved, "mac-scope-507")
 
 
 def inventory(fetch, dest):
@@ -453,7 +471,7 @@ def main(action, option=None):
     os.chdir(HIPPO)
     os.environ["PATH"] = f"{HERE}/bin:{PATH}"
     os.environ["HF_HOME"] = os.environ.get("HF_HOME") or str(HOME / ".hf_cache")
-    if action in ("gate", "smoke", "full", "inventory", "cron", "reclassify"):
+    if action == "gate" or action in MAC_ACTIONS:
         identity()
     sys.path.insert(0, str(FETCH.parent))
     import session_fetch as fetch
@@ -462,7 +480,7 @@ def main(action, option=None):
     require(Path(fetch.__file__).resolve() == FETCH.resolve() and Path(fetch.SRC) == STAGE.resolve() / "src",
             "fetch-worktree")
     require(fetch.REMOTE == json.loads((CONF / "profile.json").read_text())["base"], "destination")
-    if action in ("smoke", "inventory", "full", "cron", "reclassify"):
+    if action in MAC_ACTIONS:
         require(fetch.mac_import_cleared(), "mac-scope-507")
     with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -529,6 +547,10 @@ def main(action, option=None):
             if action == "revert":
                 return recover.revert(conn, dest, fetch, option == "--apply")
             os.environ[fetch.BACKUP_POLICY] = policy
+            if action in ("receipts", "smoke"):
+                receipts(fetch, dest)
+                if action == "receipts":
+                    return
             if action == "gate":
                 with fetch.preflight():
                     (dest / "gate-ok").touch()
