@@ -132,9 +132,20 @@ def gate(hook_files):
     print("syntax gate: OK")
 
 
+# #495: the Claude registration names its CLI, as the Codex, Kimi and Grok
+# installers do (scripts/lib/chassis_stamp.py writes the same prefix). Hooks
+# shared with agy trust it over an inherited ANTIGRAVITY_CONVERSATION_ID.
+CLAUDE_STAMP = "export HARNESS_CHASSIS=claude; "
+
+
 def expand_command(command, plugin_root):
-    return command.replace("${CLAUDE_PLUGIN_ROOT}/hooks/", f"{LIVE_HOOKS}/").replace(
+    return CLAUDE_STAMP + command.replace("${CLAUDE_PLUGIN_ROOT}/hooks/", f"{LIVE_HOOKS}/").replace(
         "${CLAUDE_PLUGIN_ROOT}/", f"{plugin_root}/")
+
+
+def unstamped(command):
+    """A command as an older sync wrote it, so its entry is still recognised as ours."""
+    return command[len(CLAUDE_STAMP):] if isinstance(command, str) and command.startswith(CLAUDE_STAMP) else command
 
 
 PLUGIN_ENTRY_RE = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT\}/(?:hooks|bin)/([A-Za-z0-9_.-]+)")
@@ -276,6 +287,7 @@ def build_settings():
         # or absent, as written) are identical to what this sync writes; else kept (#496).
         # Canonical JSON, because Python equality conflates true/1 and false/0.
         def identity(block, hook):
+            hook = dict(hook, command=unstamped(hook.get("command")))
             return json.dumps([{k: v for k, v in block.items() if k != "hooks"}, hook], sort_keys=True)
         written = {identity(b, h) for b in blocks for h in b.get("hooks", [])}
         external = []

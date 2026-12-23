@@ -91,6 +91,19 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.run_sync()
         self.assertEqual(self.settings.read_bytes(), first)
 
+    def test_claude_registration_names_its_chassis(self) -> None:
+        # #495: every written command exports HARNESS_CHASSIS=claude, and an
+        # entry an older sync wrote without it is replaced, not kept twice.
+        standard = self.sync({})["hooks"]
+        commands = [h["command"] for blocks in standard.values() for b in blocks for h in b["hooks"]]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertTrue(command.startswith("export HARNESS_CHASSIS=claude; "), command)
+        prefix = len("export HARNESS_CHASSIS=claude; ")
+        legacy = {event: [dict(b, hooks=[dict(h, command=h["command"][prefix:]) for h in b["hooks"]])
+                          for b in blocks] for event, blocks in standard.items()}
+        self.assertEqual(self.sync(legacy)["hooks"], standard)
+
     def test_block_attributes_are_part_of_identity(self) -> None:
         standard = self.sync({})["hooks"]
         block = next(b for b in standard["UserPromptSubmit"] if "matcher" not in b)

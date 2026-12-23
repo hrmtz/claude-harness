@@ -29,18 +29,37 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
     # input copy), a nonzero exit under agy becomes agy's deny, and so does
     # nonempty stdout that is not one agy deny object. Empty stdout with exit 0
     # is agy's allow and stays.
-    # agy is known from what registered the hook, never guessed from the
-    # payload: agy runs the copy `agy plugin install` wrote, so this file is
-    # exactly $HOME/.gemini/config/plugins/harness-core/hooks/ (docs/agy_hooks.md),
-    # or agy set ANTIGRAVITY_CONVERSATION_ID. Any other path keeps exit 2: an
-    # agy answer to Claude or Codex would read as allow there. A checkout copy
-    # fed an agy payload is still recognised from the input copy, as before.
-    _guard_in="" _guard_out="" _guard_reason="" _guard_agy=""
-    _guard_here=$(cd -P -- "${0%/*}" 2>/dev/null && pwd -P) || _guard_here=""
-    _guard_plugin=$(cd -P -- "${HOME:-/nonexistent}/.gemini/config/plugins/harness-core/hooks" 2>/dev/null && pwd -P) || _guard_plugin=""
-    if [ -n "$_guard_plugin" ] && [ "$_guard_here" = "$_guard_plugin" ]; then _guard_agy=1; fi
-    [ -z "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || _guard_agy=1
-    _guard_registered=$_guard_agy
+    # The host comes from what registered the hook, in this order:
+    #   1. agy runs the copy `agy plugin install` wrote, so this file's directory,
+    #      as invoked (symlinks not resolved), is
+    #      $HOME/.gemini/config/plugins/harness-core/hooks (docs/agy_hooks.md);
+    #   2. Claude, Codex, Kimi and Grok registrations export HARNESS_CHASSIS
+    #      (scripts/sync_hooks_to_live.py, scripts/lib/chassis_stamp.py): any
+    #      value but agy is not agy;
+    #   3. a file under $HOME/.claude/ is Claude's (live hooks, plugin cache);
+    #   4. otherwise (a checkout with no chassis), as before #495: the
+    #      ANTIGRAVITY_CONVERSATION_ID marker, else the payload copy.
+    # Rules 1-3 override an ANTIGRAVITY_CONVERSATION_ID inherited from a parent
+    # process: an agy answer to Claude or Codex would read as allow there. The
+    # body follows the same decision (BASH_COMMAND_GUARD_HOST).
+    _guard_in="" _guard_out="" _guard_reason="" _guard_agy="" _guard_host=""
+    _guard_here=$(cd -L -- "${0%/*}" 2>/dev/null && pwd -L) || _guard_here=""
+    _guard_plugin=$(cd -L -- "${HOME:-/nonexistent}/.gemini/config/plugins/harness-core/hooks" 2>/dev/null && pwd -L) || _guard_plugin=""
+    _guard_home=$(cd -L -- "${HOME:-/nonexistent}" 2>/dev/null && pwd -L) || _guard_home=""
+    if [ -n "$_guard_plugin" ] && [ "$_guard_here" = "$_guard_plugin" ]; then
+        _guard_host=agy
+    elif [ -n "${HARNESS_CHASSIS:-}" ] && [ "$HARNESS_CHASSIS" != agy ]; then
+        _guard_host=other
+    elif [ -n "$_guard_home" ] && [ "${_guard_here#"$_guard_home/.claude/"}" != "$_guard_here" ]; then
+        _guard_host=other
+    fi
+    case "$_guard_host" in
+        agy) _guard_agy=1 ;;
+        other) _guard_agy=0 ;;
+        *) [ -z "${ANTIGRAVITY_CONVERSATION_ID:-}" ] || _guard_agy=1 ;;
+    esac
+    _guard_registered=""
+    [ "$_guard_agy" != 1 ] || _guard_registered=1
     # Runs "$@" in its own process group for at most 1s; polled, not a timer
     # process (a timer cancelled while it forks its sleep can leave the sleep
     # behind). bash reaps the job, so kill -0 fails once it is done. A broken
@@ -118,7 +137,7 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
             head -c 4194305 >"$_guard_in" || exit 125
             exec <"$_guard_in"
         fi
-        BASH_COMMAND_GUARD_INNER=$$ exec "$BASH" "$0" "$@"
+        BASH_COMMAND_GUARD_INNER=$$ BASH_COMMAND_GUARD_HOST=$_guard_host exec "$BASH" "$0" "$@"
     ) <&0 &
     _guard_run=$!
     (
@@ -165,11 +184,19 @@ if [ "${BASH_COMMAND_GUARD_INNER:-}" != "$PPID" ]; then
         "Bash guard failed or timed out."
 fi
 
+# #495: the body follows the host the watchdog took from the registration, so
+# an inherited ANTIGRAVITY_CONVERSATION_ID cannot make another CLI answer in
+# agy's protocol, and an agy payload cannot either.
+case "${BASH_COMMAND_GUARD_HOST:-}" in
+    agy) export ANTIGRAVITY_CONVERSATION_ID="${ANTIGRAVITY_CONVERSATION_ID:-registered}" ;;
+    other) unset ANTIGRAVITY_CONVERSATION_ID ;;
+esac
 GUARD_HOOKS="$(dirname "$0")"
 if ! source "$GUARD_HOOKS/lib.sh"; then
     printf '%s\n' "bash command guard helper load failed; refusing tool execution" >&2
     exit 2
 fi
+if [ "${BASH_COMMAND_GUARD_HOST:-}" = other ]; then is_agy_hook() { return 1; }; fi
 
 # #386: every scanner whose result decides allow/deny fails closed. A scanner
 # that crashes, cannot start, or exits 0 without finishing must not read as

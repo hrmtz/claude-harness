@@ -64,7 +64,8 @@ def check_corpus(g, pins):
                 len(group["ids"]) == len(set(group["ids"])) == group["count"] > 0 and
                 ids.isdisjoint(group["ids"]), "ere-reasons")
         ids.update(group["ids"])
-    require(g["ere_candidates"] == 3402 == g["ere_included"] + len(ids) and
+    # 7a candidates: every generated case plus every captured call (2451 + 963).
+    require(g["ere_candidates"] == 3414 == g["ere_included"] + len(ids) and
             len(ids) == g["ere_excluded"] and g["ere_lines"] > 0 and
             g["parsers"]["shell"] == g["parsers"]["ere"] and g["parsers"]["harness-check"] == "Go",
             "ere-totals")

@@ -112,10 +112,10 @@ class AgyGuardBoundary(unittest.TestCase):
 
     def test_stdin_without_eof(self):
         # A complete payload whose writer never closes stdin.
+        guard = self.agy_copy()
         for payload in (PLAIN, agy_payload("ls") + " " * 16384):
             with self.subTest(size=len(payload)):
-                self.assert_agy_deny(self.run_guard(self.agy_copy(), payload, hold_stdin=True))
-                shutil.rmtree(self.home)
+                self.assert_agy_deny(self.run_guard(guard, payload, hold_stdin=True))
 
     def test_stdout_that_is_not_an_agy_decision(self):
         guard = self.agy_copy()
@@ -154,13 +154,68 @@ class AgyGuardBoundary(unittest.TestCase):
             with self.subTest(guard=str(guard.relative_to(self.tmp)) if self.tmp in guard.parents else "checkout"):
                 self.assert_exit_2(self.run_guard(guard))
 
-    def test_symlinked_agy_copy(self):
-        # agy's copy reached through a symlinked directory is still agy's copy.
-        real = self.agy_copy().parent
-        link = self.tmp / "link"
-        link.symlink_to(real, target_is_directory=True)
+    def test_links_follow_the_invoked_path(self):
+        # The registered path is compared as invoked, symlinks not resolved,
+        # so a link never makes another CLI's hook agy's (and bash and Go agree).
         self.hang_pattern_grep()
-        self.assert_agy_deny(self.run_guard(link / "bash_command_guard.sh"))
+        agy = self.agy_copy()
+        other = self.install(".claude/hooks")
+        (self.tmp / "dirlink").symlink_to(agy.parent, target_is_directory=True)
+        filelink_dir = self.tmp / "filelink"
+        shutil.copytree(HOOKS, filelink_dir)
+        (filelink_dir / "bash_command_guard.sh").unlink()
+        (filelink_dir / "bash_command_guard.sh").symlink_to(agy)
+        cases = [("directory link to agy's copy", self.tmp / "dirlink/bash_command_guard.sh", False),
+                 ("file link to agy's guard from elsewhere", filelink_dir / "bash_command_guard.sh", False)]
+        (agy.parent / "other_guard.sh").symlink_to(other)
+        cases.append(("file link in agy's copy to Claude's guard", agy.parent / "other_guard.sh", True))
+        for name, guard, deny in cases:
+            with self.subTest(name):
+                result = self.run_guard(guard)
+                self.assert_agy_deny(result) if deny else self.assert_exit_2(result)
+
+    def test_shared_directory_link_runs_as_claude(self):
+        # agy's plugin directory is a link to Claude's hooks; Claude runs its own path.
+        claude = self.install(".claude/hooks")
+        agy_dir = self.home / ".gemini/config/plugins/harness-core/hooks"
+        agy_dir.parent.mkdir(parents=True)
+        agy_dir.symlink_to(claude.parent, target_is_directory=True)
+        self.hang_pattern_grep()
+        self.assert_exit_2(self.run_guard(claude))
+
+    def test_inherited_marker_does_not_make_other_clis_agy(self):
+        # ANTIGRAVITY_CONVERSATION_ID reaches every child of an agy session.
+        # Explicit registrations (HARNESS_CHASSIS, Claude's own directory) win.
+        marker = {"ANTIGRAVITY_CONVERSATION_ID": "inherited"}
+        guards = [(f"chassis={c}", HOOKS / "bash_command_guard.sh", {"HARNESS_CHASSIS": c})
+                  for c in ("claude", "codex", "kimi", "grok")]
+        guards.append(("Claude live hooks", self.install(".claude/hooks"), {}))
+        command = "systemctl status fixture"
+        for name, guard, chassis in guards:
+            with self.subTest(name, case="deny"):
+                rc, out, err, _ = self.run_guard(guard, json.dumps(
+                    {"tool_name": "Bash", "tool_input": {"command": command}}), env={**marker, **chassis})
+                self.assertEqual(rc, 0, err)
+                self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.hang_pattern_grep()
+        for name, guard, chassis in guards:
+            for payload in (PLAIN, '{"tool_name":'):
+                with self.subTest(name, case="refuse", payload=payload):
+                    self.assert_exit_2(self.run_guard(guard, payload, env={**marker, **chassis}))
+            with self.subTest(name, case="agy payload"):
+                self.assert_exit_2(self.run_guard(guard, agy_payload("ls"), env={**marker, **chassis}))
+
+    def test_dispatcher_link_with_inherited_marker(self):
+        # yoichi's Claude: settings.json runs ~/.local/bin/harness-hook, a link
+        # to the checkout's dispatcher, which runs the checkout's guard.
+        bin_dir = self.home / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "harness-hook").symlink_to(HOOKS.parent / "bin/harness-hook")
+        command = 'export HARNESS_CHASSIS=claude; exec "$HOME/.local/bin/harness-hook" harness-core hooks/bash_command_guard.sh'
+        script = self.tmp / "claude_hook.sh"
+        script.write_text(command + "\n")
+        self.hang_pattern_grep()
+        self.assert_exit_2(self.run_guard(script, env={"ANTIGRAVITY_CONVERSATION_ID": "inherited"}))
 
 
 if __name__ == "__main__":

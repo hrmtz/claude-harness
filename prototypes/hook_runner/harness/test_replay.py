@@ -714,8 +714,8 @@ class Logs(unittest.TestCase):
                                   fixture_sha256=FIXTURE_SHA256, dockerfile_sha256=image_tag()[1],
                                   image="sha256:" + sha(b""), binary_sha256=sha(b""), arch="arm64"),
                     totals=dict(standins=315, comparisons=3729, byte_equal=3379, block_to_allow=244),
-                    pins=Counter(p["reason"] for p in pinned.values()), ere_candidates=3402,
-                    ere_included=3401, ere_excluded=1, ere_lines=3401,
+                    pins=Counter(p["reason"] for p in pinned.values()), ere_candidates=3414,
+                    ere_included=3413, ere_excluded=1, ere_lines=3413,
                     ere_by_reason={"no-command": {"ids": ["gate/1"], "count": 1}},
                     parsers={"shell": "jq-1.7", "ere": "jq-1.7", "harness-check": "Go"})
         out = self.home / "report"
@@ -723,6 +723,11 @@ class Logs(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertTrue(save(out, [row], real, gate, "2026-01-01T00:00:00Z"))
         anchor = verify(out)
+        # A gate summary with a stale candidate count is refused before the report is written.
+        stale = self.home / "stale-report"
+        stale.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(Invalid, "ere-totals"):
+            save(stale, [row], real, dict(gate, ere_candidates=3402, ere_included=3401), "2026-01-01T00:00:00Z")
         original = {p.name: p.read_bytes() for p in out.iterdir()}
         self.assertIn(b"| replayed | unrecognized-candidate |", original["coverage.md"])
         self.assertIn(UNMATCHED.encode(), original["coverage.md"])

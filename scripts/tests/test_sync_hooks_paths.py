@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -125,13 +124,13 @@ class SyncHookPathsTest(unittest.TestCase):
             payload = json.loads((live / "settings.json").read_text(encoding="utf-8"))
             command = payload["hooks"]["SessionStart"][0]["hooks"][0]["command"]
             resolved_entrypoint = entrypoint.resolve()
-            self.assertEqual(command, f'"{resolved_entrypoint}"')
+            self.assertEqual(command, f'export HARNESS_CHASSIS=claude; "{resolved_entrypoint}"')
             self.assertNotIn(str(linked), command)
             self.assertNotIn("${CLAUDE_PLUGIN_ROOT}", command)
             self.assertEqual(payload["sentinel"], "preserved")
             self.assertTrue(os.access(resolved_entrypoint, os.X_OK))
-            subprocess.run(
-                shlex.split(command),
+            subprocess.run(  # Claude runs hook commands through a shell
+                ["/bin/sh", "-c", command],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=2,

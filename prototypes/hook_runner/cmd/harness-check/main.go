@@ -58,8 +58,17 @@ func main() {
 		Home:              os.Getenv("HOME"),
 		Faults:            guard.ParseFaults(os.Getenv("HARNESS_CHECK_FAULT")),
 	}
-	// #495: agy as registered (see boundary), never guessed from the payload.
-	registered := env.AgyConversationID != "" || agyPluginCopy()
+	// #495: the host as registered (registrationHost); the decision and the
+	// boundary both follow it, so an inherited marker cannot make another CLI agy.
+	switch registrationHost() {
+	case "agy":
+		if env.AgyConversationID == "" {
+			env.AgyConversationID = "registered"
+		}
+	case "other":
+		env.AgyConversationID, env.NotAgy = "", true
+	}
+	registered := env.AgyConversationID != ""
 	done := make(chan guard.Result, 1)
 	// The payload as read so far, like the bash watchdog's input copy (#495):
 	// a refusal checks it for agy even when stdin never reaches EOF.
@@ -151,28 +160,41 @@ func boundary(res guard.Result, registered, noJq bool) guard.Result {
 	return res
 }
 
-// agyDecision: exactly one object {"decision":"deny","reason":<string>}.
+// agyDecision: exactly one object {"decision":"deny","reason":<string>} and
+// nothing after it but white space.
 func agyDecision(out string) bool {
 	dec := json.NewDecoder(strings.NewReader(out))
 	var v map[string]any
-	if dec.Decode(&v) != nil || dec.More() || len(v) != 2 || v["decision"] != "deny" {
+	var rest any
+	if dec.Decode(&v) != nil || dec.Decode(&rest) != io.EOF || len(v) != 2 || v["decision"] != "deny" {
 		return false
 	}
 	_, ok := v["reason"].(string)
 	return ok
 }
 
-// agyPluginCopy: this program runs from the copy `agy plugin install` wrote
-// ($HOME/.gemini/config/plugins/harness-core/hooks), compared as physical paths.
-func agyPluginCopy() bool {
+// registrationHost is the bash watchdog's host rule: "agy" when this program
+// runs from the directory `agy plugin install` wrote, as invoked (symlinks not
+// resolved); "other" for an explicit HARNESS_CHASSIS other than agy or a path
+// under $HOME/.claude/; "" when unknown (a checkout), which keeps the marker
+// and payload rules of before #495.
+func registrationHost() string {
 	home := os.Getenv("HOME")
-	exe, err := os.Executable()
-	if home == "" || err != nil {
-		return false
+	dir := ""
+	if strings.Contains(os.Args[0], "/") {
+		if abs, err := filepath.Abs(filepath.Dir(os.Args[0])); err == nil {
+			dir = abs
+		}
 	}
-	exe, err = filepath.EvalSymlinks(exe)
-	want, err2 := filepath.EvalSymlinks(filepath.Join(home, ".gemini/config/plugins/harness-core/hooks"))
-	return err == nil && err2 == nil && filepath.Dir(exe) == want
+	switch c := os.Getenv("HARNESS_CHASSIS"); {
+	case home != "" && dir != "" && dir == filepath.Join(home, ".gemini/config/plugins/harness-core/hooks"):
+		return "agy"
+	case c != "" && c != "agy":
+		return "other"
+	case home != "" && dir != "" && strings.HasPrefix(dir+"/", filepath.Join(home, ".claude")+"/"):
+		return "other"
+	}
+	return ""
 }
 
 // failed is the outer watchdog's answer for a crashed guard run.

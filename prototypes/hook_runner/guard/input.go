@@ -18,6 +18,7 @@ const InputLimit = 4194304
 // Env is the part of the process environment the guard reads.
 type Env struct {
 	AgyConversationID string // ANTIGRAVITY_CONVERSATION_ID
+	NotAgy            bool   // the registration names another CLI (#495): never agy
 	GrokSessionID     string // GROK_SESSION_ID
 	GrokHookEvent     string // GROK_HOOK_EVENT
 	Home              string // HOME
@@ -191,6 +192,9 @@ func jqPath(v any, keys ...string) (any, error) {
 
 // isAgy is lib.sh is_agy_hook: the environment, or the payload's raw text and keys.
 func isAgy(env Env, text string, obj map[string]any) bool {
+	if env.NotAgy {
+		return false
+	}
 	if env.AgyConversationID != "" {
 		return true
 	}

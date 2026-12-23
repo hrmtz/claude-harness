@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
@@ -126,16 +127,18 @@ func TestAgyPayloadWatchdog(t *testing.T) {
 }
 
 // #495 boundary: when agy registered the hook (the binary runs from agy's
-// plugin copy, or ANTIGRAVITY_CONVERSATION_ID is set), any failure leaves as
-// agy's deny with exit 0, as the bash watchdog's EXIT trap does. Other
-// locations keep exit 2. A payload whose writer never closes stdin is seen
-// as far as it arrived.
+// plugin copy as invoked, or ANTIGRAVITY_CONVERSATION_ID is set with no other
+// registration), any failure leaves as agy's deny with exit 0, as the bash
+// watchdog's EXIT trap does. An explicit HARNESS_CHASSIS or Claude's directory
+// wins over an inherited marker. A payload whose writer never closes stdin is
+// seen as far as it arrived.
 func TestAgyBoundary(t *testing.T) {
 	tmp := t.TempDir()
 	home := filepath.Join(tmp, "home")
 	plugin := filepath.Join(home, ".gemini/config/plugins/harness-core/hooks")
 	elsewhere := filepath.Join(home, ".gemini/config/plugins/harness-core-copy/hooks")
-	for _, dir := range []string{plugin, elsewhere} {
+	claude := filepath.Join(home, ".claude/hooks")
+	for _, dir := range []string{plugin, elsewhere, claude} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -143,13 +146,20 @@ func TestAgyBoundary(t *testing.T) {
 			t.Fatalf("build: %v\n%s", err, out)
 		}
 	}
+	link := filepath.Join(tmp, "link")
+	if err := os.Symlink(plugin, link); err != nil {
+		t.Fatal(err)
+	}
 	const agyDeny = `{"decision":"deny","reason":"Bash guard failed or timed out."}` + "\n"
 	const plain = `{"tool_name":"Bash","tool_input":{"command":"ls"}}`
 	const plainDeny = `{"tool_name":"Bash","tool_input":{"command":"cat .env"}}`
+	const status = `{"tool_name":"Bash","tool_input":{"command":"systemctl status fixture"}}`
 	agy := `{"conversationId":"c","hookEventName":"PreToolUse","stepIdx":1,"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}}`
-	run := func(dir, payload, fault, agyEnv string, holdStdin bool) (int, string, string, time.Duration) {
+	run := func(dir, payload, fault string, extra []string, holdStdin bool) (int, string, string, time.Duration) {
 		cmd := exec.Command(filepath.Join(dir, "harness-check"), "bash-guard")
-		cmd.Env = append(os.Environ(), "HOME="+home, "HARNESS_CHECK_FAULT="+fault, "ANTIGRAVITY_CONVERSATION_ID="+agyEnv)
+		cmd.Env = append(os.Environ(), "HOME="+home, "HARNESS_CHECK_FAULT="+fault,
+			"ANTIGRAVITY_CONVERSATION_ID=", "HARNESS_CHASSIS=")
+		cmd.Env = append(cmd.Env, extra...)
 		stdin, err := cmd.StdinPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -172,32 +182,76 @@ func TestAgyBoundary(t *testing.T) {
 		}
 		return code, out.String(), errb.String(), time.Since(start)
 	}
+	marker := []string{"ANTIGRAVITY_CONVERSATION_ID=inherited"}
+	const anyAgyDeny = "<one agy deny object>" // the body decides as agy and keeps its own reason
 	for _, c := range []struct {
-		name, dir, payload, fault, env string
-		hold                           bool
-		code                           int
-		out                            string
+		name, dir, payload, fault string
+		extra                     []string
+		hold                      bool
+		code                      int
+		out                       string
 	}{
-		{"registered allow", plugin, plain, "", "", false, 0, ""},
-		{"registered panic before input", plugin, plain, "panic", "", false, 0, agyDeny},
-		{"registered hang before input", plugin, plain, "hang", "", false, 0, agyDeny},
-		{"registered crash in a step", plugin, plain, "input=die", "", false, 0, agyDeny},
-		{"registered timeout", plugin, plain, "pattern match=hang", "", false, 0, agyDeny},
-		{"registered stdin without EOF", plugin, plain, "", "", true, 0, agyDeny},
-		{"registered non-agy answer", plugin, plainDeny, "", "", false, 0, agyDeny},
-		{"env marker, stdin without EOF", elsewhere, plain, "", "c", true, 0, agyDeny},
-		{"agy payload without EOF", elsewhere, agy + strings.Repeat(" ", 16384), "", "", true, 0, agyDeny},
-		{"other location timeout", elsewhere, plain, "pattern match=hang", "", false, 2, ""},
-		{"other location panic", elsewhere, plain, "panic", "", false, 2, ""},
-		{"other location stdin without EOF", elsewhere, plain, "", "", true, 2, ""},
+		{"registered allow", plugin, plain, "", nil, false, 0, ""},
+		{"registered panic before input", plugin, plain, "panic", nil, false, 0, agyDeny},
+		{"registered hang before input", plugin, plain, "hang", nil, false, 0, agyDeny},
+		{"registered crash in a step", plugin, plain, "input=die", nil, false, 0, anyAgyDeny},
+		{"registered timeout", plugin, plain, "pattern match=hang", nil, false, 0, agyDeny},
+		{"registered stdin without EOF", plugin, plain, "", nil, true, 0, agyDeny},
+		{"registered deny keeps its reason", plugin, plainDeny, "", nil, false, 0, anyAgyDeny},
+		{"env marker, stdin without EOF", elsewhere, plain, "", marker, true, 0, agyDeny},
+		{"agy payload without EOF", elsewhere, agy + strings.Repeat(" ", 16384), "", nil, true, 0, agyDeny},
+		{"other location timeout", elsewhere, plain, "pattern match=hang", nil, false, 2, ""},
+		{"other location panic", elsewhere, plain, "panic", nil, false, 2, ""},
+		{"other location stdin without EOF", elsewhere, plain, "", nil, true, 2, ""},
+		{"directory link to agy's copy", link, plain, "pattern match=hang", nil, false, 2, ""},
+		{"inherited marker, chassis codex", elsewhere, plain, "pattern match=hang",
+			append([]string{"HARNESS_CHASSIS=codex"}, marker...), false, 2, ""},
+		{"inherited marker, chassis claude, agy payload", elsewhere, agy, "pattern match=hang",
+			append([]string{"HARNESS_CHASSIS=claude"}, marker...), false, 2, ""},
+		{"inherited marker, Claude's directory", claude, plain, "pattern match=hang", marker, false, 2, ""},
+		{"inherited marker, Claude's directory, unparsable", claude, `{"tool_name":`, "", marker, false, 2, ""},
 	} {
-		code, out, errs, took := run(c.dir, c.payload, c.fault, c.env, c.hold)
+		code, out, errs, took := run(c.dir, c.payload, c.fault, c.extra, c.hold)
 		// agy's deny keeps the cause on stderr, as the bash trap does.
-		if code != c.code || out != c.out || (c.code == 2 && !strings.Contains(errs, "refusing tool execution")) {
+		outOK := out == c.out || (c.out == anyAgyDeny && agyDecision(out))
+		if code != c.code || !outOK || (c.code == 2 && !strings.Contains(errs, "refusing tool execution")) {
 			t.Errorf("%s: code=%d out=%q err=%q", c.name, code, out, errs)
 		}
 		if took > 4*time.Second {
 			t.Errorf("%s: answer took %v, past the 5 s hook kill margin", c.name, took)
+		}
+	}
+	// A normal deny keeps Claude's protocol under an inherited marker.
+	for _, extra := range [][]string{append([]string{"HARNESS_CHASSIS=claude"}, marker...), marker} {
+		dir := elsewhere
+		if len(extra) == 1 {
+			dir = claude
+		}
+		code, out, errs, _ := run(dir, status, "", extra, false)
+		var answer struct {
+			HookSpecificOutput struct{ PermissionDecision string } `json:"hookSpecificOutput"`
+		}
+		if code != 0 || json.Unmarshal([]byte(out), &answer) != nil || answer.HookSpecificOutput.PermissionDecision != "deny" {
+			t.Errorf("deny %v: code=%d out=%q err=%q", extra, code, out, errs)
+		}
+	}
+}
+
+func TestAgyDecision(t *testing.T) {
+	for out, want := range map[string]bool{
+		`{"decision":"deny","reason":"r"}` + "\n":   true,
+		` {"decision":"deny","reason":"r"} ` + "\n": true,
+		`{"decision":"deny","reason":"r"}]`:         false,
+		`{"decision":"deny","reason":"r"}}`:         false,
+		`{"decision":"deny","reason":"r"}{}`:        false,
+		`{"decision":"deny","reason":"r"}x`:         false,
+		`{"decision":"deny","reason":"r"`:           false,
+		`{"decision":"allow","reason":"r"}`:         false,
+		`{"decision":"deny","reason":1}`:            false,
+		`{"decision":"deny","reason":"r","x":1}`:    false,
+	} {
+		if got := agyDecision(out); got != want {
+			t.Errorf("agyDecision(%q) = %v, want %v", out, got, want)
 		}
 	}
 }
