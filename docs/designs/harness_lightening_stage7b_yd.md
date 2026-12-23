@@ -1,117 +1,114 @@
 # Stage 7b lane YD: native Darwin executor (gh #728)
 
-Lane YD in `harness_lightening_stage7b_cutover.md` compares shell@G and Go@G
-natively on yoichi (Darwin arm64, host Bash, BSD userland). Today
+Lane YD (`harness_lightening_stage7b_cutover.md`) compares shell@G and Go@G
+natively on yoichi: Darwin arm64, the live hooks' Bash and BSD userland.
 `prototypes/hook_runner/harness/replay.py` runs both gates (7a corpus, 7b
-replay) only through `sandbox.Sandbox`, a Linux container. This adds a second
-executor. Runner, frozen tree, plan, inputs, bindings, gates, output files and
-`verify_outputs.py` stay as they are.
+replay) only in a Linux container (`sandbox.Sandbox`). YD adds a second
+executor. Runner, frozen tree, plan generator, bindings scheme, gates,
+output files and `verify_outputs.py` stay as they are; YD facts go into
+`corpus.baseline`, whose extra keys the verifier already accepts.
 
-## Mode selection
+## Mode
 
-`replay.py --lane {YL,YD,CH}` is required for a replay (not for
-`--count-only`). Each lane fixes its executor and the platform it accepts:
-YL = container on Darwin arm64, CH = container on Linux amd64, YD = native on
-Darwin arm64. A mismatch exits 2. Nothing is inferred. `summary.json` gains
-`lane` and, for YD, `userland` (below). `coverage.md` names the lane.
+`replay.py --lane {YL,YD,CH}` is required for a replay. Each lane fixes its
+executor and platform: YL container on Darwin arm64, CH container on Linux
+amd64, YD native on Darwin arm64. A mismatch is `Invalid`. Nothing is
+inferred. The lane is recorded in the baseline and named in `coverage.md`.
+YD refuses `--resume` (a journal row is a proof that skips both guards)
+and `--workers` > 1 (one root).
 
-## Executor
+## Root (option B, lead decision)
 
-`sandbox.NativeSandbox` has the same interface as `Sandbox` (`baseline`,
-`check_build`, `worker()`, `corpus()`, `static_commands`). Only these change:
+No change to the macOS root volume. YD compares shell and Go on one host
+with the same paths, so it runs the plan below one root instead of the
+container paths. `STAGE7_ROOT` prefixes every fixed plan path (`/work`,
+`/repo`, `/build`, `/runner`, `/out`, `/hippo`); container lanes leave it
+unset and their plan is byte-identical to today.
 
-- **Kit binary**: `build.sh` also builds `harness-check-darwin-arm64`
-  (`GOOS=darwin`). The runbook verifies it against the kit's `SHA256SUMS`;
-  `baseline.binary_sha256` binds it like the Linux binary.
-- **Paths** (lead decision, option B): no change to the macOS root. YD
-  compares shell and Go on the same host with the same paths, so it does not
-  need the container paths. `--native-root DIR` (YD only, required) names
-  one new directory under HOME, outside the checkout and the CLI log
-  directories, matching `[A-Za-z0-9/._-]+`. The runner creates it 0700 and
-  passes it as `STAGE7_ROOT`. Every fixed path in the plan (`/work`,
-  `/repo`, `/build`, `/runner`, `/out`, `/hippo`) becomes `STAGE7_ROOT` +
-  that path. Unset (container lanes) the prefix is empty and the plan is
-  byte-identical to today. The root and the sha256 of the generated 7a
-  plan (`cases.jsonl`) are recorded. The runner fills the six directories
-  as the container mounts do (copies for the read-only parts, empty
-  `work`/`out`) and removes the root afterwards; a leftover root is
-  `Invalid`. `--workers` > 1 is refused for YD (one shared `work`).
-- **Path-dependent differences** count like any other difference. No new
-  exclusion class. Consequence: `allowed_differences.json` pins exact
-  stderr hashes, and some pinned texts contain the plan paths (e.g.
-  `cd-error-text`) or Linux Bash wording. Under YD those pins can miss and
-  the 7a totals gate (3,705 / 3,370 / 335) can fail by construction. See
-  decision 4 for the Darwin pin list.
-- **Isolation**: every worker and the 7a script run under `sandbox-exec`
-  with an allowlist profile: default deny; allow process fork/exec and reads
-  of the system, the hook PATH directories and the root; writes only below
-  `<root>/work` and `<root>/out`; network denied
-  (`network*`). The worker's existing `isolation` check gets a Darwin branch
-  that proves this from inside: a socket to a loopback port fails with
-  EPERM, a write below `<root>/repo` fails, cwd is `<root>/work`.
-- **Environment**: the same `BASE` keys (private empty HOME and TMPDIR per
-  call, fresh cwd, `C.UTF-8`). `PATH` is the PATH the live hooks on the host
-  actually receive, passed explicitly as `--hook-path` (YD only, required)
-  and recorded; it is not picked for the test. The shell side runs `bash`
-  resolved on that PATH, as the live hook does (`hooks.json`:
-  `exec bash .../bash_command_guard.sh`). No tool is added: the 7a `go test`
-  needs GNU grep (`guard/ere_equiv_test.go:22`); if it fails with the real
-  userland, that is a YD finding.
-- **Static parser**: Codex code-mode parsing is input selection, not guard
-  execution. YD keeps the container parser so YL and YD select identical
-  prefixes.
+- `--native-root` names a new directory. Its parent is a private directory
+  (0700, owner self, not a symlink) below the live HOME. The runner creates
+  the root (0700, fresh, not a symlink), refuses the live HOME, `/`, the
+  checkout and the CLI log directories, fills it as the container mounts do
+  and removes it afterwards.
+- The plan embeds the **logical** root as given. Nothing is passed through
+  `realpath`: `/Users` is a firmlink, and a resolved plan would never feed
+  the guards the logical paths live hooks receive. stdout and stderr are
+  compared raw. A difference that exists only between logical and resolved
+  paths stays `unexplained`.
+- Layout matches the container: guard HOME, TMPDIR and cwd are siblings
+  (`work/replay/{home,tmp,cwd}`; 7a `work/home`, `work/wd`). cwd and the
+  plugin copy (`repo/...`) are never under guard HOME.
+- The root and the sha256 of the generated 7a plan (`cases.jsonl`) are
+  recorded. Path-dependent differences count like any other; no new
+  exclusion class.
+
+## Isolation
+
+Every worker **and** the 7a script run under `/usr/bin/sandbox-exec` with an
+allowlist profile: deny by default and network; process fork/exec; reads of
+the system prefixes, the hook PATH directories and the tools' resolved
+directories, and the root; writes only below `<root>/work`, `<root>/out`
+and `/dev/null`. The runner writes a probe file beside the root. Inside the
+worker (before any call) and at the start of the 7a script the runner's
+code proves: a loopback connect, a write below `<root>/repo`, a read of the
+sibling probe file and a listing of the live HOME each answer EPERM. Any
+other answer is `Invalid`.
+
+## Userland
+
+YD takes the hook PATH from the captured probe file (`--hook-path-file`:
+regular, 0600, owner self), never from an argument or the runner's own
+environment, and uses that one PATH for the shell guard, 7a and the record.
+No tool is added: the 7a `go test` needs GNU grep
+(`guard/ere_equiv_test.go:22`); failing there is a YD finding.
+
+The live hook execs `bash` by PATH search. The runner resolves it the same
+way, then runs that absolute bash with the guard's environment to resolve
+`bash`, `grep`, `sed`, `jq`, `perl`, `git`, `python3` and `go` with
+`command -v`, and records path, realpath, sha256 and a version line, the
+Python version and `yaml` version, `sw_vers`, arch, locale and PATH. The
+two `bash` resolutions must agree. The worker receives that bash as
+`STAGE7_BASH` and refuses to start unless its own resolution matches; the
+shell side's argv is that bash, not `/bin/bash`. The record is taken before
+and after the run and must not change.
+
+The probe (lead-approved, done): a throwaway Claude Code session with one
+SessionStart hook wrote only `PATH`, once started the Formation way and once
+from a plain login shell. They differ (Homebrew Bash 5 and Python first vs
+`/bin/bash` 3.2 and `/usr/bin/python3`), so YD runs once per PATH, each with
+its own report. Values stay in local notes.
 
 ## Fail-closed
 
-Unchanged rules apply: any executor error, timeout, missing reply, failed
-control, stale build, drifted source or non-empty leftover root is
-`Invalid` and exit 2. New ones: lane/platform mismatch, missing or wrong
-or invalid `--native-root`/`--hook-path`, an existing root at start, a missing
-`sandbox-exec`, a failed in-sandbox proof, a binary hash mismatch. None is
-skipped.
+Unchanged: any executor error, timeout, missing reply, failed control,
+stale build, drifted source, `Invalid`, exit 2. Added: lane/platform
+mismatch, bad root or parent, root retained, bad PATH file, bash
+disagreement, failed isolation proof, binary copy hash mismatch, userland
+drift, `--resume` or `--workers` > 1 with YD. The Codex code-mode parser
+stays in the container so YL and YD select identical prefixes; its failure
+is `Invalid`, with no host-parser fallback.
 
-## Userland record (`summary.json` → `userland`)
+## Darwin pins (lead decision)
 
-`os` (`sw_vers` product/version/build, `uname -m`), and for `bash`, `jq`,
-`python3`, `grep`, `sed`, `perl`, `git`, `go`: resolved path on the hook
-PATH, `realpath`, `--version` first line, sha256. Python: version and the
-version of each module the guard imports (`yaml`). Locale (`LANG`,
-`LC_ALL`, `locale` output) and the PATH string. Recorded before the replay
-and checked unchanged after it.
+A separate Darwin allowed-differences list, same class (stderr wording),
+new pins. An entry is allowed only when both decisions, exit codes and
+stdout are equal, and carries its reason; a verdict difference always
+fails. Candidates come only from a real YD run, reviewed by Grok, then the
+lead. Until then YD has no Darwin pins.
 
-## Tests (`test_replay.py`)
+## Tests (`test_replay.py`, run only on the lead's go)
 
-Lane flag (required, mismatch refused, recorded); env/HOME isolation
-(only `BASE` keys reach the guard, HOME empty and private); network deny
-(profile denies, in-sandbox proof fails on a permissive profile); fail-closed
-(bad root, existing root, bad PATH, timeout, bad hash each → `Invalid`); userland
-record (keys, hashes, before/after drift refused). Tests use fakes for
-`sandbox-exec` where the host must stay quiet.
-
-## Decisions (lead) and open items
-
-1. Root: option B above. `/etc/synthetic.conf` (root-level links, sudo) was
-   rejected: it is a host root change.
-2. No GNU grep or other tool added for YD.
-3. Hook PATH (probe done): a throwaway Claude Code session with one
-   SessionStart hook recorded only `PATH`, once started the Formation way
-   (tmux pane, `$SHELL -lic`) and once from a plain login shell. They
-   differ (Formation: Homebrew Bash 5 and Python first; login: `/bin/bash`
-   3.2 and `/usr/bin/python3`). YD therefore runs twice, once per PATH, each
-   with its own report; values stay in local notes, not in the repo.
-   `--hook-path` is validated syntactically (absolute, no empty, `.` or `..`
-   entries); each entry's existence is recorded, not required, because
-   Claude Code adds a per-session directory.
-4. Darwin pins: a separate Darwin allowed-differences list, same class
-   (stderr wording) and new pins. An entry is allowed only when both
-   decisions, exit codes and stdout are equal, and carries its reason; a
-   verdict difference always fails. The candidate list is generated only
-   from a real YD run, then reviewed (Grok, then the lead). Until then YD
-   uses no Darwin pins and such differences stay unexplained.
+Each fails if its protection is removed: lane flag required and checked;
+YD refuses `--resume` and `--workers 2`; plan root stays logical (a
+symlinked parent is not resolved into the plan); HOME, TMPDIR and cwd are
+siblings and the plugin is outside HOME; root checks (live HOME, `/`,
+existing, symlink, public parent); PATH file checks; worker refuses a
+`STAGE7_BASH` that its PATH does not resolve, and the old side's argv is
+that bash; container lanes keep `/bin/bash`, `/work` and their PATH; one
+real `sandbox-exec` run of the generated profile denies the sibling read,
+the HOME listing and loopback; userland drift is `Invalid`.
 
 ## Cutover memo
 
-The same PR amends the YD paragraph of
-`harness_lightening_stage7b_cutover.md`: "identical bindings" becomes the
-same binding scheme with the YD root and plan hash recorded; YD bindings
-and input hashes are not comparable row by row with YL.
+The same PR amends the YD paragraph: the same binding scheme with the root
+and plan hash recorded; YD rows are not comparable row by row with YL.
