@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -37,8 +38,9 @@ func init() {
 			Reason  string   `json:"reason"`
 			Flags   []string `json:"flags"`
 		} `json:"guard_patterns"`
-		CredentialPatterns []string `json:"credential_patterns"`
-		Allowlist          string   `json:"allowlist"`
+		CredentialPatterns []string          `json:"credential_patterns"`
+		Allowlist          string            `json:"allowlist"`
+		Sources            map[string]string `json:"sources"`
 	}
 	if err := json.Unmarshal(catalogJSON, &c); err != nil {
 		panic(err)
@@ -56,6 +58,24 @@ func init() {
 	valueRegex = regexp.MustCompile(strings.Join(parts, "|"))
 	valueRegex.Longest()
 	allowlistRe = ereRegex(c.Allowlist)
+	sources = c.Sources
+}
+
+var sources map[string]string
+
+// Sources is sha256sum-style lines for the files the port follows, as
+// gen_catalog.sh hashed them; the gate compares them with the repo's.
+func Sources() string {
+	names := make([]string, 0, len(sources))
+	for n := range sources {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, n := range names {
+		b.WriteString(sources[n] + "  " + n + "\n")
+	}
+	return b.String()
 }
 
 // RuleIDs lists every deny rule and scanner path ID the library can report,

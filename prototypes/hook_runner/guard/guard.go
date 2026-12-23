@@ -56,6 +56,65 @@ func oneLinePrintable(s string) bool {
 	return true
 }
 
+// findWordsAreMetadata is the #491 find check: split the raw command into
+// bash words (plain runs, '...' and "..." without $ or \); anything else, an
+// unquoted # starting a word, an empty word, or an option that is not a
+// metadata predicate cancels the allow. A predicate's value is data.
+func findWordsAreMetadata(cmd string) bool {
+	ok := true
+	var words []string
+	word, in, rest := "", false, cmd
+	for rest != "" {
+		var m []string
+		if m = segSpace.FindStringSubmatch(rest); m != nil {
+			if in {
+				words = append(words, word)
+			}
+			word, in = "", false
+		} else if m = segPlain.FindStringSubmatch(rest); m != nil {
+			if !in && strings.HasPrefix(m[0], "#") {
+				ok = false
+				break
+			}
+			word, in = word+m[0], true
+		} else if m = segSingle.FindStringSubmatch(rest); m != nil {
+			word, in = word+m[1], true
+		} else if m = segDouble.FindStringSubmatch(rest); m != nil {
+			word, in = word+m[1], true
+		} else {
+			ok = false
+			break
+		}
+		rest = rest[len(m[0]):]
+	}
+	if in {
+		words = append(words, word)
+	}
+	value := false
+	for _, w := range words {
+		if value {
+			value = false
+			continue
+		}
+		if w == "" {
+			ok = false
+		}
+		switch w {
+		case "-name", "-iname", "-path", "-ipath", "-type", "-maxdepth", "-mindepth", "-newer",
+			"-mtime", "-mmin", "-size", "-perm", "-user", "-group":
+			value = true
+		case "-print", "-print0", "-ls", "-empty", "-prune", "-depth", "-xdev", "-mount", "-follow",
+			"-not", "-o", "-a", "-or", "-and", "-H", "-L", "-P":
+		default:
+			// bash `-[0-9]*` is allowed; any other `-*` cancels.
+			if strings.HasPrefix(w, "-") && !(len(w) > 1 && w[1] >= '0' && w[1] <= '9') {
+				ok = false
+			}
+		}
+	}
+	return ok
+}
+
 // stepIDs names the fail-closed steps the gate inputs reach on purpose.
 var stepIDs = map[string]string{
 	"body-file path scan":                 IDBodyFileScan,
@@ -102,9 +161,20 @@ var (
 
 	metaVerb  = ereRegex(`^[[:space:]]*(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*(test|\[|ls|find|stat|echo|printf|git[[:space:]]+status)([[:space:]]|$)`)
 	metaChain = ereRegex("[|;&`]|\\$\\(|-exec")
-	tmplName  = ereRegex(`\.env\.(example|sample|template|dist|test|local-example)([[:space:]/")><;|&']|$)`)
-	tmplStrip = []sedCmd{{tmplName, "ENVTMPL${2}"}}
-	credBase  = ereRegex(`(^|[[:space:]/"(=;|&<'])(\.env(\.[A-Za-z0-9_-]+)*|credentials\.[A-Za-z0-9_-]+)([[:space:]/")><;|&']|$)`)
+	// #491 checks on the raw command (one valid UTF-8 line by then): bash [[ =~ ]]
+	// and guard_match; plain RE2 suffices, only whether a match exists counts.
+	metaGroup      = regexp.MustCompile(`[(){}]`)
+	metaQuotedOnly = regexp.MustCompile(`^([^'"\\$(){}]|'[^']*'|"[^"\\$]*")*$`)
+	metaLead       = `^[ \t]*(env[ \t]+)?([A-Za-z_][A-Za-z0-9_]*=[A-Za-z0-9_./:,@%+-]*[ \t]+)*`
+	metaRawVerb    = regexp.MustCompile(metaLead + `(test|\[|ls|find|stat|echo|printf|git[ \t]+status)([ \t]|$)`)
+	metaFind       = regexp.MustCompile(metaLead + `find([ \t]|$)`)
+	segSpace       = regexp.MustCompile(`^[ \t]+`)
+	segPlain       = regexp.MustCompile(`^[^ \t'"\\$<>*?\[]+`)
+	segSingle      = regexp.MustCompile(`^'([^']*)'`)
+	segDouble      = regexp.MustCompile(`^"([^"\\$]*)"`)
+	tmplName       = ereRegex(`\.env\.(example|sample|template|dist|test|local-example)([[:space:]/")><;|&']|$)`)
+	tmplStrip      = []sedCmd{{tmplName, "ENVTMPL${2}"}}
+	credBase       = ereRegex(`(^|[[:space:]/"(=;|&<'])(\.env(\.[A-Za-z0-9_-]+)*|credentials\.[A-Za-z0-9_-]+)([[:space:]/")><;|&']|$)`)
 )
 
 // Decide runs the whole guard on one hook input. dir is the process working
@@ -206,7 +276,12 @@ func Decide(raw []byte, env Env) (res Result) {
 
 	at("pattern match")
 	metaAllow := grepMatch(deobf, metaVerb) && !grepMatch(deobf, metaChain) &&
-		!grepMatch(cmd, metaChain) && oneLinePrintable(cmd)
+		!grepMatch(cmd, metaChain) && oneLinePrintable(cmd) &&
+		(!metaGroup.MatchString(cmd) || metaQuotedOnly.MatchString(cmd)) &&
+		grepMatch(cmd, metaRawVerb)
+	if metaAllow && grepMatch(cmd, metaFind) {
+		metaAllow = findWordsAreMetadata(cmd)
+	}
 	templateAllow := grepMatch(deobf, tmplName) && !grepMatch(sedRun(deobf, tmplStrip), credBase)
 	var msgs strings.Builder
 	for _, r := range guardRules {

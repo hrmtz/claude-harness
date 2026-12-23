@@ -3,7 +3,7 @@
 pass), break a copy of it one way at a time, and require summarize.py to fail
 on each. Where a break could hide behind a pin, the copy's pins are rewritten
 to match the broken bytes, so only the rule under test can catch it. One
-break per reviewer reproduction (round 1 and 2) at least.
+break per reviewer reproduction (rounds 1 to 3) at least.
 
 usage: selftest.py OUT_DIR     (exit 0 = every bad case fails the gate)
 """
@@ -52,8 +52,9 @@ def repin(out, allowed_path, cid):
     """Pin cid to whatever its bytes are now (so only other rules can fail it)."""
     allowed = json.load(open(allowed_path))
     c = next(c for c in comps(out) if c["id"] == cid)
-    pin = allowed["pins"].get(cid, {"reason": next(iter(allowed["reasons"]))})
-    pin.update(old=summarize.pinform(c["old"]), new=summarize.pinform(c["new"]))
+    pin = allowed["pins"].get(cid, {"reason": next(r for r in allowed["reasons"] if r != "no-dependency")})
+    pin.update(old=summarize.pinform(c["old"]), new=summarize.pinform(c["new"]),
+               change=f"{summarize.kind(c['old'], c['agy'])}->{summarize.kind(c['new'], c['agy'])}")
     allowed["pins"][cid] = pin
     json.dump(allowed, open(allowed_path, "w"))
 
@@ -89,12 +90,13 @@ def pick(src, pred, what):
 def main():
     src = sys.argv[1]
     pins = json.load(open(ALLOWED))["pins"]
-    kind = summarize.kind
+    def kind(a, c=None):
+        return summarize.kind(a, bool(c and c["agy"]))
     check("unchanged run passes", gate(src) == 0)
 
     # H1: same-environment stand-in differences need a blocking @fault twin.
-    pinned_sa = pick(src, lambda c: c["standin"] and c["id"] in pins and kind(c["old"]) == "block"
-                     and kind(c["new"]) == "allow", "pinned same-env stand-in allow")
+    pinned_sa = pick(src, lambda c: c["standin"] and c["id"] in pins and kind(c["old"], c) == "block"
+                     and kind(c["new"], c) == "allow", "pinned same-env stand-in allow")
 
     def twin_missing(out, allowed):
         d, _ = where(out, pinned_sa)
@@ -121,7 +123,7 @@ def main():
     mutated(src, "H1 agy jq-fault 'echo ok' twin allows (bytes pinned)", agy_twin_allows)
 
     plain = pick(src, lambda c: c["id"].startswith("gate/") and not c["standin"] and c["equal"]
-                 and kind(c["old"]) == "block", "plain blocked gate case")
+                 and not c["agy"] and kind(c["old"]) == "block", "plain blocked gate case")
 
     def plain_allows(out, allowed):
         d, _ = where(out, plain)
@@ -183,7 +185,7 @@ def main():
 
     # H4: full bytes of stdout and stderr, every exit code.
     allow0 = pick(src, lambda c: c["id"].startswith("gate/") and c["equal"] and c["old"][0] == 0
-                  and kind(c["old"]) == "allow", "exit 0 allow")
+                  and kind(c["old"], c) == "allow", "exit 0 allow")
     refuse2 = pick(src, lambda c: c["id"].startswith("gate/") and c["equal"] and c["old"][0] == 2, "exit 2")
 
     def stderr0(out, allowed):
@@ -242,6 +244,113 @@ def main():
             r["payload"] = jq[0]["payload"]
         write(p, "".join(json.dumps(r) + "\n" for r in rows).encode())
     mutated(src, "M6 refuse.serialize on fewer than 20 distinct payloads", duplicate_payloads)
+
+    # Round 3.
+    # H1: a no-dependency pin names its twin; the twin must exist and block.
+    def no_twin_field(out, allowed):
+        a = json.load(open(allowed))
+        del a["pins"][pinned_sa]["twin"]
+        json.dump(a, open(allowed, "w"))
+    mutated(src, "R3-H1 no-dependency pin without its twin", no_twin_field)
+
+    def wrong_twin(out, allowed):
+        a = json.load(open(allowed))
+        other = next(p for p in a["pins"] if p != pinned_sa and a["pins"][p].get("twin"))
+        a["pins"][pinned_sa]["twin"] = a["pins"][other]["twin"]
+        json.dump(a, open(allowed, "w"))
+    mutated(src, "R3-H1 no-dependency pin naming another call's twin", wrong_twin)
+
+    def wrong_change(out, allowed):
+        a = json.load(open(allowed))
+        a["pins"][pinned_sa]["change"] = "block->block"
+        json.dump(a, open(allowed, "w"))
+    mutated(src, "R3-H1 pin whose change class is not the answers'", wrong_change)
+
+    # H2: drift between the guard and the catalog the binary was built from.
+    def drift(out, allowed):
+        p = os.path.join(out, "sources_repo.txt")
+        write(p, b"0" * 64 + open(p, "rb").read()[64:])
+    mutated(src, "R3-H2 guard source hash differs from the binary's catalog", drift)
+    mutated(src, "R3-H2 missing baseline.txt", lambda out, allowed: os.remove(os.path.join(out, "baseline.txt")))
+
+    # H3: agy blocks only on a JSON deny; exit 2 is a hook failure agy lets through.
+    agy_twin = pick(src, lambda c: c.get("twin") and c["agy"] and kind(c["old"], c) == "block"
+                    and c["new"][0] == 0, "agy @fault twin with a JSON deny")
+
+    def agy_exit2(out, allowed):
+        d, side = where(out, agy_twin)
+        write(os.path.join(d, side + ".out"), b"")
+        write(os.path.join(d, side + ".err"),
+              b"bash command guard serializer failed; refusing tool execution\n")
+        write(os.path.join(d, side + ".rc"), b"2")
+        repin(out, allowed, agy_twin)
+    mutated(src, "R3-H3 agy @fault twin answers exit 2 without the JSON deny (bytes pinned)", agy_exit2)
+
+    # H4: completeness against the started lists.
+    cap20 = pick(src, lambda c: c["id"] == "capture/test_audit0803_guard_holes.py#0020", "capture #0020")
+
+    def rm_capture_dir(out, allowed):
+        shutil.rmtree(where(out, cap20)[0])
+    mutated(src, "R3-H4 a started captured call without its directory", rm_capture_dir)
+    for label, target, f in (("a captured call's stdin", cap20, "stdin"),
+                             ("a gate case's stdin", gate_case, "stdin")):
+        def rm(out, allowed, target=target, f=f):
+            os.remove(os.path.join(where(out, target)[0], f))
+        mutated(src, "R3-H4 missing " + label, rm)
+    gate_twin = pick(src, lambda c: c["id"].startswith("gate/") and c.get("twin"), "gate twin")
+
+    def rm_fault(out, allowed):
+        os.remove(os.path.join(where(out, gate_twin)[0], "fault"))
+    mutated(src, "R3-H4 missing a gate case's fault body", rm_fault)
+    mutated(src, "R3-H4 capture_tests.json is {}",
+            lambda out, allowed: write(os.path.join(out, "capture_tests.json"), b"{}"))
+
+    # M5: the ERE corpus and the go test log must cover the started lists.
+    def ere_no_capture(out, allowed):
+        p = os.path.join(out, "ere_payloads.json")
+        e = json.load(open(p))
+        e["captures"] = 0
+        json.dump(e, open(p, "w"))
+    mutated(src, "R3-M5 ERE corpus built without the captured calls", ere_no_capture)
+
+    def ere_lines_short(out, allowed):
+        p = os.path.join(out, "go_test.txt")
+        t = open(p, "rb").read()
+        import re
+        write(p, re.sub(rb"\b([0-9]+) lines, ", lambda m: b"%d lines, " % (int(m.group(1)) - 1), t, count=1))
+    mutated(src, "R3-M5 go test log line count is not the corpus's", ere_lines_short)
+
+    # M6: no 'other' answers, explain must be the answer, value ids checked.
+    for label, rc, body in (("exit 1", b"1", b""), ("an unknown JSON on exit 0", b"0", b'{"decision":"maybe"}\n')):
+        def both(out, allowed, rc=rc, body=body):
+            d, _ = where(out, gate_case)
+            for side in ("old", "new"):
+                write(os.path.join(d, side + ".out"), body)
+                write(os.path.join(d, side + ".err"), b"")
+                write(os.path.join(d, side + ".rc"), rc)
+        mutated(src, f"R3-M6 both sides answer {label} (byte-equal)", both)
+
+    def explain_stdout(out, allowed):
+        p = os.path.join(where(out, plain)[0], "new.explain")
+        e = json.load(open(p))
+        e["stdout"] = ""
+        write(p, json.dumps(e).encode())
+    mutated(src, "R3-M6 explain stdout disagrees with the call's", explain_stdout)
+
+    def explain_kind(out, allowed):
+        p = os.path.join(where(out, plain)[0], "new.explain")
+        e = json.load(open(p))
+        e["kind"] = "allow"
+        write(p, json.dumps(e).encode())
+    mutated(src, "R3-M6 explain kind disagrees with the call's", explain_kind)
+
+    one_bf = pick(src, lambda c: "value.bodyfile" in c["ids"], "a value.bodyfile call")
+
+    def one_bodyfile(out, allowed):
+        d, side = where(out, one_bf)
+        set_ids(os.path.join(d, side + ".explain"),
+                lambda ids: ["value.leak" if i == "value.bodyfile" else i for i in ids])
+    mutated(src, "R3-M6 one value.bodyfile reported as value.leak", one_bodyfile)
 
     if shutil.which("jq"):
         from ere_lines import command

@@ -8,6 +8,13 @@ stages=("$@")
 mkdir -p /work/home /work/bin
 cp /out/bin/harness-check /work/bin/harness-check
 /work/bin/harness-check rules >/out/rules.txt
+# Drift: the files the binary was generated from vs the repo's (summarize.py compares).
+/work/bin/harness-check sources >/out/sources_binary.txt
+python3 -c 'import hashlib, sys
+for n in sys.argv[2:]:
+    print(hashlib.sha256(open(sys.argv[1] + "/" + n, "rb").read()).hexdigest() + "  " + n)' \
+    /repo/plugins/harness-core/hooks bash_command_guard.sh credential_file_read_guard.sh \
+    credential_patterns.sh guard_heredocs.py lib.sh >/out/sources_repo.txt
 for stage in "${stages[@]}"; do
     case $stage in
         gen)
@@ -25,12 +32,13 @@ for stage in "${stages[@]}"; do
         gotest)
             # Unit tests on Linux, plus every catalog ERE against GNU grep on
             # each line of every command today's guard would match (ere_lines.py).
-            python3 "$h/ere_lines.py" /out/cases.jsonl /work/capture /work/ere_lines.txt /out/ere_excluded.tsv
+            python3 "$h/ere_lines.py" /out/cases.jsonl /out/capture /work/ere_lines.txt /out/ere_excluded.tsv \
+                /out/ere_payloads.json
             # gen_catalog.sh finds the hooks at ../../plugins from its own directory.
             rm -rf /work/x && mkdir -p /work/x && ln -sfn /repo/plugins /work/plugins
             cp -a /repo/prototypes/hook_runner /work/x/hook_runner && rm -rf /work/x/hook_runner/harness/out /work/x/hook_runner/bench
             (cd /work/x/hook_runner && HC_ERE_LINES=/work/ere_lines.txt GOFLAGS=-mod=mod go test -count=1 -v ./... 2>&1) \
-                | grep -v '^=== RUN\|matched [0-9]* lines' >/out/go_test.txt || true
+                | grep -v '^=== RUN\|P[0-9]* matched [0-9]* lines' >/out/go_test.txt || true
             tail -20 /out/go_test.txt ;;
         summary)
             python3 "$h/summarize.py" --out /out ;;

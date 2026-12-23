@@ -43,6 +43,9 @@ sys.exit(1 if bad else 0)' "$f") >"$2/$t.log" 2>&1
 }
 
 rm -rf /work/base /work/repo /work/capture /work/logs
+# The started test list, before any test runs: summarize.py requires a
+# baseline and a shim outcome for each.
+printf '%s\n' $TESTS >/out/capture_tests_started.txt
 mkdir -p /work/capture /work/logs/base /work/logs/shim
 cp -a /repo /work/base
 run_tests /work/base /work/logs/base

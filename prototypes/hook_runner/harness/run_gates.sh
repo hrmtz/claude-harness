@@ -23,6 +23,12 @@ mkdir -p "$out/bin" "$out/go/cache" "$out/go/path" "$out/go/tmp" "$out/go/home"
     CGO_ENABLED=0 GOOS=linux GOARCH=$goarch go build -trimpath -ldflags='-s -w' \
     -o "$out/bin/harness-check" ./cmd/harness-check)
 [ -z "${BUILD_ONLY:-}" ] || exit 0
+# The shell baseline is the dev commit this branch is based on: the guard files
+# must be exactly that commit's (the branch adds prototypes/ only).
+base=$(git -C "$repo" merge-base HEAD origin/dev)
+git -C "$repo" diff --quiet "$base" -- plugins/ \
+    || { echo "plugins/ differs from origin/dev merge-base $base" >&2; exit 1; }
+printf 'head %s\ndev_base %s\n' "$(git -C "$repo" rev-parse HEAD)" "$base" >"$out/baseline.txt"
 docker run --rm --privileged --cpus 4 --memory 6g \
     -v "$repo:/repo:ro" -v "$hippo:/hippo:ro" -v "$out:/out" \
     hook-runner-7a bash /repo/prototypes/hook_runner/harness/in_container.sh "$@"

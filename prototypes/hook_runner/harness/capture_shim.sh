@@ -13,6 +13,8 @@
 # faults.py derives from those files (new_fault.*).
 d=/work/capture/$(/usr/bin/date +%s%N)-$$
 /usr/bin/mkdir -p "$d"
+# The started list: summarize.py requires every listed call's files.
+printf '%s\t%s\n' "${d##*/}" "$(/usr/bin/cat /work/capture/.current_test 2>/dev/null)" >>/work/capture/started.tsv
 /usr/bin/cat >"$d/stdin"
 /usr/bin/env -0 >"$d/env"
 printf '%s' "$PWD" >"$d/cwd"

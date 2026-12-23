@@ -9,7 +9,9 @@ with it; each such payload is listed with its reason in EXCLUDED_TSV:
   no-command      no string command: refused, or allowed as empty, before matching
 NUL bytes are dropped as bash drops them.
 
-usage: ere_lines.py CASES_JSONL CAPTURE_DIR OUT_LINES EXCLUDED_TSV
+usage: ere_lines.py CASES_JSONL CAPTURE_DIR OUT_LINES EXCLUDED_TSV STATS_JSON
+(STATS_JSON: payload and line counts summarize.py checks against the started
+lists and the go test log; a missing CAPTURE_DIR is an error.)
 """
 import json
 import os
@@ -37,14 +39,16 @@ def command(data):
 
 
 def main():
-    cases_path, cap, out_path, excluded_path = sys.argv[1:5]
+    cases_path, cap, out_path, excluded_path, stats_path = sys.argv[1:6]
     payloads = [(c["id"], payload_bytes(c)) for c in map(json.loads, open(cases_path))]
-    if os.path.isdir(cap):
-        for name in sorted(os.listdir(cap)):
-            p = os.path.join(cap, name, "stdin")
-            if os.path.isfile(p):
-                payloads.append(("capture-" + name, open(p, "rb").read()))
-    n = 0
+    n_cases = len(payloads)
+    if not os.path.isdir(cap):
+        sys.exit(f"ere_lines.py: {cap} missing")
+    for name in sorted(os.listdir(cap)):
+        p = os.path.join(cap, name, "stdin")
+        if os.path.isdir(os.path.join(cap, name)):
+            payloads.append(("capture-" + name, open(p, "rb").read()))  # missing stdin: error
+    n = lines = 0
     with open(out_path, "wb") as out, open(excluded_path, "w") as ex:
         for pid, data in payloads:
             cmd, why = command(data)
@@ -53,7 +57,10 @@ def main():
                 continue
             out.write(cmd + b"\n")
             n += 1
-    print(f"payloads={len(payloads)} with_command={n}")
+            lines += cmd.count(b"\n") + 1
+    with open(stats_path, "w") as f:
+        json.dump({"cases": n_cases, "captures": len(payloads) - n_cases, "with_command": n, "lines": lines}, f)
+    print(f"payloads={len(payloads)} with_command={n} lines={lines}")
 
 
 if __name__ == "__main__":

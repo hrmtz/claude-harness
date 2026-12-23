@@ -38,6 +38,9 @@ func main() {
 			fmt.Printf("%s\t%s\n", id, guard.RuleInfo(id))
 		}
 		return
+	case "sources":
+		fmt.Print(guard.Sources())
+		return
 	case "bash-guard", "explain":
 	default:
 		fmt.Fprintf(os.Stderr, "harness-check: unknown mode %q; refusing tool execution\n", mode)

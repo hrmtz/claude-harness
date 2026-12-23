@@ -238,6 +238,8 @@ def explain(d, side, binary, case, data, env):
 
 def one_case(n, case, d, guard, binary, prefixes):
     data = payload_bytes(case)
+    with open(os.path.join(d, "stdin"), "wb") as f:  # what both sides read
+        f.write(data)
     stubs = stub_dir(case)
     env = {"PATH": stubs + ":" + BASE_ENV["PATH"]} if stubs else {}
     order = ["old", "new"] if n % 2 == 0 else ["new", "old"]

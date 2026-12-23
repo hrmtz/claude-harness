@@ -15,7 +15,7 @@ func TestCatalogDrift(t *testing.T) {
 		t.Skipf("gen_catalog.sh: %v", err)
 	}
 	if string(out) != string(catalogJSON) {
-		t.Fatal("guard/catalog.json differs from the live guard; run gen_catalog.sh > guard/catalog.json")
+		t.Fatal("guard/catalog.json differs from a fresh gen_catalog.sh run: the guard, lib.sh, a scanner or the credential catalog changed (sources hashes). Port the change, then run gen_catalog.sh > guard/catalog.json")
 	}
 }
 
@@ -117,6 +117,34 @@ func TestDecideBasics(t *testing.T) {
 	} {
 		if got := decideCmd(t, cmd, Env{}); got.Kind != want {
 			t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
+		}
+	}
+}
+
+// #491 (test_audit0803_guard_holes.py MultiLineAllow): the metadata allow holds
+// only for one plain-shaped line whose raw command starts with the verb, and
+// find only with metadata predicates.
+func TestMetaAllowShapes(t *testing.T) {
+	deny := []string{
+		"find . -name .env {-exec,cat} {} +", "find -files0-from .env",
+		"find . -name -foo -files0-from .env", "find -name '' -files0-from .env",
+		"find . -name *e -path .env", "find . -path .env #c", "find > -name -files0-from .env",
+		"find \\-files0-from .env", `X="a ls" cat .env`, "X=a\u3000ls cat .env",
+		`find -name x-m "-files0-from" .env`, `echo "a'" <(cat .env) "'b"`, `echo "${(e)X}" .env`,
+	}
+	allow := []string{
+		"ls .env", "find . -name .env -type f", "find . -maxdepth 2 -name .env -mtime -7 -print",
+		"find . -name '-foo' -path .env", "find . -name .env -newer -ref -type f",
+		"find ./A\u3000B -name .env -print", "find . -mount -name .env -print0", "echo '(x)' .env",
+	}
+	for _, c := range deny {
+		if got := decideCmd(t, c, Env{}); got.Kind != Deny {
+			t.Errorf("%q: got %v %v, want deny", c, got.Kind, got.IDs)
+		}
+	}
+	for _, c := range allow {
+		if got := decideCmd(t, c, Env{}); got.Kind != Allow {
+			t.Errorf("%q: got %v %v, want allow", c, got.Kind, got.IDs)
 		}
 	}
 }

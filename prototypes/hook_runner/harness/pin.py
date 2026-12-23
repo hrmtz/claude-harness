@@ -3,8 +3,10 @@
 comparison that is not byte-equal gets a pin of its exact old and new
 (exit, sha256 stdout, sha256 stderr) and one of the reasons below. A
 difference no rule explains is not pinned: pin.py lists it and exits 1.
-The texts (first bytes of each side) are for review only; summarize.py
-reads reason, old and new.
+Each pin also records its change class (old kind -> new kind, by the
+host's protocol) and, for no-dependency, the twin it relies on. The texts
+(first bytes of each side) are for review only; summarize.py reads reason,
+change, twin, old and new.
 
 usage: pin.py OUT_DIR [ALLOWED_JSON]
 """
@@ -84,8 +86,12 @@ def main():
         if r is None:
             unexplained.append(c)
             continue
-        pins[c["id"]] = {"reason": r, "old": summarize.pinform(old), "new": summarize.pinform(new),
-                         "old_text": [head(old[1]), head(old[2])], "new_text": [head(new[1]), head(new[2])]}
+        pin = {"reason": r, "change": f"{summarize.kind(old, c['agy'])}->{summarize.kind(new, c['agy'])}",
+               "old": summarize.pinform(old), "new": summarize.pinform(new)}
+        if r == "no-dependency":
+            pin["twin"] = c["id"] + "@fault"  # summarize.py requires it, and it must block where old blocks
+        pin.update(old_text=[head(old[1]), head(old[2])], new_text=[head(new[1]), head(new[2])])
+        pins[c["id"]] = pin
     for c in unexplained:
         print("unexplained", c["id"], summarize.pinform(c["old"]), summarize.pinform(c["new"]),
               head(c["old"][1]), head(c["old"][2]), "|", head(c["new"][1]), head(c["new"][2]))
@@ -98,6 +104,10 @@ def main():
                   ensure_ascii=False)
         f.write("\n")
     print(f"pins={len(pins)} " + " ".join(f"{k}={sum(p['reason'] == k for p in pins.values())}" for k in used))
+    changes = {}
+    for p in pins.values():
+        changes[p["change"]] = changes.get(p["change"], 0) + 1
+    print("changes " + " ".join(f"{k}={v}" for k, v in sorted(changes.items())))
 
 
 if __name__ == "__main__":
