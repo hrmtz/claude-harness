@@ -13,13 +13,14 @@ import stat
 import subprocess
 import sys
 
-from credential_value_scrub import is_json
+from credential_value_scrub import is_json, notification_texts
 
 HERE = Path(__file__).resolve().parent
 VALUE = "credential_value_scrub.sh"
 HASH = "credential_scrub.sh"
 FAILURE = "Task output credential scan failed. Check the transcript."
 BACKGROUND = "Task output credential scan is still running in the background."
+INTERRUPTED = "An earlier background task output credential scan stopped early. This scan rechecked it."
 WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
 
@@ -38,25 +39,6 @@ def task_read(payload, session):
             and re.fullmatch(r"[A-Za-z0-9_-]+\.output", path.name) is not None)
 
 
-def notification_parts(row):
-    # A Read result or a discussion of the markup is not a delivered event.
-    if not isinstance(row, dict):
-        return
-    kind = row.get("type")
-    if kind == "queue-operation":
-        yield row.get("content")
-    elif kind == "attachment" and isinstance(row.get("attachment"), dict):
-        yield row["attachment"].get("prompt")
-    elif isinstance(row.get("message"), dict):
-        content = row["message"].get("content")
-        if kind == "user":
-            yield content
-        elif kind == "api-request-blob" and isinstance(content, list):
-            for part in content:
-                if isinstance(part, dict) and part.get("type") == "text":
-                    yield part.get("text")
-
-
 def notifications(stream, offset):
     """A queued message can land as a user turn or as an in-turn attachment."""
     stream.seek(offset)
@@ -65,20 +47,8 @@ def notifications(stream, offset):
         if not line.endswith(b"\n") and not is_json(line):
             # Keep the partial row pending without postponing complete events.
             return "\n".join(texts), stream.tell() - len(line)
-        if b"task-notification" not in line:
-            continue
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        for text in notification_parts(row):
-            if not isinstance(text, str):
-                continue
-            start = text.find("<task-notification>")
-            if start < 0 or (start and not text.startswith("<system-reminder>")):
-                continue
-            if "<event>" in text[start:]:
-                texts[text[start:].removesuffix("</system-reminder>").strip()] = None
+        for text in notification_texts(line):
+            texts[text] = None
     return "\n".join(texts), stream.tell()
 
 
@@ -116,12 +86,49 @@ def scrub_notifications(stream, offset, path, session):
     return (offset if retry else end), messages
 
 
+def state_file(path, suffix=""):
+    state = Path.home() / ".claude/state/credential_scrub/notifications"
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return state / (hashlib.sha256(os.fsencode(path)).hexdigest() + suffix)
+
+
+def note_late(path, record):
+    """Append to the record of sweeps whose hook stopped waiting (#593).
+
+    The hook appends "?" when it stops waiting. A sweep that cannot deliver its
+    reply appends "?" and its messages: counts and key names, never a value.
+    """
+    try:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+        with os.fdopen(os.open(state_file(path, ".late"), flags, 0o600), "ab") as file:
+            file.write(record + b"\n")
+    except OSError:
+        pass
+
+
+def late_messages(path):
+    # Report what a sweep found after its hook stopped waiting, or that it died.
+    late = state_file(path, ".late")
+    taken = late.with_suffix(".taken")
+    try:
+        late.rename(taken)  # a later append starts a new record
+        with os.fdopen(os.open(taken, os.O_RDONLY | os.O_NOFOLLOW), "rb") as file:
+            records = file.read().splitlines()
+        taken.unlink()
+    except FileNotFoundError:
+        return []
+    if b"?" not in records:
+        return []
+    # shortcut: a reply written just as the hook stopped waiting is lost and reads
+    # as INTERRUPTED; this sweep has already rechecked from the saved cursor.
+    found = [json.loads(record) for record in records if record != b"?"]
+    return [message for messages in found for message in messages] if found else [INTERRUPTED]
+
+
 def cursor_file(path):
     # Missing or unusable state costs a full scan, never a skipped scan.
     try:
-        state = Path.home() / ".claude/state/credential_scrub/notifications"
-        state.mkdir(parents=True, exist_ok=True, mode=0o700)
-        cursor = state / hashlib.sha256(os.fsencode(path)).hexdigest()
+        cursor = state_file(path)
         flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
         file = os.fdopen(os.open(cursor, flags, 0o600), "r+b")
         info = os.fstat(file.fileno())
@@ -149,12 +156,13 @@ def sweep(path, session):
                 offset = int(saved)
         if offset and os.pread(stream.fileno(), 1, offset - 1) != b"\n":
             offset = 0
+        earlier = late_messages(path) if checkpoint else []
         end, messages = scrub_notifications(stream, offset, path, session)
         if checkpoint and end != offset:
             checkpoint.seek(0)
             checkpoint.write(identity + b" " + str(end).encode())
             checkpoint.truncate()
-    return messages
+    return earlier + messages
 
 
 def detach(payload):
@@ -166,9 +174,14 @@ def detach(payload):
     worker = subprocess.Popen([sys.executable, __file__, "--sweep"], start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
-        return worker.communicate(json.dumps(payload).encode(), timeout=WAIT)[0]
+        reply = worker.communicate(json.dumps(payload).encode(), timeout=WAIT)[0]
     except subprocess.TimeoutExpired:
+        note_late(str(Path(payload["transcript_path"])), b"?")  # the next sweep reports the outcome
         return json.dumps({"systemMessage": BACKGROUND}).encode()
+    # A sweep killed before it saved the cursor is redone by the next one.
+    if worker.returncode:
+        return json.dumps({"systemMessage": FAILURE}).encode()
+    return b"" if reply == b"{}\n" else reply  # {} only proves the sweep replied
 
 
 def main():
@@ -184,11 +197,12 @@ def main():
         # Preserve the real Read call ID for the shared deferred rewrite.
         sys.stdout.buffer.write(scrub(VALUE, payload))
     elif event in ("Stop", "SessionEnd") and sys.argv[1:] == ["--sweep"]:
-        if messages := sweep(str(Path(path)), session):  # Match the manifest writer's path spelling.
-            try:
-                print(json.dumps({"systemMessage": "\n".join(messages)}), flush=True)
-            except OSError:
-                pass  # The hook already returned.
+        path = str(Path(path))  # Match the manifest writer's path spelling.
+        messages = sweep(path, session) or []
+        try:
+            print(json.dumps({"systemMessage": "\n".join(messages)} if messages else {}), flush=True)
+        except OSError:  # The hook stopped waiting: the next sweep reports this one.
+            note_late(path, b"?\n" + json.dumps(messages).encode())
     elif event in ("Stop", "SessionEnd"):
         sys.stdout.buffer.write(detach(payload))
 

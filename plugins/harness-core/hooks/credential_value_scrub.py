@@ -324,6 +324,43 @@ def filter_rows(data, program, count):
     return rows
 
 
+def notification_parts(row):
+    # A Read result or a discussion of the markup is not a delivered event.
+    if not isinstance(row, dict):
+        return
+    kind = row.get("type")
+    if kind == "queue-operation":
+        yield row.get("content")
+    elif kind == "attachment" and isinstance(row.get("attachment"), dict):
+        yield row["attachment"].get("prompt")
+    elif isinstance(row.get("message"), dict):
+        content = row["message"].get("content")
+        if kind == "user":
+            yield content
+        elif kind == "api-request-blob" and isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    yield part.get("text")
+
+
+def notification_texts(line):
+    """Yield the delivered task notifications in one transcript row (#539)."""
+    if b"task-notification" not in line:
+        return
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return
+    for text in notification_parts(row):
+        if not isinstance(text, str):
+            continue
+        start = text.find("<task-notification>")
+        if start < 0 or (start and not text.startswith("<system-reminder>")):
+            continue
+        if "<event>" in text[start:]:
+            yield text[start:].removesuffix("</system-reminder>").strip()
+
+
 def is_json(row):
     try:
         json.loads(row)
@@ -389,12 +426,19 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                     after = after.rjust(len(before))
                 else:
                     after = after.ljust(len(before))
-                if last is not None and b"task-notification" in before:
+                if last is not None and any(notification_texts(before)):
                     last[start] = before, after
                     continue
                 if os.pwrite(fd, after, start) != len(before):
                     raise OSError("short transcript write")
                 changed += 1
+            if last and stream.tell() >= end and not unfinished and os.fstat(fd).st_size == end:
+                # Every row is scanned. An append after this point is scanned below.
+                for start, (before, after) in last.items():
+                    if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
+                        raise OSError("cannot safely update transcript row")
+                    changed += 1
+                last.clear()
             if stream.tell() >= end and (unfinished or os.fstat(fd).st_size > end):
                 # Revisit the unfinished row as well as new rows. Coalesce bursts
                 # within 1.275s of total backoff under the 10s hook timeout.
@@ -404,10 +448,6 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
                 time.sleep(0.005 * 2**rechecks)
                 rechecks += 1
                 end = os.fstat(fd).st_size
-        for start, (before, after) in (last or {}).items():
-            if os.pread(fd, len(before), start) != before or os.pwrite(fd, after, start) != len(before):
-                raise OSError("cannot safely update transcript row")
-            changed += 1
         final = os.lstat(path)
         if not os.path.samestat(snapshot, final) or final.st_size != end:
             raise OSError("transcript changed during scrub")
