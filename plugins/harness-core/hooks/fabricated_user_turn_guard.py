@@ -562,7 +562,7 @@ def _payload_targeted(payload: dict) -> bool:
     tool_name = payload.get("tool_name")
     if tool_name in {"Agent", "Task"}:
         return True
-    if tool_name != "Bash":
+    if tool_name not in {"Bash", "Monitor"}:
         return False
     tool_input = payload.get("tool_input")
     return (
