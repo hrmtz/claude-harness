@@ -56,6 +56,21 @@ def test_shell_guards_registered_for_monitor():
     # A new Bash PreToolUse hook covers Monitor unless it is added to the allowlist.
     assert bash - monitor <= BASH_ONLY_ADVISORS, bash - monitor
     assert MONITOR_SCRUBBERS <= registered("PostToolUse", "Monitor")
+    # Grok names its tool `monitor` and has no Monitor alias; its matcher is exact.
+    grok = set(json.loads((PLUGINS / "cross_cli_hooks.json").read_text())["grok"]["hooks"])
+    grok = {name.rsplit("/", 1)[-1] for name in grok}
+    assert (SHELL_GUARDS & grok) <= registered("PreToolUse", "monitor")
+    assert (MONITOR_SCRUBBERS & grok) <= registered("PostToolUse", "monitor")
+
+
+def test_grok_monitor_payload_is_guarded(tmp_path):
+    payload = {"toolName": "monitor", "hookEventName": "pre_tool_use",
+               "toolInput": {"command": "sops -d x.enc.yaml", "description": "x"}}
+    env_extra = {"GROK_HOOK_EVENT": "pre_tool_use"}
+    for hook in (CORE / "bash_command_guard.sh", RAILS / "pipeline_preflight_gate.sh"):
+        if hook.name == "pipeline_preflight_gate.sh":
+            payload["toolInput"]["command"] = "vastai create instance 1"
+        assert decision(run(hook, payload, tmp_path, env_extra=env_extra)) == "deny", hook.name
 
 
 def clean_env(home: Path) -> dict:
@@ -65,10 +80,11 @@ def clean_env(home: Path) -> dict:
     return env
 
 
-def run(hook: Path, payload: dict, home: Path, cwd: Path | None = None):
+def run(hook: Path, payload: dict, home: Path, cwd: Path | None = None, env_extra=None):
     runner = [sys.executable] if hook.suffix == ".py" else ["bash"]
+    env = dict(clean_env(home), **(env_extra or {}))
     proc = subprocess.run(runner + [str(hook)], input=json.dumps(payload), capture_output=True,
-                          text=True, env=clean_env(home), cwd=cwd, timeout=30, check=False)
+                          text=True, env=env, cwd=cwd, timeout=30, check=False)
     return proc
 
 

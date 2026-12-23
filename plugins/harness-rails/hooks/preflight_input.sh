@@ -19,7 +19,7 @@ else
         exit 0
     fi
     TOOL_NAME=$(echo "$HOOK_INPUT" | jq -r '.tool_name // .toolName // ""' 2>/dev/null || true)
-    case "$TOOL_NAME" in Bash|Monitor|run_terminal_command) ;; *) exit 0 ;; esac
+    case "$TOOL_NAME" in Bash|Monitor|monitor|run_terminal_command) ;; *) exit 0 ;; esac
     CMD=$(echo "$HOOK_INPUT" | jq -r '.tool_input.command // .toolInput.command // ""' 2>/dev/null || true)
     refuse_preflight() { cat >&2; exit 2; }
 fi

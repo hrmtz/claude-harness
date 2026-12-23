@@ -160,7 +160,7 @@ class TestInstaller(unittest.TestCase):
         self.assertEqual(len(sanada), 1)
         self.assertEqual(
             {k: sanada[0][k] for k in ("event", "matcher", "timeout")},
-            {"event": "PreToolUse", "matcher": "Bash|Monitor", "timeout": 12},
+            {"event": "PreToolUse", "matcher": "Bash|Monitor|monitor", "timeout": 12},
         )
         # lifecycle events carry no matcher
         for h in hooks:
@@ -328,7 +328,7 @@ class TestInstaller(unittest.TestCase):
         self.assertEqual(len(sanada), 1)
         self.assertEqual(
             {key: sanada[0][key] for key in ("event", "matcher", "timeout")},
-            {"event": "PreToolUse", "matcher": "Bash|Monitor", "timeout": 12},
+            {"event": "PreToolUse", "matcher": "Bash|Monitor|monitor", "timeout": 12},
         )
 
 

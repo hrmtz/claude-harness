@@ -71,7 +71,7 @@
         ]
       },
       {
-        "matcher": "Bash|Monitor",
+        "matcher": "Bash|Monitor|monitor",
         "hooks": [
           {
             "type": "command",
@@ -175,7 +175,7 @@
         ]
       },
       {
-        "matcher": "Bash|Monitor|Grep|Task|Agent|WebFetch|mcp__.*",
+        "matcher": "Bash|Monitor|monitor|Grep|Task|Agent|WebFetch|mcp__.*",
         "hooks": [
           {
             "type": "command",
@@ -185,7 +185,7 @@
         ]
       },
       {
-        "matcher": "Bash|Monitor|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.*",
+        "matcher": "Bash|Monitor|monitor|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.*",
         "hooks": [
           {
             "type": "command",
