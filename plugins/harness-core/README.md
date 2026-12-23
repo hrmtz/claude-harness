@@ -1,6 +1,11 @@
 # harness-core
 
-A defense-in-depth set of Claude Code hooks against credential leaks and workflow lapses. The full wired set is in `hooks/hooks.json` (authoritative — the count lives there, deliberately not copied into prose that would drift); this README documents the original core trio in detail, but the plugin has grown well beyond it (credential scrubbers, branch-policy / rotation-propagation / 真田 auto-backup guards, session-context rails, and a Stop/SubagentStop **security-review depth gate** — `sr_depth_gate.py`, which blocks a `/security-review` no-findings verdict when a changed file was never opened with Read — etc.).
+The [hook manifest](hooks/hooks.json) lists the active Claude Code hooks.
+They guard shell commands and file reads, scrub credentials, enforce branch
+and rotation policies, back up files and supply session context. The
+Stop/SubagentStop security-review depth gate (`sr_depth_gate.py`) blocks a
+`/security-review` no-findings verdict when a changed file was never opened
+with Read.
 
 ## Hooks
 
@@ -227,24 +232,12 @@ not enable Code Mode through the test gateway, so the regression uses
 synthetic Bash events. Dispatch from an enabled `REPL` session remains
 unverified. The harness does not inspect the outer JavaScript.
 
-### 3. `admission_reminder.sh` — UserPromptSubmit
+### Unregistered advisory hooks
 
-When the **user prompt OR the last 3 assistant turns** contain certain admission keywords, injects a reflexive procedure into context as `additionalContext`.
-
-**Pattern catalog** (excerpt):
-
-| Trigger | Reminder |
-|---|---|
-| `リーク \| leak \| credential.*leak \| password.*expos \| api.*key.*出` | sanitize active jsonl + rotate + log to memory |
-| `沈黙 \| silent \| broadcast.*忘 \| 沈黙.*\dh` | lead role status broadcast required (mailbox tail + 4-item broadcast set) |
-| `todo \| あとで \| メモ \| 忘れ.*ない` | `gh issue create` externalize, don't keep in head |
-| `壊れ \| broken \| 復元.*でき` | persistent backup path reminder |
-| `(issue\|memory\|todo\|タスク).*(化\|登録).*(しとく\|する).*\?` | autonomy-scope tasks: just do it, don't ask permission |
-| `ちょうど書いた直後.*違反 \| memory 化した瞬間` | recursive meta-violation → structural fix urgent |
-| `連発 \| systematic.*failure \| N 回目` | recurrence detected → hook / wrapper required |
-| `放置 \| やってない \| 抜けて \| 忘れて` | unfinished work admission → catch up before user calls it out |
-
-Some patterns are project-specific (memory file names, mailbox path) — feel free to fork and adapt the `REMINDERS` dict for your own workflow.
+Stage 2 removed `admission_reminder.sh`, `long_task_advisor.sh` and
+`check_early_check_timer.sh` from the manifest. The scripts remain available
+for older configurations and direct tests. `negative_claim_advisor.sh` and
+the harness-rails `self_check_reminder.sh` remain registered.
 
 ## Manual config (without plugin install)
 
@@ -263,9 +256,6 @@ If you don't want to use the plugin marketplace, add to `~/.claude/settings.json
     "PostToolUse": [{
       "matcher": "Bash|Grep|Task|Agent|WebFetch|mcp__.*",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/credential_value_scrub.sh", "timeout": 10 }]
-    }],
-    "UserPromptSubmit": [{
-      "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/admission_reminder.sh", "timeout": 5 }]
     }]
   }
 }
@@ -338,17 +328,13 @@ This means earlier blocks may be missing. It does not arm quarantine.
 
 - **Add a credential pattern** by editing `PATTERNS` in `credential_patterns.sh`. The last `|` separates the POSIX ERE from the replacement. Reserve `~` for the sed delimiter.
 - **Add a block rule**: edit `bash_command_guard.sh` `PATTERNS_REASONS` array, format `'<regex>:::<explanation>'`
-- **Add an admission keyword**: edit `admission_reminder.sh` `REMINDERS` dict, format `['<regex>']='<reminder text>'`
 - **Include memory mtimes in temporal grounding**: set `HARNESS_TEMPORAL_MEMORY_DIR=/path/to/memory`.
 
 After editing, restart Claude Code (or just start a new session — hooks are loaded at session init).
 
-## Why these three together?
+## How the guards and scrubbers work together
 
-They're **three layers of the same defense**:
-
-1. **Pre-execution gate** (bash_command_guard) — blocks the obvious bad commands before they run
-2. **Post-execution sanitize** (credential_value_scrub) — catches what slipped through, scrubs the transcript
-3. **Reflexive reminder** (admission_reminder) — when the agent or user **notices something went wrong**, force the recovery procedure into context immediately, don't wait for memory recall
-
-Each layer covers what the others miss. Removing any one creates a gap.
+`bash_command_guard.sh` checks commands before execution.
+`credential_value_scrub.sh` checks tool results and scrubs the transcript
+when it detects an exposed value. Rotate exposed credentials even if
+the transcript was scrubbed.

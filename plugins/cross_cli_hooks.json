@@ -12,10 +12,8 @@
       "harness-core/hooks/pg_rotation_propagation_guard.sh",
       "harness-rails/hooks/pipeline_preflight_gate.sh",
       "harness-rails/hooks/phase_review_gate.sh",
-      "harness-core/hooks/long_task_advisor.sh",
       {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUse"},
       {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUseFailure"},
-      "harness-core/hooks/admission_reminder.sh",
       "harness-core/hooks/secret_delivery_prompt.py"
     ],
     "external": [
@@ -36,7 +34,6 @@
       "harness-core/hooks/pg_rotation_propagation_guard.sh",
       "harness-rails/hooks/pipeline_preflight_gate.sh",
       "harness-rails/hooks/phase_review_gate.sh",
-      "harness-core/hooks/long_task_advisor.sh",
       {
         "path": "harness-core/hooks/credential_file_read_guard.sh",
         "event": "PreToolUse",
@@ -48,12 +45,10 @@
         "matcher": "mcp__.*__(read_file|read_text_file|get_file)$"
       },
       "harness-core/hooks/check_zsh_reserved_vars.sh",
-      "harness-core/hooks/check_early_check_timer.sh",
       {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUse"},
       {"path": "harness-core/hooks/credential_scrub.sh", "event": "PostToolUse"},
       {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUseFailure"},
       {"path": "harness-core/hooks/credential_scrub.sh", "event": "PostToolUseFailure"},
-      "harness-core/hooks/admission_reminder.sh",
       "harness-core/hooks/secret_delivery_prompt.py"
     ]
   }

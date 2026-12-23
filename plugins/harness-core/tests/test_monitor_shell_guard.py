@@ -39,7 +39,7 @@ SHELL_GUARDS = {
 }
 # Bash PreToolUse hooks not registered for Monitor by name (advice only). A
 # converting host still delivers Monitor calls to them as Bash.
-BASH_ONLY_ADVISORS = {"long_task_advisor.sh", "fat_output_advisor.sh"}
+BASH_ONLY_ADVISORS = {"fat_output_advisor.sh"}
 MONITOR_SCRUBBERS = {"credential_value_scrub.sh", "credential_scrub.sh"}
 
 
