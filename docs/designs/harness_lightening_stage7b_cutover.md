@@ -1,7 +1,7 @@
 # Stage 7b cutover of the Bash command guard
 
-**Hold production on shell.** Run the replay of record
-after merging both #576 and #565. Step 0 installs an all-shell release.
+**Hold production on shell.** Run the replay of record once the guard
+changes in section 4 have landed. Step 0 installs an all-shell release.
 Only then may the owner enable Go for one existing PreToolUse entry,
 starting with Claude on yoichi. No live shadow, extra hook or automatic
 promotion. This design authorizes no host change. Current-behavior references use
@@ -250,22 +250,37 @@ and recovered {C6_CX_RECOVERED}. It cannot qualify any cell for promotion.
   PostToolUse, with four distinct IDs. Shape and ID overlap alone cannot
   clear these warnings. The classification gate below must pass at G.
 
-## 4. Replay of record after #576 and #565
+## 4. Replay of record at the reviewed guard commit
 
-Merge both [#576](https://github.com/hrmtz/claude-harness/pull/576) (#541 and #543)
-and [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495), each with
-its Go mirror. The **replay of record** is the full yoichi and chichibu
-comparison at the same post-#565/#576 guard commit
-`G = {CUTOVER_GUARD_COMMIT_40_HEX}`. G is the first reviewed `dev` commit
-that contains both merges and any approved reconciliation. This can be
-the later merge itself or a separate reconciliation commit. Verify that
-each reviewed merge commit is G itself or an ancestor of G. At G, require
-a fresh `go test ./...` in `prototypes/hook_runner` to pass with GNU grep
-and `HC_ERE_LINES` supplied. Verify the #495 and #541 behaviors below,
-then record the 40-digit ID.
+The **replay of record** is the full yoichi and chichibu comparison at
+the same guard commit `G = {CUTOVER_GUARD_COMMIT_40_HEX}`. As of the day
+of the replay of record, identify every PR merged into `dev` that changed
+`plugins/harness-core/hooks/bash_command_guard.sh`,
+`plugins/harness-core/hooks/lib.sh` or the Go mirror under
+`prototypes/hook_runner/guard/`. G is the first reviewed `dev` commit
+containing all such merges and any approved reconciliation. Verify that
+each qualifying merge commit is G itself or an ancestor of G. A separate
+reconciliation commit can qualify.
+
+Wait for all listed changes and their Go mirrors to land. The list shows
+the planned merge order. Add one line per additional qualifying PR and
+apply the same rule to select G.
+
+- [#576](https://github.com/hrmtz/claude-harness/pull/576) (#541) covers Codex shell launches.
+- [#602](https://github.com/hrmtz/claude-harness/pull/602) (#543) covers agy shells reading commands from task input.
+- [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495) covers agy watchdog refusals.
+
+At G, require a fresh `go test ./...` in `prototypes/hook_runner` to pass
+with GNU grep. For this check, point `HC_ERE_LINES` at a file containing
+the raw Bash payloads from `plugins/harness-core/tests/fp_corpus/corpus.jsonl`
+at G in file order. Extract them with `jq -r 'select(.type == "bash") | .payload'`
+as in [#594](https://github.com/hrmtz/claude-harness/pull/594). The full
+7a container run still uses its generated `/work/ere_lines.txt`
+(`prototypes/hook_runner/harness/in_container.sh:14-19`).
+Verify each behavior below at G, then record the 40-digit ID.
 On both hosts and in every lane set **`PR_HEAD = DEV_HEAD = G`** for the
-runner and frozen tree. Neither topic head, a moving branch, run 6 at
-`b309b63` nor an intermediate run after only one of them qualifies.
+runner and frozen tree. Exclude topic heads, moving branches, run 6 at
+`b309b63` and any intermediate run missing a required merge or reconciliation.
 
 Bind the later installer, supervisor and wiring by their own reviewed
 release ID `{CUTOVER_PACKAGE_SHA256}` to that exact G. Their hashes are
@@ -298,9 +313,16 @@ plan requires a newly approved G and full replays on both hosts.
   The extractor covers shell launches and does not replay `write_stdin` as
   a shell call (`prototypes/hook_runner/harness/session_logs.py:341-361`).
   Make no claim that later input is intercepted.
-- [#543](https://github.com/hrmtz/claude-harness/issues/543) is in scope
-  for #576. This memo makes no #543 behavior claim at G about refusing
-  agy launches or intercepting later `send_command_input` calls.
+- [#543](https://github.com/hrmtz/claude-harness/issues/543). For agy
+  `toolCall.name == "run_command"`, verify on both engines that a recognized
+  shell reading commands from task input is denied **at launch**. Require
+  exit 0 with agy's `decision` set to `deny` and the same `reason`.
+  Check that a benign one-shot command, a script file and an ordinary
+  data reader still run. Confirm an unrelated agy tool and a non-agy
+  lookalike without the Codex signal are unaffected. This checks launch only.
+  It makes no claim about later `manage_task` input (`Action=send_input`)
+  or `send_command_input`. See the [agy contract at 6be4b77](https://github.com/hrmtz/claude-harness/blob/6be4b773af8e18e0acd7a7e9cc8700fbc97c3e6e/docs/agy_hooks.md#L76-L91)
+  and [shared controls](https://github.com/hrmtz/claude-harness/blob/6be4b773af8e18e0acd7a7e9cc8700fbc97c3e6e/prototypes/hook_runner/guard/guard_test.go#L107-L151).
 
 ### Required evidence for G
 
@@ -391,8 +413,8 @@ Its `allowed_differences.json` SHA-256 is
 | bash-nul-warning | 1 | {YL_NUL} | {YD_NUL} | {CH_NUL} | {CN_NUL} |
 | killed-by-test | 1 | {YL_KILL} | {YD_KILL} | {CH_KILL} | {CN_KILL} |
 
-**Integration check required.** The cited #576 draft lacks both the #577
-change to `hooks/lib.sh` and #565 at `5deaf84`. The latter's
+**Integration check required.** The cited #576 draft omits changes
+including #577's update to `hooks/lib.sh` and #565 at `5deaf84`. The latter's
 [additional watchdog tests](https://github.com/hrmtz/claude-harness/blob/5deaf8479cecfb63a3080e333c5045f478a3407b/plugins/harness-core/tests/test_guard_scanner_failclosed.py#L347-L408)
 are in a captured suite (`prototypes/hook_runner/harness/capture_tests.sh:9-12`).
 Before either host runs, guard-orch must reconcile the **combined** plan,
