@@ -466,7 +466,7 @@ Each row is the owner's decision; the default is deletion.
 |---|---|---|
 | `experiments/` | 33 files, 4,535 lines | not deletable as it stands: `formation` SKILL.md links to three of its reports (lines 153–154 and 191). Either those reports stay or the links are replaced first; the lines are not counted as a saving until then |
 | Design documents for closed issues in `docs/designs/` | part of 11,053 lines | nothing, provided no test or script reads the file |
-| `plugins/harness-craft` (#91) | 4 skills, 376 lines | its entry in `.claude-plugin/marketplace.json` (lines 39–43); `.agents/plugins/marketplace.json` has four plugins and does not list it; delete unless the pressure test is run |
+| `plugins/harness-craft` (#91) | 4 skills, 376 lines | its entry in `.claude-plugin/marketplace.json` (lines 39–43); `.agents/plugins/marketplace.json` has four plugins and does not list it; done: deleted in PR #504 (427 lines with its README and plugin.json; the pressure test was not run) |
 
 Not in this stage:
 
@@ -483,7 +483,7 @@ Not in this stage:
   `ultramagi/SKILL.md` refers to it at line 232. It stays until #128 is
   decided; removal then updates that reference and the contract.
 
-- Expected saving: 376 lines for `harness-craft` plus the design documents
+- Expected saving: 376 lines for `harness-craft` (done: 427 lines deleted in PR #504) plus the design documents
   the owner chooses; `experiments/` is excluded for now.
 - Checks: in an isolated copy with the deletion applied, every script under
   `plugins/*/scripts` imports, `magi_protocol.py` exits 0,
@@ -550,7 +550,7 @@ needs an explicit change to that number.
 | #25 agy port | Close | stale since 2026-06-17 on an unmerged branch; agy now converts the manifests directly |
 | #56 commit vocabulary lint | Close | adds a hook; the manual fix sufficed |
 | #60 Claude × Qwen dev loop | Close | superseded by `formation --cli qwen` and #436 |
-| #91 pressure-test craft skills | Fold into stage 5 | the test is the condition for keeping `harness-craft` |
+| #91 pressure-test craft skills | Fold into stage 5 | the test is the condition for keeping `harness-craft`; not run, so `harness-craft` is deleted in PR #504 |
 | #103 shared timer | Close | idea only; names the retired mailbox path |
 | #106 Deja Review | Keep separate | slice 0 is a live dependency of the magi scripts; update its stale status text |
 | #118 split harness-core | Fold into stage 2, in part | stage 2 covers only its always-on-hook point; duplication and ownership stay open in the issue |
@@ -604,7 +604,7 @@ Third review (`e40ecb9`, REVISE).
 | 2 HIGH | unregistering alone breaks the sync test; two tests missing from the table | fixture hook for the sync test in stage 1; stage 2 corrected and the two tests added |
 | 3 MED | formation skill split breaks two tests | command index kept in the body; both tests are acceptance checks of stage 4 |
 | 4 MED | unchanged baseline spans 1,529–2,777 ms | absolute time targets removed; paired old/new runs; counts as targets; 22 commands and 31 process IDs for the certain deletions |
-| 5 LOW | `harness-craft` is in one marketplace file; `experiments/` is referenced | corrected; `experiments/` not counted |
+| 5 LOW | `harness-craft` is in one marketplace file; `experiments/` is referenced | corrected; `experiments/` not counted; `harness-craft` deleted in PR #504 |
 
 Fourth review (`1d97cce`, REVISE).
 
