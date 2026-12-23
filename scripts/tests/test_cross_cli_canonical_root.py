@@ -308,7 +308,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertEqual(linked_script.read_bytes(), (manifest.parent / linked_script.name).read_bytes())
             reminders = [h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
                          if "admission_reminder.sh" in h["command"]]
-            self.assertEqual(reminders, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live)),
+            # Sync names Claude's chassis on every command it writes (#495).
+            self.assertEqual(reminders, ["export HARNESS_CHASSIS=claude; " + dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live)),
                                          stale(linked_script)["hooks"][0]["command"]])
             self.assertEqual(canonical["UserPromptSubmit"][-1], stale(linked_script))
             canonical["UserPromptSubmit"].pop()
@@ -412,7 +413,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             blocks = payload["hooks"]["UserPromptSubmit"]
             block = next(b for b in blocks if any("admission_reminder.sh" in h["command"] for h in b["hooks"]))
             hook = next(h for h in block["hooks"] if "admission_reminder.sh" in h["command"])
-            declared = hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(live))
+            # As sync writes it: Claude's chassis is named on every command (#495).
+            declared = "export HARNESS_CHASSIS=claude; " + hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(live))
             session_end = (
                 "nohup bash $HOME/projects/hippocampus-mcp/scripts/session_end_ingest.sh "
                 "</dev/null >/dev/null 2>&1 & disown; exit 0"
