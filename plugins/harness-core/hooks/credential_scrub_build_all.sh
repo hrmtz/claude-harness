@@ -43,18 +43,23 @@ CHECK_ONLY=0
 #   1 = flat mapping            (builder can cover it)
 #   2 = unreadable / not a mapping (unsupported; never invoke sops)
 classify_file() {
-    python3 - "$1" <<'PY'
-import sys, yaml
-try:
-    doc = yaml.safe_load(open(sys.argv[1]))
-except Exception:
-    sys.exit(2)          # unreadable: treat as unsupported, do not decrypt
-if not isinstance(doc, dict):
-    sys.exit(2)
-nested = [k for k, v in doc.items() if k != "sops" and isinstance(v, (dict, list))]
-sys.exit(0 if nested else 1)
-PY
+    local shape
+    local args=(--classify "$1")
+    [ "$CHECK_ONLY" = 1 ] || args+=(--baseline-env-file "$BASELINE_ENV")
+    # A Python startup failure can exit 1. Only a positive result means flat.
+    shape=$(python3 "$BUILD_PY" "${args[@]}") || return 2
+    case "$shape" in
+        nested) return 0 ;;
+        flat) return 1 ;;
+        *) return 2 ;;
+    esac
 }
+
+if [ "$CHECK_ONLY" = 0 ]; then
+    BASELINE_ENV=$(mktemp "${TMPDIR:-/tmp}/credential_scrub_baseline.XXXXXX") || exit 1
+    trap 'rm -f "$BASELINE_ENV"' EXIT
+    compgen -e > "$BASELINE_ENV" || exit 1
+fi
 
 built=0; skipped_complex=0; missing=0; present=0; failed=0; unreadable=0
 complex_files=()
@@ -79,7 +84,9 @@ for f in "$SECRETS_DIR"/*.enc.yaml; do
     if [ -f "$manifest" ]; then present=$((present + 1)); else missing=$((missing + 1)); fi
     [ "$CHECK_ONLY" = "1" ] && continue
 
-    if sops exec-env "$f" "python3 '$BUILD_PY' --source-file '$f'" >/dev/null 2>&1; then
+    printf -v inner '%q ' python3 "$BUILD_PY" --source-file "$f" \
+        --baseline-env-file "$BASELINE_ENV" --output "$manifest"
+    if sops exec-env "$f" "$inner" >/dev/null 2>&1; then
         built=$((built + 1))
     else
         # Do not print sops' stderr: on the failure paths it can contain
@@ -94,7 +101,7 @@ echo "sops files: $((present + missing + skipped_complex + unreadable))  manifes
 
 if [ "$unreadable" -gt 0 ]; then
     echo
-    echo "NO HMAC COVERAGE — unreadable or not a YAML mapping; sops was NOT invoked:" >&2
+    echo "NO HMAC COVERAGE — unreadable, unsupported, or ambient collision; sops was NOT invoked:" >&2
     for u in "${unreadable_files[@]}"; do echo "  - $u" >&2; done
 fi
 
