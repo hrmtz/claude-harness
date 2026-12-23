@@ -502,6 +502,57 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
             print(f"{tool} {name} {len(commands)}/{len(commands)}")
 
 
+def test_runtime_shell_inputs_in_outward_only_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    readers = [
+        'echo git push | eval "$(cat)"', 'echo git push > >(eval "$(cat)")',
+        'eval $(cat)', 'builtin eval "`cat`"', 'source "$(printf %s file)"',
+        '. $(printf %s file)', 'eval "echo $(date)"',
+    ]
+    supplied = [
+        "echo push | xargs git", "xargs -n 1 /usr/bin/gh", "xargs -I{} formation",
+        "xargs -- mailbox-send", "command xargs env LC_ALL=C discord-bot",
+        "xargs git status",
+    ]
+    ordinary = [
+        "eval 'git status'", "source file", ". ./env.sh", "bash script.sh",
+        'echo "$(cat)"', "echo 'eval $(cat)'", "echo xargs git", "xargs echo git",
+        "xargs -n 1 wc -l", "git status", "gh issue list", "formation report done",
+    ]
+    for tool in ("Bash", "Monitor"):
+        for command in readers + supplied:
+            assert guard.pre_tool_use(payload("PreToolUse", "unarmed", tool, command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(readers + supplied):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in ordinary:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+
+
+def test_unquoted_dynamic_command_words_in_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    dynamic = [
+        "while read line; do $line; done <<< 'git push'", "x=git; $x push",
+        "${PAGER:-cat} README.md", "$1 --help", "env LANG=C $TOOL --version",
+        "$(command -v python3) -V", "`command -v ls` -a", "A=1 $HOME/bin/example check",
+    ]
+    data = [
+        "echo $HOME", "echo $(date)", "printf '%s' '$CC'", "tool=$(command -v python3)",
+        "while read line; do echo $line; done", '"$PYTHON" -V', "'$literal' argument",
+        r"\$literal argument", "git status -- $path", "echo `date`",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", dynamic[0])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for index, command in enumerate(dynamic):
+            result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{index}", tool, command))
+            assert result["hookSpecificOutput"]["permissionDecision"] == "ask", command
+        for command in data:
+            assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.

@@ -364,6 +364,7 @@ def _split_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | 
 
 def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
     index = 0
+    via_xargs = False
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
     while index < len(tokens):
         while index < len(tokens) and assignment.fullmatch(tokens[index]):
@@ -385,6 +386,9 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
             raise GuardError("ambiguous compound prefix")
         base = os.path.basename(word)
         if base not in WRAPPERS:
+            # xargs can supply the subcommand at runtime, even through another wrapper.
+            if via_xargs and base in {"git", "gh", "formation", "mailbox-send", "discord-bot"}:
+                raise GuardError("xargs supplies target arguments")
             return tokens[index:]
         index += 1
         if base == "env":
@@ -431,6 +435,7 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                 else:
                     index += 1
         elif base == "xargs":
+            via_xargs = True
             value_options = {
                 "-a", "--arg-file", "-d", "--delimiter", "-E", "-I",
                 "--replace", "-L", "--max-lines", "-n", "--max-args", "-P",
@@ -554,6 +559,11 @@ def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
     if not args:
         return False
     executable = os.path.basename(args[0])
+    if executable in {"eval", "source", "."}:
+        # A substitution can read code or a script path from stdin. shlex splits
+        # an unquoted $(...) at the opening parenthesis, leaving the dollar here.
+        if any("$(" in arg or "`" in arg for arg in args[1:]) or args[-1].endswith("$"):
+            return True
     if executable in SHELLS:
         after_c = None
         for index, token in enumerate(args[1:], 1):
@@ -628,6 +638,7 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
     line_start = 0
     producer_start = 0
     word_start = 0
+    marked = None
     continued = []
     piece_start = 0
     index = 0
@@ -656,6 +667,14 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
             word_start = index + 1
             if char in ";&|":
                 producer_start = index + 1
+        if index == word_start and not single and not double and (
+            char == "`" or (char == "$" and re.fullmatch(r"[A-Za-z0-9_{(@*#?$!-]", command[index + 1:index + 2]))
+        ):
+            # shlex removes quotes. Mark only unquoted expansions before splitting,
+            # using NUL because command_is_target excludes it from the original.
+            if marked is None:
+                marked = list(command)
+            marked[index] = "\x00"
         if strip_comments and char == "#" and index == word_start:
             yield command[line_start:index]
             index = command.find("\n", index)
@@ -703,6 +722,11 @@ def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[
                 producer_start = end + 1
             index = end
         index += 1
+    if marked is not None:
+        for segment, _ in _segments(_tokenize("".join(marked))):
+            words = _unwrap(segment, exec_name=True)
+            if words and words[0].startswith("\x00"):
+                raise GuardError("dynamic command word")
     if line_start:
         yield command[line_start:]
     if continued:
