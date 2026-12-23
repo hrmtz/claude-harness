@@ -24,6 +24,7 @@ on:
       - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_agy_hooks.py"
       - "plugins/harness-core/tests/test_portable_userland.sh"
+      - "plugins/harness-core/tests/test_credential_scrub_build.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
       - "plugins/harness-core/tests/test_sanada_autobackup.py"
       - "plugins/harness-core/tests/test_temporal_anchor.py"
@@ -112,6 +113,7 @@ jobs:
           bash --version | head -1
           PATH=/usr/bin:/bin bash plugins/harness-core/tests/test_portable_helpers.sh
           bash plugins/harness-core/tests/test_portable_userland.sh
+          python3 plugins/harness-core/tests/test_credential_scrub_build.py
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
           bash plugins/harness-core/tests/test_lib_agy_compat.sh
           python3 plugins/harness-core/tests/test_agy_hooks.py

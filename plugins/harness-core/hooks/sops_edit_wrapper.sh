@@ -64,21 +64,24 @@ fi
 # Baseline env snapshot for ambient-collision detection
 BASELINE_ENV=$(mktemp "${TMPDIR:-/tmp}/credential_scrub_baseline.XXXXXX") || exit 1
 trap 'rm -f "$BASELINE_ENV"' EXIT
-env | cut -d= -f1 | sort -u > "$BASELINE_ENV"
+compgen -e > "$BASELINE_ENV" || exit 1
+
+if ! shape=$(python3 "$BUILD_PY" --classify "$SOPS_FILE" --baseline-env-file "$BASELINE_ENV") \
+    || [ "$shape" != flat ]; then
+    echo "cannot safely export the edited file; manifest not regenerated" >&2
+    exit 1
+fi
 
 cmd=(python3 "$BUILD_PY"
      --source-file "$SOPS_FILE"
      --algorithm "$ALGORITHM"
      --baseline-env-file "$BASELINE_ENV")
-include_manifest="${SOPS_FILE%.enc.yaml}.scrub.yaml"
-if [ -f "$include_manifest" ]; then
-    cmd+=(--include-manifest "$include_manifest")
-fi
 
 inner=$(printf '%q ' "${cmd[@]}")
 inner="${inner% }"
 
-if sops exec-env "$SOPS_FILE" "$inner"; then
+# A failed export can put decrypted values on either stream (#156).
+if sops exec-env "$SOPS_FILE" "$inner" >/dev/null 2>&1; then
     echo "manifest regenerated for $(basename "$SOPS_FILE")"
     exit 0
 else
