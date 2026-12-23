@@ -253,19 +253,48 @@ and recovered {C6_CX_RECOVERED}. It cannot qualify any cell for promotion.
 ## 4. Replay of record at the reviewed guard commit
 
 The **replay of record** is the full yoichi and chichibu comparison at
-the same guard commit `G = {CUTOVER_GUARD_COMMIT_40_HEX}`. As of the day
-of the replay of record, identify every PR merged into `dev` that changed
-`plugins/harness-core/hooks/bash_command_guard.sh`,
-`plugins/harness-core/hooks/lib.sh` or the Go mirror under
-`prototypes/hook_runner/guard/`. G is the first reviewed `dev` commit
-containing all such merges and any approved reconciliation. Verify that
-each qualifying merge commit is G itself or an ancestor of G. A separate
-reconciliation commit can qualify.
+the same guard commit `G = {CUTOVER_GUARD_COMMIT_40_HEX}`. On replay day,
+record the `dev` tip and inspect its complete history. G is the first
+reviewed `dev` commit containing all qualifying commits through that tip,
+all listed PR merges and any approved reconciliation. Each must be G
+itself or an ancestor of G. A separate reconciliation commit can qualify.
 
-Wait for all listed changes and their Go mirrors to land. The list shows
-the planned merge order. Add one line per additional qualifying PR and
-apply the same rule to select G.
+The qualifying set is every commit returned by `git log --format=%H G -- <paths>`
+from the repository root. Use the same query at the recorded `dev` tip
+to check that G omits no qualifying commit. Include direct commits and
+branch history. Use all of these paths together.
 
+- `plugins/harness-core/hooks/bash_command_guard.sh`
+- `plugins/harness-core/hooks/lib.sh`
+- `plugins/harness-core/hooks/credential_patterns.sh`
+- `plugins/harness-core/hooks/credential_file_read_guard.sh`
+- `plugins/harness-core/hooks/guard_heredocs.py`
+- `prototypes/hook_runner/guard/`
+- `prototypes/hook_runner/cmd/`
+- `prototypes/hook_runner/gen_catalog.sh`
+
+Require the run-6 baseline `b309b63` to be an ancestor of G. Each
+qualifying commit unreachable from that baseline must belong to a listed,
+reviewed PR merge or to the approved reconciliation. For a PR merge `M`,
+verify that the commit is in `M^1..M`. An earlier direct push already in
+the first parent's history cannot inherit that PR's approval.
+**Block G if any such post-baseline commit lacks attribution or approval.**
+
+Reviewed means an approving PR review covering the merged revision or
+the owner's recorded approval of the exact change. Apply this standard
+to G, each listed merge and any reconciliation.
+
+Store the full qualifying commit list at G and its SHA-256 in the release
+manifest. Hash the list in bytewise sorted order, one full lowercase
+commit ID per line with an LF after each ID. Record the baseline, replay-day
+tip, G, each post-baseline commit's attribution and the approval references.
+
+Verify approval for the merged change and the planned guard fixes below.
+The fixes appear in planned merge order. Wait for them and their Go
+mirrors to land. Add one line per additional qualifying PR and recheck
+the history.
+
+- [#577](https://github.com/hrmtz/claude-harness/pull/577) introduced `6901d3a` in `plugins/harness-core/hooks/lib.sh` via merge `c66de05`.
 - [#576](https://github.com/hrmtz/claude-harness/pull/576) (#541) covers Codex shell launches.
 - [#602](https://github.com/hrmtz/claude-harness/pull/602) (#543) covers agy shells reading commands from task input.
 - [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495) covers agy watchdog refusals.
@@ -314,12 +343,16 @@ plan requires a newly approved G and full replays on both hosts.
   a shell call (`prototypes/hook_runner/harness/session_logs.py:341-361`).
   Make no claim that later input is intercepted.
 - [#543](https://github.com/hrmtz/claude-harness/issues/543). For agy
-  `toolCall.name == "run_command"`, verify on both engines that a recognized
-  shell reading commands from task input is denied **at launch**. Require
-  exit 0 with agy's `decision` set to `deny` and the same `reason`.
+  `toolCall.name == "run_command"`, verify on both engines that a shell
+  from [#602's shell list at 6be4b77](https://github.com/hrmtz/claude-harness/blob/6be4b773af8e18e0acd7a7e9cc8700fbc97c3e6e/plugins/harness-core/hooks/bash_command_guard.sh#L235-L236)
+  reading commands from task input is denied **at launch**. Require exit 0
+  with agy's `decision` set to `deny` and byte-identical `reason` values
+  from the shell guard and Go mirror.
   Check that a benign one-shot command, a script file and an ordinary
   data reader still run. Confirm an unrelated agy tool and a non-agy
-  lookalike without the Codex signal are unaffected. This checks launch only.
+  lookalike without the agy signal are unaffected. For the lookalike,
+  omit both `ANTIGRAVITY_CONVERSATION_ID` and the agy payload shape.
+  This checks launch only.
   It makes no claim about later `manage_task` input (`Action=send_input`)
   or `send_command_input`. See the [agy contract at 6be4b77](https://github.com/hrmtz/claude-harness/blob/6be4b773af8e18e0acd7a7e9cc8700fbc97c3e6e/docs/agy_hooks.md#L76-L91)
   and [shared controls](https://github.com/hrmtz/claude-harness/blob/6be4b773af8e18e0acd7a7e9cc8700fbc97c3e6e/prototypes/hook_runner/guard/guard_test.go#L107-L151).
