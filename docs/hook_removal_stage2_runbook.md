@@ -86,17 +86,18 @@ type anything. So, on a host where Codex uses this checkout, before any
      && cmp "$CH/plugins/harness-local-inventory.json" "$P/inventory.before" && echo "INVENTORY SAVED"
    ```
 
-   - `would publish: []` and `PLAN OK`, and `INVENTORY SAVED`: go on with
-     the probe (2).
-   - `would publish` lists exactly `claude-harness/harness-core` and/or
-     `claude-harness/harness-formation`, and the checkout is already at or
-     past the merge of step 1 (as on yoichi, see the host table): the
-     checkout has moved already. Start no Codex session for a probe: run the
-     start block below (the pinned one if the checkout is pinned) and then
-     the Codex section first, which publishes and approves.
-   - anything else (another plugin, or a STOP): a `codex` start would
-     publish something this runbook does not cover. Start no Codex session,
-     do not pull, and settle that plugin first.
+   - `would publish: []`, `PLAN OK` and `INVENTORY SAVED`: go on with the
+     probe (2), then the start block that pulls.
+   - a `STOP` whose `would publish` lists only `claude-harness/harness-core`
+     and/or `claude-harness/harness-formation`, while the checkout already
+     contains step 1 (as on yoichi, see the host table): the checkout has
+     moved already. Start no Codex session and do not pull: use the start
+     block that does not pull, then do the Codex section first, which
+     publishes and approves. Pull again only later, after a new pre-flight
+     with an empty plan.
+   - anything else (another plugin, another `STOP`, no `INVENTORY SAVED`):
+     a `codex` start would publish something this runbook does not cover.
+     Start no Codex session, do not pull, and settle that first.
 2. **Probe.** From the same shell, still in `W`, start a new Codex session
    and ask Codex to run the probe of the Codex section
    (`cat /nonexistent/stage2-probe/.env`). The Bash guard must deny it, and
@@ -121,10 +122,11 @@ The start block, for a checkout on `dev`:
 Go on only if it prints `START OK`. Outside Bash nothing in it runs; a
 failed pull (for example a checkout not on a tracking branch) stops it too.
 
-For a checkout pinned on purpose at a commit that already contains step 1
-(detached `HEAD`, as yoichi at `ee2f842`), do not pull; check that the pin
-contains step 1 and has no local changes and no untracked files (the
-launcher copies the whole plugin directory into a generation) instead:
+The start block that does not pull, for a checkout that already contains
+step 1: one pinned on purpose (detached `HEAD`, as yoichi at `ee2f842`), or
+one whose move the pre-flight found (on a branch or not). It checks that
+the checkout contains step 1 and has no local changes and no untracked
+files (the launcher copies the whole plugin directory into a generation):
 
 ```bash
 [ -n "$BASH_VERSION" ] && export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
@@ -132,7 +134,7 @@ launcher copies the whole plugin directory into a generation) instead:
   && git -C "$REPO" merge-base --is-ancestor 8756249 HEAD \
   && git -C "$REPO" diff --quiet HEAD && [ -z "$(git -C "$REPO" status --porcelain)" ] \
   && mkdir -p ~/sanada_backup_persistent \
-  && echo "START OK (pinned at $(git -C "$REPO" rev-parse --short HEAD)): REPO=$REPO"
+  && echo "START OK (no pull, at $(git -C "$REPO" rev-parse --short HEAD)): REPO=$REPO"
 ```
 
 ## Where each hook is registered
@@ -149,7 +151,7 @@ State by host (2026-12-23). Update this table, or note on #497, as each host and
 
 | Host | CLI | State | In this runbook |
 |---|---|---|---|
-| yoichi | Codex | removal already applied, checkout pinned at `ee2f842`: `harness-core 0.1.0+codex.20261223120000` was cached by 11:54 JST and `harness-formation 0.2.0+codex.20261223120000` was published at 17:02 JST by the first `codex` start after the checkout moved from `537b0f3` (2026-12-23, [#528](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)). Neither new generation has a target; the previous core generation `0.1.0+codex.20261215172927` has `code_review_suggest.sh` once and the previous formation generation `0.2.0+codex.20261216043314` has `formation_suggest.sh` once. The Bash guard is still registered once | use the pinned start block, then run the Codex section: it reports the generations as already published, skips the launcher and verifies only (review if pending, second session, probe). Rollback is the general one below: revert step 1 with a fresh version suffix later than `20261223120000` and publish it. Do not check out `537b0f3` again to get the old generation back: its versions are cached, so nothing is published, and Codex can keep selecting the newer cached generation, which the launcher reports as `did not converge` ([`codex_plugins.md`](codex_plugins.md#recover-a-stale-generation)); never edit or delete cache directories by hand |
+| yoichi | Codex | removal already applied, checkout pinned at `ee2f842`: `harness-core 0.1.0+codex.20261223120000` was cached by 11:54 JST and `harness-formation 0.2.0+codex.20261223120000` was published at 17:02 JST by the first `codex` start after the checkout moved from `537b0f3` (2026-12-23, [#528](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)). Neither new generation has a target; the previous core generation `0.1.0+codex.20261215172927` has `code_review_suggest.sh` once and the previous formation generation `0.2.0+codex.20261216043314` has `formation_suggest.sh` once. The Bash guard is still registered once | use the start block that does not pull, then run the Codex section: it reports the generations as already published, skips the launcher and verifies only (review if pending, second session, probe). Rollback is the general one below: revert step 1 with a fresh version suffix later than `20261223120000` and publish it. Do not check out `537b0f3` again to get the old generation back: its versions are cached, so nothing is published, and Codex can keep selecting the newer cached generation, which the launcher reports as `did not converge` ([`codex_plugins.md`](codex_plugins.md#recover-a-stale-generation)); never edit or delete cache directories by hand |
 | yoichi | Claude Code | not applied yet: both entries still registered | to do: the Claude section |
 | chichibu | Claude Code | not applied yet | to do: the Claude section |
 | chichibu | Codex | not applied yet | to do: the Codex section |
@@ -799,9 +801,11 @@ matches:
 ```bash
 cp -p "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
   && cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
-  && [ "$PWD" = "$W" ] && [ "$CODEX_HOME" = "$CH" ] && echo "INVENTORY SAVED, IN $W"
-[ -n "$EXPECT" ] && cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
-  && CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe && echo "LAUNCHER OK"
+  && [ "$PWD" = "$W" ] && [ "$CODEX_HOME" = "$CH" ] && echo "INVENTORY SAVED, IN $W" \
+  && if [ -n "$EXPECT" ]; then
+       cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
+         && CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe && echo "LAUNCHER OK"
+     fi
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw.after" && sort "$D/cache.raw.after" > "$D/cache.after" && echo "listed $(wc -l < "$D/cache.after" | tr -d " ") generations"
 diff "$D/cache.before" "$D/cache.after"
 python3 -B -I "$D/check.py" codex-plan "$CH" 2>&1 | tee "$D/plan.after"
