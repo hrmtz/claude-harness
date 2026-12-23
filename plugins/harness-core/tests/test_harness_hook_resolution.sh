@@ -6,6 +6,8 @@
 # $(dirname ...) code, which a reference copy with the fast path disabled
 # still runs.
 set -euo pipefail
+# Byte characters for every expectation; cases that need a locale set their own.
+export LC_ALL=C
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SOURCE_HOOK="$HERE/../bin/harness-hook"
@@ -133,21 +135,44 @@ for case_spec in 166:0 167:1 183:1 184:2; do
   same "length-$len" "$dir/bin/harness-hook" "$dir/bin/harness-hook" harness-core hooks/probe.sh
 done
 
-# Non-UTF-8 multibyte locales: a directory named with multibyte bytes beside
-# the dispatcher must behave as before, whichever variable selects the locale
-# (the fast path is off there; locales missing on this host act as C).
+# A path that is not plain ASCII always takes the original dirname lines, in
+# any locale, including a composite LC_ALL and a LANG/LC_CTYPE mix: exit
+# status, output and dirname call count must equal the reference's.
+fallback() {
+  local name="$1" file="$2" ref new rc
+  shift 2
+  cp "$REF_HOOK" "$file"; : >"$FIXTURE/dirname.log"
+  rc=0; ref="$(DIRNAME_LOG="$FIXTURE/dirname.log" PATH="$FIXTURE/shim:$PATH" "$@" 2>/dev/null)" || rc=$?
+  ref="$rc|$ref|calls=$(wc -l <"$FIXTURE/dirname.log" | tr -d ' ')"
+  cp "$SOURCE_HOOK" "$file"; : >"$FIXTURE/dirname.log"
+  rc=0; new="$(DIRNAME_LOG="$FIXTURE/dirname.log" PATH="$FIXTURE/shim:$PATH" "$@" 2>/dev/null)" || rc=$?
+  new="$rc|$new|calls=$(wc -l <"$FIXTURE/dirname.log" | tr -d ' ')"
+  check "fallback: $name ($ref)" "$ref" "$new"
+}
 for dname in 中 α; do
-  edir="$FIXTURE/euc-$dname"
-  mkdir -p "$edir/plugins/harness-core/$dname" "$edir/plugins/harness-core/hooks" "$edir/harness-core/hooks"
-  printf '%s\n' '#!/bin/bash' 'echo local-probe' >"$edir/plugins/harness-core/hooks/probe.sh"
-  printf '%s\n' '#!/bin/bash' 'echo sibling-probe' >"$edir/harness-core/hooks/probe.sh"
-  ef="$edir/plugins/harness-core/$dname/harness-hook"
-  cp "$H" "$ef"
-  for loc in ja_JP.eucJP ko_KR.eucKR zh_CN.eucCN C en_US.UTF-8; do
-    for var in LC_ALL LC_CTYPE LANG; do
-      same "$dname $var=$loc" "$ef" env -u LC_ALL -u LC_CTYPE -u LANG "$var=$loc" /bin/bash "$ef" harness-core hooks/probe.sh
+  # A multibyte directory beside the dispatcher, and as an ancestor of the tree.
+  beside="$FIXTURE/beside-$dname"
+  mkdir -p "$beside/plugins/harness-core/$dname" "$beside/plugins/harness-core/hooks" "$beside/harness-core/hooks"
+  printf '%s\n' '#!/bin/bash' 'echo local-probe' >"$beside/plugins/harness-core/hooks/probe.sh"
+  printf '%s\n' '#!/bin/bash' 'echo sibling-probe' >"$beside/harness-core/hooks/probe.sh"
+  cp "$H" "$beside/plugins/harness-core/$dname/harness-hook"
+  above="$FIXTURE/above-$dname/plugins/harness-core"
+  mkdir -p "$above/bin" "$above/hooks"
+  printf '%s\n' '#!/bin/bash' 'echo local-probe' >"$above/hooks/probe.sh"
+  cp "$H" "$above/bin/harness-hook"
+  for f in "$beside/plugins/harness-core/$dname/harness-hook" "$above/bin/harness-hook"; do
+    layout=beside; [[ "$f" == "$above"/* ]] && layout=above
+    for envset in "LC_ALL=C" "LC_ALL=en_US.UTF-8" "LC_ALL=ja_JP.eucJP" \
+      "LC_ALL=C/ja_JP.eucJP/C/C/C/en_US.UTF-8" "LANG=ja_JP.eucJP LC_CTYPE=en_US.utf8" \
+      "LC_CTYPE=ko_KR.eucKR" "LANG=zh_CN.eucCN"; do
+      # envset is deliberately split into NAME=value words.
+      fallback "$layout $dname $envset" "$f" env -u LC_ALL -u LC_CTYPE -u LANG $envset /bin/bash "$f" harness-core hooks/probe.sh
     done
   done
+  : >"$FIXTURE/dirname.log"
+  check "above $dname" "local-probe" \
+    "$(DIRNAME_LOG="$FIXTURE/dirname.log" PATH="$FIXTURE/shim:$PATH" "$above/bin/harness-hook" harness-core hooks/probe.sh)"
+  check "above $dname dirname calls" 2 "$(wc -l <"$FIXTURE/dirname.log" | tr -d ' ')"
 done
 
 # BSD dirname fails once the parent it would print reaches 1024 bytes; GNU

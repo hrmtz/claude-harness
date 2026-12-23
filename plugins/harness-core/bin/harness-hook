@@ -37,19 +37,17 @@ esac
 
 self="${BASH_SOURCE[0]}"
 while [[ -L "$self" ]]; do self="$(readlink -f "$self")"; done
-# Fast path without dirname (two fewer forks per hook) only for an absolute
-# path with no trailing slash, no "//", no newline and at most 166 characters
-# (under 1000 bytes in any locale; BSD dirname fails at 1024), and only when
-# the effective character locale (LC_ALL, then LC_CTYPE, then LANG) is C,
-# POSIX or UTF-8: in EUC and similar locales a multibyte character can swallow
-# a "/" in pattern matching. There dirname only drops the last component, so
-# "${x%/*}" is exact. Anything else runs the original $(dirname ...) unchanged.
+# Fast path without dirname (two fewer forks per hook) only for a plain ASCII
+# path: every character one of the listed bytes (enumerated, not a range, so
+# no locale changes the test), starting with "/", no trailing slash, no "//",
+# at most 166 characters. On such a path dirname only drops the last
+# component, so "${x%/*}" is exact. Anything else runs the original dirname
+# lines unchanged.
 hh_fast_path_ok() {
-  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
-    "" | C | POSIX | *[Uu][Tt][Ff]-8 | *[Uu][Tt][Ff]8 | *[Uu][Tt][Ff]-8@* | *[Uu][Tt][Ff]8@*) ;;
-    *) return 1 ;;
+  case "$1" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/+-]*) return 1 ;;
   esac
-  [[ "$1" == /* && "$1" != */ && "$1" != *//* && "$1" != *$'\n'* && ${#1} -le 166 ]]
+  [[ "$1" == /* && "$1" != */ && "$1" != *//* && ${#1} -le 166 ]]
 }
 if hh_fast_path_ok "$self"; then
   core_root="${self%/*}"
