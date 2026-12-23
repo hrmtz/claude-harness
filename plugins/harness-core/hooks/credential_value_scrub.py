@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 import subprocess
@@ -139,6 +140,22 @@ def hook_output(raw, path):
     return None, ""
 
 
+def scrub_input(raw, path):
+    """Read Kimi's structured error for both scanners. Other adapters keep their input."""
+    failure = b"PostToolUseFailure" if isinstance(raw, bytes) else "PostToolUseFailure"
+    if raw and failure in raw:
+        event = json.loads(raw)
+        error = event.get("error")
+        if (event.get("hook_event_name") == "PostToolUseFailure"
+                and isinstance(error, dict) and isinstance(error.get("message"), str)
+                and ("tool_call_id" in event or "client_type" in event)
+                and not {"toolCall", "conversationId", "tool_use_id", "sessionId"} & event.keys()
+                and not os.getenv("ANTIGRAVITY_CONVERSATION_ID")):
+            return None, error["message"], (event.get("session_id"), event.get("tool_call_id"))
+    saved, text = hook_output(raw, path)
+    return saved, text, None
+
+
 def decode_result(row, call_id):
     if call_id.encode("utf-8", "replace") in row:
         try:
@@ -161,6 +178,71 @@ def find_result(path, call_id, offset=0):
             if parts:
                 return parts, offset
     return None, offset
+
+
+def scrub_kimi(path, ids, message, replacement):
+    """A failed call already has a wire row. Never run a transcript-wide filter for it."""
+    session, call = ids
+    path = Path(path)
+    root = Path(os.environ.get("KIMI_CODE_HOME") or Path.home() / ".kimi-code") / "sessions"
+    parts = path.relative_to(root).parts
+    if (len(parts) != 5 or parts[1:] != (session, "agents", "main", "wire.jsonl")
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", session)
+            or not isinstance(call, str) or not call or ".." in parts
+            or any(p.is_symlink() for p in path.parents[:5])):
+        raise ValueError("invalid Kimi session or call")
+    if not isinstance(replacement, str) or message == replacement:
+        raise ValueError("no Kimi redaction")
+
+    with regular_file(path) as stream:
+        info = os.fstat(stream.fileno())
+        if info.st_nlink != 1:
+            raise ValueError("expected a private Kimi wire file")
+        for line in stream:
+            if not decode_result(line, call):
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or row.get("type") != "context.append_loop_event":
+                continue
+            event = row.get("event")
+            if (row.get("agentId") != "main" or not isinstance(event, dict)
+                    or event.get("type") != "tool.result" or event.get("toolCallId") != call):
+                continue
+            result = event.get("result")
+            if (not isinstance(result, dict) or result.get("isError") is not True
+                    or not isinstance(result.get("output"), str)):
+                continue
+            if result["output"] not in (message, replacement):
+                break
+            original = line.removesuffix(b"\n")
+            offset = stream.tell() - len(line)
+            encoded = original
+            if result["output"] == message:
+                # Preserve unrelated JSON tokens, including timestamps and escapes.
+                text = original.decode()
+                start, = (m.end() for m in re.finditer(r'"output"\s*:\s*(?=")', text))
+                value, end = json.JSONDecoder().raw_decode(text, start)
+                if value != message:
+                    break
+                clean = json.dumps(replacement, ensure_ascii=False)
+                encoded = (text[:start] + clean + text[end:]).encode("utf-8", "backslashreplace")
+                result["output"] = replacement
+                if json.loads(encoded) != row:
+                    break
+
+            def replace(data, count):
+                return [encoded if data == original else data]
+
+            # Either scanner can finish first. Even on a no-op, verify the exact
+            # replacement on the original descriptor, not just a redaction marker.
+            only = (call, [info.st_dev, info.st_ino])
+            changed = rewrite(path, replace, replace, "skip", only=only)
+            actual = os.pread(stream.fileno(), len(original), offset)
+            if (changed > 1 or not os.path.samestat(info, os.lstat(path))
+                    or len(actual) != len(original) or actual.strip() != encoded.strip()):
+                break
+            return 1
+    raise ValueError("Kimi failure redaction not confirmed")
 
 
 def wait_for_result(path, call_id):
@@ -575,12 +657,20 @@ def supervise(shell, hook, transcript):
     payload = sys.stdin.buffer.read()
     start_rechecks(transcript, payload)
     os.environ.pop("LEAK_SAVED_OUTPUT", None)
-    saved, text = hook_output(payload, transcript)
+    saved, text, kimi = scrub_input(payload, transcript)
+    if not transcript:
+        return int(bool(kimi and text))
     if saved is not None:
         os.environ["LEAK_SAVED_OUTPUT"] = saved
+    args = [shell, hook, "--scan", transcript]
     if text:
         event = json.loads(payload)
-        event["tool_output"] = [event.get("tool_output"), text]
+        if kimi:
+            # The existing plain-string path also serializes multiline values.
+            event["tool_output"] = text
+            args.append("--kimi")
+        else:
+            event["tool_output"] = [event.get("tool_output"), text]
         payload = json.dumps(event).encode()
     reader, writer = os.pipe()
     if os.fork():
@@ -589,7 +679,7 @@ def supervise(shell, hook, transcript):
             return 0 if status.read(1) else 124
     os.close(reader)
     os.setsid()
-    worker = subprocess.Popen([shell, hook, "--scan", transcript], start_new_session=True,
+    worker = subprocess.Popen(args, start_new_session=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         reply, errors = worker.communicate(payload, timeout=SCAN_TIMEOUT)
@@ -633,7 +723,7 @@ def main(argv):
         if not argv[1]:
             start_rechecks()
         return int(report_failures(argv[1]))
-    if argv[0] in ("--pending", "--now", "--result", "--deferred"):
+    if argv[0] in ("--pending", "--now", "--result", "--deferred", "--kimi"):
         mode, call_id, *argv = argv
     path, *rules = argv
     if mode == "--pending":
@@ -643,7 +733,15 @@ def main(argv):
         return PENDING
     confirmed, error = False, "no confirmed redactions"
     try:
-        if mode == "--now":
+        if mode == "--kimi":
+            _, text, ids = scrub_input(sys.stdin.buffer.read(), path)
+            if not ids or ids[1] != call_id:
+                raise ValueError("inconsistent Kimi call ID")
+            quoted = json.dumps(text, ensure_ascii=False).encode()
+            compact = "\n".join(rules[1::2])
+            clean = json.loads(filter_rows(quoted, compact, 1)[0])
+            confirmed = scrub_kimi(path, ids, text, clean)
+        elif mode == "--now":
             confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
             confirmed = redact_result(
@@ -658,7 +756,7 @@ def main(argv):
     if mode == "--deferred":
         finish_deferred(path, call_id, "value", confirmed)
         return 0
-    if not confirmed:
+    if not confirmed and mode != "--kimi":
         print(f"Transcript scrub failed ({error})", file=sys.stderr)
     return int(not confirmed)
 

@@ -48,10 +48,24 @@ validation, the command reports the error before creating a backup or
 writing the configuration.
 
 The overlay registers both credential scrubbers on `PostToolUse` and
-`PostToolUseFailure`. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
-lists the failure event for failed or blocked tools. The scrubbers read
-`tool_output` on success. Kimi's failure payload and transcript redaction
-remain unmeasured ([#581](https://github.com/hrmtz/claude-harness/issues/581)).
+`PostToolUseFailure`. On Kimi Code CLI 2.10.2, a successful shell command
+provided a `tool_output` string before the result reached `wire.jsonl`. A
+nonzero shell exit and a local MCP dispatch error both provided a multiline
+`error.message` string after the result reached the file. See the
+[isolated measurements](https://github.com/hrmtz/claude-harness/issues/581#issuecomment-8000447360)
+and the [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks).
+
+For failures, both scrubbers match the session directory and
+`event.toolCallId` against `session_id` and `tool_call_id`. They update
+`event.result.output` in place and read it back. An incomplete or unrelated
+row cannot confirm a redaction. Each scrubber removed the synthetic value
+from both failure records and the success record, with no warnings on the
+two ordinary failures.
+
+**Redaction covers the file on disk.** In all three cases the next request
+to the local model still included the test value. None of the three hook
+warnings appeared in that request. Treat the value as exposed even if the
+file is clean.
 
 Not ported: the Stop/SubagentStop gates (`sr_depth_gate.py`,
 `stall_autocontinue.sh`) parse Claude transcript structure and stay
