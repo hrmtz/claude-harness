@@ -1,13 +1,25 @@
 #!/bin/bash
 # The dispatcher must resolve the same plugin root however it is invoked:
 # by absolute path, through symlinks, by a name without a slash, with a
-# doubled slash, and from a checkout that was moved.
+# doubled slash, and from a checkout that was moved. Its dirname-free fast
+# path must give the same exit status and output as the original
+# $(dirname ...) code, which a reference copy with the fast path disabled
+# still runs.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SOURCE_HOOK="$HERE/../bin/harness-hook"
 FIXTURE="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$FIXTURE"' EXIT
+
+REF_HOOK="$FIXTURE/ref-hook"
+sed -e 's/^if \[\[ "\$self" == \/\*/if false \&\& [[ "$self" == \/*/' \
+  -e 's/^if \[\[ "\$core_root" == \/\*/if false \&\& [[ "$core_root" == \/*/' \
+  "$SOURCE_HOOK" >"$REF_HOOK"
+[[ "$(grep -c '^if false && \[\[' "$REF_HOOK")" -eq 2 ]] || {
+  echo "FAIL could not disable both fast paths in the reference copy"
+  exit 1
+}
 
 REPO="$FIXTURE/repo"
 CORE="$REPO/plugins/harness-core"
@@ -18,6 +30,7 @@ for plugin in harness-core harness-rails; do
   printf '%s\n' '#!/bin/bash' 'printf "%s|%s\n" "$CLAUDE_PLUGIN_ROOT" "$*"' \
     >"$REPO/plugins/$plugin/hooks/probe.sh"
 done
+printf '%s\n' '#!/bin/bash' 'printf "%s\n" "${REPLY-unset}"' >"$CORE/hooks/reply.sh"
 
 fail=0
 check() {
@@ -30,28 +43,53 @@ check() {
   fi
 }
 
+# same NAME DISPATCHER_FILE CMD...: run CMD with DISPATCHER_FILE holding the
+# reference copy, then the dispatcher under test (cp keeps the inode, so hard
+# links follow), and compare exit status and stdout.
+same() {
+  local name="$1" file="$2" ref new rc
+  shift 2
+  cp "$REF_HOOK" "$file"
+  rc=0; ref="$("$@" 2>/dev/null)" || rc=$?; ref="$rc|$ref"
+  cp "$SOURCE_HOOK" "$file"
+  rc=0; new="$("$@" 2>/dev/null)" || rc=$?; new="$rc|$new"
+  check "same: $name ($ref)" "$ref" "$new"
+}
+
+H="$CORE/bin/harness-hook"
 want="$CORE|a b"
-check absolute-path "$want" "$("$CORE/bin/harness-hook" harness-core hooks/probe.sh 'a b')"
+check absolute-path "$want" "$("$H" harness-core hooks/probe.sh 'a b')"
 check doubled-slash "$want" "$("$CORE/bin//harness-hook" harness-core hooks/probe.sh 'a b')"
 check no-slash "$want" "$(cd "$CORE/bin" && bash harness-hook harness-core hooks/probe.sh 'a b')"
 check dot-slash "$want" "$(cd "$CORE/bin" && ./harness-hook harness-core hooks/probe.sh 'a b')"
 
-ln -s "$CORE/bin/harness-hook" "$FIXTURE/links/abs"
+ln -s "$H" "$FIXTURE/links/abs"
 check absolute-symlink "$want" "$("$FIXTURE/links/abs" harness-core hooks/probe.sh 'a b')"
 ln -s ../repo/plugins/harness-core/bin/harness-hook "$FIXTURE/links/rel"
 ln -s rel "$FIXTURE/links/chain"
 check relative-symlink-chain "$want" "$("$FIXTURE/links/chain" harness-core hooks/probe.sh 'a b')"
 check symlink-no-slash "$want" "$(cd "$FIXTURE/links" && bash chain harness-core hooks/probe.sh 'a b')"
+check other-plugin "$REPO/plugins/harness-rails|" "$("$FIXTURE/links/abs" harness-rails hooks/probe.sh)"
 
-check other-plugin "$REPO/plugins/harness-rails|" \
-  "$("$FIXTURE/links/abs" harness-rails hooks/probe.sh)"
+# An ordinary absolute path takes the fast path: no dirname on PATH needed.
+mkdir -p "$FIXTURE/bash-only"
+ln -s "$(command -v bash)" "$FIXTURE/bash-only/bash"
+check fast-path-without-dirname "$want" \
+  "$(PATH="$FIXTURE/bash-only" "$H" harness-core hooks/probe.sh 'a b')"
+
+# The caller's REPLY is neither needed nor changed, even read-only.
+printf '%s\n' 'readonly REPLY=caller' >"$FIXTURE/bash_env"
+check readonly-reply "$want" "$(BASH_ENV="$FIXTURE/bash_env" "$H" harness-core hooks/probe.sh 'a b')"
+check exported-reply caller "$(REPLY=caller "$H" harness-core hooks/reply.sh)"
+same readonly-reply "$H" env BASH_ENV="$FIXTURE/bash_env" "$H" harness-core hooks/probe.sh x
 
 # readlink -f "$(...)" drops a newline-only filename with the output
 # terminator, so the resolved self ends in "cache/".
 mkdir -p "$CORE/bin/cache"
-ln "$CORE/bin/harness-hook" "$CORE/bin/cache/"$'\n'
+ln "$H" "$CORE/bin/cache/"$'\n'
 ln -s "$CORE/bin/cache/"$'\n' "$FIXTURE/links/newline-name"
 check self-trailing-slash "$want" "$("$FIXTURE/links/newline-name" harness-core hooks/probe.sh 'a b')"
+same self-trailing-slash "$H" "$FIXTURE/links/newline-name" harness-core hooks/probe.sh x
 
 # A parent named "plugins<LF>": command substitution stripped the LF, so the
 # original tree is selected, not the sibling.
@@ -60,31 +98,66 @@ ln -s "$CORE/bin" "$REPO/plugins"$'\n'"/harness-core/bin"
 printf '%s\n' '#!/bin/bash' 'echo sibling' >"$REPO/plugins"$'\n'"/harness-core/hooks/probe.sh"
 check parent-trailing-newline "$want" \
   "$("$REPO/plugins"$'\n'"/harness-core/bin/harness-hook" harness-core hooks/probe.sh 'a b')"
+same parent-trailing-newline "$H" "$REPO/plugins"$'\n'"/harness-core/bin/harness-hook" harness-core hooks/probe.sh x
 
 # Option-like relative names: dirname rejected them, so no plugin was found.
-ln "$CORE/bin/harness-hook" "$CORE/bin/-probe"
+ln "$H" "$CORE/bin/-probe"
 rc=0; (cd "$CORE/bin" && bash -- -probe harness-core hooks/probe.sh) >/dev/null 2>&1 || rc=$?
 check option-like-name 127 "$rc"
 ln -s repo "$FIXTURE/-checkout"
 rc=0; (cd "$FIXTURE" && bash -- -checkout/plugins/harness-core/bin/harness-hook harness-core hooks/probe.sh) >/dev/null 2>&1 || rc=$?
 check option-like-dir 127 "$rc"
+same option-like-dir "$H" bash -c 'cd "$1" && bash -- -checkout/plugins/harness-core/bin/harness-hook harness-core hooks/probe.sh' _ "$FIXTURE"
 rm "$FIXTURE/-checkout"
+rm -rf "$CORE/bin/cache" "$CORE/bin/-probe" "$REPO/plugins"$'\n'
 
-# hh_dirname must print what $(dirname ...) prints on this platform.
-hh_src="$(sed -n '/^# BEGIN hh_dirname$/,/^# END hh_dirname$/p' "$SOURCE_HOOK")"
-[[ -n "$hh_src" ]] || { echo "FAIL hh_dirname block not found"; exit 1; }
-eval "$hh_src"
-for s in '' / // /// a a/ a// /a /a/ //a //a/b ///a/b a/b a//b// /a/b/c \
-  'a b/c d' - -- -a --help -x/y $'\n' $'\n/b' $'a\n/b' $'a/\n' $'/a\n\n/b' \
-  $'/a/b\n' '*/?' "$CORE/bin/cache/"; do
-  hh_dirname "$s" 2>/dev/null
-  check "hh_dirname $(printf '%q' "$s")" "$(dirname "$s" 2>/dev/null)" "$REPLY"
+# The fast path's length limit, on both sides: 166 characters takes it,
+# 167 does not, and both must match the reference.
+tail_part=/plugins/harness-core/bin/harness-hook
+for len in 166 167; do
+  base="$FIXTURE/len$len/"
+  name="$(printf '%*s' $((len - ${#base} - ${#tail_part})) '' | tr ' ' x)"
+  dir="$base$name/plugins/harness-core"
+  mkdir -p "$dir/bin" "$dir/hooks"
+  cp "$H" "$dir/bin/harness-hook"
+  cp "$CORE/hooks/probe.sh" "$dir/hooks/probe.sh"
+  [[ "${#dir}" -eq $((len - 17)) ]] || { echo "FAIL length fixture $len"; exit 1; }
+  check "length-$len" "$dir|" "$("$dir/bin/harness-hook" harness-core hooks/probe.sh)"
+  same "length-$len" "$dir/bin/harness-hook" "$dir/bin/harness-hook" harness-core hooks/probe.sh
 done
 
-rm -rf "$CORE/bin/cache" "$CORE/bin/-probe" "$REPO/plugins"$'\n'
+# BSD dirname fails once the parent it would print reaches 1024 bytes; GNU
+# does not. Whatever this platform does, the dispatcher must do the same, at
+# 1023 and 1024 bytes. The working directory is padded to 929 bytes.
+deep="$FIXTURE"
+while [[ $((929 - ${#deep})) -gt 202 ]]; do deep="$deep/$(printf '%200s' '' | tr ' ' y)"; done
+deep="$deep/$(printf '%*s' $((929 - ${#deep} - 1)) '' | tr ' ' y)"
+[[ ${#deep} -eq 929 ]] || { echo "FAIL deep fixture is ${#deep} bytes"; exit 1; }
+# Paths past 1024 bytes only work relatively, so build and run from "$deep".
+mkdir -p "$deep/app/harness-core/hooks"
+printf '%s\n' '#!/bin/bash' 'echo sibling-probe' >"$deep/app/harness-core/hooks/probe.sh"
+for lf in 90 91; do
+  d=app
+  for ((i = 0; i < lf; i++)); do d="$d"$'\n'; done
+  (
+    cd "$deep"
+    mkdir -p "$d/harness-core/bin" "$d/harness-core/hooks"
+    printf '%s\n' '#!/bin/bash' 'echo local-probe' >"$d/harness-core/hooks/probe.sh"
+    ref=0; cp "$REF_HOOK" "$d/harness-core/bin/harness-hook"
+    out_ref="$(/bin/bash "$d/harness-core/bin/harness-hook" harness-core hooks/probe.sh 2>/dev/null)" || ref=$?
+    new=0; cp "$SOURCE_HOOK" "$d/harness-core/bin/harness-hook"
+    out_new="$(/bin/bash "$d/harness-core/bin/harness-hook" harness-core hooks/probe.sh 2>/dev/null)" || new=$?
+    printf '%s\n' "$ref|$out_ref" "$new|$out_new"
+  ) >"$FIXTURE/long.out"
+  { read -r ref_line; read -r new_line; } <"$FIXTURE/long.out"
+  check "same: parent-$((929 + 4 + lf))-bytes ($ref_line)" "$ref_line" "$new_line"
+done
+
 mv "$REPO" "$FIXTURE/moved"
 check moved-checkout "$FIXTURE/moved/plugins/harness-core|a b" \
   "$("$FIXTURE/moved/plugins/harness-core/bin/harness-hook" harness-core hooks/probe.sh 'a b')"
+same moved-checkout "$FIXTURE/moved/plugins/harness-core/bin/harness-hook" \
+  "$FIXTURE/moved/plugins/harness-core/bin/harness-hook" harness-core hooks/probe.sh x
 
 [[ "$fail" -eq 0 ]] || exit 1
 printf 'test_harness_hook_resolution: PASS\n'

@@ -37,36 +37,23 @@ esac
 
 self="${BASH_SOURCE[0]}"
 while [[ -L "$self" ]]; do self="$(readlink -f "$self")"; done
-# BEGIN hh_dirname
-# Sets REPLY to what "$(dirname "$1")" prints, without forking: two fewer
-# processes per hook. Option-like names go to dirname itself, because GNU and
-# BSD dirname disagree on them (--help prints usage on GNU, fails on BSD).
-hh_dirname() {
-  local p="$1"
-  case "$p" in
-    -?*) REPLY="$(dirname "$p")" || true; return ;;
-  esac
-  if [[ "$p" != *[!/]* ]]; then
-    [[ -n "$p" ]] && p=/ || p=.
-  else
-    p="${p%"${p##*[!/]}"}"
-    if [[ "$p" == */* ]]; then
-      p="${p%/*}"
-      p="${p%"${p##*[!/]}"}"
-      [[ -n "$p" ]] || p=/
-    else
-      p=.
-    fi
-  fi
-  # Command substitution strips trailing newlines; keep that.
-  while [[ "$p" == *$'\n' ]]; do p="${p%$'\n'}"; done
-  REPLY="$p"
-}
-# END hh_dirname
-hh_dirname "$self"
-core_root="$(cd "$REPLY/.." && pwd)"
-hh_dirname "$core_root"
-plugins_root="$REPLY"
+# Fast path without dirname (two fewer forks per hook) only for an absolute
+# path with no trailing slash, no "//", no newline and at most 166 characters
+# (under 1000 bytes in any locale; BSD dirname fails at 1024). On such a path
+# dirname only drops the last component, so "${x%/*}" is exact. Anything else
+# runs the original $(dirname ...) unchanged.
+if [[ "$self" == /* && "$self" != */ && "$self" != *//* && "$self" != *$'\n'* && ${#self} -le 166 ]]; then
+  core_root="${self%/*}"
+  core_root="$(cd "${core_root:-/}/.." && pwd)"
+else
+  core_root="$(cd "$(dirname "$self")/.." && pwd)"
+fi
+if [[ "$core_root" == /* && "$core_root" != */ && "$core_root" != *//* && "$core_root" != *$'\n'* && ${#core_root} -le 166 ]]; then
+  plugins_root="${core_root%/*}"
+  plugins_root="${plugins_root:-/}"
+else
+  plugins_root="$(dirname "$core_root")"
+fi
 plugin_root="$plugins_root/$plugin"
 script="$plugin_root/$relative_script"
 
