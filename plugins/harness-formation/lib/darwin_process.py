@@ -155,24 +155,27 @@ def child_pids(parent):
 
 
 def resident_kib(pid):
+    """RSS in KiB, 0 for a process that has exited, None if unreadable."""
     usage = (ctypes.c_uint64 * 12)()
     if libc.proc_pid_rusage(pid, 0, ctypes.byref(usage)):
-        if ctypes.get_errno() == errno.ESRCH:
-            return 0  # exited since it was listed: it holds no memory
-        raise OSError(ctypes.get_errno(), "cannot read process RSS")
+        return 0 if ctypes.get_errno() == errno.ESRCH else None
     return usage[8] // 1024  # ri_resident_size, bytes
 
 
-def tree_rss_libproc(root, worker, started, budget=1.0):
-    """The tree_rss() sum without a subprocess, for when the listing is late (#722)."""
+def tree_rss_libproc(root, worker, started, limit, budget=1.0):
+    """The tree_rss() sum without a subprocess, for when the listing is late (#722).
+
+    A partial sum is a lower bound: return it as soon as it exceeds the limit,
+    so neither an unreadable process nor the time budget hides an overrun.
+    """
     deadline = time.monotonic() + budget
     if process_start(root) != started:
         raise ValueError("lost the worker pane")
     monitor = os.getpid()
-    pending, seen, total = [root], set(), 0
+    pending, seen, total, unread = [root], set(), 0, 0
     while pending:
         if time.monotonic() > deadline:
-            raise TimeoutError("libproc tree walk exceeded its time budget")
+            raise TimeoutError(f"libproc tree walk exceeded its time budget below the limit ({total} KiB)")
         pid = pending.pop()
         if pid in seen:
             continue
@@ -181,10 +184,18 @@ def tree_rss_libproc(root, worker, started, budget=1.0):
         if pid == monitor:
             children = [child for child in children if child == worker]
         else:
-            total += resident_kib(pid)
+            kib = resident_kib(pid)
+            if kib is None:
+                unread += 1
+            else:
+                total += kib
+                if total > limit:
+                    return total
         pending.extend(children)
     if monitor not in seen or worker not in seen:
         raise ValueError("lost the worker pane or command")
+    if unread:
+        raise OSError(f"cannot read RSS of {unread} processes, {total} KiB below the limit")
     return total
 
 
@@ -256,7 +267,7 @@ def supervise(mib, command):
                 total = tree_rss(root, child.pid)
             except failures as error:
                 try:
-                    total, now = tree_rss_libproc(root, child.pid, started), "libproc"
+                    total, now = tree_rss_libproc(root, child.pid, started, mib * 1024), "libproc"
                 except failures as fallback:
                     now, reason = "none", f"{error}; libproc: {fallback}"
                 else:

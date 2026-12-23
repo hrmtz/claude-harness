@@ -128,12 +128,50 @@ def stopped(during):
     return check
 
 
+def lower_bound(script):
+    """An unreadable process never hides an overrun, and never passes as a full reading."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("darwin_process", script)
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    worker = subprocess.Popen(["/bin/sh", "-c", "/bin/sleep 5 & wait"])
+    try:
+        time.sleep(0.3)
+        me, started, limit = os.getpid(), host.process_start(os.getpid()), 1024
+        leaf = host.child_pids(worker.pid)[0]
+        real = host.resident_kib
+        cases = []
+        cases.append(host.tree_rss_libproc(me, worker.pid, started, 10 ** 9) == host.tree_rss(me, worker.pid))
+        host.resident_kib = lambda pid: None if pid == worker.pid else real(pid)
+        try:
+            host.tree_rss_libproc(me, worker.pid, started, limit)
+            cases.append(False)
+        except OSError:
+            cases.append(True)  # incomplete and below the limit: no reading
+        host.resident_kib = lambda pid: None if pid == worker.pid else limit + 1 if pid == leaf else real(pid)
+        cases.append(host.tree_rss_libproc(me, worker.pid, started, limit) > limit)
+        try:
+            host.tree_rss_libproc(me, worker.pid, started + 1, limit)
+            cases.append(False)
+        except ValueError:
+            cases.append(True)  # recycled root
+    finally:
+        worker.kill()
+        worker.wait()
+    print(f"-- libproc lower bound: {sum(cases)}/{len(cases)} (agrees with listing, incomplete refused,"
+          " partial overrun stops, recycled root refused)")
+    return all(cases)
+
+
 def main():
     if sys.platform != "darwin":
         print("SKIP: the RSS monitor is macOS only")
         return 0
     script = sys.argv[1] if len(sys.argv) > 1 else str(
         Path(__file__).resolve().parents[1] / "lib" / "darwin_process.py")
+    if not lower_bound(script):
+        print("FAIL libproc lower bound")
+        return 1
     fallback = "measuring worker RSS with libproc"
     blind = "keeping the worker unmonitored"
     keep = ("survives", survived(fallback))
