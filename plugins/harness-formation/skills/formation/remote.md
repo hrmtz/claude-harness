@@ -160,12 +160,19 @@ a missing ASK row even if the parent already answered. A new invocation creates
 a new request. If a send exits 4 or 75, follow the delivery guidance below
 and avoid resending.
 
-With the full plugin installed, `formation msg <id> "<text>"` also sends
-peer mail from a spawned pane. Host 1 verifies both registrations under the
-same lock. Only active spawned peers on the same host label can receive
-the message. The recipient pulls it with `"$FORMATION_REMOTE_CLIENT" inbox`.
-Use `report` or `ask` to reach the parent. Host 2 has no badge,
-`msg --inject`, `inbox --count`, `ask --next-state`
+With the full plugin on host 2, use `formation msg <id> "<text>"` for a
+direct child you started there with `formation spawn`. The local registry
+must name your verified id and pane as the child's parent. Read the child's
+reports with `formation inbox`. This local inbox has its own cursor and
+badge. Keep using `"$FORMATION_REMOTE_CLIENT" inbox` for mail from host 1.
+
+The parent id and all other destinations go through the remote client.
+Host 1 verifies both registrations under the same lock and accepts `msg`
+only for active spawned peers on the same host label. To address a peer
+that shares a local child's name, use `"$FORMATION_REMOTE_CLIENT" msg`
+directly. Use the client's `report` or `ask` to reach the parent.
+`formation msg --inject` remains unavailable in a remote worker pane.
+The remote client has no badge, `inbox --count`, `ask --next-state`
 or remote status.
 
 On host 1 use `formation msg <id> "<text>"`, `formation ack <request-id>` or

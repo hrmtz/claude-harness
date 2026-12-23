@@ -40,6 +40,19 @@ esac
 [[ -f "$3" && -t 0 && -t 1 ]]
 formation whoami >"$HOME/$FORMATION_SELF.id"
 formation report "ready-$FORMATION_SELF"
+if [[ "$FORMATION_SELF" == child ]]; then
+  touch "$HOME/reported"
+  until [[ -e "$HOME/sent" ]]; do sleep 0.05; done
+  formation inbox >"$HOME/pulled"
+  grep -q 'from:branch to:child' "$HOME/pulled"
+  grep -q 'local followup' "$HOME/pulled"
+  # A local worker cannot use the remote parent's environment as its identity.
+  rc=0
+  FORMATION_SELF=branch FORMATION_PARENT=lead FORMATION_REMOTE_DIR="$HOME/remote" \
+    formation msg child impersonated >"$HOME/impersonation" 2>&1 || rc=$?
+  [[ "$rc" == 8 ]]
+  touch "$HOME/read"
+fi
 if [[ "$FORMATION_SELF" == heavy ]]; then
   tmux display-message -p -t "$TMUX_PANE" '#{pane_pid}' >"$HOME/shell.pid"
   exec python3 -I "$HOME/allocate.py"
@@ -120,9 +133,21 @@ for path in (home / "parent.pid", home / "child.pid"):
 PY
 fi
 
+cat >"$home/transport" <<'SH'
+#!/bin/bash
+set -eu
+[[ "${10}" == fixture.invalid && "${12}" == remote-ingest ]]
+to="$(awk '/^$/ { body=1 } !body && /^to=/ { print substr($0,4) }')"
+echo "$to" >>"$HOME/calls"
+if [[ "$to" == peer ]]; then echo 'ok seq=1 dup=0 signal=unavailable'; exit 0; fi
+echo 'refused=2 reason=recipient'
+exit 2
+SH
+chmod +x "$home/transport"
+
 cat >"$home/owner" <<'SH'
 set -Eeuo pipefail
-trap 'echo "FAIL: owner line $LINENO" >&2' ERR
+trap 'echo "FAIL: ${FORMATION_SELF:-owner} line $LINENO" >&2' ERR
 cd "$HOME"
 wait_for() {
   local end=$((SECONDS + 20))
@@ -134,6 +159,57 @@ refuses() {
   [[ "$rc" == 8 ]]
   grep -q 'REFUSED' refused
 }
+# A host-2 worker has a spawn claim and pane lock, but no local worker row.
+if [[ "${FORMATION_SELF:-}" == branch ]]; then
+  mux="$FORMATION_REMOTE_TMUX"
+  dir="$FORMATION_REMOTE_DIR"
+  [[ "$(command -v formation)" == "$FORMATION_BIN" && "$dir" == "$HOME/remote" ]]
+  sid=12345678-1234-1234-1234-123456789abc
+  mkdir -p "$dir/w" "$dir/s/$sid"
+  echo "$sid" >"$dir/w/branch"
+  "$mux" set-option -pt "$TMUX_PANE" @formation_identity_locked branch
+  "$mux" set-option -pt "$TMUX_PANE" @formation_spawn_id "$sid"
+  "$mux" display-message -p -t "$TMUX_PANE" '#{pid} #{pane_id}' >"$dir/s/$sid/pane"
+  printf '%064d\n' 7 >"$dir/s/$sid/token"
+  formation spawn --cli qwen --memory-mib 512 "brief file.md" child >child.spawn
+  wait_for reported
+  [[ "$(formation inbox --count)" == "1 "* ]]
+  formation inbox >local-inbox
+  grep -q 'ready-child' local-inbox
+  [[ "$(formation inbox)" == '(empty)' ]]
+  formation msg child 'local followup' >local-delivery || {
+    echo "FAIL: child msg exited $?" >&2
+    exit 1
+  }
+  grep -q 'signal=relay-owned' local-delivery
+  touch sent
+  wait_for read
+  [[ ! -e calls ]]
+  refuses env FORMATION_SELF=other formation msg child spoofed
+  refuses env FORMATION_REMOTE_DIR="$HOME/stale" formation msg child stale
+  read -r _ child_pane _ <child.id
+  "$mux" set-option -pt "${child_pane#pane=}" @formation_identity_locked recycled
+  refuses formation msg child recycled
+  "$mux" set-option -pt "${child_pane#pane=}" @formation_identity_locked child
+  rc=0
+  formation msg --inject child forbidden 2>/dev/null || rc=$?
+  [[ "$rc" == 2 ]]
+  rc=0
+  formation msg child 'fixture_password=synthetic' 2>/dev/null || rc=$?
+  [[ "$rc" == 3 && ! -e calls ]]
+  # Even a matching child row must not shadow the host-1 parent.
+  for target in normal lead child; do
+    parent=lead
+    if [[ "$target" == child ]]; then parent=child; fi
+    rc=0
+    FORMATION_PARENT="$parent" formation msg "$target" rejected >remote-reply || rc=$?
+    [[ "$rc" == 2 && "$(<remote-reply)" == 'refused=2 reason=recipient' ]]
+  done
+  formation msg peer forwarded >peer-reply
+  [[ "$(<calls)" == $'normal\nlead\nchild\npeer' ]]
+  formation reap child
+  exit 0
+fi
 formation register --cli claude owner
 [[ "$(formation whoami)" == "owner pane=$TMUX_PANE context=worker" ]]
 if [[ "$OSTYPE" == darwin* ]]; then
@@ -176,6 +252,13 @@ formation inbox >inbox
 grep -q 'ready-normal' inbox
 formation msg normal followup >delivery
 grep -q 'signal=relay-owned' delivery
+"$FORMATION_REMOTE_TMUX" new-session -d -s formation-branch -e FORMATION_SELF=branch -e FORMATION_PARENT=lead \
+  -e "FORMATION_REMOTE_DIR=$HOME/remote" -e FORMATION_REMOTE_TARGET=fixture.invalid \
+  -e FORMATION_HOST_LABEL=fixture -e FORMATION_REMOTE_INGEST_CMD=/opt/formation \
+  -e "FORMATION_REMOTE_SSH=$HOME/transport" /bin/bash -c \
+  '/bin/bash "$HOME/owner" >"$HOME/branch-output" 2>&1; echo "$?" >"$HOME/branch-rc"; mv "$HOME/branch-rc" "$HOME/branch-result"'
+wait_for branch-result
+[[ "$(<branch-result)" == 0 ]] || exit 1
 if [[ "$OSTYPE" == darwin* ]]; then
   # Each allocation fits individually. Only the sum crosses 128 MiB.
   FORMATION_WORKER_MEMORY_MIB=128 FORMATION_RSS_INTERVAL_S=0.1 \
@@ -210,13 +293,23 @@ SH
 host=(env -i HOME="$home" SHELL=/bin/bash LANG="$lang" PATH="$home/tools:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
       TMPDIR="$home" TMUX_TMPDIR="$home" FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$home/state"
       FIXTURE_BIN="$bin" FIXTURE_TMUX="$mux"
-      FORMATION_RELAY_LOG_DIR="$home" FORMATION_RSS_INTERVAL_S=90 "$mux" -S "$home/socket")
+      FORMATION_RELAY_LOG_DIR="$home" FORMATION_RSS_INTERVAL_S=90 FORMATION_REMOTE_TMUX="$mux"
+      FORMATION_BIN="$bin/formation" "$mux" -S "$home/socket")
 sibling="$("${host[@]}" -f /dev/null new-session -d -P -F '#{pane_id}' -s fixture 'sleep 120')"
 "${host[@]}" set-option -g default-command '/bin/bash --noprofile --norc -i'
 "${host[@]}" new-window -d -e "SIBLING=$sibling" /bin/bash -c \
   '/bin/bash "$HOME/owner" >"$HOME/output" 2>&1; echo "$?" >"$HOME/result"'
 for i in {1..600}; do [[ ! -s "$home/result" ]] || break; sleep 0.1; done
 cat "$home/output"
+if [[ ! -s "$home/branch-result" || "$(<"$home/branch-result")" != 0 || ! -e "$home/read" ]]; then
+  grep '^FAIL:' "$home/branch-output" || :
+  echo "FAIL: remote worker did not complete child delivery" >&2
+  exit 1
+fi
+jq -se 'map(select(.from == "branch" or .to == "child")) | length == 1 and
+  (.[0] | .from == "branch" and .to == "child" and .body == "local followup")' \
+  "$home/state/mailbox/log.jsonl" >/dev/null
+echo 'PASS: host-2 child round trip, remote routing and refusal controls (12/12)'
 if [[ ! -s "$home/result" || "$(<"$home/result")" != 0 ]]; then
   for pane in $("${host[@]}" list-panes -a -F '#{pane_id}'); do
     "${host[@]}" capture-pane -p -t "$pane"
