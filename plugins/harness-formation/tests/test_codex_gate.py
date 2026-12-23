@@ -247,7 +247,12 @@ def controls(home):
         changed[2]["payload"]["input"] += suffix
         assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(suffix)
         refused += 1
-    print(f"PASS: code mode line break accepted {accepted}/1, other suffixes refused {refused}/4")
+    for value in (None, ["text"], {"input": "text"}):
+        changed = pair(thread, nonce, True)
+        changed[2]["payload"]["input"] = value
+        assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(value)
+        refused += 1
+    print(f"PASS: code mode line break accepted {accepted}/1, other inputs refused {refused}/7")
     refused = 0
     for suffix in ("\n", "\n\n", " ", "\r\n"):
         changed = pair(thread, nonce)
