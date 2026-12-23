@@ -101,16 +101,15 @@ a DEBUG trap in the same file — still pure bash.
 | 0th (model) | `AGENTS.md` | behavioral rules; Kimi often refuses dangerous patterns before even calling Bash |
 | 1st (preventive) | `guard-env.sh` via `BASH_ENV` | runs guards before every `bash -c`, catches absolute-path invocations |
 | fallback | `guarded-bash-dir/bash` PATH shim | catches PATH-resolved `bash` (kept for defense in depth) |
-| shared core | `guard-check.sh` | hook runner used by both layers: insurance → gates → hints |
+| shared core | `guard-check.sh` | runs backups and gates for both legacy layers |
 | 2nd (detective) | `kimi_wire_watcher.py` — [#53](https://github.com/hrmtz/claude-harness/issues/53) | post-hoc cron watcher; re-runs the gate over executed commands, alerts on gaps |
 | long term | native hooks request to MoonshotAI — [#54](https://github.com/hrmtz/claude-harness/issues/54) | feature parity without any of this |
 
-Which guards run is selected by `plugins/cross_cli_hooks.json` (`kimi`
-section) — the same cross-CLI overlay that drives Codex, with events/timeouts
-SSOT in each plugin's `hooks/hooks.json`. As of #55 the kimi set is:
-sanada_autobackup (insurance), bash_command_guard, branch_policy_guard,
-pg_rotation_propagation_guard, pipeline_preflight_gate, phase_review_gate
-(gates), long_task_advisor (hint).
+The native installer reads `kimi.hooks` in `plugins/cross_cli_hooks.json`.
+The legacy runner falls back to its built-in list when the older `kimi.gates`
+key is absent. That list runs `sanada_autobackup`, then `bash_command_guard`,
+`branch_policy_guard`, `pg_rotation_propagation_guard`, `pipeline_preflight_gate`
+and `phase_review_gate`. It has no built-in hints.
 
 ## guard-env.sh constraints
 

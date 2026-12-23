@@ -1,6 +1,6 @@
 {
   "name": "harness-core",
-  "description": "Defense-in-depth hooks for Claude Code: credential leak prevention, dangerous bash command guard, admission-keyword workflow reminders.",
+  "description": "Claude Code hooks for credential scrubbing, shell command safety and file-read checks.",
   "author": {
     "name": "hrmtz",
     "url": "https://github.com/hrmtz"

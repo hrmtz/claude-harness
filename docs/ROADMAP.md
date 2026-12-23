@@ -24,7 +24,6 @@ graph LR
         rails_beat[harness-rails<br/>heartbeat helper]
         rails_watch[harness-rails<br/>cron watcher]
         core_scrub[harness-core<br/>credential_value_scrub<br/>PostToolUse]
-        core_admit[harness-core<br/>admission_reminder<br/>UserPromptSubmit]
     end
     subgraph done["④  Failure / completion"]
         rails_emit[harness-rails<br/>Discord + gh issue<br/>auto-emit]
@@ -39,7 +38,7 @@ Each plugin owns one workflow phase, with a small overlap at the boundaries:
 |---|---|---|
 | Planning | "Should we do this in this form?" | harness-magi |
 | Pre-kickoff | "Will this fit / is the command safe?" | harness-rails preflight, harness-core bash guard, harness-rails preflight_gate |
-| In-flight | "Is it diverging from plan?" | harness-rails heartbeat+watcher, harness-core scrub+reminder |
+| In-flight | "Is it diverging from plan?" | harness-rails heartbeat+watcher, harness-core scrubbers |
 | Failure / completion | "Notify, don't auto-correct" | harness-rails emit |
 
 ### Composition rules
@@ -63,7 +62,7 @@ Mapping plugin components to levels:
 
 | Component | Level | Why this level |
 |---|---|---|
-| harness-core hooks (3) | 4 | Hook fires regardless of agent attention |
+| harness-core hooks | 4 | Hook fires regardless of agent attention |
 | harness-magi skill | 2 | Invoked when the operator (or CLAUDE.md trigger) calls it |
 | harness-rails preflight CLI | 3 | Inline check inside the operator's script |
 | harness-rails heartbeat helper | 3 | Inline write inside the long-running job |
@@ -80,7 +79,7 @@ The lesson from the 23h HNSW incident ([INCIDENT_23H_HNSW.md](./INCIDENT_23H_HNS
 
 | Plugin | Version | Components | Real-world validation |
 |---|---|---|---|
-| **harness-core** | v1.0 | 3 hooks (bash_command_guard, credential_value_scrub, admission_reminder) | 6+ months daily use; 8+ credential leak incidents prevented; one false-positive (issue #1) caught and fixed before public release |
+| **harness-core** | v1.0 | Shell and file-read guards, credential scrubbers and [other registered hooks](../plugins/harness-core/hooks/hooks.json) | 6+ months daily use; 8+ credential leak incidents prevented; one false-positive (issue #1) caught and fixed before public release |
 | **harness-magi** | v0.1 | 1 contract-mirror skill, 3 persona templates | Fail-closed on Claude until a Claude-native structural runner ships; working runner is in `harness-magi-codex` |
 | **harness-rails** | v1.0 | 4 components (preflight CLI, heartbeat helper, cron watcher, preflight_gate hook) | 165M-row HNSW build prevented re-occurrence of 23h incident; 12-bug cascade incident motivated 5 trigger patterns in preflight_gate |
 
@@ -115,7 +114,7 @@ These appear in README "Status" sections but don't have a corresponding issue ye
 
 - ⏳ **harness-claude-md-template** — paste-able CLAUDE.md skeleton (personas + SOPS rule + 1-liner pointers)
 - 💭 **Smoke test runbook** — single-script that validates all plugins install + fire correctly in a fresh session
-- 💭 **Hook test harness** — fixture-based unit tests for the 3 hooks in harness-core + the gate hook in harness-rails
+- 💭 **Hook test harness** — fixture-based unit tests for harness-core hooks and the gate hook in harness-rails
 
 ---
 

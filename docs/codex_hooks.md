@@ -250,13 +250,13 @@ definition makes its hash stale, and you must re-trust it.
 
 The authoritative hook set is the union of the enabled plugins'
 `hooks/hooks.json`. It includes the portable Bash gates (sanada, bash_command_guard,
-branch_policy, pg_rotation, pipeline_preflight, phase_review,
-long_task_advisor), patch-aware Write/Edit rails (`check_zsh_reserved_vars`,
-`check_early_check_timer`, `ssh_fanout_canonical_check`), Stop hooks
+branch_policy, pg_rotation, pipeline_preflight, phase_review),
+patch-aware Write/Edit rails (`check_zsh_reserved_vars`,
+`negative_claim_advisor`, `ssh_fanout_canonical_check`), Stop hooks
 (`stall_autocontinue`, `sr_depth_gate`), Bash PostToolUse hooks
 (`credential_value_scrub`, `credential_scrub`, `self_check_reminder`,
-`vastai_create_followup_check`, `versioning_autorun`), UserPromptSubmit hooks (`admission_reminder`,
-`secret_delivery_prompt`), and SessionStart context
+`vastai_create_followup_check`, `versioning_autorun`), the UserPromptSubmit
+hook `secret_delivery_prompt`, and SessionStart context
 (`temporal_anchor`, hippocampus injector, codex tmux self-name). Hook behavior
 uses the same scripts and pattern catalogs where the Codex payload shape is
 compatible. Notable Codex-specific points:
@@ -269,7 +269,7 @@ compatible. Notable Codex-specific points:
 | `sr_depth_gate.py` | Stop, SubagentStop | Normalizes Claude messages and Codex rollout records; SubagentStop reads `agent_transcript_path`. |
 | `stall_autocontinue.sh` | Stop | Uses Codex's stable `last_assistant_message` field instead of parsing its unstable rollout format. |
 | `check_zsh_reserved_vars.sh` | PreToolUse / `apply_patch` | Blocks only when the patch itself shows zsh context (`.zsh` path or zsh shebang), avoiding false positives on bash `.sh` hunks. |
-| `check_early_check_timer.sh`, `ssh_fanout_canonical_check.sh` | PreToolUse / `apply_patch` | Extract added lines from the patch body and run the existing warning checks against those lines. |
+| `ssh_fanout_canonical_check.sh` | PreToolUse / `apply_patch` | Checks added lines in the patch for SSH fan-out patterns and emits a warning. |
 | `credential_file_read_guard.sh` | PreToolUse / MCP filesystem reads | Matches observable MCP `read_file`/`read_text_file`/`get_file` tools and extracts `file_path`, `path`, `file`, or local `file://` URI inputs. Shell reads remain covered by `bash_command_guard.sh`. |
 
 ---

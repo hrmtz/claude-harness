@@ -125,11 +125,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/long_task_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/long_task_advisor.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
             "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/fat_output_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fat_output_advisor.sh",
             "timeout": 5
           }
@@ -163,11 +158,6 @@
           {
             "type": "command",
             "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/check_zsh_reserved_vars.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/check_zsh_reserved_vars.sh",
-            "timeout": 5
-          },
-          {
-            "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/check_early_check_timer.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/check_early_check_timer.sh",
             "timeout": 5
           },
           {
@@ -281,11 +271,6 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/admission_reminder.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/admission_reminder.sh",
-            "timeout": 5
-          },
           {
             "type": "command",
             "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/secret_delivery_prompt.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/secret_delivery_prompt.py",
