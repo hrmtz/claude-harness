@@ -662,9 +662,11 @@ def grok_write(stream, path, offset, before, after):
     """Keep Grok's append descriptors valid and confirm exactly what we changed."""
     fd = stream.fileno()
     info = os.fstat(fd)
-    if (not after or after == before or len(after) > len(before) or info.st_nlink != 1
+    if (not after or len(after) > len(before) or info.st_nlink != 1
             or not os.path.samestat(info, path.lstat()) or os.pread(fd, len(before), offset) != before):
         raise ValueError("cannot safely update Grok result")
+    if after == before:
+        return  # An events-only recheck verifies the update and history without rewriting them.
     data = after.ljust(len(before))
     if os.pwrite(fd, data, offset) != len(data) or os.pread(fd, len(data), offset) != data:
         raise OSError("Grok result readback failed")
@@ -741,10 +743,36 @@ def grok_changes(path, other, timeout):
         time.sleep(0.25)
 
 
+def grok_clean(value, rules):
+    data = json.dumps(value, ensure_ascii=False).encode()
+    new = json.loads(filter_rows(data, "\n".join(rules[1::2]), 1)[0])
+    if not isinstance(new, str) or new == value:
+        raise ValueError("unconfirmed Grok redaction")
+    return new
+
+
 def grok_mcp_events(root, session, call, identity, name, message, replacement):
     """An MCP completion has a tool name, not a unique ID. Reconcile the entire group."""
     path = root / "updates.jsonl"
     events = root / "events.jsonl"
+    prefix = replacement.partition("<REDACTED>")[0]
+    suffix = replacement.rpartition("<REDACTED>")[2]
+    checked = {}
+
+    def matches(value):
+        if not isinstance(value, str):
+            return False
+        if value in (message, replacement):
+            return True
+        if message is not None or not value.startswith(prefix) or not value.endswith(suffix):
+            return False
+        # Only the compact replacement survives a previous pass. Rebuild
+        # filters in memory and require the entire error to redact to it.
+        if value not in checked:
+            rules = value_rules(path, {"tool_output": value})
+            checked[value] = bool(rules) and grok_clean(value, rules) == replacement
+        return checked[value]
+
     with (regular_file(path, private=True) as updates,
           regular_file(events, write=True, private=True) as log):
         fcntl.flock(updates.fileno(), fcntl.LOCK_SH)
@@ -752,7 +780,7 @@ def grok_mcp_events(root, session, call, identity, name, message, replacement):
         info, snapshot = os.fstat(updates.fileno()), os.fstat(log.fileno())
         if [info.st_dev, info.st_ino] != identity:
             return False
-        calls, finished, failures = set(), set(), set()
+        calls, finished, failures = set(), set(), []
         for _, _, row in grok_rows(updates, info.st_size, b'"toolCallId"'):
             update = grok_update(row, session)
             ident = update.get("toolCallId")
@@ -766,12 +794,11 @@ def grok_mcp_events(root, session, call, identity, name, message, replacement):
                 continue
             finished.add(ident)
             output = update["rawOutput"]
-            if (update["status"] == "failed" and isinstance(output, dict)
-                    and output.get("message") in (message, replacement)):
-                failures.add(ident)
+            if update["status"] == "failed" and isinstance(output, dict):
+                failures.append((ident, output.get("message")))
 
         # A previous worker may have cleaned the update before its event arrived.
-        expected = calls & failures
+        expected = {ident for ident, error in failures if ident in calls and matches(error)}
         if call not in expected:
             return False
         count = 0
@@ -779,10 +806,10 @@ def grok_mcp_events(root, session, call, identity, name, message, replacement):
             if (event.get("type") != "mcp_tool_call_completed" or event.get("success") is not False
                     or event.get("call_id") != name
                     or f"{event.get('server_name')}__{event.get('tool_name')}" != name
-                    or event.get("error") not in (message, replacement)):
+                    or not matches(event.get("error"))):
                 continue
-            if event["error"] == message:
-                text = replace_field(original.decode(), "error", message, replacement)
+            if event["error"] != replacement:
+                text = replace_field(original.decode(), "error", event["error"], replacement)
                 if json.loads(text) != {**event, "error": replacement}:
                     return False
                 grok_write(log, events, offset, original, text.encode())
@@ -826,18 +853,12 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
         text = content["text"]
         if part["type"] != "content" or content["type"] != "text" or not isinstance(text, str):
             raise ValueError("unknown Grok content")
+        events_only = False
         if rules is None:
             rules = value_rules(path, {"tool_output": text})
-        compact = "\n".join(rules[1::2])
-
-        def clean(value):
-            data = json.dumps(value, ensure_ascii=False).encode()
-            new = json.loads(filter_rows(data, compact, 1)[0])
-            if not isinstance(new, str) or new == value:
-                raise ValueError("unconfirmed Grok redaction")
-            return new
-
-        edit(content, "text", clean(text))
+            events_only = not rules and "output" not in raw and "<REDACTED>" in raw.get("message", "")
+        if not events_only:
+            edit(content, "text", grok_clean(text, rules))
         if "output" in raw:
             if not isinstance(raw["output"], list) or any(type(b) is not int for b in raw["output"]):
                 raise ValueError("invalid Grok byte array")
@@ -847,7 +868,7 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
                     or text not in prompt or row["content"] != prompt):
                 raise ValueError("inconsistent Grok terminal output")
             edit(raw, "output", list(content["text"].encode()))
-            edit(raw, "output_for_prompt", clean(prompt))
+            edit(raw, "output_for_prompt", grok_clean(prompt, rules))
             save(row, "content", raw["output_for_prompt"])
             log = root / "terminal" / (call + ".log")
             try:
@@ -865,14 +886,17 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
         message = raw["message"]
         if update["status"] != "failed" or message not in text or row["content"] != text:
             raise ValueError("inconsistent Grok MCP result")
-        save(row, "content", content["text"])
-        edit(raw, "message", clean(message))
+        if events_only:
+            message = None
+        else:
+            save(row, "content", content["text"])
+            edit(raw, "message", grok_clean(message, rules))
         if len(names) != 1:
             return False
         name, = names
 
-    # Release the update and history locks before waiting. Keep the original
-    # message in this process only, never in a retry request.
+    # Release both locks before waiting. A retry has the compact replacement
+    # in the update and never needs a copy of the message in its request.
     for _ in grok_changes(path, root / "events.jsonl", event_wait):
         try:
             confirmed = grok_mcp_events(root, session, call, identity, name, message, raw["message"])
@@ -882,7 +906,7 @@ def scrub_grok(path, call, session, identity, rules, *, event_wait=0):
             pass
         except (OSError, ValueError):
             return False
-    return False
+    return None  # The update and history are clean but a completion may still arrive.
 
 
 def deferred_grok(path, call, session, rules):
@@ -890,8 +914,14 @@ def deferred_grok(path, call, session, rules):
     info = os.lstat(path)
     for _ in grok_changes(path, root / "chat_history.jsonl", RESULT_TIMEOUT):
         try:
-            return scrub_grok(path, call, session, [info.st_dev, info.st_ino], rules,
-                              event_wait=RECHECK_DELAY)
+            confirmed = scrub_grok(path, call, session, [info.st_dev, info.st_ino], rules,
+                                   event_wait=RECHECK_DELAY)
+            if confirmed is None:
+                # Keep the existing timeout warning visible while the retry is queued.
+                if not write_state(path, call, "events", "failed"):
+                    return False
+                break
+            return confirmed
         except FileNotFoundError:
             pass  # Grok appends both result rows after its hook returns.
     return queue_recheck(path, call, session, "value", info)
@@ -910,7 +940,7 @@ def recheck_result(path, call, session, source, identity, name):
     if [info.st_dev, info.st_ino] != identity:
         return False
     if grok_updates(path):
-        return source == "value" and not name and scrub_grok(path, call, session, identity, None)
+        return source == "value" and not name and bool(scrub_grok(path, call, session, identity, None))
     before = find_result(path, call)[0]
     saved = str(session_root(path) / "tool-results" / name) if name else None
     target = saved_output(path, session, before or [], saved)
@@ -1004,6 +1034,8 @@ def recheck(request):
         confirmed = detail == "confirmed"
         for source in sources:
             write_state(path, call, source, "done" if confirmed else "failed")
+        if confirmed and grok_updates(path):
+            state_file(path, call, "events").unlink(missing_ok=True)
         finish_deferred(path, call, None, confirmed, {
             "LEAK_SOURCE": "credential_recheck", "LEAK_DETAIL": "one-shot recheck " + detail,
             "LEAK_SESSION_ID": session, "LEAK_TRANSCRIPT": path})
