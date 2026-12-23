@@ -31,6 +31,7 @@ Run the local checks without using model quota.
 ```bash
 bash plugins/harness-core/tests/test_lib_agy_compat.sh
 python3 plugins/harness-core/tests/test_agy_hooks.py
+python3 plugins/harness-core/tests/test_codex_shell_guard.py
 ```
 
 For a live check, use an empty disposable Git directory and a nonexistent
@@ -71,3 +72,20 @@ can inspect those errors only. User hooks can fail open on runtime errors
 and timeouts. Keep normal CLI permissions enabled for everyday use.
 
 Under agy, `credential_value_scrub` answers with `overwriteResult`, so a false positive replaces the real tool result.
+
+### Shell launches and task input (#543)
+
+In agy 1.6.2 print mode with `--no-server`, the CLI exposed
+[`manage_task`](https://antigravity.google/docs/hooks/#system-and-execution)
+for input to a running task. It reported `send_command_input` as an unknown
+tool even though the plugin converter kept that matcher. A dedicated
+`manage_task` hook received `Action`, `TaskId` and `Input` as strings for
+`send_input`. The converted Bash hooks received only the launch as
+`toolCall.name = "run_command"`, with the command in `toolCall.args.CommandLine`.
+
+The Bash guard checks the launch using the
+[same shell detection as Codex](codex_hooks.md#unified-exec-and-stdin-541).
+It refuses recognized shells that would read commands from session input.
+Pass a complete command with `-c` or run a script file. Ordinary readers
+can still receive task input. The guard does not inspect subsequent input
+or determine how arbitrary programs interpret it.

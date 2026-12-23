@@ -9,7 +9,7 @@ import (
 )
 
 // Port of the guard's first embedded scanner, classify_execution_output_risks
-// (pkill/pgrep -f literal reuse #262, systemctl status #303, $TMUX #419, Codex #541).
+// (pkill/pgrep -f literal reuse #262, systemctl status #303, $TMUX #419, stdin shells #541/#543).
 // Exit codes: 0 none, 10 pkill, 12 systemctl, 13 tmux, 14 stdin shell,
 // 11 ValueError/IndexError, 1 any other exception (a crash).
 
@@ -1213,8 +1213,8 @@ func inspectPkill(source string, depth int, inherited []string) bool {
 }
 
 // execRisk is the scanner's exit status for SHELL_CMD (argv) and CMD (fd 3).
-func execRisk(shellCmd, cmd, deobf string, codex bool, at func(string)) (code int) {
-	if !(codex || strings.Contains(deobf, "pkill") || strings.Contains(deobf, "pgrep") ||
+func execRisk(shellCmd, cmd, deobf string, checkStdin bool, at func(string)) (code int) {
+	if !(checkStdin || strings.Contains(deobf, "pkill") || strings.Contains(deobf, "pgrep") ||
 		strings.Contains(deobf, "systemctl") || strings.Contains(cmd, "TMUX_TMPDIR") ||
 		strings.Contains(cmd, "<<")) {
 		return 0
@@ -1239,7 +1239,7 @@ func execRisk(shellCmd, cmd, deobf string, codex bool, at func(string)) (code in
 	if strings.Contains(cmd, "TMUX_TMPDIR") && inspectTmux(cmd, 0, false, false, nil) {
 		return 13
 	}
-	if codex && startsStdinShell(cmd, 0) {
+	if checkStdin && startsStdinShell(cmd, 0) {
 		return 14
 	}
 	if inspectPkill(shellCmd, 0, nil) {

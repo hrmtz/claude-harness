@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Codex 0.179.0 PreToolUse launch decisions (#541). Never run fixture commands."""
+"""Codex 0.179.0 and agy 1.6.2 launch decisions (#541, #543). Never run fixture commands."""
 import json
 import os
 from pathlib import Path
@@ -16,14 +16,23 @@ def test_codex_shell_launches():
     assert payload["tool_name"] == "Bash" and isinstance(payload["turn_id"], str) and payload["turn_id"]
     print("Codex 0.179.0 launch shape: 1/1")
     with tempfile.TemporaryDirectory() as home:
-        def check(command, expected):
-            payload["tool_input"] = {"command": command}
+        def check(command, expected, agy_tool=None):
+            if agy_tool:
+                args = {"CommandLine": command, "toolSummary": "test", "WaitMsBeforeAsync": 500}
+                event = {"hookEventName": "PreToolUse", "conversationId": "test", "cwd": home,
+                         "toolCall": {"name": agy_tool, "id": "call", "args": args}}
+            else:
+                event = dict(payload, tool_input={"command": command})
             result = subprocess.run(
-                ["bash", GUARD], input=json.dumps(payload), text=True, capture_output=True,
+                ["bash", GUARD], input=json.dumps(event), text=True, capture_output=True,
                 env={"HOME": home, "PATH": os.environ["PATH"]}, check=True, timeout=8,
             )
             if expected == "allow":
                 assert not result.stdout.strip(), command
+            elif agy_tool:
+                decision = json.loads(result.stdout or "{}")
+                assert set(decision) == {"decision", "reason"} and decision["decision"] == "deny", command
+                assert "manage_task" in decision["reason"], command
             else:
                 decision = json.loads(result.stdout or "{}").get("hookSpecificOutput", {})
                 assert decision.get("permissionDecision") == "deny", command
@@ -34,11 +43,14 @@ def test_codex_shell_launches():
             assert commands
             for command in commands:
                 check(command, expected)
-            print(f"Codex shell launch {expected}: {len(commands)}/{len(commands)}")
+                check(command, expected, "run_command")
+            print(f"Codex and agy shell launch {expected}: {len(commands)}/{len(commands)} pairs")
 
         del payload["turn_id"]
         check("bash", "allow")
         print("Other Bash client unchanged: 1/1")
+        check("bash", "allow", "other_tool")
+        print("Other agy tool unchanged: 1/1")
 
 
 if __name__ == "__main__":

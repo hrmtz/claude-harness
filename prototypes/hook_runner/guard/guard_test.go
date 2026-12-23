@@ -115,6 +115,10 @@ func TestCodexShellLaunches(t *testing.T) {
 	}
 	for _, want := range []Kind{Deny, Allow} {
 		commands := cases[want.String()]
+		agyOutput := ""
+		if want == Deny {
+			agyOutput = denyJSON(msgAgyStdin, true, Env{})
+		}
 		passed := 0
 		for _, command := range commands {
 			raw, _ := json.Marshal(map[string]any{"tool_name": "Bash", "turn_id": "test",
@@ -124,16 +128,27 @@ func TestCodexShellLaunches(t *testing.T) {
 				t.Errorf("%q: want %s, got %s %v", command, want, got.Kind, got.IDs)
 				continue
 			}
+			raw, _ = json.Marshal(map[string]any{"hookEventName": "PreToolUse", "conversationId": "test",
+				"toolCall": map[string]any{"name": "run_command", "args": map[string]string{"CommandLine": command}}})
+			agy := Decide(raw, Env{})
+			if agy.Kind != want || agy.Exit != 0 || agy.Stdout != agyOutput || !equalStrings(agy.IDs, got.IDs) {
+				t.Errorf("agy %q: want %s, got %+v", command, want, agy)
+				continue
+			}
 			passed++
 		}
 		if len(commands) == 0 {
 			t.Fatalf("missing %s cases", want)
 		}
-		t.Logf("%s: %d/%d", want, passed, len(commands))
+		t.Logf("Codex and agy %s: %d/%d pairs", want, passed, len(commands))
 	}
 	if decideCmd(t, "bash", Env{}).Kind != Allow {
 		t.Fatal("affected a non-Codex shell")
 	}
+	if Decide([]byte(`{"toolCall":{"name":"other_tool","args":{"CommandLine":"bash"}}}`), Env{}).Kind != Allow {
+		t.Fatal("affected another agy tool")
+	}
+	t.Log("unrelated clients and tools unchanged: 2/2")
 }
 
 func TestDecideBasics(t *testing.T) {

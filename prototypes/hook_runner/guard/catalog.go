@@ -140,7 +140,7 @@ var scannerIDs = []string{
 }
 
 var scannerInfo = map[string]string{
-	IDExecStdin:     "execution-output scanner: Codex shell reads commands from stdin (exit 14)",
+	IDExecStdin:     "execution-output scanner: Codex or agy shell reads commands from stdin (exit 14)",
 	IDExecTmux:      "execution-output scanner: $TMUX overrides TMUX_TMPDIR (exit 13)",
 	IDExecSystemctl: "execution-output scanner: systemctl status (exit 12)",
 	IDExecPkill:     "execution-output scanner: pkill/pgrep -f literal reappears (exit 10)",
