@@ -364,7 +364,7 @@ def _split_segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | 
     actions = None
     for segment, pipe in _shell_segments(tokens):
         yield segment, pipe
-        if not segment[0].startswith("-") and segment[0] != "!":
+        if not segment[0].startswith("-") and segment[0] not in {"!", ","}:
             args = _unwrap(segment, exec_name=True)
             actions = FILE_ACTIONS.get(os.path.basename(args[0])) if args else None
         if not actions:
@@ -485,6 +485,7 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                 else:
                     index += 1
         elif base in RUNNER_VALUE_OPTIONS:
+            options = index
             while index < len(tokens) and tokens[index].startswith("-"):
                 option = tokens[index]
                 index += 1
@@ -496,6 +497,11 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False) -> list[str]:
                 index += 1  # CPU mask or list
             if base == "parallel":
                 supplied_args = True
+                # Without a command template, each input is itself a command.
+                if index >= len(tokens) or tokens[index].startswith(":::"):
+                    if any(t.startswith(("-a", "--arg-file")) for t in tokens[options:index]):
+                        raise GuardError("parallel reads commands from a file")
+                    return ["parallel", *tokens[index:]]
             if base in {"parallel", "watch"} and index < len(tokens) and any(
                 char.isspace() for char in tokens[index]
             ):
@@ -594,14 +600,15 @@ def _segment_is_target(segment: list[str], pipe: list[str] | None, depth: int, d
     effective = _unwrap(segment, exec_name=True)
     if effective != args and _args_are_targeted(effective, depth, deadline):
         return True
-    if not effective or os.path.basename(effective[0]) not in SCRIPT_READERS:
+    parallel_stdin = effective == ["parallel"]
+    if not parallel_stdin and (not effective or os.path.basename(effective[0]) not in SCRIPT_READERS):
         return False
     if here_strings:
         if len(here_strings) != 1 or here_strings[0] is None:
             return True
         source = here_strings[0]
     elif pipe is None:
-        return False
+        return parallel_stdin  # No known producer for the command stream.
     else:
         source = _pipe_source(pipe)
     return command_is_target(_literal_script(source), depth + 1, deadline)
@@ -627,9 +634,18 @@ def _args_are_targeted(args: list[str], depth: int, deadline: float) -> bool:
         return False
     executable = os.path.basename(args[0])
     if executable == "parallel":
+        if len(args) == 1:
+            return False  # _segment_is_target checks the stdin producer.
+        if args[1].startswith(":::"):
+            # Only one literal input list is unambiguous. Files and combined
+            # input sources can construct commands we cannot see here.
+            return args[1] != ":::" or len(args) == 2 or any(
+                word.startswith(":::") or command_is_target(_literal_script(word), depth + 1, deadline)
+                for word in args[2:]
+            )
         # Check the template with the same argument-supply rule as xargs,
         # including wrappers. Keep the original shell-string scan as well.
-        if len(args) > 1 and command_is_target("xargs -- " + args[1], depth + 1, deadline):
+        if command_is_target("xargs -- " + args[1], depth + 1, deadline):
             return True
         executable = "eval"
     if executable in {"eval", "source", "."}:
