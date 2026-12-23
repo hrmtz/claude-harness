@@ -23,6 +23,7 @@ dev=430490c684b0d1439bc980602bdaa0623f1b9433
 build=$(mktemp -d "$PWD/.stage7-build.XXXXXXXX")/build
 out=$(mktemp -d)/report
 python3 -IB "$p/harness/test_replay.py"
+bash "$p/harness/test_replay_failure.sh"
 bash "$p/harness/build_image.sh"
 bash "$p/build.sh" "$build"
 python3 -IB "$p/harness/test_static_batches.py" "$build"
