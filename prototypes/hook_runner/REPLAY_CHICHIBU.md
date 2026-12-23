@@ -22,6 +22,9 @@ Export these variables before running the block below.
 - Optional `LOG_ROOT` selects a private local copy with the original
   home-relative paths listed below. Leave it unset for live logs.
   This changes only the log reader. Do not change `HOME`.
+  For a static copy, `find "$LOG_ROOT" -type l` must print nothing.
+  The block checks this locally without displaying any paths. If it
+  fails, check how the copy was made. Do not follow links to other data.
 
 To check a completed snapshot-based run without repeating the guards,
 also set `PROOF_REPORT` to the original report directory and
@@ -82,6 +85,14 @@ head=$(cat "$build/PR_HEAD")
 dev=${DEV_HEAD:?supply the frozen dev commit}
 logs=${LOG_ROOT:-$HOME}
 [[ $head =~ ^[0-9a-f]{40}$ && $dev =~ ^[0-9a-f]{40}$ ]]
+if test -n "${LOG_ROOT:-}"; then
+  [[ $LOG_ROOT == /* && -d $LOG_ROOT && ! -L $LOG_ROOT ]] || exit 2
+  link=$(find "$LOG_ROOT" -type l -print -quit 2>/dev/null) || exit 2
+  if test -n "$link"; then
+    printf '%s\n' 'LOG_ROOT contains a symlink' >&2
+    exit 2
+  fi
+fi
 if ls -d /tmp/.stage7-logs-* 2>/dev/null; then exit 2; fi
 dispatcher=$(readlink -f "$(command -v harness-hook)")
 live=$(git -C "$(dirname "$dispatcher")" rev-parse --show-toplevel)
@@ -150,20 +161,28 @@ The reader walks these paths recursively under the selected log root.
 - agy JSONL transcripts under `.gemini/antigravity-cli/{transcripts,conversations,sessions,brain,log}`,
   `.gemini/antigravity/brain` and `.agy/sessions`
 
-The `snapshot files` count appears before parsing. In agy brain logs
-only, a malformed first line lacking an opening brace or bracket and a
-malformed final line count as `cut-edge-row`. A fragment could have lost
-the tool name, so every cut also counts as an `unobserved-candidate`.
-Both counts describe the same excluded rows outside the call denominator.
-Intact lines still count. Malformed interior lines and malformed logs
-outside those brain roots invalidate the run.
+The `snapshot files` count appears before parsing. `symlink-skipped`
+counts links inside selected trees without following them. In agy brain
+logs only, the reader recognizes two disjoint exclusions.
+
+- `cut-edge-row` applies only alongside intact rows. A malformed first
+  row must lack an opening `{` or `[` and end in `}`. A malformed last
+  row must start with `{`. A valid last row counts even without a newline.
+- `all-cut-file` applies only to a single malformed line that lacks both
+  an opening `{` or `[` and a closing `}`. It is reported without failing
+  the run. Other wholly corrupt files invalidate the run.
+
+Each fragment contributes once to `unobserved-candidate`. Its call
+count is unknown. Invalid interior UTF-8, malformed interior rows and
+malformed logs outside those brain roots invalidate the run.
 
 Exit 0 requires zero `unrecognized-unmatched` records. Full replay also
 requires both comparison gates to pass. Exit 1 retains negative results.
 Exit 2 invalidates the measurement or indicates an incomplete proof.
-Missing historical bytes require a new run to prove that CLI. A nonzero
-`unobserved-hook` count needs investigation before relying on coverage.
-It does not fail the gate. Check the two commits and per-file hashes and
+Missing historical bytes require a new run to prove that CLI. Investigate
+nonzero `unobserved-hook`, `shell-named-no-id` or `symlink-skipped`
+counts before relying on coverage. These counts do not fail the gate.
+Check the two commits and per-file hashes and
 equality flags in `summary.json` under `corpus.baseline.source_comparison`.
 
 Send only aggregate tables and exit status. Include all CLI rows even

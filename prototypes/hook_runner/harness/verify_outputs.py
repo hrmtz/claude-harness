@@ -14,8 +14,8 @@ from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from replay_report import report
 from replay_worker import PROBES, validate_record
 from sandbox import SOURCE_FILES, image_tag
-from session_logs import (CUT_EDGE, OVERSIZE, SOURCES, UNMATCHED, UNOBSERVED, UNOBSERVED_CANDIDATE,
-                          UNRECOGNIZED, VANISHED, denominator)
+from session_logs import (ALL_CUT, CUT_EDGE, NO_ID, OVERSIZE, SOURCES, SYMLINK_SKIPPED, UNMATCHED,
+                          UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED, denominator)
 
 NAMES = ("coverage.md", "records.jsonl", "summary.json")
 
@@ -87,10 +87,15 @@ def reconcile(m, raw):
     proof = "source_comparison" in g["baseline"]
     fields = ("shell_records", "shell_yielded", UNMATCHED, "tool_hooks", "hook_yielded",
               "hook_non_shell", UNOBSERVED, CUT_EDGE, UNOBSERVED_CANDIDATE)
+    details = (ALL_CUT, NO_ID, SYMLINK_SKIPPED)
+    if any(k in info for info in st.values() for k in details):
+        fields += details
     for cli, info in st.items():
         if proof:
+            single = info.get(ALL_CUT, 0)
             require(all(type(info.get(k)) is int and info[k] >= 0 for k in fields) and
-                    info[UNOBSERVED_CANDIDATE] == info[CUT_EDGE] <= (2 * info["files"] if cli == "agy" else 0) and
+                    info[UNOBSERVED_CANDIDATE] == info[CUT_EDGE] + single and
+                    info[CUT_EDGE] + 2 * single <= (2 * info["files"] if cli == "agy" else 0) and
                     info["shell_records"] == info["shell_yielded"] + info[UNMATCHED] and
                     info["tool_hooks"] == info["hook_yielded"] + info["hook_non_shell"] + info[UNOBSERVED],
                     "candidate-proof")

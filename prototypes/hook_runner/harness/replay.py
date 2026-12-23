@@ -19,7 +19,7 @@ from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
 from sandbox import PROTO, REPO, Sandbox, git
-from session_logs import CUT_EDGE, SOURCES, UNMATCHED, UNOBSERVED, extract
+from session_logs import ALL_CUT, CUT_EDGE, NO_ID, SOURCES, SYMLINK_SKIPPED, UNMATCHED, UNOBSERVED, extract
 
 
 def exchange(proc, value):
@@ -203,9 +203,8 @@ def main():
             box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
             print("snapshotting logs", flush=True)
             calls, stats = extract(args.log_root, box.static_commands, progress=True)
-            print(CUT_EDGE, sum(s[CUT_EDGE] for s in stats.values()),
-                  UNMATCHED, sum(s[UNMATCHED] for s in stats.values()),
-                  UNOBSERVED, sum(s[UNOBSERVED] for s in stats.values()), flush=True)
+            print(*(f"{key} {sum(s[key] for s in stats.values())}"
+                    for key in (CUT_EDGE, ALL_CUT, UNMATCHED, UNOBSERVED, NO_ID, SYMLINK_SKIPPED)), flush=True)
             print("selected", len(calls), flush=True)
             records, real = replay(box, calls, stats)
             del calls

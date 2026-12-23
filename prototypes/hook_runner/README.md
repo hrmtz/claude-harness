@@ -94,24 +94,28 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   Excluded calls still have yielded IDs. Count each missed record under
   `unrecognized-unmatched`. For tool hooks, match `toolUseID` to a yielded
   call or an explicit non-shell `tool_use`. Count remaining hook rows
-  under `unobserved-hook`. They need local investigation and may indicate
-  an unlogged call. Session hooks such as Stop do not reference a tool.
-  These checks retain only aggregate counts.
+  under `unobserved-hook`. Report shell-named records lacking an ID as
+  `shell-named-no-id`. Both need investigation and may indicate unlogged
+  calls. Session hooks such as Stop do not reference a tool. A Codex
+  snapshot with no shell-named IDs makes the ID proof vacuous. Code-mode
+  `exec` is measured separately. These checks retain only aggregate counts.
 - The host copies selected logs once into a private 0700 directory under
   `/tmp` before parsing any of them. It checks identity, link count, size
   and nanosecond change and modification times across the copy. A vanished
   directory, a missing file or a file that changes during copying counts
-  once under `vanished-before-snapshot`. Such entries have an unknown
-  number of calls and are outside the call denominator. For agy brain
-  windows, a malformed first line must lack an opening `{` or `[` after
-  whitespace to qualify as a cut. A malformed last line qualifies with
-  or without a trailing LF. Keep complete JSON even without the LF.
-  Count each excluded fragment once under `cut-edge-row` and also as an
-  `unobserved-candidate`. Even the tool name could be missing. Neither
-  count estimates calls. A malformed interior row, any malformed row
-  elsewhere, duplicate keys, permission failures and snapshot hash
-  mismatches invalidate the scan. A
-  recognizable call with malformed arguments or unusable ID is counted as
+  once under `vanished-before-snapshot`. Count links inside log trees
+  under `symlink-skipped` without following them. Such entries have an
+  unknown number of calls and are outside the call denominator.
+- In agy brain windows with intact rows, `cut-edge-row` counts a malformed
+  first line lacking an opening `{` or `[` and ending with `}`, or a
+  malformed last line starting with `{`. Keep complete JSON even without
+  a trailing LF. A single malformed line lacking both the opening and
+  closing delimiters counts separately as `all-cut-file`. Only partial
+  UTF-8 characters at the clipped ends are allowed. The sum of both
+  counts is `unobserved-candidate`. Each excluded fragment could have
+  lost a tool name. All other malformed rows, duplicate keys, permission
+  failures and snapshot hash mismatches invalidate the scan.
+  A recognizable call with malformed arguments or unusable ID is counted as
   `unparseable`. A missing command or working directory has its own count.
   Only a session's last known cwd can fill in a missing cwd.
 - Both guards get the same UTF-8 JSON on stdin. The 7a envelope supplies

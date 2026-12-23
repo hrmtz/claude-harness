@@ -14,6 +14,7 @@ awk '
 if grep -Eq '(^|[^[:xdigit:]])[[:xdigit:]]{40}([^[:xdigit:]]|$)' "$guide"; then exit 1; fi
 grep -Fq 'dev=${DEV_HEAD:?' "$guide"
 grep -Fq -- '--dev "$dev"' "$guide"
+grep -Fq 'link=$(find "$LOG_ROOT" -type l -print -quit' "$guide"
 base=$(mktemp -d /tmp/stage7b-diagnostic.XXXXXXXX)
 trap 'rm -f "$base/stderr" "$base/progress"; rmdir "$base/report" "$base"' EXIT
 rc=0

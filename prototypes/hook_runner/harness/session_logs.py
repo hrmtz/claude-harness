@@ -36,9 +36,12 @@ UNKNOWN_SHAPE = "unknown-record-shape"
 UNRECOGNIZED = "unrecognized-candidate"
 UNMATCHED = "unrecognized-unmatched"
 UNOBSERVED = "unobserved-hook"
+NO_ID = "shell-named-no-id"
 CUT_EDGE = "cut-edge-row"
+ALL_CUT = "all-cut-file"
 UNOBSERVED_CANDIDATE = "unobserved-candidate"
 CUT = object()
+BOTH_CUT = object()
 AGY_BRAIN = (Path(".gemini/antigravity-cli/brain"), Path(".gemini/antigravity/brain"))
 SHELL_NAME = re.compile(r"(?:functions\.)?(?:bash|shell|shell_command|exec_command|local_shell_call|"
                         r"run_terminal_command|run_command)", re.I)
@@ -49,11 +52,13 @@ EXCLUSIONS = (*LEGACY_EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE)
 DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 VANISHED = "vanished-before-snapshot"
+SYMLINK_SKIPPED = "symlink-skipped"
+SYMLINK = object()
 CHANGED = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ESTALE)
 
 
 def logs(home, root, pattern):
-    """Yield live entries relative to open directories. None denotes a lost entry."""
+    """Yield live entries relative to open directories, None for losses and SYMLINK for links."""
     def walk(fd, relative):
         try:
             names = sorted(os.listdir(fd))
@@ -70,7 +75,9 @@ def logs(home, root, pattern):
             path = relative / name
             try:
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-                if stat.S_ISDIR(info.st_mode):
+                if stat.S_ISLNK(info.st_mode):
+                    yield SYMLINK
+                elif stat.S_ISDIR(info.st_mode):
                     child = os.open(name, DIR, dir_fd=fd)
                     try:
                         if os.path.samestat(info, os.fstat(child)):
@@ -144,20 +151,20 @@ def copy_log(parent, name, before, dest):
 
 def snapshot(home, folder):
     files = {cli: [] for cli in CLIS}
-    lost = collections.Counter()
+    lost = {cli: collections.Counter() for cli in CLIS}
     with (folder / "SHA256SUMS").open("x") as manifest:
         for cli, sources in SOURCES.items():
             for root, pattern in sources:
                 for entry in logs(home, root, pattern):
-                    if entry is None:
-                        lost[cli] += 1
+                    if entry is None or entry is SYMLINK:
+                        lost[cli][VANISHED if entry is None else SYMLINK_SKIPPED] += 1
                         continue
                     path, parent, info = entry
                     dest = folder / sha(os.fsencode(path))
                     digest = copy_log(parent, path.name, info, dest)
                     if digest is None:
                         dest.unlink(missing_ok=True)
-                        lost[cli] += 1
+                        lost[cli][VANISHED] += 1
                         continue
                     files[cli].append((path, dest, info.st_size, digest))
                     print(digest, dest.name, sep="  ", file=manifest)
@@ -196,15 +203,28 @@ def args(value):
 
 
 def decode_row(raw, cli, path, first, last):
+    brain = cli == "agy" and any(root in path.parents for root in AGY_BRAIN)
     try:
-        return parse(raw)
-    except (Invalid, ValueError) as error:
-        # Brain logs are windows. Parse intact records even without a final LF.
-        if (cli == "agy" and any(root in path.parents for root in AGY_BRAIN)
-                and isinstance(error, (json.JSONDecodeError, UnicodeDecodeError))
-                and (last or (first and not raw.lstrip().startswith((b"{", b"["))))):
-            return CUT
+        return parse(raw.decode("utf-8-sig") if brain else raw)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        if not brain or not (first or last):
+            raise Invalid("malformed-log") from None
+    except (Invalid, ValueError):
         raise Invalid("malformed-log") from None
+    # A window can start inside one code point and end partway through another.
+    data = raw.rstrip(b"\r\n")
+    try:
+        (re.sub(rb"^[\x80-\xbf]{1,3}", b"", data) if first else data).decode("utf-8")
+    except UnicodeDecodeError as error:
+        require(last and error.reason == "unexpected end of data", "malformed-log")
+    line = data.strip()
+    missing_start = not line.startswith((b"{", b"["))
+    if first and last:
+        require(missing_start and not line.endswith(b"}"), "malformed-log")
+        return BOTH_CUT
+    require((first and missing_start and line.endswith(b"}")) or
+            (last and line.startswith(b"{")), "malformed-log")
+    return CUT
 
 
 class CandidateProof:
@@ -212,33 +232,40 @@ class CandidateProof:
     def __init__(self):
         self.yielded, self.other = set(), set()
         self.shell, self.hooks = collections.Counter(), collections.Counter()
-        self.candidates = self.cut = 0
+        self.candidates = self.cut = self.all_cut = self.no_id = 0
+        self.file_cut = self.file_intact = False
 
     def observe(self, cli, row):
+        if row is BOTH_CUT:
+            self.all_cut += 1
+            return []
         if row is CUT:
             self.cut += 1
+            self.file_cut = True
             return []
+        self.file_intact = True
         found = list(calls(cli, obj(row)))
         self.yielded.update(uid for uid, *_ in found if string(uid))
         hint = False
-        pending = [row]
+        pending = [(row, None)]
         while pending:
-            record = pending.pop()
+            record, parent_id = pending.pop()
             if isinstance(record, list):
-                pending.extend(record)
+                pending.extend((v, None) for v in record)
             elif isinstance(record, str):
                 hint = hint or bool(SHELL_NAME.fullmatch(record))
             elif isinstance(record, dict):
-                pending.extend(record.values())
                 hint = hint or any(COMMAND_FIELD.fullmatch(k) for k in record)
-                # A call ID takes precedence over an enclosing message or item ID.
-                uid = next((record[k] for k in CALL_IDS if record.get(k) is not None), None)
-                if uid is None:
-                    continue
+                # Grok stores the function name one level below its call ID.
+                uid = next((record[k] for k in CALL_IDS if record.get(k) is not None), parent_id)
+                pending.extend((v, uid if k == "function" else None) for k, v in record.items())
                 names = (record.get("name"), record.get("tool_name"), record.get("toolName"),
-                         record.get("tool"), record.get("type"), obj(record.get("function")).get("name"))
-                if any(SHELL_NAME.fullmatch(string(name)) for name in names):
-                    self.shell[string(uid)] += 1
+                         record.get("tool"), record.get("type"))
+                if any(isinstance(name, str) and SHELL_NAME.fullmatch(name) for name in names):
+                    if uid is None or uid == "":
+                        self.no_id += 1
+                    else:
+                        self.shell[string(uid)] += 1
                 elif record.get("type") == "tool_use" and string(record.get("name")) and string(record.get("id")):
                     self.other.add(record["id"])
                 # SessionStart and Stop also have toolUseID, but do not refer to tool calls.
@@ -248,13 +275,18 @@ class CandidateProof:
         self.candidates += hint and not found
         return found
 
+    def finish_file(self):
+        require(not self.file_cut or self.file_intact, "malformed-log")
+        self.file_cut = self.file_intact = False
+
     def counts(self):
         named, hooks = self.shell.total(), self.hooks.total()
         matched = sum(n for uid, n in self.shell.items() if uid in self.yielded)
         linked = sum(n for uid, n in self.hooks.items() if uid in self.yielded)
         other = sum(n for uid, n in self.hooks.items() if uid in self.other and uid not in self.yielded)
         # Even a fragment with no surviving tool name could have lost it at the cut.
-        return {CUT_EDGE: self.cut, UNOBSERVED_CANDIDATE: self.cut,
+        return {CUT_EDGE: self.cut, ALL_CUT: self.all_cut, UNOBSERVED_CANDIDATE: self.cut + self.all_cut,
+                NO_ID: self.no_id,
                 UNRECOGNIZED: self.candidates, "shell_records": named, "shell_yielded": matched,
                 UNMATCHED: named - matched, "tool_hooks": hooks, "hook_yielded": linked,
                 "hook_non_shell": other, UNOBSERVED: hooks - linked - other}
@@ -365,7 +397,8 @@ def extract(home, recover=None, *, progress=False):
         require(stat.S_IMODE(folder.stat().st_mode) == 0o700, "unsafe-snapshot")
         files, lost = snapshot(home, folder)
         if progress:
-            print("snapshot files", sum(map(len, files.values())), VANISHED, sum(lost.values()), flush=True)
+            print("snapshot files", sum(map(len, files.values())), VANISHED,
+                  sum(c[VANISHED] for c in lost.values()), flush=True)
         return extract_snapshot(files, lost, recover)
 
 
@@ -375,7 +408,7 @@ def extract_snapshot(files, lost, recover):
     for cli, entries in files.items():
         excluded = dict.fromkeys(EXCLUSIONS, 0)
         stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
-                           VANISHED: lost[cli],
+                           VANISHED: lost[cli][VANISHED], SYMLINK_SKIPPED: lost[cli][SYMLINK_SKIPPED],
                            "snapshot": {f.name: digest for _, f, _, digest in entries},
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
                            "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
@@ -464,6 +497,7 @@ def extract_snapshot(files, lost, recover):
                                 continue
                         best[uid] = rank, error, cmd, folder, sid, not current, turn
                 require(actual.hexdigest() == file_hash, "snapshot-drift")
+                proof.finish_file()
                 if code:
                     code.finish_file()
         st.update(proof.counts())

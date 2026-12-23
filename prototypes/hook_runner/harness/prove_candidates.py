@@ -11,7 +11,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import CLIS, Invalid, require, sha
 from replay_report import candidate_table
-from session_logs import CandidateProof, SOURCES, UNMATCHED, UNRECOGNIZED, copy_log, decode_row, logs
+from session_logs import (CandidateProof, SOURCES, SYMLINK, SYMLINK_SKIPPED, UNMATCHED,
+                          UNRECOGNIZED, copy_log, decode_row, logs)
 from verify_outputs import read_verified
 
 
@@ -30,6 +31,7 @@ def observe_file(proof, cli, path, file, target):
                     proof.observe(cli, decode_row(line, cli, path, first, digest.hexdigest() == target))
                 except Invalid:
                     return False
+    proof.finish_file()
     return True
 
 
@@ -41,8 +43,12 @@ def prove(home, stats):
             require(isinstance(expected, dict), "no-snapshot")
             proof = CandidateProof()
             pending = set(expected)
+            links = 0
             for root, pattern in SOURCES[cli]:
                 for entry in logs(home, root, pattern):
+                    if entry is SYMLINK:
+                        links += 1
+                        continue
                     if entry is None:
                         continue
                     path, parent, before = entry
@@ -56,14 +62,15 @@ def prove(home, stats):
                             pending.remove(key)
                     finally:
                         copy.unlink(missing_ok=True)
-            print(cli, "verified files", len(expected) - len(pending), "/", len(expected), flush=True)
+            print(cli, "verified files", len(expected) - len(pending), "/", len(expected),
+                  SYMLINK_SKIPPED, links, flush=True)
             # One missing file could supply the ID for any other record in this CLI.
             if pending:
                 continue
             counts = proof.counts()
             require(counts[UNRECOGNIZED] == stats[cli][UNRECOGNIZED], "candidate-count")
             if UNMATCHED in stats[cli]:
-                require(all(stats[cli].get(k) == v for k, v in counts.items()), "proof-drift")
+                require(all(stats[cli][k] == v for k, v in counts.items() if k in stats[cli]), "proof-drift")
             results[cli] = counts
     return results
 
