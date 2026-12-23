@@ -252,15 +252,17 @@ and recovered {C6_CX_RECOVERED}. It cannot qualify any cell for promotion.
 
 ## 4. Replay of record after #576 and #565
 
-Merge both [#576](https://github.com/hrmtz/claude-harness/pull/576)
-(#541 and [#543](https://github.com/hrmtz/claude-harness/issues/543)) and
-[#565](https://github.com/hrmtz/claude-harness/pull/565) (#495), each with
+Merge both [#576](https://github.com/hrmtz/claude-harness/pull/576) (#541 and #543)
+and [#565](https://github.com/hrmtz/claude-harness/pull/565) (#495), each with
 its Go mirror. The **replay of record** is the full yoichi and chichibu
 comparison at the same post-#565/#576 guard commit
-`G = {CUTOVER_GUARD_COMMIT_40_HEX}`. Pin G to the `dev` merge commit of
-whichever PR lands last. Verify the ancestry of both reviewed merges.
-Each merge commit must be G itself or an ancestor of G. Confirm that G
-contains both changes and verify both behaviors, then record the 40-digit ID.
+`G = {CUTOVER_GUARD_COMMIT_40_HEX}`. G is the first reviewed `dev` commit
+that contains both merges and any approved reconciliation. This can be
+the later merge itself or a separate reconciliation commit. Verify that
+each reviewed merge commit is G itself or an ancestor of G. At G, require
+a fresh `go test ./...` in `prototypes/hook_runner` to pass with GNU grep
+and `HC_ERE_LINES` supplied. Verify the #495 and #541 behaviors below,
+then record the 40-digit ID.
 On both hosts and in every lane set **`PR_HEAD = DEV_HEAD = G`** for the
 runner and frozen tree. Neither topic head, a moving branch, run 6 at
 `b309b63` nor an intermediate run after only one of them qualifies.
@@ -296,6 +298,9 @@ plan requires a newly approved G and full replays on both hosts.
   The extractor covers shell launches and does not replay `write_stdin` as
   a shell call (`prototypes/hook_runner/harness/session_logs.py:341-361`).
   Make no claim that later input is intercepted.
+- [#543](https://github.com/hrmtz/claude-harness/issues/543) is in scope
+  for #576. This memo makes no #543 behavior claim at G about refusing
+  agy launches or intercepting later `send_command_input` calls.
 
 ### Required evidence for G
 
