@@ -35,6 +35,7 @@ ASK_REASON = (
 )
 ALL_TOOL_QUARANTINE_REASONS = frozenset({"fabricated_user_turn"})
 SHELL_PUNCTUATION = "();<>|&"
+WORD_BREAKS = " \t\n" + SHELL_PUNCTUATION
 CONTROL_TOKENS = {";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "(", ")"}
 RESERVED_PREFIXES = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
 WRAPPERS = {
@@ -498,12 +499,13 @@ def command_is_target(command: str, depth: int = 0, deadline: float | None = Non
         return True
 
 
-def _nested_commands(command: str) -> Iterator[str]:
+def _nested_commands(command: str, *, strip_comments: bool = False) -> Iterator[str]:
     """Yield substitutions and split lines only outside quotes and substitutions."""
     single = False
     double = False
     escaped = False
     line_start = 0
+    word_start = 0
     index = 0
     while index < len(command):
         char = command[index]
@@ -523,7 +525,15 @@ def _nested_commands(command: str) -> Iterator[str]:
             double = not double
             index += 1
             continue
-        if char == "\n" and not single and not double:
+        if not single and not double and char in WORD_BREAKS:
+            word_start = index + 1
+        if strip_comments and char == "#" and index == word_start:
+            yield command[line_start:index]
+            index = command.find("\n", index)
+            if index < 0:
+                return
+            line_start = word_start = index + 1
+        elif char == "\n" and not single and not double:
             yield command[line_start:index]
             line_start = index + 1
         elif char == "`" and not single:
@@ -545,19 +555,34 @@ def _nested_commands(command: str) -> Iterator[str]:
                     break
                 end += 1
         elif not single and command.startswith("$(", index):
-            end = _matching_paren(command, index + 2)
+            end = _matching_paren(command, index + 2, strip_comments=strip_comments)
             yield command[index + 2 : end]
             index = end
         index += 1
     if line_start:
         yield command[line_start:]
+    # Keep the raw reading, then prevent quotes in comments from swallowing later lines.
+    if not strip_comments and "#" in command and "\n" in command:
+        yield from _nested_commands(command, strip_comments=True)
+    if not strip_comments and "<<" in command and "\n" in command:
+        # A here-document has its own expansion rules and cannot quote later lines.
+        try:
+            from guard_heredocs import without_heredoc_data
+
+            shell, data, programs = without_heredoc_data(command)
+        except (ImportError, ValueError) as exc:
+            raise GuardError("ambiguous here-document") from exc
+        if data:
+            yield shell
+            yield from programs
 
 
-def _matching_paren(command: str, start: int) -> int:
-    depth = 1
+def _matching_paren(command: str, start: int, *, strip_comments: bool) -> int:
+    substitutions: list[bool] = []
     single = False
     double = False
     escaped = False
+    word_start = start
     index = start
     while index < len(command):
         char = command[index]
@@ -570,12 +595,21 @@ def _matching_paren(command: str, start: int) -> int:
         elif char == '"' and not single:
             double = not double
         elif not single and not double:
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-                if depth == 0:
+            if strip_comments and char == "#" and index == word_start:
+                index = command.find("\n", index)
+                if index < 0:
+                    break
+                char = "\n"
+            if char == ")":
+                if not substitutions:
                     return index
+                # A nested $(...) can be part of a word, as in $(cmd)#suffix.
+                if not substitutions.pop():
+                    word_start = index + 1
+            elif char in WORD_BREAKS:
+                word_start = index + 1
+                if char == "(":
+                    substitutions.append(command[index - 1] == "$")
         index += 1
     # Retrying every inner opener would rescan the same suffix quadratically.
     raise GuardError("unmatched command substitution")
