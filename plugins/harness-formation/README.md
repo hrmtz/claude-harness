@@ -1,6 +1,6 @@
 # harness-formation
 
-Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`. Formation suggests itself when the user's prompt matches worker-spawn intent ("裏のclaude にやらせる", "並行で", etc).
+Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes and coordinate through an append-only JSONL mailbox. Claude workers also support phone/web remote control via `/rc`.
 
 > All `formation` CLI + `mailbox_relay` runtime ships inside this plugin.
 
@@ -340,7 +340,7 @@ New installs use `~/.formation/` runtime state (mailbox/log.jsonl, formation/reg
 
 ## Why bundled (vs companion)
 
-Original design kept formation as a separate companion repo so users could opt in. After production use the friction was clear: users had to remember a project-specific trigger phrase each time to spawn workers. The hook closes the loop — natural worker-spawn phrasing now auto-surfaces the skill, no skill-name memorization.
+Original design kept formation as a separate companion repo so users could opt in. After production use the friction was clear: users had to install and wire two repositories. Bundling ships the CLI, the skill and the hooks together; the session's skill listing surfaces the `formation` skill.
 
 ## Credential discipline
 

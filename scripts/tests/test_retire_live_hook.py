@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""retire_live_hook.py removes exactly one registration and puts back exactly one (#497).
+"""retire_live_hook.py removes exactly one registration or nothing (#497).
 
 The live configs are produced by the real sync and the real Kimi renderer from a
 fixture checkout whose first commit still registers the two Stage 2 hooks, in a
-scratch HOME. Nothing outside the temporary directory is read or written.
+scratch HOME with Git's environment and config isolated before the first Git
+call. Nothing outside the temporary directory is read or written.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,10 +20,14 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.dont_write_bytecode = True
 import render_kimi_hooks  # noqa: E402
+import retire_live_hook as tool  # noqa: E402
 
 PREFIX = ("test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
           "\"${HOME}/.local/bin/harness-hook\" 2>/dev/null || ")
@@ -36,13 +43,20 @@ def dispatcher(plugin: str, name: str, timeout: int) -> dict:
                                 f'exec "${{HOME}}/.local/bin/harness-hook" {plugin} hooks/{name}'}
 
 
+def isolated_env(tmp: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(PYTHONDONTWRITEBYTECODE="1", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_TEMPLATE_DIR="", GIT_TERMINAL_PROMPT="0")
+    for name in ("HOME", "CODEX_HOME", "KIMI_CODE_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"):
+        env[name] = tempfile.mkdtemp(dir=tmp, prefix=name.lower() + "-")
+    return env
+
+
 class RetireLiveHookTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp)
-        self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        for name in ("HOME", "CODEX_HOME", "KIMI_CODE_HOME", "CLAUDE_CONFIG_DIR"):
-            self.env[name] = tempfile.mkdtemp(dir=self.tmp, prefix=name.lower() + "-")
+        self.env = isolated_env(self.tmp)  # before any Git call
         self.home = Path(self.env["HOME"])
         self.repo = self.tmp / "repo"
         shutil.copytree(ROOT / "plugins", self.repo / "plugins", symlinks=True,
@@ -83,22 +97,27 @@ class RetireLiveHookTest(unittest.TestCase):
         self.git("commit", "-qm", "B")
 
     def git(self, *args: str) -> str:
-        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args]
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+               "-c", "core.hooksPath=/dev/null", *args]
         return subprocess.run(cmd, cwd=self.repo, env=self.env, check=True, capture_output=True, text=True).stdout
 
-    def run_tool(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, "-B", str(self.repo / "scripts/retire_live_hook.py"), *args],
-                              cwd=self.tmp, env=self.env, capture_output=True, text=True)
-
     def remove(self, cli: str, hook: str, *extra: str) -> subprocess.CompletedProcess:
-        return self.run_tool("remove", "--cli", cli, "--hook", hook, "--rev", self.rev, *extra)
+        return subprocess.run([sys.executable, "-B", str(self.repo / "scripts/retire_live_hook.py"), "--cli", cli,
+                               "--hook", hook, "--rev", self.rev, *extra],
+                              cwd=self.tmp, env=self.env, capture_output=True, text=True)
 
     def backups(self) -> list[Path]:
         root = self.home / "sanada_backup_persistent"
         return sorted(root.iterdir()) if root.exists() else []
 
-    def backup_of(self, proc: subprocess.CompletedProcess) -> str:
-        return next(line for line in proc.stdout.splitlines() if line.startswith("backup ok: ")).split(": ", 1)[1]
+    def record(self, proc: subprocess.CompletedProcess) -> Path:
+        line = next(line for line in proc.stdout.splitlines() if line.startswith("record: "))
+        return Path(line.split(": ", 1)[1])
+
+    def assert_refused(self, proc: subprocess.CompletedProcess, path: Path, snapshot: bytes, records: int = 0) -> None:
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertEqual(path.read_bytes(), snapshot)
+        self.assertEqual(len([p for b in self.backups() for p in b.iterdir() if p.name == "removed.json"]), records)
 
     # ---- Claude --------------------------------------------------------------
 
@@ -110,12 +129,7 @@ class RetireLiveHookTest(unittest.TestCase):
         shutil.rmtree(self.home / "sanada_backup_persistent")
         return json.loads(self.settings.read_text())
 
-    @staticmethod
-    def flat(doc: dict) -> list[str]:
-        return [json.dumps([e, {k: v for k, v in b.items() if k != "hooks"}, h], sort_keys=True)
-                for e, bs in doc["hooks"].items() for b in bs for h in b["hooks"]]
-
-    def test_claude_removes_only_the_two_entries_and_reinserts_them(self) -> None:
+    def test_claude_removes_only_the_two_entries(self) -> None:
         standard = self.sync_a()
         official = {n: next(h for b in standard["hooks"]["UserPromptSubmit"] for h in b["hooks"] if n in h["command"])
                     for n in ("code_review_suggest.sh", "formation_suggest.sh")}
@@ -125,69 +139,89 @@ class RetireLiveHookTest(unittest.TestCase):
             {"hooks": [{"type": "command", "command": "bash ~/.claude/hooks/personal.sh"}]},
         ]
         start = self.sync_a({"UserPromptSubmit": personal})
+        start["hooks"]["UserPromptSubmit"].append({"matcher": "notes", "hooks": []})  # sync drops empty blocks
+        self.settings.write_text(json.dumps(start, indent=2))
         self.commit_b()
-        before = self.flat(start)
 
-        backups = []
+        records = []
         for hook in (CODE_REVIEW, FORMATION):
+            dry = self.remove("claude", hook, "--dry-run")
+            self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
+            self.assertIn("[UserPromptSubmit]", dry.stdout)
             proc = self.remove("claude", hook)
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn("equal to what sync wrote: 1", proc.stdout)
-            self.assertIn("drift before -> after:", proc.stdout)
-            backups.append(self.backup_of(proc))
-        after = json.loads(self.settings.read_text())
-        removed = [json.dumps(["UserPromptSubmit", {}, official[n]], sort_keys=True) for n in official]
-        self.assertEqual(self.flat(after), [r for r in before if r not in removed])
-        self.assertEqual(after["model"], "keep")
-        for block in personal:
-            self.assertIn(block, after["hooks"]["UserPromptSubmit"])
+            self.assertIn("entries equal to what sync wrote: 1", proc.stdout)
+            records.append(self.record(proc))
+        expected = json.loads(json.dumps(start))
+        for block in expected["hooks"]["UserPromptSubmit"]:
+            if "matcher" not in block:
+                block["hooks"] = [h for h in block["hooks"] if h not in official.values()]
+        self.assertEqual(json.loads(self.settings.read_text()), expected)  # whole document, blocks included
         for name in PROTECTIONS:
-            self.assertTrue(any(name in r for r in self.flat(after)), name)
-        bk = Path(backups[0])
-        self.assertEqual(json.loads((bk / "original").read_text()), start)
-        drift_before = (bk / "drift.before").read_text()
-        drift_after = (bk / "drift.after").read_text()
-        self.assertNotEqual(drift_before, drift_after)
+            self.assertIn(name, self.settings.read_text())
+        self.assertEqual(json.loads((records[0].parent / "original").read_text()), start)
 
-        proc = self.run_tool("compare", str(bk / "original"), str(self.settings),
-                             "--expect-removed", "code_review_suggest.sh", "--expect-removed", "formation_suggest.sh")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertNotIn("exec", proc.stdout)  # names only, never command text
-        proc = self.run_tool("compare", str(bk / "original"), str(self.settings),
-                             "--expect-removed", "code_review_suggest.sh")
-        self.assertEqual(proc.returncode, 1, proc.stdout)
+        # The record alone is enough to put the entries back by hand (runbook § Rollback).
+        doc = json.loads(self.settings.read_text())
+        for path in reversed(records):
+            rec = json.loads(path.read_text())
+            self.assertFalse(rec["block_removed"])
+            doc["hooks"][rec["event"]][rec["block_index"]]["hooks"].insert(rec["hook_index"], rec["hook"])
+        self.assertEqual(doc, start)
 
-        # A second run finds nothing to remove and changes nothing.
         snapshot = self.settings.read_bytes()
-        proc = self.remove("claude", CODE_REVIEW)
-        self.assertEqual(proc.returncode, 1)
-        self.assertEqual(self.settings.read_bytes(), snapshot)
+        self.assert_refused(self.remove("claude", CODE_REVIEW), self.settings, snapshot, records=2)
 
-        # Rollback after an unrelated later edit: that edit stays, the two entries come back.
-        later = json.loads(self.settings.read_text())
-        later["model"] = "changed later"
-        later["hooks"]["Notification"] = [{"hooks": [{"type": "command", "command": "true"}]}]
-        self.settings.write_text(json.dumps(later))
-        for bk in reversed(backups):
-            proc = self.run_tool("reinsert", "--backup", bk)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        restored = json.loads(self.settings.read_text())
-        expected = dict(start, model="changed later", hooks=dict(start["hooks"], Notification=later["hooks"]["Notification"]))
-        self.assertEqual(restored, expected)
-        proc = self.run_tool("reinsert", "--backup", backups[0])
-        self.assertIn("already present", proc.stdout)
+    def test_claude_refuses_ambiguous_or_unreadable_input(self) -> None:
+        standard = self.sync_a()
+        self.commit_b()
+        text = json.dumps(standard, indent=2)
+        doubled = json.loads(text)
+        block = next(b for b in doubled["hooks"]["UserPromptSubmit"] if "matcher" not in b)
+        block["hooks"].append(next(h for h in block["hooks"] if "code_review_suggest" in h["command"]))
+        bad_matcher = json.loads(text)
+        bad_matcher["hooks"]["Notification"] = [{"matcher": 7, "hooks": [{"type": "command", "command": "true"}]}]
+        cases = {
+            # The last of two equal keys wins in json.loads: the personal one would be lost.
+            "duplicate key": text.replace('"UserPromptSubmit": [',
+                                          '"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "mine"}]}],\n'
+                                          '    "UserPromptSubmit": [', 1),
+            "non-finite number": text.replace('"model": "keep"', '"model": "keep", "n": 1e400'),
+            "two equal entries": json.dumps(doubled),
+            "drift check cannot read it": json.dumps(bad_matcher),
+        }
+        for label, content in cases.items():
+            with self.subTest(label):
+                self.settings.write_text(content)
+                snapshot = self.settings.read_bytes()
+                self.assert_refused(self.remove("claude", CODE_REVIEW), self.settings, snapshot)
 
-    def test_claude_refuses_two_equal_entries(self) -> None:
+    def test_claude_drops_only_the_block_it_emptied(self) -> None:
         doc = self.sync_a()
-        hooks = next(b for b in doc["hooks"]["UserPromptSubmit"] if "matcher" not in b)["hooks"]
-        hooks.append(next(h for h in hooks if "code_review_suggest" in h["command"]))
-        self.settings.write_text(json.dumps(doc))
-        snapshot = self.settings.read_bytes()
+        self.commit_b()
+        blocks = doc["hooks"]["UserPromptSubmit"]
+        shared = next(b for b in blocks if "matcher" not in b)
+        hook = next(h for h in shared["hooks"] if "code_review_suggest" in h["command"])
+        shared["hooks"].remove(hook)
+        blocks += [{"hooks": [hook]}, {"matcher": "notes", "hooks": []}]
+        self.settings.write_text(json.dumps(doc, indent=2))
         proc = self.remove("claude", CODE_REVIEW)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn("equal to what sync wrote: 2", proc.stdout)
-        self.assertEqual(self.settings.read_bytes(), snapshot)
-        self.assertEqual(self.backups(), [])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        rec = json.loads(self.record(proc).read_text())
+        self.assertTrue(rec["block_removed"])
+        blocks.pop(-2)
+        self.assertEqual(json.loads(self.settings.read_text()), doc)
+
+    def test_claude_refuses_a_symlink(self) -> None:
+        self.sync_a()
+        self.commit_b()
+        real = self.home / "real-settings.json"
+        self.settings.rename(real)
+        self.settings.symlink_to(real)
+        snapshot = real.read_bytes()
+        proc = self.remove("claude", CODE_REVIEW)
+        self.assert_refused(proc, real, snapshot)
+        self.assertTrue(self.settings.is_symlink())
 
     def test_claude_matches_every_attribute(self) -> None:
         # credential_file_read_guard.sh carries onFailure: a copy without it is personal.
@@ -205,23 +239,37 @@ class RetireLiveHookTest(unittest.TestCase):
             if b.get("matcher") == block.get("matcher"):
                 b["hooks"].append(copy)
         self.settings.write_text(json.dumps(doc))
-        before = self.flat(doc)
         proc = self.remove("claude", "harness-core/hooks/" + name)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        after = self.flat(json.loads(self.settings.read_text()))
-        gone = json.dumps(["PreToolUse", {k: v for k, v in block.items() if k != "hooks"}, hook], sort_keys=True)
-        self.assertEqual(after, [r for r in before if r != gone])
-        self.assertTrue(any(json.loads(r)[2] == copy for r in after))
+        for b in doc["hooks"]["PreToolUse"]:
+            if b.get("matcher") == block.get("matcher"):
+                b["hooks"].remove(hook)
+        self.assertEqual(json.loads(self.settings.read_text()), doc)
 
-    def test_dry_run_writes_nothing(self) -> None:
+    def test_a_concurrent_write_aborts_the_rename(self) -> None:
         self.sync_a()
         self.commit_b()
-        snapshot = self.settings.read_bytes()
-        proc = self.remove("claude", CODE_REVIEW, "--dry-run")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("would remove 1", proc.stdout)
-        self.assertEqual(self.settings.read_bytes(), snapshot)
-        self.assertEqual(self.backups(), [])
+        other = json.loads(self.settings.read_text())
+        other["hooks"]["Notification"] = [{"hooks": [{"type": "command", "command": "true"}]}]
+        other_bytes = json.dumps(other).encode()
+        real_fsync = os.fsync
+
+        def fsync_then_other_writer(fd):
+            real_fsync(fd)
+            self.settings.write_bytes(other_bytes)
+
+        args = ["--cli", "claude", "--hook", CODE_REVIEW, "--rev", self.rev, "--repo", str(self.repo),
+                "--file", str(self.settings)]
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(tool.sync, "LIVE_HOOKS", str(self.home / ".claude/hooks")), \
+                mock.patch.object(tool.os, "fsync", fsync_then_other_writer), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = tool.main(args)
+        self.assertEqual(code, 1, out.getvalue() + err.getvalue())
+        self.assertIn("changed while this ran", err.getvalue())
+        self.assertEqual(self.settings.read_bytes(), other_bytes)
+        self.assertEqual(sorted(p.name for b in self.backups() for p in b.iterdir()), ["original"])
+        self.assertEqual(sorted(os.listdir(self.settings.parent)), ["hooks", "settings.json"])
 
     # ---- Kimi ----------------------------------------------------------------
 
@@ -231,7 +279,7 @@ class RetireLiveHookTest(unittest.TestCase):
         self.kimi.write_text(text + after)
         return self.kimi.read_text()
 
-    def test_kimi_removes_only_the_entry_and_reinserts_it(self) -> None:
+    def test_kimi_removes_only_the_entry(self) -> None:
         other_clone = ("\n[[hooks]]\nevent = 'PreToolUse'\nmatcher = 'Bash'\n"
                        "command = 'bash /elsewhere/claude-harness/plugins/harness-core/hooks/branch_policy_guard.sh'\n"
                        "timeout = 5\n")
@@ -244,76 +292,67 @@ class RetireLiveHookTest(unittest.TestCase):
         proc = self.remove("kimi", CODE_REVIEW)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("registrations equal to what the installer wrote: 1", proc.stdout)
-        bk = self.backup_of(proc)
+        rec = json.loads(self.record(proc).read_text())
+        self.assertEqual((self.record(proc).parent / "section.toml").read_text(), rec["section"])
         before, after = tomllib.loads(start), tomllib.loads(self.kimi.read_text())
         gone = [h for h in before["hooks"] if "code_review_suggest" in h["command"]]
         self.assertEqual(len(gone), 1)
-        self.assertEqual(after["hooks"], [h for h in before["hooks"] if h not in gone])
-        self.assertEqual({k: v for k, v in after.items() if k != "hooks"},
-                         {k: v for k, v in before.items() if k != "hooks"})
+        self.assertEqual(after, dict(before, hooks=[h for h in before["hooks"] if h not in gone]))
+        self.assertEqual(self.kimi.read_text(), start.replace(rec["section"], "", 1))
         self.assertTrue(self.kimi.read_text().endswith(other_clone))
-        proc = self.run_tool("compare", str(Path(bk) / "original"), str(self.kimi),
-                             "--expect-removed", "code_review_suggest.sh")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         expected_b = render_kimi_hooks.entries(self.repo / "plugins/cross_cli_hooks.json", self.repo)
         self.assertEqual(render_kimi_hooks.verify_config(self.kimi.read_text(), expected_b), problems)
 
-        self.git("checkout", "-q", self.rev)  # rollback: the checkout is back at A
-        proc = self.run_tool("reinsert", "--backup", bk)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        restored = tomllib.loads(self.kimi.read_text())
-        self.assertEqual(sorted(map(json.dumps, restored["hooks"])), sorted(map(json.dumps, before["hooks"])))
-        self.assertTrue(self.kimi.read_text().endswith(other_clone))
-        self.assertEqual(render_kimi_hooks.verify_config(self.kimi.read_text(), expected_a), problems)
+        # Rollback by hand: the recorded section goes back before the end marker.
+        text = self.kimi.read_text()
+        end = text.index(render_kimi_hooks.MARK_END)
+        restored = text[:end] + rec["section"] + text[end:]
+        self.assertEqual(sorted(map(json.dumps, tomllib.loads(restored)["hooks"])), sorted(map(json.dumps, before["hooks"])))
+        self.assertEqual(render_kimi_hooks.verify_config(restored, expected_a), problems)
 
     def test_kimi_refuses_a_key_below_the_end_marker(self) -> None:
         # The marker is a comment: a key after it belongs to the last table, code_review_suggest.sh.
         self.kimi_a(after="matcher = 'mine'\n")
         self.commit_b()
         snapshot = self.kimi.read_bytes()
-        proc = self.remove("kimi", CODE_REVIEW)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertEqual(self.kimi.read_bytes(), snapshot)
+        self.assert_refused(self.remove("kimi", CODE_REVIEW), self.kimi, snapshot)
         self.assertEqual(self.backups(), [])
 
     def test_kimi_entry_outside_the_block_is_not_removed(self) -> None:
         text = self.kimi_a()
         begin = text.index(render_kimi_hooks.MARK_BEGIN)
         end = text.index(render_kimi_hooks.MARK_END)
-        section = text[text.index("[[hooks]]", text.index("code_review_suggest") - 200):end]
-        section = section[section.rindex("[[hooks]]"):]
+        section = text[text.rindex("[[hooks]]", 0, end):end]
+        self.assertIn("code_review_suggest", section)
         moved = text[:begin] + section + text[begin:].replace(section, "")
         self.kimi.write_text(moved)
-        proc = self.remove("kimi", CODE_REVIEW)
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertEqual(self.kimi.read_text(), moved)
+        self.assert_refused(self.remove("kimi", CODE_REVIEW), self.kimi, moved.encode())
 
 
-    def test_codex_generations_differ_by_the_entries_only(self) -> None:
-        old = {p: self.tmp / f"old-{p}.json" for p in ("harness-core", "harness-formation")}
-        for plugin, path in old.items():
-            path.write_text(self.git("show", f"HEAD:plugins/{plugin}/hooks/hooks.json"))
-        self.commit_b()
-        for plugin, name in (("harness-core", "code_review_suggest.sh"), ("harness-formation", "formation_suggest.sh")):
-            new = self.repo / f"plugins/{plugin}/hooks/hooks.json"
-            proc = self.run_tool("compare", str(old[plugin]), str(new), "--expect-removed", name)
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            self.assertIn("removed: 1", proc.stdout)
-
-
-class ReplaceGuardTest(unittest.TestCase):
-    def test_a_concurrent_write_aborts_the_rename(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import retire_live_hook as tool
+class GitEnvironmentIsolationTest(unittest.TestCase):
+    def test_inherited_git_variables_do_not_reach_another_repository(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "settings.json"
-            path.write_bytes(b"{}")
-            read = tool.sha256(b"{}")
-            path.write_bytes(b'{"written": "by someone else"}')
-            with self.assertRaises(tool.Refused):
-                tool.replace(path, read, b'{"new": 1}')
-            self.assertEqual(path.read_bytes(), b'{"written": "by someone else"}')
-            self.assertEqual(os.listdir(tmp), ["settings.json"])
+            decoy = Path(tmp) / "decoy"
+            decoy.mkdir()
+            env = isolated_env(Path(tmp))
+            subprocess.run(["git", "init", "-q", str(decoy)], env=env, check=True)
+            subprocess.run(["git", "-C", str(decoy), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                            "commit", "-q", "--allow-empty", "-m", "decoy"], env=env, check=True)
+            (decoy / "sentinel.txt").write_text("untracked\n")
+            ref = subprocess.run(["git", "-C", str(decoy), "rev-parse", "HEAD"], env=env, capture_output=True,
+                                 text=True, check=True).stdout
+            index = (decoy / ".git/index").read_bytes() if (decoy / ".git/index").exists() else None
+            leak = {"GIT_DIR": str(decoy / ".git"), "GIT_WORK_TREE": str(decoy),
+                    "GIT_INDEX_FILE": str(decoy / ".git/index")}
+            with mock.patch.dict(os.environ, leak):
+                case = RetireLiveHookTest("test_kimi_refuses_a_key_below_the_end_marker")
+                result = unittest.TestResult()
+                case.run(result)
+            self.assertEqual(result.errors + result.failures, [])
+            self.assertEqual(subprocess.run(["git", "-C", str(decoy), "rev-parse", "HEAD"], env=env,
+                                            capture_output=True, text=True).stdout, ref)
+            self.assertEqual((decoy / ".git/index").read_bytes() if (decoy / ".git/index").exists() else None, index)
+            self.assertEqual(sorted(p.name for p in decoy.iterdir()), [".git", "sentinel.txt"])
 
 
 if __name__ == "__main__":
