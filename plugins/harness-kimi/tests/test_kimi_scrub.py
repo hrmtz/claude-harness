@@ -25,6 +25,9 @@ sys.path.insert(0, str(HERE.parent))
 import credential_scrub as cs  # noqa: E402
 import kimi_session_scrub as ks  # noqa: E402
 
+SMB_WARNING = b"lsof: WARNING: can't stat() smbfs file system /Volumes/stale share\n"
+FUSE_WARNING = b"lsof: WARNING: can't stat() fuse.sshfs file system /Volumes/offline\n"
+
 
 class TestKimiScrub(unittest.TestCase):
     @classmethod
@@ -299,6 +302,38 @@ class TestKimiScrub(unittest.TestCase):
         ks.main()
         self.assertEqual(list(directory.iterdir()), [])
 
+    def test_continuous_appends_do_not_restart_the_busy_clock(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        wire = self._session(literal)
+        log = cs.STATE_DIR / "incidents.log"
+        os.utime(wire, None)
+        with mock.patch.object(ks, "_redact_idle") as redact:
+            ks.main()
+            markers = list((cs.STATE_DIR / "kimi_warnings").glob("kimi-busy-*"))
+            self.assertEqual(len(markers), 1)
+            marker = markers[0]
+            self.assertFalse(log.exists())
+            start = marker.stat().st_mtime
+            for elapsed in (3600, ks.BUSY_GRACE_SECONDS + 1, ks.BUSY_GRACE_SECONDS + 60):
+                now = start + elapsed
+                with wire.open("ab") as writer:
+                    writer.write(b'{"type":"turn.prompt","input":"append"}\n')
+                os.utime(wire, (now, now))
+                with mock.patch.object(ks.time, "time", return_value=now):
+                    ks.main()
+                if elapsed < ks.BUSY_GRACE_SECONDS:
+                    self.assertFalse(log.exists())
+                    self.assertEqual(marker.stat().st_mtime, start)
+                else:
+                    self.assertEqual(log.read_text().count("detail=wire_busy"), 1)
+            redact.assert_not_called()
+        self.assertTrue(literal in wire.read_text())
+        os.utime(wire, (1, 1))
+        ks.main()
+        self.assertFalse(literal in wire.read_text())
+        self.assertFalse(marker.exists())
+
     def test_over_budget_wires_rotate_then_stop_consuming_scan_time(self):
         self._make_manifest(os.urandom(20).hex().encode())
         # Each wire needs 178 windows, more than one entire file budget.
@@ -533,7 +568,7 @@ class TestKimiScrub(unittest.TestCase):
         def idle(*args, **kwargs):
             fd = lock.call_args.args[0]
             self.assertTrue(os.path.samestat(os.fstat(fd), wire.stat()))
-            return SimpleNamespace(returncode=1, stdout=b"", stderr=b"lsof: WARNING: can't stat() smbfs mount")
+            return SimpleNamespace(returncode=1, stdout=b"", stderr=SMB_WARNING + FUSE_WARNING)
 
         with mock.patch.object(ks.sys, "platform", "darwin"), \
              mock.patch.object(ks.fcntl, "F_SETLEASE", 1, create=True), \
@@ -547,6 +582,31 @@ class TestKimiScrub(unittest.TestCase):
         lock.assert_called_once_with(mock.ANY, ks.fcntl.LOCK_EX | ks.fcntl.LOCK_NB)
         self.assertFalse(literal in wire.read_text())
         self.assertEqual(wire.read_text().count(cs.GENERIC_REDACT_MARKER), 2)
+
+    def test_lsof_errors_alone_or_mixed_with_mount_warnings_are_unknown(self):
+        literal = os.urandom(20).hex()
+        self._make_manifest(literal.encode())
+        log = cs.STATE_DIR / "incidents.log"
+        denied = b"proc_pidinfo: Operation not permitted\n"
+        cases = [
+            (1, b"", denied),
+            (1, b"", SMB_WARNING + denied),
+            (1, b"", denied + FUSE_WARNING),
+            (1, b"", SMB_WARNING + b"      Output information may be incomplete.\n"),
+            (1, b"", b"lsof: WARNING: can't stat() smbfs mount\n"),
+            (0, b"123\n", denied),
+        ]
+        with mock.patch.object(ks.sys, "platform", "darwin"), \
+             mock.patch.object(ks.subprocess, "run") as probe, \
+             mock.patch.object(os, "pwrite", wraps=os.pwrite) as write:
+            for i, (rc, out, err) in enumerate(cases, 1):
+                wire = self._session(literal, f"diagnostic-{i}")
+                probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+                for _ in range(2):
+                    self.assertEqual(ks.scrub_file(wire), (0, False))
+                self.assertEqual(log.read_text().count("detail=redact_error"), i)
+            write.assert_not_called()
+        self.assertNotIn("proc_pidinfo", log.read_text())
 
     def test_macos_checks_for_changes_before_and_after_the_probe(self):
         literal = os.urandom(20).hex()
@@ -663,20 +723,19 @@ class TestKimiScrub(unittest.TestCase):
 
         with mock.patch.object(ks, "fcntl", portable), mock.patch.object(ks.subprocess, "run") as probe:
             log = cs.STATE_DIR / "incidents.log"
-            warning = b"lsof: WARNING: can't stat() fuse mount"
             with mock.patch.object(os, "pwrite", side_effect=AssertionError) as write:
                 probe.return_value = SimpleNamespace(returncode=1, stdout=b"", stderr=b"")
                 with wire.open("ab"):
                     self.assertEqual(ks.scrub_file(wire), (0, False))
                 for rc, out in [(0, b"123\n"), (0, b"123\n456\n"), (1, b"123\n")]:
-                    probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=warning)
+                    probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=FUSE_WARNING)
                     self.assertEqual(ks.scrub_file(wire), (0, False))
                 self.assertFalse(log.exists())
                 unknown = [(2, b""), (2, b"123\n"), (0, b""), (0, b"?"), (1, b" "), (0, b"123\n?\n")]
                 for i, (rc, out) in enumerate(unknown, 1):
                     with self.subTest(rc=rc, out=out):
                         target = wire if i == 1 else self._session(literal, f"unknown-{i}")
-                        probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=warning)
+                        probe.return_value = SimpleNamespace(returncode=rc, stdout=out, stderr=FUSE_WARNING)
                         for _ in range(2):
                             self.assertEqual(ks.scrub_file(target), (0, False))
                         self.assertEqual(log.read_text().count("detail=redact_error"), i)

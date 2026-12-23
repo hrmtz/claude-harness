@@ -45,7 +45,7 @@ STATE_FILE = KIMI_SESSIONS.parent / "harness-guard" / "scrub.state"
 QUIESCENCE_SECONDS = float(os.environ.get("HARNESS_KIMI_SCRUB_QUIESCENCE", "120"))
 # Soft limit between wires. Leave room for the last scan in the minute.
 RUN_BUDGET_SECONDS = 15.0
-# Allow about 360 minute-timer retries before reporting a held wire.
+# The one-minute timer gets about 360 chances to retry a busy wire.
 BUSY_GRACE_SECONDS = 6 * 3600
 NOTICE_PERIOD_SECONDS = 3 * 86400
 
@@ -262,6 +262,11 @@ def _wire_edits(path: Path, literals: list[bytes]):
                 consumed = end
 
 
+_LSOF_MOUNT_WARNING = re.compile(
+    rb"lsof: WARNING: can't stat\(\) [\w.+-]+ file system(?: /[^\x00]*)?"
+)
+
+
 def _check_wire_owner(path: Path, fd: int) -> None:
     # lsof -t cannot distinguish our locked descriptor from another local writer.
     with os.scandir("/dev/fd") as entries:
@@ -276,7 +281,9 @@ def _check_wire_owner(path: Path, fd: int) -> None:
     lsof = "/usr/sbin/lsof" if sys.platform == "darwin" else "lsof"
     probe = subprocess.run([lsof, "-nP", "-t", "-p", f"^{os.getpid()}", "--", str(path)],
                            capture_output=True, timeout=5)
-    # Warnings about unrelated mounts can appear on stderr for either result.
+    # A failed process inspection can also exit 1 with empty stdout.
+    if not all(_LSOF_MOUNT_WARNING.fullmatch(line) for line in probe.stderr.splitlines()):
+        raise OSError("wire ownership unknown")
     if probe.returncode == 1 and not probe.stdout:
         return
     if probe.returncode in (0, 1) and re.fullmatch(rb"\d+(?:\n\d+)*\n?", probe.stdout):
@@ -415,6 +422,7 @@ def scrub_file(path: Path, rules=None, progress=None, snapshot=None) -> tuple[in
         return 0, scan_complete
 
     if time.time() - before.st_mtime < QUIESCENCE_SECONDS:
+        _report_once(path, busy=True)
         return 0, False
 
     literals = [w for w, _ in hits]
