@@ -259,7 +259,12 @@ read_write_guard_input() {
     if [ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" ]; then
         read_guard_input "file write guard"
     else
-        HOOK_INPUT=$(head -c "$1" || true)
+        # Read all of it: a cut payload no longer parses and its guard allowed unchecked
+        # (#661). Callers refuse in-scope input over the cap instead of reading past it.
+        HOOK_INPUT=$(cat)
+        HOOK_INPUT_OVER_CAP=0
+        local LC_ALL=C
+        [ "${#HOOK_INPUT}" -le "$1" ] || HOOK_INPUT_OVER_CAP=1
     fi
     if is_agy_hook; then
         if ! tool=$(parse_tool_name) || ! file_path=$(parse_tool_file_path_strict) ||
@@ -439,25 +444,25 @@ classify_leak_trust() {
     # attacker endpoint, so they are NOT inert and are excluded).
     local INERT='^(PGPASSWORD|PGAPPNAME|PGCLIENTENCODING|PGCONNECT_TIMEOUT)$'
     # (1) UNTRUSTED denylist — ADVISORY only (incomplete by nature, NOT load-bearing).
-    if printf '%s' "$cmd" | grep -qiE '(^|[^a-z])(curl|wget|ncat|nc|ssh|scp|sftp|rsync|telnet|ftp|aria2c|httpie|http|fetch)([^a-z]|$)|openssl[[:space:]]+s_client|https?://|ftp://|gh[[:space:]]+api[[:space:]]|/mailbox/|[^a-z]\.jsonl([^a-z]|$)|/\.claude/projects/'; then
+    if grep -qiE '(^|[^a-z])(curl|wget|ncat|nc|ssh|scp|sftp|rsync|telnet|ftp|aria2c|httpie|http|fetch)([^a-z]|$)|openssl[[:space:]]+s_client|https?://|ftp://|gh[[:space:]]+api[[:space:]]|/mailbox/|[^a-z]\.jsonl([^a-z]|$)|/\.claude/projects/' <<<"$cmd"; then
         echo untrusted; return
     fi
     # (2) Any chaining / command-substitution / PROCESS SUBSTITUTION / backtick makes
     #     the command non-single -> cannot attribute the DSN -> ambiguous. (codex #41
     #     CRIT: `<( )`/`>( )` run arbitrary children and were previously missed.)
-    if printf '%s' "$cmd" | grep -qE '(\|\||&&|[;|&`]|\$\(|<\(|>\()'; then
+    if grep -qE '(\|\||&&|[;|&`]|\$\(|<\(|>\()' <<<"$cmd"; then
         echo ambiguous; return
     fi
     work=$(printf '%s' "$cmd" | sed -E 's/^[[:space:]]+//')
     # strip a leading bare `env` (reject `env` with any option: -i/-S/-u/...)
-    if printf '%s' "$work" | grep -qE '^env([[:space:]]|$)'; then
+    if grep -qE '^env([[:space:]]|$)' <<<"$work"; then
         work=$(printf '%s' "$work" | sed -E 's/^env[[:space:]]+//')
-        printf '%s' "$work" | grep -qE '^-' && { echo ambiguous; return; }
+        grep -qE '^-' <<<"$work" && { echo ambiguous; return; }
     fi
     # consume leading VAR=val assignments; EACH must be an inert PG var, else ambiguous
-    while printf '%s' "$work" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; do
+    while grep -qE '^[A-Za-z_][A-Za-z0-9_]*=' <<<"$work"; do
         var=$(printf '%s' "$work" | sed -E 's/^([A-Za-z_][A-Za-z0-9_]*)=.*/\1/')
-        printf '%s' "$var" | grep -qE "$INERT" || { echo ambiguous; return; }
+        grep -qE "$INERT" <<<"$var" || { echo ambiguous; return; }
         work=$(printf '%s' "$work" | sed -E 's/^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]*//')
     done
     v0=$(printf '%s' "$work" | awk '{print $1}')   # RAW (no basename) — reject path masquerade (./pg_dump, /tmp/pg_dump)
@@ -479,9 +484,9 @@ classify_leak_trust() {
             # string, but bash expands brace `--{h..h}ost`, quotes `--ho"st"`, $VAR,
             # globs, etc. INTO routing args before exec. So a trusted dump must contain
             # ONLY plain token chars — any shell-expansion/metacharacter -> ambiguous.
-            printf '%s' "$work" | grep -qE '[^A-Za-z0-9 _./,-]' && { echo ambiguous; return; }
+            grep -qE '[^A-Za-z0-9 _./,-]' <<<"$work" && { echo ambiguous; return; }
             # ...and even in plain form, no connection-routing flag may appear.
-            printf '%s' "$work" | grep -qE "$CONN_OVERRIDE" && { echo ambiguous; return; }
+            grep -qE "$CONN_OVERRIDE" <<<"$work" && { echo ambiguous; return; }
             echo trusted; return ;;
         # NB: `sops exec-env <file> ...` is deliberately NOT trusted (codex #41 r8):
         # the (possibly attacker-selected) secrets file can inject PGHOST/PGSERVICE/

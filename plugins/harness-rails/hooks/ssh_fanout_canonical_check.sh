@@ -45,34 +45,34 @@ fi
 [[ "$file_path" =~ \.sh$ ]] || exit 0
 
 # Bypass: explicit annotation
-if echo "$content" | grep -q "canonical-pattern-reviewed"; then
+if grep -q "canonical-pattern-reviewed" <<<"$content"; then
   exit 0
 fi
 
 # Detect anti-patterns
 flags=()
 
-if echo "$content" | grep -qE 'while read[^<]*ssh|while[^|]*read[^<]*\$\(\s*ssh'; then
+if grep -qE 'while read[^<]*ssh|while[^|]*read[^<]*\$\(\s*ssh' <<<"$content"; then
   flags+=("while-read+ssh stdin consumption (= v3 bug class)")
 fi
 
-if echo "$content" | grep -qE 'scp[^|]*-P[^|]*root@|scp[^|]*root@[^|]*vast'; then
+if grep -qE 'scp[^|]*-P[^|]*root@|scp[^|]*root@[^|]*vast' <<<"$content"; then
   flags+=("scp to GPU rental (= violates feedback_gpu_rental_r2_only, use R2 transport)")
 fi
 
-if echo "$content" | grep -qE 'ssh[^|]*vast\.ai'; then
-  if ! echo "$content" | grep -qE 'rclone|r2:'; then
+if grep -qE 'ssh[^|]*vast\.ai' <<<"$content"; then
+  if ! grep -qE 'rclone|r2:' <<<"$content"; then
     flags+=("ssh to vast.ai without R2 transport in same script")
   fi
 fi
 
-if echo "$content" | grep -qE '^\s*touch \.setup_done|touch\s+/[^|]*\.setup_done'; then
+if grep -qE '^\s*touch \.setup_done|touch\s+/[^|]*\.setup_done' <<<"$content"; then
   flags+=("touch .setup_done pre-set (= setup bypass anti-pattern from v3 incident)")
 fi
 
 # Novel orchestrator detection (= > 200 lines + worker launch pattern)
 line_count=$(echo "$content" | wc -l)
-if (( line_count > 200 )) && echo "$content" | grep -qE 'launch.*worker|worker.*nohup|phase_b[0-9]_'; then
+if (( line_count > 200 )) && grep -qE 'launch.*worker|worker.*nohup|phase_b[0-9]_' <<<"$content"; then
   flags+=("novel orchestrator-shape (= $line_count lines + worker-launch); existing canonical: farm_deploy.sh / vastai_kickoff_1node_8gpu.sh / vastai_bge_m3_poc.sh / vastai_respinup.sh")
 fi
 

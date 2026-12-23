@@ -24,7 +24,8 @@ set -uo pipefail
 
 source "$(dirname "$0")/lib.sh"
 
-read_write_guard_input 131072
+READ_CAP=262144
+read_write_guard_input "$READ_CAP"
 if ! is_agy_hook; then
   tool=$(parse_tool_name)
   file_path=$(parse_tool_file_path)
@@ -49,20 +50,32 @@ if [[ "$tool" == "apply_patch" ]]; then
   # apply_patch often carries only a hunk, not the file shebang. Keep the
   # blocking zsh rail conservative under Codex to avoid false positives on bash
   # .sh files whose shebang is outside the patch.
-  if [[ ! "$file_path" =~ \.zsh$ ]] && ! printf '%s\n' "$content" | head -5 | grep -qE '^#!.*zsh'; then
+  first_lines=$(head -5 <<<"$content")
+  if [[ ! "$file_path" =~ \.zsh$ ]] && ! grep -qE '^#!.*zsh' <<<"$first_lines"; then
     exit 0
   fi
 fi
 
 # Skip if explicit bash shebang (zsh reserved vars don't apply to bash)
-first_line=$(echo "$content" | head -1)
+first_line=$(head -1 <<<"$content")
 if [[ "$first_line" == "#!/bin/bash"* || "$first_line" == "#!/usr/bin/env bash"* ]]; then
   exit 0
 fi
 
+# In scope but over the read cap: too large to check within the hook budget. Refuse
+# instead of allowing it unchecked (#661).
+if [[ "${HOOK_INPUT_OVER_CAP:-0}" == 1 ]]; then
+  if is_agy_hook; then
+    emit_deny "Input over $READ_CAP bytes is too large to check for zsh read-only variable assignments. Split the write."
+  fi
+  echo "🛑 zsh reserved-variable check: input over $READ_CAP bytes is too large to check (#661)."
+  echo "   Split the write into smaller parts."
+  exit 2
+fi
+
 # Strip comment lines before pattern match
 # (prevents false-positives from doc comments like "# never use status=")
-clean=$(echo "$content" | grep -v '^[[:space:]]*#')
+clean=$(grep -v '^[[:space:]]*#' <<<"$content")
 
 # Detect bare assignment to zsh read-only vars.
 # Pattern: (start-of-line | whitespace | ; | | | &) followed by varname=
@@ -74,8 +87,8 @@ if is_agy_hook || [[ "$tool" == "apply_patch" ]]; then
   fi
   exit 0
 fi
-if echo "$clean" | grep -qE "$RESERVED"; then
-  matched=$(echo "$clean" | grep -E "$RESERVED" | head -5)
+if grep -qE "$RESERVED" <<<"$clean"; then
+  matched=$(grep -E "$RESERVED" <<<"$clean" | head -5)
   echo "⚠️  zsh read-only variable assignment detected in ${file_path:-<content>}"
   echo "   The following variables are read-only in zsh — assigning them causes silent crash:"
   echo "     status, LINENO, PPID, HISTCMD"

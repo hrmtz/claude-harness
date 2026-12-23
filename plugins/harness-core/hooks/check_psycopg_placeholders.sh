@@ -38,7 +38,8 @@
 set -uo pipefail
 
 source "$(dirname "$0")/lib.sh"
-read_write_guard_input 262144
+READ_CAP=262144
+read_write_guard_input "$READ_CAP"
 if ! is_agy_hook; then
   tool=$(_hook_input | jq -r '.tool_use_name // .tool_name // ""' 2>/dev/null || echo "")
   file_path=$(_hook_input | jq -r '.tool_input.file_path // ""' 2>/dev/null || echo "")
@@ -64,8 +65,21 @@ if is_agy_hook; then
   grep -qE 'execute(many)?\(' <<<"$content" || exit 0
   scan_source() { python3 - --fd 3<<<"$content"; }
 else
-  echo "$content" | grep -qE 'execute(many)?\(' || exit 0
-  scan_source() { CONTENT="$content" python3 -; }
+  grep -qE 'execute(many)?\(' <<<"$content" || exit 0
+  # Through fd 3, not the environment: Linux refuses one env string over 128 KiB, the
+  # python never ran and the guard allowed unchecked (#661).
+  scan_source() { python3 - --fd 3<<<"$content"; }
+fi
+
+# In scope (Python/shell with execute) but over the read cap: too large to check within
+# the hook budget. Refuse instead of allowing it unchecked (#661).
+if [[ "${HOOK_INPUT_OVER_CAP:-0}" == 1 ]]; then
+  if is_agy_hook; then
+    emit_deny "Input over $READ_CAP bytes is too large to check for psycopg placeholder misuse. Split the write."
+  fi
+  echo "🛑 psycopg placeholder check: input over $READ_CAP bytes is too large to check (#661)."
+  echo "   Split the write into smaller parts."
+  exit 2
 fi
 
 # Bash 3.2 tries to parse Python quotes inside a $(...) heredoc as shell syntax.

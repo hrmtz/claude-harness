@@ -54,11 +54,11 @@ content=$(parse_tool_content)
 
 DOC_EXT='\.(md|markdown|rst|adoc|txt)$'
 if [ -n "$file_path" ]; then
-    echo "$file_path" | grep -qiE "$DOC_EXT" || exit 0
+    grep -qiE "$DOC_EXT" <<<"$file_path" || exit 0
 else
     # apply_patch with no explicit path: only proceed if the patch itself
     # targets a document file.
-    echo "$content" | grep -qiE '^\*\*\* (Add|Update) File: .*\.(md|markdown|rst|adoc|txt)[[:space:]]*$' || exit 0
+    grep -qiE '^\*\*\* (Add|Update) File: .*\.(md|markdown|rst|adoc|txt)[[:space:]]*$' <<<"$content" || exit 0
 fi
 
 # Patch payloads (apply_patch) need +/- line handling; Write/Edit content is
