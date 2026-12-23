@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import ExitStack, redirect_stderr
+from datetime import datetime, timezone
 import fcntl
 import io
 import json
@@ -13,6 +14,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 sys.dont_write_bytecode = True
@@ -27,7 +29,7 @@ import codex_deploy_release as release
 from codex_deploy_release import Hold, require
 
 
-PHASES = ("inventory", "baseline", "announce", "pause", "switch", "repair", "report")
+PHASES = ("inventory", "announce", "quiet", "switch", "probe", "reopen", "report")
 
 
 def arguments(argv):
@@ -39,41 +41,96 @@ def arguments(argv):
     parser.add_argument("--fleet", action="append", default=[], help="additional FORMATION_HOME")
     parser.add_argument("--socket", action="append", default=[], help="additional tmux server socket")
     parser.add_argument("--home", action="append", default=[], help="additional CODEX_HOME")
-    parser.add_argument("--retry", action="store_true", help="request fresh consent for failed checks")
+    parser.add_argument("--at", help="announced UTC switch time, YYYY-MM-DDTHH:MM:SSZ")
+    parser.add_argument("--owner", help="local parent of the deploy probe (default fm-orch)")
+    parser.add_argument("--exception", action="append", help="thread UUID that must stay alive, repeatable")
+    parser.add_argument("--retry", action="store_true", help="ask only parents who declined")
     args = parser.parse_args(argv)
     args.repo = args.repo.resolve()
     if args.phase != "inventory" and (not host.ID.fullmatch(args.run or "") or not args.commit):
         parser.error("provide --run and --commit")
-    if args.retry and args.phase not in ("baseline", "announce", "repair"):
-        parser.error("--retry requires baseline, announce or repair")
+    if args.retry and args.phase not in ("announce", "reopen"):
+        parser.error("--retry requires announce or reopen")
     return args
 
 
-def status(state, rows):
+def identity(row):
+    return row["fleet"], row["worker"], row["parent"], row["home"]
+
+
+def announce(args, state, rows, homes):
+    require(args.at and host.ID.fullmatch(args.owner or "fm-orch"), "time-and-owner-required")
+    deadline = datetime.strptime(args.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    require(deadline.timestamp() >= time.time(), "announce-future-time")
+    names = set(args.exception or ())
+    exceptions = [r for r in rows if r["thread"] in names]
+    require(len(exceptions) == len(names), "unknown-exception")
+    stops = [identity(r) for r in rows if r not in exceptions]
+    # One fresh worker cannot prove two separate old threads. Consolidate
+    # extra threads before announcing, or name the entire process as an exception.
+    require(len(set(stops)) == len(stops) and not set(stops).intersection(map(identity, exceptions)),
+            "ambiguous-restart")
+    head, branch = release.checkout(args.repo, args.commit)
+    release.links(args.repo)
+    state.update(id=uuid.uuid4().hex, host=platform.node(), repo=str(args.repo), commit=args.commit,
+                 head=head, branch=branch, before=rows, exceptions=exceptions, owner=args.owner or "fm-orch",
+                 at=args.at, deadline=deadline.timestamp(), generations=release.generations(args.repo, homes))
+
+
+def instructions(state):
+    for home, worker in state["probe_ids"].items():
+        print(f"probe={worker} parent={state['owner']} home={host.fingerprint(home)}")
+    for thread, nonce in state["challenges"].items():
+        print(f"exception={thread} challenge={nonce}")
+
+
+def check_quiet(state, rows):
+    exceptions = state["exceptions"]
+    stopped = sum(row not in rows for row in state["before"] if row not in exceptions)
+    print(f"quiet stopped={stopped}/{len(state['before'])-len(exceptions)} "
+          f"exceptions={sum(row in rows for row in exceptions)}/{len(exceptions)} live={len(rows)}")
+    require(rows == exceptions, "not-quiet")
+    require(controls.ask(state, "announce"), "pause-unconfirmed")
+
+
+def check_probe(state, rows):
+    ids = state["probe_ids"]
+    probes = [row for row in rows if row not in state["exceptions"]]
+    require(len(probes) == len(ids) and {row["home"] for row in probes} == set(ids)
+            and all(row["worker"] == ids[row["home"]] and row["parent"] == state["owner"]
+                    for row in probes), "expected-owner-probe")
+    passed = controls.verify(probes, state["published_at"])
+    print(f"probe passed={passed}/{len(ids)}")
+    require(passed == len(ids), "probe-unverified")
+    return probes
+
+
+def report(state, rows):
+    exceptions = state["exceptions"]
     before = state["before"]
-    survivors = [row for row in before if row in rows]
-    arrivals = [row for row in rows if row not in before]
-    replaced = 0
-    for old in before:
-        if old not in survivors:
-            matches = [row for row in arrivals if row.get("worker") == old["worker"]
-                       and row.get("fleet") == old["fleet"]]
-            replaced += bool(matches)
-            new = ",".join(row.get("thread", "unknown") for row in matches)
-            print(f"departed={old['thread']} replacement={new or '-'}")
-    baseline = controls.counts(state, "baseline", before)
-    passed = controls.counts(state, "repair", rows)
-    retained = sum(state.get("repair", {}).get(host.fingerprint(row), [{}])[-1].get("result")
-                   == "pass" for row in survivors)
-    print(f"before passed={baseline}/{len(before)} after passed={retained}/{len(before)} "
-          f"departed={len(before)-len(survivors)} replaced={replaced} "
-          f"arrivals={passed-retained}/{len(arrivals)} live={passed}/{len(rows)}")
-    return (baseline == len(before) and passed == len(rows) and state.get("repaired") == rows)
+    stops = {identity(row): row for row in before if row not in exceptions}
+    original = before + state["probes"]
+    fresh = []
+    for row in rows:
+        if row["error"] or row in exceptions:
+            continue
+        prior = stops.pop(identity(row), None)
+        if prior is not None and all(row["thread"] != old["thread"] and row["spawn"] != old["spawn"]
+                and (row["pid"], row["start"]) != (old["pid"], old["start"]) for old in original):
+            print(f"worker={row['worker']} prior={prior['thread']} replacement={row['thread']}")
+            fresh.append(row)
+    passed = controls.verify(fresh, state["reopened_at"])
+    live_exceptions = [row for row in exceptions if row in rows]
+    kept = controls.verify(live_exceptions, state["published_at"], state["challenges"])
+    unknown = len(rows) - len(fresh) - len(live_exceptions)
+    print(f"respawned={passed}/{len(before)} exceptions={kept}/{len(exceptions)} "
+          f"missing={len(stops)} failed={len(fresh)+len(live_exceptions)-passed-kept} "
+          f"unknown={unknown} live={passed+kept}/{len(rows)}")
+    return not unknown and passed + kept == len(before) == len(rows)
 
 
 def hold_readers(locks, rows, switching):
-    # The queue targets existing threads directly, since the legacy launcher
-    # can publish. Exclude a low-level #601 publish and a concurrent reparent.
+    # Block independent publication and concurrent parent handoff during a decision.
     def shared(path, flags):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | flags, 0o600)
         locks.callback(os.close, fd)
@@ -89,94 +146,85 @@ def perform(args, state, save, scan, homes, locks):
     phase, repo, commit = args.phase, args.repo, args.commit
     rows = scan()
     if phase == "report":
-        complete = status(state, rows)
-        require(complete, "unverified-rows")
+        require(state.get("reopened_at") and report(state, rows), "unverified-respawns")
     require(not any(row["error"] for row in rows), "inventory-gap")
     hold_readers(locks, state.get("before", []) + rows, phase == "switch")
     require(scan() == rows, "roster-changed")
     homes = sorted(set(homes) | {row["home"] for row in rows})
     if not state:
-        head, branch = release.checkout(repo, commit)
-        release.links(repo)
-        state.update(id=uuid.uuid4().hex, host=platform.node(), repo=str(repo), commit=commit,
-                     head=head, branch=branch, before=rows, generations=release.generations(repo, homes))
+        announce(args, state, rows, homes)
         save()
     require((state["host"], state["repo"], state["commit"]) ==
-            (platform.node(), str(repo), commit), "run-binding-changed")
-    before = state["before"]
-
-    def unchanged():
-        require(scan() == before, "roster-changed")
-
-    def passed_baseline():
-        require(state.get("baseline_complete") and
-                controls.counts(state, "baseline", before) == len(before), "baseline-incomplete")
-        require(controls.ask(state, "baseline", before), "baseline-unconfirmed")
-
-    def paused():
-        passed_baseline()
-        require(state.get("paused") and controls.ask(state, "pause", before), "pause-unconfirmed")
-        unchanged()
-
-    if state.get("published"):
-        require(phase in ("switch", "repair", "report"), "already-switched")
-        require(set(homes) <= set(state["published"]), "new-home")
-        release.links(repo)
-        require(release.checkout(repo, commit) == (commit, state["branch"]), "checkout-changed")
-        require(release.generations(repo, state["published"], verify=True) == state["published"],
-                "generation-changed")
+            (platform.node(), str(repo), commit) and set(homes) <= set(state["generations"]),
+            "run-binding-changed")
+    require((args.at is None or args.at == state["at"]) and
+            (args.owner is None or args.owner == state["owner"]) and
+            (args.exception is None or set(args.exception) == {r["thread"] for r in state["exceptions"]}),
+            "announcement-changed")
+    exceptions = state["exceptions"]
+    require(all(row in rows for row in exceptions), "exception-changed")
+    if not state.get("published"):
+        require(phase in ("announce", "quiet", "switch"), "switch-required")
         if phase == "switch":
-            print("switch already published")
-            return
-        confirmed = controls.ask(state, "repair", rows, create=phase == "repair", retry=args.retry)
-        if phase == "report":
-            require(confirmed and scan() == rows, "unverified-rows")
-            print("verified; deploy owner decides when to reopen")
-            return
-        require(controls.ask(state, "pause", before), "pause-unconfirmed")
-    else:
-        require(phase in ("baseline", "announce", "pause", "switch"), "switch-required")
-        require(rows == before and set(homes) == set(state["generations"]), "roster-changed")
-        if phase == "switch":
-            paused()
-            release.switch(state, paused, save)
-            require(scan() == rows, "roster-changed-after-publish")
-            print("switch published; stay paused for repair")
-            return
-        require(not state.get("moving"), "resume-switch")
-        require(release.checkout(repo, commit) == (state["head"], state["branch"]), "checkout-changed")
-        require(release.generations(repo, homes) == state["generations"], "generation-changed")
-        if phase != "baseline":
-            passed_baseline()
-            require(phase == "announce" or state.get("announced"), "announcement-required")
-            confirmed = controls.ask(state, "pause", before, create=phase == "announce",
-                                     retry=args.retry)
-            state["announced"] = True
-            state["paused"] = confirmed and (phase == "pause" or state.get("paused", False))
-            save()
-            require(confirmed, "pause-unconfirmed")
-            return
-        confirmed = controls.ask(state, phase, rows, create=True, retry=args.retry)
-
-    if args.retry:
-        state["retry"] = phase
-    save()
-    if not confirmed:
-        controls.counts(state, phase, rows)
-        raise Hold("parent-agreement-required")
-    require(scan() == rows, "roster-changed")
-    controls.prove(state, phase, rows, save, retry=state.get("retry") == phase)
-    state.pop("retry", None)
-    passed = controls.counts(state, phase, rows)
-    if passed == len(rows) and scan() == rows:
-        if phase == "baseline":
-            state["baseline_complete"] = True
+            require(state.get("quiet") and time.time() >= state["deadline"], "wait-for-quiet-and-window")
+            check_quiet(state, rows)
+            release.switch(state, lambda: check_quiet(state, scan()), save)
+            require(scan() == exceptions, "roster-changed-after-publish")
         else:
-            state["repaired"] = rows
+            require(not state.get("moving"), "resume-switch")
+            require(release.checkout(repo, commit) == (state["head"], state["branch"]), "checkout-changed")
+            require(release.generations(repo, state["generations"]) == state["generations"],
+                    "generation-changed")
+            if phase == "announce":
+                require(all(row in state["before"] for row in rows), "unplanned-arrival")
+                controls.ask(state, "announce", create=True, retry=args.retry)
+                state["announced"] = True
+            else:
+                require(state.get("announced"), "announcement-required")
+                check_quiet(state, rows)
+                state["quiet"] = True
+            save()
+            return
+
+    release.links(repo)
+    require(release.checkout(repo, commit) == (commit, state["branch"]), "checkout-changed")
+    require(release.generations(repo, state["published"], verify=True) == state["published"],
+            "generation-changed")
+    if phase == "switch":
+        if "published_at" not in state:
+            require(rows == exceptions, "unexpected-start")
+            state["published_at"] = time.time()
+            state["probe_ids"] = {home: "probe-" + uuid.uuid4().hex[:16] for home in state["published"]}
+            state["challenges"] = {row["thread"]: str(uuid.uuid4()) for row in exceptions}
+            save()
+        instructions(state)
+        print("switch published, stay paused for probe")
+        return
+    require("published_at" in state, "resume-switch")
+    if phase == "probe":
+        if state.get("probes"):
+            print("probe already verified")
+            return
+        probes = check_probe(state, rows)
+        require(scan() == rows, "probe-changed")
+        state["probes"] = probes
         save()
-    else:
+        return
+    require(phase in ("reopen", "report") and state.get("probes"), "verified-probe-required")
+    if phase == "reopen":
+        if "reopened_at" not in state:
+            check_quiet(state, rows)  # The owner must retire the probe first.
+            require(controls.verify(exceptions, state["published_at"], state["challenges"]) ==
+                    len(exceptions), "exception-control-required")
+            require(scan() == rows, "roster-changed")
+            state["reopened_at"] = time.time()
+            save()
+        controls.ask(state, "reopen", create=True, retry=args.retry)
         save()
-        raise Hold("paired-control-incomplete")
+        print("reopen for gated starts only, await report")
+        return
+    require(controls.ask(state, "reopen") and scan() == rows, "restarts-unconfirmed")
+    print("verified, deploy owner decides when to release work")
 
 
 def execute(args):
@@ -221,7 +269,7 @@ def execute(args):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path = cache.plain(root / (args.run + ".json"))
-        require(path.exists() or args.phase == "baseline", "baseline-required")
+        require(path.exists() or args.phase == "announce", "announcement-required")
         state = json.loads(path.read_bytes()) if path.exists() else {}
 
         def save():

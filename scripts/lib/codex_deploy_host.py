@@ -179,7 +179,7 @@ def registrations(fleets):
                 if row["cli"] == "codex":
                     rows.append(dict(fleet=fleet, worker=row["id"], pane=row["pane_id"],
                                      spawn=row["session_id"], parent=row["parent_id"],
-                                     route=row["parent_pane"]))
+                                     route=row["parent_pane"], released=bool(row.get("briefing"))))
     return rows
 
 
