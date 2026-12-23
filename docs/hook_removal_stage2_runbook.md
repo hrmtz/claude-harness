@@ -69,8 +69,8 @@ type anything. So, on a host where Codex uses this checkout, before any
 
 1. **Codex pre-flight, files only.** In Bash, fix the profile and an empty
    work directory as in the Codex section, create a directory `P`, write
-   `check.py` into it (the block of the [check.py](#checkpy) section with
-   `"$P/check.py"` for `"$D/check.py"`), and check what a `codex` start
+   `check.py` into it (the block uses `D`, which the first command sets to
+   `P`), and check what a `codex` start
    would publish now, before the checkout moves. Back up the saved
    inventory, which a `codex` start rewrites:
 
@@ -79,8 +79,8 @@ type anything. So, on a host where Codex uses this checkout, before any
      && CH=$(cd "${CODEX_HOME:-$HOME/.codex}" && pwd -P) && export CODEX_HOME="$CH" \
      && W=$(cd "$(mktemp -d /tmp/stage2-codex.XXXXXX)" && pwd -P) && cd "$W" \
      && P=$(mktemp -d ~/sanada_backup_persistent/hook_removal_preflight_$(date +%Y%m%d_%H%M%S)_XXXXXX) \
-     && echo "CODEX_HOME=$CODEX_HOME W=$W P=$P"
-   # write check.py into $P
+     && D=$P && echo "CODEX_HOME=$CODEX_HOME W=$W P=$P"
+   # write check.py into $D (= $P), the block of the check.py section as it is
    python3 -B -I "$P/check.py" codex-plan "$CH" 2>&1 | tee "$P/plan"
    cp -p "$CH/plugins/harness-local-inventory.json" "$P/inventory.before" \
      && cmp "$CH/plugins/harness-local-inventory.json" "$P/inventory.before" && echo "INVENTORY SAVED"
@@ -123,13 +123,15 @@ failed pull (for example a checkout not on a tracking branch) stops it too.
 
 For a checkout pinned on purpose at a commit that already contains step 1
 (detached `HEAD`, as yoichi at `ee2f842`), do not pull; check that the pin
-contains step 1 and has no local changes instead:
+contains step 1 and has no local changes and no untracked files (the
+launcher copies the whole plugin directory into a generation) instead:
 
 ```bash
 [ -n "$BASH_VERSION" ] && export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
   && REPO=$(cd ~/projects/claude-harness && pwd -P) && export REPO \
   && git -C "$REPO" merge-base --is-ancestor 8756249 HEAD \
-  && git -C "$REPO" diff --quiet HEAD && mkdir -p ~/sanada_backup_persistent \
+  && git -C "$REPO" diff --quiet HEAD && [ -z "$(git -C "$REPO" status --porcelain)" ] \
+  && mkdir -p ~/sanada_backup_persistent \
   && echo "START OK (pinned at $(git -C "$REPO" rev-parse --short HEAD)): REPO=$REPO"
 ```
 
@@ -742,7 +744,7 @@ VC=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-core") && echo "
 VF=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-formation") && echo "checkout harness-formation $VF"
 EXPECT=; test -d "$CH/plugins/cache/claude-harness/harness-core/$VC" || EXPECT="$EXPECT claude-harness/harness-core"
 test -d "$CH/plugins/cache/claude-harness/harness-formation/$VF" || EXPECT="$EXPECT claude-harness/harness-formation"
-echo "to publish:${EXPECT:- none, already published}"
+echo "to publish:${EXPECT:- none, the checkout versions are cached (codex-version below says if they are current)}"
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"; echo "hash exit $?"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw" && sort "$D/cache.raw" > "$D/cache.before" && echo "listed $(wc -l < "$D/cache.before" | tr -d " ") generations"
 CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | grep -vFx "$VC" | sort -t. -k4 | tail -1); echo "previous harness-core ${CC:-none}"
