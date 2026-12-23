@@ -38,7 +38,7 @@ def load(path):
 
 def message(seq, sender, body):
     return {"seq": seq, "ts": STAMP, "from": sender, "to": "old", "body": body,
-            "session_id": "sid-" + sender, "row_id": f"row-{seq}"}
+            "session_id": "sid-" + sender}
 
 
 def request(req, worker="worker", closed=False):
@@ -128,15 +128,21 @@ class Handoff(unittest.TestCase):
         (self.cursor / "old.txt").write_text("99\n")
         (self.cursor / "new.txt").write_text("120\n")
 
-    def call(self, name, *args, code=0):
+    def start(self, name, *args):
         self.slot += 1
         slot = self.root / str(self.slot)
         slot.with_suffix(".args").write_bytes(b"".join(a.encode() + b"\0" for a in args))
         os.write(self.fifos[name], (slot.name + "\n").encode())
+        return slot
+
+    def finish(self, slot, code=0):
         rc = slot.with_suffix(".rc")
         wait_for(rc)
-        self.assertEqual(int(rc.read_text()), code, f"{name} {args[0]}: {slot.with_suffix('.err').read_text()[:500]}")
+        self.assertEqual(int(rc.read_text()), code, slot.with_suffix(".err").read_text()[:500])
         return slot.with_suffix(".out").read_text()
+
+    def call(self, name, *args, code=0):
+        return self.finish(self.start(name, *args), code)
 
     def outside(self, *args, code=0):
         result = subprocess.run([CLI, *args], capture_output=True, timeout=20,
@@ -153,7 +159,7 @@ class Handoff(unittest.TestCase):
                          [(99, "old"), (101, "old"), (121, "new")])
         self.assertTrue(rows[2]["body"].encode() == PAYLOAD.encode())
         self.assertEqual(rows[2]["reparented_from"]["seq"], 100)
-        self.assertEqual(rows[2]["row_id"], "row-100")
+        self.assertEqual(rows[2]["session_id"], "sid-worker")
         self.assertEqual(int(self.counter.read_text()), 121)
         self.assertEqual(int((self.cursor / "old.txt").read_text()), 99)
         self.assertEqual(int((self.cursor / "new.txt").read_text()), 120)
@@ -198,6 +204,7 @@ class Handoff(unittest.TestCase):
         self.check_delivery()
         self.call("worker", "report", "fresh local")
         self.assertEqual(load(self.log)[-1]["to"], "new")
+        self.call("worker", "msg", "old", "stale route", code=8)
         self.call("old", "ack", "req-one", code=5)
         self.call("old", "resolve", "req-two", "rejected", code=5)
         self.call("new", "ack", "req-one")
@@ -217,6 +224,41 @@ class Handoff(unittest.TestCase):
         self.call("new", "reparent", "--apply", hid, code=8)
         self.outside("--operator", "reparent", "--apply", hid)
         self.assertEqual(self.call("new", "inbox").count("fixture-100"), 1)
+
+    def test_registered_leads(self):
+        self.add_pane("leaf")
+        self.option("leaf", "parent_id", "worker")
+        self.option("leaf", "parent_pane", self.panes["worker"])
+        rows = load(self.registry)
+        rows.append(dict(id="leaf", pane_id=self.panes["leaf"], parent_id="worker",
+                         parent_pane=self.panes["worker"], session_id="sid-leaf"))
+        for lead in ("old", "new"):
+            rows.append(dict(id=lead, pane_id=self.panes[lead], session_id="sid-" + lead,
+                             cli="claude", parent_id=None, parent_pane=None))
+        dump(self.registry, rows)
+        hid = self.receipt(self.call("old", "reparent", "--approve", "old", "new", "worker"))
+        dump(self.registry, rows[:-1] + [dict(rows[-1], session_id="replacement")])
+        self.call("new", "reparent", "--apply", hid, code=8)
+        self.assertEqual(self.option("worker", "parent_id"), "old")
+        dump(self.registry, rows)
+        self.call("new", "reparent", "--apply", hid)
+        self.assertEqual(load(self.registry)[1:], rows[1:])
+        self.assertEqual(self.option("leaf", "parent_id"), "worker")
+        self.check_delivery()
+
+    def test_unrelated_writes_during_recovery(self):
+        hid = self.receipt(self.call("old", "reparent", "--approve", "old", "new", "worker"))
+        self.fault(hid, "log.jsonl")
+        rows = load(self.log)
+        dump(self.log, rows[:-1] + [dict(rows[-1], msg_id="changed-in-flight")])
+        self.call("new", "reparent", "--apply", hid, code=5)
+        self.assertTrue((self.journal / "pending").is_file())
+        dump(self.log, rows)
+        self.call("sibling", "report", "in flight")
+        self.call("new", "reparent", "--apply", hid)
+        self.assertEqual(int(self.counter.read_text()), 122)
+        self.assertEqual(self.call("new", "inbox").count("fixture-100"), 1)
+        self.assertEqual(self.call("old", "inbox").count("in flight"), 1)
 
     def state(self):
         return ([p.read_bytes() for p in (self.registry, self.remote, self.events,
@@ -314,6 +356,71 @@ class Handoff(unittest.TestCase):
         self.assertEqual(completions[-1]["mailbox_seq"], load(self.log)[-1]["seq"])
         self.assertTrue(completions[-1]["closed"])
 
+    def test_registry_lock_lifetime(self):
+        # Stall the real tmux subprocess while the owner holds all four locks.
+        # The locks must outlive neither a normal return nor a killed owner.
+        hid = self.receipt(self.call("old", "reparent", "--approve", "old", "new", "worker"))
+        shim = self.root / "bin/tmux"
+        shim.parent.mkdir()
+        shim.write_text("""#!/bin/bash
+echo ready >"$HOME/held"
+for ((i=0; i<500; i++)); do
+  [[ ! -e "$HOME/release" ]] || break
+  sleep .02
+done
+echo done >"$HOME/returned"
+""")
+        shim.chmod(0o700)
+        command = [sys.executable, "-IB", ROOT / "lib/reparent.py", self.home, "old",
+                   self.panes["old"], "--apply", hid]
+        env = dict(self.env, PATH=str(shim.parent) + ":" + self.env["PATH"])
+        owner = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with (self.directory / "registry.lock").open() as lock:
+            try:
+                wait_for(self.root / "held")
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                owner.kill()
+                owner.wait(timeout=5)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertFalse((self.root / "returned").exists())
+            finally:
+                (self.root / "release").touch()
+            wait_for(self.root / "returned")
+        self.call("old", "reparent", "--apply", hid)
+        print("PASS 2/2 registry lock held by owner only and released before helper exit", flush=True)
+
+    def test_in_flight_ask_and_ack(self):
+        # The mailbox writer lock pauses ASK and ACK after the decision write.
+        hid = self.receipt(self.call("old", "reparent", "--approve", "old", "new", "worker"))
+        with (self.log.parent / "log.jsonl.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            ask = self.start("worker", "ask", "concurrent question")
+            ack = self.start("old", "ack", "req-one")
+            deadline = time.monotonic() + 12
+            while len(self.events.read_bytes().splitlines()) < 7:
+                if time.monotonic() > deadline:
+                    self.fail("waiting for in-flight ASK and ACK")
+                time.sleep(.02)
+            directory = os.open(self.directory, os.O_RDONLY)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(directory)
+            handoff = self.start("new", "reparent", "--apply", hid)
+        req = self.finish(ask).strip()
+        self.finish(ack)
+        self.finish(handoff)
+        current = {r["request_id"]: r for r in load(self.events)}
+        self.assertEqual(current[req]["parent_id"], "new")
+        self.assertTrue(current["req-one"]["closed"])
+        self.assertEqual(current["req-one"]["parent_id"], "old")
+        self.assertEqual([r["to"] for r in load(self.log) if req in r["body"]], ["new"])
+        self.assertEqual([r["to"] for r in load(self.log) if "req-one" in r["body"]], ["worker"])
+
     def fault(self, hid, stage, code=88):
         result = subprocess.run([sys.executable, "-IB", __file__, "fault", self.home,
                                  self.panes["old"], hid, stage], env=self.env,
@@ -391,4 +498,7 @@ def fault(home, pane, hid, stage):
 if __name__ == "__main__":
     if sys.argv[1:2] == ["fault"]:
         sys.exit(fault(*sys.argv[2:]))
-    unittest.main(verbosity=2)
+    outcome = unittest.main(verbosity=2, exit=False).result
+    if outcome.wasSuccessful():
+        print(f"PASS {outcome.testsRun}/{outcome.testsRun} local handoff tests")
+    sys.exit(not outcome.wasSuccessful())

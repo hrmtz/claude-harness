@@ -237,6 +237,14 @@ def select_mail(data, old, workers, cursor):
     return sorted(selected, key=lambda row: row["seq"])
 
 
+def transferred(row, plan, seq):
+    previous = row.get("reparented_from") or {}
+    origin = dict(handoff=plan["id"], seq=row["seq"], to=plan["old"],
+                  original_seq=previous.get("original_seq", row["seq"]),
+                  original_to=previous.get("original_to", plan["old"]))
+    return dict(row, seq=seq, to=plan["new"], reparented_from=origin)
+
+
 def move_mail(data, selected, plan, high):
     """Keep one live row per message id. Replay recognizes a whole log replacement."""
     originals = {row["seq"]: row for row in selected}
@@ -253,8 +261,8 @@ def move_mail(data, selected, plan, high):
         origin = row.get("reparented_from")
         if isinstance(origin, dict) and origin.get("handoff") == plan["id"]:
             prior = origin["seq"]
-            require(prior in originals and prior not in moved and row["to"] == plan["new"]
-                    and row["body"] == originals[prior]["body"] and row["from"] == originals[prior]["from"],
+            require(prior in originals and prior not in moved and type(seq) is int
+                    and seq > prior and row == transferred(originals[prior], plan, seq),
                     "inconsistent handoff provenance")
             moved[prior] = seq
         kept.append(line)
@@ -264,14 +272,10 @@ def move_mail(data, selected, plan, high):
     require(found == originals.keys(), "missing source message")
     transfers = []
     for seq, row in originals.items():
-        previous = row.get("reparented_from") or {}
-        origin = dict(handoff=plan["id"], seq=seq, to=plan["old"],
-                      original_seq=previous.get("original_seq", seq),
-                      original_to=previous.get("original_to", plan["old"]))
         high += 1
         require(high < 10**18, "mailbox sequence overflow")
         moved[seq] = high
-        transfers.append(dict(row, seq=high, to=plan["new"], reparented_from=origin))
+        transfers.append(transferred(row, plan, high))
     return append_rows(b"".join(kept), transfers), moved, high
 
 
@@ -348,6 +352,8 @@ def apply(home, plan, local, remote, live, resume):
 
     check_routes(plan, before["rows"], local, remote, live, resume)
     updated, moved, maximum = move_mail(mail, before["mail"], plan, max(high, new_cursor))
+    require(all(n > max(new_cursor, before["counter"]) for n in moved.values()),
+            "transferred message below the original sequence floor")
     changes = move_requests(current, before["requests"], new, moved, before["stamp"])
     locals_ = [w for w in workers if w in local]
     remotes = [w for w in workers if w in remote]
@@ -392,7 +398,7 @@ def apply(home, plan, local, remote, live, resume):
             for path, original in reversed(list(undo.items())):
                 if original is None:
                     path.unlink(missing_ok=True)
-                else:
+                elif read(path) != original:
                     replace(path, original)
             for name in reversed(changed):
                 change_pane(name, workers[name], (old, before["rows"][name]["parent_pane"]))
