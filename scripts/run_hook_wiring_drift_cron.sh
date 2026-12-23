@@ -9,6 +9,8 @@ CHECKER="${HARNESS_HOOK_DRIFT_CHECKER:-$REPO/scripts/check_hook_wiring_drift.py}
 LOG="${HARNESS_HOOK_DRIFT_LOG:-$HOME/.local/log/hook_wiring_drift.log}"
 DISCORD_CHANNEL="${HARNESS_HOOK_DRIFT_DISCORD_CHANNEL:-claude-harness}"
 export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+# h_timeout: macOS has no timeout(1) on that PATH, and the post must not hang.
+source "$(dirname "${BASH_SOURCE[0]}")/../plugins/harness-core/lib/portable.sh"
 
 mkdir -p "$(dirname "$LOG")"
 worst=0
@@ -27,7 +29,7 @@ run_check() {
         else
             summary="$label checker ERROR"
         fi
-        timeout 15 discord-bot post "$DISCORD_CHANNEL" \
+        h_timeout 15 discord-bot post "$DISCORD_CHANNEL" \
             "⚠️ $summary on $(hostname -s 2>/dev/null || printf host) — run scripts/$(basename "$checker"); see $LOG" \
             >/dev/null 2>&1 || true
     fi
