@@ -410,6 +410,52 @@ def _shell_command_option(token: str) -> bool:
     return "c" in token and bool(re.fullmatch(r"-[a-zA-Z]+", token))
 
 
+def _check_parallel_template(words: list[str]) -> None:
+    # A replacement can form just part of an executable. Keep placeholders
+    # in ordinary arguments (e.g. wc -l {}) out of the command-word check.
+    end = next((i for i, word in enumerate(words) if word.startswith(":::")), len(words))
+    candidates = []
+    replacement = None
+    index = 0
+    while index < end and words[index].startswith("-"):
+        option = words[index]
+        index += 1
+        if option == "--":
+            break
+        flag, sep, value = option.partition("=")
+        # These options redefine the replacement grammar using Perl.
+        if flag in {"--rpl", "--parens"}:
+            raise GuardError("custom parallel replacement syntax")
+        short = re.fullmatch(r"-[A-Za-z]*?[Ii](.*)", option, re.DOTALL)
+        if short or (flag.startswith("--") and flag.endswith("replace")):
+            if short:
+                value = short[1]
+            if not value and not sep and index < end:
+                value = words[index]
+                index += 1
+            if not value or (replacement and replacement != value):
+                raise GuardError("ambiguous parallel replacement")
+            replacement = value
+        elif option in RUNNER_VALUE_OPTIONS["parallel"]:
+            index += 1
+        elif option in {"-k", "--keep-order", "--bar", "--tag", "--plus"}:
+            continue
+        elif (not sep and not option[-1].isdigit() and index < end
+              and not words[index].startswith("-")):
+            # An unfamiliar option might consume the apparent template.
+            candidates.append(words[index])
+            index += 1
+    candidates.append(" ".join(words[index:end]))
+    for template in candidates:
+        # Mark before tokenization since even a space can be part of -I.
+        if replacement:
+            template = template.replace(replacement, "\x00")
+        if "{" not in template and "\x00" not in template:
+            continue
+        for segment, _ in _shell_segments(_tokenize(template.replace("{", "\x00"))):
+            _check_dynamic_words(_unwrap(segment, exec_name=True, checked_parallel=True))
+
+
 def _check_parallel_words(words: list[str]) -> None:
     # An unknown option can consume the apparent command. Inspect every
     # candidate once, including arguments inside a quoted command template.
@@ -428,10 +474,10 @@ def _check_parallel_words(words: list[str]) -> None:
         raise GuardError("parallel supplies shell arguments")
 
 
-def _unwrap(tokens: list[str], *, exec_name: bool = False, pipe: list[str] | None = None) -> list[str]:
+def _unwrap(tokens: list[str], *, exec_name: bool = False, pipe: list[str] | None = None,
+            checked_parallel: bool = False) -> list[str]:
     index = 0
     supplied_args = False
-    checked_parallel = False
     assignment = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$", re.DOTALL)
     while index < len(tokens):
         while index < len(tokens) and assignment.fullmatch(tokens[index]):
@@ -507,6 +553,7 @@ def _unwrap(tokens: list[str], *, exec_name: bool = False, pipe: list[str] | Non
         elif base in RUNNER_VALUE_OPTIONS:
             if base == "parallel" and not checked_parallel:
                 words = tokens[index:]
+                _check_parallel_template(words)
                 if pipe is not None:
                     words.append(_literal_script(_pipe_source(_producer_words(pipe))))
                 _check_parallel_words(words)
