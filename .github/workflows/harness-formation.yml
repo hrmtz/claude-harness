@@ -51,6 +51,8 @@ on:
       - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/tests/test_value_scrub_catalog.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
+      - "plugins/harness-core/hooks/credential_notification_scrub.py"
+      - "plugins/harness-core/tests/test_credential_notification_scrub.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -185,6 +187,8 @@ on:
       - "plugins/harness-core/tests/test_credential_assignments.py"
       - "plugins/harness-core/tests/test_value_scrub_catalog.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
+      - "plugins/harness-core/hooks/credential_notification_scrub.py"
+      - "plugins/harness-core/tests/test_credential_notification_scrub.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
       - "plugins/harness-core/tests/test_discord_cli.py"
@@ -377,6 +381,7 @@ jobs:
           python3 plugins/harness-core/tests/test_credential_assignments.py
           python3 plugins/harness-core/tests/test_value_scrub_catalog.py
           python3 plugins/harness-core/tests/test_scrub_deferred.py
+          python3 -m pytest -q plugins/harness-core/tests/test_credential_notification_scrub.py
       - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
       - name: Test hash scrub on payloads over the env-string limit
