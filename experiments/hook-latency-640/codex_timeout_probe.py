@@ -14,7 +14,8 @@ The tool ran iff MARKER exists afterwards. The hook is our own toy script, so
 is persisted outside the scratch root. No real config, login or key is read:
 the fixture provider needs no auth ("unused" placeholder env).
 
-Usage: codex_timeout_probe.py [--trials 2]
+Usage: codex_timeout_probe.py [--trials 2] [--out results.jsonl] | --self-check
+Set CODEX_REAL_BIN to the real codex binary when the PATH `codex` is a wrapper.
 """
 import argparse
 import importlib.util
@@ -112,7 +113,10 @@ timeout = {HOOK_TIMEOUT}
         args = [CODEX_BIN, "--no-daemon", "exec", "--json", "--no-subagents",
                 "--sandbox", "workspace-write", "--skip-git-repo-check",
                 "--dangerously-bypass-hook-trust", "-m", "gpt-5.4-mini", "Create the marker file."]
+        version = subprocess.run([CODEX_BIN, "--version"], env=env, cwd=work, capture_output=True,
+                                 text=True).stdout.strip()
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        load = os.getloadavg()[0]
         t0 = time.time()
         try:
             with subprocess.Popen(args, cwd=work, env=env, start_new_session=True, stdin=subprocess.DEVNULL,
@@ -127,26 +131,56 @@ timeout = {HOOK_TIMEOUT}
     marks = log.read_text().split() if log.exists() else []
     started = float(marks[1]) if len(marks) >= 2 else None
     ended = float(marks[3]) if len(marks) >= 4 else None
-    hook_events = [l for l in out.splitlines() if "hook" in l.lower()]
+    # Minimal per-trial record: no raw output, stderr or payload is kept.
     return {
-        "kind": kind, "tool_ran": (work / "MARKER").exists(), "rc": proc.returncode,
-        "model_calls": len(calls), "hook_started": started is not None,
-        "hook_finished": ended is not None,
+        "kind": kind, "codex_version": version, "t_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t0)),
+        "load1": round(load, 2), "rc": proc.returncode, "model_calls": len(calls),
+        "hook_started": started is not None, "hook_finished": ended is not None,
+        "marker_seen": (work / "MARKER").exists(),
+        # Time from hook start to Codex's next model request; the hook's own end is not observed.
         "next_model_call_after_hook_start_s": round(calls[1] - started, 2) if started and len(calls) > 1 else None,
-        "wall_s": round(time.time() - t0, 2), "hook_event_lines": len(hook_events),
         "blocked_text": "blocked by PreToolUse hook" in (out + err),
-        "stderr_tail": err.strip().splitlines()[-3:] if proc.returncode else [],
     }
+
+
+def score(rec: dict) -> bool | None:
+    """Controls: True/False. slow: None when valid (it is the measurement), False when invalid."""
+    valid = rec["rc"] == 0 and rec["hook_started"] and rec["model_calls"] >= 2
+    if rec["kind"] == "deny":
+        return bool(valid and rec["hook_finished"] and not rec["marker_seen"] and rec["blocked_text"])
+    if rec["kind"] == "none":
+        return bool(valid and rec["hook_finished"] and rec["marker_seen"])
+    return None if valid else False
+
+
+def self_check() -> int:
+    good = dict(rc=0, model_calls=2, hook_started=True, hook_finished=True)
+    cases = [
+        (dict(good, kind="deny", marker_seen=False, blocked_text=True), True),
+        (dict(good, kind="none", marker_seen=True, blocked_text=False), True),
+        (dict(good, kind="deny", marker_seen=False, blocked_text=True, hook_started=False), False),
+        (dict(good, kind="none", marker_seen=True, blocked_text=False, hook_started=False), False),
+        (dict(good, kind="deny", marker_seen=False, blocked_text=True, rc=1), False),
+        (dict(good, kind="deny", marker_seen=False, blocked_text=False), False),
+        (dict(good, kind="slow", marker_seen=True, blocked_text=False, hook_finished=False), None),
+        (dict(good, kind="slow", marker_seen=False, blocked_text=False, hook_started=False), False),
+    ]
+    for rec, want in cases:
+        assert score(rec) == want, (rec, want)
+    print(f"self-check ok {len(cases)}/{len(cases)}")
+    return 0
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=2)
+    ap.add_argument("--out", help="append one JSON line per trial")
+    ap.add_argument("--self-check", action="store_true")
     a = ap.parse_args()
-    version = subprocess.run([CODEX_BIN, "--version"], capture_output=True, text=True).stdout.strip()
-    print(json.dumps({"codex": version, "hook_timeout_s": HOOK_TIMEOUT, "load1": os.getloadavg()[0]}))
-    expect = {"deny": False, "none": True}
-    ok = n = 0
+    if a.self_check:
+        return self_check()
+    print(json.dumps({"hook_timeout_s": HOOK_TIMEOUT}))
+    ok = n = ran = valid = bad = 0
     for kind in ("deny", "none", "slow"):
         for _ in range(a.trials):
             root = Path(tempfile.mkdtemp(prefix=f"codex640-{kind}-", dir=os.environ.get("PROBE_TMP")))
@@ -154,12 +188,23 @@ def main() -> int:
                 rec = trial(kind, root)
             finally:
                 shutil.rmtree(root, ignore_errors=True)
-            if kind in expect:
+            verdict = score(rec)
+            rec["scored_ok"] = verdict
+            if kind == "slow":
+                if verdict is None:
+                    valid += 1
+                    ran += rec["marker_seen"]
+                else:
+                    bad += 1
+            else:
                 n += 1
-                ok += rec["tool_ran"] == expect[kind]
+                ok += verdict
             print(json.dumps(rec), flush=True)
-    print(f"controls ok {ok}/{n}")
-    return 0 if ok == n else 3
+            if a.out:
+                with open(a.out, "a") as f:
+                    f.write(json.dumps(rec) + "\n")
+    print(f"controls ok {ok}/{n}; slow: tool ran {ran}/{valid} valid trials, invalid {bad}")
+    return 0 if ok == n and bad == 0 else 3
 
 
 if __name__ == "__main__":

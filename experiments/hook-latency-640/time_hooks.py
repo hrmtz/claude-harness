@@ -269,6 +269,11 @@ def main() -> int:
     root = Path(tempfile.mkdtemp(prefix="run-", dir=a.tmp))
     n = 0
     checks: list[bool] = []
+    # The checkout the hooks ran from; plugins_dirty flags uncommitted hook changes.
+    target_sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
+                                text=True, check=True).stdout.strip()
+    plugins_dirty = bool(subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--", "plugins"],
+                                        capture_output=True, text=True, check=True).stdout.strip())
     with open(a.out, "a") as out:
         for plugin, script, tool, timeout in HOOKS:
             name = Path(script).stem
@@ -320,6 +325,7 @@ def main() -> int:
                         "ok": None if expected is None else (got == expected or {got, expected} <= BLOCKS), "load1": round(ld, 2),
                         "load1_end": round(load1(), 2),
                         "t_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "target_sha": target_sha, "plugins_dirty": plugins_dirty,
                     }
                     if expected is not None:
                         checks.append(rec["ok"])

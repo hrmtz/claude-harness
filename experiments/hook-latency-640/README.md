@@ -32,7 +32,19 @@ our blocking PreToolUse hooks can be, and at what input size.
 - `codex_timeout_probe.py`: one `codex exec` per trial against the loopback
   model of `../compact-knobs-415/probe.py`, isolated HOME/CODEX_HOME, a toy
   PreToolUse hook (timeout 2 s) that sleeps 6 s and then denies, plus a deny
-  control and a no-decision control. Reports whether the tool call ran.
+  control and a no-decision control. Reports whether the tool call ran, one
+  minimal JSON record per trial (no raw output). A trial is invalid unless
+  Codex exits 0 and the hook started; exit 3 on any failed control or invalid
+  trial.
+
+      python3 codex_timeout_probe.py --self-check          # scorer only
+      CODEX_REAL_BIN=/path/to/real/codex PROBE_TMP=$PWD/tmp \
+          python3 codex_timeout_probe.py --trials 2 --out results/codex_probe.jsonl
+
+  `CODEX_REAL_BIN` defaults to `~/.local/libexec/claude-harness-codex-real`;
+  set it when `codex` on PATH is the harness wrapper, which looks for the real
+  binary under the (isolated) HOME and fails there. The version is read inside
+  the isolated environment.
 
 Not covered: annotate-only PreToolUse hooks (they cannot deny, so their timeout
 bypasses nothing), `powershell_guard.sh` (constant `exit 2`), non-PreToolUse
