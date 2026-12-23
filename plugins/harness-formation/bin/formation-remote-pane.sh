@@ -154,7 +154,8 @@ read_open() {
 # global hooks, including the Bash guard. Anything but a recorded grant fails.
 # ponytail: exact folder only. Grok also accepts subfolders of a trusted repo.
 folder_trusted() {
-  local work home file
+  local home file
+  [[ "$cli" == grok || "$cli" == agy ]] || return 0
   work="$(cd "${cwd:-$HOME}" && pwd -P)" && home="$(cd "$HOME" && pwd -P)" || return 1
   case "$cli" in
     grok)
@@ -162,7 +163,6 @@ folder_trusted() {
       [[ "$work" != "$home" ]] || return 0
       file="${GROK_HOME:-$HOME/.grok}/trusted_folders.toml" ;;
     agy) file="$HOME/.gemini/antigravity-cli/settings.json" ;;
-    *) return 0 ;;
   esac
   perl -e '
     my ($cli, $dir, $file) = @ARGV;
@@ -180,7 +180,7 @@ folder_trusted() {
 }
 
 open_pane() {
-  local body created='' pane account="$1" selection
+  local body created='' pane account="$1" selection work=''
   local id parent host cli back ingest client tmux cwd spawn token blen
   declare +x token body
   read_open
@@ -205,6 +205,8 @@ open_pane() {
   if [[ -n "$account" ]]; then
     printf '%s\n' "${selection#*:}" >"$state/claude-dir" || rollback
   fi
+  if [[ -n "$work" ]]; then printf '%s\n' "$work" >"$state/work" || rollback; fi
+  if [[ "$cli" == kimi ]]; then : >"$state/unseeded" || rollback; fi
   printf '%s\n' "$token" >"$state/token" || rollback
   unset token
   printf '%s' "$body" >"$briefing" || rollback
@@ -229,7 +231,7 @@ open_pane() {
 }
 
 launch_pane() {
-  local LC_ALL=C header body len config_dir
+  local LC_ALL=C header body len config_dir work
   owns_claim || refuse owner
   [[ ! -e "$state/expired" ]] || refuse expired
   [[ ! -e "$state/go" ]] || refuse launched
@@ -246,6 +248,13 @@ launch_pane() {
       body=$'unset CLAUDE_CONFIG_DIR || exit 1\n'"$body"
     fi
   fi
+  # Login startup can also change directory. Launch in the folder open checked.
+  if [[ -f "$state/work" ]]; then
+    IFS= read -r work <"$state/work" && [[ "$work" == /* ]] || refuse io
+    printf -v body 'cd -- %q || exit 1\n%s' "$work" "$body"
+  fi
+  # A paste can land just after Kimi exits. Until one is confirmed, no login
+  # shell may read this terminal.
   # Keep the login PATH but parse bash %q words independently of zsh startup options.
   # shellcheck disable=SC2016
   printf 'if [ -n "${ZSH_VERSION-}" ]; then
@@ -256,8 +265,9 @@ set +e
 : > "%s/started" || exit 1
 %s
 echo "$?" > "%s/exited"
+while [ -e "%s/unseeded" ]; do sleep 1; done
 exec "${SHELL:-/bin/zsh}" -l
-' "$state" "$body" "$state" >"$state/run.tmp" || refuse io
+' "$state" "$body" "$state" "$state" >"$state/run.tmp" || refuse io
   mv "$state/run.tmp" "$state/run.sh" || refuse io
   : >"$state/go" || refuse io
 }
@@ -314,7 +324,6 @@ seed_pane() {
   # shellcheck source-path=SCRIPTDIR
   # shellcheck source=../lib/wake.sh
   source "${helper%/*}/../lib/wake.sh" || refuse io
-  # After the CLI exits a login shell owns the pane and would run the text.
   # shellcheck disable=SC2317,SC2329 # Called by wake.sh.
   tmux() {
     [[ -e "$state/started" && ! -e "$state/exited" ]] || return 1
@@ -328,6 +337,7 @@ seed_pane() {
   fi
   [[ ! -e "$state/exited" ]] || reason=cli_exited
   [[ -z "$reason" ]] || refuse "$reason"
+  rm -f "$state/unseeded" || refuse io
   echo 'ok verb=seed'
 }
 

@@ -932,10 +932,11 @@ remote_active_row() {
   jq -cn --arg id "$id" --arg host "$host" --arg pane "$pane" \
     --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
     --arg cli "$cli" --arg hash "${digest%% *}" --arg origin "${1:-}" --argjson floor "${2:-0}" \
-    --argjson interval "${3:-0}" --arg account "${4:-}" '
+    --argjson interval "${3:-0}" --arg account "${4:-}" --arg family "${model_family:-}" '
     {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
      session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)}
     + (if $origin == "spawn" then {origin:$origin,mail_floor:$floor,heartbeat_interval_s:$interval} else {} end)
+    + (if $family == "" then {} else {model_family:$family} end)
     + (if $account == "" then {} else {account:$account} end)'
 }
 
@@ -1027,11 +1028,12 @@ remote_load_host() {
         select(length == 1) | .[0][$name] | objects
         | select((.ssh | destination) and (.back | destination)
                  and all(.helper, .client, .tmux, .ingest; path_ok)
-                 and (has("cwd") == false or (.cwd | path_ok))
-                 and (has("clis") == false or (.clis | type == "array"
-                   and all(.[]; IN("claude", "codex", "kimi", "grok", "agy")))))
+                 and (has("cwd") == false or (.cwd | path_ok)))
         | [.ssh, .back, .helper, .client, .tmux, .ingest, (.cwd // ""),
-           (.clis // ["claude", "codex"] | join(" "))] | join("|")
+           (if has("clis") == false then "claude codex"
+            elif (.clis | type == "array" and all(.[]; IN("claude", "codex", "kimi", "grok", "agy")))
+            then .clis | join(" ")
+            else "invalid" end)] | join("|")
       ' "$config" 2>/dev/null)"; then
     echo "formation: unknown or invalid remote host configuration or timeout" >&2
     return 2
@@ -1265,6 +1267,11 @@ spawn_remote() {
   local lock_remaining=30000000
   { remote_lock -s 202 && remote_id_available "$id"; } 202>>"$REGISTRY_LOCK" || return 2
   remote_load_host "$host" || return 2
+  # Only spawn reads the list. A bad entry must not block remote-close.
+  if [[ "$remote_clis" == invalid ]]; then
+    echo "formation: invalid \"clis\" for host '$host' in $FORMATION_DIR/remote_hosts.json. No worker started." >&2
+    return 2
+  fi
   if [[ " $remote_clis " != *" $cli "* ]]; then
     echo "formation: host '$host' does not allow --cli $cli (allowed: ${remote_clis:-none}). Set \"clis\" in $FORMATION_DIR/remote_hosts.json. No worker started." >&2
     return 2

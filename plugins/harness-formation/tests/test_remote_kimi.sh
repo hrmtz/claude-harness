@@ -14,6 +14,7 @@ cat >"$b/bin/kimi" <<'SH'
 case "$FORMATION_SELF" in
   k-dialog) echo '❯ Trust and continue'; exec sleep 600 ;;
   k-exit) sleep 4.5; echo '│ >'; exit 0 ;;
+  k-race) stty raw -echo; printf '\033[?2004h│ >'; IFS= read -r -n 1 _; exit 0 ;;
 esac
 stty raw -echo
 printf '\033[?2004h│ >'
@@ -31,6 +32,8 @@ echo 'Session: session_fixture'
 exec "$HOME/bin/claude" "$@"
 SH
 chmod +x "$b/bin/kimi"
+# Only the shell that follows the CLI is interactive.
+echo '[[ $- != *i* ]] || : >"$HOME/$FORMATION_SELF.shell"' >>"$b/.bash_profile"
 
 config() { jq ".fixture |= ($1)" "$a/config" >"$hosts"; }
 config '.clis = ["kimi"]'
@@ -58,19 +61,22 @@ args k-ask
 close_worker k-ask
 echo '1 PASS kimi bootstrap pasted once the prompt is drawn, foreign spawn refused'
 
-# After an exit the login shell owns the pane. It must never receive the text.
 seed_fails() {
   spawn 2 "$1" --cli kimi
   grep -Fxq "refused=2 verb=seed reason=$2" "$err"
   latest "$1" | jq -e '.state == "closed"' >/dev/null
   no_worker "$1" "$(opened_id)"
 }
-seed_fails k-exit cli_exited
 # Shorten only the waits in a private copy of the helper and its library.
 mkdir -p "$b/short/bin" "$b/short/lib"
 cp "$helper" "$b/short/bin/"
-sed 's/seq 1 30/seq 1 2/; s/ATTEMPTS:-3/ATTEMPTS:-1/; s/CHECKS:-10/CHECKS:-2/' "$bin/../lib/wake.sh" >"$b/short/lib/wake.sh"
+sed 's/seq 1 30/seq 1 4/; s/ATTEMPTS:-3/ATTEMPTS:-1/; s/CHECKS:-10/CHECKS:-2/' "$bin/../lib/wake.sh" >"$b/short/lib/wake.sh"
 config ".clis = [\"kimi\"] | .helper = \"$b/short/bin/formation-remote-pane.sh\""
+# Neither an exit before the paste nor one during it may hand the text to a shell.
+for id in k-exit k-race; do
+  seed_fails "$id" cli_exited
+  [[ ! -e "$b/$id.shell" ]] || fail "login shell opened after $id"
+done
 seed_fails k-dialog not_ready
 seed_fails k-mute unsubmitted
 echo '2 PASS kimi exit, trust dialog and unconfirmed paste close the worker'
