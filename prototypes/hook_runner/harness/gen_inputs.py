@@ -507,6 +507,16 @@ def stand_in_cases(cases):
         cases.add("synthetic", "stub.timeout", cmd, stubs={"grep": GREP_STUB % ("-qE", "exec sleep 30")})
 
 
+def codex_shell_cases(cases, repo):
+    with open(os.path.join(repo, "plugins/harness-core/tests/codex_shell_launches.json")) as f:
+        commands = json.load(f)
+    for outcome, intent in (("deny", "exec.stdin_shell"), ("allow", "allow.stdin_shell")):
+        for command in commands[outcome]:
+            obj, _ = payload("codex", command, cases.cwd)
+            obj["turn_id"] = "test-turn"
+            cases.add("synthetic", intent, command, cli="codex", raw=json.dumps(obj))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
@@ -525,7 +535,8 @@ def main():
         raise ValueError("incomplete fixtures")
     rule_cases(cases, args.fx, gh)
     refusal_cases(cases)
-    if len(cases.rows) != 2367:
+    codex_shell_cases(cases, args.repo)  # Append to preserve the existing fault pins.
+    if len(cases.rows) != 2451:
         raise ValueError("incomplete corpus")
     with open(args.out, "w") as f:
         for row in cases.rows:

@@ -212,11 +212,16 @@ if [[ "$CMD" == *'<<'* ]]; then
 fi
 
 classify_execution_output_risks() {
+    local codex=false
+    if [[ "$DEOBF" == *sh* || "$CMD" == *SHELL* || "$CMD" == *'$0'* || "$CMD" == *'${0}'* ]]; then
+        codex=$(jq -r 'has("turn_id") and .tool_name == "Bash"' <<< "$HOOK_INPUT") || return 11
+        [[ "$codex" == true || "$codex" == false ]] || return 11
+    fi
     [[ "$DEOBF" == *pkill* || "$DEOBF" == *pgrep* || "$DEOBF" == *systemctl* \
-        || "$CMD" == *TMUX_TMPDIR* || "$CMD" == *'<<'* ]] \
+        || "$CMD" == *TMUX_TMPDIR* || "$CMD" == *'<<'* || "$codex" == true ]] \
         || { printf '%s\n' "$GUARD_SCAN_OK"; return 0; }
     # #419 needs the original message text without duplicating it in argv.
-    guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" 3<<<"$CMD" 2>/dev/null <<'PY'
+    guard_timeout python3 -IBS - "$SHELL_CMD" "$GUARD_HOOKS" "$codex" 3<<<"$CMD" 2>/dev/null <<'PY'
 import os
 import re
 import shlex
@@ -228,6 +233,7 @@ from guard_heredocs import (MAX_DEPTH, command_substitutions, program_inputs,
 
 command = sys.argv[1]
 shells = {"bash", "sh", "dash", "zsh", "ksh"}
+codex_shells = shells | {"fish", "ash", "mksh", "$SHELL", "$0"}
 killers = {"pkill", "pgrep"}
 controls = {";", ";;", "&&", "||", "|", "|&", "&", "(", ")", "{", "}", "\n"}
 reserved_prefixes = {
@@ -336,6 +342,103 @@ def command_position(tokens, index):
         return True
     if wrapper == "xargs":
         return all(token.startswith("-") for token in rest)
+    return False
+
+
+# #541: Codex checks the launch, never subsequent write_stdin calls.
+def script_path(word):
+    # Classify literal paths only. Never open a path supplied by a tool call.
+    if word.startswith("-") or not re.fullmatch(r"[A-Za-z0-9_./ +@-]+", word):
+        return False
+    path = os.path.normpath("/" + word.lstrip("/")) if word.startswith("/") else word
+    return path == "/dev/null" or not path.startswith(("/dev/", "/proc/", "/sys/"))
+
+
+def stdin_args(args, supplied=False):
+    # The last redirect for fd 0 overrides any pipeline input.
+    words = []
+    args = iter(args)
+    for arg in args:
+        if arg.startswith("#"):
+            break
+        marker = arg.startswith("\0stdin")
+        if not marker and arg not in {"<", "<<<", ">", ">>", ">&", "&>"}:
+            words.append(arg)
+            continue
+        fd = words.pop() if words and words[-1].isdecimal() else "0"
+        target = "" if marker else next(args, "")
+        if fd == "0" and (marker or arg in {"<", "<<<"}):
+            supplied = arg != "<" or script_path(target)
+    return words, supplied
+
+
+def finite_pipe(tokens, start):
+    if not start or tokens[start - 1] not in {"|", "|&"}:
+        return False
+    words, supplied = stdin_args(tokens[segment_start(tokens, start - 1):start - 1])
+    if not words:
+        return False
+    producer = os.path.basename(words[0])
+    if producer in {"printf", "echo"}:
+        return True
+    if producer == "tee":
+        return supplied  # tee's file operands are outputs.
+    if producer == "cat":
+        files = [w for w in words[1:] if w == "-" or not w.startswith("-")]
+        return all(map(script_path, files)) if files else supplied
+    return False
+
+
+def reads_shell_stdin(name, args, depth):
+    if name == "eval":
+        return starts_stdin_shell(" ".join(args), depth + 1)
+    options = True
+    stdin = False
+    words = iter(args)
+    for arg in words:
+        if not options or not arg.startswith(("-", "+")):
+            return stdin or arg in {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/dev/tty"}
+        if arg in {"--", "-"}:
+            options = False
+        elif arg in {"--help", "--version"}:
+            return False
+        elif arg.startswith("--command="):
+            return starts_stdin_shell(arg.partition("=")[2], depth + 1)
+        elif arg == "--command" or (not arg.startswith("--") and "c" in arg):
+            return starts_stdin_shell(next(words, ""), depth + 1)
+        elif (arg in {"--rcfile", "--init-file"}
+              or (name == "fish" and arg in {"-C", "--init-command"})):
+            next(words, None)
+        elif not arg.startswith("--"):
+            stdin |= "s" in arg
+            if arg.endswith(("o", "O")):
+                next(words, None)
+    return True
+
+
+def starts_stdin_shell(source, depth=0):
+    if depth > MAX_DEPTH:
+        raise ValueError("shell nesting exceeds classifier depth")
+    shell, _, _ = without_heredoc_data(source, mark_programs=True)
+    tokens = tokenize(shell.replace("${SHELL}", "$SHELL").replace("${0}", "$0"))
+    for i, token in enumerate(tokens):
+        name = os.path.basename(token)
+        if name not in codex_shells and name != "eval":
+            continue
+        start = segment_start(tokens, i)
+        segment = start
+        # A wrapper can itself be wrapped, e.g. exec env LANG=C bash.
+        for j in range(start, i):
+            if os.path.basename(tokens[j]) in {"command", "exec", "env"} and command_position(tokens[start:], j - start):
+                start = j
+        if not command_position(tokens[start:], i - start):
+            continue
+        prefix = tokens[start:i]
+        if "command" in prefix and any(re.fullmatch(r"-[pVv]*[Vv][pVv]*", w) for w in prefix):
+            continue  # command -v looks up a name.
+        args, supplied = stdin_args(tokens[i + 1:segment_end(tokens, i)], finite_pipe(tokens, segment))
+        if not supplied and reads_shell_stdin(name, args, depth):
+            return True
     return False
 
 
@@ -975,6 +1078,8 @@ try:
         original = stream.read()[:-1]  # Remove the here-string's final newline.
     if "TMUX_TMPDIR" in original and inspect_tmux(original):
         sys.exit(13)
+    if sys.argv[3] == "true" and starts_stdin_shell(original):
+        sys.exit(14)
     matched = inspect(command)
 except (ValueError, IndexError):
     sys.exit(11)
@@ -985,7 +1090,9 @@ PY
 
 run_guard_scanner classify_execution_output_risks
 OUTPUT_RISK=$SCAN_RC
-if [ "$OUTPUT_RISK" -eq 13 ]; then
+if [ "$OUTPUT_RISK" -eq 14 ]; then
+    emit_deny 'Codex does not run PreToolUse on write_stdin. Pass a command with -c or run a script file.'
+elif [ "$OUTPUT_RISK" -eq 13 ]; then
     emit_deny '$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …'
 elif [ "$OUTPUT_RISK" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
