@@ -40,6 +40,8 @@ UNDECIDED = ("Task output credential scan did not touch earlier transcript(s) {n
              "rows: it cannot tell whether their sessions are still running.")
 REGISTER_WAIT = 5  # seconds a session start waits for a sweep of its transcript
 TAIL_READ = 64 << 10  # the most read from the end to judge the last row
+STRAY = ("Task output credential scan removed {count} private copy file(s) left by an interrupted rewrite "
+         "of an earlier transcript; that transcript is checked again.")
 UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
               "{names}: the session stopped while writing it. Check the end of those files before sharing them.")
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
@@ -456,23 +458,40 @@ REASONS = {
 
 
 def remove_stray_copies(folder):
-    """A rewrite killed between copy and rename leaves its private copy behind."""
+    """A rewrite killed between copy and rename leaves its private copy behind. A
+    writer holds a lock on its copy until the rename, so an unlocked copy is an
+    orphan: remove it now. Returns the number removed."""
+    removed = 0
     try:
         with os.scandir(folder) as entries:
             for entry in entries:
-                if entry.name.startswith(".scrub-") and entry.name.endswith(".tmp"):
-                    info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and \
-                            time.time() - info.st_mtime > 600:
+                if not (entry.name.startswith(".scrub-") and entry.name.endswith(".tmp")):
+                    continue
+                try:
+                    fd = os.open(entry.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                except OSError:
+                    continue
+                try:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid():
+                        continue
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # held: a rewrite is running
+                    if os.path.samestat(info, os.lstat(entry.path)):
                         os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
     except OSError:
         pass
+    return removed
 
 
 def sweep_earlier(current):
-    remove_stray_copies(current.parent)
+    strays = remove_stray_copies(current.parent)
     chosen, skipped, report = earlier_transcripts(current)
-    messages = []
+    messages = [STRAY.format(count=strays)] if strays else []
     for path, record in chosen:
         session = Path(path).name.removesuffix(".jsonl")
         # The detectors' writer checks the record again under the transcript lock,

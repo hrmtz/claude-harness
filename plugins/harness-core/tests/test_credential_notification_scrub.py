@@ -1353,3 +1353,65 @@ def test_writer_drops_its_copy_after_a_change_between_check_and_write(tmp_path, 
     if change == "hard link":
         assert other.read_text() == before
     assert not list(tmp_path.glob(".scrub-*"))  # the private copy is gone
+
+
+KILL_WRITER = r"""
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import credential_value_scrub as scrub
+path, at, value = sys.argv[2], sys.argv[3], sys.argv[4].encode()
+scrub.NOTIFICATION_SWEEP = path
+calls = []
+
+def redact(data, count):
+    calls.append(1)
+    if at == "copy" and len(calls) == 2:
+        os.kill(os.getpid(), signal.SIGKILL)  # the first chunk is in the copy, the rest is not
+    return data.replace(value, b"<REDACTED>").split(b"\n")
+
+if at == "rename":
+    scrub.os.rename = lambda *_: os.kill(os.getpid(), signal.SIGKILL)  # copy written and synced
+scrub.rewrite(path, redact, redact, "skip")
+"""
+
+
+@pytest.mark.parametrize("at", ["copy", "rename"])
+def test_writer_killed_before_the_rename_leaves_no_plaintext_copy(tmp_path, at):
+    # Held fix (1) of #706: the private copy holds only filtered rows. Killed while
+    # writing it or right before the rename: no file but the original has the value,
+    # and the next session start removes the unlocked orphan at once.
+    folder = project(tmp_path)
+    path = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    filler = lines([echo("x" * 4096)] * 300)  # over 1 MiB: the copy is written in chunks
+    path.write_text(lines(notification(TEXT)) + filler + lines(notification(TEXT)))
+    record = tmp_path / "record.live"
+    record.write_text("1 ended")
+    env = dict(os.environ, HARNESS_SWEEP_OWNER=str(record), HARNESS_SWEEP_RECORD="1 ended")
+    proc = subprocess.run([sys.executable, "-c", KILL_WRITER, str(HOOKS), str(path), at, VALUE],
+                          env=env, capture_output=True, timeout=60)
+    assert proc.returncode == -9, proc.stderr
+    strays = list(folder.glob(".scrub-*.tmp"))
+    assert len(strays) == 1 and strays[0].stat().st_size
+    leaked = [f for f in tmp_path.rglob("*") if f.is_file() and f != path and VALUE.encode() in f.read_bytes()]
+    assert not leaked
+    assert path.read_text().count(VALUE) == 6  # the original is untouched
+    sys.path.insert(0, str(HOOKS))
+    try:
+        import credential_notification_scrub as hook
+    finally:
+        sys.path.remove(str(HOOKS))
+    assert hook.remove_stray_copies(folder) == 1 and not list(folder.glob(".scrub-*"))  # at once, not after 10 min
+
+
+def test_a_locked_private_copy_is_left_to_its_writer(tmp_path, session):
+    folder = project(tmp_path)
+    held = folder / ".scrub-held.tmp"
+    held.write_text("redacted rows")
+    orphan = folder / ".scrub-orphan.tmp"
+    orphan.write_text("redacted rows")
+    with held.open("rb") as writer:
+        fcntl.flock(writer, fcntl.LOCK_EX)  # a running rewrite
+        message = start(session, transcript(folder, [], 2)).get("systemMessage", "")
+    assert held.exists() and not orphan.exists()
+    assert "removed 1 private copy file(s)" in message
+
