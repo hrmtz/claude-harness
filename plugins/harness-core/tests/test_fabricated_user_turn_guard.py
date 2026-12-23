@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -320,6 +321,61 @@ def test_compound_commands_in_outward_only_quarantine(monkeypatch, tmp_path):
                     failures.append(command)
             print(f"{tool} {label} {len(commands) - len(failures)}/{len(commands)}")
             assert not failures, failures
+
+
+def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    # The quoted here-document is data. Syntax-check only, never execute it.
+    command = "cat >/dev/null <<'END'\n" + "$(\n" * 10_000 + "END\nwhile :; do ./git push; break; done"
+    assert 30_000 <= len(command) <= guard.MAX_COMMAND_CHARS
+    subprocess.run(["bash", "-n"], input=command, text=True, check=True, timeout=2)
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        start = time.monotonic()
+        result = run_hook(payload("PreToolUse", tool, tool, command), tmp_path)
+        elapsed = time.monotonic() - start
+        assert elapsed < 2
+        assert result.returncode == 0
+        assert json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"] == "ask"
+        assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, "echo '$('")) is None
+        print(f"{tool} large input and literal control 2/2, large hook {elapsed:.3f}s")
+    assert read_state(tmp_path)["pending_tool_use_ids"] == ["Bash", "Monitor"]
+
+
+def test_scan_limits_only_affect_quarantined_commands(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    at_limit = "echo x".ljust(guard.MAX_COMMAND_CHARS)
+    commands = [at_limit + "x", "echo $("]
+    for command in commands:
+        assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    assert guard.pre_tool_use(payload("PreToolUse", "safe", "Bash", at_limit)) is None
+    for index, command in enumerate(commands):
+        result = guard.pre_tool_use(payload("PreToolUse", f"limited-{index}", "Bash", command))
+        assert result["hookSpecificOutput"]["permissionDecision"] == "ask"
+    guard.post_tool_use(payload("PostToolUse", "limited-0", "Bash", commands[0]))
+    assert guard.pre_tool_use(payload("PreToolUse", "acknowledged", "Bash", commands[0])) is None
+    print("unarmed 2/2, at limit 1/1, oversized or unmatched 2/2, acknowledged 1/1")
+
+
+def test_nested_commands_share_a_deadline(monkeypatch):
+    now = 0.0
+    scanned = []
+    tokenize = guard._tokenize
+
+    def slow_tokenize(command):
+        nonlocal now
+        scanned.append(command)
+        now += guard.MAX_SCAN_SECONDS * 0.6
+        return tokenize(command)
+
+    monkeypatch.setattr(guard.time, "monotonic", lambda: now)
+    monkeypatch.setattr(guard, "_tokenize", slow_tokenize)
+    assert not guard.command_is_target("git status")
+    nested = "bash -c 'eval git status'"
+    assert guard.command_is_target(nested)
+    assert scanned == ["git status", nested, "eval git status"]
+    print("within deadline 1/1, shared deadline 1/1")
 
 
 def test_tool_classes_and_fail_open(monkeypatch, tmp_path):
