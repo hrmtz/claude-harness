@@ -46,6 +46,42 @@ check symlink-no-slash "$want" "$(cd "$FIXTURE/links" && bash chain harness-core
 check other-plugin "$REPO/plugins/harness-rails|" \
   "$("$FIXTURE/links/abs" harness-rails hooks/probe.sh)"
 
+# readlink -f "$(...)" drops a newline-only filename with the output
+# terminator, so the resolved self ends in "cache/".
+mkdir -p "$CORE/bin/cache"
+ln "$CORE/bin/harness-hook" "$CORE/bin/cache/"$'\n'
+ln -s "$CORE/bin/cache/"$'\n' "$FIXTURE/links/newline-name"
+check self-trailing-slash "$want" "$("$FIXTURE/links/newline-name" harness-core hooks/probe.sh 'a b')"
+
+# A parent named "plugins<LF>": command substitution stripped the LF, so the
+# original tree is selected, not the sibling.
+mkdir -p "$REPO/plugins"$'\n'"/harness-core/hooks"
+ln -s "$CORE/bin" "$REPO/plugins"$'\n'"/harness-core/bin"
+printf '%s\n' '#!/bin/bash' 'echo sibling' >"$REPO/plugins"$'\n'"/harness-core/hooks/probe.sh"
+check parent-trailing-newline "$want" \
+  "$("$REPO/plugins"$'\n'"/harness-core/bin/harness-hook" harness-core hooks/probe.sh 'a b')"
+
+# Option-like relative names: dirname rejected them, so no plugin was found.
+ln "$CORE/bin/harness-hook" "$CORE/bin/-probe"
+rc=0; (cd "$CORE/bin" && bash -- -probe harness-core hooks/probe.sh) >/dev/null 2>&1 || rc=$?
+check option-like-name 127 "$rc"
+ln -s repo "$FIXTURE/-checkout"
+rc=0; (cd "$FIXTURE" && bash -- -checkout/plugins/harness-core/bin/harness-hook harness-core hooks/probe.sh) >/dev/null 2>&1 || rc=$?
+check option-like-dir 127 "$rc"
+rm "$FIXTURE/-checkout"
+
+# hh_dirname must print what $(dirname ...) prints on this platform.
+hh_src="$(sed -n '/^# BEGIN hh_dirname$/,/^# END hh_dirname$/p' "$SOURCE_HOOK")"
+[[ -n "$hh_src" ]] || { echo "FAIL hh_dirname block not found"; exit 1; }
+eval "$hh_src"
+for s in '' / // /// a a/ a// /a /a/ //a //a/b ///a/b a/b a//b// /a/b/c \
+  'a b/c d' - -- -a --help -x/y $'\n' $'\n/b' $'a\n/b' $'a/\n' $'/a\n\n/b' \
+  $'/a/b\n' '*/?' "$CORE/bin/cache/"; do
+  hh_dirname "$s" 2>/dev/null
+  check "hh_dirname $(printf '%q' "$s")" "$(dirname "$s" 2>/dev/null)" "$REPLY"
+done
+
+rm -rf "$CORE/bin/cache" "$CORE/bin/-probe" "$REPO/plugins"$'\n'
 mv "$REPO" "$FIXTURE/moved"
 check moved-checkout "$FIXTURE/moved/plugins/harness-core|a b" \
   "$("$FIXTURE/moved/plugins/harness-core/bin/harness-hook" harness-core hooks/probe.sh 'a b')"

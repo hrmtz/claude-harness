@@ -37,13 +37,36 @@ esac
 
 self="${BASH_SOURCE[0]}"
 while [[ -L "$self" ]]; do self="$(readlink -f "$self")"; done
-# Parameter expansion instead of dirname: two fewer forks on every hook call.
-# Same results as dirname: no slash -> ".", a parent of "/" -> "/".
-self_dir="${self%/*}"
-[[ "$self" == */* ]] || self_dir=.
-core_root="$(cd "${self_dir:-/}/.." && pwd)"
-plugins_root="${core_root%/*}"
-plugins_root="${plugins_root:-/}"
+# BEGIN hh_dirname
+# Sets REPLY to what "$(dirname "$1")" prints, without forking: two fewer
+# processes per hook. Option-like names go to dirname itself, because GNU and
+# BSD dirname disagree on them (--help prints usage on GNU, fails on BSD).
+hh_dirname() {
+  local p="$1"
+  case "$p" in
+    -?*) REPLY="$(dirname "$p")" || true; return ;;
+  esac
+  if [[ "$p" != *[!/]* ]]; then
+    [[ -n "$p" ]] && p=/ || p=.
+  else
+    p="${p%"${p##*[!/]}"}"
+    if [[ "$p" == */* ]]; then
+      p="${p%/*}"
+      p="${p%"${p##*[!/]}"}"
+      [[ -n "$p" ]] || p=/
+    else
+      p=.
+    fi
+  fi
+  # Command substitution strips trailing newlines; keep that.
+  while [[ "$p" == *$'\n' ]]; do p="${p%$'\n'}"; done
+  REPLY="$p"
+}
+# END hh_dirname
+hh_dirname "$self"
+core_root="$(cd "$REPLY/.." && pwd)"
+hh_dirname "$core_root"
+plugins_root="$REPLY"
 plugin_root="$plugins_root/$plugin"
 script="$plugin_root/$relative_script"
 
