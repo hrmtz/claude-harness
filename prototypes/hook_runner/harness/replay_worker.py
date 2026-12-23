@@ -1,0 +1,252 @@
+"""One call, two guards. Only hashes and enumerated decisions cross back."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence import (CLIS, DECISIONS, HEX, Invalid, check_explain, check_ids, decision,
+                      encode, parse, read_rules, require, sha)
+from gen_inputs import payload
+from session_logs import EXCLUSIONS, IDENT, TOOL_ID, absolute, denominator
+
+ROOT = Path("/work/replay")
+PLUGIN = "/repo/plugins/harness-core"
+BINARY = "/build/harness-check"
+GUARD = PLUGIN + "/hooks/bash_command_guard.sh"
+MATCHES = ("equal", "cd-error-text", "bash-nul-warning", "unexplained")
+EMPTY = sha(b"")
+PROBES = ("Body", "Symlink", "Sops", "AgyCwd")
+BASE = {"HOME": str(ROOT / "home"), "TMPDIR": str(ROOT / "tmp"),
+        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PATH": "/usr/bin:/bin"}
+
+
+def request(call):
+    cli, uid, sid, folder, cmd, turn = call
+    require(cli in CLIS and TOOL_ID.fullmatch(uid) and IDENT.fullmatch(sid) and
+            folder and folder == absolute(folder) and isinstance(cmd, str) and cmd, "bad-call")
+    cwd = str(ROOT / "cwd") + folder
+    data, extra = payload(cli, cmd, cwd)
+    env = {**BASE, **extra}
+    if cli == "agy":
+        data["conversationId"] = sid
+        data["toolCall"]["id"] = uid
+        env.update(ANTIGRAVITY_CONVERSATION_ID=sid, PLUGIN_ROOT=PLUGIN)
+    elif cli == "grok":
+        data.update(sessionId=sid, toolCallId=uid)
+        env.update(GROK_SESSION_ID=sid, GROK_WORKSPACE_ROOT=cwd, HARNESS_CHASSIS=cli)
+    else:
+        data["session_id"] = sid
+        if cli == "kimi":
+            data["tool_call_id"] = uid
+            env["HARNESS_CHASSIS"] = cli
+        else:
+            data["tool_use_id"] = uid
+            if cli == "codex":
+                env["PLUGIN_ROOT"] = PLUGIN
+                if turn:
+                    data["turn_id"] = turn
+            else:
+                data["transcript_path"] = env["HOME"] + "/.claude/projects/replay/" + sid + ".jsonl"
+                env["CLAUDE_PLUGIN_ROOT"] = PLUGIN
+    return json.dumps(data, ensure_ascii=False).encode(), env, cwd
+
+
+def expectation(seq, call, data, env, cwd):
+    identity = call[0], call[1], sha(data)
+    return identity, sha(encode([seq, identity, env, cwd, "no-fault"]))
+
+
+def execute(argv, data, env, cwd):
+    # Reuse the same absolute paths, with a fresh empty filesystem for each side.
+    ROOT.mkdir(mode=0o700)
+    try:
+        for path in (env["HOME"], env["TMPDIR"], cwd):
+            os.makedirs(path, mode=0o700)
+        proc = subprocess.run(argv, env=env, cwd=cwd, input=data, capture_output=True,
+                              timeout=10, start_new_session=True)
+        return proc.returncode, proc.stdout, proc.stderr
+    finally:
+        shutil.rmtree(ROOT)
+        require(not os.path.lexists(ROOT), "cleanup")
+
+
+def run_pair(seq, call, rules, pins, control=None):
+    data, env, cwd = request(call)
+    identity, binding = expectation(seq, call, data, env, cwd)
+    modes = {"old": ["/bin/bash", GUARD], "new": [BINARY, "bash-guard"]}
+    results = {side: execute(modes[side], data, env, cwd)
+               for side in (("old", "new") if seq % 2 == 0 else ("new", "old"))}
+    old, new = results["old"], results["new"]
+    rc, explanation, err = execute([BINARY, "explain"], data, env, cwd)
+    require(rc == 0 and explanation and not err, "explain")
+    ids, files = check_explain(explanation, new, decision(call[0], new), rules)
+    if control:
+        require(old == new, "control-baseline")
+        # Validate the actual answers. The planted byte can intentionally make
+        # an allow's stdout nonempty, which is not a valid evidence record.
+        validate((identity, binding), compare(identity, binding, old, new, ids, files, pins,
+                                              "\0" in call[4]), rules)
+        if control == "stdout":
+            new = new[0], new[1] + b" ", new[2]
+        elif control == "stderr":
+            new = new[0], new[1], new[2] + b" "
+        else:
+            require(control == "exit", "unknown-control")
+            new = 2 - new[0], new[1], new[2]
+    return compare(identity, binding, old, new, ids, files, pins, "\0" in call[4])
+
+
+def summary(cli, answer):
+    return {"exit": answer[0], "stdout_sha256": sha(answer[1]), "stderr_sha256": sha(answer[2]),
+            "decision": decision(cli, answer)}
+
+
+def compare(identity, binding, old, new, ids, files, pins, nul):
+    cli, uid, digest = identity
+    before, after = summary(cli, old), summary(cli, new)
+    match = "equal" if old == new else "unexplained"
+    if "timeout" in (before["decision"], after["decision"]):
+        match = "unexplained"
+    elif old[:2] == new[:2] and old[2] and not new[2]:
+        reason = pins.get((before["stderr_sha256"], after["stderr_sha256"]))
+        if (reason == "bash-nul-warning" and nul) or (
+                reason == "cd-error-text" and cli == "agy" and "refuse.cwd" in ids):
+            match = reason
+    record = {"cli": cli, "tool_use_id": uid, "input_sha256": digest,
+              "old": before, "new": after, "rule_ids": ids, "match": match}
+    reason = None
+    if cli == "codex" and before["decision"] in ("deny", "refuse"):
+        # lib.sh prints exit-2 refusals to stderr with one terminating LF.
+        reason = sha(old[2].removesuffix(b"\n") if old[0] == 2 else
+                     parse(old[1])["hookSpecificOutput"]["permissionDecisionReason"].encode())
+    return record, files, sha(encode([binding, record, files, reason])), reason
+
+
+def validate_record(row, rules):
+    require(set(row) == {"cli", "tool_use_id", "input_sha256", "old", "new", "rule_ids", "match"} and
+            row["cli"] in CLIS and TOOL_ID.fullmatch(row["tool_use_id"]) and HEX.fullmatch(row["input_sha256"]) and
+            row["match"] in MATCHES, "unmatched-record")
+    for side in ("old", "new"):
+        a = row[side]
+        require(set(a) == {"exit", "stdout_sha256", "stderr_sha256", "decision"} and
+                type(a["exit"]) is int and a["exit"] in (0, 2) and
+                HEX.fullmatch(a["stdout_sha256"]) and HEX.fullmatch(a["stderr_sha256"]) and
+                a["decision"] in DECISIONS and a["decision"] != "killed", "bad-answer")
+        verdict, empty = a["decision"], a["stdout_sha256"] == EMPTY
+        if a["exit"] == 2:
+            require(verdict == "allow" if row["cli"] == "agy" else verdict in ("refuse", "timeout"),
+                    "exit-decision")
+        elif verdict == "timeout":
+            require(not empty or a["stderr_sha256"] != EMPTY, "empty-timeout")
+        else:
+            require((verdict == "allow") == empty, "stdout-decision")
+    check_ids(row["rule_ids"], rules)
+    timeout = any(row[s]["decision"] == "timeout" for s in ("old", "new"))
+    require((row["match"] == "equal") == (row["old"] == row["new"] and not timeout), "match")
+
+
+def validate(expected, response, rules):
+    identity, binding = expected
+    row, files, seal, reason = response
+    validate_record(row, rules)
+    require((row["cli"], row["tool_use_id"], row["input_sha256"]) == identity, "unmatched-record")
+    require(set(files) == set(PROBES) and all(type(x) is bool for x in files.values()), "file-checks")
+    blocking = row["cli"] == "codex" and row["old"]["decision"] in ("deny", "refuse")
+    require((isinstance(reason, str) and HEX.fullmatch(reason)) if blocking else reason is None, "reason-hash")
+    require(seal == sha(encode([binding, row, files, reason])), "unbound-answer")
+    return row, files
+
+
+def check_run(stats, expected, rows):
+    # The plan comes from discovery, never from the returned rows.
+    actual = [(r["cli"], r["tool_use_id"], r["input_sha256"]) for r in rows]
+    denominator(stats, (key[:2] for key in actual))
+    require(expected == actual, "unmatched-record")
+    return [key for key, row in zip(actual, rows) if row["match"] == "unexplained"]
+
+
+def controls(call, rules, pins):
+    st = {k: {"found": int(k == call[0]), "replayed": int(k == call[0]),
+              "excluded": dict.fromkeys(EXCLUSIONS, 0)} for k in CLIS}
+    expected = expectation(0, call, *request(call))
+    plan = [expected[0]]
+    detected = {}
+    for field in ("stdout", "stderr", "exit"):
+        row = run_pair(0, call, rules, pins, control=field)[0]
+        diff = {key for key in ("exit", "stdout_sha256", "stderr_sha256")
+                if row["old"][key] != row["new"][key]}
+        require(diff == {field if field == "exit" else field + "_sha256"} and
+                check_run(st, plan, [row]) == plan, "missed-mismatch")
+        detected[field] = list(expected[0])
+    for bad, code in (([], "denominator"), ([row, row], "duplicate-record")):
+        try:
+            check_run(st, plan, bad)
+        except Invalid as exc:
+            require(str(exc) == code, "wrong-failure")
+        else:
+            raise Invalid("missed-control")
+    return {"planted": detected, "dropped": "rejected", "duplicated": "rejected"}
+
+
+def receive():
+    line = sys.stdin.buffer.readline()
+    require(line.endswith(b"\n"), "missing-request")
+    return parse(line)
+
+
+def send(value):
+    sys.stdout.buffer.write(encode(value) + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def serve():
+    os.umask(0o077)
+    require(Path("/.dockerenv").exists() and os.getcwd() == "/work" and
+            os.statvfs("/repo").f_flag & os.ST_RDONLY and
+            os.statvfs("/").f_flag & os.ST_RDONLY and
+            set(os.listdir("/sys/class/net")) == {"lo"}, "isolation")
+    rules = read_rules(subprocess.check_output([BINARY, "rules"]))
+    sources = subprocess.check_output([BINARY, "sources"]).decode().splitlines()
+    require(len(sources) == 5 and len(set(sources)) == 5, "source-list")
+    for line in sources:
+        digest, name = line.split("  ")
+        require(digest == sha((Path(PLUGIN) / "hooks" / name).read_bytes()), "source-drift")
+    pins = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
+    allowed = {(v["old"][2], v["new"][2]): v["reason"] for v in pins.values()
+               if v["reason"] in MATCHES[1:3]}
+    count = 0
+    while True:
+        call = receive()
+        if call is None:
+            break
+        if not count or isinstance(call, dict):
+            require(isinstance(call, dict) and set(call) == {"controls"}, "control-input")
+            first = call["controls"]
+            send({"controls": controls(first, rules, allowed), "rules": rules})
+            call = receive()
+            require(call == first, "control-input")
+        send(run_pair(count, call, rules, allowed))
+        count += 1
+    require(count and not ROOT.exists() and not sys.stdin.buffer.read(1), "incomplete")
+    send({"completed": count, "tmp_deleted": True})
+
+
+if __name__ == "__main__":
+    try:
+        serve()
+    except BaseException as error:
+        # Errors, exception messages and tracebacks can contain input bytes.
+        if isinstance(error, Invalid):
+            print(str(error), file=sys.stderr)
+        elif isinstance(error, subprocess.TimeoutExpired):
+            print("worker-timeout", file=sys.stderr)
+        elif isinstance(error, OSError):
+            print("worker-errno-" + str(error.errno), file=sys.stderr)
+        elif isinstance(error, ValueError):
+            print("worker-value-error", file=sys.stderr)
+        else:
+            print("worker-failed", file=sys.stderr)
+        sys.exit(1)

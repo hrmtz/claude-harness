@@ -1,0 +1,282 @@
+{
+ "guard_patterns": [
+  {
+   "pattern": "sops[[:space:]]+(-d|--decrypt)([[:space:]]|$)",
+   "reason": "sops edit <file> または sops exec-env <file> '<cmd>' で行ける",
+   "flags": []
+  },
+  {
+   "pattern": "docker[[:space:]]+(container[[:space:]]+)?inspect.*--format.*\\.Config\\.Env",
+   "reason": "compose env_file 経由か sops exec-env で env 参照",
+   "flags": []
+  },
+  {
+   "pattern": "env[[:space:]]*\\|[[:space:]]*(grep|awk|sed|fgrep|egrep|rg|tr|head|tail)",
+   "reason": "env | cut -d= -f1 で key 名のみ。値は tool output に出さず repo-baked consumer へ注入",
+   "flags": []
+  },
+  {
+   "pattern": "bash[[:space:]]+-x.*(printf|echo).*\\$[A-Z_]+",
+   "reason": "set +x で expansion 抑制、必要なら [ -n \"\\$X\" ] && echo set で bool 確認",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])(head|tail)([[:space:]]+[^[:space:]&|;<>]+)+\\.enc\\.(yaml|json)",
+   "reason": "sops edit でそのまま開ける、preview 不要",
+   "flags": []
+  },
+  {
+   "pattern": "curl.*(-H[[:space:]]|--header[[:space:]]).*Bearer[[:space:]]+[A-Za-z0-9_+/=-]{30,}",
+   "reason": "-H \"Authorization: Bearer \\$TOKEN\" で env 経由 (cmdline 焼付回避)",
+   "flags": []
+  },
+  {
+   "pattern": "rclone.*--s3-access-key-id[[:space:]]+[A-Za-z0-9]+",
+   "reason": "sops exec-env r2.enc.yaml 'rclone ...' で env 経由",
+   "flags": []
+  },
+  {
+   "pattern": "rclone[[:space:]].*([[:space:]]|^)(-vv|-vvv|--verbose|-d|--debug)([[:space:]]|$)",
+   "reason": "rclone は plain (no -v) か -v 単発以下に。-vv/--debug は env 値 plaintext print。進捗 monitor は --stats=15s --progress 単独で十分",
+   "flags": []
+  },
+  {
+   "pattern": "curl.*\\?api[_-]?key=",
+   "reason": "-H \"Authorization: Bearer \\$KEY\" で URL log 焼付回避",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])(cat|head|tail|less|more|bat)[[:space:]]+[^|]*?(/\\.env([[:space:]]|$|\\.[A-Za-z0-9_-]+([[:space:]]|$))|rclone\\.conf|/\\.netrc|/\\.aws/credentials|\\.cloudflared/[^[:space:]]+\\.json|\\.pem([[:space:]]|$)|\\.key([[:space:]]|$)|\\.p12([[:space:]]|$)|\\.pfx([[:space:]]|$))",
+   "reason": "key 名のみ取得し、値は sops exec-env <file> <repo-baked-consumer> で tool output に出さず使用",
+   "flags": [
+    "tmpl"
+   ]
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])(grep|egrep|fgrep|rg|awk|sed)[[:space:]]+[^|]*?(/\\.env([[:space:]]|$|\\.[A-Za-z0-9_-]+([[:space:]]|$))|rclone\\.conf|/\\.netrc|/\\.aws/credentials|\\.cloudflared/[^[:space:]]+\\.json|\\.pem([[:space:]]|$)|\\.key([[:space:]]|$)|\\.p12([[:space:]]|$)|\\.pfx([[:space:]]|$))",
+   "reason": "件数のみ確認または key 名のみ列挙し、値は sops exec-env <file> <repo-baked-consumer> で非表示使用",
+   "flags": [
+    "tmpl"
+   ]
+  },
+  {
+   "pattern": "(^|[[:space:]/\"(=;|&<'])(\\.env(\\.[A-Za-z0-9_-]+)*|credentials\\.[A-Za-z0-9_-]+)([[:space:]/\")><;|&']|$)",
+   "reason": "credential file 直接読みは禁止。key 名のみ列挙し、値は sops exec-env <file> <repo-baked-consumer> で非表示使用",
+   "flags": [
+    "meta",
+    "tmpl"
+   ]
+  },
+  {
+   "pattern": "(^|[[:space:]/\"(=;|&<'])(rclone\\.conf|\\.netrc|\\.aws/credentials|\\.cloudflared/[^[:space:]/\")><;|&']+\\.json|[^[:space:]/\")><;|&']+\\.(pem|key|p12|pfx))([[:space:]/\")><;|&']|$)",
+   "reason": "credential-bearing file 直接読みは禁止。metadata のみ確認し、実使用は値を tool output に出さない consumer 経由",
+   "flags": [
+    "meta"
+   ]
+  },
+  {
+   "pattern": "sops[[:space:]]+exec-env[[:space:]].+['\"].*[[:space:]]*(curl|wget|http|axios)[[:space:]]",
+   "reason": "scripts/ に repo-baked script 置いて sops exec-env <file> <script-path> で呼ぶ",
+   "flags": []
+  },
+  {
+   "pattern": "printenv([[:space:]]+[A-Za-z_][A-Za-z0-9_]*|[[:space:]]*\\||[[:space:]]*$)",
+   "reason": "env | cut -d= -f1 で key 名のみ。設定確認は [ -n \"$X\" ] && echo set",
+   "flags": []
+  },
+  {
+   "pattern": "echo[[:space:]].*\\$\\{?[A-Z_]*(TOKEN|PASSWORD|PASSWD|SECRET|CRED)[A-Z_]*\\}?",
+   "reason": "[ -n \"\\$X\" ] && echo set で bool 確認",
+   "flags": []
+  },
+  {
+   "pattern": "printf.*\\$\\{?[A-Z_]*(TOKEN|PASSWORD|PASSWD|SECRET|CRED)[A-Z_]*\\}?",
+   "reason": "[ -n \"\\$X\" ] && echo set で bool 確認",
+   "flags": []
+  },
+  {
+   "pattern": "(declare|typeset|export)[[:space:]]+-p[[:space:]]+[A-Z_]*(KEY|TOKEN|PASSWORD|PASSWD|SECRET|CRED)[A-Z_]*([[:space:]]|$)",
+   "reason": "env | cut -d= -f1 で key 名のみ取れる",
+   "flags": []
+  },
+  {
+   "pattern": "(^|;|&&|[[:space:]])set[[:space:]]*($|;|\\n)|(^|;|&&|[[:space:]])set[[:space:]]*\\|",
+   "reason": "env | cut -d= -f1 で key 名のみ取れる (set は env+func 全 dump で過剰)",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])cat[[:space:]]+/proc/[^[:space:]]+/environ",
+   "reason": "ps -o pid,comm で代替 (argv も env も出さない)",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])ps[[:space:]]+[a-z]*e[a-z]*([[:space:]]|$)|(^|[^a-zA-Z_/])ps[[:space:]]+-o[[:space:]]+[a-z,]*environ",
+   "reason": "ps -o pid,comm で env も argv も出さずに取れる",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])ps[[:space:]][^|;&]*(args|cmd|command)([^a-zA-Z]|$)",
+   "reason": "ps -o pid,comm で argv を出さずに取れる。特定 process の id だけなら pgrep -f の bracket 形",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])ps[[:space:]]+[a-z]*[axuwsvf][a-z]*([[:space:]]|[;|&<>]|$)",
+   "reason": "ps -o pid,comm で argv を出さずに取れる。DB の接続元は pg_stat_activity 側で見る",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])ps[[:space:]]+([^|;&]*[[:space:]])?-[a-zA-Z]*[fF][a-zA-Z]*([[:space:]]|[;|&<>]|$)",
+   "reason": "ps -o pid,comm で argv を出さずに取れる。DB の接続元は pg_stat_activity 側で見る",
+   "flags": []
+  },
+  {
+   "pattern": "(^|[^a-zA-Z_/])pgrep[[:space:]]+([^|;&]*[[:space:]])?(-[a-zA-Z]*a[a-zA-Z]*|--list-full)([[:space:]]|$)",
+   "reason": "pgrep -f の bracket 形で id のみ取る。-a は cmdline 全体を出す",
+   "flags": []
+  },
+  {
+   "pattern": "sops[[:space:]]+exec-env[[:space:]].+['\"][[:space:]]*(python[3]?|node|deno|bun|ruby|perl|php|bash|sh|dash|zsh)[[:space:]]+-[ce]([[:space:]]|$)",
+   "reason": "scripts/ に repo-baked script 置いて sops exec-env <file> <script-path> で呼ぶ",
+   "flags": []
+  },
+  {
+   "pattern": "sops[[:space:]]+exec-env[[:space:]].+[^a-zA-Z_]eval[[:space:]]",
+   "reason": "eval 抜きで script 化、sops exec-env <file> <script-path>",
+   "flags": []
+  },
+  {
+   "pattern": "sops[[:space:]]+exec-env[[:space:]].+['\"][^'\"]*[[:space:]]>[[:space:]]*[^[:space:]&|]",
+   "reason": "redirect は plain text のみ、credential 値は file 化しない",
+   "flags": []
+  },
+  {
+   "pattern": "env[[:space:]]+>[[:space:]]*[^[:space:]&|]",
+   "reason": "env | cut -d= -f1 > file で key 名のみ retain",
+   "flags": []
+  },
+  {
+   "pattern": "docker[[:space:]]+(container[[:space:]]+)?exec[[:space:]].+[[:space:]]env([[:space:]]*$|[[:space:]]+\\|[[:space:]]*(grep|awk|sed|fgrep|egrep|rg|tr|head|tail))",
+   "reason": "docker exec <ct> env | cut -d= -f1 で key 名のみ、値必要なら sops exec-env <file> 'docker exec <ct> sh -c \"...\"' 経由",
+   "flags": []
+  },
+  {
+   "pattern": "rclone[[:space:]]+config[[:space:]]+(show|dump)([[:space:]]|$)",
+   "reason": "rclone listremotes で remote 名のみ確認し、値は表示しない",
+   "flags": []
+  },
+  {
+   "pattern": "aws[[:space:]]+configure[[:space:]]+(get|list)([[:space:]]|$)",
+   "reason": "aws configure list-profiles で profile 名のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "gh[[:space:]]+auth[[:space:]]+token([[:space:]]|$)",
+   "reason": "gh auth status で login 状態のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "gcloud[[:space:]]+auth[[:space:]]+print-(access-token|identity-token|refresh-token)([[:space:]]|$)",
+   "reason": "gcloud auth list で account 名のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "doctl[[:space:]]+auth[[:space:]]+(list|token)([[:space:]]|$)",
+   "reason": "doctl account get で account metadata のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "kubectl[[:space:]]+config[[:space:]]+view.*--raw",
+   "reason": "kubectl config view (--raw 抜き) で sanitized metadata のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "kubectl[[:space:]]+get[[:space:]]+secret.*-o[[:space:]]+(yaml|json)",
+   "reason": "kubectl get secret で metadata のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "docker[[:space:]]+(secret|config)[[:space:]]+inspect([[:space:]]|$)",
+   "reason": "docker (secret|config) ls で ID のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "flyctl[[:space:]]+auth[[:space:]]+token([[:space:]]|$)",
+   "reason": "flyctl auth whoami で login 状態のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "vercel[[:space:]]+env[[:space:]]+pull([[:space:]]|$)",
+   "reason": "vercel env ls で key 名のみ確認。agent tool output への download はしない",
+   "flags": []
+  },
+  {
+   "pattern": "pass[[:space:]]+(show|-c)([[:space:]]|$)",
+   "reason": "pass ls で entry 名のみ確認",
+   "flags": []
+  },
+  {
+   "pattern": "(postgres(ql)?|mysql|mongodb(\\+srv)?|redis|amqp|libsql)://[^:/@[:space:]]+:[^@[:space:]]+@",
+   "reason": "password 入り DSN を argv に直書きせず、 sops exec-env <file> 'psql \"\\$POSTGRES_URL\" ...' で env 経由注入 (argv に password を出さない)",
+   "flags": []
+  }
+ ],
+ "credential_patterns": [
+  "sk-ant-[a-zA-Z0-9_-]{20,}",
+  "sk-or-[a-zA-Z0-9_-]{20,}",
+  "sk_live_[a-zA-Z0-9]{20,}",
+  "tskey-[a-zA-Z0-9_-]{20,}",
+  "AKIA[0-9A-Z]{16}",
+  "cfut_[A-Za-z0-9_-]{20,}",
+  "cfat_[A-Za-z0-9]{20,}",
+  "ghp_[a-zA-Z0-9]{30,}",
+  "ghs_[a-zA-Z0-9]{30,}",
+  "postgresql://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "postgres://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "mysql://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "mongodb://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "mongodb\\+srv://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "redis://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "amqp://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "libsql://[^:/@[:space:]]+:[^@[:space:]]+@",
+  "eyJ[A-Za-z0-9_=-]{10,}\\.eyJ[A-Za-z0-9_=-]{10,}\\.[A-Za-z0-9_=-]{10,}",
+  "sb-[a-z0-9]{8,}-auth-token",
+  "cmcp_[a-zA-Z0-9_-]*[A-Z][a-zA-Z0-9_-]{10,}",
+  "cmcp_[a-zA-Z0-9_-]{10,}[A-Z][a-zA-Z0-9_-]*",
+  "postgresql[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "postgres[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "mysql[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "mongodb[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "mongodb\\+srv[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "redis[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "amqp[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "libsql[-:_]{2,3}[^:/@[:space:]]+:[^@/[:space:]]+@",
+  "(^|[^a-zA-Z0-9_]|\\\\+[nrt])sk-proj-[A-Za-z0-9_-]{20,}",
+  "(^|[^a-zA-Z0-9_]|\\\\+[nrt])sk-[A-Za-z0-9]{32,}",
+  "AIza[A-Za-z0-9_-]{35}",
+  "github_pat_[A-Za-z0-9_]{50,}",
+  "(gh[ou]_)[A-Za-z0-9]{30,}",
+  "ghr_[A-Za-z0-9]{36,}",
+  "ASIA[0-9A-Z]{16}",
+  "rk_live_[A-Za-z0-9]{20,}",
+  "(^|[^a-zA-Z0-9_]|\\\\+[nrt])hf_[A-Za-z0-9]{30,}",
+  "AGE-SECRET-KEY-1[0-9A-Z]{50,}",
+  "(xoxe[.-](xox[bp]-|xapp-)?|xox[abposr]-|xapp-|xwfp-)[A-Za-z0-9._-]{10,}",
+  "eyJ[A-Za-z0-9_=-]{10,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_=-]{10,}",
+  "(https?://(ptb\\.|canary\\.)?discord(app)?\\.com/api/webhooks/[0-9]+/)[A-Za-z0-9_-]{40,}",
+  "(^|[^a-zA-Z0-9_]|\\\\+[nrt])[MNO][A-Za-z0-9_-]{22,27}\\.[A-Za-z0-9_-]{6}\\.[A-Za-z0-9_-]{27,}",
+  "(^|[^a-zA-Z0-9_]|\\\\+[nrt])[0-9]{6,12}:AA[A-Za-z0-9_-]{33,}",
+  "([Bb][Ee][Aa][Rr][Ee][Rr]([[:blank:]]|\\\\+t)+)[A-Za-z0-9_.+/=-]{20,}",
+  "(([Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[^:/@[:space:]<>\"]+:)[^@[:space:]\"]+@",
+  "([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss]|[Aa][Mm][Qq][Pp]|[Ll][Ii][Bb][Ss][Qq][Ll])://[^:/@[:space:]<>\"]+:[^@[:space:]\"]+@",
+  "([Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]([Qq][Ll])?|[Mm][Yy][Ss][Qq][Ll]|[Mm][Oo][Nn][Gg][Oo][Dd][Bb](\\+[Ss][Rr][Vv])?|[Rr][Ee][Dd][Ii][Ss]|[Aa][Mm][Qq][Pp]|[Ll][Ii][Bb][Ss][Qq][Ll])[-:_]{2,3}[^:/@[:space:]<>\"]+:[^@/[:space:]<>\"]+@",
+  "-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----([[:space:]]|\\\\+[rnt])*([a-zA-Z][a-zA-Z0-9-]*:[a-zA-Z0-9_.+/=,[:blank:]-]+(\\\\+[rn])+)*([[:space:]]|\\\\+[rnt])*[A-Za-z0-9+/=]{4,}[[:space:]\\\\A-Za-z0-9+/=]*-----END (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----"
+ ],
+ "allowlist": "<REDACTED|placeholder|example|changeme|<your-key>|test-token|dummy|YOUR_|\\[\\^|\\[:space:\\]|://user:pass(word)?@",
+ "sources": {
+  "bash_command_guard.sh": "280b36a30e4f703caafc4ad8ab1e56549a8753c3d7a2e4e35aff9911c1ceef22",
+  "lib.sh": "89d5ae3fd7844eaa9d5a0afed27ab89adf51742921bf9bc0336e06f3809aa7e1",
+  "guard_heredocs.py": "b1684ab471f69c132f5e1a2c1db5b42090c46c74cd8355543529a1be41aed761",
+  "credential_patterns.sh": "bc3757852a474ff4b76abfdc51c54d3111c74221d1168a3a0b8691b9dc119037",
+  "credential_file_read_guard.sh": "534e4f95e42005f6bf5dde88ed4aa77b3806ead4448ee40bac3bef71126143c0"
+ }
+}
