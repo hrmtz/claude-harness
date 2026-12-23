@@ -476,6 +476,141 @@ class DeferredScrubTest(unittest.TestCase):
         self.assertIn("FAILED", self.hook("credential_value_scrub.sh", "clean"))
         self.assertEqual(self.hook("credential_value_scrub.sh", "clean"), "")
 
+    def ready_recheck(self):
+        requests = list((self.state / "deferred").glob("*.retry"))
+        self.assertEqual(len(requests), 1)
+        request, = requests
+        os.utime(request, (time.time() - 10,) * 2)
+        return request
+
+    def time_out(self, *names):
+        program = self.hooks / "credential_value_scrub.py"
+        timeout = 2 if len(names) > 1 else 0
+        program.write_text(program.read_text().replace("RESULT_TIMEOUT = 600", f"RESULT_TIMEOUT = {timeout}"))
+        self.path.write_text(rows()[0])
+        for name in names:
+            self.assertIn("background pass", self.hook(name, session_id="sess"))
+        self.assertEqual(self.incidents(len(names)).count("transcript_sanitized=unconfirmed"), len(names))
+        request = self.ready_recheck()
+        self.assertEqual(request.stat().st_mode & 0o777, 0o600)
+        job = json.loads(request.read_text())
+        self.assertEqual((job["session_id"], job["transcript"], job["call_id"]),
+                         ("sess", str(self.path), CALL))
+        self.assertNotIn(VALUE, request.read_text())
+        return request
+
+    def next_session(self, name):
+        other = self.home / "other.jsonl"
+        other.write_text("".join(rows()))
+        self.hook(name, "clean", session_id="other", transcript_path=str(other))
+        self.settle()
+        self.assertEqual(other.read_text(), "".join(rows()))
+
+    def test_next_hook_in_another_session_rechecks_only_the_missing_result(self):
+        for name, trigger in zip(BOTH, reversed(BOTH)):
+            with self.subTest(name=name):
+                self.forget_incidents()
+                request = self.time_out(name)
+                with self.path.open("a") as out:
+                    out.write(rows(call="unrelated")[1] + rows(text=TEXT + " \ud800")[1])
+                self.next_session(trigger)
+                self.assertFalse(request.exists())
+                self.assertIn("transcript_sanitized=yes", self.incidents(2).splitlines()[-1])
+                _, unrelated, own = self.path.read_text().splitlines()
+                self.assertIn(VALUE, unrelated)
+                self.assertNotIn(VALUE, own)
+                self.assertIn("<REDACTED>", own)
+                self.next_session(name)
+                self.assertNotIn(VALUE, self.incidents(2))
+
+    def test_late_file_rechecked_once_even_with_concurrent_hooks(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        target = self.home / "sess/tool-results/late.txt"
+        target.parent.mkdir(parents=True)
+        self.path.write_text(rows(text="clean preview")[1])
+        for name in BOTH:
+            reply = self.hook(name, session_id="sess", tool_response={"persistedOutputPath": str(target)})
+            self.assertIn("scan FAILED", reply)
+        self.settle()
+        request, = (self.state / "deferred").glob("*.retry")
+        os.utime(request, None)
+        self.next_session(BOTH[1])
+        self.assertTrue(request.exists(), "a parallel hook consumed the fresh request")
+        self.assertFalse((self.state / "incidents.log").exists())
+        target.write_text(TEXT)
+        self.ready_recheck()
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(self.hook, name, "clean", session_id="sess", tool_use_id="next")
+                       for name in BOTH]
+            for future in futures:
+                future.result()
+        incidents = self.incidents()
+        self.assertEqual(incidents.count("one-shot recheck"), 1)
+        self.assertIn("transcript_sanitized=yes", incidents)
+        self.assertNotIn(VALUE, target.read_text())
+        self.assertFalse(list((self.state / "deferred").glob("*.retry")))
+
+    def test_timed_out_call_can_later_name_a_saved_file(self):
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.forget_incidents()
+                self.time_out(name)
+                target = self.home / "sess/tool-results/output.txt"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(TEXT)
+                with self.path.open("a") as out:
+                    out.write(json.dumps(self.saved_result(target)) + "\n")
+                self.next_session(name)
+                self.assertIn("transcript_sanitized=yes", self.incidents(2))
+                self.assertNotIn(VALUE, target.read_text())
+
+    def test_redacting_preview_cannot_confirm_a_missing_file(self):
+        for name in BOTH:
+            with self.subTest(name=name):
+                target = self.home / "sess/tool-results" / (name + ".txt")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_text(json.dumps(self.saved_result(target, TEXT)) + "\n")
+                reply = self.hook(name, session_id="sess")
+                self.assertNotIn(VALUE, self.path.read_text())
+                self.assertNotIn("sanitized", reply)
+                target.write_text(TEXT)
+                self.ready_recheck()
+                self.next_session(name)
+                self.assertNotIn(VALUE, target.read_text())
+
+    def test_recheck_is_terminal_for_missing_expired_or_replaced_transcript(self):
+        for reason in ("missing", "expired", "replaced", "interrupted", "found"):
+            with self.subTest(reason=reason):
+                self.forget_incidents()
+                request = self.time_out(*BOTH)
+                if reason == "expired":
+                    os.utime(request, (time.time() - 86401,) * 2)
+                if reason == "replaced":
+                    self.path.rename(self.home / "original.jsonl")
+                if reason == "interrupted":
+                    request = request.rename(request.with_suffix(".checking"))
+                if reason != "missing":
+                    with self.path.open("a") as out:
+                        out.write(rows()[1])
+                self.next_session(BOTH[0])
+                self.assertFalse(request.exists())
+                if reason == "missing":
+                    with self.path.open("a") as out:
+                        out.write(rows()[1])
+                self.next_session(BOTH[1])
+                last = self.incidents(3).splitlines()[-1]
+                self.assertNotIn(VALUE, last)
+                if reason == "found":
+                    self.assertIn("transcript_sanitized=yes", last)
+                    self.assertNotIn(VALUE, self.path.read_text())
+                else:
+                    self.assertIn("FAILED", last)
+                    if reason in ("expired", "interrupted"):
+                        self.assertIn(reason, last)
+                    self.assertIn("transcript_sanitized=unconfirmed", last)
+                    self.assertIn(VALUE, self.path.read_text())
+
     def test_hash_rewrite_failure_is_not_silent(self):
         real = self.home / "real.jsonl"
         real.write_text("".join(rows()))
