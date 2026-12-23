@@ -35,9 +35,11 @@ class RunbookCheck(unittest.TestCase):
         self.home = self.tmp / "home"
         self.home.mkdir()
 
-    def run_check(self, *args, repo="/r/a", path_dir=None, preexec=None):
+    def run_check(self, *args, repo="/r/a", path_dir=None, preexec=None, codex_home=None):
         env = {"HOME": str(self.home), "REPO": repo, "PYTHONDONTWRITEBYTECODE": "1",
                "PATH": f"{path_dir}:/usr/bin:/bin" if path_dir else "/usr/bin:/bin"}
+        if codex_home:
+            env["CODEX_HOME"] = str(codex_home)
         return subprocess.run([sys.executable, "-B", "-I", str(self.check), *map(str, args)], env=env,
                               capture_output=True, text=True, preexec_fn=preexec)
 
@@ -78,7 +80,7 @@ class RunbookCheck(unittest.TestCase):
         paths = (ch / "plugins", ch / "config.toml", ch / "hooks.json")
         before = self.run_check("tree-hash", *paths).stdout
         plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
-                              path_dir=bindir)
+                              path_dir=bindir, codex_home=ch)
         self.assertEqual(plan.returncode, 0, plan.stderr)
         self.assertIn("PLAN OK", plan.stdout)
         self.assertEqual(self.run_check("tree-hash", *paths).stdout, before)
@@ -87,7 +89,7 @@ class RunbookCheck(unittest.TestCase):
     def test_codex_plan_stops_on_another_uncached_plugin(self):
         ch, bindir = self.make_codex(extra_plugin_cached=False)
         plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
-                              path_dir=bindir)
+                              path_dir=bindir, codex_home=ch)
         self.assertNotEqual(plan.returncode, 0)
         self.assertIn("harness-rails", plan.stderr)
 
@@ -95,8 +97,67 @@ class RunbookCheck(unittest.TestCase):
         ch, _ = self.make_codex()
         (ch / "config.toml").write_text((ch / "config.toml").read_text().replace(
             '[plugins."harness-rails@claude-harness"]\nenabled = true', '[plugins."harness-rails@claude-harness"]'))
-        plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation")
+        plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
+                              codex_home=ch)
         self.assertIn("STOP: harness-rails@claude-harness: no boolean `enabled`", plan.stderr)
+
+    def test_codex_plan_stops_when_codex_home_is_not_exported(self):
+        ch, _ = self.make_codex()
+        for env_home in (None, self.tmp / "other"):
+            plan = self.run_check("codex-plan", ch, "claude-harness/harness-core", "claude-harness/harness-formation",
+                                  codex_home=env_home)
+            self.assertIn("STOP: CODEX_HOME is", plan.stderr)
+
+    def test_codex_plan_stops_without_inventory(self):
+        ch, _ = self.make_codex()
+        snapshot = ch / "plugins/harness-local-inventory.json"
+        for content in (None, '[{"plugin_id": "x"}]'):
+            snapshot.unlink(missing_ok=True)
+            if content:
+                snapshot.write_text(content)
+            plan = self.run_check("codex-plan", ch, "claude-harness/harness-core",
+                                  "claude-harness/harness-formation", codex_home=ch)
+            self.assertNotEqual(plan.returncode, 0)
+            self.assertIn("harness-local-inventory.json is m", plan.stderr)
+
+    def test_codex_state_stops_when_an_enabled_setting_moves(self):
+        ch, _ = self.make_codex()
+        hook = lambda name: {"type": "command", "command": f"bash {name}", "timeout": 3}
+        old, new = self.tmp / "old.json", self.tmp / "new.json"
+        old.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [hook("formation_suggest.sh"),
+                                                                           hook("mailbox_unread_advisor.sh")]}]}}))
+        new.write_text(json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [hook("mailbox_unread_advisor.sh")]}]}}))
+        base = (ch / "config.toml").read_text()
+        key = '[hooks.state."harness-formation@claude-harness:hooks/hooks.json:user_prompt_submit:0:{}"]\n'
+        for pos, extra in ((0, "enabled = false\n"), (1, "enabled = true\n")):
+            (ch / "config.toml").write_text(base + "\n" + key.format(pos) + 'trusted_hash = "h"\n' + extra)
+            res = self.run_check("codex-state", ch, "harness-formation@claude-harness", old, new, codex_home=ch)
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("would apply to another hook", res.stderr)
+        # Trust hashes alone, and an enabled setting that stays on its hook, pass.
+        (ch / "config.toml").write_text(base + "\n" + key.format(0) + 'trusted_hash = "h"\n'
+                                        + '[hooks.state."harness-core@claude-harness:hooks/hooks.json:user_prompt_submit:0:0"]\n'
+                                        + 'enabled = false\n')
+        same = self.run_check("codex-state", ch, "harness-formation@claude-harness", old, new, codex_home=ch)
+        self.assertEqual(same.returncode, 0, same.stderr)
+        self.assertIn("STATE OK: harness-formation@claude-harness, 0 enabled", same.stdout)
+
+    def test_tree_hash_fails_on_an_unreadable_entry(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads everything")
+        ch, _ = self.make_codex()
+        for target in (ch / "plugins/secret", ch / "plugins/cache/locked"):
+            if target.name == "secret":
+                target.write_text("x")
+            else:
+                target.mkdir()
+            target.chmod(0)
+            try:
+                res = self.run_check("tree-hash", ch / "plugins")
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(res.stdout, "")
+            finally:
+                target.chmod(0o700)
 
     def test_tree_hash_sees_a_new_directory(self):
         ch, _ = self.make_codex()

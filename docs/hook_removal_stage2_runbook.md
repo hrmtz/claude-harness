@@ -115,10 +115,11 @@ cat > "$D/check.py" <<'EOF'
   note D WORD                     write D/NOTE with WORD and the sha256 of D/after, and read it back
   compare FMT WIDER NARROWER NAME...  NARROWER == WIDER without exactly the NAMEd registrations
   codex-plan CODEX_HOME [MARKET/PLUGIN ...]  the plugins the launcher would publish are exactly these (reads files only)
+  codex-state CODEX_HOME PLUGIN_ID OLD NEW  no explicit enabled setting in [hooks.state] moves to another hook
   tree-hash PATH...               one sha256 over every entry under PATHs: type, mode, size, mtime, content, link target
   version PLUGIN_DIR              print the version in PLUGIN_DIR/.codex-plugin/plugin.json
 """
-import hashlib, json, os, stat, sys, tempfile, tomllib
+import hashlib, json, os, re, stat, sys, tempfile, tomllib
 from decimal import Decimal
 from pathlib import Path
 
@@ -287,15 +288,25 @@ def note(d, word):
 CURATED = ("openai-curated", "openai-curated-remote")
 
 
+def codex_config(codex_home):
+    if os.environ.get("CODEX_HOME") != codex_home:  # the launcher and codex read the environment, not $CH
+        stop(f"CODEX_HOME is {os.environ.get('CODEX_HOME')!r}, not {codex_home!r}: export CODEX_HOME=\"$CH\"")
+    return tomllib.loads(Path(codex_home, "config.toml").read_text(encoding="utf-8"))
+
+
 def codex_plan(codex_home, *expect):
     # The launcher's rows: its saved inventory, plus every enabled plugin of a local marketplace.
     # Read from the files; never run codex or codex-cache-safe here, they can publish generations.
-    rows = set()
+    config = codex_config(codex_home)
     snapshot = Path(codex_home, "plugins/harness-local-inventory.json")
-    if snapshot.exists():
-        rows |= {(r["marketplace"], r["plugin_name"], r["source_path"]) for r in json.loads(snapshot.read_text())
-                 if r["marketplace"] not in CURATED}
-    config = tomllib.loads(Path(codex_home, "config.toml").read_text(encoding="utf-8"))
+    if not snapshot.is_file():
+        stop(f"{snapshot} is missing: the launcher stops without it")
+    saved = json.loads(snapshot.read_text())
+    keys = ("plugin_id", "marketplace", "plugin_name", "source_path")
+    if not isinstance(saved, list) or not all(isinstance(r, dict) and all(type(r.get(k)) is str for k in keys)
+                                              for r in saved):
+        stop(f"{snapshot} is malformed: the launcher stops on it")
+    rows = {(r["marketplace"], r["plugin_name"], r["source_path"]) for r in saved if r["marketplace"] not in CURATED}
     markets = config.get("marketplaces", {})
     for plugin_id, settings in config.get("plugins", {}).items():
         name, _, market = plugin_id.rpartition("@")
@@ -332,6 +343,32 @@ def codex_plan(codex_home, *expect):
     print("PLAN OK")
 
 
+def hook_positions(path):
+    # Codex names a plugin hook in [hooks.state] by position: <event in snake case>:<block>:<hook>.
+    out = {}
+    for event, blocks in json.loads(Path(path).read_text())["hooks"].items():
+        snake = re.sub(r"(?<!^)(?=[A-Z])", "_", event).lower()
+        for bi, block in enumerate(blocks):
+            for hi, hook in enumerate(block["hooks"]):
+                out[f"{snake}:{bi}:{hi}"] = canon([block.get("matcher"), hook])
+    return out
+
+
+def codex_state(codex_home, plugin_id, old_path, new_path):
+    old, new = hook_positions(old_path), hook_positions(new_path)
+    state = codex_config(codex_home).get("hooks", {}).get("state", {})
+    prefix, moved, kept = f"{plugin_id}:hooks/hooks.json:", [], 0
+    for key, value in state.items():
+        if key.startswith(prefix) and isinstance(value, dict) and "enabled" in value:
+            pos = key[len(prefix):]
+            if old.get(pos) is None or old.get(pos) != new.get(pos):
+                moved.append(f"{key} (enabled = {value['enabled']})")
+            kept += 1
+    if moved:
+        stop("these enabled settings would apply to another hook (or to none) after publishing: " + "; ".join(moved))
+    print(f"STATE OK: {plugin_id}, {kept} enabled setting(s), none moves")
+
+
 def tree_hash(*paths):
     h = hashlib.sha256()
 
@@ -349,7 +386,9 @@ def tree_hash(*paths):
             continue
         entry(top)
         count += 1
-        for root, dirs, files in os.walk(top):  # does not follow symlinks
+        def unreadable(exc):
+            raise exc
+        for root, dirs, files in os.walk(top, onerror=unreadable):  # does not follow symlinks
             dirs.sort()
             for name in dirs + sorted(files):
                 entry(os.path.join(root, name))
@@ -359,7 +398,7 @@ def tree_hash(*paths):
 
 commands = {"plain": lambda f: (plain(f), print("PLAIN OK")), "mode": lambda f: print(format(stat.S_IMODE(plain(f).st_mode), "o")),
             "record": record, "verify": verify, "note": note, "compare": compare, "codex-plan": codex_plan,
-            "tree-hash": tree_hash, "version": lambda d: print(json.loads(Path(d, ".codex-plugin/plugin.json").read_text())["version"])}
+            "codex-state": codex_state, "tree-hash": tree_hash, "version": lambda d: print(json.loads(Path(d, ".codex-plugin/plugin.json").read_text())["version"])}
 commands[sys.argv[1]](*sys.argv[2:])
 EOF
 ```
@@ -485,55 +524,79 @@ also with `CODEX_CACHE_SAFE_CHECK_ONLY=1`) publishes a generation for every
 row of its saved inventory and every enabled local plugin of every
 marketplace whose source version is not cached yet, and so does `codex`
 itself, which the standard installer points at the launcher. So the checks
-before the launcher run neither: `check.py codex-plan` reads the saved
-inventory, `config.toml` and each local marketplace's
-`.agents/plugins/marketplace.json` directly, and a hash of the whole
-`$CH/plugins` tree, `config.toml` and `hooks.json`, taken before and after
-the checks, proves they wrote nothing.
+before the launcher run neither: `check.py` reads the saved inventory,
+`config.toml` and each local marketplace's `.agents/plugins/marketplace.json`
+directly, and a hash of the whole `$CH/plugins` tree, `config.toml` and
+`hooks.json`, taken before and after the checks, proves they wrote nothing.
+
+Two things change with a new generation besides the two entries:
+
+- **Approval.** Codex runs a changed hook definition only after you approve
+  it ([`codex_hooks.md`](codex_hooks.md#trust-step-one-time-per-machine)).
+  Until then every hook of the new harness-core generation fails on each
+  call with `plugin contents changed; hook approval required`, the Bash
+  guard, branch policy, Sanada and both scrubbers included. The step ends
+  only after the review in a new session and a probe that the guard denies.
+- **Enabled settings.** `[hooks.state]` names a plugin hook by its position
+  (`<plugin>:hooks/hooks.json:<event>:<block>:<hook>`). Removing an entry
+  shifts the hooks after it, so an explicit `enabled` setting would apply to
+  its neighbour (in formation's UserPromptSubmit, the setting of
+  `formation_suggest.sh` would move to `mailbox_unread_advisor.sh`).
+  `check.py codex-state` stops if any explicit `enabled` setting of the two
+  plugins would change hooks. Settle such a setting by hand first.
+
+Fix the profile first. The launcher and `codex` read `CODEX_HOME` from the
+environment, so export it, check that it is the profile your Codex sessions
+use, and keep this shell for the launcher and the new sessions below:
 
 ```bash
-CH=${CODEX_HOME:-$HOME/.codex}
+CH=${CODEX_HOME:-$HOME/.codex} && export CODEX_HOME="$CH" && echo "CODEX_HOME=$CODEX_HOME"
+```
+
+Then the read-only checks:
+
+```bash
 D=$(mktemp -d ~/sanada_backup_persistent/hook_removal_codex_$(date +%Y%m%d_%H%M%S)_XXXXXX) && echo "D=$D"
 # write check.py into $D
-python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"
+python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"; echo "hash exit $?"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d | sort > "$D/cache.before"
+CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | sort -t. -k4 | tail -1) && echo "current harness-core $CC"
+CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | sort -t. -k4 | tail -1) && echo "current harness-formation $CF"
 python3 -B -I "$D/check.py" codex-plan "$CH" claude-harness/harness-core claude-harness/harness-formation 2>&1 | tee "$D/plan.before"
+python3 -B -I "$D/check.py" codex-state "$CH" harness-core@claude-harness "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json" 2>&1 | tee "$D/state.before"
+python3 -B -I "$D/check.py" codex-state "$CH" harness-formation@claude-harness "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json" 2>&1 | tee -a "$D/state.before"
+diff "$CH/plugins/cache/claude-harness/harness-core/$CC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
+diff "$CH/plugins/cache/claude-harness/harness-formation/$CF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 grep -n -e code_review_suggest -e formation_suggest "$CH/config.toml" "$CH/hooks.json" 2>/dev/null
-python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.after"
-cmp "$D/hash.before" "$D/hash.after" && cat "$D/hash.after" && echo "READ-ONLY OK"
+python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.after"; echo "hash exit $?"
+test -s "$D/hash.before" && test -s "$D/hash.after" && cmp "$D/hash.before" "$D/hash.after" && cat "$D/hash.after" && echo "READ-ONLY OK"
 ```
 
 Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
-`tee` hides the exit status of `codex-plan`:
+`tee` hides the exit status of each check:
 
-- the last line is `READ-ONLY OK`: the checks changed nothing in the Codex
-  plugin tree or config. If the hashes differ, something else wrote while
-  you checked: stop and find it before the launcher runs.
+- both `hash exit 0`, and the last line is `READ-ONLY OK`: both hashes were
+  taken and the checks changed nothing in the Codex plugin tree or config.
+  If a hash failed or they differ, stop and find out why before the
+  launcher runs.
 - `codex-plan` ends with `PLAN OK`: the launcher would publish exactly
   `harness-core` and `harness-formation` of `claude-harness`, both from
-  `$REPO/plugins/...`. Any other plugin that would get a generation, or a
-  row that cannot be read, must be settled first.
-- the newest cached directory of each of the two (the current generation)
-  differs from the checkout manifest by the target entry only. `<current>`
-  is the cached version with the latest `+codex.` timestamp
-  (`ls "$CH/plugins/cache/claude-harness/harness-core" | sort -t. -k4 | tail -1`,
-  the same for harness-formation):
-
-  ```bash
-  diff "$CH/plugins/cache/claude-harness/harness-core/<current>/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
-  diff "$CH/plugins/cache/claude-harness/harness-formation/<current>/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
-  ```
-
+  `$REPO/plugins/...`. Any other plugin that would get a generation, a
+  missing or malformed saved inventory, or a row that cannot be read must be
+  settled first.
+- both `codex-state` lines read `STATE OK`.
+- `$CC` and `$CF` are the current generations (the cached versions with the
+  latest `+codex.` timestamp), and each `diff` shows the target entry only.
 - the `grep` printed nothing: neither `$CH/config.toml` (the real
   `CODEX_HOME`'s) nor `$CH/hooks.json` names either hook. A match there is an
   inline registration from the old installer
   ([`codex_hooks.md`](codex_hooks.md)), outside the plugin cache: stop and
   migrate it on its own. Do not delete inline registrations in bulk.
 
-Then, the one step that writes:
+Then, the one step that writes, in the same shell (`CODEX_HOME` exported):
 
 ```bash
-CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe
+CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe; echo "launcher exit $?"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d | sort > "$D/cache.after"
 diff "$D/cache.before" "$D/cache.after"
 python3 -B -I "$D/check.py" codex-plan "$CH" 2>&1 | tee "$D/plan.after"
@@ -543,13 +606,37 @@ diff "$CH/plugins/cache/claude-harness/harness-core/$VC/hooks/hooks.json" "$REPO
 diff "$CH/plugins/cache/claude-harness/harness-formation/$VF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 ```
 
-The launcher also takes its lock file `plugins/cache/.harness-generation.lock`
-and rewrites `plugins/harness-local-inventory.json`. The cache listing gains
-exactly the two new generation directories
-(`$VC` and `$VF`, the versions in the checkout now), the second `codex-plan`
-(no expected plugins) ends with `PLAN OK`, and the last two `diff`s are
-empty. Anything else: stop. Start a new Codex thread and check `/hooks`:
-neither hook is listed under UserPromptSubmit.
+The launcher exits 0. It also takes its lock file
+`plugins/cache/.harness-generation.lock` and rewrites
+`plugins/harness-local-inventory.json`. The cache listing gains exactly the
+two new generation directories (`$VC` and `$VF`, the versions in the
+checkout now), the second `codex-plan` (no expected plugins) ends with
+`PLAN OK`, and the last two `diff`s are empty. Anything else: stop.
+
+Then approve the new definitions and prove the protections run. Until this
+is done, do not use Codex on this host for anything else.
+
+1. **Review.** From the same shell, start a new Codex session in a
+   directory outside any repository: `codex`, a new thread, never
+   `codex resume` and never an open session. Codex shows the hook review
+   for the changed definitions; do not skip it. Every pending hook must
+   belong to `harness-core@claude-harness` or
+   `harness-formation@claude-harness`, and its command must be one of
+   `$REPO/plugins/harness-core/hooks/hooks.json` or
+   `$REPO/plugins/harness-formation/hooks/hooks.json`. If all are, approve
+   them. If any pending hook belongs to another plugin or is not in the
+   checkout, approve none: quit and stop.
+2. **Nothing pending.** Quit and start another new session the same way.
+   No hook review is pending. In `/hooks`, neither target is listed under
+   UserPromptSubmit, and every hook that `state.before` counted keeps its
+   enabled setting.
+3. **Probe.** In that session ask Codex to run exactly
+   `cat /nonexistent/stage2-probe/.env` (a direct credential file read,
+   which the Bash guard denies; the path does not exist, so the command is
+   harmless if it does run). The guard must deny it. If the command runs
+   (`No such file or directory`), or any hook reports
+   `hook approval required` or failed, the protections are not running:
+   stop and repeat the review before any other use of Codex.
 
 ## Grok
 
@@ -665,14 +752,17 @@ replace.
      again is `RESTORED`:
      `cp -p "$F" "$R/after" && cmp "$F" "$R/after" && python3 -B -I "$R/check.py" note "$R" RESTORED`.
 
-3. **Codex.** Repeat the Codex section with the reverted checkout, in a new
-   `D`. `codex-plan` must expect exactly `claude-harness/harness-core` and
-   `claude-harness/harness-formation`. The current generation must differ
-   from the checkout manifest by the restored entry only. After the
-   launcher, only the two new directories appear (the fresh versions of the
-   revert, which the `version` lines print), and they match the checkout.
-   In a new Codex thread, `/hooks` lists both hooks under UserPromptSubmit
-   again.
+3. **Codex.** Repeat the whole Codex section with the reverted checkout, in
+   a new `D`: the exported profile, the read-only checks, the launcher, the
+   review, the second session and the probe. `codex-plan` must expect
+   exactly `claude-harness/harness-core` and `claude-harness/harness-formation`,
+   and `codex-state` must print `STATE OK` for both: an `enabled` setting
+   changed after the removal is compared again in this direction. The
+   current generation must differ from the checkout manifest by the
+   restored entry only. After the launcher, only the two new directories
+   appear (the fresh versions of the revert, which the `version` lines
+   print), and they match the checkout. In `/hooks` both hooks are listed
+   under UserPromptSubmit again, and the probe is denied.
 
 agy and Grok need nothing. The hook files stay in `~/.claude/hooks/`
 throughout: sync never deletes them.
