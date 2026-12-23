@@ -82,10 +82,15 @@ tool even though the plugin converter kept that matcher. A dedicated
 `manage_task` hook received `Action`, `TaskId` and `Input` as strings for
 `send_input`. The converted Bash hooks received only the launch as
 `toolCall.name = "run_command"`, with the command in `toolCall.args.CommandLine`.
+The interactive UI and shared server were not tested. On each agy upgrade,
+check again whether `send_command_input` is available, which tool sends task
+input, and whether the launch hook still receives this exact name and payload.
 
 The Bash guard checks the launch using the
 [same shell detection as Codex](codex_hooks.md#unified-exec-and-stdin-541).
 It refuses recognized shells that would read commands from session input.
 Pass a complete command with `-c` or run a script file. Ordinary readers
-can still receive task input. The guard does not inspect subsequent input
-or determine how arbitrary programs interpret it.
+can still receive task input. The guard does not inspect subsequent
+`manage_task` calls with `Action=send_input`. Non-shell interactive programs
+that can execute commands, including the `python`, `node` and `sqlite3` REPLs,
+remain outside this check ([#580](https://github.com/hrmtz/claude-harness/issues/580)).
