@@ -21,7 +21,7 @@ PR open 後の CI 監視・修正・review 対応を自動化し統括の注意�
 `plugins/harness-formation/skills/babysit-pr/SKILL.md` + `~/.claude/skills/` symlink。
 
 **v0.3 の「harness-core は PUBLIC だから harness-formation に置く」という安全論は誤り**。実測: `.claude-plugin/marketplace.json`
-は 5 plugin (harness-core / harness-magi / harness-rails / harness-formation / harness-craft) を publish しており、
+は計測時 5 plugin (harness-core / harness-magi / harness-rails / harness-formation ほか 1 件、のち削除) を publish しており、
 **harness-formation も同じ public marketplace に載り、`skills/` 自動 discovery も同様に効く** (既に `skills/formation` を同梱)。
 配置は第三者露出の境界にならない。
 
