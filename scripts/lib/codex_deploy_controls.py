@@ -8,8 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 
-from codex_deploy_host import UUID, fingerprint
-from codex_deploy_release import require
+from codex_deploy_host import UUID, executable, fingerprint
+from codex_deploy_release import binary_digest, require
 
 
 LIB = Path(__file__).resolve().parents[2] / "plugins/harness-formation/lib"
@@ -134,14 +134,17 @@ def paired(row, since, nonce=None):
         return False
 
 
-def verify(rows, since, challenges=None):
+def verify(rows, since, expected_digest, challenges=None):
     passed = 0
     for row in rows:
         nonce = challenges[row["thread"]] if challenges is not None else None
+        digest = "unknown"
         try:
-            ok = paired(row, since, nonce)
-        except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError):
+            digest = binary_digest(executable(row))
+            ok = digest == expected_digest and paired(row, since, nonce)
+        except (ValueError, OSError, TypeError, KeyError, AttributeError, IndexError, subprocess.SubprocessError):
             ok = False
-        print(f"worker={row['worker']} thread={row['thread']} pair={'pass' if ok else 'unverified'}")
+        print(f"worker={row['worker']} thread={row['thread']} native_sha256={digest} "
+              f"pair={'pass' if ok else 'unverified'}")
         passed += ok
     return passed

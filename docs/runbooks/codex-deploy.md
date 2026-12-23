@@ -35,11 +35,17 @@ plugin add, remove a generation or try to publish from a worker.
 Use the machine's normal deploy account and its local Formation stores.
 Run one host through release or rollback before starting the next. Obtain
 the full reviewed Git commit from the lead. Use Bash, Python 3.9+, Git, jq,
-tmux and `timeout` or `gtimeout`. Darwin also needs `lsof`. The startup
-gate relies on the thread index, queue and event format verified with
-**Codex CLI 0.179.0** ([#641](https://github.com/hrmtz/claude-harness/issues/641)).
-Freeze CLI upgrades and shell changes until release. Use the registered
-native binary without a launcher override.
+tmux and `timeout` or `gtimeout`. Darwin also needs `lsof`. Freeze CLI
+upgrades and shell changes until release. Use the registered native
+binary without a launcher override.
+
+The reviewed commit's [CLI version file](../../scripts/lib/codex_deploy_cli.version)
+is the single pin for this release. To bump it, rehearse the candidate's
+thread index, queue delivery, hook review, paired controls and startup
+holds in a private home first. Change that one file in the release PR,
+record the results and obtain approval for the new commit. Never edit
+the extracted kit to match a host. Each host records its own executable
+SHA-256 alongside the approved CLI version and generation digests.
 
 | Host | Initial local command | Required check before the first switch |
 | --- | --- | --- |
@@ -79,6 +85,13 @@ git --no-replace-objects -C "$REPO" archive --format=tar "$RELEASE" \
   plugins/harness-formation/lib | tar -xf - -C "$KIT"
 test -f "$KIT/plugins/harness-formation/lib/codex_gate.py"
 test -f "$KIT/scripts/lib/codex_deploy_controls.py"
+CLI_PIN="$(cat "$KIT/scripts/lib/codex_deploy_cli.version")"
+[[ "$CLI_PIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+NATIVE="$HOME/.local/libexec/claude-harness-codex-real"
+if [[ ! -x "$NATIVE" ]]; then NATIVE="$HOME/.codex/packages/standalone/current/bin/codex"; fi
+NATIVE="$(resolve_path "$NATIVE")"
+test -x "$NATIVE"
+test "$NATIVE" != "$REPO/plugins/harness-core/bin/codex-cache-safe"
 RUN="$(hostname -s)-$(date -u +%Y%m%dT%H%M%SZ)"
 DEPLOY=(python3 -IB "$KIT/scripts/codex_deploy.py" --repo "$REPO" --run "$RUN" --commit "$RELEASE")
 ```
@@ -107,8 +120,8 @@ deployment state. Never use the old launcher's check mode as a dry run.
 That launcher can still publish.
 
 ```bash
-"${DEPLOY[@]}" inventory
 set +e
+"${DEPLOY[@]}" inventory
 ```
 
 Expect `inventory covered=N/N unknown=0` and `homes=H/H`. After a clean
@@ -131,7 +144,34 @@ a home or Formation path to its printed digest, use its absolute path.
 python3 -IB -c 'import hashlib,json,pathlib,sys; print(hashlib.sha256(json.dumps(str(pathlib.Path(sys.argv[1]).resolve())).encode()).hexdigest())' "${CODEX_HOME:-$HOME/.codex}"
 ```
 
-### Verify the CLI and shell before anyone stops
+### If yoichi has two versions
+
+The observed 0.180.0 managed app-server can run beside a 0.179.0 CLI.
+Checking the CLI alone says nothing about that server's loaded threads.
+On an inventory hold, identify the affected profile and the server's
+owner. Have the owner check its local and running versions.
+
+```bash
+CODEX_HOME="${PROFILE:?affected absolute home required}" "$NATIVE" app-server daemon version
+```
+
+Keep admission closed. The owner must account for all attached clients,
+save handoffs and check independent jobs before disconnecting them.
+Only after an approved drain may the owner stop that profile's managed
+daemon. The deploy operator then repeats inventory.
+
+```bash
+CODEX_HOME="${PROFILE:?drained absolute home required}" "$NATIVE" app-server daemon stop
+"${DEPLOY[@]}" inventory
+```
+
+Require the unowned server to be gone. If a supervisor restarts it, a
+client cannot disconnect, or ownership is uncertain, hold the host.
+Do not kill a process by name, update the package or count a shared
+server as an exception. Local `formation spawn --cli codex` already
+passes `--no-daemon` to the replacement CLI.
+
+### Verify the CLI and shell before announcing
 
 From the operator shell, check the same native path used by the launcher.
 Record the following output alongside the approved generation digests.
@@ -139,42 +179,46 @@ Record the following output alongside the approved generation digests.
 ```bash
 (
   set -euo pipefail
-  NATIVE="$HOME/.local/libexec/claude-harness-codex-real"
-  if [[ ! -x "$NATIVE" ]]; then NATIVE="$HOME/.codex/packages/standalone/current/bin/codex"; fi
-  test -x "$NATIVE"
-  test "$(resolve_path "$NATIVE")" != "$REPO/plugins/harness-core/bin/codex-cache-safe"
-  test "$("$NATIVE" --version)" = "codex-cli 0.179.0"
-  python3 -IB - "$NATIVE" "$RELEASE" <<'PY'
+  ACTUAL="$("$NATIVE" --version)"
+  test "$ACTUAL" = "codex-cli $CLI_PIN"
+  python3 -IB - "$NATIVE" "$RELEASE" "$CLI_PIN" <<'PY'
 import hashlib, sys
 digest = hashlib.sha256()
 with open(sys.argv[1], "rb") as binary:
     for block in iter(lambda: binary.read(1024 * 1024), b""):
         digest.update(block)
-print(f"commit={sys.argv[2]} codex-cli=0.179.0 native_sha256={digest.hexdigest()}")
+print(f"commit={sys.argv[2]} codex-cli={sys.argv[3]} native_sha256={digest.hexdigest()}")
 PY
 )
 ```
 
 Each spawning parent, including the probe owner, checks its own target
 tmux session. Run `formation whoami` there and set `PARENT_PANE` to the
-verified pane ID. Check the session's inherited search path without
-printing it. Record the resulting pane and shell with the release.
+verified pane ID. Check both the tmux session and the current parent
+shell without printing the search paths. Record the executable paths.
 
 ```bash
 python3 -IB - "${PARENT_PANE:?verified parent pane required}" <<'PY'
-import shutil, subprocess, sys
+import os, shutil, subprocess, sys
 pane = sys.argv[1]
 data = subprocess.check_output(["tmux", "display-message", "-p", "-t", pane,
                                 "#{pane_id}\t#{PATH}"], text=True, timeout=5)
 actual, path = data.rstrip("\n").split("\t", 1)
-if actual != pane or shutil.which("bash", path=path) != "/bin/bash":
-    sys.exit("HOLD: expected /bin/bash in the parent tmux session")
-print(f"pane={pane} shell=/bin/bash")
+inherited = shutil.which("bash", path=path)
+current = shutil.which("bash")
+if actual != pane or not all(p and os.path.isabs(p) for p in (inherited, current)):
+    sys.exit("HOLD: cannot resolve an absolute Bash executable")
+print(f"pane={pane} tmux_bash={inherited} parent_bash={current}")
 PY
 ```
 
-Require exit 0 from both checks. Compare the native build with the
-private rehearsal and the TUIs, including retained exceptions. Resolve
+Require exit 0 from both checks. The two shells can differ. Startup files
+may change the worker's search path again. The [#647 gate](https://github.com/hrmtz/claude-harness/pull/647)
+checks the actual worker turn. It requires a request for `/bin/bash` with
+`login=false` and accepts an absolute execution path ending in `/bash`,
+including Homebrew Bash, with the exact arguments, status and nonce.
+Compare the native build with the private rehearsal and the TUIs,
+including retained exceptions. Resolve
 any conflicting launcher overrides, shell startup changes or additional
 daemon versions before announcing. Repeat these checks before the probe
 and the replacement spawns. The deployer records the CLI version and
@@ -193,7 +237,7 @@ fallback with the handoff.
 "${DEPLOY[@]}" announce --at "${SWITCH_UTC:?agreed UTC time required}" --owner "${PROBE_PARENT:-fm-orch}"
 ```
 
-Match `codex-cli=0.179.0 native_sha256=...` to the release record.
+Match the printed `codex-cli` version and `native_sha256` to the release record.
 Expect an ASK per parent in each fleet with the time, target, worker,
 pane and thread list. `parents=0/P` is normal on the first call. Have
 each parent pull `formation inbox` in its own store. Check the complete
@@ -303,7 +347,10 @@ stale evidence or a different shell. Keep all probes alive for verification.
 "${DEPLOY[@]}" probe
 ```
 
-Require `probe passed=H/H`. The owner then retires just these no-work
+Require `probe passed=H/H`. The probe, each replacement and each named
+exception must run the same executable bytes as the recorded native CLI.
+An unknown or different process digest holds the deployment even if the
+turn passed both controls. The owner then retires just these no-work
 probes, one `formation reap "$PROBE"` per ID. Do not restart workers yet.
 
 ### Only named exceptions
@@ -338,6 +385,12 @@ branch, HEAD and local changes. Combine the briefing and handoff under a
 **hold** instruction.
 Retain the old thread ID for reference. Use a fresh Formation spawn so
 the gate runs before any task reaches the worker.
+
+**Only consider `codex resume` after the owner has approved the new
+hooks in a probe in that home and the probe has passed both controls.**
+The [rehearsal](#what-the-yoichi-rehearsal-measured) preserved history
+before approval but left the guard inactive. A resumed old UUID cannot
+count as a fresh replacement in this procedure.
 
 ```bash
 (
@@ -444,9 +497,9 @@ No production account, live checkout or fleet was involved.
   0.619 s and fresh starts 3/3 took 36.985 s. Total **48.010 s** from
   the unrounded clock. This excludes publication, probe approval,
   human coordination, real task completion and network model latency.
-* **Shell selection.** With Homebrew first on this host the CLI recorded
-  `/opt/homebrew/bin/bash` even for a `/bin/bash` request. The exact
-  gate held the worker despite the matching nonce and exit 0. With
-  `/bin` first it recorded `/bin/bash` and passed. Confirm shell
-  resolution in the private rehearsal for the actual tmux launch
-  environment. A mismatch needs operator attention before deployment.
+* **Shell selection.** Before #647, a Homebrew-first search path recorded
+  `/opt/homebrew/bin/bash` and held the worker despite the matching nonce
+  and exit 0. With `/bin` first it recorded `/bin/bash` and passed. The
+  [#647 replay](https://github.com/hrmtz/claude-harness/pull/647) passed
+  3/3 trusted starts for each path order and held 3/3 untrusted starts
+  for each. Keep the request and the paired control unchanged.

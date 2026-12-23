@@ -12,10 +12,11 @@ import time
 import codex_cache_safe as cache
 
 
-# The startup gate parses the thread index and event format verified with this CLI (#641).
-CLI_VERSION = "0.179.0"
+# Bind the gate's tested CLI version to the reviewed archive, not the current checkout.
+CLI_PIN = Path(__file__).with_name("codex_deploy_cli.version")
 KIT = ("scripts/codex_deploy.py", "scripts/lib/codex_deploy_host.py",
        "scripts/lib/codex_deploy_release.py", "scripts/lib/codex_deploy_controls.py",
+       f"scripts/lib/{CLI_PIN.name}",
        "plugins/harness-core/lib/codex_cache_safe.py", "plugins/harness-core/lib/codex_local_inventory.sh",
        "plugins/harness-formation/lib/codex_gate.py", "plugins/harness-formation/lib/darwin_process.py",
        "plugins/harness-formation/lib/requests.sh", "plugins/harness-formation/lib/mailbox.sh",
@@ -76,16 +77,22 @@ def native_binary(repo):
     return native
 
 
+def binary_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def runtime(repo):
+    pin = CLI_PIN.read_text(encoding="ascii").removesuffix("\n")
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", pin), "invalid-cli-pin")
     native = native_binary(repo).resolve(strict=True)
     version = subprocess.check_output([native, "--version"], stdin=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL, timeout=10)
-    require(version.strip() == f"codex-cli {CLI_VERSION}".encode(), f"codex-cli-{CLI_VERSION}-required")
-    digest = hashlib.sha256()
-    with native.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return dict(version=CLI_VERSION, sha256=digest.hexdigest())
+    require(version.strip() == f"codex-cli {pin}".encode(), f"codex-cli-{pin}-required")
+    return dict(version=pin, sha256=binary_digest(native))
 
 
 def selected(repo, pending=(), verify=False):

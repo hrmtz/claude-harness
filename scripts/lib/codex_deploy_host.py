@@ -1,6 +1,7 @@
 """Read-only reconciliation of Codex, tmux and Formation. Never read pane text."""
 
 from collections import defaultdict
+import ctypes
 from hashlib import sha256
 import json
 import os
@@ -33,6 +34,23 @@ def start(pid):
     if sys.platform == "darwin":
         return darwin_process.process_start(pid)
     return int((PROC / str(pid) / "stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+
+
+def executable(row):
+    pid = row["pid"]
+    if start(pid) != row["start"]:
+        raise ValueError
+    if sys.platform != "darwin":
+        return PROC / str(pid) / "exe"
+    # An argv path or a replaced symlink need not name the image still running.
+    buf = ctypes.create_string_buffer(4096)
+    if darwin_process.libc.proc_pidpath(pid, buf, len(buf)) <= 0:
+        raise ValueError
+    path = Path(os.fsdecode(buf.value))
+    if not path.is_absolute() or f"p{pid}" not in run(
+            "lsof", "-nP", "-a", "-p", str(pid), "-d", "txt", "-Fp", path, text=True).splitlines():
+        raise ValueError
+    return path
 
 
 def process_details(pid):

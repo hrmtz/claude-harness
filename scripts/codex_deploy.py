@@ -99,7 +99,7 @@ def check_probe(state, rows):
     require(len(probes) == len(ids) and {row["home"] for row in probes} == set(ids)
             and all(row["worker"] == ids[row["home"]] and row["parent"] == state["owner"]
                     for row in probes), "expected-owner-probe")
-    passed = controls.verify(probes, state["published_at"])
+    passed = controls.verify(probes, state["published_at"], state["runtime"]["sha256"])
     print(f"probe passed={passed}/{len(ids)}")
     require(passed == len(ids), "probe-unverified")
     return probes
@@ -120,9 +120,10 @@ def report(state, rows):
             del stops[identity(row)]
             print(f"worker={row['worker']} prior={prior['thread']} replacement={row['thread']}")
             fresh.append(row)
-    passed = controls.verify(fresh, state["reopened_at"])
+    digest = state["runtime"]["sha256"]
+    passed = controls.verify(fresh, state["reopened_at"], digest)
     live_exceptions = [row for row in exceptions if row in rows]
-    kept = controls.verify(live_exceptions, state["published_at"], state["challenges"])
+    kept = controls.verify(live_exceptions, state["published_at"], digest, state["challenges"])
     unknown = len(rows) - len(fresh) - len(live_exceptions)
     print(f"respawned={passed}/{len(before)} exceptions={kept}/{len(exceptions)} "
           f"missing={len(stops)} failed={len(fresh)+len(live_exceptions)-passed-kept} "
@@ -219,8 +220,9 @@ def perform(args, state, save, scan, homes, locks):
     if phase == "reopen":
         if "reopened_at" not in state:
             check_quiet(state, rows)  # The owner must retire the probe first.
-            require(controls.verify(exceptions, state["published_at"], state["challenges"]) ==
-                    len(exceptions), "exception-control-required")
+            kept = controls.verify(exceptions, state["published_at"], state["runtime"]["sha256"],
+                                   state["challenges"])
+            require(kept == len(exceptions), "exception-control-required")
             require(scan() == rows, "roster-changed")
             state["reopened_at"] = time.time()
             save()

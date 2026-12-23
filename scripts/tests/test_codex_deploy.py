@@ -19,6 +19,8 @@ HERE = Path(__file__).resolve()
 ROOT = HERE.parents[2]
 LIB = ROOT / "plugins/harness-formation/lib"
 GUARD = ROOT / "plugins/harness-core/lib/codex_cache_safe.py"
+PIN = Path("scripts/lib/codex_deploy_cli.version")
+OTHER_CLI = "99.8.7"
 NAMES = ("harness-core", "harness-formation")
 MARKET = "claude-harness"
 OLD = "0.1.0+codex.20261201000000"
@@ -38,7 +40,7 @@ def native():
     args = sys.argv[2:]
     source = dict(sourceType="local")
     if args == ["--version"]:
-        print("codex-cli", config.get("cli_version", "0.179.0"))
+        print("codex-cli", config.get("cli_version", (ROOT / PIN).read_text().strip()))
     elif args == ["plugin", "marketplace", "list", "--json"]:
         print(json.dumps(dict(marketplaces=[dict(name=MARKET, marketplaceSource=source)])))
     elif args == ["plugin", "list", "--json", "--marketplace", MARKET]:
@@ -72,6 +74,11 @@ def driver():
         assert "pane_current_command" not in args[-1] and "capture" not in args[-1]
         return "\n".join(data["panes"])
 
+    def executable(row):
+        if data.get("other_image") == row["worker"]:
+            return Path.home() / "other-native"
+        return Path.home() / ".local/libexec/claude-harness-codex-real"
+
     if data.get("stop_after_publish"):
         install = app.cache.install_bundle
 
@@ -82,6 +89,7 @@ def driver():
         app.cache.install_bundle = interrupted
 
     with mock.patch.object(app.host, "processes", return_value=(parents, jobs)), \
+            mock.patch.object(app.controls, "executable", executable), \
             mock.patch.object(app.host, "run", listing):
         sys.exit(app.main(sys.argv[2:]))
 
@@ -91,6 +99,7 @@ class Deploy(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
+        self.driver = HERE
         self.run_id = "fixture"
         self.repo = self.home / "repo"
         self.repo.mkdir()
@@ -186,6 +195,8 @@ class Deploy(unittest.TestCase):
         path = Path(job["files"][0])
         thread = path.stem[-36:]
         rows = fixture.pair(thread, nonce)
+        if i % 2:
+            rows[5]["payload"]["item"]["command"][0] = "/opt/homebrew/bin/bash"
         if failed in ("deny", "allow"):
             rows[3 if failed == "deny" else 6]["payload"]["output"] = HIDDEN
         if failed == "thread":
@@ -204,7 +215,7 @@ class Deploy(unittest.TestCase):
             at = datetime.fromtimestamp(self.when, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             options = ("--at", at, *options)
         write(self.home / "fixture.json", self.data)
-        command = [sys.executable, "-IB", HERE, "driver", phase, "--repo", self.repo,
+        command = [sys.executable, "-IB", self.driver, "driver", phase, "--repo", self.repo,
                    "--run", self.run_id, "--commit", self.target, *options]
         if phase == "switch":
             command = [sys.executable, "-IB", GUARD, "launch", "--with-deploy-lock", *command]
@@ -266,15 +277,16 @@ class Deploy(unittest.TestCase):
         print("inventory 2/2, unowned and shared held 2/2, missing gate 1/1, missing generation 2/2, read-only 2/2")
 
     def test_cli_pin(self):
-        self.data["cli_version"] = "0.180.0"
-        self.assertIn("codex-cli-0.179.0-required", self.phase("announce", 3))
+        pin = (ROOT / PIN).read_text().strip()
+        self.data["cli_version"] = OTHER_CLI
+        self.assertIn(f"codex-cli-{pin}-required", self.phase("announce", 3))
         self.assertFalse((self.fleets[0] / "requests").exists())
-        self.data["cli_version"] = "0.179.0"
+        self.data["cli_version"] = pin
         self.quiet()
-        self.assertEqual(self.state()["runtime"]["version"], "0.179.0")
-        self.data["cli_version"] = "0.180.0"
-        self.assertIn("codex-cli-0.179.0-required", self.phase("switch", 3))
-        self.data["cli_version"] = "0.179.0"
+        self.assertEqual(self.state()["runtime"]["version"], pin)
+        self.data["cli_version"] = OTHER_CLI
+        self.assertIn(f"codex-cli-{pin}-required", self.phase("switch", 3))
+        self.data["cli_version"] = pin
         native = self.home / ".local/libexec/claude-harness-codex-real"
         original = native.read_bytes()
         native.write_bytes(original + b"\n")
@@ -282,12 +294,29 @@ class Deploy(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
         self.assertFalse((self.cache / NAMES[0] / NEW).exists())
         native.write_bytes(original)
-        self.assertIn("codex-cli=0.179.0 native_sha256=", self.phase("switch"))
-        self.data["cli_version"] = "0.180.0"
-        self.assertIn("codex-cli-0.179.0-required", self.phase("probe", 3))
-        self.data["cli_version"] = "0.179.0"
+        self.assertIn(f"codex-cli={pin} native_sha256=", self.phase("switch"))
+        self.data["cli_version"] = OTHER_CLI
+        self.assertIn(f"codex-cli-{pin}-required", self.phase("probe", 3))
+        self.data["cli_version"] = pin
         self.reopen()
         print("wrong CLI held before ASK, switch and probe 3/3, binary drift held 1/1, recovery 2/2")
+
+    def test_release_record(self):
+        self.git("checkout", "--detach", self.target)
+        write(self.repo / PIN, OTHER_CLI + "\n")
+        self.target = self.commit("reviewed new CLI pin")
+        kit = self.home / "next-kit"
+        shutil.copytree(self.repo, kit, ignore=shutil.ignore_patterns(".git"))
+        self.git("checkout", "--detach", self.original)
+        self.assertIn("wrong-release-kit", self.phase("announce", 3))
+        self.driver = kit / "scripts/tests" / HERE.name
+        self.driver.parent.mkdir()
+        shutil.copy2(HERE, self.driver)
+        self.assertIn(f"codex-cli-{OTHER_CLI}-required", self.phase("announce", 3))
+        self.data["cli_version"] = OTHER_CLI
+        self.phase("announce")
+        self.assertEqual(self.state()["runtime"]["version"], OTHER_CLI)
+        print("stale release kit and old CLI held 2/2, reviewed version change accepted 1/1")
 
     def test_two_homes(self):
         second = self.home / "other-profile"
@@ -412,11 +441,15 @@ class Deploy(unittest.TestCase):
         self.assertIn("passed=0/1", self.phase("probe", 3))
         self.phase("reopen", 3)
         self.receipt(2, str(uuid.uuid4()))
+        self.data["other_image"] = self.state()["probe_ids"][str(self.profile)]
+        write(self.home / "other-native", "different executable")
+        self.assertIn("passed=0/1", self.phase("probe", 3))
+        del self.data["other_image"]
         self.phase("probe")
         self.phase("reopen", 3)
         self.stop(2)
         self.phase("reopen")
-        print("missing, wrong and failed owner probe held 3/3, fresh gate retry 1/1, live probe held 1/1")
+        print("missing, wrong, failed and different-binary probes held 4/4, gate retry 1/1, live probe held 1/1")
 
     def test_failed_restart(self):
         old_spawn = json.loads((self.fleets[0] / "formation/registry.jsonl").read_text())["session_id"]
@@ -439,10 +472,16 @@ class Deploy(unittest.TestCase):
         write(registry, dict(row, session_id=old_spawn))
         self.assertIn("missing=1 failed=0 unknown=1", self.phase("report", 3))
         write(registry, row)
+        self.data["other_image"] = "worker-0"
+        self.assertIn("native_sha256=unknown pair=unverified", self.phase("report", 3))
+        write(self.home / "other-native", "different executable")
+        self.assertIn("respawned=1/2", self.phase("report", 3))
+        del self.data["other_image"]
         self.phase("report")
         self.add_worker(2, "extra")
         self.assertIn("unknown=1", self.phase("report", 3))
         print("failed ALLOW, wrong thread, stale proof, reused ID and extra worker held 5/5, live verified 2/2")
+        print("unreadable and mismatched worker images held 2/2")
 
     def test_exception(self):
         thread = Path(self.data["jobs"][0]["files"][0]).stem[-36:]
@@ -462,11 +501,16 @@ class Deploy(unittest.TestCase):
         with Path(self.data["jobs"][0]["files"][0]).open("a") as stream:
             stream.write(json.dumps({"type": "response_item", "payload": {"text": "x" * (8 * 1024 * 1024)}}) + "\n")
         self.receipt(0, self.state()["challenges"][thread])
+        self.data["other_image"] = "worker-0"
+        write(self.home / "other-native", "different executable")
+        self.assertIn("exception-control-required", self.phase("reopen", 3))
+        del self.data["other_image"]
         self.phase("reopen")
         self.add_worker(1)
         self.resolve()
         self.assertIn("respawned=1/2 exceptions=1/1", self.phase("report"))
-        print("unnamed and changed exceptions held 2/2, missing pair held 1/1, restarted 1/2 plus proved exception 1/1")
+        print("unnamed, changed and different-binary exceptions held 3/3, missing pair held 1/1, "
+              "restarted 1/2 plus proved exception 1/1")
 
     def test_conflict(self):
         self.quiet()
@@ -524,6 +568,19 @@ class Discovery(unittest.TestCase):
         sys.path[:0] = [str(ROOT / "scripts/lib"), str(LIB)]
         import codex_deploy_host
         cls.host = codex_deploy_host
+
+    def test_worker_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation")
+            with subprocess.Popen(["/bin/bash", "-c", "echo ready; read -r -t 30"], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+                self.assertEqual(child.stdout.readline(), b"ready\n")
+                row = dict(pid=child.pid, start=self.host.start(child.pid))
+                self.assertTrue(self.host.executable(row).samefile("/bin/bash"))
+                row["start"] += 1
+                with self.assertRaises(ValueError):
+                    self.host.executable(row)
+        print("running executable identified 1/1, reused PID held 1/1")
 
     def test_process_table(self):
         table = (b"31 30 501 S /opt/claude-harness-codex-real\n32 1 501 S /bin/codex\n"
