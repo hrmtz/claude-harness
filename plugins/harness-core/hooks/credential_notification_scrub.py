@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import stat
+import time
 import subprocess
 import sys
 
@@ -37,6 +38,8 @@ UNRECORDED = ("Task output credential scan could not record this session's proce
               "session start cannot tell whether this transcript is still being written.")
 UNDECIDED = ("Task output credential scan did not touch earlier transcript(s) {names} with unchecked "
              "rows: it cannot tell whether their sessions are still running.")
+REGISTER_WAIT = 5  # seconds a session start waits for a sweep of its transcript
+TAIL_READ = 64 << 10  # the most read from the end to judge the last row
 UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
               "{names}: the session stopped while writing it. Check the end of those files before sharing them.")
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
@@ -233,14 +236,36 @@ def process_start(pid):
 
 def register_live(path):
     """Record which process writes this transcript: the Claude CLI that runs this hook
-    (#583). A later session start leaves the file alone while that process runs. The
-    record is always written, with an empty start time if it cannot be read; returns
-    a warning when it cannot be written."""
+    (#583), with its start time (empty if unreadable). A later session start leaves
+    the file alone while that process runs. The record is written under the cursor
+    lock that a sweep of this transcript holds (waiting at most REGISTER_WAIT s), by
+    rename, so a sweep never reads half a record. If it cannot be written, the old
+    record is removed so it is never taken for an ended session; returns a warning."""
     pid = os.getppid()
-    try:
-        state_file(path, ".live").write_text(f"{pid} {process_start(pid) or ''}")
-    except OSError:
-        return UNRECORDED
+    record = state_file(path, ".live")
+    with cursor_file(path) as checkpoint:
+        if checkpoint:
+            deadline = time.monotonic() + REGISTER_WAIT
+            while True:
+                try:
+                    fcntl.flock(checkpoint, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        break  # the sweep re-reads the record right before it renames
+                    time.sleep(0.05)
+        try:
+            temporary = record.with_name(f"{record.name}.{os.getpid()}")
+            temporary.write_text(f"{pid} {process_start(pid) or ''}")
+            os.replace(temporary, record)
+        except OSError:
+            try:
+                record.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                pass  # the sweep treats a record it cannot rewrite as undecided
+            return UNRECORDED
     return None
 
 
@@ -251,25 +276,43 @@ def owner_record(path):
         return None
 
 
-def liveness(record):
-    """For a session-start record: False only when its process is provably gone (the
-    pid is dead, or it is alive with a different start time); True when it is alive
-    or cannot be judged (no start time recorded or readable); None without a record."""
-    if record is None:
+START_FORMAT = "%a %b %d %H:%M:%S %Y"  # ps -o lstart= in the C locale
+
+
+def parsed_start(text):
+    """The start time as ps prints it, if the whole value parses; else None."""
+    text = " ".join(text.split())
+    try:
+        time.strptime(text, START_FORMAT)
+    except ValueError:
         return None
+    return text
+
+
+def liveness(record, path=None):
+    """For a session-start record: "ended" only when its process is provably gone (the
+    pid is dead, or alive with a different, fully parsed start time) and the record is
+    one this hook could have rewritten; "running" when the process is alive with the
+    same start time; "unknown" for anything else (no record, an empty or damaged one,
+    a start time missing, unreadable or partial, a record this user cannot rewrite)."""
+    if record is None:
+        return "unknown"
     pid, _, started = record.partition(" ")
     if not pid.isdigit() or int(pid) <= 1:
-        return True  # damaged: never sweep on it
+        return "unknown"
+    if path is not None and not os.access(state_file(path, ".live"), os.W_OK):
+        return "unknown"  # a resumed session may have failed to update it
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
-        return False
+        return "ended"
     except OSError:
         pass  # exists, owned by someone else
-    now = process_start(int(pid))
-    if not started.strip() or now is None:
-        return True
-    return now == started.strip()
+    recorded, now = parsed_start(started), process_start(int(pid))
+    now = parsed_start(now) if now else None
+    if recorded is None or now is None:
+        return "unknown"
+    return "running" if now == recorded else "ended"
 
 
 def seen(path):
@@ -298,22 +341,23 @@ def unswept_bytes(path, info):
 
 
 def partial_tail(path, info):
-    """The start of an unfinished last row, or None when the file ends in a newline or
-    its last row is complete JSON (the sweep reads that one, as in notifications())."""
+    """The start of an unfinished last row, or None when the file ends in a newline,
+    its last row is complete JSON, or the last row is longer than TAIL_READ (then
+    the byte limit decides; this never reads a whole long row)."""
     if not info.st_size:
         return None
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         if os.pread(fd, 1, info.st_size - 1) == b"\n":
             return None
-        start = info.st_size
-        while start:
-            size = min(start, 1 << 20)
-            head = os.pread(fd, size, start - size)
-            if b"\n" in head:
-                start = start - size + head.rfind(b"\n") + 1
-                break
-            start -= size
+        size = min(info.st_size, TAIL_READ)
+        head = os.pread(fd, size, info.st_size - size)
+        if b"\n" in head:
+            start = info.st_size - size + head.rfind(b"\n") + 1
+        elif size == info.st_size:
+            start = 0
+        else:
+            return None
         if is_json(os.pread(fd, info.st_size - start, start)):
             return None
         return start
@@ -366,30 +410,30 @@ def earlier_transcripts(current):
             if not pending:
                 continue
             record = owner_record(entry.path)
-            live = liveness(record)
-            if live:
-                continue  # its session may still write it
-            if live is None:
-                once(entry, info, "undecided")
+            state = liveness(record, entry.path)
+            if state == "running":
+                continue  # its own Stop and SessionEnd sweep it
+            if state == "unknown":
+                once(entry, info, "undecided")  # not rewritten, never silent
                 continue
             if info.st_nlink != 1:
                 once(entry, info, "linked")  # it is also another file, maybe another project's
                 continue
+            if pending > EARLIER_BYTES:
+                once(entry, info, "oversize")  # never read past the budget in one start
+                continue
             try:
                 os.close(os.open(entry.path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK))
-                tail = partial_tail(entry.path, info)
+                tail = partial_tail(entry.path, info)  # reads at most TAIL_READ bytes
             except FileNotFoundError:
                 continue
             except OSError:
                 once(entry, info, "unreadable")  # and leave the slot to readable files
                 continue
             if tail is not None and info.st_size - pending >= tail:
-                # Only a row the stopped session never finished is left: the sweep
-                # cannot check it, so say so once instead of retrying forever.
+                # Only a row the stopped session never finished is left: say so once
+                # instead of taking a place on every start.
                 once(entry, info, "partial")
-                continue
-            if pending > EARLIER_BYTES:
-                once(entry, info, "oversize")  # never read past the budget in one start
                 continue
             candidates.append((info.st_mtime_ns, pending, entry.path, record))
     candidates.sort(reverse=True)
@@ -411,19 +455,40 @@ REASONS = {
 }
 
 
+def remove_stray_copies(folder):
+    """A rewrite killed between copy and rename leaves its private copy behind."""
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if entry.name.startswith(".scrub-") and entry.name.endswith(".tmp"):
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and \
+                            time.time() - info.st_mtime > 600:
+                        os.unlink(entry.path)
+    except OSError:
+        pass
+
+
 def sweep_earlier(current):
+    remove_stray_copies(current.parent)
     chosen, skipped, report = earlier_transcripts(current)
     messages = []
     for path, record in chosen:
         session = Path(path).name.removesuffix(".jsonl")
-        # The detectors' writer checks the record again under the transcript lock.
+        # The detectors' writer checks the record again under the transcript lock,
+        # right before it renames its rewritten copy over the file.
         os.environ.update(HARNESS_SWEEP_OWNER=str(state_file(path, ".live")), HARNESS_SWEEP_RECORD=record)
         try:
-            if found := sweep(path, session, owner=record) or []:
+            skip = {}
+            if found := sweep(path, session, owner=record, skip=skip) or []:
                 messages += found
                 # A match keeps the cursor for a confirming pass; run it now so this
                 # file does not take a place under the limits again.
-                messages += sweep(path, session, owner=record) or []
+                messages += sweep(path, session, owner=record, skip=skip) or []
+            if kind := skip.get("kind"):
+                info = os.stat(path, follow_symlinks=False)
+                if note_once(path, info, "." + kind):
+                    report[kind].append(Path(path).name)  # on this start, not the next
             info = os.stat(path, follow_symlinks=False)
             tail = partial_tail(path, info)
             if tail is not None and cursor_offset(path, info) >= tail and note_once(path, info, ".partial"):
@@ -447,10 +512,10 @@ def sweep_earlier(current):
     return messages
 
 
-def sweep(path, session, owner=None):
+def sweep(path, session, owner=None, skip=None):
     """Sweep one transcript. With `owner` (an earlier session's start record), stop
     unless that session is still provably gone and the file has one link, both
-    checked again after the cursor lock is taken (#583)."""
+    checked again after the cursor lock is taken (#583); the reason goes to `skip`."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as stream, cursor_file(path) as checkpoint:
         if checkpoint:
@@ -460,8 +525,14 @@ def sweep(path, session, owner=None):
             return
         if owner is not None:
             record = owner_record(path)
-            if record != owner or liveness(record) is not False or info.st_nlink != 1:
-                return  # resumed, or no longer this file alone: leave it
+            if info.st_nlink != 1:
+                if skip is not None:
+                    skip["kind"] = "linked"
+                return
+            if record != owner or liveness(record, path) != "ended":
+                if skip is not None and liveness(record, path) == "unknown":
+                    skip["kind"] = "undecided"
+                return  # resumed, or no longer provably ended: leave it
         identity = f"{info.st_dev}:{info.st_ino}".encode()
         offset = 0
         if checkpoint:

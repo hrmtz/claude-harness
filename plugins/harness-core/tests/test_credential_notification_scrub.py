@@ -1211,3 +1211,145 @@ def test_session_start_stops_when_the_session_is_resumed_under_the_lock(session,
         live_record(tmp_path, earlier, f"{os.getpid()} {process_start(os.getpid())}")  # resumed
     proc.wait(30)
     assert earlier.read_text().count(VALUE) == 3
+
+
+def run_start(tmp_path, current, *, wait=25, extra_env=None):
+    """Start the SessionStart hook in the background with a longer wait (synchronous reply)."""
+    hook = tmp_path / "hooks" / SCRIPT
+    text = hook.read_text()
+    if "START_WAIT = 3 " in text:
+        hook.write_text(text.replace("START_WAIT = 3 ", f"START_WAIT = {wait} ", 1))
+    payload = dict(session_id="x", transcript_path=str(current), hook_event_name="SessionStart", source="startup")
+    env = {"HOME": str(tmp_path), "PATH": os.environ["PATH"], "HARNESS_CHASSIS": "claude", **(extra_env or {})}
+    proc = subprocess.Popen([sys.executable, hook], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                            env=env)
+    proc.stdin.write(json.dumps(payload))
+    proc.stdin.close()
+    return proc
+
+
+def reply(proc):
+    proc.wait(60)
+    out = proc.stdout.read()
+    return json.loads(out).get("systemMessage", "") if out.strip() else ""
+
+
+def record_path(tmp_path, path):
+    return tmp_path / STATE / "notifications" / (hashlib.sha256(os.fsencode(str(path))).hexdigest() + ".live")
+
+
+def test_session_start_a_record_it_cannot_rewrite_is_undecided(session, tmp_path):
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1)  # dead process recorded
+    record = record_path(tmp_path, earlier)
+    record.chmod(0o444)  # a resumed session could not have updated it
+    try:
+        message = start(session, transcript(folder, [], 2))["systemMessage"]
+    finally:
+        record.chmod(0o600)
+    assert earlier.read_text().count(VALUE) == 3 and earlier.name in message
+    assert "cannot tell whether" in message
+
+
+def test_session_start_resume_replaces_a_read_only_record(session, tmp_path):
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1)
+    record = record_path(tmp_path, earlier)
+    record.chmod(0o444)
+    start(session, earlier)  # the session resumes: its start replaces the record by rename
+    assert str(os.getpid()) == record.read_text().split()[0]  # this test is the resumed CLI
+    start(session, transcript(folder, [], 2))
+    assert earlier.read_text().count(VALUE) == 3  # running: left to its own sweeps
+
+
+@pytest.mark.parametrize("record", ["{pid} Thu Dec 24", "{pid} Thu Dec 24 05:46:41 20", "", "garbage"])
+def test_session_start_partial_or_empty_records_are_reported_not_swept(session, tmp_path, record):
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1, session=None)
+    live_record(tmp_path, earlier, record.format(pid=os.getpid()))
+    current = transcript(folder, [], 2)
+    first = start(session, current).get("systemMessage", "")
+    second = start(session, current).get("systemMessage", "")
+    assert earlier.read_text().count(VALUE) == 3
+    assert earlier.name in first and earlier.name not in second  # reported once, never silent
+
+
+def test_session_start_hard_link_added_after_selection_is_reported_on_that_start(session, tmp_path):
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1)
+    other = project(tmp_path, "-other") / "elsewhere.jsonl"
+    cursor = tmp_path / STATE / "notifications" / hashlib.sha256(os.fsencode(str(earlier))).hexdigest()
+    cursor.touch()
+    with cursor.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        proc = run_start(tmp_path, transcript(folder, [], 2))
+        time.sleep(1.5)  # selected, waiting for the cursor lock
+        os.link(earlier, other)
+    message = reply(proc)
+    assert earlier.read_text().count(VALUE) == 3 and other.read_text().count(VALUE) == 3
+    assert earlier.name in message and "more than one link" in message
+
+
+@pytest.mark.parametrize("change", ["resume", "hard link"])
+def test_session_start_never_writes_after_a_change_during_the_held_lock(session, tmp_path, change):
+    # rev-664 r2: the change lands while the transcript lock is held, after the checks.
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1)
+    other = project(tmp_path, "-other") / "elsewhere.jsonl"
+    with earlier.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        proc = run_start(tmp_path, transcript(folder, [], 2))
+        time.sleep(2.5)  # the writer waits for the transcript lock
+        if change == "resume":
+            live_record(tmp_path, earlier, f"{os.getpid()} {process_start(os.getpid())}")
+        else:
+            os.link(earlier, other)
+        before = earlier.read_text()
+    reply(proc)
+    time.sleep(8)  # a detector moved to the background finishes meanwhile
+    assert earlier.read_text() == before and earlier.read_text().count(VALUE) == 3
+    if change == "hard link":
+        assert other.read_text() == before
+
+
+def test_session_start_a_single_line_over_the_cap_is_not_read(session, tmp_path):
+    folder = project(tmp_path)
+    huge = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    with huge.open("wb") as out:
+        out.truncate((256 << 20) + 70)  # sparse: one line, no newline, just over the cap
+    register(huge, "dead")
+    began = time.monotonic()
+    message = start(session, transcript(folder, [], 2))["systemMessage"]
+    assert time.monotonic() - began < 5 and huge.name in message
+    assert "more unchecked bytes than one session start" in message
+
+
+@pytest.mark.parametrize("change", ["resume", "hard link"])
+def test_writer_drops_its_copy_after_a_change_between_check_and_write(tmp_path, monkeypatch, change):
+    # The change lands after the writer took the transcript lock and checked, before it
+    # writes (rev-664 r2 TOCTOU). The filter runs exactly in that gap.
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import credential_value_scrub
+    path = tmp_path / "00000001-0000-4000-8000-000000000001.jsonl"
+    path.write_text(lines(notification(TEXT)))
+    record = tmp_path / "record.live"
+    record.write_text("1 ended")
+    other = tmp_path / "elsewhere.jsonl"
+    monkeypatch.setattr(credential_value_scrub, "NOTIFICATION_SWEEP", str(path))
+    monkeypatch.setenv("HARNESS_SWEEP_OWNER", str(record))
+    monkeypatch.setenv("HARNESS_SWEEP_RECORD", "1 ended")
+
+    def change_then_redact(data, count):
+        if change == "resume":
+            record.write_text("2 resumed")
+        elif not other.exists():
+            os.link(path, other)
+        return data.replace(VALUE.encode(), b"<REDACTED>").split(b"\n")
+
+    before = path.read_text()
+    with pytest.raises(OSError, match="left alone"):
+        credential_value_scrub.rewrite(path, change_then_redact, change_then_redact, "skip")
+    assert path.read_text() == before and path.read_text().count(VALUE) == 3
+    if change == "hard link":
+        assert other.read_text() == before
+    assert not list(tmp_path.glob(".scrub-*"))  # the private copy is gone

@@ -553,6 +553,82 @@ def is_json(row):
     return True
 
 
+def rewrite_copy(path, normal, compact, only=None):
+    """An ended session's transcript (#583): never rewritten in place. Rewrite a
+    private copy in the same folder, then, under the transcript lock and right before
+    the rename, check that the original is still the same single-link file with the
+    same size and mtime and that its session-start record did not change (no resume).
+    Otherwise the copy is dropped and the original stays untouched."""
+    owner_file = os.environ.pop("HARNESS_SWEEP_OWNER")
+    owner = os.environ.pop("HARNESS_SWEEP_RECORD", None)
+    try:
+        def unchanged(fd, snapshot):
+            info = os.fstat(fd)
+            try:
+                with open(owner_file) as record:
+                    current = record.read()
+            except OSError:
+                current = None
+            try:
+                same_path = os.path.samestat(os.lstat(path), info)
+            except OSError:
+                same_path = False
+            return (current == owner and same_path and info.st_nlink == 1
+                    and info.st_ino == snapshot.st_ino and info.st_size == snapshot.st_size
+                    and info.st_mtime_ns == snapshot.st_mtime_ns)
+
+        with regular_file(path, write=True) as stream:
+            fd = stream.fileno()
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            snapshot = os.fstat(fd)
+            if not unchanged(fd, snapshot):
+                raise OSError("earlier transcript resumed or linked; left alone")
+            folder = os.path.dirname(os.fspath(path)) or "."
+            copy_fd, copy = tempfile.mkstemp(prefix=".scrub-", suffix=".tmp", dir=folder)
+            try:
+                with os.fdopen(copy_fd, "wb") as target:
+                    os.fchmod(target.fileno(), stat.S_IMODE(snapshot.st_mode))
+                    stream.seek(0)
+                    while chunk := stream.read(1 << 20):
+                        target.write(chunk)
+                    target.flush()
+                    os.fsync(target.fileno())
+                # The session has ended, so a cut last row is final: redact it too.
+                changed = rewrite(copy, normal, compact, "redact", only=only)
+                if not changed:
+                    return 0
+                with open(copy, "rb") as target:
+                    os.fsync(target.fileno())
+                if not unchanged(fd, snapshot):
+                    raise OSError("earlier transcript resumed or linked; left alone")
+                os.rename(copy, path)
+                copy = None
+                directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+                marker = tail_marker(path)
+                try:
+                    with open(marker) as file:
+                        offset = marked_offset(file.read(), snapshot)
+                    if offset is not None:
+                        write_mark(marker, offset, os.stat(path))  # same offset, new inode
+                except FileNotFoundError:
+                    pass
+                return changed
+            finally:
+                if copy:
+                    try:
+                        os.unlink(copy)
+                    except OSError:
+                        pass
+    finally:
+        os.environ["HARNESS_SWEEP_OWNER"] = owner_file
+        if owner is not None:
+            os.environ["HARNESS_SWEEP_RECORD"] = owner
+
+
 def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
 
@@ -560,6 +636,8 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     so tail="skip" leaves a match in an incomplete last row to a later pass, and
     tail="wait" gives that row a moment to finish, then raises.
     """
+    if NOTIFICATION_SWEEP == os.fspath(path) and os.environ.get("HARNESS_SWEEP_OWNER") and not whole:
+        return rewrite_copy(path, normal, compact, only=only)
     # A sweep finds copies through the notification row, so write that row last: an
     # interrupted rewrite then leaves the trigger for the next sweep (#593).
     last = {} if NOTIFICATION_SWEEP == os.fspath(path) else None
@@ -573,16 +651,6 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
         snapshot = os.fstat(fd)
         if only and [snapshot.st_dev, snapshot.st_ino] != only[1]:
             raise OSError("transcript replaced before recheck")
-        if last is not None and os.environ.get("HARNESS_SWEEP_OWNER"):
-            # An earlier session's transcript (#583): it must still be this file
-            # alone, and its session must not have been resumed meanwhile.
-            try:
-                with open(os.environ["HARNESS_SWEEP_OWNER"]) as record:
-                    resumed = record.read() != os.environ.get("HARNESS_SWEEP_RECORD")
-            except OSError:
-                resumed = True
-            if resumed or snapshot.st_nlink != 1:
-                raise OSError("earlier transcript resumed or linked; left alone")
         end = snapshot.st_size
         rechecks = 0
         while stream.tell() < end:
