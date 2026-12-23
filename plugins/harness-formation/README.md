@@ -139,13 +139,15 @@ tree before a sample are outside its reach. Set the default in MiB with
 
 On excess RSS, the supervisor stops the pane tree and exits 137, using
 macOS libproc to enumerate the tree independently of `ps`. A `ps` that
-fails, times out or loses the worker is a missed sample, not a reading:
-the worker keeps running and the next interval retries. On a stalled
-host this would otherwise stop every worker at once (#722). The
-supervisor prints one notice when measuring starts failing and one when
-it recovers. While it fails, for any length of time, the worker runs
-unmonitored; it is never stopped for that. The command never starts if
-the supervisor cannot verify the worker pane.
+fails, times out or loses the worker is not a reason to stop it: on a
+stalled host that would stop every worker at once (#722). The supervisor
+then measures the same tree with libproc alone (no subprocess, bounded
+time), so a stalled listing is no way around the limit. Only a reading
+above the limit, from either path, stops the tree. If both paths fail,
+the worker keeps running unmonitored for as long as that lasts and is
+never stopped for it; the next interval retries. Each change between
+listing, libproc and no reading prints one notice. The command never
+starts if the supervisor cannot verify the worker pane.
 
 ### Worker approval prompts
 

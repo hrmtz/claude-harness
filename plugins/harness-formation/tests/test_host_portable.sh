@@ -206,7 +206,8 @@ if [[ "$OSTYPE" == darwin* ]]; then
     'read -r marker && [[ "$marker" == input && "$1" == "\$HOME" ]] && exit 17' _ '$HOME' || rc=$?
   [[ "$rc" == 17 ]]
   # A failed and a late ps after the worker's new-session child is alive must
-  # keep the tree (#722); the next reading above the limit still stops all of it.
+  # keep the tree (#722): libproc measures it under the limit meanwhile. The
+  # next reading above the limit still stops all of it.
   python3 -I - "$bin/../lib/darwin_process.py" "$home" <<'PY'
 import os, runpy, subprocess, sys, time
 from pathlib import Path

@@ -1,13 +1,20 @@
 #!/usr/bin/env python3
 """A late process listing must not end a memory-monitored worker (#722).
 
-Runs several real supervise() monitors at once on a scaled clock: every
-duration is multiplied by SCALE, so the 5 s listing limit becomes 0.1 s, the
-1 s interval 0.02 s, and a 10 s or 60 s host stall 0.2 s or 1.2 s. During the
-stall every listing runs a stand-in that sleeps past the (scaled) limit, so
-subprocess raises a real TimeoutExpired. On the first listing after the stall
-one worker reports an RSS above its limit. Expected: the missed samples end
-nobody, and only that one worker is stopped (137).
+Runs real supervise() monitors at once on a scaled clock: every duration is
+multiplied by SCALE, so the 5 s listing limit becomes 0.1 s, the 1 s interval
+0.02 s, and a 10 s or 60 s host stall 0.2 s or 1.2 s. During the stall every
+listing runs a stand-in that sleeps past the scaled limit, so subprocess raises
+a real TimeoutExpired. Workers are real processes; an overrun is a real
+allocation, seen by both the listing and libproc.
+
+Scenarios (each prints k/n workers as expected):
+  stall-N    all workers miss listings together; on the first sample after the
+             stall one worker truly exceeds its limit. Only it is stopped (137).
+  escape     a worker allocates during the stall: libproc stops it before the
+             stall ends, so a stalled listing is no escape from the limit.
+  blind-N    libproc fails too: nobody is stopped during the stall (one notice
+             each); the overrun is stopped on the first listing after it.
 
 Usage: test_rss_stall.py [darwin_process.py]  (defaults to this checkout's lib)
 """
@@ -20,18 +27,28 @@ import time
 from pathlib import Path
 
 SCALE = 0.02
-WORKERS = 4
-OVERRUN = 2
-LIMIT_MIB = 512
+LIMIT_MIB = 64
+ALLOC_MIB = 128
 
-# Runs inside each monitor process. Never prints the process table.
+# The worker command: sleep, optionally allocate (touching every page), sleep.
+CHILD = r"""
+import sys, time
+alloc_at, end = float(sys.argv[1]), float(sys.argv[2])
+if alloc_at:
+    time.sleep(max(0, alloc_at - time.time()))
+    data = b"x" * (int(sys.argv[3]) << 20)
+time.sleep(max(0, end - time.time()))
+"""
+
+# The monitor process. Never prints the process table.
 MONITOR = r"""
-import json, os, runpy, subprocess, sys, time
-script, slow, events, stall_from, stall_until, inflate, scale = sys.argv[1:8]
-stall_from, stall_until = float(stall_from), float(stall_until)
-inflate, scale = inflate == "1", float(scale)
+import importlib.util, json, subprocess, sys, time
+script, slow, events, stall_from, stall_until, blind, scale, mib = sys.argv[1:9]
+stall_from, stall_until, scale = float(stall_from), float(stall_until), float(scale)
+spec = importlib.util.spec_from_file_location("darwin_process", script)
+host = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(host)
 real = subprocess.check_output
-inflated = [False]
 def note(kind):
     with open(events, "a") as f:
         f.write(json.dumps({"t": time.time(), "event": kind}) + "\n")
@@ -39,80 +56,76 @@ def check_output(args, **kwargs):
     if list(args[:2]) != ["/bin/ps", "-axo"]:
         return real(args, **kwargs)
     kwargs["timeout"] = kwargs["timeout"] * scale
-    now = time.time()
-    if stall_from <= now < stall_until:
+    if stall_from <= time.time() < stall_until:
         note("late")
         return real([slow, *args[1:]], **kwargs)
-    table = real(args, **kwargs)
-    if not inflate or now < stall_until:
-        note("ok")
-        return table
-    # Report the worker command far above the limit, as a real overrun would.
-    rows = []
-    for row in table.splitlines():
-        pid, parent, kib = row.split()
-        if int(parent) == os.getpid():
-            kib = b"%d" % (int(kib) + 4 * 1024 * 1024)
-        rows.append(b" ".join([pid, parent, kib]))
-    note("over")
-    return b"\n".join(rows)
+    return real(args, **kwargs)
 subprocess.check_output = check_output
-sys.argv = [script, "supervise", sys.argv[8], *sys.argv[9:]]
-try:
-    runpy.run_path(script, run_name="__main__")
-except SystemExit as error:
-    note(f"exit {error.code}")
-    raise
+if blind == "1":
+    def broken(*args):
+        raise OSError("fixture: libproc unavailable")
+    host.tree_rss_libproc = broken
+rc = host.supervise(int(mib), sys.argv[9:])
+note(f"exit {rc}")
+sys.exit(rc)
 """
 
 
-def scenario(script, stall_s, home):
-    run = Path(tempfile.mkdtemp(dir=home))
-    slow = run / "slowps"
-    # Sleeps far past the scaled 0.1 s limit, so subprocess kills it.
+def run(script, home, stall_s, workers, blind=False):
+    """workers: list of allocation offsets, as a fraction of the stall (None = never)."""
+    work = Path(tempfile.mkdtemp(dir=home))
+    slow = work / "slowps"
     slow.write_text('#!/bin/bash\nsleep 1\nexec /bin/ps "$@"\n')
     slow.chmod(0o700)
     env = {k: v for k, v in os.environ.items() if not k.startswith("TMUX")}
     env.update(HOME=str(home), HISTFILE="/dev/null", FORMATION_RSS_INTERVAL_S=str(SCALE))
     start = time.time()
-    stall_from, stall_until = start + 0.3, start + 0.3 + stall_s * SCALE
-    # Workers outlive the stall by about 1.5 scaled minutes.
-    lifetime = stall_until - start + 90 * SCALE
+    stall_from = start + 0.5
+    stall_until = stall_from + stall_s * SCALE
+    end = stall_until + 1.5
     procs = []
-    for i in range(WORKERS):
-        events = run / f"events.{i}"
-        argv = [sys.executable, "-I", "-c", MONITOR, script, str(slow), str(events), str(stall_from), str(stall_until),
-                "1" if i == OVERRUN else "0", str(SCALE), str(LIMIT_MIB), "/bin/sleep", f"{lifetime:.2f}"]
+    for i, at in enumerate(workers):
+        alloc_at = 0 if at is None else stall_from + at * (stall_until - stall_from)
+        child = [sys.executable, "-I", "-c", CHILD, f"{alloc_at:.3f}", f"{end:.3f}", str(ALLOC_MIB)]
+        argv = [sys.executable, "-I", "-c", MONITOR, script, str(slow), str(work / f"events.{i}"),
+                str(stall_from), str(stall_until), "1" if blind else "0", str(SCALE), str(LIMIT_MIB), *child]
         procs.append(subprocess.Popen(argv, env=env, stderr=subprocess.PIPE, text=True))
     results = []
     for i, proc in enumerate(procs):
-        _, err = proc.communicate(timeout=lifetime + 30)
-        rows = [json.loads(line) for line in (run / f"events.{i}").read_text().splitlines()]
-        results.append((proc.returncode, rows, err))
-    return start, stall_until, results
-
-
-def check(script, stall_s, home):
-    start, stall_until, results = scenario(script, stall_s, home)
-    print(f"-- stall {stall_s} s (scaled {stall_s * SCALE:.2f} s), {WORKERS} workers, worker {OVERRUN} overruns after it")
-    passed = 0
-    for i, (rc, rows, err) in enumerate(results):
+        _, err = proc.communicate(timeout=60)
+        path = work / f"events.{i}"
+        rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
         late = sum(r["event"] == "late" for r in rows)
-        end = rows[-1]["t"] - start
-        print(f"   worker {i}: late listings={late} rc={rc} at +{end:.2f}s "
-              f"events={[r['event'] for r in rows if r['event'] != 'ok'][:3]}...")
-        want = 137 if i == OVERRUN else 0
-        ok = rc == want and late >= 1
-        if i == OVERRUN:
-            # Stopped only by the real reading, after the stall.
-            ok = ok and any(r["event"] == "over" for r in rows) and rows[-1]["t"] >= stall_until
-        else:
-            ok = ok and "cannot measure worker RSS" in err and "recovered after" in err
+        at = (rows[-1]["t"] if rows else time.time()) - stall_from
+        results.append({"rc": proc.returncode, "late": late, "at": at, "err": err})
+    return stall_until - stall_from, results
+
+
+def report(name, span, results, expect):
+    print(f"-- {name}: stall {span:.2f} s scaled, {len(results)} workers (times from stall start)")
+    passed = 0
+    for i, (r, (want, why)) in enumerate(zip(results, expect)):
+        ok = why(r, span)
+        print(f"   worker {i}: late listings={r['late']} rc={r['rc']} at {r['at']:+.2f}s"
+              f" -> {'ok' if ok else 'WRONG'} ({want})")
         if not ok:
-            print("   stderr:", err.strip().splitlines()[-1:])
+            print("      stderr:", r["err"].strip().splitlines()[-2:])
         passed += ok
-    print(f"   {passed}/{WORKERS} workers as expected")
-    return passed == WORKERS
+    print(f"   {passed}/{len(results)} as expected")
+    return passed == len(results)
+
+
+def survived(notice):
+    def check(r, span):
+        return (r["rc"] == 0 and r["late"] >= 1 and r["at"] > span
+                and r["err"].count(notice) == 1 and r["err"].count("recovered after") == 1)
+    return check
+
+
+def stopped(during):
+    def check(r, span):
+        return r["rc"] == 137 and r["late"] >= 1 and ((r["at"] < span) if during else (r["at"] >= span))
+    return check
 
 
 def main():
@@ -121,10 +134,25 @@ def main():
         return 0
     script = sys.argv[1] if len(sys.argv) > 1 else str(
         Path(__file__).resolve().parents[1] / "lib" / "darwin_process.py")
-    with tempfile.TemporaryDirectory() as home:
-        results = [check(script, stall, Path(home)) for stall in (10, 60)]
-    print(f"{'PASS' if all(results) else 'FAIL'} {sum(results)}/{len(results)} stall scenarios")
-    return 0 if all(results) else 1
+    fallback = "measuring worker RSS with libproc"
+    blind = "keeping the worker unmonitored"
+    keep = ("survives", survived(fallback))
+    checks = []
+    with tempfile.TemporaryDirectory() as directory:
+        home = Path(directory)
+        for stall in (10, 60):
+            # Allocate just after the stall: the first good sample sees it.
+            span, results = run(script, home, stall, [None, None, 1.05, None])
+            checks.append(report(f"stall-{stall}", span, results,
+                                 [keep, keep, ("stopped after the stall", stopped(False)), keep]))
+        span, results = run(script, home, 60, [0.3, None])
+        checks.append(report("escape", span, results, [("stopped during the stall", stopped(True)), keep]))
+        for stall in (10, 60):
+            span, results = run(script, home, stall, [0.3, None], blind=True)
+            checks.append(report(f"blind-{stall}", span, results,
+                                 [("stopped after the stall", stopped(False)), ("survives", survived(blind))]))
+    print(f"{'PASS' if all(checks) else 'FAIL'} {sum(checks)}/{len(checks)} stall scenarios")
+    return 0 if all(checks) else 1
 
 
 if __name__ == "__main__":

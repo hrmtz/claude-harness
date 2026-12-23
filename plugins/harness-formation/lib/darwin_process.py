@@ -2,6 +2,7 @@
 
 import collections
 import ctypes
+import errno
 import math
 import os
 import re
@@ -153,6 +154,40 @@ def child_pids(parent):
         capacity *= 2
 
 
+def resident_kib(pid):
+    usage = (ctypes.c_uint64 * 12)()
+    if libc.proc_pid_rusage(pid, 0, ctypes.byref(usage)):
+        if ctypes.get_errno() == errno.ESRCH:
+            return 0  # exited since it was listed: it holds no memory
+        raise OSError(ctypes.get_errno(), "cannot read process RSS")
+    return usage[8] // 1024  # ri_resident_size, bytes
+
+
+def tree_rss_libproc(root, worker, started, budget=1.0):
+    """The tree_rss() sum without a subprocess, for when the listing is late (#722)."""
+    deadline = time.monotonic() + budget
+    if process_start(root) != started:
+        raise ValueError("lost the worker pane")
+    monitor = os.getpid()
+    pending, seen, total = [root], set(), 0
+    while pending:
+        if time.monotonic() > deadline:
+            raise TimeoutError("libproc tree walk exceeded its time budget")
+        pid = pending.pop()
+        if pid in seen:
+            continue
+        seen.add(pid)
+        children = child_pids(pid)
+        if pid == monitor:
+            children = [child for child in children if child == worker]
+        else:
+            total += resident_kib(pid)
+        pending.extend(children)
+    if monitor not in seen or worker not in seen:
+        raise ValueError("lost the worker pane or command")
+    return total
+
+
 def stop_tree(root, started):
     """Freeze parents before enumerating, then kill leaves first."""
     monitor = os.getpid()
@@ -202,7 +237,8 @@ def supervise(mib, command):
         sys.exit(128 + signum)
 
     child = subprocess.Popen(command)
-    missed = 0
+    failures = (OSError, ValueError, subprocess.SubprocessError)
+    state, missed = "ps", 0
     try:
         # Ctrl-C in an interactive pane belongs to the CLI.
         signal.signal(signal.SIGINT, signal.SIG_IGN if os.isatty(0) else interrupt)
@@ -210,25 +246,34 @@ def supervise(mib, command):
         signal.signal(signal.SIGTERM, interrupt)
         while True:
             # A late or failed listing says nothing about the worker: on a stalled
-            # host it hits every monitor at once (#722). Keep the worker, retry on
-            # the next interval, and stop it only on a reading above the limit.
-            # While measuring fails the worker runs unmonitored, for any length of
-            # time; the two notices below are the only report.
+            # host it hits every monitor at once (#722). Measure the same tree with
+            # libproc instead, so a stalled listing is no escape from the limit.
+            # Only a reading above the limit stops the worker. If both paths fail,
+            # the worker runs unmonitored for as long as that lasts, never ended
+            # for it; each change of state is reported once.
+            total, now = None, "ps"
             try:
                 total = tree_rss(root, child.pid)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                if not missed:
-                    print(f"formation: cannot measure worker RSS, keeping the worker and retrying: {error}",
-                          file=sys.stderr)
-                missed += 1
-            else:
-                if missed:
-                    print(f"formation: worker RSS measurement recovered after {missed} missed samples",
-                          file=sys.stderr)
-                    missed = 0
-                if total > mib * 1024:
-                    print("formation: worker tree RSS exceeded limit", file=sys.stderr)
-                    return 137
+            except failures as error:
+                try:
+                    total, now = tree_rss_libproc(root, child.pid, started), "libproc"
+                except failures as fallback:
+                    now, reason = "none", f"{error}; libproc: {fallback}"
+                else:
+                    reason = str(error)
+            if now != state:
+                if now == "libproc":
+                    notice = f"process listing failed, measuring worker RSS with libproc: {reason}"
+                elif now == "none":
+                    notice = f"cannot measure worker RSS, keeping the worker unmonitored and retrying: {reason}"
+                else:
+                    notice = f"worker RSS listing recovered after {missed} samples"
+                print(f"formation: {notice}", file=sys.stderr)
+                state = now
+            missed = 0 if now == "ps" else missed + 1
+            if total is not None and total > mib * 1024:
+                print("formation: worker tree RSS exceeded limit", file=sys.stderr)
+                return 137
             try:
                 status = child.wait(timeout=interval)
                 return status if status >= 0 else 128 - status
