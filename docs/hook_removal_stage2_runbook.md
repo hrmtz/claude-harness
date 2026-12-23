@@ -598,7 +598,7 @@ Then the read-only checks:
 D=$(mktemp -d ~/sanada_backup_persistent/hook_removal_codex_$(date +%Y%m%d_%H%M%S)_XXXXXX) && echo "D=$D"
 # write check.py into $D
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"; echo "hash exit $?"
-find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw" && sort "$D/cache.raw" > "$D/cache.before" && echo "listed $(wc -l < "$D/cache.before") generations"
+find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw" && sort "$D/cache.raw" > "$D/cache.before" && echo "listed $(wc -l < "$D/cache.before" | tr -d " ") generations"
 CC=$(ls "$CH/plugins/cache/claude-harness/harness-core" | sort -t. -k4 | tail -1) && echo "current harness-core $CC"
 CF=$(ls "$CH/plugins/cache/claude-harness/harness-formation" | sort -t. -k4 | tail -1) && echo "current harness-formation $CF"
 grep -Fqx "$CH/plugins/cache/claude-harness/harness-core/$CC" "$D/cache.before" && grep -Fqx "$CH/plugins/cache/claude-harness/harness-formation/$CF" "$D/cache.before" && echo "CURRENT LISTED"
@@ -644,7 +644,7 @@ cp -p "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
   && cmp "$CH/plugins/harness-local-inventory.json" "$D/inventory.before" \
   && [ "$PWD" = "$W" ] && [ "$CODEX_HOME" = "$CH" ] && echo "INVENTORY SAVED, IN $W" \
   && CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe && echo "LAUNCHER OK"
-find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw.after" && sort "$D/cache.raw.after" > "$D/cache.after" && echo "listed $(wc -l < "$D/cache.after") generations"
+find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d > "$D/cache.raw.after" && sort "$D/cache.raw.after" > "$D/cache.after" && echo "listed $(wc -l < "$D/cache.after" | tr -d " ") generations"
 diff "$D/cache.before" "$D/cache.after"
 python3 -B -I "$D/check.py" codex-plan "$CH" 2>&1 | tee "$D/plan.after"
 VC=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-core") && echo "harness-core $VC"
