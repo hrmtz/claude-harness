@@ -15,6 +15,8 @@ if grep -Eq '(^|[^[:xdigit:]])[[:xdigit:]]{40}([^[:xdigit:]]|$)' "$guide"; then 
 grep -Fq 'dev=${DEV_HEAD:?' "$guide"
 grep -Fq -- '--dev "$dev"' "$guide"
 grep -Fq 'link=$(find "$LOG_ROOT" -type l -print -quit' "$guide"
+# Check the four allowed fields at every log failure site before testing the Git failure.
+python3 -IB "$here/test_replay.py" Logs.test_malformed_log_diagnostics_are_fixed_labels_only
 base=$(mktemp -d /tmp/stage7b-diagnostic.XXXXXXXX)
 trap 'rm -f "$base/stderr" "$base/progress"; rmdir "$base/report" "$base"' EXIT
 rc=0

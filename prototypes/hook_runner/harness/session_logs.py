@@ -43,8 +43,9 @@ OTHER = "no-id-other"
 CUT_EDGE = "cut-edge-row"
 ALL_CUT = "all-cut-file"
 UNOBSERVED_CANDIDATE = "unobserved-candidate"
-CUT = object()
-BOTH_CUT = object()
+FIRST_CUT = object()
+LAST_CUT = object()
+SINGLE_CUT = object()
 AGY_BRAIN = (Path(".gemini/antigravity-cli/brain"), Path(".gemini/antigravity/brain"))
 SHELL_NAME = re.compile(r"(?:functions\.)?(?:bash|shell|shell_command|exec_command|local_shell_call|"
                         r"run_terminal_command|run_command)", re.I)
@@ -209,38 +210,52 @@ def args(value):
     return value if isinstance(value, dict) else None
 
 
+def malformed(cli, brain, first, last, site):
+    # Only the fixed CLI, check and physical position may leave the reader.
+    require(cli in CLIS, "unknown-cli")
+    kind = "brain" if brain else "plain"
+    position = "single" if first and last else "first" if first else "last" if last else "mid"
+    raise Invalid(f"malformed-log cli={cli} kind={kind} site={site} position={position}") from None
+
+
 def decode_row(raw, cli, path, first, last):
     brain = cli == "agy" and any(root in path.parents for root in AGY_BRAIN)
     try:
         return parse(raw.decode("utf-8-sig") if brain else raw)
     except (json.JSONDecodeError, UnicodeDecodeError):
         if not brain or not (first or last):
-            raise Invalid("malformed-log") from None
+            malformed(cli, brain, first, last, "decode")
     except (Invalid, ValueError):
-        raise Invalid("malformed-log") from None
+        malformed(cli, brain, first, last, "strict-json")
     # A window can start inside one code point and end partway through another.
     data = raw.rstrip(b"\r\n")
     try:
         text = (re.sub(rb"^[\x80-\xbf]{1,3}", b"", data) if first else data).decode("utf-8")
     except UnicodeDecodeError as error:
-        require(last and error.reason == "unexpected end of data", "malformed-log")
+        if not last or error.reason != "unexpected end of data":
+            malformed(cli, brain, first, last, "edge-utf8")
         text = error.object[:error.start].decode("utf-8")
     line = data.strip()
     missing_start = not line.startswith((b"{", b"["))
     if first and last:
-        require(missing_start and not line.endswith(b"}"), "malformed-log")
-        return BOTH_CUT
-    require((first and missing_start and line.endswith(b"}")) or
-            (last and line.startswith(b"{")), "malformed-log")
+        if missing_start:
+            return SINGLE_CUT  # The window can lose its start or both ends.
+        if not line.startswith(b"{") or line.endswith(b"}"):
+            malformed(cli, brain, first, last, "single-shape")
+    elif not ((first and missing_start and line.endswith(b"}")) or (last and line.startswith(b"{"))):
+        malformed(cli, brain, first, last, "edge-shape")
     if last:
         # A truncated code point cannot excuse a syntax error earlier in the row.
         try:
             json.loads(text.strip())
         except json.JSONDecodeError as error:
-            require(error.msg.startswith("Unterminated string") or error.pos >= len(error.doc), "malformed-log")
+            if not error.msg.startswith("Unterminated string") and error.pos < len(error.doc):
+                malformed(cli, brain, first, last, "last-syntax")
         else:
-            raise Invalid("malformed-log")
-    return CUT
+            malformed(cli, brain, first, last, "last-complete")
+        if first:
+            return SINGLE_CUT
+    return FIRST_CUT if first else LAST_CUT
 
 
 class CandidateProof:
@@ -252,12 +267,12 @@ class CandidateProof:
         self.file_cut = self.file_intact = False
 
     def observe(self, cli, row):
-        if row is BOTH_CUT:
+        if row is SINGLE_CUT:
             self.all_cut += 1
             return []
-        if row is CUT:
+        if row is FIRST_CUT or row is LAST_CUT:
             self.cut += 1
-            self.file_cut = True
+            self.file_cut = (cli, True, row is FIRST_CUT, row is LAST_CUT)
             return []
         self.file_intact = True
         found = list(calls(cli, obj(row)))
@@ -293,7 +308,8 @@ class CandidateProof:
         return found
 
     def finish_file(self):
-        require(not self.file_cut or self.file_intact, "malformed-log")
+        if self.file_cut and not self.file_intact:
+            malformed(*self.file_cut, "no-intact-row")
         self.file_cut = self.file_intact = False
 
     def counts(self):
@@ -519,6 +535,8 @@ def extract_snapshot(files, lost, recover):
                 if code:
                     code.finish_file()
         st.update(proof.counts())
+        if cli == "agy":
+            st["allow_single_edge"] = True
         # An unsupported echo can precede or follow the usable copy in another file.
         excluded[UNKNOWN_SHAPE] += len(unknown - recognized)
         st["found"] += excluded[UNKNOWN_SHAPE]

@@ -19,6 +19,7 @@ from verify_outputs import read_verified
 def observe_file(proof, cli, path, file, target, size):
     # An append-only log can still contain the exact original snapshot as a prefix.
     digest = hashlib.sha256()
+    failure = None
     with file.open("rb") as stream:
         while digest.hexdigest() != target:
             start = stream.tell()
@@ -27,13 +28,16 @@ def observe_file(proof, cli, path, file, target, size):
             if not line:
                 return False
             digest.update(line)
-            if line.strip():
+            if failure is None and line.strip():
                 try:
                     proof.observe(cli, decode_row(line, cli, path, not start, digest.hexdigest() == target))
-                except Invalid:
-                    return False
+                except Invalid as error:
+                    # Only diagnose the original bytes. A replaced file is incomplete.
+                    failure = str(error)
         if size is not None and stream.tell() != size:
             return False
+    if failure is not None:
+        raise Invalid(failure)
     proof.finish_file()
     return True
 

@@ -76,13 +76,14 @@ def report(real, gate):
                   "or non-shell tool_use in the snapshot. These rows could indicate missing calls. "
                   "They do not enter the denominator or block the gate."]
         if ALL_CUT in a:
+            edges = "one or both ends" if real["denominators"]["agy"].get("allow_single_edge") else "both ends"
             missing = (f"`{DEFINITION}` counts shell records without an ID that contain input_schema, parameters or "
                        f"schema. Explain every `{OTHER}` record before claiming coverage." if OTHER in a else
                        f"`{NO_ID}` counts shell-named records without an ID. Investigate these alongside "
                        f"`{UNOBSERVED}`. Neither count fails the gate.")
             lines += ["", missing,
                       "", f"In agy brain logs `{CUT_EDGE}` counts clipped rows around intact rows and "
-                      f"`{ALL_CUT}` counts single-line files clipped at both ends. Each contributes once to "
+                      f"`{ALL_CUT}` counts single-line files clipped at {edges}. Each contributes once to "
                       f"`{UNOBSERVED_CANDIDATE}`. The number of calls lost is unknown and outside the denominator."]
         else:
             lines += ["", f"`{CUT_EDGE}` counts excluded fragments at the boundaries of agy brain logs. "

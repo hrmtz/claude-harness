@@ -171,9 +171,10 @@ logs only, the reader recognizes two disjoint exclusions.
   row must lack an opening `{` or `[` and end in `}`. A malformed last
   row must start with `{` and fail at EOF or inside an unterminated
   string. A valid last row counts even without a newline.
-- `all-cut-file` applies only to a single malformed line that lacks both
-  an opening `{` or `[` and a closing `}`. It is reported without failing
-  the run. Other wholly corrupt files invalidate the run.
+- `all-cut-file` counts a single-row window with either cut shape or
+  both ends missing. A trailing newline is optional. A malformed single
+  row starting with `{` or `[` and ending with `}` is fatal. A multi-row
+  window with cuts and no intact row is also fatal.
 
 Each fragment contributes once to `unobserved-candidate`. Its call
 count is unknown. Invalid interior UTF-8, malformed interior rows and
@@ -190,7 +191,10 @@ not fail the gate. Check the two commits and per-file hashes and
 equality flags in `summary.json` under `corpus.baseline.source_comparison`.
 
 Send only aggregate tables and exit status. Include all CLI rows even
-when zero. For subprocess failures report only `step`, `argv[0]` and
+when zero. For `malformed-log`, report only `cli`, `kind` (`brain` or
+`plain`), `site` and `position` (`first`, `mid`, `last` or `single`).
+For `no-intact-row`, the position identifies the last fragment seen.
+For subprocess failures report only `step`, `argv[0]` and
 `rc`. Send the digest from progress separately if requested. Keep
 transcripts, fixture, report files and progress on this host.
 To rebuild the binary locally use Go 1.27.5 and a new
