@@ -1074,13 +1074,24 @@ class Cases(unittest.TestCase):
         manual = self.conf / "manual-ok"
         journal = self.conf / "manual-uploads"
         profile = dict(host="laddie", base="r2:fixture", recipients=PUBLIC)
+        agy = "brain/p/.system_generated/logs/transcript.jsonl"
 
         def upload(args, *, env, **kwargs):
-            if not retry and args[-1] == "agy":
-                return sp.CompletedProcess(args, 1, b"")
-            if not retry and args[-1] == "claude":
-                with Path(env["HARNESS_JSONL_BACKUP_INITIAL"]).open("a") as stream:
-                    print("b" * 64, file=stream)
+            name = args[-1]
+            if name in ("claude", "agy") and not (self.conf / "schedule").exists():
+                if name == "agy":
+                    path, value = agy, "e" if retry else "c"
+                else:
+                    path, value = ("p/new.jsonl", "d") if retry else ("p/current.jsonl", "b")
+                if name == "agy" or retry:
+                    with (state / name / "manifest.tsv").open("w" if name == "agy" else "a") as stream:
+                        print(path, 1, 2, value * 64, sep="\t", file=stream)
+                if "HARNESS_JSONL_BACKUP_INITIAL" in env:
+                    binding = hashlib.sha256(f"laddie\0{name}\0{path}\0".encode()).hexdigest()
+                    with Path(env["HARNESS_JSONL_BACKUP_INITIAL"]).open("a") as stream:
+                        print(binding, value * 64, sep="\t", file=stream)
+                if not retry and name == "agy":
+                    return sp.CompletedProcess(args, 1, b"")
             summary = (f"2026-12-23T20:00:00Z backup: total=1 uploaded={int(not retry)} skipped={int(retry)} "
                        "failed=0 bytes=0 unmatched=0 excluded=0 symlinks=0\n")
             return sp.CompletedProcess(args, 0, summary.encode())
@@ -1093,7 +1104,7 @@ class Cases(unittest.TestCase):
             self.assertFalse(manual.exists())
             retry = True
             run.backup(profile, {}, "all")
-            self.assertEqual(json.loads(manual.read_bytes()), ["b" * 64])
+            self.assertEqual(json.loads(manual.read_bytes()), ["b" * 64, "c" * 64])
             self.assertEqual(stat.S_IMODE(journal.stat().st_mode), 0o400)
             manual.unlink()
             with self.assertRaisesRegex(SystemExit, "initial-uploads"):

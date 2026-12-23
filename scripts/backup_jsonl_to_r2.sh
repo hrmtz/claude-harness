@@ -56,13 +56,14 @@ mac_stream() {
 import hashlib, os, sys
 path, host, source, rel, proof = sys.argv[1:]
 digest = hashlib.sha256(f"{host}\0{source}\0{rel}\0".encode())
+binding = digest.hexdigest()
 with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         sys.stdout.buffer.write(block)
         digest.update(block)
 sys.stdout.buffer.flush()
 with open(proof, "w") as out:
-    out.write(digest.hexdigest())
+    print(binding, digest.hexdigest(), file=out)
 ' "$input" "$HARNESS_JSONL_BACKUP_HOST" "${DEST##*/}" "$rel" "$TMP/digest"
 }
 
@@ -155,7 +156,7 @@ with sqlite3.connect(uri, uri=True) as src, sqlite3.connect(sys.argv[2]) as dst:
     if ! mac_stream 2>/dev/null | age "${RARGS[@]}" -o "$enc" 2>/dev/null; then
       failed=$((failed+1)); continue
     fi
-    digest=$(<"$TMP/digest")
+    read -r binding digest <"$TMP/digest"
     row+=$'\t'"$digest"
   elif ! age "${RARGS[@]}" -o "$enc" "$input" 2>/dev/null; then
     failed=$((failed+1)); continue
@@ -163,7 +164,7 @@ with sqlite3.connect(uri, uri=True) as src, sqlite3.connect(sys.argv[2]) as dst:
   if [[ $input != "$f" ]]; then rm -f "$input"; fi
   if h_timeout 120 rclone copyto "$enc" "$DEST/$rel.age" 2>>"$LOG"; then
     if [[ $stage1_mac == 1 && -n ${HARNESS_JSONL_BACKUP_INITIAL:-} ]]; then
-      printf '%s\n' "$digest" >>"$HARNESS_JSONL_BACKUP_INITIAL"
+      printf '%s\t%s\n' "$binding" "$digest" >>"$HARNESS_JSONL_BACKUP_INITIAL"
     fi
     # Match the first field literally, including brackets and backslashes.
     REL="$rel" awk 'index($0, ENVIRON["REL"] "\t") != 1' "$MANIFEST" > "$MANIFEST.new"

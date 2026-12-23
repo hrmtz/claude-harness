@@ -173,8 +173,8 @@ def backup(profile, env, source):
         info = journal.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
                 and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1, "initial-uploads")
-        env = dict(env, HARNESS_JSONL_BACKUP_INITIAL=str(journal))
-        initial = set()
+        completed = SOURCES.keys() & journal.read_text().splitlines()
+        eligible = set()
     env.update(HARNESS_JSONL_BACKUP_HOST=host, HARNESS_JSONL_BACKUP_DEST=profile["base"],
                HARNESS_JSONL_BACKUP_LEGACY=str(int(host == "chichibu")),
                HARNESS_JSONL_BACKUP_MTIME_NS=str(int(host in MACS)),
@@ -187,20 +187,35 @@ def backup(profile, env, source):
         if host == "chichibu":
             # The installed wrapper may still point to the pre-#523 script.
             cmd = ["/usr/bin/flock", "-n", f"/tmp/agent-session-backup-{name}.lock", *cmd]
-        result = sp.run(cmd, env=env, stdout=sp.PIPE)
+        capture_source = capture and name not in completed
+        child_env = dict(env, HARNESS_JSONL_BACKUP_INITIAL=str(journal)) if capture_source else env
+        result = sp.run(cmd, env=child_env, stdout=sp.PIPE)
         summary = re.fullmatch(rb"[\dTZ:-]+ backup: total=(\d+) uploaded=(\d+) skipped=(\d+) failed=0 "
                                rb"bytes=\d+ unmatched=\d+ excluded=\d+ symlinks=\d+\n", result.stdout)
         require(result.returncode == 0 and summary, name + "-backup")
         total, uploaded, skipped = map(int, summary.groups())
         require(total == uploaded + skipped and total > 0, name + "-empty")
         print(name, summary[0].decode().strip(), flush=True)
+        if capture_source:
+            with journal.open("a") as stream:
+                print(name, file=stream)
         if capture:
             import scrub
-            initial.update(digest for _, _, _, digest in scrub.uploads(host, name) if digest)
+            eligible.update(hashlib.sha256(f"{host}\0{name}\0{path}\0".encode()).hexdigest()
+                            for path, _, _, digest in scrub.uploads(host, name) if digest)
     if first and host == "chichibu":
         manual.touch(exist_ok=False)
     if capture:
-        initial.intersection_update(journal.read_text().splitlines())
+        # A retry cannot extend a completed source or replace a path's first successful copy.
+        initial = set()
+        for row in journal.read_text().splitlines():
+            if row in SOURCES:
+                continue
+            require(re.fullmatch(r"[a-f0-9]{64}\t[a-f0-9]{64}", row), "initial-uploads")
+            binding, digest = row.split("\t")
+            if binding in eligible:
+                initial.add(digest)
+                eligible.remove(binding)
         # Publish the complete first set once, without replacing an earlier run.
         with tempfile.NamedTemporaryFile(dir=CONF, mode="w") as out:
             json.dump(sorted(initial), out)
