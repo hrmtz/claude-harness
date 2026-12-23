@@ -132,4 +132,44 @@ printf 'ACK\n' | cmp - "$home/page"
 [[ "$(<"$home/calls")" == $'done\nreport\nreport\nask\ninbox\ninbox\ninbox\ninbox\ninbox\nheartbeat' ]]
 [[ "$(pane_helper close worker "$uuid")" == 'ok verb=close' ]]
 [[ ! -e "$dir/s/$uuid" && ! -e "$dir/w/worker" && ! -e "$dir/b/$uuid.md" ]]
+# #511. Folder trust compares physical paths (/tmp is a link on macOS), then Kimi takes a paste.
+uuid=12345678-1234-1234-1234-123456789abd
+cli_open() {
+  printf 'FORMATION-PANE 1\nid=tui\nparent=lead\nhost=mac\ncli=%s\nback=fixture.invalid\ningest=/opt/formation\nclient=%s\ntmux=%s\ncwd=%s\nspawn=%s\ntoken=%064d\nblen=1\n\nx' \
+    "$1" "$client" "$mux" "$home/work" "$uuid" 7 | pane_helper open
+}
+mkdir -p "$home/work" "$home/.grok" "$home/.gemini/antigravity-cli"
+work="$(cd "$home/work" && pwd -P)"
+for family in grok agy; do
+  rc=0; cli_open "$family" >"$home/open" || rc=$?
+  [[ "$rc" == 2 && "$(<"$home/open")" == 'refused=2 verb=open reason=untrusted' && ! -e "$dir/w/tui" ]]
+done
+printf '[folders."%s"]\ntrusted = true\n' "$work" >"$home/.grok/trusted_folders.toml"
+printf '{"trustedWorkspaces":["%s"]}' "$work" >"$home/.gemini/antigravity-cli/settings.json"
+for family in grok agy; do
+  cli_open "$family" >/dev/null
+  pane_helper close tui "$uuid" >/dev/null
+done
+cli_open kimi >/dev/null
+cat >"$home/tui" <<'SH'
+stty raw -echo
+printf '\033[?2004h│ >'
+perl -e '
+  my $in = "";
+  until ($in =~ /\e\[200~.*\e\[201~\r/s) { sysread(STDIN, $in, 4096, length $in) or exit 1 }
+  my ($paste) = $in =~ /\e\[200~(.*)\e\[201~/s;
+  $paste =~ tr/\r/\n/;
+  print $paste;
+' >"$HOME/pasted"
+echo 'Session: session_fixture'
+sleep 90
+SH
+command='/bin/bash "$HOME/tui"'
+printf 'FORMATION-LAUNCH 1\nlen=%s\n\n%s' "${#command}" "$command" | pane_helper launch tui "$uuid" >"$home/launch"
+printf 'FORMATION-SEED 1\nlen=%s\n\n%s' "${#brief}" "$brief" | pane_helper seed tui "$uuid" >"$home/seed" ||
+  { cat "$home/seed" >&2; exit 1; }
+[[ "$(<"$home/seed")" == 'ok verb=seed' ]]
+printf '%s' "$brief" | cmp - "$home/pasted"
+[[ "$(pane_helper close tui "$uuid")" == 'ok verb=close' ]]
+echo 'PASS: Grok and agy folder trust, Kimi paste'
 echo 'PASS: manual done, open, launch, pane proof, report retry, ask, inbox cursor, replay, follow, heartbeat and close'

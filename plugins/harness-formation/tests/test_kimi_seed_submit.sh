@@ -40,4 +40,22 @@ tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed"
   exit 1
 }
 
-echo "test_kimi_seed_submit: 2 passed, 0 failed"
+# In a small pane the Session line is gone. A draft must not count as submitted.
+shown='❯ Formation bootstrap. test seed'
+tmux() {
+  case "$1" in
+    capture-pane) printf '%s\n' "$shown" ;;
+    load-buffer) cat >/dev/null ;;
+  esac
+}
+tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed" || {
+  echo "FAIL: submitted message without a Session line was not confirmed" >&2
+  exit 1
+}
+shown='│ > Formation bootstrap. test seed'
+if tmux_send_kimi_bootstrap %42 "Formation bootstrap. test seed"; then
+  echo "FAIL: unsent draft was confirmed" >&2
+  exit 1
+fi
+
+echo "test_kimi_seed_submit: 4 passed, 0 failed"

@@ -401,6 +401,10 @@ jobs:
         run: bash plugins/harness-formation/tests/test_remote_dispatch.sh
       - name: Test remote spawn (private tmux, fake SSH)
         run: bash plugins/harness-formation/tests/test_remote_spawn.sh
+      - name: Test remote Kimi, Grok and agy workers (private tmux, fake SSH)
+        run: |
+          bash plugins/harness-formation/tests/test_remote_cli.sh
+          bash plugins/harness-formation/tests/test_remote_kimi.sh
       - name: Test remote inbox and ask (private tmux, fake SSH)
         run: bash plugins/harness-formation/tests/test_remote_inbox.sh
       - name: Test worker approval alerts (private tmux)

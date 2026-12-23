@@ -7,7 +7,7 @@ sections cover `formation spawn --host`, `formation remote-register`,
 ### Spawn a worker on host 2
 
 From a named parent pane on host 1, run
-`formation spawn --host <label> [--cli claude|codex] [--account <label>] <briefing.md> <id>`.
+`formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] <briefing.md> <id>`.
 Host 1 owns the registry and mailbox. The parent needs a verified locked or
 legacy pane identity and the canonical mailbox, request and review stores.
 The id is required, starts with a letter or digit and contains at most 64 ASCII letters,
@@ -45,13 +45,18 @@ this file.
     "client": "/absolute/path/to/formation-remote.sh",
     "tmux": "/absolute/path/to/tmux",
     "ingest": "/absolute/path/to/formation",
-    "cwd": "/absolute/path/to/work"
+    "cwd": "/absolute/path/to/work",
+    "clis": ["claude", "codex", "kimi", "grok", "agy"]
   }
 }
 ```
 
+`clis` lists the CLIs this host may run. Without it only `claude` and `codex`
+are allowed. A CLI missing from the list is refused with exit 2 before any SSH.
+`remote-close` ignores the list.
+
 `ingest` is host 1's executable. The other paths are on host 2. Only `cwd`
-is optional. Labels match `[a-z0-9][a-z0-9-]{0,62}`. SSH destinations start
+and `clis` are optional. Labels match `[a-z0-9][a-z0-9-]{0,62}`. SSH destinations start
 with an ASCII letter or digit and can also contain `._@-` (253 characters
 maximum). Paths start with `/` and use ASCII letters, digits and `._/@+-`
 (1024 characters maximum).
@@ -67,12 +72,29 @@ as `--model '=sh'` reach the CLI literally.
 
 The helper copies the checked briefing (1–262144 bytes, no NUL) and opens
 a waiting pane in `formation-<id>`. Host 1 registers it before releasing the
-launcher. No prompt keystrokes are sent. Both CLIs default to permission
+launcher. Only Kimi receives prompt keystrokes. All CLIs default to permission
 bypass. Claude accepts `--sandbox` for normal approvals. Codex runs with
 `--no-daemon` and refuses `--sandbox`. Use `--model` for either and `--effort`
 for Codex. Remote workers have no memory limit. `--memory-mib`,
 `--compact-window`, `--split`, `--orchestrator`, `--exclusive-input` and
 `--task` are refused.
+
+Kimi, Grok and agy use the same flags as [local workers](cli.md). Their
+executables must be on host 2's login PATH. `--sandbox` gives Kimi `-y` and is
+refused for Grok and agy. Update the checkout on host 2 before adding these
+CLIs to `clis`. An older helper refuses them with `reason=frame`.
+
+- Grok and agy must already trust the exact physical path of `cwd`. Start the
+  CLI there once and accept its dialog. The helper reads
+  `~/.grok/trusted_folders.toml` or `~/.gemini/antigravity-cli/settings.json`
+  and otherwise refuses with `reason=untrusted` before creating a pane. Grok
+  skips its global hooks, including the Bash guard, in an untrusted folder.
+- Kimi takes no prompt argument. After launch, the helper waits up to 30 seconds
+  for the input box, pastes the bootstrap and confirms that a session started.
+  This needs `../lib/wake.sh` beside the helper's `bin/` directory.
+  `reason=not_ready` often means Kimi's own trust dialog is open: accept it once
+  in `cwd`. `reason=unsubmitted` means no session appeared, and
+  `reason=cli_exited` means Kimi ended first. Each closes the worker.
 
 For Claude, `--account` selects a [configured login](../../../../docs/claude_accounts.md)
 on host 2. Install Python 3 and keep `../lib/claude_accounts.py` beside the
@@ -199,7 +221,7 @@ failure. The client retries, and the next tick tries again.
 #### Spawn timeouts and cleanup
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
-seconds, default 20). Launch gets 15 additional seconds. Host 1 sets the
+seconds, default 20). Launch gets 15 additional seconds and the Kimi paste gets 60. Host 1 sets the
 helper's lock wait to the configured timeout minus three seconds, clamped
 to 1–20 seconds. Each tmux call in the helper has a five-second limit.
 A launcher still waiting for a command after 120 seconds removes its token

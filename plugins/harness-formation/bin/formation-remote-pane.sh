@@ -71,7 +71,7 @@ mux_call() {
   local output rc=0
   output="$(mktemp "$D/mux.XXXXXXXX")" || return 127
   perl -e '$SIG{ALRM} = "DEFAULT"; alarm 5; exec { $ARGV[0] } @ARGV or exit 127' \
-    "$mux" "$@" </dev/null >"$output" || rc=$?
+    "$mux" "$@" <"${mux_in:-/dev/null}" >"$output" || rc=$?
   if [[ "$rc" == 0 && -s "$output" ]]; then cat "$output" || rc=127; fi
   rm -f "$output" || return 127
   return "$rc"
@@ -140,7 +140,7 @@ read_open() {
   [[ "$count" == 12 ]] || refuse header
   paths
   [[ "$parent" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
-     "$host" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$cli" =~ ^(claude|codex)$ &&
+     "$host" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$cli" =~ ^(claude|codex|kimi|grok|agy)$ &&
      "$back" =~ ^[A-Za-z0-9][A-Za-z0-9._@-]{0,252}$ && "$tmux" == "$mux" &&
      "$token" =~ ^[0-9a-f]{64}$ && "$blen" =~ ^[1-9][0-9]{0,5}$ &&
      "$blen" -le 262144 && "${#body}" == "$blen" ]] || refuse frame
@@ -148,6 +148,35 @@ read_open() {
   valid_path "$client" || refuse path
   valid_path "$briefing" || refuse path
   [[ -z "$cwd" ]] || valid_path "$cwd" || refuse path
+}
+
+# In an untrusted folder Grok and agy wait at a dialog, and Grok skips its
+# global hooks, including the Bash guard. Anything but a recorded grant fails.
+# ponytail: exact folder only. Grok also accepts subfolders of a trusted repo.
+folder_trusted() {
+  local work home file
+  work="$(cd "${cwd:-$HOME}" && pwd -P)" && home="$(cd "$HOME" && pwd -P)" || return 1
+  case "$cli" in
+    grok)
+      # Grok counts the home directory as trusted.
+      [[ "$work" != "$home" ]] || return 0
+      file="${GROK_HOME:-$HOME/.grok}/trusted_folders.toml" ;;
+    agy) file="$HOME/.gemini/antigravity-cli/settings.json" ;;
+    *) return 0 ;;
+  esac
+  perl -e '
+    my ($cli, $dir, $file) = @ARGV;
+    open my $in, "<", $file or exit 1;
+    local $/;
+    my $text = <$in> // "";
+    if ($cli eq "grok") {
+      exit 0 if $text =~ /^\[folders\."\Q$dir\E"\][ \t]*\n(?:(?!\[).*\n)*?trusted[ \t]*=[ \t]*true[ \t]*$/m;
+      exit 1;
+    }
+    require JSON::PP;
+    my $all = JSON::PP->new->decode($text)->{trustedWorkspaces};
+    exit !(ref $all eq "ARRAY" && grep { $_ eq $dir } @$all);
+  ' "$cli" "$work" "$file"
 }
 
 open_pane() {
@@ -162,6 +191,7 @@ open_pane() {
     selection="$(python3 -I "${helper%/*}/../lib/claude_accounts.py" --resolve worker "$account")" || refuse account
     [[ "$selection" == "$account:" || "$selection" == "$account:/"* ]] || refuse account
   fi
+  folder_trusted || refuse untrusted
   mkdir -p "$D/w" "$D/s" "$D/b" || refuse io
   set -C
   exec 9>"$claim" || refuse io
@@ -271,6 +301,36 @@ wait_started() {
   fi
 }
 
+# Kimi has no prompt argument. Hold no lock: the TUI may take 30 s to draw.
+seed_pane() {
+  local LC_ALL=C header body len pane mux_in reason=not_ready
+  read_frame 'FORMATION-SEED 1' 65601
+  [[ "$header" =~ ^len=([1-9][0-9]{0,4})$ ]] || refuse len
+  len="${BASH_REMATCH[1]}"
+  [[ "$len" -le 65536 && "${#body}" == "$len" ]] || refuse frame
+  pane_alive || refuse owner
+  read -r _ pane <"$state/pane" || refuse io
+  [[ "$(mux_call show-options -p -q -v -t "$pane" @formation_spawn_id)" == "$spawn" ]] || refuse owner
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/wake.sh
+  source "${helper%/*}/../lib/wake.sh" || refuse io
+  # After the CLI exits a login shell owns the pane and would run the text.
+  # shellcheck disable=SC2317,SC2329 # Called by wake.sh.
+  tmux() {
+    [[ -e "$state/started" && ! -e "$state/exited" ]] || return 1
+    mux_in=/dev/null
+    [[ "$1" != load-buffer ]] || mux_in=/dev/stdin
+    mux_call "$@"
+  }
+  if tmux_wait_prompt "$pane"; then
+    reason=unsubmitted
+    if tmux_send_kimi_bootstrap "$pane" "$body"; then reason=''; fi
+  fi
+  [[ ! -e "$state/exited" ]] || reason=cli_exited
+  [[ -z "$reason" ]] || refuse "$reason"
+  echo 'ok verb=seed'
+}
+
 shift || exit 2
 lock_wait=20
 if [[ "${1:-}" =~ ^[0-9]+$ ]]; then lock_wait="$1"; shift; fi
@@ -284,7 +344,7 @@ if [[ "$verb" != run ]]; then
 fi
 case "$verb" in
   open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
-  run|run-check|launch|close)
+  run|run-check|launch|seed|close)
     [[ $# == 3 ]] || refuse arguments
     id="$2" spawn="$3"
     paths ;;
@@ -300,6 +360,7 @@ if [[ "$inside" == 0 ]]; then
     run) run_pane ;;
     run-check) refuse arguments ;;
     launch) locked "$@" || exit $?; wait_started ;;
+    seed) seed_pane ;;
     *) locked "$@" ;;
   esac
 else
