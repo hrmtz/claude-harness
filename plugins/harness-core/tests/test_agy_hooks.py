@@ -1,5 +1,6 @@
 """Synthetic Antigravity CLI 1.6 hook / transcript contracts. No model calls."""
 import json
+from collections import Counter
 import os
 from pathlib import Path
 import subprocess
@@ -87,6 +88,39 @@ class AntigravityHooks(unittest.TestCase):
                             expected = 2 if command.endswith("hooks/powershell_guard.sh") else 0
                             self.assertEqual(result.returncode, expected, result.stderr)
                             self.assertEqual(result.stdout, "")
+
+    def test_native_manifest_keeps_every_converted_hook(self):
+        # .antigravity-plugin/plugin.json makes `agy plugin install` load the root
+        # hooks.json as is, instead of converting hooks/hooks.json (#495). The root
+        # file must register what the converter would, except that the Bash guard
+        # goes through the agy-only entry. The converter skips events agy lacks and
+        # matchers that name no agy tool (PowerShell, mcp__*).
+        guard = 'exec bash "./hooks/bash_command_guard.sh"'
+        entry = "exec bash ./hooks/agy_bash_guard_entry.sh"
+        converted = Counter()
+        for event in ("SessionStart", "PreToolUse", "PostToolUse", "Stop"):
+            for block in json.loads((HOOKS / "hooks.json").read_text())["hooks"].get(event, []):
+                if block.get("matcher", "") == "PowerShell" or block.get("matcher", "").startswith("mcp__"):
+                    continue
+                for hook in block["hooks"]:
+                    converted[event, hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", ".")] += 1
+        native = Counter()
+        manifest = json.loads((CORE / "hooks.json").read_text())
+        self.assertEqual(list(manifest), ["harness-core"])
+        for event, blocks in manifest["harness-core"].items():
+            for block in blocks:
+                for hook in block.get("hooks", [block]):  # agy writes matcher-less hooks flat
+                    native[event, hook["command"]] += 1
+        self.assertEqual(native[("PreToolUse", entry)], 1)
+        old = [key for key in converted if guard in key[1]]
+        self.assertEqual(len(old), 1)
+        converted[("PreToolUse", entry)] = converted.pop(old[0])
+        self.assertEqual(native, converted)
+        plugin = json.loads((CORE / ".antigravity-plugin/plugin.json").read_text())
+        self.assertEqual(plugin["name"], "harness-core")
+        # Only agy reaches the entry: no other CLI's registration names it.
+        for other in (HOOKS / "hooks.json", CORE.parent / "cross_cli_hooks.json"):
+            self.assertNotIn("agy_bash_guard_entry", other.read_text())
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"

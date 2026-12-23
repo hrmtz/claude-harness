@@ -10,9 +10,28 @@ agy plugin list
 ```
 
 Check that both plugins are enabled. Repeat both installs after updating the
-checkout and start a new conversation. The Claude plugin converter copies
-the hooks into agy's plugin directories. The hooks use those copies even
-when a separate `harness-hook` dispatcher is installed for another CLI.
+checkout and start a new conversation. agy copies each plugin into
+`~/.gemini/config/plugins/<plugin>/`. harness-rails is a Claude Code plugin,
+so agy converts its `hooks/hooks.json`. Apart from the harness-core Bash
+guard, the hooks use those copies only when agy sets
+`ANTIGRAVITY_CONVERSATION_ID`. Without it they go through a separate
+`harness-hook` dispatcher when one is installed (#680).
+
+harness-core has its own agy manifest, `.antigravity-plugin/plugin.json`, so
+agy installs it as a native plugin and reads the root `hooks.json`, not
+`hooks/hooks.json` (#495). That file lists what the converter would import,
+except that the Bash guard goes through `hooks/agy_bash_guard_entry.sh`.
+agy reads any nonzero exit from a hook as allow. The entry turns every guard
+failure (timeout, crash, invalid input, missing jq or `lib.sh`) into a deny
+with exit 0. Claude, Codex, Kimi and Grok do not read the root `hooks.json`.
+`plugins/harness-core/tests/test_agy_hooks.py` checks that the root file
+matches `hooks/hooks.json`. When you change `hooks/hooks.json`, update both.
+
+An agy copy installed before #495 still holds the converted registration.
+Run `agy plugin install "$PWD/plugins/harness-core"` again: the install
+replaces the plugin directory and its `hooks.json`, so the old registration
+does not keep running next to the new one. The drift check below reports a
+copy whose `hooks.json` differs from the checkout.
 
 The nightly [drift observer](hook_wiring_drift.md) reports installed copies that
 differ from the checkout. It never reinstalls them. Run the check directly:
@@ -64,6 +83,7 @@ confirm a temporal anchor in the session's system messages.
 ## Coverage
 
 The converter imports `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop`.
+The harness-core root `hooks.json` follows the same rules.
 It skips `UserPromptSubmit`, `SubagentStop`, `PreCompact`, `PostToolUseFailure`
 and unmatched tool patterns. The prompt-based delivery hook is therefore
 unavailable. The [agy hook contract](https://antigravity.google/docs/hooks/)

@@ -48,6 +48,13 @@ def main(argv: list[str] | None = None) -> int:
             if not source:
                 raise ValueError(f"no hooks for {plugin} under {args.plugins}")
             installed = hook_tree(copy / "hooks")
+            # A native manifest (.antigravity-plugin) is installed as is, so it can be
+            # compared; this also reports a copy still converted from hooks/hooks.json.
+            native = args.plugins / plugin / "hooks.json"
+            if native.is_file():
+                source["/hooks.json"] = native.read_bytes()
+                if (copy / "hooks.json").is_file():
+                    installed["/hooks.json"] = (copy / "hooks.json").read_bytes()
             changes = [
                 (name, "missing" if name not in installed
                  else "removed from checkout" if name not in source else "differs")
