@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Per-tool quarantine for sessions latched by fabricated-user-turn detection.
 
-The hook is deliberately fail-open.  State and input failures are logged
-best-effort and produce no hook decision.
+State and payload failures are fail-open. During quarantine, ambiguous
+shell syntax requires operator acknowledgement.
 """
 from __future__ import annotations
 
@@ -30,10 +30,12 @@ ASK_REASON = (
     "before any tool use"
 )
 ALL_TOOL_QUARANTINE_REASONS = frozenset({"fabricated_user_turn"})
+SHELL_PUNCTUATION = "();<>|&"
 CONTROL_TOKENS = {";", ";;", ";&", ";;&", "&&", "||", "|", "|&", "&", "(", ")"}
+RESERVED_PREFIXES = {"!", "{", "if", "then", "elif", "else", "while", "until", "do", "coproc"}
 WRAPPERS = {
     "command", "env", "exec", "flock", "nice", "nohup", "setsid", "stdbuf",
-    "sudo", "timeout", "xargs",
+    "sudo", "time", "timeout", "xargs",
 }
 SHELLS = {"bash", "dash", "ksh", "sh", "zsh"}
 GH_MUTATIONS = {
@@ -57,7 +59,7 @@ GH_MUTATIONS = {
 
 
 class GuardError(Exception):
-    """Expected fail-open state or input error."""
+    """Expected state, payload or shell parsing error."""
 
 
 def _state_dir() -> Path:
@@ -260,7 +262,7 @@ def arm_session(session_id: object, fingerprint: str, armed_by: str) -> bool:
 
 def _tokenize(command: str) -> list[str]:
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&")
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=SHELL_PUNCTUATION)
         lexer.whitespace_split = True
         lexer.commenters = ""
         return list(lexer)
@@ -269,6 +271,20 @@ def _tokenize(command: str) -> list[str]:
 
 
 def _segments(tokens: list[str]) -> Iterator[list[str]]:
+    # Keep the original reading for quoted arguments such as git -C '()' push.
+    yield from _split_segments(tokens)
+    # shlex coalesces adjacent operators, e.g. '()', '&&(' and '));'.
+    expanded = []
+    for token in tokens:
+        if len(token) > 1 and not token.strip(SHELL_PUNCTUATION):
+            expanded.extend(re.findall(r"[()]|[^()]+", token))
+        else:
+            expanded.append(token)
+    if expanded != tokens:
+        yield from _split_segments(expanded)
+
+
+def _split_segments(tokens: list[str]) -> Iterator[list[str]]:
     current: list[str] = []
     skip_redirect_target = False
     for token in tokens:
@@ -298,7 +314,20 @@ def _unwrap(tokens: list[str]) -> list[str]:
             index += 1
         if index >= len(tokens):
             return []
-        base = os.path.basename(tokens[index])
+        word = tokens[index]
+        if word == "function" or (
+            word == "coproc" and index + 2 < len(tokens)
+            and tokens[index + 2] in {"{", "if", "while", "until"}
+        ):
+            index += 2  # function name or named coprocess
+            continue
+        if word in RESERVED_PREFIXES:
+            index += 1
+            continue
+        # A brace glued to a prefix or command (do{, {git) is ambiguous.
+        if word.startswith("{") or word.partition("{")[0] in RESERVED_PREFIXES:
+            raise GuardError("ambiguous compound prefix")
+        base = os.path.basename(word)
         if base not in WRAPPERS:
             return tokens[index:]
         index += 1
@@ -458,7 +487,7 @@ def command_is_target(command: str, depth: int = 0) -> bool:
             for segment in _segments(_tokenize(command))
         )
     except GuardError:
-        return False
+        return True
 
 
 def _unquoted_lines(command: str) -> Iterator[str]:
