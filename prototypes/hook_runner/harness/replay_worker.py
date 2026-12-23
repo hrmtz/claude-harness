@@ -72,7 +72,7 @@ def execute(argv, data, env, cwd):
         require(not os.path.lexists(ROOT), "cleanup")
 
 
-def run_pair(seq, call, rules, pins, control=False):
+def run_pair(seq, call, rules, pins, control=None):
     data, env, cwd = request(call)
     identity, binding = expectation(seq, call, data, env, cwd)
     modes = {"old": ["/bin/bash", GUARD], "new": [BINARY, "bash-guard"]}
@@ -84,7 +84,13 @@ def run_pair(seq, call, rules, pins, control=False):
     ids, files = check_explain(explanation, new, decision(call[0], new), rules)
     if control:
         require(old == new, "control-baseline")
-        new = new[0], new[1] + b" ", new[2]
+        if control == "stdout":
+            new = new[0], new[1] + b" ", new[2]
+        elif control == "stderr":
+            new = new[0], new[1], new[2] + b" "
+        else:
+            require(control == "exit", "unknown-control")
+            new = 2 - new[0], new[1], new[2]
     return compare(identity, binding, old, new, ids, files, pins, "\0" in call[4])
 
 
@@ -109,13 +115,10 @@ def compare(identity, binding, old, new, ids, files, pins, nul):
     return record, files, sha(encode([binding, record, files]))
 
 
-def validate(expected, response, rules):
-    identity, binding = expected
-    row, files, seal = response
+def validate_record(row, rules):
     require(set(row) == {"cli", "tool_use_id", "input_sha256", "old", "new", "rule_ids", "match"} and
-            (row["cli"], row["tool_use_id"], row["input_sha256"]) == identity and
+            row["cli"] in CLIS and TOOL_ID.fullmatch(row["tool_use_id"]) and HEX.fullmatch(row["input_sha256"]) and
             row["match"] in MATCHES, "unmatched-record")
-    require(set(files) == set(PROBES) and all(type(x) is bool for x in files.values()), "file-checks")
     for side in ("old", "new"):
         a = row[side]
         require(set(a) == {"exit", "stdout_sha256", "stderr_sha256", "decision"} and
@@ -123,9 +126,17 @@ def validate(expected, response, rules):
                 HEX.fullmatch(a["stdout_sha256"]) and HEX.fullmatch(a["stderr_sha256"]) and
                 a["decision"] in DECISIONS and a["decision"] != "killed", "bad-answer")
     check_ids(row["rule_ids"], rules)
-    require(seal == sha(encode([binding, row, files])), "unbound-answer")
     timeout = any(row[s]["decision"] == "timeout" for s in ("old", "new"))
     require((row["match"] == "equal") == (row["old"] == row["new"] and not timeout), "match")
+
+
+def validate(expected, response, rules):
+    identity, binding = expected
+    row, files, seal = response
+    validate_record(row, rules)
+    require((row["cli"], row["tool_use_id"], row["input_sha256"]) == identity, "unmatched-record")
+    require(set(files) == set(PROBES) and all(type(x) is bool for x in files.values()), "file-checks")
+    require(seal == sha(encode([binding, row, files])), "unbound-answer")
     return row, files
 
 
@@ -141,10 +152,16 @@ def controls(call, rules, pins):
     st = {k: {"found": int(k == call[0]), "replayed": int(k == call[0]),
               "excluded": dict.fromkeys(EXCLUSIONS, 0)} for k in CLIS}
     expected = expectation(0, call, *request(call))
-    altered = run_pair(0, call, rules, pins, control=True)
-    row, _ = validate(expected, altered, rules)
     plan = [expected[0]]
-    require(check_run(st, plan, [row]) == plan, "missed-mismatch")
+    detected = {}
+    for field in ("stdout", "stderr", "exit"):
+        altered = run_pair(0, call, rules, pins, control=field)
+        row, _ = validate(expected, altered, rules)
+        diff = {key for key in ("exit", "stdout_sha256", "stderr_sha256")
+                if row["old"][key] != row["new"][key]}
+        require(diff == {field if field == "exit" else field + "_sha256"} and
+                check_run(st, plan, [row]) == plan, "missed-mismatch")
+        detected[field] = list(expected[0])
     for bad, code in (([], "denominator"), ([row, row], "duplicate-record")):
         try:
             check_run(st, plan, bad)
@@ -152,7 +169,7 @@ def controls(call, rules, pins):
             require(str(exc) == code, "wrong-failure")
         else:
             raise Invalid("missed-control")
-    return {"planted": list(expected[0]), "dropped": "rejected", "duplicated": "rejected"}
+    return {"planted": detected, "dropped": "rejected", "duplicated": "rejected"}
 
 
 def receive():

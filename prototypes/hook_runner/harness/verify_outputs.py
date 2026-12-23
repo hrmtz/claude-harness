@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Verify a Stage 7b report without opening any transcripts or running a guard."""
+from collections import Counter
+import argparse
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence import CLIS, DECISIONS, HEX, ID, Invalid, counters, encode, parse, require, sha
+from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
+from replay_report import report
+from replay_worker import PROBES, validate_record
+from sandbox import image_tag
+from session_logs import SOURCES, denominator
+
+NAMES = ("coverage.md", "records.jsonl", "summary.json")
+
+
+def checksums(files):
+    return "".join(f"{sha(files[name])}  {name}\n" for name in NAMES).encode()
+
+
+def read_file(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, "unsafe-artifact")
+        return f.read()
+
+
+def check_corpus(g, pins):
+    base = g["baseline"]
+    require(base["fixture_blob"] == FIXTURE_BLOB and base["fixture_sha256"] == FIXTURE_SHA256
+            and base["dockerfile_sha256"] == image_tag()[1] and base["arch"] in ("amd64", "arm64")
+            and all(re.fullmatch("[a-f0-9]{40}", base[k]) for k in ("head", "dev"))
+            and HEX.fullmatch(base["binary_sha256"]) and re.fullmatch("sha256:[a-f0-9]{64}", base["image"]),
+            "baseline")
+    require(g["pins"] == Counter(p["reason"] for p in pins) and len(pins) == 335 and
+            g["totals"] == {"standins": 303, "comparisons": 3619, "byte_equal": 3284,
+                            "block_to_allow": 240} and g["comparison_excluded"] == 0, "corpus-counts")
+    for side in ("per_cli", "old_per_cli"):
+        table = g[side]
+        require(set(table) == {*CLIS, "raw"} and
+                sum(c["calls"] for c in table.values()) == 3619 and
+                sum(c["mismatches"] for c in table.values()) == len(pins), "corpus-table")
+        for c in table.values():
+            require(set(c) == set(counters()) and all(type(n) is int and n >= 0 for n in c.values()) and
+                    c["calls"] == sum(c[d] for d in DECISIONS) and
+                    c["unexplained"] == 0 and c["calls"] >= c["mismatches"], "corpus-row")
+    ids = set()
+    for reason, group in g["ere_by_reason"].items():
+        require(reason in ("over-size-limit", "no-command", "jq-not-one-object-1", "jq-parse-error-4",
+                           "jq-parse-error-5", "jq-command-type-5") and
+                len(group["ids"]) == len(set(group["ids"])) == group["count"] > 0 and
+                ids.isdisjoint(group["ids"]), "ere-reasons")
+        ids.update(group["ids"])
+    require(g["ere_candidates"] == 3316 == g["ere_included"] + len(ids) and
+            len(ids) == g["ere_excluded"] and g["ere_lines"] > 0 and
+            g["parsers"]["shell"] == g["parsers"]["ere"] and g["parsers"]["harness-check"] == "Go",
+            "ere-totals")
+
+
+def reconcile(m, raw):
+    require(set(m) == {"replay", "corpus", "started_utc", "records_sha256", "paths", "pass",
+                       "fixture_volume_deleted", "frozen_worktree_removed"} and
+            m["records_sha256"] == sha(raw) and encode(m["paths"]) == encode(SOURCES) and
+            m["fixture_volume_deleted"] is True and m["frozen_worktree_removed"] is True, "manifest")
+    r, g = m["replay"], m["corpus"]
+    pins = list(parse(Path(__file__).with_name("allowed_differences.json").read_bytes()).values())
+    check_corpus(g, pins)
+    allowed = {(p["old"][2], p["new"][2], p["reason"]) for p in pins
+               if p["reason"] in ("cd-error-text", "bash-nul-warning")}
+    require(r["tmp_deleted"] is True and HEX.fullmatch(r["bindings_sha256"]) and
+            set(r["files"]) == set(CLIS), "replay-state")
+    st = r["denominators"]
+    codex, claude = st["codex"], st["claude"]
+    recovered = set(codex["blocked_replay_ids"])
+    require(len(recovered) == len(codex["blocked_replay_ids"]) <= codex["blocked_recovered"] and
+            codex["blocked_outputs"] == codex["blocked_recovered"] + codex["excluded"]["blocked-unresolved"]
+            and codex["blocked_outputs"] <= codex["blocked_marker"], "blocked-counts")
+    require(0 <= claude["api_request_cd"] <= claude["api_request_different"] <=
+            claude["api_request_copies"] <= claude["excluded"]["duplicate"], "claude-copies")
+    require(len(g["rules"]) == 69 and all(ID.fullmatch(k) and type(n) is int and 0 <= n <= 3619
+            for k, n in g["rules"].items()), "rules")
+    hits = Counter(dict.fromkeys(g["rules"], 0))
+    tables = {side: {c: counters() for c in CLIS} for side in ("old", "new")}
+    classes = {c: Counter() for c in CLIS}
+    blocked, identities, bad = counters(), [], []
+    require(raw and raw.endswith(b"\n"), "empty-or-truncated")
+    for line in raw.splitlines():
+        row = parse(line)
+        require(encode(row) == line, "record-format")
+        validate_record(row, hits)
+        cli, uid, match = row["cli"], row["tool_use_id"], row["match"]
+        before, after = row["old"], row["new"]
+        identity = [cli, uid, row["input_sha256"]]
+        identities.append(identity)
+        if match == "unexplained":
+            bad.append(identity)
+        elif match != "equal":
+            require((before["stderr_sha256"], after["stderr_sha256"], match) in allowed
+                    and all(before[k] == after[k] for k in ("exit", "stdout_sha256", "decision"))
+                    and (match != "cd-error-text" or (cli == "agy" and "refuse.cwd" in row["rule_ids"])),
+                    "unrecognized-pin")
+        classes[cli][match] += 1
+        hits.update({name.partition(":")[0] for name in row["rule_ids"]})
+        for side in ("old", "new"):
+            verdict = row[side]["decision"]
+            if row[side]["exit"] == 2:
+                require(verdict in ("timeout", "allow" if cli == "agy" else "refuse"), "exit-decision")
+            fields = ["calls", verdict]
+            if match != "equal":
+                fields.append("mismatches")
+            if match == "unexplained":
+                fields.append("unexplained")
+            tables[side][cli].update(fields)
+            if side == "new" and cli == "codex" and uid in recovered:
+                blocked.update(fields)
+    denominator(st, ((c, uid) for c, uid, _ in identities))
+    for cli in CLIS:
+        n, probes = st[cli]["replayed"], r["files"][cli]
+        require(0 <= st[cli]["hook_command_equal"] <= st[cli]["hook_pairs"] <= n and
+                set(probes) == {"fs-dependent", *PROBES} and
+                all(type(v) is int and 0 <= v <= probes["fs-dependent"] <= n for v in probes.values()) and
+                probes["fs-dependent"] <= sum(probes[k] for k in PROBES), "probe-counts")
+    require(blocked["calls"] == len(recovered) and r["unexplained"] == bad and m["pass"] is (not bad),
+            "result")
+    for key, expected in (("per_cli", tables["new"]), ("old_per_cli", tables["old"]),
+                          ("classes", classes), ("rules", hits), ("codex_blocked", blocked)):
+        require(encode(r[key]) == encode(expected), "count-drift")
+    require(r["controls"] == {"planted": dict.fromkeys(("stdout", "stderr", "exit"), identities[0]),
+                              "dropped": "rejected", "duplicated": "rejected"}, "controls")
+
+
+def verify(out, expected=None):
+    require(not out.is_symlink() and {p.name for p in out.iterdir()} == {*NAMES, "SHA256SUMS"},
+            "file-set")
+    sums = read_file(out / "SHA256SUMS")
+    require(expected is None or sha(sums) == expected, "untrusted-checksums")
+    files = {name: read_file(out / name) for name in NAMES}
+    require(sums == checksums(files), "checksum")
+    summary = parse(files["summary.json"])
+    require(files["summary.json"] == encode(summary) + b"\n", "summary-format")
+    reconcile(summary, files["records.jsonl"])
+    require(files["coverage.md"] == report(summary["replay"], summary["corpus"]).encode(), "coverage")
+    return sha(sums)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--sha256", help="trusted SHA-256 of SHA256SUMS from the replay or sender")
+    args = parser.parse_args()
+    try:
+        digest = verify(args.out, args.sha256)
+        print("verified" if args.sha256 else "internally consistent, no external digest", digest)
+    except Exception as exc:
+        print("invalid report", str(exc) if isinstance(exc, Invalid) else type(exc).__name__, file=sys.stderr)
+        sys.exit(1)

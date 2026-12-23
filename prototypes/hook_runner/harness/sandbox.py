@@ -12,7 +12,11 @@ from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 PROTO = Path(__file__).resolve().parents[1]
 REPO = PROTO.parents[1]
-IMAGE = "hook-runner-7a:latest"
+
+
+def image_tag():
+    digest = sha((PROTO / "harness" / "Dockerfile").read_bytes())
+    return "hook-runner-7b:" + digest, digest
 
 
 def git(*args):
@@ -34,14 +38,18 @@ class Sandbox:
         require(socket.is_socket(), "local-docker")
         self.docker = ["docker", "--host", "unix://" + str(socket)]
         self.priority = [] if mac else ["nice", "-n", "19", "ionice", "-c3"]
-        image, arch = self.call("image", "inspect", "--format", "{{.Id}} {{.Architecture}}", IMAGE).decode().split()
+        tag, digest = image_tag()
+        fmt = '{{.Id}} {{.Architecture}} {{index .Config.Labels "stage7.dockerfile"}}'
+        image, arch, label = self.call("image", "inspect", "--format", fmt, tag).decode().strip().split(" ", 2)
+        require(label == digest, "stale-image")
         require(arch in ("arm64", "amd64") and re.fullmatch(r"sha256:[0-9a-f]{64}", image), "image")
         self.binary = build / ("harness-check-" + arch)
         self.check_build()
         self.image = image
         self.baseline = {"head": git("rev-parse", "HEAD"), "dev": dev,
                          "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
-                         "binary_sha256": sha(self.binary.read_bytes()), "image": image, "arch": arch}
+                         "binary_sha256": sha(self.binary.read_bytes()), "image": image, "arch": arch,
+                         "dockerfile_sha256": digest}
         self.base = ["run", "--rm", "--pull", "never", "--init", "--network", "none",
                      "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                      "--pids-limit", "1024", "--ulimit", "core=0", "--log-driver", "none"]
@@ -49,7 +57,7 @@ class Sandbox:
                        bind(PROTO / "harness", "/runner/harness") +
                        bind(PROTO / "guard/catalog.json", "/runner/guard/catalog.json"))
         if not mac:
-            self.mounts += ["--user", f"{os.getuid()}:{os.getgid()}"]
+            self.base += ["--user", f"{os.getuid()}:{os.getgid()}"]
         self.owner = "" if mac else f",uid={os.getuid()},gid={os.getgid()}"
 
     def check_build(self):
@@ -69,6 +77,25 @@ class Sandbox:
 
     def tmpfs(self, path, size, mode="noexec"):
         return ["--tmpfs", f"{path}:{mode},nosuid,nodev,mode=0700,size={size}m{self.owner}"]
+
+    def static_commands(self, batches):
+        # The parser sees only code-mode input strings on stdin. No logs are mounted.
+        probe = [
+            ['store("f", "async (cmd,o={})=>tools.exec_command({cmd,...o})")', False],
+            ['await eval(load("f"))("a\\nb",{workdir:"/dir"})', True],
+            [r'await tools.exec_command({cmd:String.raw`a\nb`})', True],
+            ['await tools.exec_command({cmd:dynamic()})', True],
+            ['await tools.exec_command({cmd:"a"});await tools.exec_command({cmd:"b"})', True],
+            ['if (flag) store("f", "other")', False],
+            ['await eval(load("f"))("c")', True],
+        ]
+        cmd = (self.base + bind(PROTO / "harness/codex_static.js", "/parser.js") +
+               ["-i", self.image, *self.priority, "node", "--disallow-code-generation-from-strings",
+                "--no-addons", "--max-old-space-size=256", "/parser.js"])
+        results = parse(self.call(*cmd, data=encode([probe, *batches])))
+        require(results and results[0] == [["a\nb", "/dir"], [r"a\nb", ""], None, None, None],
+                "static-controls")
+        return results[1:]
 
     def worker(self):
         core = "plugins/harness-core"

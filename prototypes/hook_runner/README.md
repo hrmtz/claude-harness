@@ -7,8 +7,9 @@ No installer, hook registration or live configuration uses it.
 
 ## Run on yoichi
 
-Run from a clean PR checkout. The local Colima image is `hook-runner-7a`
-from `harness/Dockerfile`. The build directory must be visible to Colima.
+Run from a clean PR worktree separate from the live checkout. The Colima
+image tag and label use the SHA-256 of `harness/Dockerfile`. The build
+directory must be visible to Colima.
 Use a new output directory outside the checkout. The synthetic fixture has
 Git blob ID `739a2881b03a06d96c5602d04ade5ecf9111962c` in hippocampus-mcp
 at `d145635`. The generator checks both the blob and SHA-256 before AST
@@ -22,6 +23,7 @@ dev=537b0f375443b0a1fae85191dfd12b2d47ce0acc
 build=$(mktemp -d "$PWD/.stage7-build.XXXXXXXX")/build
 out=$(mktemp -d)/report
 python3 -IB "$p/harness/test_replay.py"
+bash "$p/harness/build_image.sh"
 bash "$p/build.sh" "$build"
 python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
   --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out"
@@ -29,22 +31,34 @@ python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
 
 The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
 `build.sh` uses a private Go cache and vendors the existing YAML module in the
-build directory. Only build preparation needs module access. Both Linux
+build directory. Only build preparation needs network access. Both Linux
 architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
 `go build -trimpath -buildvcs=false -ldflags='-s -w'`.
 
 ## Reconstruction and limits
 
 - Claude uses assistant Bash blocks including sidechains and repeated copies.
-  Prefer a reconstructable original to a repeat for the same CLI and tool ID.
-  Count every other copy, including copies with different command text.
+  Keep the reconstructable assistant form when an api-request-blob repeats
+  its tool ID. Count copies differing only by a directory change separately.
 - Codex uses completed `CommandExecution` items and native shell tool calls.
-  Shell argv supplies the argument to `-c` or `-lc`. A recorded JavaScript
-  wrapper is opaque and counted separately. Only its logged shell executions
-  count. Local file URIs are percent-decoded. Relative overrides resolve
+  Shell argv supplies the argument to `-c` or `-lc`. Local file URIs are
+  percent-decoded. Relative overrides resolve
   against the session cwd and never change it for later calls. The reader
   never evaluates source. Ephemeral or otherwise unlogged calls are outside
   the denominator.
+- A live block can precede CommandExecution. Count each code-mode wrapper
+  in `opaque_exec`, and each explicit hook block notice in a separate output
+  chunk as one additional attempted call. Link the output by rollout and
+  call ID. Search hits in quoted text and source dumps contribute only to
+  the separate marker counts. The counts overlap. Wrappers can contain
+  multiple operations, so the observed attempts give a lower bound.
+- For linked denials, an isolated Acorn parser accepts a single literal
+  exec_command call or a straight-line call through a statically stored
+  helper. It accepts literal templates and string concatenation with known
+  substitutions, and checks option spreads. The parser never evaluates the
+  JavaScript in a log. Dynamic data, ambiguous executions, missing source
+  and unresolved helper state count as `blocked-unresolved`. The replay
+  cannot establish Codex deny-side equivalence. Use 7a for deny coverage.
 - Kimi uses wire tool events and message copies. Grok uses assistant tool
   calls and its percent-encoded workspace directory. agy uses JSONL planner
   calls. Binary conversation stores and CLI diagnostic messages cannot
@@ -78,22 +92,28 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   file probe. The breakdown reports body-file candidates, SOPS target
   probes, agy cwd checks and symlink probes. The last includes metadata
   lookups even on plain command names. These overlap and do not imply an
-  original file existed or that a decision changed.
+  original file existed or that a decision changed. File-present branches
+  rely on the 7a synthetic tests.
 
 ## Evidence
 
 The host opens only local transcripts in the roots above. Inputs stay in
 memory and flow over stdin to a local, network-disabled, read-only container.
-Only the frozen hook sources, runner and binary are mounted for replay.
+Only the static parser is mounted while reading code-mode calls. Only the
+frozen hook sources, runner and binary are mounted for replay.
 Neither a transcript directory nor the host home is mounted. Both guards
 run on fresh 0700 tmpfs paths in alternating order. The same binary's
 `explain` mode supplies rule IDs and file probes. Its result must reproduce
 the observed exit, stdout and stderr. The worker checks cleanup after
 each invocation. The host checks container exit and removal of the
-temporary detached worktree and fixture volume.
+temporary detached worktree and fixture volume. The frozen checkout uses
+a private local bare clone sharing objects read-only, so its worktree
+registration stays inside scratch. Linux requires a detached PR worktree
+and keeps all scratch outside it. Colima needs a shared scratch path.
 
-Before counting results, the first actual call must match. Appending one
-byte to the new stdout must produce exactly its identity. Dropping and
+Before counting results, the first actual call must match. Changing one
+stdout byte, one stderr byte or the exit code independently must produce
+exactly its identity each time. Dropping and
 duplicating the record must each invalidate the denominator. Each returned
 record is verified against a separate plan and a SHA-256 binding of its
 sequence, identity, exact input, environment, cwd, fault state and outputs.
@@ -127,3 +147,14 @@ baseline. `coverage.md` compares harness-check decisions and rule hits for
 the two populations. The `raw` corpus row includes cases without a known
 CLI. Exit 0 requires zero unexplained differences and a passing corpus.
 Exit 1 retains evidence of differences. Exit 2 invalidates the measurement.
+
+The runner verifies its own files and prints the SHA-256 of `SHA256SUMS`.
+Keep that digest separately. Verify a received report without access to logs
+with `python3 -IB "$p/harness/verify_outputs.py" "$out" --sha256 "$digest"`.
+The verifier checks the file set, hashes, unique IDs, record schemas,
+match classes, both decision tables, recovered Codex counts, rule hits,
+denominator equations and regenerated coverage. The independent digest
+also binds facts absent from per-call records, including discovery and
+file-probe counts and the 7a baseline. Omitting it checks internal
+consistency only. A fully replaced report needs that external digest to
+detect the replacement.

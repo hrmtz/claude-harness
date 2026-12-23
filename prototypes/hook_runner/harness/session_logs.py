@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import shlex
 import stat
 from urllib.parse import unquote, urlsplit
 
+from codex_blocks import CodeMode
 from evidence import CLIS, Invalid, parse, require, sha
 
 # Each root is walked recursively, including Claude and Kimi subagents.
@@ -25,7 +27,7 @@ SKIP = re.compile(r"^(?:\.env|\.aws$|\.netrc|credentials?(?:[._-]|$)|rclone\.con
 IDENT = re.compile(r"[a-zA-Z0-9_-]{1,160}")
 TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_call_)[a-zA-Z0-9_-]{1,148}"
                      r"|[a-fA-F0-9-]{16,64})")
-EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate")
+EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
 DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 
 
@@ -178,7 +180,20 @@ def absolute(cwd, parent=""):
     return "/" + posixpath.normpath(cwd).lstrip("/")
 
 
-def extract(home):
+def cd_copy(blob, command):
+    if not command or not blob.endswith(command):
+        return False
+    prefix = blob[:-len(command)]
+    if not (prefix.startswith("cd ") and prefix.endswith(" && ")):
+        return False
+    try:
+        words = shlex.split(prefix)
+    except ValueError:
+        return False
+    return len(words) == 3 and words[0] == "cd" and words[-1] == "&&"
+
+
+def extract(home, recover=None):
     selected = {}
     stats = {}
     for cli, sources in SOURCES.items():
@@ -187,8 +202,12 @@ def extract(home):
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
                            "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
         last, samples, best = {}, {}, {}
+        code = CodeMode(st) if cli == "codex" else None
+        blobs = []
         for root, pattern in sources:
             for path, stream, left in logs(home, root, pattern):
+                if code:
+                    code.start_file()
                 st["files"] += 1
                 sid = turn = ""
                 if cli == "kimi" and "agents" in path.parts:
@@ -226,9 +245,8 @@ def extract(home):
                         cwd = absolute(row.get("cwd") or row.get("workingDirectory"))
                     if sid and cwd:
                         last[sid] = cwd
-                    if (cli == "codex" and p.get("type") == "custom_tool_call" and
-                            p.get("name") in ("exec", "functions.exec")):
-                        st["opaque_exec"] += 1
+                    if code:
+                        code.observe(row, p, sid, cwd or last.get(sid, ""), turn)
                     for uid, digest in sample(row):
                         samples.setdefault(uid, set()).add(digest)
                     for uid, a, override, primary in calls(cli, row):
@@ -238,6 +256,8 @@ def extract(home):
                             excluded["unparseable"] += 1
                             continue
                         cmd = obj(a).get("CommandLine" if cli == "agy" else "command")
+                        if cli == "claude" and row.get("type") == "api-request-blob":
+                            blobs.append((uid, string(cmd)))
                         current = absolute(override, cwd or last.get(sid, "")) or cwd
                         folder = current or last.get(sid, "")
                         error = ""
@@ -254,6 +274,34 @@ def extract(home):
                             if best[uid][0] >= rank:
                                 continue
                         best[uid] = rank, error, cmd, folder, sid, not current, turn
+                if code:
+                    code.finish_file()
+        if cli == "claude":
+            st.update(api_request_copies=0, api_request_different=0, api_request_cd=0)
+            for uid, blob in blobs:
+                rank, error, cmd, *_ = best[uid]
+                if not error and rank[1]:
+                    st["api_request_copies"] += 1
+                    st["api_request_different"] += blob != cmd
+                    st["api_request_cd"] += cd_copy(blob, cmd)
+        if code:
+            st["found"] += st["blocked_outputs"]
+            st["blocked_replay_ids"] = []
+            for uid, sid, parent, turn, cmd, override in code.blocked(recover):
+                if not TOOL_ID.fullmatch(uid) or not IDENT.fullmatch(sid):
+                    excluded["unparseable"] += 1
+                    continue
+                if uid in best:
+                    excluded["duplicate"] += 1
+                    continue
+                folder = absolute(override, parent) if override else parent
+                if not folder:
+                    excluded["no-cwd"] += 1
+                    continue
+                st["blocked_replay_ids"].append(uid)
+                best[uid] = (True, True, True), "", cmd, folder, sid, False, turn
+            excluded["blocked-unresolved"] = st["blocked_outputs"] - st["blocked_recovered"]
+            del code
         for uid, (_, error, cmd, cwd, sid, fallback, turn) in best.items():
             if error:
                 excluded[error] += 1

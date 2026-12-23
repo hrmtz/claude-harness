@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Offline unit tests with synthetic data. No host log or Docker dependency."""
 import copy
+from collections import Counter
+import contextlib
+import io
 from pathlib import Path
 import subprocess
 import sys
@@ -12,11 +15,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bindings
 import ere_lines
 import faults
-from evidence import CLIS, Invalid, check_explain, decision, encode, parse
+from evidence import CLIS, Invalid, check_explain, counters, decision, encode, parse, sha
+from replay import check_checkout, replay_scratch, save
+from sandbox import Sandbox, image_tag
+from verify_outputs import checksums, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
                            validate)
-from session_logs import denominator, extract
-from gen_inputs import verify_fixture
+from session_logs import EXCLUSIONS, denominator, extract
+from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 CWD = "/project/../checkout"
 UID = "toolu_" + "a" * 24
@@ -59,13 +65,24 @@ class Logs(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         info = stats["claude"]
         self.assertEqual(info["sidechain_calls"], 5)
-        self.assertEqual(info["excluded"], {"no-command": 1, "no-cwd": 1, "unparseable": 1, "duplicate": 1})
+        self.assertEqual(info["excluded"], {"no-command": 1, "no-cwd": 1, "unparseable": 1, "duplicate": 1,
+                                            "blocked-unresolved": 0})
         self.assertEqual(info["cwd_fallback"], 1)
         self.assertEqual((info["hook_pairs"], info["hook_command_equal"]), (1, 1))
         broken = copy.deepcopy(stats)
         broken["claude"]["found"] -= 1
         with self.assertRaises(Invalid):
             denominator(broken, [call[:2] for call in calls])
+
+    def test_api_request_copy_before_or_after_assistant(self):
+        blob = claude(command="cd /checkout && " + CMD, typ="api-request-blob")
+        self.write(".claude/projects/c.jsonl", blob, claude(), blob, claude(command=CMD + " ",
+                   typ="api-request-blob"))
+        calls, stats = extract(self.home)
+        self.assertEqual(calls, [CALL])
+        info = stats["claude"]
+        self.assertEqual((info["api_request_copies"], info["api_request_different"], info["api_request_cd"]),
+                         (3, 3, 2))
 
     def test_sample_compares_only_commands_for_each_tool_id(self):
         hook = parse(request(CALL)[0])
@@ -96,6 +113,31 @@ class Logs(unittest.TestCase):
         self.assertTrue(all(c[3] == "/checkout" for c in calls))
         self.assertEqual(stats["codex"]["opaque_exec"], 1)
         self.assertEqual(stats["codex"]["excluded"]["unparseable"], 1)
+
+    def test_codex_blocked_outputs_link_by_id_and_ignore_quoted_markers(self):
+        def event(uid, output=None):
+            p = ({"type": "custom_tool_call", "name": "exec", "input": uid} if output is None else
+                 {"type": "custom_tool_call_output", "output": [{"type": "input_text", "text": output}]})
+            return {"type": "response_item", "payload": dict(p, call_id=uid)}
+        notice = "Command blocked by PreToolUse hook"
+        self.write(".codex/sessions/rollout-code.jsonl",
+                   {"type": "session_meta", "payload": {"id": SID, "cwd": CWD}},
+                   event("call_a"), event("call_b"), event("call_b", notice),
+                   event("call_a", "Tool status:\n" + notice),
+                   event("call_c"), event("call_c", "quoted source " + notice),
+                   event("call_missing", notice))
+        def recover(batches):
+            self.assertEqual(batches, [[["call_a", True], ["call_b", True]]])
+            return [[[CMD, "sub"], None]]
+        calls, stats = extract(self.home, recover)
+        self.assertEqual(calls, [("codex", "call_a", SID, "/checkout/sub", CMD, "")])
+        info = stats["codex"]
+        self.assertEqual((info["found"], info["replayed"], info["excluded"]["blocked-unresolved"]), (3, 1, 2))
+        self.assertEqual((info["opaque_exec"], info["blocked_marker"], info["blocked_outputs"]), (3, 4, 3))
+        with self.assertRaises(Invalid):
+            extract(self.home, lambda batches: [[]])
+        with self.assertRaises(Invalid):
+            extract(self.home)
 
     def test_other_hosts(self):
         self.write(f".kimi-code/sessions/w/{SID}/agents/main/wire.jsonl",
@@ -131,6 +173,95 @@ class Logs(unittest.TestCase):
         self.write(".codex/sessions/day/rollout-uri.jsonl", *rows)
         calls, _ = extract(self.home)
         self.assertEqual([c[3] for c in calls], ["/a b/c", "/a b/c", "/base/sub", "/base/sub", "/base"])
+
+    def test_linux_failure_removes_external_scratch(self):
+        with mock.patch("sys.platform", "linux"), self.assertRaises(InterruptedError):
+            with replay_scratch() as tmp:
+                self.assertEqual(tmp.parent, Path("/tmp").resolve())
+                self.assertEqual(tmp.stat().st_mode & 0o777, 0o700)
+                (tmp / "frozen").mkdir()
+                raise InterruptedError
+        self.assertFalse(tmp.exists())
+
+    def test_linux_refuses_live_dispatch_target(self):
+        (self.home / ".git").touch()
+        with (mock.patch("sys.platform", "linux"), mock.patch("replay.REPO", self.home.resolve()),
+              mock.patch("replay.git", return_value="HEAD"),
+              mock.patch("replay.shutil.which", return_value=str(self.home / "plugins/harness-hook"))):
+            with self.assertRaisesRegex(Invalid, "live-checkout"):
+                check_checkout()
+
+    def test_stale_image_label_fails_before_any_replay(self):
+        stale = ("sha256:" + "0" * 64 + " amd64 obsolete").encode()
+        with mock.patch.object(Path, "is_socket", return_value=True), mock.patch.object(
+                Sandbox, "call", return_value=stale) as run:
+            with self.assertRaisesRegex(Invalid, "stale-image"):
+                Sandbox(self.home, self.home, "a" * 40, self.home)
+            self.assertEqual(run.call_count, 1)
+
+    def test_verify_report_rederives_records_and_tables(self):
+        self.write(".claude/projects/a.jsonl", claude())
+        _, stats = extract(self.home)
+        spec = expectation(0, CALL, *request(CALL))
+        row = compare(*spec, OK, OK, [], FILES, {}, False)[0]
+        per_cli = {c: counters() for c in CLIS}
+        per_cli["claude"].update(["calls", "allow"])
+        rules = dict.fromkeys((f"Rule{i}" for i in range(69)), 0)
+        real = dict(per_cli=per_cli, old_per_cli=per_cli, codex_blocked=counters(), rules=rules,
+                    classes={c: ({"equal": 1} if c == "claude" else {}) for c in CLIS},
+                    denominators=stats, unexplained=[], tmp_deleted=True, bindings_sha256=sha(b""),
+                    files={c: dict.fromkeys((*FILES, "fs-dependent"), 0) for c in CLIS},
+                    controls=dict(planted=dict.fromkeys(("stdout", "stderr", "exit"), list(spec[0])),
+                                  dropped="rejected", duplicated="rejected"))
+        table = {c: counters() for c in (*CLIS, "raw")}
+        table["raw"].update(calls=3619, allow=3619, mismatches=335)
+        pinned = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
+        gate = dict(per_cli=table, old_per_cli=table, rules=rules, comparison_excluded=0,
+                    baseline=dict(dev="a" * 40, head="b" * 40, fixture_blob=FIXTURE_BLOB,
+                                  fixture_sha256=FIXTURE_SHA256, dockerfile_sha256=image_tag()[1],
+                                  image="sha256:" + sha(b""), binary_sha256=sha(b""), arch="arm64"),
+                    totals=dict(standins=303, comparisons=3619, byte_equal=3284, block_to_allow=240),
+                    pins=Counter(p["reason"] for p in pinned.values()), ere_candidates=3316,
+                    ere_included=3315, ere_excluded=1, ere_lines=3315,
+                    ere_by_reason={"no-command": {"ids": ["gate/1"], "count": 1}},
+                    parsers={"shell": "jq-1.7", "ere": "jq-1.7", "harness-check": "Go"})
+        out = self.home / "report"
+        out.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertTrue(save(out, [row], real, gate, "2026-01-01T00:00:00Z"))
+        anchor = verify(out)
+        original = {p.name: p.read_bytes() for p in out.iterdir()}
+        for fault in ("missing", "alter", "drop", "duplicate", "schema", "match", "summary", "table", "anchor"):
+            with self.subTest(fault=fault):
+                files = original.copy()
+                summary = parse(files["summary.json"])
+                if fault == "missing":
+                    del files["coverage.md"]
+                elif fault == "alter":
+                    files["records.jsonl"] = files["records.jsonl"].replace(b'"exit":0', b'"exit":2', 1)
+                elif fault == "drop":
+                    files["records.jsonl"] = b""
+                elif fault == "duplicate":
+                    files["records.jsonl"] *= 2
+                elif fault in ("schema", "match"):
+                    bad = dict(row, extra=True) if fault == "schema" else dict(row, match="unexplained")
+                    files["records.jsonl"] = encode(bad) + b"\n"
+                elif fault == "summary":
+                    summary["replay"]["per_cli"]["claude"]["allow"] = 0
+                elif fault == "table":
+                    files["coverage.md"] += b" "
+                else:
+                    summary["started_utc"] = "2026-01-02T00:00:00Z"
+                if fault not in ("missing", "alter"):
+                    summary["records_sha256"] = sha(files["records.jsonl"])
+                    files["summary.json"] = encode(summary) + b"\n"
+                    files["SHA256SUMS"] = checksums(files)
+                damaged = self.home / fault
+                damaged.mkdir()
+                for name, raw in files.items():
+                    (damaged / name).write_bytes(raw)
+                with self.assertRaises(Invalid):
+                    verify(damaged, anchor if fault == "anchor" else None)
 
     def test_empty_and_truncated_fail(self):
         with self.assertRaises(Invalid):
@@ -174,7 +305,7 @@ class Comparator(unittest.TestCase):
         self.assertNotIn(SID.encode(), encode(row))
         self.assertNotIn(b"checkout", encode(row))
         stats = {k: {"found": int(k == "claude"), "replayed": int(k == "claude"),
-                     "excluded": dict.fromkeys(("duplicate", "no-command", "no-cwd", "unparseable"), 0)}
+                     "excluded": dict.fromkeys(EXCLUSIONS, 0)}
                  for k in CLIS}
         self.assertEqual(check_run(stats, [spec[0]], [row]), [spec[0]])
         for bad in ([], [row, row], [dict(row, input_sha256="0" * 64)]):
@@ -196,8 +327,12 @@ class Comparator(unittest.TestCase):
 
     def test_controls_use_the_real_path(self):
         explain = encode({"exit": 0, "ids": [], "files": FILES, "kind": "allow", "stdout": "", "stderr": ""})
-        with mock.patch("replay_worker.execute", side_effect=[OK, OK, (0, explain, b"")]):
-            self.assertEqual(controls(CALL, [], {})["planted"][:2], list(CALL[:2]))
+        with mock.patch("replay_worker.execute", side_effect=[OK, OK, (0, explain, b"")] * 3):
+            result = controls(CALL, [], {})
+            self.assertEqual(set(result["planted"]), {"stdout", "stderr", "exit"})
+            for identity in result["planted"].values():
+                self.assertEqual(identity[:2], list(CALL[:2]))
+            self.assertEqual((result["dropped"], result["duplicated"]), ("rejected", "rejected"))
         with self.assertRaises(Invalid):
             check_explain(explain, (0, b"", b"\0"), "allow", [])
 

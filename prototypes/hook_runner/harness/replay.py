@@ -7,6 +7,8 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -14,6 +16,8 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import CLIS, ID, Invalid, count, counters, encode, parse, require, sha
 from replay_worker import PROBES, check_run, expectation, request, validate
+from replay_report import report
+from verify_outputs import checksums, verify
 from sandbox import PROTO, REPO, Sandbox, git
 from session_logs import SOURCES, extract
 
@@ -42,6 +46,8 @@ def replay(box, calls, stats):
     fs = {cli: dict.fromkeys(("fs-dependent", *PROBES), 0) for cli in CLIS}
     per_cli = {cli: counters() for cli in CLIS}
     old_per_cli = {cli: counters() for cli in CLIS}
+    recovered = set(stats["codex"].get("blocked_replay_ids", []))
+    blocked = {"codex": counters()}
     matches = {cli: collections.Counter() for cli in CLIS}
     chain = hashlib.sha256()
     with box.worker() as proc:
@@ -50,7 +56,7 @@ def replay(box, calls, stats):
         require(rules and all(ID.fullmatch(k) for k in rules) and len(rules) == len(set(rules)), "rules")
         hits = collections.Counter(dict.fromkeys(rules, 0))
         first = expectation(0, calls[0], *request(calls[0]))[0]
-        require(start["controls"] == {"planted": list(first), "dropped": "rejected",
+        require(start["controls"] == {"planted": dict.fromkeys(("stdout", "stderr", "exit"), list(first)), "dropped": "rejected",
                                      "duplicated": "rejected"}, "controls")
         print("controls OK", flush=True)
         for n, call in enumerate(calls):
@@ -68,17 +74,19 @@ def replay(box, calls, stats):
             matches[cli][match] += 1
             count(per_cli, hits, cli, row["new"]["decision"], row["rule_ids"], match)
             count(old_per_cli, collections.Counter(), cli, row["old"]["decision"], (), match)
+            if cli == "codex" and row["tool_use_id"] in recovered:
+                count(blocked, collections.Counter(), cli, row["new"]["decision"], (), match)
             fs[cli]["fs-dependent"] += any(flags.values())
             for k in flags:
                 fs[cli][k] += flags[k]
-            if (n + 1) % 500 == 0:
+            if n == 0 or (n + 1) % 500 == 0:
                 print("replayed", n + 1, "/", len(calls), flush=True)
         done = exchange(proc, None)
         require(done == {"completed": len(calls), "tmp_deleted": True} and
                 not proc.stdout.read(1) and proc.wait() == 0, "worker-exit")
     failures = check_run(stats, expected, records)
     return records, {"per_cli": per_cli, "old_per_cli": old_per_cli, "classes": matches,
-                     "rules": hits, "denominators": stats, "files": fs,
+                     "rules": hits, "denominators": stats, "files": fs, "codex_blocked": blocked["codex"],
                      "unexplained": failures, "controls": start["controls"],
                      "tmp_deleted": True, "bindings_sha256": chain.hexdigest()}
 
@@ -92,53 +100,39 @@ def check_tree(tree, dev):
 def frozen_tree(scratch, dev):
     require(re.fullmatch("[a-f0-9]{40}", dev) and git("rev-parse", dev + "^{commit}") == dev,
             "dev-commit")
-    tree = scratch / "frozen"
-    git("worktree", "add", "--detach", tree, dev)
+    # A linked PR checkout still shares its git-common-dir with the live repo.
+    # Register the frozen worktree only in a disposable local object borrower.
+    private, tree = scratch / "git", scratch / "frozen"
+    git("clone", "--bare", "--local", "--shared", "--no-tags", REPO, private)
+    git("-C", private, "worktree", "add", "--detach", tree, dev)
     try:
         check_tree(tree, dev)
         yield tree
         check_tree(tree, dev)
     finally:
-        git("worktree", "remove", tree)
+        git("-C", private, "worktree", "remove", tree)
 
 
-def report(real, gate):
-    lines = ["# Offline Bash replay", "", "Frozen dev commit " + gate["baseline"]["dev"], "",
-             "## Calls in local session logs", "",
-             "| CLI | files | found | replayed | no-command | no-cwd | unparseable | duplicate | fs-dependent | command matches / paired calls |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
-    for cli, st in real["denominators"].items():
-        ex = st["excluded"]
-        equal, pairs = st["hook_command_equal"], st["hook_pairs"]
-        sample = f"{equal} / {pairs} ({equal / pairs:.1%})" if pairs else "n/a"
-        lines.append(f"| {cli} | {st['files']} | {st['found']} | {st['replayed']} | {ex['no-command']} | "
-                     f"{ex['no-cwd']} | {ex['unparseable']} | {ex['duplicate']} | "
-                     f"{real['files'][cli]['fs-dependent']} | {sample} |")
-    lines += ["", "The one-byte mismatch, lost record and duplicate record controls all failed as required.",
-              "", "## Coverage", "", "Decisions are from harness-check. Timeouts and killed processes are separate. "
-              "Differences include the exact pins. Unlogged calls, including ephemeral rollouts, are outside these counts.",
-              "", "| CLI | source | calls | allow | deny | refuse | timeout | killed | differences | unexplained |",
-              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
-    for cli in (*CLIS, "raw"):
-        for label, source in (("7b", real), ("7a", gate)):
-            row = source["per_cli"].get(cli, counters())
-            lines.append(f"| {cli} | {label} | {row['calls']} | {row['allow']} | {row['deny']} | "
-                         f"{row['refuse']} | {row['timeout']} | {row['killed']} | {row['mismatches']} | "
-                         f"{row['unexplained']} |")
-    lines += ["", f"7a compared {gate['totals']['comparisons']} cases, with "
-              f"{gate['totals']['byte_equal']} byte matches and {sum(gate['pins'].values())} pinned differences. "
-              f"Comparison exclusions were {gate['comparison_excluded']}.",
-              "", f"The auxiliary regex corpus used {gate['ere_included']} of {gate['ere_candidates']} "
-              f"inputs and excluded {gate['ere_excluded']}. The shell and regex generator used "
-              f"{gate['parsers']['shell']}. The Go guard parses JSON independently.",
-              "", "| ERE-only reason | count |", "|---|---:|"]
-    for reason, group in sorted(gate["ere_by_reason"].items()):
-        lines.append(f"| {reason} | {group['count']} |")
-    lines += ["", "## Calls per rule", "", "| rule | 7b | 7a |", "|---|---:|---:|"]
-    require(set(real["rules"]) == set(gate["rules"]), "rule-drift")
-    for rule, n in real["rules"].items():
-        lines.append(f"| {rule} | {n} | {gate['rules'][rule]} |")
-    return "\n".join(lines) + "\n"
+def check_checkout():
+    if sys.platform != "linux":
+        return
+    require((REPO / ".git").is_file() and git("rev-parse", "--abbrev-ref", "HEAD") == "HEAD",
+            "detached-worktree-required")
+    for dispatcher in (shutil.which("harness-hook"), Path.home() / ".local/bin/harness-hook"):
+        if dispatcher:
+            require(not Path(dispatcher).resolve().is_relative_to(REPO), "live-checkout")
+
+
+@contextmanager
+def replay_scratch():
+    # Colima shares the checkout but not Darwin's private system temp directory.
+    linux = sys.platform == "linux"
+    with tempfile.TemporaryDirectory(prefix=".stage7-", dir="/tmp" if linux else REPO) as tmp:
+        scratch = Path(tmp).resolve()
+        require((scratch.stat().st_mode & 0o777) == 0o700 and
+                (not linux or not scratch.is_relative_to(REPO)), "unsafe-scratch")
+        yield scratch
+    require(not scratch.exists(), "scratch-retained")
 
 
 def save(out, records, real, gate, started):
@@ -149,12 +143,14 @@ def save(out, records, real, gate, started):
                 "frozen_worktree_removed": True}
     files = {"records.jsonl": raw, "coverage.md": report(real, gate).encode(),
              "summary.json": encode(manifest) + b"\n"}
+    files["SHA256SUMS"] = checksums(files)
     for name, value in files.items():
         path = out / name
         with path.open("xb") as stream:
             stream.write(value)
         require(path.read_bytes() == value, "output-write")
-    require(set(files) == {p.name for p in out.iterdir()}, "unexpected-file")
+    digest = verify(out, sha(files["SHA256SUMS"]))
+    print("verified SHA256SUMS", digest, flush=True)
     return manifest["pass"]
 
 
@@ -166,6 +162,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory outside the repository")
     args = parser.parse_args()
     os.umask(0o077)
+    check_checkout()
     home = Path.home()
     output = args.out.resolve()
     require(not output.is_relative_to(REPO) and not any(output.is_relative_to(home / p)
@@ -173,11 +170,10 @@ def main():
     require(not git("status", "--porcelain", "--", PROTO), "uncommitted-runner")
     output.mkdir(mode=0o700)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    with tempfile.TemporaryDirectory(prefix=".stage7-", dir=REPO) as tmp:
-        scratch = Path(tmp)
+    with replay_scratch() as scratch:
         with frozen_tree(scratch, args.dev) as tree:
             box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
-            calls, stats = extract(home)
+            calls, stats = extract(home, box.static_commands)
             print("selected", len(calls), flush=True)
             records, real = replay(box, calls, stats)
             del calls
@@ -185,7 +181,6 @@ def main():
             gate = box.corpus(args.fixture)
             require(box.baseline["head"] == git("rev-parse", "HEAD") and
                     not git("status", "--porcelain", "--", PROTO), "runner-changed")
-    require(not scratch.exists(), "scratch-retained")
     passed = save(output, records, real, gate, started)
     print("7a", gate["totals"]["comparisons"], "byte-equal", gate["totals"]["byte_equal"],
           "7b", len(records), "unexplained", len(real["unexplained"]), "scratch deleted")
@@ -193,6 +188,9 @@ def main():
 
 
 if __name__ == "__main__":
+    def stop(signum, frame):
+        raise InterruptedError
+    signal.signal(signal.SIGTERM, stop)
     try:
         sys.exit(main())
     except Exception as error:

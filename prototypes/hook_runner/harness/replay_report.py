@@ -1,0 +1,66 @@
+"""Aggregate-only view. Its bytes can be reproduced from the checked summary."""
+from evidence import CLIS, counters, require
+
+
+def report(real, gate):
+    lines = ["# Offline Bash replay", "", "Frozen dev commit " + gate["baseline"]["dev"], "",
+             "## Calls in local session logs", "",
+             "| CLI | files | found | replayed | no-command | no-cwd | unparseable | duplicate | blocked-unresolved | opaque_exec | fs-dependent | command matches / paired calls |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
+    for cli in CLIS:
+        st = real["denominators"][cli]
+        ex = st["excluded"]
+        equal, pairs = st["hook_command_equal"], st["hook_pairs"]
+        sample = f"{equal} / {pairs} ({equal / pairs:.1%})" if pairs else "n/a"
+        lines.append(f"| {cli} | {st['files']} | {st['found']} | {st['replayed']} | {ex['no-command']} | "
+                     f"{ex['no-cwd']} | {ex['unparseable']} | {ex['duplicate']} | "
+                     f"{ex['blocked-unresolved']} | {st['opaque_exec']} | "
+                     f"{real['files'][cli]['fs-dependent']} | {sample} |")
+    a, c = (real["denominators"][cli] for cli in ("claude", "codex"))
+    blocked = real["codex_blocked"]
+    lines += ["", f"Claude kept the assistant form over {a['api_request_copies']} api-request-blob "
+              f"copies with the same tool_use ID. Of {a['api_request_different']} differing copies, "
+              f"{a['api_request_cd']} differed only by a `cd <dir> && ` prefix.",
+              "", "Codex coverage is a lower bound. CommandExecution records only commands that started. "
+              "The opaque_exec column counts code-mode wrappers, which can contain zero or more shell calls. "
+              "The denominator also includes explicit hook-blocked outputs, one attempt per output.",
+              "", f"Codex had {c['blocked_outputs']} explicit blocked outputs. "
+              f"Static reconstruction recovered {c['blocked_recovered']} commands and replayed "
+              f"{blocked['calls']} (allow {blocked['allow']}, deny {blocked['deny']}, refuse {blocked['refuse']}, "
+              f"timeout {blocked['timeout']}, differences {blocked['mismatches']}). "
+              f"The remaining {c['excluded']['blocked-unresolved']} unresolved attempts are excluded. "
+              "Output marker counts can overlap and include quoted source or diagnostics. "
+              f"Block markers occurred in {c['blocked_marker']} outputs, refusal markers in "
+              f"{c['refuse_marker']} and deny tails in {c['deny_marker']}. "
+              "Missing or ambiguous calls prevent a Codex deny-side equivalence claim. "
+              "The 7a synthetic corpus supplies deny coverage.",
+              "", "Each replay starts with an empty HOME and cwd. The fs-dependent count includes file probes, "
+              "even ordinary symlink checks. Only 7a exercises the file-present Symlink, Body and Sops branches. "
+              "A CLI with zero replayed calls has no measured real coverage. A missing paired sample gives no "
+              "estimate of command reconstruction accuracy.",
+              "", "Negative controls detected stdout and stderr byte changes, an exit-code change, "
+              "a missing record and a duplicate record.",
+              "", "## Coverage", "", "Decisions are from harness-check. Timeouts and killed processes are separate. "
+              "Differences include the exact pins. Unlogged calls, including ephemeral rollouts, are outside these counts.",
+              "", "| CLI | source | calls | allow | deny | refuse | timeout | killed | differences | unexplained |",
+              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for cli in (*CLIS, "raw"):
+        for label, source in (("7b", real), ("7a", gate)):
+            row = source["per_cli"].get(cli, counters())
+            lines.append(f"| {cli} | {label} | {row['calls']} | {row['allow']} | {row['deny']} | "
+                         f"{row['refuse']} | {row['timeout']} | {row['killed']} | {row['mismatches']} | "
+                         f"{row['unexplained']} |")
+    lines += ["", f"7a compared {gate['totals']['comparisons']} cases, with "
+              f"{gate['totals']['byte_equal']} byte matches and {sum(gate['pins'].values())} pinned differences. "
+              f"Comparison exclusions were {gate['comparison_excluded']}.",
+              "", f"The auxiliary regex corpus used {gate['ere_included']} of {gate['ere_candidates']} "
+              f"inputs and excluded {gate['ere_excluded']}. The shell and regex generator used "
+              f"{gate['parsers']['shell']}. The Go guard parses JSON independently.",
+              "", "| ERE-only reason | count |", "|---|---:|"]
+    for reason, group in sorted(gate["ere_by_reason"].items()):
+        lines.append(f"| {reason} | {group['count']} |")
+    lines += ["", "## Calls per rule", "", "| rule | 7b | 7a |", "|---|---:|---:|"]
+    require(set(real["rules"]) == set(gate["rules"]), "rule-drift")
+    for rule, n in sorted(real["rules"].items()):
+        lines.append(f"| {rule} | {n} | {gate['rules'][rule]} |")
+    return "\n".join(lines) + "\n"
