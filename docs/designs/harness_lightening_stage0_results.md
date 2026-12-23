@@ -376,6 +376,15 @@ Send back the whole output and the `measure.json` in the directory it names.
   runs once and untimed. A hook that detaches a background child keeps
   `strace -f` waiting for that child up to the hook's timeout, and a child
   still alive at the kill is not counted.
+- Detecting a hook process that keeps writing after its trial is best
+  effort, not proof. Outside a PID namespace the runner reads `/proc` (Linux)
+  or uses signal 0 (macOS), and a process or thread can hand over its work
+  faster than any scan sees: each review round from 7 to 10 found a narrower
+  race (zombie-only groups, a thread outliving the main one, a thread handing
+  over, a thread missing from the task list). Every case found is now
+  treated as uncertain and exits 4, and nothing the run did not make is
+  deleted, but a still narrower race may exist. Linux with a PID namespace
+  takes every hook process with its trial and has no such gap.
 - A hook whose dispatcher check failed would run its fallback; here that
   branch is `exit 97`, which invalidates the trial, so a run measures only the
   dispatcher path the live settings take.

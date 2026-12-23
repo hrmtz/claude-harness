@@ -181,11 +181,12 @@ def group_alive(pgid: int) -> bool:
 
 
 def proc_stat(path: str):
-    """(state, pgrp) from a Linux /proc stat file, None if the task is gone,
-    False if it cannot be read. Bytes: the command name may be any bytes."""
+    """(state, pgrp, num_threads) from a Linux /proc stat file, None if the
+    task is gone, False if it cannot be read. Bytes: the command name may be
+    any bytes."""
     try:
         fields = Path(path).read_bytes().rsplit(b")", 1)[1].split()
-        return fields[0], int(fields[2])
+        return fields[0], int(fields[2]), int(fields[17])  # fields 3, 5 and 20 of stat
     except (FileNotFoundError, ProcessLookupError):
         return None
     except (OSError, IndexError, ValueError):
@@ -196,8 +197,9 @@ def zombie_members(pgid: int) -> frozenset | None:
     """The PIDs of the group's members if every task (thread) of each is a
     zombie, else None: a live task (a member whose main thread exited shows
     Z while its other threads run), a listed task that vanished meanwhile
-    (a thread may hand over to a successor), or anything that cannot be
-    read or listed."""
+    (a thread may hand over to a successor), a task list shorter or longer
+    than the member's thread count, or anything that cannot be read or
+    listed."""
     members = set()
     try:
         names = os.listdir(PROC)
@@ -219,6 +221,8 @@ def zombie_members(pgid: int) -> frozenset | None:
             continue  # reaped while scanned
         except OSError:
             return None
+        if len(tasks) != stat[2]:
+            return None  # a running thread can be missing from the list while it hands over
         for tid in tasks:
             task = proc_stat(f"{PROC}/{name}/task/{tid}/stat")
             if task is None or task is False or task[0] != b"Z":
@@ -696,6 +700,9 @@ def main(argv: list[str] | None = None) -> int:
         load_wiring(spec, args.trust_commands)  # validate before any trial
     args.pid_namespace = None if args.no_namespace else detect_namespace()
 
+    # a signal between creating the root and arming the finally below would leave it behind
+    stoppers = {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+    signal.pthread_sigmask(signal.SIG_BLOCK, stoppers)
     root = Path(tempfile.mkdtemp(prefix="measure_hook_cost."))
     result = {"host": platform.node().split(".")[0], "load_start": load_average(),
               "pid_namespace": bool(args.pid_namespace), "tool": TOOL, "command": args.command,
@@ -703,6 +710,7 @@ def main(argv: list[str] | None = None) -> int:
     specs = {"a": args.a, **({"b": args.b} if args.b else {})}
     completed = False
     try:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, stoppers)  # one held back is handled here
         for name, spec in specs.items():
             result[name] = {"spec": spec, "shim": run_trial(spec, args, root, shim=True), "trials": [],
                             "warmup": []}

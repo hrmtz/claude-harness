@@ -80,24 +80,27 @@ def kill_recorded(pidfile: Path) -> None:
             pass
 
 
-def alive(pid: int) -> bool:
+def alive(pid: int, proc: str = "/proc") -> bool:
     """Running, not merely a zombie: without a reaping PID 1 an exited orphan
-    stays one. Linux: any task (thread) that is not a zombie counts."""
+    stays one. Linux: any task (thread) that is not a zombie counts; a task
+    that vanished, or a task list that disagrees with the thread count, is
+    looked at again."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    if not os.path.isdir("/proc/self"):
+    if not os.path.isdir(f"{proc}/self"):
         return True
-    for _ in range(100):  # a listed task that vanished may have handed over: look again
+    for _ in range(100):
+        member = mhc.proc_stat(f"{proc}/{pid}/stat")
         try:
-            tasks = os.listdir(f"/proc/{pid}/task")
+            tasks = os.listdir(f"{proc}/{pid}/task")
         except FileNotFoundError:
             return False
-        states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
+        states = [mhc.proc_stat(f"{proc}/{pid}/task/{tid}/stat") for tid in tasks]
         if any(st is False or (st is not None and st[0] != b"Z") for st in states):
             return True
-        if None not in states:
+        if None not in states and member and member[2] == len(tasks):
             return False  # every task a zombie
     return True
 
@@ -362,6 +365,24 @@ class MeasureHookCostTest(unittest.TestCase):
         finally:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
+
+    def test_a_thread_missing_from_the_task_list_counts_as_alive(self) -> None:
+        fake, pid = self.tmp / "proc", os.getpid()  # alive() signals the pid: use one that exists
+        (fake / "self").mkdir(parents=True)
+        (fake / f"{pid}/task/{pid}").mkdir(parents=True)
+
+        def table(threads: int) -> None:
+            line = f"{pid} (x) Z 1 {pid} {'0 ' * 14}{threads} 0".encode()
+            (fake / f"{pid}/stat").write_bytes(line)
+            (fake / f"{pid}/task/{pid}/stat").write_bytes(line)
+
+        table(2)  # only the zombie main thread is listed, but the process has two
+        self.assertTrue(alive(pid, str(fake)))
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch("os.killpg"):
+            self.assertTrue(mhc.group_alive(pid))
+            table(1)  # control: one zombie, one thread
+            self.assertFalse(mhc.group_alive(pid))
+        self.assertFalse(alive(pid, str(fake)))
 
     def test_spawn_failure_under_strace_is_a_failed_row(self) -> None:
         path = self.settings("f", {"PreToolUse": [hook(": x")]})

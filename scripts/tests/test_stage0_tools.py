@@ -214,40 +214,50 @@ def no_git_env(**extra: str) -> dict:
     return env
 
 
-def alive(pid: int) -> bool:
+def alive(pid: int, proc: str = "/proc") -> bool:
     """Running, not merely a zombie: without a reaping PID 1 an exited orphan
-    stays one. Linux: any task (thread) that is not a zombie counts."""
+    stays one. Linux: any task (thread) that is not a zombie counts; a task
+    that vanished, or a task list that disagrees with the thread count, is
+    looked at again."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    if not os.path.isdir("/proc/self"):
+    if not os.path.isdir(f"{proc}/self"):
         return True
-    for _ in range(100):  # a listed task that vanished may have handed over: look again
+    for _ in range(100):
+        member = mhc.proc_stat(f"{proc}/{pid}/stat")
         try:
-            tasks = os.listdir(f"/proc/{pid}/task")
+            tasks = os.listdir(f"{proc}/{pid}/task")
         except FileNotFoundError:
             return False
-        states = [mhc.proc_stat(f"/proc/{pid}/task/{tid}/stat") for tid in tasks]
+        states = [mhc.proc_stat(f"{proc}/{pid}/task/{tid}/stat") for tid in tasks]
         if any(st is False or (st is not None and st[0] != b"Z") for st in states):
             return True
-        if None not in states:
+        if None not in states and member and member[2] == len(tasks):
             return False  # every task a zombie
     return True
 
 
+def stat_line(pid: int, state: str, pgrp: int, threads: int) -> bytes:
+    # fields 1-5, fields 6-19 as zeros, field 20 num_threads
+    return f"{pid} (x) {state} 1 {pgrp} {'0 ' * 14}{threads} 0".encode()
+
+
 def fake_proc(root: Path, table: dict) -> None:
-    """A /proc stand-in: {pid: (state, pgrp, [task states])}."""
+    """A /proc stand-in: {pid: (state, pgrp, [task states][, num_threads])};
+    num_threads defaults to the number of tasks listed."""
     if root.exists():
         shutil.rmtree(root)
     (root / "self").mkdir(parents=True)
-    for pid, (state, pgrp, tasks) in table.items():
+    for pid, (state, pgrp, tasks, *threads) in table.items():
+        threads = threads[0] if threads else len(tasks)
         (root / str(pid) / "task").mkdir(parents=True)
-        (root / str(pid) / "stat").write_bytes(f"{pid} (x) {state} 1 {pgrp} 0".encode())
+        (root / str(pid) / "stat").write_bytes(stat_line(pid, state, pgrp, threads))
         for i, task_state in enumerate(tasks):
             (root / str(pid) / "task" / str(pid + i)).mkdir()
             (root / str(pid) / "task" / str(pid + i) / "stat").write_bytes(
-                f"{pid + i} (x) {task_state} 1 {pgrp} 0".encode())
+                stat_line(pid + i, task_state, pgrp, threads))
 
 
 def pid_ns() -> str:
@@ -687,7 +697,7 @@ class MeasureTest(unittest.TestCase):
             if tid != 100:
                 shutil.rmtree(fake / f"100/task/{tid}")
                 (fake / f"100/task/{tid + 1}").mkdir()
-                (fake / f"100/task/{tid + 1}/stat").write_bytes(f"{tid + 1} (x) S 1 {pgid} 0".encode())
+                (fake / f"100/task/{tid + 1}/stat").write_bytes(stat_line(tid + 1, "S", pgid, 2))
             return real(path)
 
         listdir = os.listdir
@@ -709,6 +719,16 @@ class MeasureTest(unittest.TestCase):
 
             with mock.patch.object(mhc.os, "listdir", second_fails):
                 self.assertTrue(mhc.group_alive(pgid))  # undecided, not an exception
+
+    def test_a_thread_missing_from_the_task_list_counts_as_alive(self) -> None:
+        fake, pid = self.tmp / "proc", os.getpid()  # alive() signals the pid: use one that exists
+        fake_proc(fake, {pid: ("Z", pid, ["Z"], 2)})  # only the zombie main thread listed, two threads
+        self.assertTrue(alive(pid, str(fake)))
+        with mock.patch.object(mhc, "PROC", str(fake)), mock.patch("os.killpg"):
+            self.assertTrue(mhc.group_alive(pid))
+            fake_proc(fake, {pid: ("Z", pid, ["Z"])})  # control: one zombie, one thread
+            self.assertFalse(mhc.group_alive(pid))
+        self.assertFalse(alive(pid, str(fake)))
 
     def handover_chain(self, fake: Path, pgid: int) -> bool:
         """Members that keep forking a successor and exiting: a new zombie set every scan."""
@@ -756,6 +776,35 @@ class MeasureTest(unittest.TestCase):
         finally:
             proc.kill()
             proc.wait()
+
+    def test_a_signal_while_the_root_is_made_leaves_no_root(self) -> None:
+        settings = self.tmp / "settings.json"
+        settings.write_text(json.dumps({"hooks": {"PreToolUse": [
+            {"matcher": "Bash", "hooks": [{"type": "command", "command": "true"}]}]}}))
+        code = """import os, signal, sys, tempfile
+sys.path.insert(0, sys.argv[1])
+import measure_hook_cost as m
+real, signum, made = tempfile.mkdtemp, int(sys.argv[2]), sys.argv[3]
+
+def mkdtemp(*a, **k):
+    d = real(*a, **k)
+    if k.get("prefix") == "measure_hook_cost.":
+        open(made, "w").write(d)
+        os.kill(os.getpid(), signum)  # arrives right after the root exists, before the cleanup is armed
+    return d
+
+m.tempfile.mkdtemp = mkdtemp
+sys.exit(m.main(sys.argv[4:]))
+"""
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            made = self.tmp / f"made.{signum}"
+            done = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "scripts"), str(int(signum)),
+                                   str(made), "--a", f"{self.repo}={settings}", "--trust-commands",
+                                   "--no-namespace", "--warmup", "0", "--pairs", "1"],
+                                  capture_output=True, text=True, timeout=60,
+                                  env=dict(os.environ, TMPDIR=str(self.tmp / "measure")))
+            self.assertEqual(done.returncode, 128 + signum, done.stderr)
+            self.assertFalse(Path(made.read_text()).exists(), f"signal {signum}: the root was left")
 
     def test_pairs_must_be_positive(self) -> None:
         for pairs in ("0", "-1"):
