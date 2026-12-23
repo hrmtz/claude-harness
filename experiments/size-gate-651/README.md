@@ -3,6 +3,16 @@
 Synthetic payloads only. mac host: codex-cli 0.179.0, Claude Code 2.1.352, bash 3.2 and
 Homebrew Python. linux host: aarch64 container, Python 3.12.3, bash 5.2.21, no network.
 
+## Coverage
+
+Gated: Claude Code and Codex hooks that go through the installed dispatcher.
+Not gated: Kimi and Grok (they start the guard scripts directly), agy (its registered
+path has `ANTIGRAVITY_CONVERSATION_ID` set and takes the direct `|| exec` branch of the
+`hooks.json` command; a 1 MB input ran the guard ungated, rev-631), and any host
+without the dispatcher installed. Covering them is a registration change (#691).
+The limit is on the compact JSON tool input; the raw hook input can be up to about
+twice that because of `\uXXXX` escapes, and the 64 KiB fast path counts raw bytes.
+
 ## Real CLIs, before (origin/dev dispatcher) and after
 
 Each trial is an isolated HOME (and CODEX_HOME / CLAUDE_CONFIG_DIR) with a loopback
