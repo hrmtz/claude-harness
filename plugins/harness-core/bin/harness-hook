@@ -80,6 +80,44 @@ script="$plugin_root/$relative_script"
 export CLAUDE_PLUGIN_ROOT="$plugin_root"
 export HARNESS_PLUGIN_ROOT="$plugin_root"
 
+# Size limit in front of the deny-capable PreToolUse guards (#651). A guard on
+# bin/harness-hook-gated (generated from hooks.json) never parses an input over
+# its limit: bin/harness_hook_size_gate.py decides it first. The input is
+# buffered in a file whose name is removed before the first byte is written,
+# so no payload is ever readable on disk. Any failure here leaves today's path.
+hh_gated() {
+  local entry
+  while IFS= read -r entry; do
+    [[ "$entry" == "$1" ]] && return 0
+  done <"$core_root/bin/harness-hook-gated"
+  return 1
+}
+if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_script"; then
+  hh_buffer="${TMPDIR:-/tmp}"
+  hh_buffer="${hh_buffer%/}/.harness-hook.$$.$RANDOM$RANDOM"
+  hh_umask=$(umask)
+  umask 077
+  set -C
+  if { exec 3>"$hh_buffer" 4<"$hh_buffer" 5<"$hh_buffer"; } 2>/dev/null; then
+    rm -f "$hh_buffer"
+    set +C
+    umask "$hh_umask"
+    hh_written=1
+    cat >&3 || hh_written=0
+    exec 3>&-
+    hh_size=$(wc -c <&5) || hh_size=999999999  # unknown size: let the gate read it
+    exec 5<&- 0<&4 4<&-
+    if [[ "$hh_written" == 1 && "${hh_size//[!0-9]/}" -le 65536 ]]; then
+      : # under every limit: run the guard on the buffered input
+    else
+      exec python3 "$core_root/bin/harness_hook_size_gate.py" --run "$script" "$@"
+    fi
+  else
+    set +C  # the name was taken or unwritable: leave it alone
+    umask "$hh_umask"
+  fi
+fi
+
 case "$script" in
   *.sh) exec bash "$script" "$@" ;;
   *.py) exec python3 "$script" "$@" ;;

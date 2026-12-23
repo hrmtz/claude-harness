@@ -1,0 +1,12 @@
+harness-core/hooks/bash_command_guard.sh
+harness-core/hooks/branch_policy_guard.sh
+harness-core/hooks/check_psycopg_placeholders.sh
+harness-core/hooks/check_zsh_reserved_vars.sh
+harness-core/hooks/credential_file_read_guard.sh
+harness-core/hooks/fabricated_user_turn_guard.py
+harness-core/hooks/pg_rotation_propagation_guard.sh
+harness-core/hooks/powershell_guard.sh
+harness-core/hooks/subaruedit_hex_codec_guard.py
+harness-rails/hooks/phase_review_gate.sh
+harness-rails/hooks/pipeline_preflight_gate.sh
+harness-rails/hooks/ssh_fanout_canonical_check.sh
