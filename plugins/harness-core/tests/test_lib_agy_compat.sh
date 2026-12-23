@@ -74,6 +74,8 @@ post=$(jq '.hookEventName="PostToolUse" | .error="exit status 1"' <<<"$safe")
 mkdir -p "$sandbox/.claude/projects/test"
 touch "$sandbox/.claude/projects/test/other.jsonl"
 [[ -z "$(HOOK_INPUT="$post" active_jsonl)" ]]
+touch "$sandbox/transcript.jsonl"
+[[ "$(HOOK_INPUT="$post" active_jsonl)" == "$sandbox/transcript.jsonl" ]]
 
 # The runtime environment must suffice even when there is no usable input.
 export ANTIGRAVITY_CONVERSATION_ID=conversation

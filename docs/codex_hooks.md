@@ -195,16 +195,14 @@ functions must set `HOOK_INPUT` before the first call:
 
 ```bash
 source "$(dirname "$0")/lib.sh"
-HOOK_INPUT=$(cat)          # read stdin once
-export HOOK_INPUT          # lib functions prefer this over re-reading stdin
+HOOK_INPUT=$(cat)          # keep large payloads in the shell, out of the environment
 
 OUTPUT=$(parse_tool_output)   # uses HOOK_INPUT
 JSONL=$(active_jsonl)         # extracts transcript_path from HOOK_INPUT
 ```
 
-Hooks that only call one lib function (e.g. `bash_command_guard.sh` which only
-calls `emit_context`) do not need `HOOK_INPUT`; the lib functions fall back to
-reading stdin directly.
+The input parsers can read stdin directly. `active_jsonl` requires
+`HOOK_INPUT` to locate a Codex rollout.
 
 ---
 
@@ -266,7 +264,7 @@ compatible. Notable Codex-specific points:
 | Hook | Event | Codex-specific note |
 |---|---|---|
 | `credential_value_scrub.sh` | PostToolUse / Bash, Grep, Task, Agent, WebFetch and MCP | Uses `transcript_path` from hook JSON to locate the Codex session file under `~/.codex/sessions/`. |
-| `credential_scrub.sh` | PostToolUse / Bash and compatible tool events | Sources repo-local `lib.sh`, then uses `transcript_path` rather than Claude project scanning when available. |
+| `credential_scrub.sh` | PostToolUse / Bash and compatible tool events | Uses the rollout named by `transcript_path`. A missing file triggers a scan failure for nonempty output. |
 | `versioning_autorun.py` | PostToolUse / Bash | After a main-branch `git push`, auto-detects semver bump, tags, and creates a GitHub Release. Docs-only pushes no-op. Codex only: it no-ops unless `HARNESS_CHASSIS=codex` or the Codex plugin host's `PLUGIN_ROOT` is set, so Claude Code never releases. Disable with `HARNESS_VERSIONING_AUTORUN=0`. |
 | `sr_depth_gate.py` | Stop, SubagentStop | Normalizes Claude messages and Codex rollout records; SubagentStop reads `agent_transcript_path`. |
 | `stall_autocontinue.sh` | Stop | Uses Codex's stable `last_assistant_message` field instead of parsing its unstable rollout format. |
@@ -297,9 +295,10 @@ paths only; this repository does not claim hosted-tool parity.
 **`⚠ 1 hook needs review before it can run`** on startup
 → Open `/hooks`, review the pending definition, and trust it.
 
-**Hook fires but `active_jsonl` returns empty / wrong file**  
-→ Ensure `HOOK_INPUT=$(cat); export HOOK_INPUT` is at the top of the hook
-  script before calling any lib.sh function.
+**Hook fires but `active_jsonl` returns empty**
+
+→ Set `HOOK_INPUT=$(cat)` before calling the helper. The event must name an
+  existing file. A null path, as observed with `--ephemeral`, returns empty.
 
 **Every harness hook runs twice**
 → A block from the retired inline installer is still in

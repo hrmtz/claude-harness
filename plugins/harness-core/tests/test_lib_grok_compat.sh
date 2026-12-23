@@ -12,6 +12,10 @@
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOKS="$(cd "$HERE/../hooks" && pwd)"
+sandbox=$(mktemp -d) || exit 1
+trap 'rm -r -- "$sandbox"' EXIT
+export HOME="$sandbox"
+unset ANTIGRAVITY_CONVERSATION_ID GROK_SESSION_ID GROK_HOOK_EVENT KIMI_CODE_HOME
 source "$HOOKS/lib.sh"
 
 pass=0; fail=0
@@ -82,25 +86,38 @@ eq "emit_deny Grok shape reason"    "$(printf '%s' "$out" | jq -r '.reason')"   
 eq "emit_deny Grok shape exit 0"    "$rc" "0"
 
 # A serializer failure must not be converted into a successful empty hook result.
-fake_bin=$(mktemp -d)
+fake_bin="$sandbox/bin"
+mkdir "$fake_bin" || exit 1
 printf '#!/bin/sh\nexit 1\n' > "$fake_bin/jq"
 chmod +x "$fake_bin/jq"
 out=$( (PATH="$fake_bin:$PATH" emit_deny "must fail closed") 2>/dev/null ); rc=$?
-rm -r -- "$fake_bin"
 [ "$rc" -ne 0 ] && [ -z "$out" ] \
     && ok "emit_deny serializer failure exits nonzero with no false allow" \
     || bad "emit_deny serializer failure was masked (rc=$rc)"
 
-# --- active_jsonl: Grok sessionId glob (only if a real grok session exists) ---
-grok_dir=$(ls -td "$HOME"/.grok/sessions/*/[0-9a-f]*/ 2>/dev/null | head -1)
-grok_dir="${grok_dir%/}"   # strip trailing slash so the join has no double '//'
-if [ -n "$grok_dir" ] && [ -f "$grok_dir/chat_history.jsonl" ]; then
-    sid=$(basename "$grok_dir")
-    got=$(GROK_SESSION_ID="$sid" HOOK_INPUT='{}' active_jsonl)
-    eq "active_jsonl Grok glob-by-sessionId" "$got" "$grok_dir/chat_history.jsonl"
-else
-    echo "  skip: no live grok session to test active_jsonl"
-fi
+# --- active_jsonl: only the event's session can be selected (#609) ---
+grok="$HOME/.grok/sessions/%2Fwork/a/chat_history.jsonl"
+kimi="$HOME/.kimi-code/sessions/wd_proj/a/agents/main/wire.jsonl"
+mkdir -p "${grok%/*}" "${kimi%/*}" "$HOME/.claude/projects/p" || exit 1
+touch "$grok" "$kimi" "$HOME/.claude/projects/p/b.jsonl" || exit 1
+eq "Grok runner ID" "$(GROK_SESSION_ID=a HOOK_INPUT='{}' active_jsonl)" "$grok"
+eq "Grok payload ID" "$(HOOK_INPUT='{"sessionId":"a"}' active_jsonl)" "$grok"
+eq "Grok conflicting IDs" "$(GROK_SESSION_ID=a HOOK_INPUT='{"sessionId":"b"}' active_jsonl)" ""
+eq "Mixed session fields" "$(HOOK_INPUT='{"sessionId":"b","session_id":"a"}' active_jsonl)" ""
+eq "Grok ID with a trailing newline" "$(HOOK_INPUT='{"sessionId":"a\n"}' active_jsonl)" ""
+eq "Kimi payload ID" "$(HOOK_INPUT='{"session_id":"a","tool_output":"ok"}' active_jsonl)" "$kimi"
+eq "Kimi ID with path components" "$(HOOK_INPUT='{"session_id":"a/../a"}' active_jsonl)" ""
+eq "Kimi missing ID" "$(GROK_SESSION_ID=a HOOK_INPUT='{"tool_output":"ok"}' active_jsonl)" ""
+eq "Claude missing path" "$(HOOK_INPUT='{"session_id":"a","tool_response":{}}' active_jsonl)" ""
+eq "Codex null path" "$(GROK_SESSION_ID=a HOOK_INPUT='{"session_id":"a","transcript_path":null}' active_jsonl)" ""
+eq "Grok missing ID" "$(HOOK_INPUT='{"hookEventName":"post_tool_use"}' active_jsonl)" ""
+eq "Grok missing file" "$(HOOK_INPUT='{"sessionId":"b"}' active_jsonl)" ""
+eq "Kimi missing file" "$(HOOK_INPUT='{"session_id":"b"}' active_jsonl)" ""
+eq "No event" "$(HOOK_INPUT='' active_jsonl)" ""
+
+mkdir -p "$HOME/.grok/sessions/%2Fother/a" || exit 1
+touch "$HOME/.grok/sessions/%2Fother/a/chat_history.jsonl" || exit 1
+eq "Duplicate session directories" "$(HOOK_INPUT='{"sessionId":"a"}' active_jsonl)" ""
 
 echo "---"
 echo "pass=$pass fail=$fail"
