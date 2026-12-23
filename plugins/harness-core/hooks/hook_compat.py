@@ -51,21 +51,29 @@ CODEX_ASK = (" Codex cannot ask for approval, so this call is denied (#693). To 
 
 def is_codex(payload: object) -> bool:
     """An explicit chassis, else the PLUGIN_ROOT that only the Codex plugin host sets
-    (the dispatcher passes it through and never invents it). Same rule as
-    versioning_autorun.codex_session; agy sets PLUGIN_ROOT too."""
-    if is_agy(payload):
-        return False
+    (the dispatcher passes it through and never invents it). agy sets PLUGIN_ROOT too.
+    ANTIGRAVITY_CONVERSATION_ID can be inherited by a Codex session started from an
+    agy shell, so with it set only a Codex-shaped payload (turn_id, measured on
+    0.179.0) counts as Codex; any other payload keeps agy's output form."""
     chassis = os.environ.get("HARNESS_CHASSIS", "")
     if chassis:
         return chassis == "codex"
-    return bool(os.environ.get("PLUGIN_ROOT"))
+    if not os.environ.get("PLUGIN_ROOT"):
+        return False
+    if isinstance(payload, dict) and (
+            "toolCall" in payload or ("hookEventName" in payload and "conversationId" in payload)):
+        return False  # agy's payload
+    if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return isinstance(payload, dict) and "turn_id" in payload
+    return True
 
 
 def permission(payload: object, decision: str, reason: str) -> str:
-    if decision == "ask" and is_codex(payload):
+    codex = is_codex(payload)
+    if decision == "ask" and codex:
         # Codex 0.179.0 runs the tool on "ask", in exec and in the TUI (#693).
         decision, reason = "deny", reason + CODEX_ASK
-    if is_agy(payload):
+    if is_agy(payload) and not codex:
         return json.dumps({"decision": decision, "reason": reason}, ensure_ascii=False, separators=(",", ":"))
     return json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse", "permissionDecision": decision, "permissionDecisionReason": reason,

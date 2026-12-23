@@ -152,16 +152,27 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
         ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/plugin"}, "ask"),
         ({"HARNESS_CHASSIS": "kimi"}, "ask"),
         ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "ask"),  # agy
+        # A Codex session that inherited agy's variable from the shell that started it.
+        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "HARNESS_CHASSIS": "codex"}, "deny"),
+        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "deny"),  # Codex payload
     ]
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     for index, (host, want) in enumerate(hosts):
         assert run_hook(payload("PreToolUse", f"clean-{index}"), tmp_path, host=host).stdout == ""
     assert guard.arm_session(SESSION, FP1, "fabricated_user_turn")
     for index, (host, want) in enumerate(hosts):
-        result = run_hook(payload("PreToolUse", f"quarantined-{index}"), tmp_path, host=host)
+        data = payload("PreToolUse", f"quarantined-{index}", "Bash", "true")
+        agy = "ANTIGRAVITY_CONVERSATION_ID" in host and want == "ask"
+        if agy:  # agy's own payload shape (hook_compat.normalize); Codex's has none of it
+            data = {"hookEventName": "PreToolUse", "conversationId": SESSION,
+                    "toolCall": {"id": f"quarantined-{index}", "name": "run_command",
+                                 "args": {"CommandLine": "true"}}}
+        if "ANTIGRAVITY_CONVERSATION_ID" in host and not agy:
+            data["turn_id"] = "turn"  # Codex's payload, measured on 0.179.0
+        result = run_hook(data, tmp_path, host=host)
         assert result.returncode == 0 and not result.stderr, host
         output = json.loads(result.stdout)
-        if "ANTIGRAVITY_CONVERSATION_ID" in host:
+        if agy:
             decision, reason = output["decision"], output["reason"]
         else:
             decision = output["hookSpecificOutput"]["permissionDecision"]
