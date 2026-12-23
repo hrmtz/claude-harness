@@ -476,12 +476,103 @@ class MeasureHookCostTest(unittest.TestCase):
         s = mhc.spread([5, 1, 4, 2, 3])
         self.assertEqual((s["median"], s["p25"], s["p75"], s["min"], s["max"]), (3, 2, 4, 1, 5))
         self.assertEqual(mhc.spread([7])["p75"], 7)
+        self.assertAlmostEqual(mhc.spread(list(range(11)))["p90"], 9)
 
     def test_matcher_follows_claude_code(self) -> None:
         for matcher, expected in [(None, True), ("", True), ("*", True), ("Bash", True),
                                   ("Bash|Read", True), ("Bas", False), ("Read|Grep", False),
                                   ("B.", True), ("mcp__.*", False), ("Write|Edit|apply_patch", False)]:
             self.assertEqual(mhc.matches(matcher, "Bash"), expected, matcher)
+
+    def test_payloads_follow_the_claude_shape_per_step(self) -> None:
+        steps = mhc.parse_steps(mhc.ALL_STEPS)
+        self.assertEqual(len(steps), 11)
+        self.assertIn(("SessionStart", "startup"), steps)
+        self.assertIn(("Stop", None), steps)
+        sample = str(self.tmp / "work" / mhc.SAMPLE_FILE)
+        for event, tool in steps:
+            body = json.loads(mhc.payload(event, tool, "ls", self.tmp, "toolu_1"))
+            self.assertEqual(body["hook_event_name"], event)
+            self.assertEqual(body["session_id"], SID)
+            if event in mhc.EVENTS:
+                self.assertEqual((body["tool_name"], body["tool_use_id"]), (tool, "toolu_1"))
+                self.assertEqual("tool_response" in body, event == "PostToolUse")
+                if tool != "Bash":
+                    self.assertEqual(body["tool_input"]["file_path"], sample)
+            else:
+                self.assertNotIn("tool_name", body)
+        self.assertEqual(json.loads(mhc.payload("SessionStart", "startup", "", self.tmp, ""))["source"], "startup")
+        self.assertIn("prompt", json.loads(mhc.payload("UserPromptSubmit", None, "", self.tmp, "")))
+        self.assertIs(json.loads(mhc.payload("Stop", None, "", self.tmp, ""))["stop_hook_active"], False)
+        for bad in ("PreToolUse", "Stop:Bash", "Nope", ""):
+            with self.assertRaises(SystemExit):
+                mhc.parse_steps(bad)
+
+    def test_steps_run_the_hooks_of_each_event_and_tool(self) -> None:
+        path = self.settings("s", {
+            "PreToolUse": [hook("cat > /dev/null", "Read"), hook(": edit", "Edit|Write")],
+            "PostToolUse": [hook('cat > "$HOME/post.$$.json"', "Edit")],
+            "UserPromptSubmit": [hook(": prompt", "ignored")],  # Claude Code ignores this matcher
+            "Stop": [hook(": stop")],
+            "SessionStart": [hook(": resume", "resume"), hook(": any")],
+        })
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0",
+                                 "--steps", mhc.ALL_STEPS)
+        row = result["a"]["trials"][0]
+        ran = sorted(f'{h["event"]}:{h["hook"]}' for h in row["per_hook"])
+        self.assertEqual(ran, sorted(["PreToolUse[Read]:cat", "PreToolUse[Edit]::", "PreToolUse[Write]::",
+                                      "PostToolUse[Edit]:cat", "UserPromptSubmit::", "Stop::",
+                                      "SessionStart::"]))
+        self.assertEqual(len(row["event_wait_ms"]), 11)
+        self.assertIn("p90", result["a"]["summary"]["per_hook_ms"]["Stop::"])
+        self.assertIn("SessionStart", result["a"]["summary"]["event_wait_ms"])
+        # a hook of a measured non-Bash step is checked against the dispatcher shape
+        done = subprocess.run([sys.executable, str(SCRIPT), "--a", f"{ROOT}={path}", "--steps", "Stop"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stderr)
+
+    def test_leave_one_out_ranks_by_what_a_hook_adds_to_the_wait(self) -> None:
+        slow, fast = self.tmp / "slow.sh", self.tmp / "fast.sh"
+        slow.write_text("sleep 0.3\n")
+        fast.write_text("sleep 0.02\n")
+        path = self.settings("l", {"PreToolUse": [hook(f"sh {slow}"), hook(f"sh {fast}")],
+                                   "Stop": [hook(": stop")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--loo", "--aa", "3", "--pairs", "3",
+                                 "--loo-extend", "5", "--warmup", "0", "--steps", "PreToolUse:Bash,Stop")
+        pre = result["loo"]["PreToolUse"]
+        self.assertEqual((pre["invalid"], len(pre["hooks"])), (0, 2))
+        self.assertGreater(pre["wait_all"]["median"], 280)
+        top, hidden = pre["hooks"]
+        self.assertEqual(top["hook"], "PreToolUse:slow.sh")
+        self.assertGreater(top["diff"]["median"], 200)  # without it the wait is the fast hook's
+        self.assertFalse(top["within_noise"])
+        self.assertEqual(top["pairs"], 3)
+        self.assertGreater(top["own_ms"]["median"], 280)
+        # the fast hook runs inside the slow one's wait: removing it saves next to nothing
+        self.assertLess(abs(hidden["diff"]["median"]), 100)
+        self.assertGreater(hidden["own_ms"]["median"], 15)
+        self.assertIn(hidden["pairs"], (3, 5))
+        self.assertEqual([h["hook"] for h in result["loo"]["Stop"]["hooks"]], ["Stop::"])
+        self.assertEqual(result["shim"]["failures"], [])
+        self.assertIn("wait with all hooks", self.stdout)
+        self.assertNotIn("a", result)  # no plain trials in --loo
+
+    def test_leave_one_out_alternates_order_and_voids_failed_pairs(self) -> None:
+        log = self.tmp / "loo.log"
+        # each trial logs the hooks that ran, x before y
+        path = self.settings("v", {"PreToolUse": [hook(f"echo x >> '{log}'"),
+                                                  hook(f"sleep 0.1; echo y >> '{log}'")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--loo", "--aa", "1", "--pairs", "2",
+                                 "--loo-extend", "0", "--warmup", "0")
+        # shim trial, one A/A pair, then per hook: with, without; without, with
+        self.assertEqual("".join(log.read_text().split()), "xy" + "xyxy" + "xyyyxy" + "xyxxxy")
+        self.assertEqual([h["pairs"] for h in result["loo"]["PreToolUse"]["hooks"]], [2, 2])
+        bad = self.settings("w", {"PreToolUse": [hook("exit 5"), hook(": ok")]})
+        result = self.run_script("--a", f"{ROOT}={bad}", "--loo", "--aa", "2", "--pairs", "2",
+                                 "--warmup", "0", code=3)
+        pre = result["loo"]["PreToolUse"]
+        self.assertEqual(pre["invalid"], 2)
+        self.assertNotIn("wait_all", pre)
 
     def test_bad_wiring_exits_2(self) -> None:
         done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(self.tmp)],
