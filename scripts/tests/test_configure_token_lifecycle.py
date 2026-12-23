@@ -33,18 +33,17 @@ def test_preview_apply_backup_and_idempotence(tmp_path, monkeypatch):
 
 
 def test_spawn_native_window_precedence():
-    # This checks the actual generated launch command, without starting tmux or
-    # a paid model. Native behavior is covered by test_native_autocompact.py.
+    # Check the Claude command before dispatch. test_worker_memory.sh covers
+    # its delivery to tmux and test_native_autocompact.py covers native behavior.
     import os
     import shlex
     import subprocess
     source = (Path(__file__).parents[2] / "plugins/harness-formation/bin/formation").read_text()
     begin = source.index('    local compact_window=')
-    end = source.index('\n\n', begin)
+    end = source.index('\n  fi', begin)
     fragment = source[begin:end].replace("    local compact_", "    compact_")
+    fragment += '\nprintf "%s\\n" "$guard_command $launch_command"'
     prefix = '''
-tmux() { printf '%s\\n' "$4"; }
-pane_id=%test
 guard_command=guard
 session_name=test
 claude_perm_flag=--permission-mode\\ default
