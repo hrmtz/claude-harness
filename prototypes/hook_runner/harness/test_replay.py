@@ -61,11 +61,24 @@ class Logs(unittest.TestCase):
         self.assertEqual(info["sidechain_calls"], 5)
         self.assertEqual(info["excluded"], {"no-command": 1, "no-cwd": 1, "unparseable": 1, "duplicate": 1})
         self.assertEqual(info["cwd_fallback"], 1)
-        self.assertEqual((info["hook_pairs"], info["hook_equal"]), (1, 1))
+        self.assertEqual((info["hook_pairs"], info["hook_command_equal"]), (1, 1))
         broken = copy.deepcopy(stats)
         broken["claude"]["found"] -= 1
         with self.assertRaises(Invalid):
             denominator(broken, [call[:2] for call in calls])
+
+    def test_sample_compares_only_commands_for_each_tool_id(self):
+        hook = parse(request(CALL)[0])
+        hook.update(cwd="/elsewhere", permission_mode="plan")
+        other = copy.deepcopy(hook)
+        other["tool_use_id"] = UID + "b"
+        changed = copy.deepcopy(other)
+        changed["tool_input"]["command"] += " "
+        self.write(".claude/projects/a.jsonl", claude(), claude(UID + "b"),
+                   hook, hook, other, changed)
+        _, stats = extract(self.home)
+        self.assertEqual(stats["claude"]["hook_pairs"], 2)
+        self.assertEqual(stats["claude"]["hook_command_equal"], 1)
 
     def test_codex_item_and_function(self):
         def item(typ, **kwargs):

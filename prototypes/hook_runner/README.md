@@ -61,8 +61,11 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   IDs are included when available. Grok uses camelCase and agy uses
   `toolCall.args.CommandLine` and `Cwd`. Exact hook serialization, omitted
   options, session settings and any rewriting between log and hook are
-  unknown. All directly recorded PreToolUse envelopes with matching IDs
-  form the paired sample. Zero pairs means no estimate.
+  unknown. `hook_pairs` counts replayed tool IDs with a directly recorded
+  PreToolUse command. `hook_command_equal` counts IDs where all such command
+  strings match the replayed command byte for byte. This rate measures only
+  command reconstruction. It excludes cwd, permission mode and other payload
+  fields. Zero pairs means no estimate.
 - The environment contains a fixed PATH and C.UTF-8 locale plus private
   HOME and TMPDIR. Claude gets CLAUDE_PLUGIN_ROOT, native Codex gets PLUGIN_ROOT,
   Kimi and Grok get HARNESS_CHASSIS, Grok also gets its session, event and

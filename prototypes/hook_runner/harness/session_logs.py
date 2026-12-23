@@ -147,7 +147,7 @@ def calls(cli, row):
 
 
 def sample(row):
-    """Only pair typed PreToolUse records with a matching id. Ignore prose."""
+    """Pair only the command bytes from typed PreToolUse records by tool ID."""
     payload = obj(row.get("payload"))
     for p in (row, payload, obj(row.get("hook_input")), obj(payload.get("hook_input")),
               obj(row.get("hookInput")), obj(payload.get("item"))):
@@ -185,7 +185,7 @@ def extract(home):
         excluded = dict.fromkeys(EXCLUSIONS, 0)
         stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
-                           "hook_equal": 0, "different_copies": 0, "opaque_exec": 0}
+                           "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
         last, samples, best = {}, {}, {}
         for root, pattern in sources:
             for path, stream, left in logs(home, root, pattern):
@@ -260,7 +260,7 @@ def extract(home):
                 continue
             if uid in samples:
                 st["hook_pairs"] += 1
-                st["hook_equal"] += samples[uid] == {sha(cmd.encode())}
+                st["hook_command_equal"] += samples[uid] == {sha(cmd.encode())}
             st["cwd_fallback"] += fallback
             st["replayed"] += 1
             selected[cli, uid] = (cli, uid, sid, cwd, cmd, turn)

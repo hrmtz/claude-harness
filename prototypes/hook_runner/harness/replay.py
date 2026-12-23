@@ -105,12 +105,12 @@ def frozen_tree(scratch, dev):
 def report(real, gate):
     lines = ["# Offline Bash replay", "", "Frozen dev commit " + gate["baseline"]["dev"], "",
              "## Calls in local session logs", "",
-             "| CLI | files | found | replayed | no-command | no-cwd | unparseable | duplicate | fs-dependent | paired / equal |",
+             "| CLI | files | found | replayed | no-command | no-cwd | unparseable | duplicate | fs-dependent | command matches / paired calls |",
              "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|"]
     for cli, st in real["denominators"].items():
         ex = st["excluded"]
-        sample = (f"{st['hook_pairs']} / {st['hook_equal']} ({st['hook_equal'] / st['hook_pairs']:.1%})"
-                  if st["hook_pairs"] else "n/a")
+        equal, pairs = st["hook_command_equal"], st["hook_pairs"]
+        sample = f"{equal} / {pairs} ({equal / pairs:.1%})" if pairs else "n/a"
         lines.append(f"| {cli} | {st['files']} | {st['found']} | {st['replayed']} | {ex['no-command']} | "
                      f"{ex['no-cwd']} | {ex['unparseable']} | {ex['duplicate']} | "
                      f"{real['files'][cli]['fs-dependent']} | {sample} |")
