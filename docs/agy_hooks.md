@@ -18,20 +18,40 @@ guard, the hooks use those copies only when agy sets
 `harness-hook` dispatcher when one is installed (#680).
 
 harness-core has its own agy manifest, `.antigravity-plugin/plugin.json`, so
-agy installs it as a native plugin and reads the root `hooks.json`, not
-`hooks/hooks.json` (#495). That file lists what the converter would import,
-except that the Bash guard goes through `hooks/agy_bash_guard_entry.sh`.
-agy reads any nonzero exit from a hook as allow. The entry turns every guard
-failure (timeout, crash, invalid input, missing jq or `lib.sh`) into a deny
-with exit 0. Claude, Codex, Kimi and Grok do not read the root `hooks.json`.
-`plugins/harness-core/tests/test_agy_hooks.py` checks that the root file
-matches `hooks/hooks.json`. When you change `hooks/hooks.json`, update both.
+agy installs it as a native plugin (#495). The copy holds both the root
+`hooks.json` and `hooks/hooks.json`; agy reads only the root one. That file
+lists what the converter would import, in the same order and with the same
+matchers, types and timeouts, except that the Bash guard goes through
+`hooks/agy_bash_guard_entry.sh`. The SessionStart
+`install-cache-safe-entrypoints` hook always runs from the copy.
+Claude, Codex, Kimi and Grok read `hooks/hooks.json` and never the root file.
 
-An agy copy installed before #495 still holds the converted registration.
-Run `agy plugin install "$PWD/plugins/harness-core"` again: the install
-replaces the plugin directory and its `hooks.json`, so the old registration
-does not keep running next to the new one. The drift check below reports a
-copy whose `hooks.json` differs from the checkout.
+agy reads any nonzero exit, timeout or invalid JSON from a hook as allow. The
+entry always exits 0. It allows only when the guard exits 0 with no output
+and the guard's files match `hooks/agy_bash_guard.sha256`; an empty or broken
+file could also exit 0 silently. It forwards a guard deny only after decoding
+it as one deny object and encoding it again. Everything else, including a
+timeout, a crash, invalid input, a missing jq, `lib.sh` or `python3`, is a
+fixed deny. It needs `python3` but not jq or the dispatcher.
+
+Keep two files in step with the checkout. `test_agy_hooks.py` fails until
+you do:
+
+- After changing `hooks/hooks.json`, update the root `hooks.json` to match.
+  To regenerate it, run `agy plugin install` on a copy without
+  `.antigravity-plugin` into a scratch HOME. Take the installed `hooks.json`
+  and point the Bash guard at the entry.
+- After changing a file the guard loads (listed in
+  `hooks/agy_bash_guard_entry.py`), run
+  `python3 plugins/harness-core/hooks/agy_bash_guard_entry.py --write-pins`.
+  If the pins are stale, agy denies every shell command.
+
+A copy installed before #495 still holds the converted registration and
+keeps running it until you reinstall. Run
+`agy plugin install "$PWD/plugins/harness-core"` and start a new
+conversation. The install replaces the plugin directory, so exactly one
+harness-core registration remains. The drift check below reports a stale
+copy as `/hooks.json (differs)`.
 
 The nightly [drift observer](hook_wiring_drift.md) reports installed copies that
 differ from the checkout. It never reinstalls them. Run the check directly:

@@ -17,6 +17,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
+import signal
 import subprocess
 import tempfile
 import time
@@ -36,6 +38,8 @@ AGY_ENTRY = "exec bash ./hooks/agy_bash_guard_entry.sh"  # root hooks.json (test
 
 # Must stay under agy's hook kill with margin (the guard's watchdog is 3 s).
 DEADLINE = 4.8
+# A run still going after this is one the CLI's 5 s hook timeout would kill.
+HOOK_KILL = 5.1
 HOST_VARS = ("ANTIGRAVITY_CONVERSATION_ID", "HARNESS_CHASSIS", "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT",
              "GROK_SESSION_ID", "GROK_HOOK_EVENT", "BASH_COMMAND_GUARD_INNER", "BASH_COMMAND_GUARD_HOST")
 DISPATCHER_ID = "# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1"
@@ -115,14 +119,22 @@ class Harness(unittest.TestCase):
             if not hold_stdin:
                 proc.stdin.close()
             try:
-                proc.wait(timeout=30)
+                proc.wait(timeout=HOOK_KILL if hold_stdin else 30)
+            except subprocess.TimeoutExpired:
+                pass  # rc None below: still running when the CLI would kill the hook
             finally:
+                took = time.monotonic() - start
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)  # reap the whole hook group
+                except OSError:
+                    pass
                 if hold_stdin:
                     proc.stdin.close()
-            took = time.monotonic() - start
+                proc.wait()
+            rc = None if took >= HOOK_KILL else proc.returncode
             out.seek(0)
             err.seek(0)
-            return proc.returncode, out.read(), err.read(), took
+            return rc, out.read(), err.read(), took
 
     # -- answers ---------------------------------------------------------------
     def assert_agy_deny(self, result):
@@ -214,6 +226,54 @@ class AgyRegistration(Harness):
                 self.each(self.assert_agy_deny, agy_payload("ls"),
                           prepare=lambda root: (root / "hooks/lib.sh").write_text(body + "\n"))
 
+    # The entry is agy-only and pinned (#495 review 1): these go straight to it.
+    def entry(self, payload, prepare=None):
+        return self.agy(payload, prepare=prepare)
+
+    @staticmethod
+    def repin(root):
+        subprocess.run(["python3", str(root / "hooks/agy_bash_guard_entry.py"), "--write-pins"], check=True)
+
+    def test_silent_exit_from_a_changed_guard_is_not_an_allow(self):
+        # Exit 0 with no output is an allow only from the pinned guard.
+        for name, body in (("empty guard", ("bash_command_guard.sh", "")),
+                           ("lib.sh exits 0", ("lib.sh", "exit 0\n")),
+                           ("portable.sh exits 0", ("../lib/portable.sh", "exit 0\n"))):
+            with self.subTest(name):
+                self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root, b=body: (
+                    root / "hooks" / b[0]).write_text(b[1])))
+        with self.subTest("pins file missing"):
+            self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root: (
+                root / "hooks/agy_bash_guard.sha256").unlink()))
+        with self.subTest("pinned guard allows"):
+            self.assert_allow(self.entry(agy_payload("ls")))
+
+    def test_deny_json_is_checked_and_rebuilt(self):
+        # A pinned guard that prints a broken deny still yields a valid one.
+        def broken(root):
+            (root / "hooks/lib.sh").write_text('printf \'{"decision":"deny","reason":"a\\001b"}\\n\'; exit 0\n')
+            self.repin(root)
+        result = self.entry(agy_payload("ls"), broken)
+        self.assert_agy_deny(result)
+        self.assertNotIn("\x01", result[1])
+        # A valid reason with escapes and non-ASCII text arrives unchanged.
+        reason = 'ファイル "x" \\ tab\there\nnext'
+        line = json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False)
+
+        def valid(root):
+            (root / "hooks/lib.sh").write_text(f"printf '%s\\n' {shlex.quote(line)}; exit 0\n")
+            self.repin(root)
+        result = self.entry(agy_payload("ls"), valid)
+        self.assert_agy_deny(result)
+        self.assertEqual(json.loads(result[1])["reason"], reason)
+
+    def test_check_unavailable(self):
+        # python3 missing or broken: the wrapper still denies.
+        for body in ("exit 127", "exit 0", "echo allow; echo allow; exit 0"):
+            with self.subTest(body=body):
+                write_exe(self.shim / "python3", body)
+                self.assert_agy_deny(self.entry(agy_payload("ls")))
+
 
 class OtherRegistrations(Harness):
     """Claude and Codex keep their protocol when an agy parent leaks its variables."""
@@ -258,7 +318,21 @@ class OtherRegistrations(Harness):
             with self.subTest(name, case="invalid JSON"):
                 self.assert_refused(self.run_command(command, '{"tool_name":', cwd, env))
             with self.subTest(name, case="stdin held open"):
-                self.assert_refused(self.run_command(command, cli_payload("ls"), cwd, env, hold_stdin=True))
+                # Through the dispatcher this can still be waiting for EOF at the hook
+                # timeout (#651), on dev as here: the same result, never an allow.
+                # test_guard_alone_refuses_held_stdin covers the guard's own refusal.
+                result = self.run_command(command, cli_payload("ls"), cwd, env, hold_stdin=True)
+                if result[0] is None and "ANTIGRAVITY_CONVERSATION_ID" not in env:
+                    self.assertEqual(result[1], "", result[2][-300:])
+                else:
+                    self.assert_refused(result)
+
+    def test_guard_alone_refuses_held_stdin(self):
+        # The leaked marker is left out: there the guard answers in agy's shape (#680).
+        for leak, extra in (("no leak", {}),) + self.LEAKS[:1]:
+            with self.subTest(leak):
+                self.assert_refused(self.run_command(f'exec bash "{CORE}/hooks/bash_command_guard.sh"',
+                                                     cli_payload("ls"), self.tmp, extra, hold_stdin=True))
 
     def test_leaked_chassis(self):
         self.check(self.LEAKS[:1])

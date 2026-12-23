@@ -25,6 +25,11 @@ on:
       - "plugins/harness-rails/hooks/**"
       - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_agy_hooks.py"
+      - "plugins/harness-core/tests/test_agy_guard_entry.py"
+      - "plugins/harness-core/hooks.json"  # agy native manifest (#495)
+      - "plugins/harness-core/.antigravity-plugin/**"
+      - "scripts/check_agy_plugin_drift.py"
+      - "scripts/tests/test_check_agy_plugin_drift.py"
       - "plugins/harness-core/tests/test_portable_userland.sh"
       - "plugins/harness-core/tests/test_credential_scrub_build.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
@@ -126,6 +131,8 @@ jobs:
           bash plugins/harness-core/tests/test_lib_agy_compat.sh
           bash plugins/harness-core/tests/test_lib_grok_compat.sh
           python3 plugins/harness-core/tests/test_agy_hooks.py
+          python3 plugins/harness-core/tests/test_agy_guard_entry.py
+          python3 scripts/tests/test_check_agy_plugin_drift.py
           python3 plugins/harness-core/tests/test_sanada_autobackup.py
           python3 plugins/harness-core/tests/test_temporal_anchor.py
           python3 plugins/harness-core/tests/test_stall_autocontinue_codex.py

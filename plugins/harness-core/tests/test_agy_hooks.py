@@ -1,6 +1,6 @@
 """Synthetic Antigravity CLI 1.6 hook / transcript contracts. No model calls."""
 import json
-from collections import Counter
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -11,6 +11,20 @@ import unittest
 
 CORE = Path(__file__).resolve().parents[1]
 HOOKS = CORE / "hooks"
+# agy 1.6.2's plugin converter, as observed in its output (#495).
+AGY_MATCHERS = {
+    "*": "*",
+    "Bash": "run_command",
+    "Bash|Monitor|monitor": "run_command",
+    "Read": "view_file|read_file",
+    "Read|Grep": "view_file|read_file|grep_search",
+    "Write|Edit|apply_patch": "write_to_file|write_file|replace_file_content|edit_file",
+    "Bash|Monitor|monitor|Grep|Task|Agent|WebFetch|mcp__.*": "run_command|grep_search|invoke_subagent|read_url_content",
+    "Bash|Monitor|monitor|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.*":
+        "run_command|view_file|read_file|grep_search|replace_file_content|edit_file|write_to_file|write_file"
+        "|invoke_subagent|read_url_content",
+}
+AGY_UNMATCHED = ("PowerShell", "mcp__.*__(read_file|read_text_file|get_file)$")  # "no tool matches it"
 
 
 class AntigravityHooks(unittest.TestCase):
@@ -93,34 +107,56 @@ class AntigravityHooks(unittest.TestCase):
         # .antigravity-plugin/plugin.json makes `agy plugin install` load the root
         # hooks.json as is, instead of converting hooks/hooks.json (#495). The root
         # file must register what the converter would, except that the Bash guard
-        # goes through the agy-only entry. The converter skips events agy lacks and
-        # matchers that name no agy tool (PowerShell, mcp__*).
+        # goes through the agy-only entry. This models agy 1.6.2's converter, as
+        # observed: it keeps the events agy has and every block in order, maps each
+        # matcher to agy tool names (blocks whose matcher names no agy tool are
+        # skipped), flattens matcher-less SessionStart and Stop blocks, and keeps
+        # type, command and timeout. A matcher missing from AGY_MATCHERS fails here:
+        # regenerate the root file with `agy plugin install` into a scratch HOME.
         guard = 'exec bash "./hooks/bash_command_guard.sh"'
         entry = "exec bash ./hooks/agy_bash_guard_entry.sh"
-        converted = Counter()
-        for event in ("SessionStart", "PreToolUse", "PostToolUse", "Stop"):
+        expected = {}
+        for event in ("PostToolUse", "PreToolUse", "SessionStart", "Stop"):
+            expected[event] = []
             for block in json.loads((HOOKS / "hooks.json").read_text())["hooks"].get(event, []):
-                if block.get("matcher", "") == "PowerShell" or block.get("matcher", "").startswith("mcp__"):
-                    continue
-                for hook in block["hooks"]:
-                    converted[event, hook["command"].replace("${CLAUDE_PLUGIN_ROOT}", ".")] += 1
-        native = Counter()
+                hooks = [{"type": h["type"], "command": h["command"].replace("${CLAUDE_PLUGIN_ROOT}", "."),
+                          "timeout": h["timeout"]} for h in block["hooks"]]
+                matcher = block.get("matcher")
+                if matcher is None and event in ("SessionStart", "Stop"):
+                    expected[event] += hooks
+                elif matcher is None:
+                    expected[event].append({"matcher": "", "hooks": hooks})
+                elif matcher not in AGY_UNMATCHED:
+                    self.assertIn(matcher, AGY_MATCHERS, "new matcher: regenerate the root hooks.json")
+                    expected[event].append({"matcher": AGY_MATCHERS[matcher], "hooks": hooks})
+        old = [h for b in expected["PreToolUse"] for h in b["hooks"] if guard in h["command"]]
+        self.assertEqual(len(old), 1)
+        old[0]["command"] = entry
         manifest = json.loads((CORE / "hooks.json").read_text())
         self.assertEqual(list(manifest), ["harness-core"])
-        for event, blocks in manifest["harness-core"].items():
-            for block in blocks:
-                for hook in block.get("hooks", [block]):  # agy writes matcher-less hooks flat
-                    native[event, hook["command"]] += 1
-        self.assertEqual(native[("PreToolUse", entry)], 1)
-        old = [key for key in converted if guard in key[1]]
-        self.assertEqual(len(old), 1)
-        converted[("PreToolUse", entry)] = converted.pop(old[0])
-        self.assertEqual(native, converted)
+        self.assertEqual(manifest["harness-core"], expected)
         plugin = json.loads((CORE / ".antigravity-plugin/plugin.json").read_text())
         self.assertEqual(plugin["name"], "harness-core")
         # Only agy reaches the entry: no other CLI's registration names it.
         for other in (HOOKS / "hooks.json", CORE.parent / "cross_cli_hooks.json"):
             self.assertNotIn("agy_bash_guard_entry", other.read_text())
+
+    def test_agy_guard_pins(self):
+        # The agy entry allows only when these files match their pins (#495).
+        sys.path.insert(0, str(HOOKS))
+        try:
+            import agy_bash_guard_entry as entry
+        finally:
+            sys.path.pop(0)
+        self.assertTrue(entry.pinned(), "run: python3 plugins/harness-core/hooks/agy_bash_guard_entry.py --write-pins")
+        # Every file a pinned file loads by name is pinned too.
+        loads = re.compile(r'(?:\$GUARD_HOOKS|\$\(dirname "\$0"\)|\$_h_hooks_dir)/([\w./-]+\.(?:sh|py))'
+                           r'|^\s*from (\w+) import', re.M)
+        for name in entry.FILES:
+            for path, module in loads.findall((HOOKS / name).read_text()):
+                target = path or f"{module}.py"
+                if (HOOKS / target).is_file():
+                    self.assertIn(os.path.normpath(target), [os.path.normpath(f) for f in entry.FILES], name)
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
