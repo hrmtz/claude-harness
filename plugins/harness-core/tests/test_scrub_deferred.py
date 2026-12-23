@@ -306,6 +306,36 @@ class DeferredScrubTest(unittest.TestCase):
         self.path.symlink_to(real)
         self.assertIn("FAILED", self.hook("credential_scrub.sh"))
 
+    def test_slow_scan_warns_and_still_redacts_the_late_result(self):
+        use, result = rows(failure=True)
+        self.path.write_text(use)
+        tools = self.home / "bin"
+        tools.mkdir()
+        grep = tools / "grep"
+        # BSD grep switches to recursive search if its executable name starts with r.
+        grep.write_text('#!/bin/sh\n[ "$2" != -f ] || sleep 8\nPATH="${PATH#*:}" exec grep "$@"\n')
+        grep.chmod(0o700)
+        with mock.patch.object(vs, "STATE_DIR", self.state / "deferred"):
+            vs.write_state(self.path, "earlier", "value", "failed")
+        with mock.patch.dict(os.environ, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}"):
+            start = time.monotonic()
+            message = self.hook("credential_value_scrub.sh", hook_event_name="PostToolUseFailure",
+                                error=TEXT)
+            elapsed = time.monotonic() - start
+        with self.path.open("a") as writer:
+            writer.write(result)
+        self.assertLess(elapsed, 10)
+        reply = json.loads(message)["hookSpecificOutput"]
+        self.assertEqual(reply["hookEventName"], "PostToolUseFailure")
+        self.assertIn("earlier", reply["additionalContext"])
+        self.assertIn("scan FAILED", reply["additionalContext"])
+        self.assertIn("may remain", reply["additionalContext"])
+        self.assertNotIn("sanitized", message)
+        self.assertIn("transcript_sanitized=yes", self.incidents())
+        self.assertNotIn(VALUE, self.path.read_text())
+        self.assertIn("confirmed an in-place redaction", self.hook("credential_value_scrub.sh", "clean"))
+        self.assertFalse(self.hook("credential_value_scrub.sh", "clean"))
+
     def test_subagent_transcript(self):
         self.path.write_text("{}\n")
         child = self.home / "sess/subagents/agent-a1.jsonl"

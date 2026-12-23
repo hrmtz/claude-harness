@@ -45,7 +45,7 @@ Invariants:
   I2: Manifest files outside ~/.claude/state/credential_scrub/manifest/ are NOT
       loaded. No discovery glob. Trust boundary == local state dir owned by user.
   I3: format_version mismatch → fail-safe + hook_log; never silent ignore.
-  I4: Any uncaught exception in scan / redact → fail-safe + hook_log; exit 0.
+  I4: Any uncaught exception in scan / redact → generic warning + hook_log; exit 0.
   I5: Output is ALWAYS scanned — never fail-open by hard-skipping on size (#39).
       The candidate-run prefilter + a bounded global HMAC budget (MAX_SCAN_WINDOWS)
       + a wall-clock soft-deadline (MAX_SCAN_SECONDS) keep cost finite. Delimited
@@ -164,13 +164,13 @@ def load_salt() -> bytes | None:
         data = SALT_FILE.read_bytes()
         if len(data) != 32:
             hook_log(f"salt corrupt: expected 32 bytes, got {len(data)}; scrub disabled")
-            return None
+            raise ValueError("invalid salt size")
         return data
     except FileNotFoundError:
         return None
     except OSError as e:
         hook_log(f"salt read error: {type(e).__name__}; scrub disabled")
-        return None
+        raise
 
 
 def algorithm_available(algorithm: str) -> bool:
@@ -202,22 +202,25 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
     """
     Returns:
       by_byte_length: dict[int, dict[hmac_hex, list[key_name]]]
-      algorithm: declared algorithm or None if no usable manifest
+      algorithm: declared algorithm or None if no manifests are installed
     """
-    import yaml
     by_length: dict[int, dict[str, list[str]]] = {}
     algorithms: set[str] = set()
 
-    if not MANIFEST_DIR.is_dir():
+    try:
+        files = list(MANIFEST_DIR.iterdir())
+    except FileNotFoundError:
         return by_length, None
 
-    manifest_files = sorted(MANIFEST_DIR.glob("*.scrub.json"))
+    manifest_files = sorted(fp for fp in files if fp.name.endswith(".scrub.json"))
     if not manifest_files:
-        manifest_files = sorted(MANIFEST_DIR.glob("*.scrub.yaml"))
+        manifest_files = sorted(fp for fp in files if fp.name.endswith(".scrub.yaml"))
+    if not manifest_files:
+        return by_length, None
 
     if len(manifest_files) > MAX_MANIFEST_FILES:
         hook_log(f"too many manifests ({len(manifest_files)} > {MAX_MANIFEST_FILES}); refuse to load")
-        return {}, None
+        raise ValueError("too many manifests")
 
     total_entries = 0
     for fp in manifest_files:
@@ -229,6 +232,9 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
         if not os.path.isfile(fp) or st.st_uid != os.getuid():
             hook_log(f"manifest provenance reject: {fp.name}")
             continue
+
+        if fp.suffix == ".yaml":
+            import yaml
 
         try:
             if fp.suffix == ".json":
@@ -272,8 +278,11 @@ def load_manifests() -> tuple[dict[int, dict[str, list[str]]], str | None]:
 
     if len(algorithms) > 1:
         hook_log(f"mixed algorithms in manifests: {algorithms}; scrub disabled")
-        return {}, None
-    return by_length, (next(iter(algorithms)) if algorithms else None)
+        raise ValueError("mixed algorithms")
+    if not by_length:
+        hook_log("no usable entries in installed manifests")
+        raise ValueError("unusable manifests")
+    return by_length, next(iter(algorithms))
 
 
 # ----------------------------------------------------------------------------
@@ -741,10 +750,7 @@ def main() -> int:
         # Concat with separator so candidate-run regex doesn't bridge fields
         tool_output = (tool_output + "\n" + augmented) if tool_output else augmented
 
-    if not tool_output or not transcript:
-        return 0
-    transcript_path = Path(transcript)
-    if not transcript_path.is_file():
+    if not tool_output:
         return 0
 
     # I5 (#39): NO hard skip on size. Always scan; the candidate-run prefilter and
@@ -757,16 +763,17 @@ def main() -> int:
         # range must not abort the scan (the top-level handler would exit 0 unscanned).
         output_bytes = tool_output.encode("utf-8", errors="surrogatepass")
 
-    salt = load_salt()
-    if salt is None:
-        # No salt installed yet — scrub is disabled. Surface once per session via context.
-        return 0
-
     # I4: scan and redact wrapped in fail-safe
     try:
+        salt = load_salt()
+        if salt is None:
+            return 0
         by_length, algorithm = load_manifests()
         if not by_length or not algorithm:
             return 0
+        transcript_path = Path(transcript)
+        if not transcript_path.is_file():
+            raise FileNotFoundError("no transcript")
         # H7 (round 2): preflight algorithm availability AFTER load and BEFORE scan.
         # If manifest declares blake3-keyed but blake3 isn't importable, surface
         # explicitly — used to be a silent FN inside the scan loop (P4 violation).
@@ -795,10 +802,7 @@ def main() -> int:
             return 0
         literals = [w for w, _ in hits]
     except Exception as e:
-        # I4: any uncaught exception → fail-safe + hook_log (no value / hash leak)
-        hook_log(f"scan/redact exception {type(e).__name__}: trace suppressed")
-        # Best-effort: also avoid emitting tb to stderr (default behavior would dump locals on -v)
-        return 0
+        return scan_failure(e)
 
     key_names = sorted({k for _, names in hits for k in names})
     session_id = session_id_from_raw(raw_input)
@@ -862,17 +866,20 @@ def main() -> int:
     return 0
 
 
+def scan_failure(error: BaseException) -> int:
+    # Exception messages can contain the input. Only log the class.
+    hook_log(f"scan/redact exception {type(error).__name__}: trace suppressed")
+    emit_generic_context(
+        "⚠️  credential_scrub: scan FAILED. A credential may remain in the transcript. "
+        "Check ~/.claude/state/hook_logs/hooks.log before continuing."
+    )
+    return 0
+
+
 if __name__ == "__main__":
-    # I4 catch-all — never propagate to parent shell with non-zero.
-    # Exclude SystemExit / KeyboardInterrupt from suppression (= they are control flow,
-    # not bugs; SystemExit(0) from main() must propagate cleanly).
     try:
         sys.exit(main())
     except (SystemExit, KeyboardInterrupt):
         raise
-    except BaseException:
-        try:
-            hook_log("top_level_exception suppressed")
-        except Exception:
-            pass
-        sys.exit(0)
+    except BaseException as error:
+        sys.exit(scan_failure(error))
