@@ -523,12 +523,13 @@ def redact_jsonl(transcript_path: Path, literals: list[bytes], tail: str = "reda
 
 
 def defer_redaction(literals: list[bytes], transcript: str, call_id: str,
-                    key_names: list[str], session_id: str) -> None:
+                    key_names: list[str], session_id: str, saved: str | None) -> None:
     """Redact once the CLI has written this tool result (#450). The literals
     go through a pipe: never argv, the environment or a file."""
     job = json.dumps({"literals": [lit.decode("latin-1") for lit in literals],
                       "transcript": transcript, "call_id": call_id,
-                      "key_names": key_names, "session_id": session_id, "detached": True})
+                      "key_names": key_names, "session_id": session_id, "detached": True,
+                      "saved": saved})
     credential_value_scrub.mark_pending(transcript, call_id, "hash")
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve()), "--deferred"],
@@ -546,10 +547,9 @@ def run_deferred() -> int:
     confirmed = False
     try:
         literals = [lit.encode("latin-1") for lit in job["literals"]]
-        confirmed = credential_value_scrub.redact_result(
-            transcript, call_id, "hash",
-            credential_value_scrub.wait_for_result(transcript, call_id),
-            lambda: redact_jsonl(Path(transcript), literals, "wait"))
+        confirmed = bool(credential_value_scrub.redact_result(
+            transcript, call_id, "hash", lambda p, tail: redact_jsonl(Path(p), literals, tail),
+            session_id, job.get("saved"), deferred=True))
     except Exception as e:
         hook_log(f"deferred redact exception {type(e).__name__}")
     hook_log(f"deferred redaction confirmed={confirmed}")
@@ -672,13 +672,9 @@ def load_registry(job: dict | None = None):
 
 def call_id_from_raw(raw_input: str) -> str:
     try:
-        payload = json.loads(raw_input)
-        for field in ("tool_use_id", "toolUseId", "tool_call_id", "toolCallId"):
-            if isinstance(payload.get(field), str) and payload[field]:
-                return payload[field]
+        return credential_value_scrub.hook_call_id(json.loads(raw_input))
     except (ValueError, AttributeError):
-        pass
-    return ""
+        return ""
 
 
 def spawn_leak_followup(key_names: list[str], replaced: int, transcript: str, session_id: str) -> None:
@@ -837,6 +833,10 @@ def main() -> int:
         # Concat with separator so candidate-run regex doesn't bridge fields
         tool_output = (tool_output + "\n" + augmented) if tool_output else augmented
 
+    saved, text = credential_value_scrub.hook_output(raw_input, transcript)
+    if text:
+        tool_output += "\n" + text
+
     if not tool_output:
         return 0
 
@@ -868,6 +868,8 @@ def main() -> int:
             return 0
         hits, scan_complete = scan_output(output_bytes, by_length, salt, algorithm)
         if not hits:
+            if saved == "":
+                return scan_failure(ValueError("invalid saved output"))
             if not scan_complete:
                 # #39: oversized output, budget exhausted before full coverage. Nothing
                 # matched the SCANNED regions, but unscanned regions were not checked.
@@ -893,19 +895,15 @@ def main() -> int:
         result = credential_value_scrub.find_result(transcript, call_id)[0] if call_id else None
         pending = bool(call_id) and not result
         if pending:
-            defer_redaction(literals, transcript, call_id, key_names, session_id)
-
-        def redact_now() -> None:
-            nonlocal replaced
-            replaced = redact_jsonl(transcript_path, literals,
-                                    "skip" if pending else "wait" if result else "redact")
+            defer_redaction(literals, transcript, call_id, key_names, session_id, saved)
 
         # Earlier echoes are redacted right now in either case.
-        if result and not credential_value_scrub.redact_result(
-                transcript, call_id, "hash", result, redact_now):
-            replaced = 0  # only something else changed
-        elif not result:
-            redact_now()
+        if result:
+            replaced = credential_value_scrub.redact_result(
+                transcript, call_id, "hash", lambda p, tail: redact_jsonl(Path(p), literals, tail),
+                session_id, saved, before=result)
+        else:
+            replaced = redact_jsonl(transcript_path, literals, "skip" if pending else "redact")
     except Exception as e:
         hook_log(f"redact exception {type(e).__name__}: trace suppressed")
         emit_generic_context(

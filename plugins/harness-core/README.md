@@ -38,6 +38,12 @@ up to 10 minutes for that row, redacts it and logs the outcome in
 call. `credential_scrub.sh` works the same way. Only shell tools can supply
 a trusted command for automatic rotation.
 
+For a saved result, both hooks use only the path in that call's structured
+output or `<persisted-output>` header. They rewrite a regular file directly
+under the session's `tool-results/` directory in place. They never enumerate
+saved files or follow links there. Changing a preview alone cannot confirm
+redaction of the saved output.
+
 If the value scan takes more than seven seconds, the hook warns that a value
 may remain before the CLI's ten-second timeout. The scan continues in the
 background for up to three minutes in total. The next call on that transcript
