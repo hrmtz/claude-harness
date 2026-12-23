@@ -365,6 +365,7 @@ jobs:
           bash plugins/harness-formation/tests/test_lease_state_runbook.sh
           bash plugins/harness-formation/tests/test_requests_compact.sh
           bash plugins/harness-formation/tests/test_codex_identity_leak.sh
+          python3 plugins/harness-formation/tests/test_codex_gate.py
           python3 plugins/harness-formation/tests/test_grok_compact.py
           bash plugins/harness-formation/tests/test_worker_memory.sh
           bash scripts/check_cross_cli_hooks.sh
