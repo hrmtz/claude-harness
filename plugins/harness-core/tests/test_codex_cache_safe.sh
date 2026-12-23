@@ -204,6 +204,9 @@ printf '#!/bin/bash\n' >"$SOURCE/run"
 chmod +x "$SOURCE/run"
 COMMIT="$(commit_source)"
 
+# A Codex gate handoff must pass the same read-only preflight as a launch.
+handoff=(queue --thread 11111111-1111-4111-8111-111111111111 --message "probe 528")
+readonly_check "gate missing generation" 70 "missing generation" "$WRAPPER" "${handoff[@]}"
 TEST_QUERY_LOG="$FIXTURE/early-query" TEST_DELETE_PATH="$CACHE/1.0.0" \
   TEST_DELETE_DEST="$FIXTURE/deleted-during-first-list" \
   readonly_check "missing at launch" 70 "missing generation" "$WRAPPER" exec blocked
@@ -224,6 +227,7 @@ refused "different descriptor under a held lock" "requires the host deploy lock"
   8<"$STATE/codex-deploy.lock"
 refused "two deploys" "already held" "$WRAPPER" --with-deploy-lock "$WRAPPER" --with-deploy-lock true
 refused "launch during deploy" "host deploy lock held" "$WRAPPER" --with-deploy-lock "$WRAPPER" exec blocked
+refused "gate during deploy" "host deploy lock held" "$WRAPPER" --with-deploy-lock "$WRAPPER" "${handoff[@]}"
 
 for residue in .pytest_cache __pycache__ leftover.pyc stray.txt; do
   case "$residue" in
@@ -296,7 +300,10 @@ mv "$CACHE/1.1.0" "$FIXTURE/generation-link"
 mv "$FIXTURE/real-generation" "$CACHE/1.1.0"
 readonly_check "matching preflight" 0 "" check
 readonly_check "Formation match" 0 "" formation_check
+CODEX_CACHE_SAFE_CHECK_ONLY=1 readonly_check "gate check only" 0 "" "$WRAPPER" "${handoff[@]}"
 [[ ! -e "$EXEC_LOG" ]] || fail $LINENO
+TEST_EXEC_LOG="$FIXTURE/handoff" readonly_check "gate matching generation" 0 "" "$WRAPPER" "${handoff[@]}"
+[[ "$(<"$FIXTURE/handoff")" == "${handoff[*]}" ]] || fail $LINENO
 readonly_check "matching launch" 0 "" "$WRAPPER" exec "safe fixture"
 grep -Fxq 'exec safe fixture' "$EXEC_LOG"
 
@@ -337,6 +344,7 @@ mv "$SOURCE/.DS_Store" "$FIXTURE/.DS_Store"
 printf 'cache drift\n' >>"$CACHE/1.1.0/run"
 readonly_check "same version at launch" 70 "different bytes" "$WRAPPER" exec blocked
 readonly_check "same version at preflight" 70 "different bytes" check
+readonly_check "gate generation drift" 70 "different bytes" "$WRAPPER" "${handoff[@]}"
 readonly_check "Formation drift" 70 "different bytes" blocked_spawn
 grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' "$FIXTURE/err"
 refused "replace drifted target" "different bytes" publish "$COMMIT"

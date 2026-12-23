@@ -75,6 +75,13 @@ After install:
    state, preserves foreign content, and takes a persistent Sanada backup
    before modifying an existing file.
 
+Local `formation spawn --cli codex ./briefing.md worker` checks that the
+guard blocks a harmless marker and a separate command echoes a fresh nonce
+before queuing the briefing. If the check fails, the parent receives one
+`[APPROVAL]` row and the worker stays open. Review `/hooks` in that pane,
+then run [`formation gate worker`](skills/formation/recovery.md#codex-hook-check-528)
+from the original parent to retry.
+
 `formation spawn --cli grok ./briefing.md reviewer` starts an interactive
 Grok worker with `--no-leader --always-approve --sandbox disabled` (#378).
 The bootstrap is a positional prompt. Use `--model` to select a model.

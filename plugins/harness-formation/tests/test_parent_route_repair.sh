@@ -87,6 +87,7 @@ tmux() {
       ;;
     display-message)
       [[ "$target" != "$TMUX_DEAD_PANE" ]] || return 1
+      if [[ " ${args[*]} " == *'#{pane_pid}'* ]]; then echo 17; return; fi
       if [[ " ${args[*]} " == *formation_parent_id* ]]; then
         # The identity gate's own read (lock|spawn marker). %42 is the lead:
         # locked, no marker. Not counted as one of the reads raced below.
@@ -180,6 +181,7 @@ mailbox_require_identity() { _MAILBOX_PROOF_PID=""; mailbox_guard_identity; }
 codex_cache_preflight() {
   CODEX_LAUNCH_BIN=/bin/true
 }
+codex_start_gate() { :; }
 resolve_cross_cli_guard() {
   printf '/bin/true'
 }

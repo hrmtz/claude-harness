@@ -67,11 +67,36 @@ echo 'export PATH="$HOME/tools:$FIXTURE_BIN:$PATH"' >"$home/.bash_profile"
 cat >"$home/tools/codex-cache-safe" <<'SH'
 #!/bin/bash
 set -eu
-[[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-}" != 1 ]] || exit 0
+if [[ "${CODEX_CACHE_SAFE_CHECK_ONLY:-}" == 1 ]]; then
+  [[ "${FIXTURE_CACHE_REFUSE:-}" != 1 ]] || exit 70
+  touch "$HOME/cache-checked"
+  exit 0
+fi
+if [[ "$1" == queue ]]; then
+  [[ "$#" == 5 && "$2" == --thread && "$4" == --message &&
+     -f "$CODEX_HOME/sessions/rollout-fixture-$3.jsonl" ]] || exit 1
+  if [[ "$5" == "Formation hook check "* ]]; then
+    python3 -I "$FIXTURE_BIN/../tests/test_codex_gate.py" --retry "$5" "$3"
+    echo checked >>"$HOME/retries"
+    exit 0
+  fi
+  [[ "$5" == "Formation bootstrap."*"Briefing: $(cd "$HOME" && pwd -P)/brief file.md"*'credential-shaped bodies.' ]] || exit 1
+  if [[ "$5" == *"'probe-uncertain'"* ]]; then
+    echo attempted >>"$HOME/uncertain"
+    exit 1
+  fi
+  echo delivered >>"$HOME/deliveries"
+  exit 0
+fi
 [[ -t 0 && -t 1 && "$FORMATION_PARENT" == owner && -n "$FORMATION_SESSION_ID" ]]
 seed="${!#}"
 case "${0##*/}" in
-  codex-cache-safe) [[ "$#" == 3 && "$1" == --no-daemon && "$2" == --dangerously-bypass-approvals-and-sandbox ]] ;;
+  codex-cache-safe)
+    [[ -f "$HOME/cache-checked" && -t 0 && -t 1 && "$#" == 3 && "$1" == --no-daemon &&
+       "$2" == --dangerously-bypass-approvals-and-sandbox &&
+       "$3" == "Formation hook check "* && "$3" != *"brief file.md"* ]] || exit 1
+    rm "$HOME/cache-checked"
+    python3 -I "$FIXTURE_BIN/../tests/test_codex_gate.py" --record "$seed" ;;
   grok) [[ "$1" == --no-leader && "$#" == 5 ]] ;;
   agy) [[ "$1" == --no-server && "$5" == -i && "$#" == 6 ]] ;;
   claude)
@@ -88,7 +113,9 @@ case "${0##*/}" in
     stty sane ;;
   *) exit 1 ;;
 esac
-[[ "$seed" == "Formation bootstrap."*"identity is '$FORMATION_SELF'"*"Briefing: $(cd "$HOME" && pwd -P)/brief file.md"*'credential-shaped bodies.' ]]
+if [[ "${0##*/}" != codex-cache-safe ]]; then
+  [[ "$seed" == "Formation bootstrap."*"identity is '$FORMATION_SELF'"*"Briefing: $(cd "$HOME" && pwd -P)/brief file.md"*'credential-shaped bodies.' ]] || exit 1
+fi
 id="$("$FIXTURE_BIN/formation" whoami)"
 printf '%s parent=%s\n' "$id" "$FORMATION_PARENT_PANE" >>"$HOME/$FORMATION_SELF.id"
 sleep 90
@@ -299,6 +326,12 @@ formation reap normal
 
 # No shell reads pending keystrokes. The entire bootstrap must still run once.
 "$FIXTURE_TMUX" set-option -g default-command '/bin/sleep 90'
+rc=0
+FIXTURE_CACHE_REFUSE=1 formation spawn --cli codex "brief file.md" probe-stale >spawn 2>&1 || rc=$?
+[[ "$rc" == 70 && ! -e probe-stale.id && ! -e deliveries ]] || exit 1
+grep -Fq 'Codex cache preflight failed (exit 70). No worker started.' spawn
+jq -se 'all(.[]; .id != "probe-stale")' "$HOME/state/formation/registry.jsonl" >/dev/null
+echo 'PASS: 1/1 cache refusal stopped spawn before the hook check'
 for cli in codex claude grok agy; do
   for placement in new-window split; do
     worker="probe-$cli-$placement"
@@ -314,6 +347,55 @@ for cli in codex claude grok agy; do
   echo "PASS: 2/2 $cli placements with an unresponsive default command"
 done
 echo 'PASS: 8/8 local placements, including 2/2 Claude prompt, paste and double Enter'
+[[ "$(wc -l < deliveries)" -eq 2 ]] || exit 1
+
+rc=0
+formation spawn --cli codex "brief file.md" probe-retry >spawn 2>&1 || rc=$?
+[[ "$rc" == 1 && "$(wc -l < deliveries)" -eq 2 ]] || exit 1
+grep -Fq 'DENY=fail ALLOW=pass' spawn
+registry="$HOME/state/formation/registry.jsonl"
+pending="$(jq -er 'select(.id == "probe-retry" and .briefing == "" and .goal == null) | .session_id' "$registry")"
+[[ -s "$HOME/state/formation/codex-gate-$pending" ]] || exit 1
+formation status >held
+grep -Fq 'Briefing held for hook check' held
+jq -se --arg sid "$pending" 'map(select(.session_id == $sid)) |
+  length == 1 and (.[0] | .from == "formation-relay" and .to == "owner" and
+    (.body | contains("[APPROVAL] worker=probe-retry pane=%") and contains("/hooks") and
+     contains("formation gate probe-retry") and (contains("brief file.md") | not)))' \
+    "$HOME/state/mailbox/log.jsonl" >/dev/null
+"$FIXTURE_TMUX" new-window -d /bin/bash -c '
+  formation register --cli claude peer >/dev/null || exit 1
+  formation gate probe-retry >"$HOME/foreign.log" 2>&1
+  echo "$?" >"$HOME/foreign.rc"'
+wait_for foreign.rc
+[[ "$(<foreign.rc)" == 2 && ! -e retries ]] || exit 1
+cp "brief file.md" original
+echo changed >>"brief file.md"
+rc=0
+formation gate probe-retry >changed 2>&1 || rc=$?
+[[ "$rc" == 1 && "$(wc -l < deliveries)" -eq 2 && "$(wc -l < retries)" -eq 1 ]] || exit 1
+grep -Fq 'briefing changed' changed
+mv original "brief file.md"
+formation gate probe-retry >retry
+grep -q 'relay=READY' retry
+rc=0
+formation gate probe-retry >/dev/null 2>&1 || rc=$?
+[[ "$rc" == 2 && "$(wc -l < deliveries)" -eq 3 && "$(wc -l < retries)" -eq 2 &&
+   ! -e "$HOME/state/formation/codex-gate-$pending" ]] || exit 1
+formation reap probe-retry
+echo 'PASS: 6/6 held, one alert, foreign parent and changed file refused, fresh retry and duplicate refusal'
+rc=0
+formation spawn --cli codex "brief file.md" probe-uncertain >spawn 2>&1 || rc=$?
+[[ "$rc" == 1 && "$(wc -l < uncertain)" -eq 1 ]] || exit 1
+grep -Fq 'delivery unconfirmed' spawn
+pending="$(jq -er 'select(.id == "probe-uncertain") | .session_id' "$registry")"
+[[ -s "$HOME/state/formation/codex-gate-$pending.sending" ]] || exit 1
+rc=0
+formation gate probe-uncertain >/dev/null 2>&1 || rc=$?
+[[ "$rc" == 2 && "$(wc -l < uncertain)" -eq 1 && "$(wc -l < deliveries)" -eq 3 ]] || exit 1
+formation reap probe-uncertain
+[[ ! -e "$HOME/state/formation/codex-gate-$pending.sending" ]] || exit 1
+echo 'PASS: 3/3 uncertain enqueue, no replay and reap cleanup'
 SH
 
 host=(env -i HOME="$home" SHELL=/bin/bash LANG="$lang" PATH="$home/tools:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
