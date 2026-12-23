@@ -420,12 +420,25 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
         "bash <(printf '%s' 'git push')",
         ": <(true); source <(echo git push)",
     ]
+    redirected = [
+        "exec 3< <(echo git push); source /dev/fd/3",
+        "exec 3< <(echo git push); bash /dev/fd/3",
+        "exec 3< <(echo git push); bash <&3",
+        "exec 3<<< 'git push'; bash <&3",
+        "exec 3<<< 'git push'; source /dev/fd/3",
+        "exec 0< <(echo git push); bash", "exec < <(echo git push); bash",
+        "{ bash; } < <(echo git push)", "( bash ) < <(echo git push)",
+        "exec 3< <(echo ls) 4< <(echo git push); /bin/bash <&4",
+        "exec 3<<< 'ls' 4<<< 'git push'; . /dev/fd/4",
+        "( bash )<<< 'git push'",
+    ]
     extra_shells = ["tcsh", "csh", "fish", "mksh", "ash", "yash", "posh"]
     other_shells = [f"{name} -c 'git push'" for name in extra_shells]
     uncertain = [
         "cat script | bash", 'bash <<< "$script"', "cat script | env sh",
         "cat script | (bash -s)", "cat <(unfinished", "sh <<< a <<< b",
         "source <(cat script)", "bash < <(cat script)", ". /dev/stdin <<< \"$script\"",
+        "exec 3< <(cat script); source /dev/fd/3", 'exec 3<<< "$script"; bash <&3',
     ]
     preserved = ["exec -a git push", "bash -ec 'git status' -c 'git push'"]
     benign = [
@@ -444,6 +457,11 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
         "bash -c -e 'git status'", "bash -c -o pipefail 'git status'",
         "source <(echo git status)", "bash < <(printf '%s' 'git status')",
         ". /dev/stdin <<< 'git status'", "source file", "sh file", "bash -n file",
+        "exec 3< <(echo git status); bash <&3", "exec 3<<< 'git status'; source /dev/fd/3",
+        "{ bash; } < <(echo git status)", "( bash ) < <(echo git status)",
+        "diff <(ls) <(ls -a)", "exec 3<<< 'git push'; cat <&3",
+        "exec 3< <(printf '%s' 'git status'); /bin/bash <&3",
+        "( bash )<<< 'git status'",
     ]
     benign.extend(f"{name} -c 'git status'" for name in extra_shells)
     assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", uncertain[0])) is None
@@ -453,7 +471,7 @@ def test_shell_entry_forms_in_outward_only_quarantine(monkeypatch, tmp_path):
             ("substitutions", substitutions, "ask"), ("continuations", continuations, "ask"),
             ("shell", shell, "ask"), ("uncertain", uncertain, "ask"),
             ("options", options, "ask"), ("scripts", scripts, "ask"),
-            ("other_shells", other_shells, "ask"),
+            ("other_shells", other_shells, "ask"), ("redirected", redirected, "ask"),
             ("preserved", preserved, "ask"), ("benign", benign, None),
         ):
             for index, command in enumerate(commands):

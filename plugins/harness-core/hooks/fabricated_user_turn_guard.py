@@ -279,21 +279,17 @@ def _tokenize(command: str) -> list[str]:
 def _segments(tokens: list[str]) -> Iterator[tuple[list[str], list[str] | None]]:
     # Keep the original reading for quoted arguments such as git -C '()' push.
     yield from _split_segments(tokens)
-    if "<(" in tokens:
-        # Inspect each reader once, before redirection handling consumes the '<('.
-        start = 0
-        for index, token in enumerate(tokens):
-            if token == "<(":
-                for reader, _ in _split_segments(tokens[start:index]):
-                    yield reader, _process_producer(tokens, index + 1)
-            if token in CONTROL_TOKENS or (
-                not token.strip(SHELL_PUNCTUATION) and ("(" in token or ")" in token)
-            ):
-                start = index + 1
-    # shlex coalesces adjacent operators, e.g. '()', '&&(' and '));'.
+    # An exec fd or group redirection can feed a reader in a different segment.
+    reader = next((word for word in map(os.path.basename, tokens) if word in SCRIPT_READERS), None)
+    # shlex coalesces adjacent operators, e.g. '()', '&&(' and ')<<<'.
     expanded = []
-    for token in tokens:
+    for index, token in enumerate(tokens):
         if len(token) > 1 and not token.strip(SHELL_PUNCTUATION):
+            if reader and "<(" in token:
+                producer = _process_producer(tokens, index + 1) if token.endswith("<(") else []
+                yield [reader], producer
+            if reader and "<<<" in token:
+                yield [reader, "<<<", *tokens[index + 1:index + 2]], None
             expanded.extend(re.findall(r"[()]|[^()]+", token))
         else:
             expanded.append(token)
