@@ -194,6 +194,8 @@ def test_command_matching_selected_and_excluded():
         "stdbuf -oL git push origin HEAD",
         "flock /tmp/repo.lock git push origin HEAD",
         "xargs -I{} git push origin HEAD",
+        "git -C '()' push",
+        "git -C '{' push",
         "gh api repos/o/r",
         "gh issue create --title x",
         "gh pr merge 12",
@@ -230,8 +232,94 @@ def test_command_matching_selected_and_excluded():
         assert guard.command_is_target(command), command
     for command in excluded:
         assert not guard.command_is_target(command), command
-    assert not guard.command_is_target("git push 'unterminated")
     assert not guard.command_is_target("")
+
+
+def test_compound_commands_in_outward_only_quarantine(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    outward = [
+        "while true; do gh api repos/o/r/issues; sleep 30; done",
+        'for r in a b; do git push origin "$r"; done',
+        "if true; then git push; fi",
+        "if git push; then :; fi",
+        "if false; then :; else git push; fi",
+        "if false; then :; elif git push; then :; fi",
+        "while git push; do break; done",
+        "until git push; do break; done",
+        "{ git push; }",
+        "! git push",
+        "time git push",
+        "time -p git push",
+        "time -- git push",
+        "coproc git push",
+        "coproc task { git push; }",
+        "(git push)",
+        "true&&(git push)",
+        "case x in x)git push;; esac",
+        "case x in (x|y)git push;; *) :;; esac",
+        "function pub { git push; }",
+        "function pub() { git push; }",
+        "pub() { git push; }",
+        "pub(){ git push; }",
+        "for ((i=0;i<1;i++));do git push;done",
+        "if true; then while true; do ! git push; break; done; fi",
+        "while :; do { env K=1 command git -C /repo push; }; break; done",
+        "if true; then bash -lc 'if true; then git push; fi'; fi",
+        "if true; then (git push); fi",
+        "for i in a; do case $i in a) { git push; };; esac; done",
+        "if true;then time -p ! env K=v timeout 30 git push;fi",
+        "while true; do(git push);done",
+        "if true;then\tgit push;fi",
+        "if true\nthen git push\nfi",
+        "for i in a\ndo\n  git push\ndone",
+        "while true; do\ngh api repos/o/r/issues\ndone",
+    ]
+    ambiguous = [
+        "while true; do{ git push; }; done",
+        "while true;do{ git push;};done",
+        "while true;do{git push;};done",
+        "if true; then{ git push; }; fi",
+        "pub(){git push;}",
+        "git push 'unterminated",
+        'if true; then echo "unterminated; fi',
+    ]
+    benign = [
+        "while true; do gh issue list; sleep 30; done",
+        'for r in a b; do git status "$r"; done',
+        "if true; then git status; fi",
+        "if ! git status; then echo git push; else echo done; fi",
+        "echo 'while true; do git push; done'",
+        "printf '%s' 'do' 'git' 'push'",
+        "case a in a) git status;; b) gh issue view 1;; esac",
+        "report(){ printf '%s' 'git push'; }",
+        "function show { git status; }",
+        "(git status)",
+        "true&&(git status)",
+        "time -p git status",
+        "coproc stats { git status; }",
+        "for ((i=0;i<1;i++));do git status;done",
+        "if true; then while true; do ! git status; break; done; fi",
+        "for i in a\ndo\n  git status\ndone",
+        "while true; do echo 'git push'; done",
+        "printf '%s' 'if' 'then' '{' 'git push' '}'",
+        "echo '$(git push)'",
+        "echo \"text\nthen git push\nfi\"",
+    ]
+    assert guard.pre_tool_use(payload("PreToolUse", "unarmed", "Bash", ambiguous[-1])) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for label, commands, expected in (
+            ("outward", outward, "ask"), ("ambiguous", ambiguous, "ask"), ("benign", benign, None)
+        ):
+            failures = []
+            for index, command in enumerate(commands):
+                data = payload("PreToolUse", f"{tool}-{label}-{index}", tool, command)
+                result = guard.pre_tool_use(data)
+                decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
+                if decision != expected:
+                    failures.append(command)
+            print(f"{tool} {label} {len(commands) - len(failures)}/{len(commands)}")
+            assert not failures, failures
 
 
 def test_tool_classes_and_fail_open(monkeypatch, tmp_path):

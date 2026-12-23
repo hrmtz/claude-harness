@@ -81,6 +81,8 @@ MAILBOX_OPERATOR_FLAG="$operator_flag"
 source "$LIB_DIR/requests.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/reviews.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/codex_gate.sh"
 
 registry_init() {
   mkdir -p "$FORMATION_DIR"
@@ -634,7 +636,8 @@ Parent (lead) commands:
                   [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]
                                           Create new window (default; isolates worker SessionStart
                                           rename-window from parent pane) or split current window (--split)
-                                          Launches agent, injects briefing.
+                                          Local Codex withholds the briefing until a paired
+                                          hook check passes. Failure leaves the pane for review.
                                           --memory-mib sets a worker limit (default 8192 MiB).
                                           Linux uses cgroup v2 MemoryMax or per-process RLIMIT_AS.
                                           macOS samples the pane tree's RSS every second.
@@ -687,6 +690,9 @@ Parent (lead) commands:
                                           With no allowlist, lean launch starts without ambient MCP servers.
                                           Include the memory server for briefings that require Memory MCP.
                                           Unset FORMATION_CLAUDE_LEAN to return to standard launch.
+  formation gate <worker_id>              Retry a held local Codex worker after /hooks review.
+                                          The original parent queues a fresh check and releases
+                                          the briefing to the same thread only on success.
   formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] <briefing.md> <id>
                                           Start a remote pane using remote_hosts.json.
                                           Explicit Claude accounts resolve on the remote host.
@@ -2065,6 +2071,10 @@ cmd_spawn() {
   fi
   [[ -f "$briefing" ]] || { echo "briefing not found: $briefing" >&2; exit 2; }
 
+  local briefing_digest=""
+  if [[ "$cli" == codex ]]; then
+    briefing_digest="$(h_sha256 "$briefing")" || return 1
+  fi
   if is_credential_like "$(cat "$briefing")"; then
     refuse_credential briefing "$(self_id)" "file=$briefing"
     echo "formation: the briefing itself contains a credential-shaped string." >&2
@@ -2074,6 +2084,10 @@ cmd_spawn() {
 
   if [[ -z "$name" ]]; then
     name="worker-$(date +%s | tail -c 5)"
+  fi
+  if [[ "$cli" == codex && ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+    echo "formation: invalid Codex worker id" >&2
+    return 2
   fi
   if registry_get "$name" | grep -q .; then
     echo "worker already exists: $name" >&2; exit 2
@@ -2164,9 +2178,13 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   goal="$(extract_goal "$briefing")"
 
   local -a launch_args
-  local launch_command
+  local launch_command pending=""
   if [[ "$cli" == "codex" ]]; then
-    # Codex: pass seed as initial prompt argument.
+    # Only the challenge crosses into the worker before admission (#528).
+    local probe codex_home
+    codex_home="$(h_realpath "${CODEX_HOME:-$HOME/.codex}")" || return 1
+    probe="$(python3 -I "$LIB_DIR/codex_gate.py" prompt "$spawn_id")" || return 1
+    guard_command="env CODEX_HOME=$(printf '%q' "$codex_home") $guard_command"
     local codex_model_flag="" codex_config_flags=""
     local codex_sandbox_flag="--dangerously-bypass-approvals-and-sandbox"
     [[ -n "$model" ]] && codex_model_flag="-m $(printf '%q' "$model")"
@@ -2183,8 +2201,8 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     if [[ -n "${CODEX_CACHE_SAFE_TIMEOUT_SECONDS:-}" ]]; then
       guard_command="env CODEX_CACHE_SAFE_TIMEOUT_SECONDS=$(printf '%q' "$CODEX_CACHE_SAFE_TIMEOUT_SECONDS") $guard_command"
     fi
-    echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Harness controls remain active; the worker has unrestricted local authority." >&2
-    launch_command="$(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$seed")"
+    echo "formation: spawning codex worker '$name' with FULL SANDBOX/APPROVAL BYPASS (default). Checking hooks before briefing. The worker has unrestricted local authority." >&2
+    launch_command="$(printf '%q' "$CODEX_LAUNCH_BIN") $(codex_isolation_flags) $codex_sandbox_flag $codex_model_flag $codex_config_flags $(printf '%q' "$probe")"
   elif [[ "$cli" == "grok" || "$cli" == "agy" || "$cli" == qwen ]]; then
     # Pin tool shells to this pane even when a shared server is running.
     if [[ "$cli" == qwen ]]; then
@@ -2301,6 +2319,22 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
     return 2
   fi
+  if [[ "$cli" == codex ]]; then
+    pending="$FORMATION_DIR/codex-gate-$spawn_id"
+    if ! codex_hold "$pending" "$pane_id"; then
+      echo "formation: could not hold Codex briefing for '$name'" >&2
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      return 1
+    fi
+    if ! tmux set-option -p -t "$pane_id" @formation_gate "$spawn_id"; then
+      rm -f "$pending"
+      tmux kill-pane -t "$pane_id" 2>/dev/null || true
+      return 1
+    fi
+    task_label="hook check"
+    goal=""
+    briefing=""
+  fi
   tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
   tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
   tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
@@ -2318,7 +2352,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   if [[ "$cli" == "kimi" ]]; then
     # Kimi: launch the interactive TUI, then inject the seed. Kimi has no
     # positional prompt arg (its -p is one-shot non-interactive), so we can't
-    # pass the seed on the command line like codex — we wait for the TUI and
+    # pass the seed on the command line like Grok — we wait for the TUI and
     # double-tap submit it, same as claude. Autonomy via kimi_launch_flags; the
     # always-on harness-kimi guard is the real safety layer, not a CLI sandbox.
     worker_launch_args kimi kimi
@@ -2348,6 +2382,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # the same identity, which the identity gate refuses anyway.
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
     echo "formation: spawn of '$name' lost a race with another spawn of the same name; its pane $pane_id was closed." >&2
+    [[ -z "$pending" ]] || rm -f "$pending"
     return 2
   fi
 
@@ -2363,7 +2398,10 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       launch_rc=1
     fi
     if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then trap - HUP INT TERM; fi
-    if [[ "$launch_rc" == 0 && "$cli" == claude ]]; then
+    if [[ "$launch_rc" == 0 && "$cli" == codex ]]; then
+      # A failed check keeps the registered pane for the parent to review.
+      codex_start_gate spawn "$name" "$pane_id" "$spawn_id" "$parent_id" "$parent_pane" || return $?
+    elif [[ "$launch_rc" == 0 && "$cli" == claude ]]; then
       tmux_wait_prompt "$pane_id" || true
       # Claude's textarea can swallow a single Enter.
       tmux_send_submit "$pane_id" "$seed" || {
@@ -2378,6 +2416,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
     # A simultaneous reap and respawn may already own the same name.
     registry_remove "$name" "$spawn_id"
+    [[ -z "$pending" ]] || rm -f "$pending"
     return "$launch_rc"
   fi
 
@@ -3129,7 +3168,11 @@ cmd_status() {
     sid="$(printf '%s\n' "$row" | jq -r '.session_id // empty')"
     last="$(mailbox_last_report "$id" "$sid")"
     last="${last:0:60}"
-    if [[ "$last" != '[DONE]'* ]] && approval="$(mailbox_approval_prompt "$pane" "$id" "$cli")" &&
+    if [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid" ]]; then
+      last="[APPROVAL] Briefing held for hook check or cache preflight. See parent alert, then formation gate $id"
+    elif [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid.sending" ]]; then
+      last="[APPROVAL] Briefing delivery unconfirmed. Inspect the Codex queue. Do not resend."
+    elif [[ "$last" != '[DONE]'* ]] && approval="$(mailbox_approval_prompt "$pane" "$id" "$cli")" &&
        [[ -n "$approval" ]]; then
       last="[APPROVAL] $approval"
     fi
@@ -3516,6 +3559,11 @@ cmd_reap() {
     tmux kill-pane -t "$pane_id" 2>/dev/null || true
   fi
   registry_remove "$worker_id"
+  local sid
+  sid="$(jq -r '.session_id // ""' <<<"$row")"
+  if [[ "$sid" =~ ^[0-9a-f-]{36}$ ]]; then
+    rm -f "$FORMATION_DIR/codex-gate-$sid" "$FORMATION_DIR/codex-gate-$sid.sending"
+  fi
   rm -f "$MAILBOX_CURSOR_DIR/$worker_id.txt"
   # A parent that reaps its worker has finished with it. Anyone else's reap, or
   # an earlier session under the same name, leaves the DONE pending.
@@ -3765,6 +3813,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   esac
   case "$cmd" in
     spawn)  cmd_spawn  "$@" ;;
+    gate)   cmd_gate   "$@" ;;
     claude-account) cmd_claude_account "$@" ;;
     register) cmd_register "$@" ;;
     remote-register) cmd_remote_register "$@" ;;

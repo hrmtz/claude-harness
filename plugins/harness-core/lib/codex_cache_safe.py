@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -418,6 +419,25 @@ def native_binary():
     return real
 
 
+def formation_queue(real, args):
+    # The parent withholds the message until this preflight and its own binding checks pass.
+    if len(args) != 3 or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", args[1]):
+        refuse("invalid Formation queue request")
+    with socket.socket(fileno=int(args[2])) as channel:
+        channel.set_inheritable(False)
+        channel.settimeout(20)
+        channel.sendall(b"R")
+        try:
+            data = channel.makefile("rb").read(1024 * 1024)
+            if not data.endswith(b"\0") or len(data) < 2 or b"\0" in data[:-1]:
+                raise ValueError("incomplete Formation queue message")
+            os.execv(real, [real, "queue", "--thread", args[1], "--message", data[:-1].decode()])
+        except (OSError, ValueError):
+            # Only the wrapper can report a failed exec. A real queue exit code is ambiguous.
+            channel.sendall(b"!")
+            raise
+
+
 def launch(args):
     check_only = os.environ.get("CODEX_CACHE_SAFE_CHECK_ONLY") == "1"
     arg = args[0] if args else ""
@@ -437,6 +457,9 @@ def launch(args):
         preflight(real)
         if check_only:
             return
+    if arg == "--formation-queue":
+        formation_queue(real, args)
+        return
     if args[:2] in (["plugin", "add"], ["plugin", "remove"]) or args[:3] == ["plugin", "marketplace", "remove"]:
         # The next launch must not require a generation the operator just removed.
         rc = subprocess.run([real, *args], close_fds=False).returncode

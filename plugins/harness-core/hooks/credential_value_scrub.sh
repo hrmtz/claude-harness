@@ -40,17 +40,17 @@ if [[ ${1:-} != --scan ]]; then
     [ -f "$HERE/lib.sh" ] && source "$HERE/lib.sh" || scan_failed "missing lib.sh"
     normalize_hook_surrogates
     JSONL=$(active_jsonl)
-    if [ -z "$JSONL" ]; then
-        OUTPUT=$(parse_tool_output) || scan_failed "cannot parse tool output"
-        [ -z "$OUTPUT" ] || scan_failed "no transcript"
-        exit 0
-    fi
 
     # Keep earlier notices in the parent even if this scan times out.
     NOTICE=""
     if compgen -G "$HOME/.claude/state/credential_scrub/deferred/*" >/dev/null \
         && ! NOTICE=$(python3 -I "$SCRUBBER" --report "$JSONL"); then
         NOTICE="⚠️  an earlier credential match could not be confirmed as redacted: the deferred transcript rewrite FAILED and the value may still be in $JSONL. Check it before continuing. "
+    fi
+    if [ -z "$JSONL" ]; then
+        OUTPUT=$(parse_tool_output) || scan_failed "cannot parse tool output"
+        [ -z "$OUTPUT" ] || scan_failed "no transcript"
+        exit 0
     fi
 
     # The scanner has its own session so it can finish after the CLI's reply deadline.
@@ -64,6 +64,7 @@ fi
 
 JSONL=$2
 source "$HERE/lib.sh" && source "$HERE/credential_patterns.sh" || exit 1
+[[ ${3:-} != --rules ]] || normalize_hook_surrogates
 command -v grep >/dev/null && command -v sed >/dev/null || exit 1
 OUTPUT=$(parse_tool_output) || exit 1
 [ -n "$OUTPUT" ] || exit 0
@@ -217,9 +218,16 @@ for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
     fi
 done
 
+if [[ ${3:-} == --rules ]]; then
+    # A recheck needs the same filters, without repeating rotation or issue filing.
+    [ "$LEAK_DETECTED" -eq 0 ] || printf '%s\0' "${SCRUB_RULES[@]}"
+    exit 0
+fi
+
 if [ "$LEAK_DETECTED" -eq 1 ]; then
     SESSION_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // .sessionId // .conversationId // empty' 2>/dev/null)
-    TOOL_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '.tool_use_id // .toolUseId // .tool_call_id // .toolCallId // empty | strings' 2>/dev/null)
+    TOOL_ID=$(printf '%s' "$HOOK_INPUT" | jq -r '
+        first((.tool_use_id, .toolUseId, .tool_call_id, .toolCallId) | strings | select(length > 0))' 2>/dev/null)
     FOLLOWUP="$(dirname "$0")/credential_leak_followup.sh"
     export LEAK_SOURCE="value_scrub" LEAK_TRANSCRIPT="$JSONL" LEAK_SESSION_ID="$SESSION_ID"
     LEAK_DETAIL="$(printf '%b' "$LEAK_SUMMARY" | tr '\n' ' ' | sed 's/  */ /g')"

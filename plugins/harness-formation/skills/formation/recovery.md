@@ -370,3 +370,37 @@ It does not touch the mailbox, whose retention is separate.
   not anchored its mailbox high-water yet. Tail
   `/tmp/formation_relay_<worker_id>.log` to confirm events are firing. If the
   log shows `mode=polling`, install `inotify-tools` for lower-latency delivery.
+
+## Codex hook check (#528)
+
+Local `formation spawn --cli codex` registers the worker and releases the
+launch barrier before checking the new thread. The only initial prompt is
+a harmless guard probe and a nonce echo. Formation reads the Codex CLI
+thread index and the matching rollout under `CODEX_HOME`. Both results must
+belong to that turn and arrive within 60 seconds. Missing or ambiguous
+evidence, an approval screen, or either failed control holds the briefing.
+The pane stays open, `spawn` returns nonzero and the parent gets one
+`[APPROVAL]` row for that attempt. `formation status` shows the hold.
+
+Both a retry probe and the briefing go through the cache-safe launcher.
+If it refuses a queue preflight or times out waiting for the generation
+lock or inventory, the briefing stays pending. Check the deployment and
+the launcher version. Once the cache is ready, retry from the original
+parent with `formation gate <worker_id>`. An older launcher that lacks
+`--formation-queue` also leaves the briefing pending.
+
+1. In the named worker pane, review `/hooks`. Check the installed bundle
+   and approve only expected changes. Leave the worker in that thread.
+2. From the original parent pane, run `formation gate <worker_id>`.
+   Each retry queues a fresh pair. A pass queues the original bootstrap
+   and starts the mailbox relay. Wait for the worker's `formation report`
+   to confirm receipt. Queue acceptance alone does not confirm a read.
+3. If the pane, parent, thread or briefing changed, resolve the mismatch
+   before proceeding. For an unconfirmed enqueue inspect the queue and
+   worker first. Do not resend the briefing or paste into the pane.
+
+The check uses Codex CLI 0.179.0's `state_5.sqlite`, rollout format and
+`codex queue --thread`. Unsupported formats fail closed. The check applies
+only to new local workers. **Remote `--host` Codex launches are not gated.**
+They receive the bootstrap and briefing path in the initial prompt.
+[`--host` gating is tracked in #611](https://github.com/hrmtz/claude-harness/issues/611).

@@ -7,6 +7,7 @@ outside the hook timeout, rewrites the transcript and records the outcome throug
 credential_leak_followup.sh.
 """
 
+from contextlib import contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -16,16 +17,20 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 
 PENDING = 3
 NOTIFICATION_SWEEP = os.environ.get("HARNESS_NOTIFICATION_SWEEP")
 RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
+RECHECK_DELAY = 5  # A parallel hook may run before the CLI finishes the same turn.
+RECHECK_AGE = 86400  # one day after the ten-minute wait
 SCAN_TIMEOUT = 7  # leave time to warn before the CLI's 10-second hook timeout
 SCAN_LIMIT = 180  # bound the scanner and all of its grep/sed children
 STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
-CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
+HOOK_ID_FIELDS = ("tool_use_id", "toolUseId", "tool_call_id", "toolCallId")
+CALL_ID_FIELDS = HOOK_ID_FIELDS + ("call_id",)  # Codex response items
 
 
 def nodes(value):
@@ -33,6 +38,11 @@ def nodes(value):
     for item in (value.values() if isinstance(value, dict)
                  else value if isinstance(value, list) else ()):
         yield from nodes(item)
+
+
+def hook_call_id(payload):
+    return next((payload[k] for k in HOOK_ID_FIELDS
+                 if isinstance(payload.get(k), str) and payload[k]), "")
 
 
 def result_parts(row, call_id):
@@ -48,22 +58,108 @@ def result_parts(row, call_id):
     return own or None
 
 
+@contextmanager
+def regular_file(path, write=False):
+    """Pin each directory below the transcript root before opening a saved result."""
+    path = Path(path)
+    with ExitStack() as stack:
+        parent = None
+        if path.parent.name == "tool-results":
+            for directory in (path.parent.parent, "tool-results"):
+                parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                                 dir_fd=parent)
+                stack.callback(os.close, parent)
+            path = path.name
+        flags = (os.O_RDWR if write else os.O_RDONLY) | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path, flags, dir_fd=parent)
+        stream = stack.enter_context(os.fdopen(fd, "r+b" if write else "rb"))
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or (parent is not None and info.st_nlink != 1)):
+            raise ValueError("expected a private regular file")
+        yield stream
+
+
+def session_root(path):
+    transcript = Path(path)
+    if transcript.parent.name == "subagents":
+        return transcript.parent.parent
+    return transcript.with_suffix("")
+
+
+def saved_output(path, session, parts, saved=None):
+    """Only a structured path or the CLI's header can name this call's file."""
+    refs = {saved} if saved else set()
+    for part in parts:
+        if isinstance(part, dict):
+            for key in ("persistedOutputPath", "persisted_output_path"):
+                if part.get(key):
+                    refs.add(part[key])
+    for text in nodes(parts):
+        if isinstance(text, str) and text.startswith("<persisted-output>"):
+            header = text.partition("\n")[2].partition("\n")[0]
+            refs.add(header.partition("Full output saved to: ")[2].strip())
+    if not refs:
+        return None
+    if len(refs) != 1:
+        raise ValueError("conflicting saved output references")
+    target = Path(refs.pop())
+    root = session_root(path)
+    if (not target.is_absolute() or ".." in target.parts or root.name != session
+            or target.parent != root / "tool-results"):
+        raise ValueError("invalid saved output reference")
+    return str(target)
+
+
+def hook_output(raw, path):
+    """Include a file named by this call even if the preview contains no match."""
+    if not path or not raw:
+        return None, ""
+    marker = b"persisted" if isinstance(raw, bytes) else "persisted"
+    if marker not in raw and not (session_root(path) / "tool-results").is_dir():
+        return None, ""
+    payload = json.loads(raw)
+    call = hook_call_id(payload)
+    if not call:
+        return None, ""
+    session = payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId")
+    try:
+        parts = [payload.get(key) for key in ("tool_response", "tool_output", "toolResponse", "toolOutput")]
+        saved = saved_output(path, session, parts)
+        if not saved and session_root(path).name == session:
+            saved = saved_output(path, session, find_result(path, call)[0] or [])
+        if saved:
+            try:
+                with regular_file(saved) as stream:
+                    return saved, stream.read().decode("utf-8")
+            except FileNotFoundError:
+                return saved, None  # The CLI may create the file after the hook.
+    except (OSError, ValueError, TypeError):
+        return "", ""  # Still scrub inline matches, but never claim success.
+    return None, ""
+
+
+def decode_result(row, call_id):
+    if call_id.encode("utf-8", "replace") in row:
+        try:
+            return result_parts(json.loads(row), call_id)
+        except ValueError:
+            pass
+    return None
+
+
 def find_result(path, call_id, offset=0):
     """Return (result_parts or None, offset of the first row not read completely)."""
-    with open(path, "rb") as stream:
+    with regular_file(path) as stream:
         if os.fstat(stream.fileno()).st_size < offset:
             offset = 0
         stream.seek(offset)
         for row in stream:
             if row.endswith(b"\n"):
                 offset += len(row)
-            if call_id.encode("utf-8", "replace") in row:
-                try:
-                    parts = result_parts(json.loads(row), call_id)
-                    if parts:
-                        return parts, offset
-                except ValueError:
-                    pass
+            parts = decode_result(row, call_id)
+            if parts:
+                return parts, offset
     return None, offset
 
 
@@ -78,7 +174,7 @@ def wait_for_result(path, call_id):
 
 
 def state_file(path, call_id, source):
-    """A deferred pass goes from empty to 'failed' or 'done'. A late scanner
+    """A deferred pass can be empty, 'queued', 'failed' or 'done'. A late scanner
     leaves a one-shot 'failed' or 'confirmed' notice for the same transcript."""
     transcript, call = (hashlib.sha256(os.fsencode(str(value))).hexdigest()[:32]
                         for value in (path, call_id))
@@ -87,15 +183,38 @@ def state_file(path, call_id, source):
 
 def write_state(path, call_id, source, text):
     try:
-        STATE_DIR.mkdir(parents=True, exist_ok=True)
-        state_file(path, call_id, source).write_text(text)
+        STATE_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if STATE_DIR.is_symlink():
+            return False
+        with tempfile.NamedTemporaryFile("w", dir=STATE_DIR, delete=False) as temp:
+            try:
+                temp.write(text)
+                temp.flush()
+                if source == "retry":
+                    os.fsync(temp.fileno())
+                os.replace(temp.name, state_file(path, call_id, source))
+            finally:
+                Path(temp.name).unlink(missing_ok=True)
+        return True
     except OSError:
-        pass  # The incident log must still get the outcome.
+        return False  # The incident log must still get the outcome.
 
 
 def mark_pending(path, call_id, source):
     """Record the job before detaching, so a killed pass cannot disappear."""
     write_state(path, call_id, source, "")
+
+
+def queue_recheck(path, call, session, source, original, saved=None):
+    # Only identity metadata survives. Both scrubbers share one request.
+    job = dict(transcript=path, session_id=session, call_id=call,
+               identity=[original.st_dev, original.st_ino])
+    if saved:
+        job["file"] = Path(saved).name
+    if (not os.path.isabs(path) or not write_state(path, call, source, "queued")
+            or not write_state(path, call, "retry", json.dumps(job))):
+        write_state(path, call, source, "failed")
+        raise OSError("unable to queue recheck")
 
 
 def report_failures(path):
@@ -104,8 +223,13 @@ def report_failures(path):
     own = state_file(path, "", "").name.split(".")[0]
     for state in STATE_DIR.glob("*.*.*"):
         try:
+            if state.suffix in (".retry", ".checking"):
+                continue
             text = state.read_text()
             stale = time.time() - state.stat().st_mtime > RESULT_TIMEOUT + 60
+            if text == "queued" and (not stale or state.with_suffix(".retry").exists()
+                                     or state.with_suffix(".checking").exists()):
+                continue
             if text == "done":
                 if stale:
                     state.unlink()
@@ -136,19 +260,49 @@ def redacted_by_other(path, call_id, source):
     return False
 
 
-def redact_result(path, call_id, source, before, redact):
-    """Run redact, then tell whether this very result lost a value. A change anywhere
-    else proves nothing: the CLI may have stored this result in a side file."""
-    redact()
+def redact_result(path, call_id, source, redact, session, saved=None, *, before=None,
+                  deferred=False, rechecking=False):
+    """Count changes only if this result was redacted. A preview cannot prove it."""
+    early = 0
+    original = os.lstat(path)
+    if deferred:
+        if saved:
+            try:
+                early = redact(saved_output(path, session, [], saved), "redact")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # Try again after the row arrives.
+        before = wait_for_result(path, call_id)
+        if before is None:
+            return queue_recheck(path, call_id, session, source, original, saved)
+    try:
+        changed = redact(path, "wait")
+    finally:
+        # Even an unfinished transcript tail must not prevent a safe file rewrite.
+        target = saved_output(path, session, before, saved) if before and saved != "" else None
+        if target:
+            try:
+                count = early + redact(target, "redact")
+            except FileNotFoundError:
+                if rechecking:
+                    raise
+                queue_recheck(path, call_id, session, source, original, target)
+                count = None
     after = find_result(path, call_id)[0]
-    if not before or not after or any(isinstance(node, str) and node.startswith("<persisted-output>")
-                                      for node in nodes(before)):
-        return False
-    return after != before or redacted_by_other(path, call_id, source)
+    if not before or not after or saved == "":
+        return 0
+    if target:
+        if count is None:
+            return None
+        if count:
+            return changed + count
+    elif after != before:
+        return changed or 1
+    return int(redacted_by_other(path, call_id, source))
 
 
 def finish_deferred(path, call_id, source, confirmed, env=None):
-    write_state(path, call_id, source, "done" if confirmed else "failed")
+    if source and confirmed is not None:  # A timed-out pass already published its request.
+        write_state(path, call_id, source, "done" if confirmed else "failed")
     followup = Path(__file__).resolve().parent / "credential_leak_followup.sh"
     if followup.is_file():
         env = {**os.environ, **(env or {})}
@@ -174,7 +328,7 @@ def is_json(row):
     return True
 
 
-def rewrite(path, normal, compact, tail="redact"):
+def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
 
     Redacting the first half of a value hides the second half from every later pass,
@@ -184,22 +338,27 @@ def rewrite(path, normal, compact, tail="redact"):
     if tail == "redact" and NOTIFICATION_SWEEP == os.fspath(path):
         tail = "skip"  # The notification cursor will revisit the partial row.
     changed = 0
-    with os.fdopen(os.open(path, os.O_RDWR | os.O_NOFOLLOW), "r+b") as stream:
+    with regular_file(path, write=True) as stream:
         fd = stream.fileno()
         fcntl.flock(fd, fcntl.LOCK_EX)
         snapshot = os.fstat(fd)
-        if not stat.S_ISREG(snapshot.st_mode):
-            raise ValueError("expected a regular transcript")
+        if only and [snapshot.st_dev, snapshot.st_ino] != only[1]:
+            raise OSError("transcript replaced before recheck")
         end = snapshot.st_size
         rechecks = 0
         while stream.tell() < end:
             unfinished = False
             offset = stream.tell()
-            data = b"".join(stream.readlines(1024 * 1024))[:end - offset]
+            data = stream.read(end - offset) if whole else b"".join(stream.readlines(1024 * 1024))[:end - offset]
             if not data:
                 raise OSError("transcript truncated during scrub")
-            rows = data.split(b"\n")
-            filtered = normal(data, len(rows))
+            rows = [data] if whole else data.split(b"\n")
+            def apply(operation):
+                if only is None:
+                    return operation(data, len(rows))
+                return [operation(row, 1)[0] if decode_result(row, only[0]) else row for row in rows]
+
+            filtered = apply(normal)
             shorter = None
             for index, (before, after) in enumerate(zip(rows, filtered)):
                 start = offset
@@ -214,12 +373,12 @@ def rewrite(path, normal, compact, tail="redact"):
                 # Some short DSNs are smaller than the normal two-marker replacement.
                 if len(after) > len(before):
                     if shorter is None:
-                        shorter = compact(data, len(rows))
+                        shorter = apply(compact)
                     after = shorter[index]
                 if len(after) > len(before) or os.pread(fd, len(before), start) != before:
                     raise OSError("cannot safely update transcript row")
                 # Pad before an unfinished record so a split escape or UTF-8 sequence stays intact.
-                if index == len(rows) - 1 or before.endswith(b"\r"):
+                if not whole and (index == len(rows) - 1 or before.endswith(b"\r")):
                     after = after.rjust(len(before))
                 else:
                     after = after.ljust(len(before))
@@ -241,11 +400,140 @@ def rewrite(path, normal, compact, tail="redact"):
     return changed
 
 
-def sed_rewrite(path, rules, tail):
+def sed_rewrite(path, rules, tail, only=None):
     # BSD sed truncates long script lines when adjacent rules share a line.
     normal, compact = ("\n".join(rules[i::2]) for i in (0, 1))
+    if Path(path).parent.name == "tool-results":
+        # As in a transcript string, one match can span a whole PEM or a YAML line break.
+        def stored(data, program):
+            text = json.dumps(data.decode("utf-8"), ensure_ascii=False).encode()
+            return [json.loads(filter_rows(text, program, 1)[0]).encode()]
+        return rewrite(path, lambda data, _: stored(data, normal),
+                       lambda data, _: stored(data, compact), whole=True)
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
-                   lambda data, count: filter_rows(data, compact, count), tail)
+                   lambda data, count: filter_rows(data, compact, count), tail, only=only)
+
+
+def recheck_result(path, call, session, source, identity, name):
+    """Rebuild the filters from this result alone. Never replay a hook or rotate."""
+    info = os.lstat(path)
+    if [info.st_dev, info.st_ino] != identity:
+        return False
+    before = find_result(path, call)[0]
+    saved = str(session_root(path) / "tool-results" / name) if name else None
+    target = saved_output(path, session, before or [], saved)
+    if not before and not target:
+        return False
+    parts = list(before or [])
+    if target:
+        with regular_file(target) as stream:
+            parts.append(stream.read().decode("utf-8"))
+    text = "\n".join(node for node in nodes(parts) if isinstance(node, str))
+    if source == "hash":
+        import credential_scrub as cs
+        if (Path.home() / ".claude/hooks/credential_scrub.disabled").is_file():
+            return False
+        registry = cs.load_registry({"detached": True})
+        if not registry:
+            return False
+        hits, complete = cs.scan_output(text.encode("utf-8", "surrogatepass"), *registry)
+        if not hits:
+            return complete and redacted_by_other(path, call, source)
+        literals = [literal for literal, _ in hits]
+
+        def redact(p, tail):
+            return cs.redact_jsonl(Path(p), literals, tail, (call, identity) if p == path else None)
+    else:
+        payload = json.dumps({"tool_response": parts, "tool_output": text}).encode()
+        output = subprocess.check_output(
+            ["bash", Path(__file__).with_suffix(".sh"), "--scan", path, "--rules"],
+            input=payload, timeout=SCAN_LIMIT)
+        if not output:
+            return redacted_by_other(path, call, source)
+        rules = output.decode().rstrip("\0").split("\0")
+        complete = True
+
+        def redact(p, tail):
+            return sed_rewrite(p, rules, tail, (call, identity) if p == path else None)
+
+    if not before:
+        redact(target, "redact")
+        return False  # The file is scrubbed but the row is still missing.
+    changed = redact_result(path, call, source, redact, session, saved, before=before, rechecking=True)
+    return complete and bool(changed)
+
+
+def recheck(request):
+    with regular_file(request) as stream:
+        fd = stream.fileno()
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.fstat(fd)
+        if not os.path.samestat(info, request.lstat()):
+            return
+        # A second hook cannot claim a running check. A crashed one is terminal.
+        interrupted = request.suffix == ".checking"
+        age = time.time() - info.st_mtime
+        if not interrupted and 0 <= age < RECHECK_DELAY:
+            return
+        if not interrupted:
+            request = request.rename(request.with_suffix(".checking"))
+        path = call = session = "unknown"
+        sources = []
+        detail = "FAILED"
+        try:
+            job = json.load(stream)
+            path, call, session = job["transcript"], job["call_id"], job["session_id"]
+            if (not all(isinstance(value, str) and "\0" not in value for value in (path, call, session))
+                    or request != state_file(path, call, "checking") or info.st_mode & 0o077):
+                path = call = session = "unknown"
+                raise ValueError("invalid request")
+            for source in ("hash", "value"):
+                try:
+                    with regular_file(state_file(path, call, source)) as status:
+                        if status.read() == b"queued":
+                            sources.append(source)
+                except FileNotFoundError:
+                    pass
+            if interrupted:
+                detail = "FAILED (interrupted)"
+            elif not 0 <= age <= RECHECK_AGE:
+                detail = "FAILED (expired)"
+            elif sources:
+                ok = True
+                for source in sources:
+                    try:
+                        confirmed = recheck_result(path, call, session, source,
+                                                   job["identity"], job.get("file"))
+                    except Exception:
+                        confirmed = False  # The other scanner must still get its turn.
+                    if confirmed:
+                        write_state(path, call, source, "done")
+                    ok &= confirmed
+                if ok:
+                    detail = "confirmed"
+        except Exception as error:
+            detail = f"FAILED ({type(error).__name__})"
+        confirmed = detail == "confirmed"
+        for source in sources:
+            write_state(path, call, source, "done" if confirmed else "failed")
+        finish_deferred(path, call, None, confirmed, {
+            "LEAK_SOURCE": "credential_recheck", "LEAK_DETAIL": "one-shot recheck " + detail,
+            "LEAK_SESSION_ID": session, "LEAK_TRANSCRIPT": path})
+        request.unlink()
+
+
+def recheck_requests():
+    if not STATE_DIR.is_symlink():
+        for suffix in ("retry", "checking"):
+            yield from STATE_DIR.glob("*.*." + suffix)
+
+
+def start_rechecks(path="", raw=None):
+    if any(recheck_requests()):
+        # The other scrubber can run on this event before the CLI writes the file.
+        skip = state_file(path, hook_call_id(json.loads(raw)), "").name if raw else ""
+        subprocess.Popen([sys.executable, "-I", __file__, "--recheck", skip], start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def finish_slow_scan(worker, transcript):
@@ -275,6 +563,15 @@ def finish_slow_scan(worker, transcript):
 def supervise(shell, hook, transcript):
     """A detached parent reaps the scanner even after the hook has replied."""
     payload = sys.stdin.buffer.read()
+    start_rechecks(transcript, payload)
+    os.environ.pop("LEAK_SAVED_OUTPUT", None)
+    saved, text = hook_output(payload, transcript)
+    if saved is not None:
+        os.environ["LEAK_SAVED_OUTPUT"] = saved
+    if text:
+        event = json.loads(payload)
+        event["tool_output"] = [event.get("tool_output"), text]
+        payload = json.dumps(event).encode()
     reader, writer = os.pipe()
     if os.fork():
         os.close(writer)
@@ -295,7 +592,12 @@ def supervise(shell, hook, transcript):
         finish_slow_scan(worker, transcript)
         return 0
     sys.stderr.buffer.write(errors)
-    if worker.returncode == 0:
+    if not worker.returncode and not reply and text is None:
+        event = json.loads(payload)
+        session = event.get("session_id") or event.get("sessionId") or event.get("conversationId")
+        queue_recheck(transcript, hook_call_id(event), session, "value", os.lstat(transcript), saved)
+        return 1
+    if worker.returncode == 0 and (reply or saved != ""):
         sys.stdout.buffer.write(reply.partition(b"\n")[2])
         sys.stdout.buffer.flush()
         os.write(writer, b"1")
@@ -304,9 +606,21 @@ def supervise(shell, hook, transcript):
 
 def main(argv):
     mode = call_id = None
+    if argv[0] == "--recheck":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        for request in recheck_requests():
+            if argv[1] and request.name.startswith(argv[1]):
+                continue
+            try:
+                recheck(request)
+            except (FileNotFoundError, BlockingIOError):
+                pass  # Claimed by a concurrent hook.
+        return 0
     if argv[0] == "--supervise":
         return supervise(*argv[1:])
     if argv[0] == "--report":
+        if not argv[1]:
+            start_rechecks()
         return int(report_failures(argv[1]))
     if argv[0] in ("--pending", "--now", "--result", "--deferred"):
         mode, call_id, *argv = argv
@@ -321,9 +635,11 @@ def main(argv):
         if mode == "--now":
             confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
-            find = wait_for_result if mode == "--deferred" else lambda *a: find_result(*a)[0]
-            confirmed = redact_result(path, call_id, "value", find(path, call_id),
-                                      lambda: sed_rewrite(path, rules, "wait"))
+            confirmed = redact_result(
+                path, call_id, "value", lambda p, tail: sed_rewrite(p, rules, tail),
+                os.getenv("LEAK_SESSION_ID"), os.getenv("LEAK_SAVED_OUTPUT"),
+                before=find_result(path, call_id)[0] if mode == "--result" else None,
+                deferred=mode == "--deferred")
         else:
             confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:

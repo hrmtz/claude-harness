@@ -359,19 +359,36 @@ mailbox_prove_caller_pane() {
       return 1
     fi
   fi
-  if ! out="$(tmux list-panes -a -F '#{pane_id}|#{pane_pid}|#{pane_tty}|#{pane_dead}' 2>/dev/null)"; then
-    MAILBOX_CALLER_PROOF_ERROR="the tmux server named by \$TMUX did not answer"
-    return 1
-  fi
-  while IFS= read -r line; do
-    IFS='|' read -r pane pane_pid _ dead <<<"$line"
-    [[ "$pane" =~ ^%[0-9]+$ && "$pane_pid" =~ ^[0-9]+$ && "$dead" != "1" ]] || continue
-    pane_by_pid["$pane_pid"]="$pane"
-  done <<<"$out"
+  # As on Darwin, retry partial snapshots and keep only the final listing.
+  local attempt partial
+  for attempt in 1 2 3; do
+    if ! out="$(tmux list-panes -a -F '#{pane_id}|#{pane_pid}|#{pane_tty}|#{pane_dead}' 2>/dev/null)"; then
+      MAILBOX_CALLER_PROOF_ERROR="the tmux server named by \$TMUX did not answer"
+      return 1
+    fi
+    pane_by_pid=()
+    partial=""
+    while IFS= read -r line; do
+      IFS='|' read -r pane pane_pid _ dead <<<"$line"
+      # Keep legacy short rows. A trailing separator is a cut-off format (#626).
+      if [[ ! "$pane" =~ ^%[0-9]+$ || ! "$pane_pid" =~ ^[0-9]+$ ||
+            "$line" == *'|' || ! "$dead" =~ ^[01]?$ ]]; then
+        partial+=" $pane $pane_pid "
+      elif [[ "$dead" != "1" ]]; then
+        pane_by_pid["$pane_pid"]="$pane"
+      fi
+    done <<<"$out"
+    [[ -n "$partial" && "$attempt" -lt 3 ]] || break
+    sleep 0.02
+  done
 
   for index in "${!chain_pid[@]}"; do
-    [[ -n "${pane_by_pid[${chain_pid[$index]}]+x}" ]] || continue
-    MAILBOX_CALLER_PANE="${pane_by_pid[${chain_pid[$index]}]}"
+    pid="${chain_pid[$index]}"
+    [[ "$partial" != *" $pid "* ]] || break
+    pane="${pane_by_pid[$pid]:-}"
+    [[ -n "$pane" ]] || continue
+    [[ "$partial" != *" $pane "* ]] || break
+    MAILBOX_CALLER_PANE="$pane"
     root_sid="${chain_sid[$index]}"
     for sid in "${chain_sid[@]:0:$index}"; do
       [[ "$sid" != "$root_sid" ]] && seen_sid["$sid"]=1

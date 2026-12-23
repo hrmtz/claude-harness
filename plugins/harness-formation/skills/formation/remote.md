@@ -8,6 +8,11 @@ sections cover `formation spawn --host`, `formation remote-register`,
 
 From a named parent pane on host 1, run
 `formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] <briefing.md> <id>`.
+
+**The [local Codex gate](recovery.md#codex-hook-check-528) does not cover
+`--host`.** Remote Codex workers receive the briefing path in the initial
+prompt ([#611](https://github.com/hrmtz/claude-harness/issues/611)).
+
 Host 1 owns the registry and mailbox. The parent needs a verified locked or
 legacy pane identity and the canonical mailbox, request and review stores.
 The id is required, starts with a letter or digit and contains at most 64 ASCII letters,

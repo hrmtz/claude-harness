@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -22,25 +23,40 @@ def process_parent(pid):
     return int(parent), os.path.basename(command.strip()) in (b"tmux", b"tmux: server")
 
 
-def prove_pane(pid):
-    """Find the nearest live pane and count intervening process sessions (#335)."""
-    mux = os.environ.get("TMUX")
-    claimed = os.environ.get("TMUX_PANE")
-    panes = {}
-    if mux:
-        socket, server, _ = mux.rsplit(",", 2)
-        if not socket or not server.isdecimal() or int(server) <= 1:
-            raise ValueError("invalid tmux server pid")
+def pane_snapshot(server):
+    # Retry a partial listing as a whole. Never mix identities across snapshots.
+    for attempt in range(3):
+        panes, partial = {}, []
         rows = subprocess.check_output(
             ["tmux", "list-panes", "-a", "-F", "#{pid} #{pane_id} #{pane_pid} #{pane_dead}"],
             text=True, timeout=5,
         )
         for row in rows.splitlines():
-            actual, pane, root, dead = row.split()
+            fields = row.split()
+            if len(fields) != 4:
+                partial.append(fields)
+                continue
+            actual, pane, root, dead = fields
             if actual != server or not re.fullmatch(r"%[0-9]+", pane):
                 raise ValueError("tmux server or pane mismatch")
-            if dead == "0":
+            if not root.isdecimal() or dead not in ("0", "1"):
+                partial.append(fields)
+            elif dead == "0":
                 panes[int(root)] = pane
+        if (rows and not partial) or attempt == 2:
+            return panes, partial
+        time.sleep(0.02)
+
+
+def prove_pane(pid):
+    """Find the nearest live pane and count intervening process sessions (#335)."""
+    mux = os.environ.get("TMUX")
+    claimed = os.environ.get("TMUX_PANE")
+    if mux:
+        socket, server, _ = mux.rsplit(",", 2)
+        if not socket or not server.isdecimal() or int(server) <= 1:
+            raise ValueError("invalid tmux server pid")
+        panes, partial = pane_snapshot(server)
 
     sessions = set()
     for _ in range(64):
@@ -58,6 +74,8 @@ def prove_pane(pid):
             if sid <= 0:
                 raise ValueError("invalid process session")
             if pid in panes:
+                if any(str(pid) in row or panes[pid] in row for row in partial):
+                    break
                 if parent != int(server) or (claimed and claimed != panes[pid]):
                     break
                 if not process_parent(parent)[1]:
