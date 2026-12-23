@@ -12,6 +12,7 @@ matched value — so the audit log itself cannot leak.
 Exit 0 when clean, 1 while hits remain, 2 on an incomplete scan without hits.
 """
 import argparse
+from collections import Counter
 import fcntl
 import hashlib
 import math
@@ -238,7 +239,7 @@ def save_state(path, pending, reported):
             os.unlink(tmp)
 
 
-def scan(root, days, pending, errors):
+def scan(root, days, pending, errors, partial):
     cutoff = time.time() - days * 86400 if days else 0
     files = {}
     visited = set()
@@ -257,6 +258,7 @@ def scan(root, days, pending, errors):
     # Old caches and moved files need one lookup outside the normal window.
     missing = set().union(*(pending[key] for key in pending.keys() - files.keys()))
     for file_id, path in files.items():
+        before = len(errors)
         try:
             info = os.stat(path)
             if not stat.S_ISREG(info.st_mode):
@@ -271,6 +273,8 @@ def scan(root, days, pending, errors):
                     yield hit
         except OSError as exc:
             errors.append(exc)
+        if len(errors) > before:
+            partial.add(file_id)
 
 
 def report(hits):
@@ -315,17 +319,22 @@ def notify(args, hits, reported):
 
 def run(args):
     pending, reported = ({}, set()) if args.all_hits else load_state(args.state)
-    errors = []
-    observed = list(scan(args.root, args.days, pending, errors))
+    errors, partial = [], set()
+    observed = list(scan(args.root, args.days, pending, errors, partial))
     hits = observed
     if args.ack_file:
-        accepted = set() if args.all_hits or errors else load_ack(args.ack_file)
-        hits = [h for h in observed if h.ack not in accepted]
+        accepted = set() if args.all_hits else load_ack(args.ack_file)
+        # A file read only in part may hold content its acknowledgements never covered.
+        hits = [h for h in observed if h.file_id in partial or h.ack not in accepted]
         print(f"Acknowledged hits suppressed: {len(observed) - len(hits)}")
-        if accepted:
+        if accepted and not errors:
             reported.intersection_update(h.sha for h in hits)
     if errors:
-        print(f"WARNING: scan incomplete ({len(errors)} errors), previous findings retained", file=sys.stderr)
+        # Class names only: exception text can carry transcript paths.
+        kinds = Counter(e if isinstance(e, str) else type(e).__name__ for e in errors)
+        summary = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
+        print(f"WARNING: scan incomplete ({len(errors)} errors: {summary}), previous findings retained",
+              file=sys.stderr)
         if args.seed:
             return 2
     if args.seed:

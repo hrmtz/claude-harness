@@ -1,7 +1,11 @@
 """Exercise the periodic scanner with generated inputs and offline notification stubs."""
 
 import base64
+import contextlib
+import errno
 import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -10,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SCANNER = Path(__file__).resolve().parents[1] / "bin/scan_session_creds.py"
@@ -51,7 +56,8 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         state = self.state.read_text() if self.state.exists() else ""
         for value in self.values:
             self.assertFalse(value in result.stdout + result.stderr + calls + state)
-        self.assertEqual(result.returncode, status, result.stderr)
+        if status is not None:
+            self.assertEqual(result.returncode, status, result.stderr)
         return result.stdout, result.stderr, calls
 
     def test_quiet_never_hides_a_persistent_hit_or_missing_destination(self):
@@ -346,6 +352,151 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.invoke("--ack-file", str(self.state), status=2)
         self.assertEqual(saved, self.state.read_bytes())
         self.assertEqual(self.ack.read_text(), digest + "\n")
+
+    def test_ack_still_applies_when_another_file_cannot_be_read(self):
+        digest, = self.digests(self.invoke()[0])
+        self.ack.write_text(digest + "\n")
+        (self.root / "busy.jsonl").symlink_to(self.home / "vanished")
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        out, err, calls = self.invoke(*args, status=2)
+        self.assertEqual(out.strip(), "Acknowledged hits suppressed: 1")
+        self.assertEqual(calls, "")
+        self.assertIn("scan incomplete (1 errors: FileNotFoundError=1)", err)
+        self.assertNotIn(str(self.home), err)
+        # Negative control: without the ack the same partial scan reports and files.
+        self.ack.write_text("")
+        out, err, calls = self.invoke(*args)
+        self.assertEqual(self.digests(out), [digest])
+        self.assertIn("Acknowledged hits suppressed: 0", out)
+        self.assertIn("CALL gh", calls)
+
+    def test_no_ack_applies_in_a_file_read_only_in_part(self):
+        second = self.root / "two.jsonl"
+        self.write(second, 1)
+        self.ack.write_text("".join(d + "\n" for d in self.digests(self.invoke()[0])))
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        self.assertIn("Acknowledged hits suppressed: 2", self.invoke(*args, status=0)[0])
+        with self.file.open("a") as f:
+            f.write(" " * 8_000_001 + "\n")
+        out, err, calls = self.invoke(*args)
+        # The fully read file keeps its ack; the cut file reports, including with --all-hits.
+        self.assertIn("Acknowledged hits suppressed: 1", out)
+        self.assertIn(self.shas[0], out)
+        self.assertNotIn(self.shas[1], out)
+        self.assertEqual(calls.count("CALL gh"), 1)
+        self.assertIn("oversized line=1", err)
+        self.assertIn(self.shas[0], self.invoke("--all-hits", "--ack-file", str(self.ack))[0])
+
+    def test_acks_made_on_cut_pem_records_never_hide_them(self):
+        # Reviewer repros of rounds 1-3; the base commit reports each one.
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        footer = header.replace("BEGIN", "END")
+        body = "QUJD" * 8 + "\n" + footer + "\n"
+        cases = (
+            (header + "\n", header + "\n" + " " * 8_000_001),
+            (header + "\n" + " " * 8_000_001 + "\n", header + "\n" + " " * 8_000_001 + "\n" + body),
+            (header + "\n" + "\t" * 8_000_001 + "\r\n", header + "\n" + "\t" * 8_000_001 + "\r\n" + body),
+            (header + "\n" + " " * 8_000_001 + "\n" + footer + "extra\n",
+             header + "\n" + " " * 8_000_001 + "\n" + footer + "extra\n" + body),
+        )
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        for n, (acked, later) in enumerate(cases, 1):
+            with self.subTest(case=f"{n}/{len(cases)}"):
+                self.state.unlink(missing_ok=True)
+                self.file.write_text(acked)
+                self.ack.write_text("".join(d + "\n" for d in self.digests(self.invoke(status=None)[0])))
+                # Every text here holds an oversized line, so its file is read only in part.
+                for text in (acked, later)[len(acked) < 8_000_000:]:
+                    self.file.write_text(text)
+                    out, err, calls = self.invoke(*args)
+                    self.assertIn("Acknowledged hits suppressed: 0", out)
+                    self.assertEqual(out.count("private_key"), 1)
+                    self.assertIn("scan incomplete", err)
+
+    def test_full_scan_ack_never_covers_a_body_appended_after_a_short_separator(self):
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        footer = header.replace("BEGIN", "END")
+        body = "QUJD" * 8 + "\n" + footer + "\n"
+        cases = (" \t \r\n", "\n", "\n" + footer + "extra\n")
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        for n, separator in enumerate(cases, 1):
+            with self.subTest(case=f"{n}/{len(cases)}"):
+                self.state.unlink(missing_ok=True)
+                self.file.write_text(header + "\n" + separator)
+                digest, = self.digests(self.invoke()[0])
+                self.ack.write_text(digest + "\n")
+                # Positive control: the exact record stays acknowledged.
+                self.assertIn("Acknowledged hits suppressed: 1", self.invoke(*args, status=0)[0])
+                self.file.write_text(header + "\n" + separator + body)
+                out, _, calls = self.invoke(*args)
+                self.assertIn("Acknowledged hits suppressed: 0", out)
+                self.assertEqual(calls.count("CALL gh"), 1)
+
+    def test_read_error_mid_file_keeps_hits_found_before_it(self):
+        spec = importlib.util.spec_from_file_location("scanner_under_test", SCANNER)
+        scanner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scanner)
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        cases = (
+            [json.dumps([self.values[0]]) + "\n"],
+            [header + "\n", "QUJD" * 8 + "\n", " " * 8_000_001 + "\n"],
+        )
+
+        class Failing(io.StringIO):
+            def __init__(self, lines):
+                super().__init__()
+                self.lines = iter(lines)
+
+            def __next__(self):
+                line = next(self.lines, None)
+                if line is None:
+                    raise OSError(errno.EIO, "synthetic read failure")
+                return line
+
+        real_open = open
+        for n, lines in enumerate(cases, 1):
+            self.file.write_text("".join(lines))
+            digests = self.digests(self.invoke(status=None)[0])
+            self.ack.write_text("".join(d + "\n" for d in digests))
+            for mode in (("--ack-file", str(self.ack)), ("--all-hits",)):
+                with self.subTest(case=f"{n}/{len(cases)}", mode=mode[0]):
+                    fake = lambda path, *a, **k: (Failing(lines) if str(path) == str(self.file)
+                                                  else real_open(path, *a, **k))
+                    argv = ["scan", "--root", str(self.root), "--state", str(self.state),
+                            "--no-gh", "--no-discord", *mode]
+                    out, err = io.StringIO(), io.StringIO()
+                    with mock.patch.object(scanner, "open", fake, create=True), \
+                            mock.patch.object(sys, "argv", argv), \
+                            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        status = scanner.main()
+                    self.assertEqual(status, 1)
+                    self.assertEqual(self.digests(out.getvalue()), digests)
+                    self.assertIn("OSError=1", err.getvalue())
+                    for value in self.values:
+                        self.assertNotIn(value, out.getvalue() + err.getvalue())
+
+    def test_partial_scan_with_acks_keeps_issue_deduplication(self):
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        self.assertIn("CALL gh", self.invoke(*args)[2])
+        second = self.root / "two.jsonl"
+        self.write(second, 1)
+        out, _, calls = self.invoke(*args)
+        self.assertEqual(len(self.digests(out)), 2)
+        acked, = (self.digests(row)[0] for row in out.splitlines() if self.shas[1] in row)
+        self.ack.write_text(acked + "\n")
+        # The first file's issue is already filed; it vanishes while another hit is acknowledged.
+        original = self.file.read_text()
+        self.file.unlink()
+        self.file.symlink_to(self.home / "vanished")
+        out, err, calls = self.invoke(*args, status=2)
+        self.assertIn("Acknowledged hits suppressed: 1", out)
+        self.assertIn("FileNotFoundError=1", err)
+        self.assertIn(self.shas[0], self.state.read_text())
+        self.file.unlink()
+        self.file.write_text(original)
+        out, _, calls = self.invoke(*args)
+        self.assertIn(self.shas[0], out)
+        self.assertNotIn("CALL gh", calls)
 
     def test_ack_cannot_hide_new_material_in_a_pem_continuation(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"

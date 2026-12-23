@@ -144,7 +144,10 @@ moving the match requires a fresh review. Removing an entry restores alerts.
 
 When configured, each scan prints the number suppressed even with `--quiet`.
 A missing, malformed or symlinked file triggers a warning and suppresses
-nothing. Incomplete scans and `--all-hits` also ignore acknowledgements.
+nothing. An incomplete scan still applies acknowledgements to files it read
+completely, but none in a file with a read error or an oversized line, and it
+never retires reported findings. Its warning counts errors by class, without
+paths. `--all-hits` ignores acknowledgements.
 To review every finding locally without writing the cache or sending alerts,
 use `--all-hits --no-gh --no-discord`.
 
