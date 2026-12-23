@@ -189,7 +189,9 @@ approval prompt appears. Until a Codex release honours `ask`, an `ask` gives no
 protection on Codex. Python guards answer through `hook_compat.permission`,
 which turns `ask` into `deny` on Codex (`HARNESS_CHASSIS=codex`, or the
 `PLUGIN_ROOT` that the Codex plugin host sets) and adds how to proceed: the
-parent agent or the owner runs the call. Claude Code, Kimi and agy keep `ask`.
+parent agent or the owner runs the call. Kimi 2.10.2 and agy 1.6.2 also run the
+tool on `ask`, so they get the same `deny` (Kimi known by `HARNESS_CHASSIS=kimi`).
+Claude Code keeps `ask`; Grok refuses an `ask` by itself and keeps it.
 A guard that prints its own `ask` JSON must do the same. Probes:
 `experiments/codex-ask-693/`.
 

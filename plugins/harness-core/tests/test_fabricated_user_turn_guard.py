@@ -144,35 +144,36 @@ def test_pre_post_ack_semantics(monkeypatch, tmp_path):
 
 def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
     # Codex 0.179.0 runs the tool on "ask" (#693). Every other host keeps "ask".
+    # (host environment, payload shape, decision, host named in the deny reason)
     hosts = [
-        ({"HARNESS_CHASSIS": "codex"}, "deny"),
-        ({"PLUGIN_ROOT": "/plugin"}, "deny"),  # native Codex plugin host
-        ({"HARNESS_CHASSIS": "codex", "PLUGIN_ROOT": "/plugin"}, "deny"),
-        ({}, "ask"),  # Claude Code
-        ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/plugin"}, "ask"),
-        ({"HARNESS_CHASSIS": "kimi"}, "ask"),
-        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "ask"),  # agy
+        ({"HARNESS_CHASSIS": "codex"}, "claude", "deny", "Codex"),
+        ({"PLUGIN_ROOT": "/plugin"}, "claude", "deny", "Codex"),  # native Codex plugin host
+        ({"HARNESS_CHASSIS": "codex", "PLUGIN_ROOT": "/plugin"}, "claude", "deny", "Codex"),
+        ({}, "claude", "ask", None),  # Claude Code
+        ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/plugin"}, "claude", "ask", None),
+        ({"HARNESS_CHASSIS": "kimi"}, "claude", "deny", "Kimi"),
+        ({"HARNESS_CHASSIS": "grok"}, "claude", "ask", None),  # Grok refuses an ask by itself
+        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "agy", "deny", "Antigravity"),
         # A Codex session that inherited agy's variable from the shell that started it.
-        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "HARNESS_CHASSIS": "codex"}, "deny"),
-        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "deny"),  # Codex payload
+        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "HARNESS_CHASSIS": "codex"}, "claude", "deny", "Codex"),
+        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "codex", "deny", "Codex"),
     ]
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
-    for index, (host, want) in enumerate(hosts):
+    for index, (host, _, _, _) in enumerate(hosts):
         assert run_hook(payload("PreToolUse", f"clean-{index}"), tmp_path, host=host).stdout == ""
     assert guard.arm_session(SESSION, FP1, "fabricated_user_turn")
-    for index, (host, want) in enumerate(hosts):
+    for index, (host, shape, want, named) in enumerate(hosts):
         data = payload("PreToolUse", f"quarantined-{index}", "Bash", "true")
-        agy = "ANTIGRAVITY_CONVERSATION_ID" in host and want == "ask"
-        if agy:  # agy's own payload shape (hook_compat.normalize); Codex's has none of it
+        if shape == "agy":  # agy's own payload shape (hook_compat.normalize)
             data = {"hookEventName": "PreToolUse", "conversationId": SESSION,
                     "toolCall": {"id": f"quarantined-{index}", "name": "run_command",
                                  "args": {"CommandLine": "true"}}}
-        if "ANTIGRAVITY_CONVERSATION_ID" in host and not agy:
+        elif shape == "codex":
             data["turn_id"] = "turn"  # Codex's payload, measured on 0.179.0
         result = run_hook(data, tmp_path, host=host)
         assert result.returncode == 0 and not result.stderr, host
         output = json.loads(result.stdout)
-        if agy:
+        if shape == "agy":
             decision, reason = output["decision"], output["reason"]
         else:
             decision = output["hookSpecificOutput"]["permissionDecision"]
@@ -180,6 +181,7 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
         assert decision == want, host
         assert reason.startswith(guard.ASK_REASON)
         assert ("parent agent or the owner" in reason) == (want == "deny"), host
+        assert named is None or f"{named} cannot ask for approval" in reason, host
     assert read_state(tmp_path)["status"] == "active"  # a deny never acknowledges
     print(f"hosts {len(hosts)}/{len(hosts)} quarantined, {len(hosts)}/{len(hosts)} clean")
 

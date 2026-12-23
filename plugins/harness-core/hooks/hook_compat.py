@@ -45,8 +45,9 @@ def normalize(payload: dict) -> dict:
     return result
 
 
-CODEX_ASK = (" Codex cannot ask for approval, so this call is denied (#693). To proceed, "
-             "ask the parent agent or the owner to run it.")
+NO_ASK = (" {host} cannot ask for approval, so this call is denied (#693). To proceed, "
+          "ask the parent agent or the owner to run it.")
+CODEX_ASK = NO_ASK.format(host="Codex")
 
 
 def is_codex(payload: object) -> bool:
@@ -68,11 +69,25 @@ def is_codex(payload: object) -> bool:
     return True
 
 
+def ask_runs_tool(payload: object) -> str | None:
+    """The host that runs the tool on "ask" (#693), or None where "ask" prompts.
+
+    Measured: Codex 0.179.0 (exec and TUI), Kimi 2.10.2 and agy 1.6.2. Claude Code
+    prompts; Grok refuses the call. Kimi is known only by its stamped chassis."""
+    if is_codex(payload):
+        return "Codex"
+    if is_agy(payload):
+        return "Antigravity"
+    if os.environ.get("HARNESS_CHASSIS") == "kimi":
+        return "Kimi"
+    return None
+
+
 def permission(payload: object, decision: str, reason: str) -> str:
     codex = is_codex(payload)
-    if decision == "ask" and codex:
-        # Codex 0.179.0 runs the tool on "ask", in exec and in the TUI (#693).
-        decision, reason = "deny", reason + CODEX_ASK
+    host = ask_runs_tool(payload) if decision == "ask" else None
+    if host:
+        decision, reason = "deny", reason + NO_ASK.format(host=host)
     if is_agy(payload) and not codex:
         return json.dumps({"decision": decision, "reason": reason}, ensure_ascii=False, separators=(",", ":"))
     return json.dumps({"hookSpecificOutput": {
