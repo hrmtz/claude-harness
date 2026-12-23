@@ -51,8 +51,7 @@
       "harness-core/hooks/credential_value_scrub.sh",
       "harness-core/hooks/credential_scrub.sh",
       "harness-core/hooks/admission_reminder.sh",
-      "harness-core/hooks/secret_delivery_prompt.py",
-      "harness-core/hooks/code_review_suggest.sh"
+      "harness-core/hooks/secret_delivery_prompt.py"
     ]
   }
 }

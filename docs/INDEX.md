@@ -59,5 +59,6 @@ moment. Re-measure anything they claim about live machine state.
 - Repository: <https://github.com/hrmtz/claude-harness>
 - Codex native plugin install and migration: [`codex_plugins.md`](codex_plugins.md)
 - [Install and verify the Antigravity CLI plugins](agy_hooks.md)
+- [Remove retired hooks from live wiring, per CLI, and roll back](hook_removal_stage2_runbook.md)
 - Peer workers: `harness-formation` plugin (`formation` skill + CLI)
 - Issue tracker: <https://github.com/hrmtz/claude-harness/issues>

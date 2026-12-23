@@ -50,7 +50,9 @@ personal copies, entries for other clones and hand-written forms. The drift
 check reports the leftovers, kept copies and duplicates it can identify; it
 does not compare every entry, so some kept entries are not reported.
 
-Removing a retired hook from the live settings is a manual step, taken after
-a backup. Its procedure ships with Stage 2 of
-[`designs/harness_lightening_plan.md`](designs/harness_lightening_plan.md)
+Removing a retired hook from the live settings is a separate step:
+`scripts/retire_live_hook.py remove` backs the file up and removes exactly the
+entry an earlier sync wrote, every attribute included, and `reinsert` puts it
+back. [`hook_removal_stage2_runbook.md`](hook_removal_stage2_runbook.md) is
+the procedure for each CLI, written for the two hooks of Stage 2
 ([#497](https://github.com/hrmtz/claude-harness/issues/497)).

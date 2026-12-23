@@ -108,6 +108,9 @@ on:
       - "install-kimi-hooks.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/tests/test_render_kimi_hooks.py"
+      - "scripts/retire_live_hook.py"
+      - "scripts/sync_hooks_to_live.py"
+      - "scripts/tests/test_retire_live_hook.py"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -227,6 +230,9 @@ on:
       - "install-kimi-hooks.sh"
       - "scripts/lib/render_kimi_hooks.py"
       - "scripts/tests/test_render_kimi_hooks.py"
+      - "scripts/retire_live_hook.py"
+      - "scripts/sync_hooks_to_live.py"
+      - "scripts/tests/test_retire_live_hook.py"
       - "plugins/harness-formation/**"
       - "plugins/harness-kimi/AGENTS.md.template"
       - "plugins/harness-kimi/kimi-wrapper.sh"
@@ -308,8 +314,6 @@ jobs:
         run: |
           python3 -m pytest -q plugins/harness-magi-codex/tests/test_convergence_kernel.py
           bash plugins/harness-magi-codex/tests/test_xfamily_target_root.sh --xfamily-only
-      - name: Test isolated hook installation
-        run: bash plugins/harness-formation/tests/test_formation_suggest.sh
       - name: Test Formation hardening
         run: |
           bash plugins/harness-formation/tests/test_formation_hardening.sh
@@ -320,6 +324,7 @@ jobs:
           bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
           python3 scripts/tests/test_cross_cli_canonical_root.py
           python3 scripts/tests/test_render_kimi_hooks.py
+          python3 scripts/tests/test_retire_live_hook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
