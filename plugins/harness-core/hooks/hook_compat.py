@@ -13,11 +13,12 @@ def host(payload: object) -> str:
 
     An explicit HARNESS_CHASSIS stamp decides first. Then the payload: Kimi's
     client_type, Codex's turn_id (both measured), agy's toolCall or
-    hookEventName+conversationId, Grok's runner variables, the snake_case shape
-    that Claude Code and Codex share (where the PLUGIN_ROOT that only a plugin host
-    sets means Codex; the dispatcher never invents it), then Grok's camelCase fields.
-    ANTIGRAVITY_CONVERSATION_ID is inherited by every shell an agy session starts,
-    so it counts only for a payload that matches no CLI at all.
+    hookEventName+conversationId, Grok's camelCase toolName/toolInput without a
+    snake_case tool_name, then the snake_case shape that Claude Code and Codex
+    share (where the PLUGIN_ROOT that only a plugin host sets means Codex; the
+    dispatcher never invents it). ANTIGRAVITY_CONVERSATION_ID and GROK_SESSION_ID /
+    GROK_HOOK_EVENT are inherited by every shell those CLIs start, so they count
+    only for a payload that matches no CLI at all.
     """
     chassis = os.environ.get("HARNESS_CHASSIS", "")
     if chassis in CHASSIS:
@@ -29,12 +30,12 @@ def host(payload: object) -> str:
             return "codex"
         if "toolCall" in payload or ("hookEventName" in payload and "conversationId" in payload):
             return "agy"
-        if os.environ.get("GROK_SESSION_ID") or os.environ.get("GROK_HOOK_EVENT"):
-            return "grok"  # set on every Grok hook process (lib.sh)
+        if ("toolName" in payload or "toolInput" in payload) and "tool_name" not in payload:
+            return "grok"
         if "hook_event_name" in payload:
             return "codex" if os.environ.get("PLUGIN_ROOT") else "claude"
-        if "toolName" in payload or "toolInput" in payload:
-            return "grok"
+    if os.environ.get("GROK_SESSION_ID") or os.environ.get("GROK_HOOK_EVENT"):
+        return "grok"
     if os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
         return "agy"
     return "codex" if os.environ.get("PLUGIN_ROOT") else "claude"

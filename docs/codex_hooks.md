@@ -195,11 +195,13 @@ otherwise). `hook_compat.host` decides the host in this order:
 
 1. an explicit `HARNESS_CHASSIS` stamp (`install-kimi-hooks.sh`, `install-grok-hooks.sh`);
 2. the payload: Kimi's `client_type: "kimi_code_cli"`, Codex's `turn_id`, agy's
-   `toolCall` (or `hookEventName` with `conversationId`), Grok's runner variables,
-   the snake_case shape that Claude Code and Codex share (with `PLUGIN_ROOT`, which
-   only a plugin host sets: Codex), then Grok's camelCase fields;
-3. only for a payload that matches no CLI: `ANTIGRAVITY_CONVERSATION_ID`, which
-   every shell started by an agy session inherits, then `PLUGIN_ROOT`.
+   `toolCall` (or `hookEventName` with `conversationId`), Grok's camelCase
+   `toolName`/`toolInput` (without a snake_case `tool_name`), then the snake_case
+   shape that Claude Code and Codex share (with `PLUGIN_ROOT`, which only a plugin
+   host sets: Codex);
+3. only for a payload that matches no CLI: `GROK_SESSION_ID`/`GROK_HOOK_EVENT`,
+   then `ANTIGRAVITY_CONVERSATION_ID` (every shell those CLIs start inherits them),
+   then `PLUGIN_ROOT`.
 
 The standard Kimi and Grok hook sets (`plugins/cross_cli_hooks.json`) do not
 register the fabricated-user-turn guard, so there the conversion matters only for

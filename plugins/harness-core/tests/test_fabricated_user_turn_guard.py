@@ -192,7 +192,7 @@ def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
 
 def test_permission_follows_the_host(monkeypatch):
     # Each CLI's own payload, with and without its chassis stamp, and with and without
-    # the ANTIGRAVITY_CONVERSATION_ID that every shell an agy session starts inherits.
+    # the agy and Grok variables that every shell those CLIs start inherits.
     spec = importlib.util.spec_from_file_location("hook_compat_hosts", ROOT / "hooks" / "hook_compat.py")
     compat = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(compat)
@@ -206,21 +206,26 @@ def test_permission_follows_the_host(monkeypatch):
         "kimi": (dict(claude, client_type="kimi_code_cli", tool_call_id="call"), {}, "kimi", ("deny", "hook")),
         "grok": ({"toolName": "run_terminal_command", "toolInput": {"command": "true"}},
                  {"GROK_SESSION_ID": "g"}, "grok", ("ask", "top")),
+        "grok-bare": ({"toolName": "run_terminal_command", "toolInput": {"command": "true"}},
+                      {}, "grok", ("ask", "top")),  # known by its payload alone
         "agy": ({"hookEventName": "PreToolUse", "conversationId": "c",
                  "toolCall": {"id": "t", "name": "run_command", "args": {"CommandLine": "true"}}},
                 {"PLUGIN_ROOT": "/p"}, None, ("deny", "top")),
     }
     checked = 0
     for cli, (data, env, stamp, (ask_becomes, form)) in clis.items():
-        for inherited in (False, True):
+        for inherited in ((), ("agy",), ("grok",), ("agy", "grok")):
             for stamped in (False, True) if stamp else (False,):
                 for name in ("HARNESS_CHASSIS", "PLUGIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID",
                              "GROK_SESSION_ID", "GROK_HOOK_EVENT"):
                     monkeypatch.delenv(name, raising=False)
                 for name, value in env.items():
                     monkeypatch.setenv(name, value)
-                if inherited:
+                if "agy" in inherited:
                     monkeypatch.setenv("ANTIGRAVITY_CONVERSATION_ID", "inherited")
+                if "grok" in inherited:
+                    monkeypatch.setenv("GROK_SESSION_ID", "inherited")
+                    monkeypatch.setenv("GROK_HOOK_EVENT", "PreToolUse")
                 if stamped:
                     monkeypatch.setenv("HARNESS_CHASSIS", stamp)
                 case = (cli, inherited, stamped)
@@ -236,8 +241,8 @@ def test_permission_follows_the_host(monkeypatch):
                     assert decision == want, (case, asked)
                     assert ("cannot ask for approval" in reason) == (asked == "ask" and want == "deny"), case
                 checked += 1
-    assert checked == 22
-    print(f"host matrix {checked}/22")
+    assert checked == 52
+    print(f"host matrix {checked}/52")
 
 
 def test_parallel_pending_and_stop_post_race(monkeypatch, tmp_path):
