@@ -681,7 +681,7 @@ Parent (lead) commands:
                                           With no allowlist, lean launch starts without ambient MCP servers.
                                           Include the memory server for briefings that require Memory MCP.
                                           Unset FORMATION_CLAUDE_LEAN to return to standard launch.
-  formation spawn --host <label> [--cli claude|codex] [--account <label>] <briefing.md> <id>
+  formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] <briefing.md> <id>
                                           Start a remote pane using remote_hosts.json.
                                           Explicit Claude accounts resolve on the remote host.
                                           Exit 75 means outcome unknown. Use remote-close.
@@ -1027,13 +1027,16 @@ remote_load_host() {
         select(length == 1) | .[0][$name] | objects
         | select((.ssh | destination) and (.back | destination)
                  and all(.helper, .client, .tmux, .ingest; path_ok)
-                 and (has("cwd") == false or (.cwd | path_ok)))
-        | [.ssh, .back, .helper, .client, .tmux, .ingest, (.cwd // "")] | join("|")
+                 and (has("cwd") == false or (.cwd | path_ok))
+                 and (has("clis") == false or (.clis | type == "array"
+                   and all(.[]; IN("claude", "codex", "kimi", "grok", "agy")))))
+        | [.ssh, .back, .helper, .client, .tmux, .ingest, (.cwd // ""),
+           (.clis // ["claude", "codex"] | join(" "))] | join("|")
       ' "$config" 2>/dev/null)"; then
     echo "formation: unknown or invalid remote host configuration or timeout" >&2
     return 2
   fi
-  IFS='|' read -r remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd <<<"$entry"
+  IFS='|' read -r remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis <<<"$entry"
 }
 
 # Keep diagnostics separate from receipts. SSH joins the quoted words for a login shell.
@@ -1046,6 +1049,7 @@ remote_host_call() {
   if (( lock_wait < 1 )); then lock_wait=1; fi
   if (( lock_wait > 20 )); then lock_wait=20; fi
   if [[ "$verb" == launch ]]; then budget=$((budget + 15)); fi
+  if [[ "$verb" == seed ]]; then budget=$((budget + 60)); fi
   deadline=(timeout -k 2 "$budget")
   if [[ "$OSTYPE" == darwin* ]]; then deadline=(h_timeout "$budget"); fi
   for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
@@ -1096,7 +1100,7 @@ remote_prune_heartbeats() {
 
 cmd_remote_close() {
   local parent_id parent_pane row result host sid origin LC_ALL=C
-  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply
   remote_require_parent || return $?
   [[ $# == 1 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] ||
     { echo "usage: formation remote-close <id>" >&2; return 2; }
@@ -1178,8 +1182,8 @@ remote_settle_spawn() (
     exit 2
   fi
   case "$remote_reply" in
-    'ok verb=launch started=1') exit 0 ;;
-    'refused=2 verb=launch '*)
+    'ok verb=launch started=1'|'ok verb=seed') exit 0 ;;
+    'refused=2 verb=launch '*|'refused=2 verb=seed '*)
       echo "$remote_reply" >&2
       remote_append_closed "$row" || exit 75
       exit 2 ;;
@@ -1189,7 +1193,7 @@ remote_settle_spawn() (
 
 remote_launch() {
   local seed command
-  local -a args
+  local -a args launch_args
   seed="Formation bootstrap. Your Formation identity is '$id' (routing id and self-reference; introduce yourself as '$id'). Parent routing id is '$parent_id'.
 Host label: $host
 Briefing copy on host 2: $copy
@@ -1198,16 +1202,25 @@ Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt be
     read -r -a args <<<"codex $(codex_isolation_flags) --dangerously-bypass-approvals-and-sandbox"
     [[ -z "$model" ]] || args+=(-m "$model")
     [[ -z "$effort" ]] || args+=(-c "model_reasoning_effort=$effort")
+  elif [[ "$cli" != claude ]]; then
+    bypass="$(resolve_bypass_default "$cli" "$bypass")"
+    worker_launch_args "$cli" "$cli"
+    args=("${launch_args[@]}")
   else
     args=(claude --name "formation-$id")
     [[ "$(resolve_bypass_default "$cli" "$bypass")" == 0 ]] || args+=(--permission-mode bypassPermissions)
     [[ -z "$model" ]] || args+=(--model "$model")
   fi
-  printf -v command '%q ' "${args[@]}" "$seed"
+  # Kimi has no prompt argument. The seed verb pastes it once the TUI is ready.
+  [[ "$cli" == kimi ]] || args+=("$seed")
+  printf -v command '%q ' "${args[@]}"
   # run.sh stays the foreground CLI's parent. The background client watches its exit marker.
   printf -v command '%q heartbeat-loop %q %q </dev/null >/dev/null 2>&1 & %s' \
     "$remote_client" "$sid" "$heartbeat_interval" "${command% }"
   remote_host_call launch "$id" "$sid" < <(printf 'FORMATION-LAUNCH 1\nlen=%s\n\n%s' "${#command}" "$command")
+  if [[ "$cli" == kimi && "$remote_reply" == 'ok verb=launch started=1' ]]; then
+    remote_host_call seed "$id" "$sid" < <(printf 'FORMATION-SEED 1\nlen=%s\n\n%s' "${#seed}" "$seed")
+  fi
 }
 
 remote_unknown() {
@@ -1225,7 +1238,7 @@ spawn_remote() {
   set +x +a
   local heartbeat_interval="${FORMATION_REMOTE_HEARTBEAT_INTERVAL_S:-30}"
   local LC_ALL=C parent_id parent_pane briefing content='' id="$2" sid token digest pane copy rc=0 registered=0
-  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_timeout remote_reply
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply
   declare +x token content
   if [[ -n "$account" && ! "$account" =~ ^[a-z0-9-]{1,32}$ ]]; then
     echo 'formation: --account label must match [a-z0-9-]{1,32}' >&2
@@ -1252,6 +1265,10 @@ spawn_remote() {
   local lock_remaining=30000000
   { remote_lock -s 202 && remote_id_available "$id"; } 202>>"$REGISTRY_LOCK" || return 2
   remote_load_host "$host" || return 2
+  if [[ " $remote_clis " != *" $cli "* ]]; then
+    echo "formation: host '$host' does not allow --cli $cli (allowed: ${remote_clis:-none}). Set \"clis\" in $FORMATION_DIR/remote_hosts.json. No worker started." >&2
+    return 2
+  fi
   remote_mint || return 2
   trap 'trap "" INT TERM; unset token; remote_unknown; exit 75' INT TERM
   remote_host_call open ${account:+"$account"} < <(printf 'FORMATION-PANE 1\nid=%s\nparent=%s\nhost=%s\ncli=%s\nback=%s\ningest=%s\nclient=%s\ntmux=%s\ncwd=%s\nspawn=%s\ntoken=%s\nblen=%s\n\n%s' \
@@ -1573,6 +1590,42 @@ kimi_launch_flags() {
   fi
 }
 
+# Local panes and remote launch lines share these flags. The caller appends
+# the bootstrap prompt for grok and agy. Kimi takes it as a paste.
+# Reads bypass, model and effort. Sets launch_args.
+worker_launch_args() {
+  local cli="$1" bin="$2"
+  case "$cli" in
+    kimi) launch_args=("$bin" "$(kimi_launch_flags "$bypass")") ;;
+    grok) launch_args=("$bin" --no-leader --always-approve --sandbox disabled) ;;
+    agy)
+      launch_args=("$bin" --no-server --dangerously-skip-permissions --model "$model")
+      [[ -z "$effort" ]] || launch_args+=(--effort "$effort")
+      launch_args+=(-i)
+      return ;;
+    *) return 1 ;;
+  esac
+  [[ -z "$model" ]] || launch_args+=(-m "$model")
+}
+
+# Sets model and model_family for local and remote agy workers.
+resolve_agy_model() {
+  if [[ -n "$effort" && ! "$effort" =~ ^(none|low|medium|high|xhigh|max)$ ]]; then
+    echo "formation: --cli agy requires --effort none|low|medium|high|xhigh|max when specified." >&2
+    return 2
+  fi
+  model="${model:-gemini-4-neon-high}"
+  case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
+    gemini|gemini-*) model_family=google ;;
+    claude|claude-*) model_family=anthropic ;;
+    gpt|gpt-*) model_family=openai ;;
+    *) model_family=unknown ;;
+  esac
+  if [[ "$model_family" != google ]]; then
+    echo "formation: WARNING: non-Gemini --model. This agy worker is not family google. Do not count it as a Google reviewer." >&2
+  fi
+}
+
 formation_window_name() {
   local cli="$1" worker_id="$2"
   printf '%s-%s' "$cli" "$worker_id"
@@ -1785,7 +1838,7 @@ PY
 
 spawn_usage() {
   echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy|qwen] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]"
-  echo "usage: formation spawn --host <label> [--cli claude|codex] [--account <label>] [--model <model>] [--effort <level>] [--sandbox|--bypass-sandbox] <briefing.md> <id>"
+  echo "usage: formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--sandbox|--bypass-sandbox] <briefing.md> <id>"
 }
 
 cmd_spawn() {
@@ -1893,12 +1946,13 @@ cmd_spawn() {
     return 2
   fi
   if [[ "$host_given" == 1 ]]; then
-    if [[ $# != 2 || ! "$cli" =~ ^(claude|codex)$ || "$split_given" == 1 ||
+    if [[ $# != 2 || "$cli" == qwen || "$split_given" == 1 ||
           "$memory_mib_given" == 1 || -n "$orchestrator" || "$exclusive_input" == 1 ||
           "$task_given" == 1 ]]; then
       spawn_usage >&2
       return 2
     fi
+    [[ "$cli" != agy ]] || resolve_agy_model || return 2
     spawn_remote "$@"
     return $?
   fi
@@ -1961,20 +2015,7 @@ cmd_spawn() {
       echo "formation: agy executable required on PATH or at ~/.local/bin/agy. No worker started." >&2
       return 2
     }
-    if [[ -n "$effort" && ! "$effort" =~ ^(none|low|medium|high|xhigh|max)$ ]]; then
-      echo "formation: --cli agy requires --effort none|low|medium|high|xhigh|max when specified." >&2
-      return 2
-    fi
-    model="${model:-gemini-4-neon-high}"
-    case "$(printf '%s' "$model" | tr '[:upper:]' '[:lower:]')" in
-      gemini|gemini-*) model_family=google ;;
-      claude|claude-*) model_family=anthropic ;;
-      gpt|gpt-*) model_family=openai ;;
-      *) model_family=unknown ;;
-    esac
-    if [[ "$model_family" != google ]]; then
-      echo "formation: WARNING: non-Gemini --model. This agy worker is not family google. Do not count it as a Google reviewer." >&2
-    fi
+    resolve_agy_model || return 2
   fi
 
   # Resolve the per-cli default when neither override was given.
@@ -2167,28 +2208,20 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # double-tap submit it, same as claude. Autonomy via kimi_launch_flags; the
     # always-on harness-kimi guard is the real safety layer, not a CLI sandbox.
     session_name="kimi-$name"
-    local kimi_model_flag="" kimi_auto_flag
-    [[ -n "$model" ]] && kimi_model_flag="-m $model"
-    kimi_auto_flag="$(kimi_launch_flags "$bypass")"
+    local -a launch_args
+    local launch_command
+    worker_launch_args kimi kimi
+    printf -v launch_command '%q ' "${launch_args[@]}"
     if [[ "$bypass" == "1" ]]; then
       echo "formation: spawning kimi worker '$name' with --auto (fully autonomous). Bash is intercepted by the harness-kimi guard; the briefing can drive local commands." >&2
     else
       echo "formation: spawning kimi worker '$name' with -y (auto-approve tool calls, agent may still ask). harness-kimi guard active." >&2
     fi
-    tmux send-keys -t "$pane_id" "$guard_command kimi $kimi_auto_flag $kimi_model_flag" Enter
-    # Poll for the Kimi TUI prompt (its input box draws the same '│ >' as
-    # claude's) up to 30s before injecting the seed — a fixed sleep would drop
-    # the double-tap submit into a not-yet-ready textarea on a slow/cold spawn,
-    # leaving the worker idle with no task. Fall through and submit anyway after
-    # the timeout so a glyph change never hangs the spawn.
-    local ki
-    # shellcheck disable=SC2034 # Only the retry count matters.
-    for ki in $(seq 1 30); do
-      sleep 1
-      if tmux capture-pane -p -t "$pane_id" | grep -q '│ >'; then
-        break
-      fi
-    done
+    tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter
+    # A fixed sleep would drop the submit into a textarea that is not ready on
+    # a slow spawn. Submit anyway after the timeout so a glyph change never
+    # hangs the spawn.
+    tmux_wait_prompt "$pane_id" || true
     local kimi_seed_rc=0
     tmux_send_kimi_bootstrap "$pane_id" "$seed" || {
       kimi_seed_rc=$?
@@ -2247,14 +2280,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     echo "formation: native auto-compact window=$compact_window tokens (source=$compact_source). Subject to model capacity and native auto-compact setting." >&2
     tmux send-keys -t "$pane_id" "env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command claude --name $session_name $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")" Enter
 
-    # Wait for claude prompt. Poll up to 30s.
-    local i
-    for i in $(seq 1 30); do
-      sleep 1
-      if tmux capture-pane -p -t "$pane_id" | grep -q '│ >'; then
-        break
-      fi
-    done
+    tmux_wait_prompt "$pane_id" || true
 
     # Use double-tap submit (claude textarea swallows single Enter intermittently).
     tmux_send_submit "$pane_id" "$seed"
@@ -2290,17 +2316,14 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
         guard_command="AGY_CLI_AUTO_COMPACT_OVERRIDE=$compact_window_arg $guard_command"
         echo "formation: native auto-compact window=$compact_window_arg tokens (source=--compact-window). Subject to agy model support and capacity." >&2
       fi
-      launch_args=("$agy_bin" --no-server --dangerously-skip-permissions --model "$model")
-      [[ -z "$effort" ]] || launch_args+=(--effort "$effort")
-      launch_args+=(-i)
+      worker_launch_args agy "$agy_bin"
       echo "formation: spawning agy worker '$name' with --dangerously-skip-permissions (full local authority). Check $pane_id for a first-run folder trust prompt." >&2
     else
       if [[ -n "$compact_window_arg" ]]; then
         printf -v guard_command 'env GROK_AUTO_COMPACT_THRESHOLD_PERCENT=%s GROK_HOME=%q %s' \
           "${grok_compact%% *}" "$grok_home" "$guard_command"
       fi
-      launch_args=("$grok_bin" --no-leader --always-approve --sandbox disabled)
-      [[ -z "$model" ]] || launch_args+=(-m "$model")
+      worker_launch_args grok "$grok_bin"
       echo "formation: spawning grok worker '$name' with --always-approve --sandbox disabled. The worker has unrestricted local authority." >&2
     fi
     if [[ "$cli" == agy || "$cli" == qwen ]]; then

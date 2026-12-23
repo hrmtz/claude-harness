@@ -29,7 +29,7 @@ Apple Silicon では Homebrew の tmux（3.2 以上）を想定しています�
 
 ## 2. オーナーが Mac の GUI でインストールとログインを行う
 
-Mac 本体のターミナルで、SSH と同じユーザーとして操作します。使う CLI の行だけ実行してください。`spawn --host` は Claude Code と Codex CLI に対応しています。
+Mac 本体のターミナルで、SSH と同じユーザーとして操作します。使う CLI の行だけ実行してください。`spawn --host` は Claude Code、Codex CLI、Kimi Code、Grok、Antigravity (agy) に対応しています。後の 3 つは、接続先の設定の `clis` に書いたときだけ起動できます。作業フォルダの信頼確認も事前に済ませてください（[条件](../skills/formation/remote.md#prepare-host-2)）。
 
 Claude の `--account <label>` を使う場合は、Mac 上の [アカウント設定](../../../docs/claude_accounts.md) に対象のラベルとログインを用意します。helper は Mac 上の Python 3 と `plugins/harness-formation/lib/claude_accounts.py` で確認します。指定を省くとログインシェルの環境を引き継ぎます。
 

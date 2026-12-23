@@ -67,6 +67,18 @@ tmux_send_submit() {
     return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
 }
 
+# Wait up to 30 s for the input box that Claude Code and Kimi draw.
+tmux_wait_prompt() {
+  local pane_id="$1" i screen
+  # shellcheck disable=SC2034 # Only the retry count matters.
+  for i in $(seq 1 30); do
+    sleep 1
+    screen="$(tmux capture-pane -p -t "$pane_id")" || return 1
+    [[ "$screen" != *'│ >'* ]] || return 0
+  done
+  return 1
+}
+
 # Kimi renders an input box before its first-session state is durable. A seed
 # submitted in that window can be accepted by tmux, then erased by Kimi's
 # remaining startup redraws. Confirm the first turn created a Kimi session;
@@ -94,7 +106,10 @@ tmux_send_kimi_bootstrap() {
     for check in $(seq 1 "$confirm_checks"); do
       sleep "$confirm_sleep" || return "$TMUX_SUBMIT_KIMI_UNCONFIRMED"
       screen="$(tmux capture-pane -p -t "$pane_id" 2>/dev/null || true)"
-      if [[ "$screen" =~ Session:[[:space:]]+session_[A-Za-z0-9_-]+ ]]; then
+      # The Session line scrolls away in a small pane. Kimi marks a submitted
+      # message with ❯, while a draft follows the box's │ > prompt.
+      if [[ "$screen" =~ Session:[[:space:]]+session_[A-Za-z0-9_-]+ ||
+            "$screen" == *'❯ Formation bootstrap.'* ]]; then
         return 0
       fi
     done
