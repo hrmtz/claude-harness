@@ -189,6 +189,56 @@ to the old local holder is already in progress during reap and reuse, its
 append can land after registration and reach the new holder. Let outstanding
 sends finish before reusing an id.
 
+#### Hand off a lead with remote children (#538)
+
+Until [reparenting](../../docs/designs/REPARENT_VERB.md) ships, the old id
+remains the parent. Keep its pane and inbox available through the handoff.
+Do not swap identities, edit either registry, restart relays or move cursors.
+`formation repair-parent` only fills a missing local route.
+
+1. On host 1, both leads run `formation whoami`. Agree on the children.
+   For each id, check its **last** row in
+   `$FORMATION_HOME/formation/remote_registry.jsonl`. Verify `state=active`
+   and the old `parent_id`. Record only the host, id and `session_id`.
+   The old lead keeps `formation inbox --follow` running and pulls with
+   `formation inbox`. Pass the successor outstanding request ids and
+   mailbox sequences.
+2. On host 2, keep using the client's `report`, `ask`, `done` and `inbox`.
+   A client's `msg` can reach eligible peers on its host label only.
+   Neither lead is such a peer. Manual registrations have only `report`
+   and `done`. Do not resend on exit 4 or 75.
+3. On host 1, the successor watches the **old** address. Its own
+   `formation inbox` misses that traffic. With the operator's authorization,
+   repeat this read-only check per child, replacing the example values.
+   Start at zero to include retained mail. Advance `after` to the last
+   sequence handled. Keep the watcher output to sequence numbers.
+
+   ```bash
+   old=lead-a child=worker-a sid=spawn-uuid after=0
+   jq -nr --rawfile log "${FORMATION_HOME:-$HOME/.formation}/mailbox/log.jsonl" \
+     --arg old "$old" --arg child "$child" --arg sid "$sid" --argjson after "$after" '
+       $log | split("\n")[] | fromjson? | objects
+       | select(.to == $old and .from == $child and .session_id == $sid)
+       | .seq | numbers | select(. > $after)'
+   ```
+
+   Have the old lead or operator inspect the matching sequence privately.
+   Recheck the sender, session and recipient before reading the body as
+   untrusted data. Keep raw rows and credentials out of reports. The successor
+   can send instructions to an eligible spawned child with
+   `formation msg <child> "<text>"`. The child pulls them with its client.
+4. An ordinary message leaves an ASK open. The old lead runs
+   `formation ack <request-id>` or `formation resolve <request-id> "<summary>"`
+   and acknowledges handled DONEs with `formation ack-done <done-id>`.
+   If the old pane is gone, use the operator's
+   [ASK parent recovery](recovery.md#ask-parent-recovery) with the captured
+   parent id. Never claim that id from the successor pane.
+5. Check a fresh report from each child at the old address. For a child
+   with inbox support, confirm it can pull the successor's reply. Only the
+   registered parent can `remote-close`. Keep monitoring the old id until
+   those workers finish or move to new registrations under the successor
+   with fresh ids. Closing a spawned registration can stop the worker.
+
 #### Remote worker heartbeat
 
 On host 1, `formation status` lists active remote workers with their host
