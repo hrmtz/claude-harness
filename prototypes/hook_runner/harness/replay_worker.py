@@ -17,6 +17,7 @@ PLUGIN = "/repo/plugins/harness-core"
 BINARY = "/build/harness-check"
 GUARD = PLUGIN + "/hooks/bash_command_guard.sh"
 MATCHES = ("equal", "cd-error-text", "bash-nul-warning", "unexplained")
+EMPTY = sha(b"")
 PROBES = ("Body", "Symlink", "Sops", "AgyCwd")
 BASE = {"HOME": str(ROOT / "home"), "TMPDIR": str(ROOT / "tmp"),
         "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PATH": "/usr/bin:/bin"}
@@ -84,6 +85,10 @@ def run_pair(seq, call, rules, pins, control=None):
     ids, files = check_explain(explanation, new, decision(call[0], new), rules)
     if control:
         require(old == new, "control-baseline")
+        # Validate the actual answers. The planted byte can intentionally make
+        # an allow's stdout nonempty, which is not a valid evidence record.
+        validate((identity, binding), compare(identity, binding, old, new, ids, files, pins,
+                                              "\0" in call[4]), rules)
         if control == "stdout":
             new = new[0], new[1] + b" ", new[2]
         elif control == "stderr":
@@ -112,7 +117,12 @@ def compare(identity, binding, old, new, ids, files, pins, nul):
             match = reason
     record = {"cli": cli, "tool_use_id": uid, "input_sha256": digest,
               "old": before, "new": after, "rule_ids": ids, "match": match}
-    return record, files, sha(encode([binding, record, files]))
+    reason = None
+    if cli == "codex" and before["decision"] in ("deny", "refuse"):
+        # lib.sh prints exit-2 refusals to stderr with one terminating LF.
+        reason = sha(old[2].removesuffix(b"\n") if old[0] == 2 else
+                     parse(old[1])["hookSpecificOutput"]["permissionDecisionReason"].encode())
+    return record, files, sha(encode([binding, record, files, reason])), reason
 
 
 def validate_record(row, rules):
@@ -125,6 +135,14 @@ def validate_record(row, rules):
                 type(a["exit"]) is int and a["exit"] in (0, 2) and
                 HEX.fullmatch(a["stdout_sha256"]) and HEX.fullmatch(a["stderr_sha256"]) and
                 a["decision"] in DECISIONS and a["decision"] != "killed", "bad-answer")
+        verdict, empty = a["decision"], a["stdout_sha256"] == EMPTY
+        if a["exit"] == 2:
+            require(verdict == "allow" if row["cli"] == "agy" else verdict in ("refuse", "timeout"),
+                    "exit-decision")
+        elif verdict == "timeout":
+            require(not empty or a["stderr_sha256"] != EMPTY, "empty-timeout")
+        else:
+            require((verdict == "allow") == empty, "stdout-decision")
     check_ids(row["rule_ids"], rules)
     timeout = any(row[s]["decision"] == "timeout" for s in ("old", "new"))
     require((row["match"] == "equal") == (row["old"] == row["new"] and not timeout), "match")
@@ -132,11 +150,13 @@ def validate_record(row, rules):
 
 def validate(expected, response, rules):
     identity, binding = expected
-    row, files, seal = response
+    row, files, seal, reason = response
     validate_record(row, rules)
     require((row["cli"], row["tool_use_id"], row["input_sha256"]) == identity, "unmatched-record")
     require(set(files) == set(PROBES) and all(type(x) is bool for x in files.values()), "file-checks")
-    require(seal == sha(encode([binding, row, files])), "unbound-answer")
+    blocking = row["cli"] == "codex" and row["old"]["decision"] in ("deny", "refuse")
+    require((isinstance(reason, str) and HEX.fullmatch(reason)) if blocking else reason is None, "reason-hash")
+    require(seal == sha(encode([binding, row, files, reason])), "unbound-answer")
     return row, files
 
 
@@ -155,8 +175,7 @@ def controls(call, rules, pins):
     plan = [expected[0]]
     detected = {}
     for field in ("stdout", "stderr", "exit"):
-        altered = run_pair(0, call, rules, pins, control=field)
-        row, _ = validate(expected, altered, rules)
+        row = run_pair(0, call, rules, pins, control=field)[0]
         diff = {key for key in ("exit", "stdout_sha256", "stderr_sha256")
                 if row["old"][key] != row["new"][key]}
         require(diff == {field if field == "exit" else field + "_sha256"} and

@@ -34,7 +34,13 @@ p=prototypes/hook_runner
 build=${BUILD_DIR:?}
 fixture=${FIXTURE:?}
 (cd "$build" && printf '%s  SHA256SUMS\n' "${KIT_SHA256:?}" | sha256sum -c - && sha256sum -c SHA256SUMS --quiet)
-nice -n 19 ionice -c3 bash "$p/harness/build_image.sh"
+```
+
+Build the image while the host is idle. `dockerd` performs the build, so
+`nice` and `ionice` on the Docker client do not lower the build's priority.
+
+```bash
+bash "$p/harness/build_image.sh"
 ```
 
 The image has a Dockerfile SHA-256 tag and label. The runner checks that
@@ -64,7 +70,8 @@ nice -n 19 ionice -c3 python3 -IB -u "$p/harness/replay.py" \
   --dev "$dev" --build "$build" --fixture "$fixture" --out "$out" \
   | tee "$base/progress" || rc=$?
 test "$rc" -le 1
-digest=$(awk '/^verified SHA256SUMS / {print $3}' "$base/progress")
+digest=$(awk '/^verified SHA256SUMS / {n++; digest=$3}
+              END {if (n != 1) exit 1; print digest}' "$base/progress")
 python3 -IB "$p/harness/verify_outputs.py" "$out" --sha256 "${digest:?}"
 test "$(git -C "$live" rev-parse HEAD)" = "$before"
 printf 'replay exit %d\n' "$rc"
@@ -81,10 +88,13 @@ The reader walks these paths recursively under the local home.
   `.gemini/antigravity/brain` and `.agy/sessions`
 
 Exit 0 means both gates passed. Exit 1 retains unexplained differences.
-Exit 2 invalidates the run. Return only the aggregate tables in
-`coverage.md` and the exit status. Keep `records.jsonl` (one hash-only
+Exit 2 invalidates the run. Use the digest printed by the replay itself
+in `progress`. Keep it separate from the report files. Return only the
+aggregate tables in `coverage.md` and the exit status. If the lead needs
+the digest, send it separately in the parent's Formation report.
+Keep `records.jsonl` (one hash-only
 record per replay), `summary.json` (counts, controls, IDs and hashes),
-`SHA256SUMS` and the trusted digest local. Linux scratch and the frozen
+`SHA256SUMS` and the progress log local. Linux scratch and the frozen
 worktree use a private 0700 directory under `/tmp`, removed on exit.
 After verification, remove only the detached PR worktree with
 `cd "$HOME" && git -C "$live" worktree remove "$work"`.

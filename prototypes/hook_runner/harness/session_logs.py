@@ -287,20 +287,21 @@ def extract(home, recover=None):
         if code:
             st["found"] += st["blocked_outputs"]
             st["blocked_replay_ids"] = []
-            for uid, sid, parent, turn, cmd, override in code.blocked(recover):
-                if not TOOL_ID.fullmatch(uid) or not IDENT.fullmatch(sid):
-                    excluded["unparseable"] += 1
-                    continue
-                if uid in best:
-                    excluded["duplicate"] += 1
+            pending = {}
+            for uid, sid, parent, turn, reason, cmd, override in code.blocked(recover):
+                if not TOOL_ID.fullmatch(uid) or not IDENT.fullmatch(sid) or uid in best:
                     continue
                 folder = absolute(override, parent) if override else parent
                 if not folder:
-                    excluded["no-cwd"] += 1
                     continue
-                st["blocked_replay_ids"].append(uid)
+                # Static extraction cannot establish the runtime state of earlier JS cells.
+                # Keep a candidate provisional until the measured old verdict confirms it.
+                paired = samples.pop(uid, None)
+                pending[uid] = (reason, paired == {sha(cmd.encode())} if paired else None)
                 best[uid] = (True, True, True), "", cmd, folder, sid, False, turn
-            excluded["blocked-unresolved"] = st["blocked_outputs"] - st["blocked_recovered"]
+            if pending:
+                st["blocked_pending"] = pending
+            excluded["blocked-unresolved"] = st["blocked_outputs"] - len(pending)
             del code
         for uid, (_, error, cmd, cwd, sid, fallback, turn) in best.items():
             if error:

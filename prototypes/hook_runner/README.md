@@ -56,9 +56,13 @@ architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
   exec_command call or a straight-line call through a statically stored
   helper. It accepts literal templates and string concatenation with known
   substitutions, and checks option spreads. The parser never evaluates the
-  JavaScript in a log. Dynamic data, ambiguous executions, missing source
-  and unresolved helper state count as `blocked-unresolved`. The replay
-  cannot establish Codex deny-side equivalence. Use 7a for deny coverage.
+  JavaScript in a log. A candidate counts as recovered only if the old
+  guard denies or refuses it. When a notice carries a reason, its SHA-256
+  must also match the old JSON reason or exit-2 stderr without its final LF.
+  Other attempts count as `blocked-unresolved`. The new verdict never
+  influences eligibility. Matching reasons cannot establish the runtime
+  state of previous cells. Unresolved calls prevent a Codex deny-side
+  equivalence claim. Use 7a for deny coverage.
 - Kimi uses wire tool events and message copies. Grok uses assistant tool
   calls and its percent-encoded workspace directory. agy uses JSONL planner
   calls. Binary conversation stores and CLI diagnostic messages cannot

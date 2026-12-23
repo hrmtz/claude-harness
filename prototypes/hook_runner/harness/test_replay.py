@@ -16,11 +16,11 @@ import bindings
 import ere_lines
 import faults
 from evidence import CLIS, Invalid, check_explain, counters, decision, encode, parse, sha
-from replay import check_checkout, replay_scratch, save
+from replay import check_checkout, confirm_block, replay_scratch, save
 from sandbox import Sandbox, image_tag
 from verify_outputs import checksums, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
-                           validate)
+                           validate, validate_record)
 from session_logs import EXCLUSIONS, denominator, extract
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
@@ -123,7 +123,7 @@ class Logs(unittest.TestCase):
         self.write(".codex/sessions/rollout-code.jsonl",
                    {"type": "session_meta", "payload": {"id": SID, "cwd": CWD}},
                    event("call_a"), event("call_b"), event("call_b", notice),
-                   event("call_a", "Tool status:\n" + notice),
+                   event("call_a", "Tool status:\n" + notice + ": reason"),
                    event("call_c"), event("call_c", "quoted source " + notice),
                    event("call_missing", notice))
         def recover(batches):
@@ -134,6 +134,8 @@ class Logs(unittest.TestCase):
         info = stats["codex"]
         self.assertEqual((info["found"], info["replayed"], info["excluded"]["blocked-unresolved"]), (3, 1, 2))
         self.assertEqual((info["opaque_exec"], info["blocked_marker"], info["blocked_outputs"]), (3, 4, 3))
+        self.assertEqual(info["blocked_pending"], {"call_a": (sha(b"reason"), None)})
+        self.assertEqual(info["blocked_recovered"], 0)
         with self.assertRaises(Invalid):
             extract(self.home, lambda batches: [[]])
         with self.assertRaises(Invalid):
@@ -295,6 +297,46 @@ class Comparator(unittest.TestCase):
         self.assertEqual(decision("claude", (2, b"", b"guard run timed out or its watchdog could not start")), "timeout")
         with self.assertRaises(Invalid):
             parse(b'{"a":1,"a":2}')
+
+    def test_codex_recovery_requires_old_block_and_matching_notice(self):
+        call = ("codex", *CALL[1:])
+        spec = expectation(0, call, *request(call))
+        denial = encode({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                         "permissionDecision": "deny", "permissionDecisionReason": "reason"}})
+        refused = (2, b"", b"reason\n")
+        timed_out = (2, b"", b"guard run timed out or its watchdog could not start")
+        for old, notice, keep in [
+                (OK, None, False), (timed_out, None, False),
+                ((0, denial, b""), sha(b"other"), False), (refused, sha(b"other"), False),
+                (refused, None, True), (refused, sha(b"reason"), True),
+                ((0, denial, b""), sha(b"reason"), True)]:
+            st = dict(replayed=1, excluded={"blocked-unresolved": 0}, blocked_recovered=0,
+                      blocked_replay_ids=[], hook_pairs=0, hook_command_equal=0)
+            proof = compare(*spec, old, OK, [], FILES, {}, False)
+            row, _ = validate(spec, proof, [])
+            self.assertIs(confirm_block(st, row, (notice, True), proof[3]), keep)
+            self.assertEqual(st["replayed"], int(keep))
+            self.assertEqual(st["excluded"]["blocked-unresolved"], int(not keep))
+            self.assertEqual(st["blocked_recovered"], int(keep))
+            self.assertEqual(st["hook_pairs"], int(keep))
+            if keep:
+                self.assertEqual(st["blocked_replay_ids"], [UID])
+                self.assertEqual(row["match"], "unexplained")  # new allow remains a difference
+            with self.assertRaises(Invalid):
+                validate(spec, (*proof[:3], sha(b"changed")), [])
+
+    def test_decision_checks_exit_and_stdout_even_if_both_sides_changed(self):
+        spec = expectation(0, CALL, *request(CALL))
+        row = compare(*spec, OK, OK, [], FILES, {}, False)[0]
+        for cli, rc, decision_name, out in [
+                ("claude", 0, "allow", b"nonempty"), ("codex", 2, "allow", b""),
+                ("grok", 0, "deny", b""), ("kimi", 0, "refuse", b""),
+                ("agy", 2, "refuse", b""), ("agy", 2, "deny", b"nonempty")]:
+            altered = dict(row["old"], exit=rc, decision=decision_name, stdout_sha256=sha(out))
+            with self.assertRaises(Invalid):
+                validate_record(dict(row, cli=cli, old=altered, new=altered), [])
+        agy = dict(row["old"], exit=2)
+        validate_record(dict(row, cli="agy", old=agy, new=agy), [])
 
     def test_binding_and_bytes(self):
         spec = expectation(0, CALL, *request(CALL))

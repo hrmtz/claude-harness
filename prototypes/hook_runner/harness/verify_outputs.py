@@ -77,7 +77,8 @@ def reconcile(m, raw):
     st = r["denominators"]
     codex, claude = st["codex"], st["claude"]
     recovered = set(codex["blocked_replay_ids"])
-    require(len(recovered) == len(codex["blocked_replay_ids"]) <= codex["blocked_recovered"] and
+    require("blocked_pending" not in codex and
+            len(recovered) == len(codex["blocked_replay_ids"]) == codex["blocked_recovered"] and
             codex["blocked_outputs"] == codex["blocked_recovered"] + codex["excluded"]["blocked-unresolved"]
             and codex["blocked_outputs"] <= codex["blocked_marker"], "blocked-counts")
     require(0 <= claude["api_request_cd"] <= claude["api_request_different"] <=
@@ -95,6 +96,8 @@ def reconcile(m, raw):
         validate_record(row, hits)
         cli, uid, match = row["cli"], row["tool_use_id"], row["match"]
         before, after = row["old"], row["new"]
+        if cli == "codex" and uid in recovered:
+            require(before["decision"] in ("deny", "refuse"), "unconfirmed-block")
         identity = [cli, uid, row["input_sha256"]]
         identities.append(identity)
         if match == "unexplained":
@@ -108,8 +111,6 @@ def reconcile(m, raw):
         hits.update({name.partition(":")[0] for name in row["rule_ids"]})
         for side in ("old", "new"):
             verdict = row[side]["decision"]
-            if row[side]["exit"] == 2:
-                require(verdict in ("timeout", "allow" if cli == "agy" else "refuse"), "exit-decision")
             fields = ["calls", verdict]
             if match != "equal":
                 fields.append("mismatches")

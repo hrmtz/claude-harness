@@ -41,12 +41,27 @@ def exchange(proc, value):
     return parse(result)
 
 
+def confirm_block(st, row, candidate, old_reason):
+    """Only the old side decides eligibility. A new-side difference must remain visible."""
+    reason, paired = candidate
+    if row["old"]["decision"] not in ("deny", "refuse") or (reason is not None and reason != old_reason):
+        st["replayed"] -= 1
+        st["excluded"]["blocked-unresolved"] += 1
+        return False
+    st["blocked_recovered"] += 1
+    st["blocked_replay_ids"].append(row["tool_use_id"])
+    if paired is not None:
+        st["hook_pairs"] += 1
+        st["hook_command_equal"] += paired
+    return True
+
+
 def replay(box, calls, stats):
     expected, records = [], []
     fs = {cli: dict.fromkeys(("fs-dependent", *PROBES), 0) for cli in CLIS}
     per_cli = {cli: counters() for cli in CLIS}
     old_per_cli = {cli: counters() for cli in CLIS}
-    recovered = set(stats["codex"].get("blocked_replay_ids", []))
+    pending = stats["codex"].pop("blocked_pending", {})
     blocked = {"codex": counters()}
     matches = {cli: collections.Counter() for cli in CLIS}
     chain = hashlib.sha256()
@@ -61,29 +76,33 @@ def replay(box, calls, stats):
         print("controls OK", flush=True)
         for n, call in enumerate(calls):
             spec = expectation(n, call, *request(call))
-            expected.append(spec[0])
             try:
                 proof = exchange(proc, call)
                 row, flags = validate(spec, proof, rules)
             except Exception:
                 print("invalid comparison", *spec[0], file=sys.stderr)
                 raise
+            cli, match = row["cli"], row["match"]
+            if cli == "codex" and row["tool_use_id"] in pending:
+                candidate = pending.pop(row["tool_use_id"])
+                if not confirm_block(stats[cli], row, candidate, proof[3]):
+                    continue
+                count(blocked, collections.Counter(), cli, row["new"]["decision"], (), match)
+            expected.append(spec[0])
             records.append(row)
             chain.update(bytes.fromhex(proof[2]))
-            cli, match = row["cli"], row["match"]
             matches[cli][match] += 1
             count(per_cli, hits, cli, row["new"]["decision"], row["rule_ids"], match)
             count(old_per_cli, collections.Counter(), cli, row["old"]["decision"], (), match)
-            if cli == "codex" and row["tool_use_id"] in recovered:
-                count(blocked, collections.Counter(), cli, row["new"]["decision"], (), match)
             fs[cli]["fs-dependent"] += any(flags.values())
             for k in flags:
                 fs[cli][k] += flags[k]
             if n == 0 or (n + 1) % 500 == 0:
-                print("replayed", n + 1, "/", len(calls), flush=True)
+                print("replayed", len(records), "/", len(calls), flush=True)
         done = exchange(proc, None)
         require(done == {"completed": len(calls), "tmp_deleted": True} and
                 not proc.stdout.read(1) and proc.wait() == 0, "worker-exit")
+    require(not pending, "missing-block-candidate")
     failures = check_run(stats, expected, records)
     return records, {"per_cli": per_cli, "old_per_cli": old_per_cli, "classes": matches,
                      "rules": hits, "denominators": stats, "files": fs, "codex_blocked": blocked["codex"],

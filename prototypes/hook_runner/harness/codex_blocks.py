@@ -2,7 +2,7 @@
 import collections
 import re
 
-from evidence import require
+from evidence import require, sha
 
 # Documents, test listings and source dumps also contain these substrings.
 # Count those hits separately. A notice must start its own output chunk,
@@ -61,22 +61,26 @@ class CodeMode:
             parts = list(chunks(p.get("output")))
             for label, marker in MARKERS.items():
                 self.stats[label] += any(marker in part for part in parts)
-            if any(NOTICE.match(part) for part in parts):
-                self.notices.append(uid)
+            notices = [part[m.end():] for part in parts if (m := NOTICE.match(part))]
+            if notices:
+                # More than one notice in a cell cannot identify a single command.
+                reason = notices[0].removeprefix(":").removeprefix(" ")
+                self.notices.append((uid if len(notices) == 1 else "",
+                                     sha(reason.encode()) if reason else None))
 
     def finish_file(self):
         if not self.notices:
             return
-        counts = collections.Counter(self.notices)
+        counts = collections.Counter(uid for uid, _ in self.notices)
         targets = {}
         self.stats["blocked_outputs"] += len(self.notices)
-        for uid in self.notices:
+        for uid, reason in self.notices:
             if not uid or counts[uid] != 1 or len(self.by_id[uid]) != 1 or uid in self.executed:
                 continue
             i, sid, cwd, turn = self.by_id[uid][0]
             if self.cells[i][0]:
                 self.cells[i][1] = True
-                targets[i] = (uid, sid, cwd, turn)
+                targets[i] = (uid, sid, cwd, turn, reason)
         if targets:
             self.batches.append((self.cells[:max(targets) + 1], [targets[i] for i in sorted(targets)]))
 
@@ -99,5 +103,4 @@ class CodeMode:
                 except UnicodeError:
                     continue
                 if pair[0]:
-                    self.stats["blocked_recovered"] += 1
                     yield (*target, *pair)
