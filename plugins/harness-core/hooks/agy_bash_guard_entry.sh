@@ -16,25 +16,34 @@ deny() {
     exit 0
 }
 
-out=$(mktemp "${TMPDIR:-/tmp}/agy_bash_guard.XXXXXX") || deny "Bash guard could not start."
-trap 'rm -f "$out"' EXIT
-
-# The guard refuses on its own after 3s; this 4s backstop stays under agy's 5s
-# hook kill, which would allow. Timers use /bin/sleep, as the guard does.
-set -m
-bash "$(dirname "$0")/bash_command_guard.sh" <&0 >"$out" &
-guard=$!
-( /bin/sleep 4; kill -KILL -- "-$guard" ) >/dev/null 2>&1 &
-watcher=$!
-set +m
-wait "$guard" 2>/dev/null
-rc=$?
-kill -KILL -- "-$watcher" 2>/dev/null
-
-[ "$rc" -eq 0 ] || deny "Bash guard failed or timed out (status $rc)."
-[ -s "$out" ] || exit 0
-answer=$(<"$out")
-# Exactly one deny object as lib.sh emit_deny writes it with jq -c.
+guard="$(dirname "$0")/bash_command_guard.sh"
+exec 4<&0
+# The guard's answer comes through a pipe, never a file: a write that fails
+# (for example on a full disk) must not turn a deny into an empty "allow".
+# Its exit status follows as the last line.
+# The guard refuses on its own after 3s; the 3.5s backstop and the 4s read
+# stay under agy's 5s hook kill, which would allow.
+exec 3< <(
+    set -m
+    bash "$guard" <&4 &
+    g=$!
+    ( /bin/sleep 3.5; kill -KILL -- "-$g" ) >/dev/null 2>&1 &
+    w=$!
+    set +m
+    wait "$g" 2>/dev/null
+    rc=$?
+    kill -KILL -- "-$w" 2>/dev/null
+    printf '\n%s' "$rc"
+)
+exec 4<&-
+IFS= read -r -d '' -t 4 reply <&3
+[ $? -le 128 ] || deny "Bash guard timed out."
+rc=${reply##*$'\n'}
+answer=${reply%$'\n'*}
+[ "$rc" = 0 ] || deny "Bash guard failed or timed out (status $rc)."
+[ -z "$answer" ] && exit 0
+answer=${answer%$'\n'}
+# Exactly one deny object on one line, as lib.sh emit_deny writes it with jq -c.
 re='^\{"decision":"deny","reason":"([^"\\]|\\.)+"\}$'
-[[ $answer =~ $re ]] && [ "$(wc -l <"$out")" -eq 1 ] || deny "Bash guard gave no agy decision."
+[[ $answer != *$'\n'* && $answer =~ $re ]] || deny "Bash guard gave no agy decision."
 printf '%s\n' "$answer"
