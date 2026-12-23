@@ -57,7 +57,7 @@ class GuardScannerFailClosed(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
         env["PATH"] = f"{self.shim}:{env['PATH']}"
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        # Own process group, so anything the guard leaves running can be found.
+        # Own session, so anything the guard leaves running can be found.
         # Output goes to files: a leftover holding a pipe would make the run
         # wait for it, and it would be gone by the time ps looks.
         with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
@@ -72,32 +72,28 @@ class GuardScannerFailClosed(unittest.TestCase):
             return subprocess.CompletedProcess(proc.args, proc.returncode, out.read(), err.read())
 
     @staticmethod
-    def session_pids(sid):
-        ps = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True, check=True).stdout
-        found = []
-        for line in ps.split():
+    def live_session_processes(sid):
+        # A Linux thread group leader can be a zombie while other threads run.
+        flags = "-AL" if sys.platform == "linux" else "-A"
+        ps = subprocess.run(["ps", flags, "-o", "pid=,stat=,comm="],
+                            capture_output=True, text=True, check=True).stdout
+        found = {}
+        for line in ps.splitlines():
+            pid, details = line.split(None, 1)
+            if details.startswith("Z"):  # PID 1 may never reap an exited orphan.
+                continue
+            pid = int(pid)
             try:
-                if os.getsid(int(line)) == sid:
-                    found.append(int(line))
-            except OSError:
+                if os.getsid(pid) == sid:  # macOS ps cannot show session IDs.
+                    found[pid] = details
+            except ProcessLookupError:
                 pass
         return found
 
     def assert_no_strays(self):
-        # The watchdogs must not leave a sleeper or a killed step behind. The
-        # guard runs its body in a separate process group, so look by session
-        # (the test started one per run); ps cannot show sessions on macOS.
-        for _ in range(5):  # a killed process is gone within ms; a sleeper lasts seconds
-            ps = subprocess.run(["ps", "-A", "-o", "pid=,comm="],
-                                capture_output=True, text=True, check=True).stdout
-            left = []
-            for line in ps.splitlines():
-                pid = int(line.split()[0])
-                try:
-                    if os.getsid(pid) == self.last_pgid:
-                        left.append(line.strip())
-                except OSError:
-                    pass
+        # The guard body and watchdog run in separate groups in the same session.
+        for _ in range(5):  # Allow killed helpers to finish exiting.
+            left = self.live_session_processes(self.last_pgid)
             if not left:
                 return
             time.sleep(0.05)
@@ -227,6 +223,17 @@ exec "{BASH}" "$@"''')
                 self.assert_allowed(command)
                 self.assert_no_strays()
 
+    def test_residue_check_catches_only_live_sleepers(self):
+        with subprocess.Popen(["/bin/sleep", "30"], start_new_session=True) as sleeper:
+            self.last_pgid = sleeper.pid
+            try:
+                with self.assertRaisesRegex(AssertionError, rf"\b{sleeper.pid}\b"):
+                    self.assert_no_strays()
+            finally:
+                sleeper.kill()
+            # Leave the child unreaped until the context manager exits.
+            self.assert_no_strays()
+
     def test_path_sleep_cannot_disarm_the_timers(self):
         # Timers use /bin/sleep: a failing or hanging sleep on PATH changes
         # nothing. (Replacing /bin itself is out of scope.)
@@ -259,13 +266,13 @@ exec "{BASH}" "$@"''')
             proc.stdin.write(payload.encode())
             proc.stdin.close()
             time.sleep(1)
-            others = [pid for pid in self.session_pids(proc.pid) if os.getpgid(pid) != proc.pid]
+            others = [pid for pid in self.live_session_processes(proc.pid) if os.getpgid(pid) != proc.pid]
             self.assertTrue(others, "body should run in its own process group")
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
         self.last_pgid = proc.pid
         deadline = time.monotonic() + 5
-        while self.session_pids(proc.pid) and time.monotonic() < deadline:
+        while self.live_session_processes(proc.pid) and time.monotonic() < deadline:
             time.sleep(0.1)
         self.assert_no_strays()
 
