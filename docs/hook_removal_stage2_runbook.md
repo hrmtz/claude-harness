@@ -48,19 +48,21 @@ The procedure cannot stop a write that lands between the last `cmp` and the
 
 ## Before you start
 
-Step 1 is merged and the canonical checkout is up to date. Run everything
+Step 1 is merged and the canonical checkout is on `dev`. Run everything
 from one plain terminal, not from inside a Claude Code, Codex or Kimi
 session, and keep that shell for the whole CLI step (the variables below are
 used throughout). The shell must be Bash: `$NAMES` below relies on Bash word
 splitting, and zsh passes it as one argument.
 
 ```bash
-[ -n "$BASH_VERSION" ] || echo "STOP: this is not bash; start bash first"
-export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8
-export REPO=$(cd ~/projects/claude-harness && pwd -P)
-git -C "$REPO" pull --ff-only
-mkdir -p ~/sanada_backup_persistent
+[ -n "$BASH_VERSION" ] && export PYTHONDONTWRITEBYTECODE=1 PYTHONIOENCODING=utf-8 \
+  && REPO=$(cd ~/projects/claude-harness && pwd -P) && export REPO \
+  && git -C "$REPO" pull --ff-only && mkdir -p ~/sanada_backup_persistent \
+  && echo "START OK: REPO=$REPO"
 ```
+
+Go on only if it prints `START OK`. Outside Bash nothing in it runs; a
+failed pull (for example a checkout not on a tracking branch) stops it too.
 
 ## Where each hook is registered
 
@@ -450,13 +452,15 @@ CLI=kimi F=${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml FMT=toml NAMES=code_r
      && cmp "$F" "$D/original" && mv "$T" "$F" && T= \
      && cp -p "$F" "$D/after" && cmp "$F" "$D/after" \
      && python3 -B -I "$D/check.py" note "$D" REPLACED && echo "REPLACED: $D"
-   [ -n "$T" ] && rm -f -- "$T"
+   if [ -n "$T" ]; then rm -f -- "$T"; fi
    ```
 
    The temporary file is new (`mktemp`, next to `F`), gets `F`'s current
    mode and is compared again before the rename; the last line removes only
    that file if it was not moved. For Kimi, afterwards
-   `bash "$REPO/scripts/check_cross_cli_hooks.sh" --live` no longer reports
+   `bash "$REPO/scripts/check_cross_cli_hooks.sh" --live` (before the
+   removal it reports `KIMI DRIFT` and suggests `install-kimi-hooks.sh`: do
+   not run the installer) no longer reports
    that the generated block differs from the overlay; a kept entry of another
    clone is reported before and after alike.
 
@@ -493,13 +497,14 @@ D=$(mktemp -d ~/sanada_backup_persistent/hook_removal_codex_$(date +%Y%m%d_%H%M%
 # write check.py into $D
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.before"
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d | sort > "$D/cache.before"
-python3 -B -I "$D/check.py" codex-plan "$CH" claude-harness/harness-core claude-harness/harness-formation | tee "$D/plan.before"
+python3 -B -I "$D/check.py" codex-plan "$CH" claude-harness/harness-core claude-harness/harness-formation 2>&1 | tee "$D/plan.before"
 grep -n -e code_review_suggest -e formation_suggest "$CH/config.toml" "$CH/hooks.json" 2>/dev/null
 python3 -B -I "$D/check.py" tree-hash "$CH/plugins" "$CH/config.toml" "$CH/hooks.json" > "$D/hash.after"
 cmp "$D/hash.before" "$D/hash.after" && cat "$D/hash.after" && echo "READ-ONLY OK"
 ```
 
-Go on only if:
+Go on only if all of these hold; `READ-ONLY OK` alone is not enough, because
+`tee` hides the exit status of `codex-plan`:
 
 - the last line is `READ-ONLY OK`: the checks changed nothing in the Codex
   plugin tree or config. If the hashes differ, something else wrote while
@@ -509,7 +514,10 @@ Go on only if:
   `$REPO/plugins/...`. Any other plugin that would get a generation, or a
   row that cannot be read, must be settled first.
 - the newest cached directory of each of the two (the current generation)
-  differs from the checkout manifest by the target entry only:
+  differs from the checkout manifest by the target entry only. `<current>`
+  is the cached version with the latest `+codex.` timestamp
+  (`ls "$CH/plugins/cache/claude-harness/harness-core" | sort -t. -k4 | tail -1`,
+  the same for harness-formation):
 
   ```bash
   diff "$CH/plugins/cache/claude-harness/harness-core/<current>/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
@@ -528,14 +536,16 @@ Then, the one step that writes:
 CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe
 find "$CH/plugins/cache" -mindepth 3 -maxdepth 3 -type d | sort > "$D/cache.after"
 diff "$D/cache.before" "$D/cache.after"
-python3 -B -I "$D/check.py" codex-plan "$CH" | tee "$D/plan.after"
+python3 -B -I "$D/check.py" codex-plan "$CH" 2>&1 | tee "$D/plan.after"
 VC=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-core") && echo "harness-core $VC"
 VF=$(python3 -B -I "$D/check.py" version "$REPO/plugins/harness-formation") && echo "harness-formation $VF"
 diff "$CH/plugins/cache/claude-harness/harness-core/$VC/hooks/hooks.json" "$REPO/plugins/harness-core/hooks/hooks.json"
 diff "$CH/plugins/cache/claude-harness/harness-formation/$VF/hooks/hooks.json" "$REPO/plugins/harness-formation/hooks/hooks.json"
 ```
 
-The cache listing gains exactly the two new generation directories
+The launcher also takes its lock file `plugins/cache/.harness-generation.lock`
+and rewrites `plugins/harness-local-inventory.json`. The cache listing gains
+exactly the two new generation directories
 (`$VC` and `$VF`, the versions in the checkout now), the second `codex-plan`
 (no expected plugins) ends with `PLAN OK`, and the last two `diff`s are
 empty. Anything else: stop. Start a new Codex thread and check `/hooks`:
@@ -550,10 +560,11 @@ grep -c -e code_review_suggest -e formation_suggest ~/.grok/hooks/harness.json  
 ## agy
 
 Nothing to do. agy never ran either hook. `scripts/check_agy_plugin_drift.py`
-reports nothing for them now: the script file is unchanged and the check
-skips `hooks.json`. After step 3 it reports
-`code_review_suggest.sh (removed from checkout)` for harness-core; the copy is
-never run. Do not reinstall the plugin for this: the check does not compare
+prints `IN SYNC` for both plugins now: the script file is unchanged and the
+check skips `hooks.json`. After step 3 it reports
+`code_review_suggest.sh (removed from checkout)` for harness-core and
+suggests `agy plugin install`; the copy is never run. Do not reinstall the
+plugin for this: the check does not compare
 agy's converted manifest, so it cannot show what else a reinstall would
 replace.
 
@@ -570,6 +581,9 @@ replace.
    # edit the version in plugins/harness-core/.codex-plugin/plugin.json and
    # plugins/harness-formation/.codex-plugin/plugin.json, then commit and open a PR to dev
    ```
+
+   Without the bump, the revert brings back versions that are already
+   cached, and `codex-plan` in step 3 stops with `would publish: []`.
 
    This brings back the manifest entries and the Kimi overlay entry. The
    hook files never left the tree before step 3; if step 3 has merged, revert
@@ -608,13 +622,15 @@ replace.
        && chmod "$(python3 -B -I "$D/check.py" mode "$F")" "$T" \
        && python3 -B -I "$D/check.py" verify "$D" "$F" "$CLI" replaced \
        && cmp "$F" "$D/after" && mv "$T" "$F" && T= && cmp "$F" "$D/original" && echo "RESTORED: $D"
-     [ -n "$T" ] && rm -f -- "$T"
+     if [ -n "$T" ]; then rm -f -- "$T"; fi
      ```
 
    - **Otherwise** the file changed since; put the entries back by hand.
      Back the current file up exactly as in step 2 of the removal, into a new
      directory `R` (`R=$(mktemp -d ~/sanada_backup_persistent/hook_rollback_${CLI}_$(date +%Y%m%d_%H%M%S)_XXXXXX)`,
-     then `check.py`, then the backup block with `R` for `D`, ending in
+     then write `check.py` into `$R`: the block of the check.py section with
+     `"$R/check.py"` for `"$D/check.py"`, so the removal's `D` stays as it is;
+     then the backup block with `R` for `D`, ending in
      `BACKUP OK`). In `$R/candidate`, add the entries back: for Claude, the
      two objects into a `UserPromptSubmit` block without a `matcher` key (or
      a new block `{"hooks": [...]}` if there is none); for Kimi, the four
@@ -641,7 +657,7 @@ replace.
        && cmp "$F" "$R/original" && mv "$T" "$F" && T= \
        && cp -p "$F" "$R/after" && cmp "$F" "$R/after" \
        && python3 -B -I "$R/check.py" note "$R" RESTORED && echo "RESTORED: $R"
-     [ -n "$T" ] && rm -f -- "$T"
+     if [ -n "$T" ]; then rm -f -- "$T"; fi
      ```
 
      If `RESTORED` is not printed, find the state as after step 5 of the
