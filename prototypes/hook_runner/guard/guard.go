@@ -262,7 +262,8 @@ func Decide(raw []byte, env Env) (res Result) {
 	}
 
 	_, turn := obj["turn_id"]
-	codex := turn && obj["tool_name"] == "Bash" && strings.Contains(deobf, "sh")
+	codex := turn && obj["tool_name"] == "Bash" && (strings.Contains(deobf, "sh") ||
+		strings.Contains(cmd, "SHELL") || strings.Contains(cmd, "$0") || strings.Contains(cmd, "${0}"))
 	switch risk := execRisk(shellCmd, cmd, deobf, codex, at); risk {
 	case 0:
 	case 14:

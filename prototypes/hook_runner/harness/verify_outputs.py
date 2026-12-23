@@ -46,12 +46,12 @@ def check_corpus(g, pins):
                     HEX.fullmatch(item["frozen_sha256"]) and HEX.fullmatch(item["head_sha256"]) and
                     item["equal"] is (item["frozen_sha256"] == item["head_sha256"]), "source-comparison")
     require(g["pins"] == Counter(p["reason"] for p in pins) and len(pins) == 335 and
-            g["totals"] == {"standins": 303, "comparisons": 3663, "byte_equal": 3328,
+            g["totals"] == {"standins": 303, "comparisons": 3703, "byte_equal": 3368,
                             "block_to_allow": 240} and g["comparison_excluded"] == 0, "corpus-counts")
     for side in ("per_cli", "old_per_cli"):
         table = g[side]
         require(set(table) == {*CLIS, "raw"} and
-                sum(c["calls"] for c in table.values()) == 3663 and
+                sum(c["calls"] for c in table.values()) == 3703 and
                 sum(c["mismatches"] for c in table.values()) == len(pins), "corpus-table")
         for c in table.values():
             require(set(c) == set(counters()) and all(type(n) is int and n >= 0 for n in c.values()) and
@@ -64,7 +64,7 @@ def check_corpus(g, pins):
                 len(group["ids"]) == len(set(group["ids"])) == group["count"] > 0 and
                 ids.isdisjoint(group["ids"]), "ere-reasons")
         ids.update(group["ids"])
-    require(g["ere_candidates"] == 3360 == g["ere_included"] + len(ids) and
+    require(g["ere_candidates"] == 3400 == g["ere_included"] + len(ids) and
             len(ids) == g["ere_excluded"] and g["ere_lines"] > 0 and
             g["parsers"]["shell"] == g["parsers"]["ere"] and g["parsers"]["harness-check"] == "Go",
             "ere-totals")
@@ -131,7 +131,7 @@ def reconcile(m, raw):
             and codex["blocked_outputs"] <= codex["blocked_marker"], "blocked-counts")
     require(0 <= claude["api_request_cd"] <= claude["api_request_different"] <=
             claude["api_request_copies"] <= claude["excluded"]["duplicate"], "claude-copies")
-    require(len(g["rules"]) == 70 and all(ID.fullmatch(k) and type(n) is int and 0 <= n <= 3663
+    require(len(g["rules"]) == 70 and all(ID.fullmatch(k) and type(n) is int and 0 <= n <= 3703
             for k, n in g["rules"].items()), "rules")
     hits = Counter(dict.fromkeys(g["rules"], 0))
     tables = {side: {c: counters() for c in CLIS} for side in ("old", "new")}

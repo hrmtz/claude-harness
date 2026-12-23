@@ -13,6 +13,8 @@ def test_codex_shell_launches():
     cases = json.loads(Path(__file__).with_name("codex_shell_launches.json").read_text())
     # The ephemeral tty launch has no tty flag and a null transcript_path.
     payload = base_payload("PreToolUse", None)
+    assert payload["tool_name"] == "Bash" and isinstance(payload["turn_id"], str) and payload["turn_id"]
+    print("Codex 0.179.0 launch shape: 1/1")
     with tempfile.TemporaryDirectory() as home:
         def check(command, expected):
             payload["tool_input"] = {"command": command}

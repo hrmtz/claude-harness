@@ -536,7 +536,7 @@ def main():
     rule_cases(cases, args.fx, gh)
     refusal_cases(cases)
     codex_shell_cases(cases, args.repo)  # Append to preserve the existing fault pins.
-    if len(cases.rows) != 2411:
+    if len(cases.rows) != 2451:
         raise ValueError("incomplete corpus")
     with open(args.out, "w") as f:
         for row in cases.rows:

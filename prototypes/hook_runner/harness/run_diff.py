@@ -165,7 +165,7 @@ def main():
     os.makedirs(os.path.dirname(LOG), exist_ok=True)
     open(LOG, "a").close()
     cases = [parse(line) for line in open(args.cases)]
-    require(len(cases) == len({c["id"] for c in cases}) == 2411, "case-plan")
+    require(len(cases) == len({c["id"] for c in cases}) == 2451, "case-plan")
     for n, case in enumerate(cases):
         d = Path(args.calls) / case["id"]
         d.mkdir(parents=True)

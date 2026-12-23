@@ -705,7 +705,7 @@ class Logs(unittest.TestCase):
                     controls=dict(planted=dict.fromkeys(("stdout", "stderr", "exit"), list(spec[0])),
                                   dropped="rejected", duplicated="rejected"))
         table = {c: counters() for c in (*CLIS, "raw")}
-        table["raw"].update(calls=3663, allow=3663, mismatches=335)
+        table["raw"].update(calls=3703, allow=3703, mismatches=335)
         pinned = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
         gate = dict(per_cli=table, old_per_cli=table, rules=rules, comparison_excluded=0,
                     baseline=dict(dev="a" * 40, head="b" * 40, fixture_blob=FIXTURE_BLOB,
@@ -713,9 +713,9 @@ class Logs(unittest.TestCase):
                                                              equal=True) for k in sandbox.SOURCE_FILES},
                                   fixture_sha256=FIXTURE_SHA256, dockerfile_sha256=image_tag()[1],
                                   image="sha256:" + sha(b""), binary_sha256=sha(b""), arch="arm64"),
-                    totals=dict(standins=303, comparisons=3663, byte_equal=3328, block_to_allow=240),
-                    pins=Counter(p["reason"] for p in pinned.values()), ere_candidates=3360,
-                    ere_included=3359, ere_excluded=1, ere_lines=3359,
+                    totals=dict(standins=303, comparisons=3703, byte_equal=3368, block_to_allow=240),
+                    pins=Counter(p["reason"] for p in pinned.values()), ere_candidates=3400,
+                    ere_included=3399, ere_excluded=1, ere_lines=3399,
                     ere_by_reason={"no-command": {"ids": ["gate/1"], "count": 1}},
                     parsers={"shell": "jq-1.7", "ere": "jq-1.7", "harness-check": "Go"})
         out = self.home / "report"
