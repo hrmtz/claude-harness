@@ -486,16 +486,79 @@ def scan_and_redact_row(path, call, identity):
     return sed_rewrite(path, rules, "wait", (call, identity)) if rules else 0
 
 
-def redact_outer_rows(path, outer, row_redact, identity):
-    """Code mode (#578): redact each candidate row on its own, then confirm only when a
-    fresh scan of every candidate row finds nothing left."""
-    changed = sum(row_redact(path, call, identity) for call in outer)
-    left = [call for call in outer if scan_rules(path, find_result(path, call)[0] or [])]
+def codex_item(path, inner_id):
+    """The item_completed item for this inner id: it carries the output text too."""
+    with regular_file(path) as stream:
+        for row in stream:
+            if inner_id.encode("utf-8", "replace") in row:
+                payload = _codex_payload(row)
+                item = payload.get("item") if payload else None
+                if payload and payload.get("type") == "item_completed" and isinstance(item, dict) \
+                        and item.get("id") == inner_id:
+                    return item
+    return None
+
+
+MIN_LITERAL = 6  # shorter spans are separators or names, not values
+
+
+def matched_values(path, parts, rules=None):
+    """The concrete values these rules (default: a standalone scan) redact in the parts."""
+    import difflib
+    rules = scan_rules(path, parts) if rules is None else rules
+    if not rules:
+        return set()
+    values = set()
+    for text in nodes(parts):
+        if not isinstance(text, str):
+            continue
+        quoted = json.dumps(text, ensure_ascii=False).encode()
+        clean = json.loads(filter_rows(quoted, "\n".join(rules[0::2]), 1)[0])
+        for op, i1, i2, _, _ in difflib.SequenceMatcher(None, text, clean, autojunk=False).get_opcodes():
+            if op in ("replace", "delete") and i2 - i1 >= MIN_LITERAL:
+                values.add(text[i1:i2])
+    return values
+
+
+def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own_values=()):
+    """Code mode (#578, #698): rewrite the transcript with this call's rules as the plain
+    path does, except the candidate rows. Each candidate row gets exactly the rules a
+    standalone scan of it gives (none: left alone). Confirm only when a fresh scan of
+    every candidate row and of the item_completed item finds nothing left."""
+    # The values this call's output holds, as literals: a bare copy in another candidate
+    # row has no label for a rule to find, but it is the same value (#698 r2). The
+    # output is somewhere in the candidate rows; an allow-listed example is not a value.
+    # This call's own output (from the hook, via stdin) gives the values exactly, even
+    # when no candidate row carries a label; the candidate scans add the labelled copies.
+    values = set(own_values)
+    for call in outer:
+        values |= matched_values(path, outer[call])
+    item = codex_item(path, inner_id)
+    if item is not None:
+        values |= matched_values(path, [item])
+    literals = [value.encode("utf-8") for value in values]
+    changed = redact(path, "wait", keep=tuple(outer))
+    changed += sum(row_redact(path, call, identity) for call in outer)
+    if literals:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)  # -I leaves the script directory off sys.path
+        import credential_scrub as cs
+        for call in outer:
+            changed += cs.redact_jsonl(Path(path), literals, "wait", (call, identity))
+    item = codex_item(path, inner_id)
+    left = [call for call in outer
+            if scan_rules(path, find_result(path, call)[0] or [])
+            or any(value in json.dumps(find_result(path, call)[0], ensure_ascii=False)
+                   or json.dumps(value)[1:-1] in json.dumps(find_result(path, call)[0])
+                   for value in values)]
+    if item is not None and scan_rules(path, [item]):
+        left.append(inner_id)
     return changed if changed and not left else 0
 
 
 def redact_result(path, call_id, source, redact, session, saved=None, *, before=None,
-                  deferred=False, rechecking=False, row_redact=None):
+                  deferred=False, rechecking=False, row_redact=None, own_values=()):
     """Count changes only if this result was redacted. A preview cannot prove it."""
     early = 0
     original = os.lstat(path)
@@ -511,7 +574,8 @@ def redact_result(path, call_id, source, redact, session, saved=None, *, before=
     if row_redact and before and not find_result(path, call_id)[0]:
         outer = codex_outer_calls(path, call_id)
         if outer:
-            return redact_outer_rows(path, outer, row_redact, [original.st_dev, original.st_ino])
+            return redact_outer_rows(path, call_id, outer, redact, row_redact,
+                                     [original.st_dev, original.st_ino], own_values)
     try:
         changed = redact(path, "wait")
     finally:
@@ -653,7 +717,7 @@ def is_json(row):
     return True
 
 
-def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
+def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None, keep=()):
     """Rewrite rows in place with filters (data, row count) -> rows. Return rows changed.
 
     Redacting the first half of a value hides the second half from every later pass,
@@ -684,7 +748,11 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
             rows = [data] if whole else data.split(b"\n")
             def apply(operation):
                 if only is None:
-                    return operation(data, len(rows))
+                    out = operation(data, len(rows))
+                    if keep:  # rows of these calls are handled on their own (#698)
+                        out = [row if any(decode_result(row, call) for call in keep) else new
+                               for row, new in zip(rows, out)]
+                    return out
                 return [operation(row, 1)[0] if decode_result(row, only[0]) else row for row in rows]
 
             filtered = apply(normal)
@@ -744,7 +812,7 @@ def rewrite(path, normal, compact, tail="redact", *, whole=False, only=None):
     return changed
 
 
-def sed_rewrite(path, rules, tail, only=None):
+def sed_rewrite(path, rules, tail, only=None, keep=()):
     # BSD sed truncates long script lines when adjacent rules share a line.
     normal, compact = ("\n".join(rules[i::2]) for i in (0, 1))
     if Path(path).parent.name == "tool-results":
@@ -755,7 +823,7 @@ def sed_rewrite(path, rules, tail, only=None):
         return rewrite(path, lambda data, _: stored(data, normal),
                        lambda data, _: stored(data, compact), whole=True)
     return rewrite(path, lambda data, count: filter_rows(data, normal, count),
-                   lambda data, count: filter_rows(data, compact, count), tail, only=only)
+                   lambda data, count: filter_rows(data, compact, count), tail, only=only, keep=keep)
 
 
 def grok_write(stream, path, offset, before, after):
@@ -1237,6 +1305,9 @@ def main(argv):
     if argv[0] in ("--pending", "--now", "--result", "--deferred", "--kimi"):
         mode, call_id, *argv = argv
     path, *rules = argv
+    # The hook pipes this call's own output to the deferred pass (#698). Read it first:
+    # the launcher's write blocks until it is read.
+    own = sys.stdin.buffer.read().decode("utf-8", "replace") if mode == "--deferred" else ""
     if mode == "--pending":
         if not grok_updates(path) and find_result(path, call_id)[0]:
             return 0
@@ -1262,10 +1333,11 @@ def main(argv):
             confirmed = sed_rewrite(path, rules, "skip") > 0
         elif mode:
             confirmed = redact_result(
-                path, call_id, "value", lambda p, tail: sed_rewrite(p, rules, tail),
+                path, call_id, "value", lambda p, tail, keep=(): sed_rewrite(p, rules, tail, keep=keep),
                 os.getenv("LEAK_SESSION_ID"), os.getenv("LEAK_SAVED_OUTPUT"),
                 before=find_result(path, call_id)[0] if mode == "--result" else None,
-                deferred=mode == "--deferred", row_redact=scan_and_redact_row)
+                deferred=mode == "--deferred", row_redact=scan_and_redact_row,
+                own_values=matched_values(path, [own], rules) if own else ())
         else:
             confirmed = sed_rewrite(path, rules, "redact") > 0
     except Exception as failure:

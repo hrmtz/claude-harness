@@ -23,6 +23,7 @@ cvs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cvs)
 
 CANARY = "postgresql://probe578:" + "Zq8xK2mWv9TfLp3R@127.0.0.1/db"
+SECRET = "Qw7Er9Ty2Ui4Op6As8Df1Gh3"  # synthetic
 EXAMPLE = "postgresql://user:" + "changeme@db/app"  # the match holds an allow-listed word
 TURN = "turn-1"
 
@@ -36,17 +37,18 @@ def call(cid, turn=TURN):
                                                  "input": "text(await tools.exec_command({}))", **meta(turn)}}
 
 
-def item(inner, turn=TURN):
+def item(inner, turn=TURN, text="x"):
     payload = {"type": "item_completed", "item": {"type": "CommandExecution", "id": inner,
-                                                  "aggregated_output": "x"}}
+                                                  "aggregated_output": text}}
     if turn is not None:
         payload["turn_id"] = turn
     return {"type": "event_msg", "payload": payload}
 
 
 def output(cid, text, turn=TURN):
+    texts = text if isinstance(text, list) else [text]
     return {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": cid,
-                                                 "output": [{"type": "input_text", "text": text}],
+                                                 "output": [{"type": "input_text", "text": t} for t in texts],
                                                  **meta(turn)}}
 
 
@@ -145,8 +147,9 @@ def deferred_cli(rows, target_text):
     assert not subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
                               input=alone, capture_output=True, env=env).stdout.strip(b"\0"), \
         "control: a standalone scan of the example finds nothing"
+    # The hook pipes this call's own output to the deferred pass.
     subprocess.run([sys.executable, "-I", str(HOOKS / "credential_value_scrub.py"), "--deferred", "exec-a",
-                    path, *rules], env=env, capture_output=True, timeout=120)
+                    path, *rules], env=env, capture_output=True, timeout=120, input=target_text.encode())
     state = cvs.state_file(path, "exec-a", "value")
     return [json.loads(l) for l in Path(path).read_text().splitlines()], state.read_text()
 
@@ -169,6 +172,39 @@ def check_allowlisted_example_on_another_candidate():
     rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", "doc " + example + " " + target)],
                                target)
     case("example beside target in one row: target redacted", any(CANARY in json.dumps(r) for r in rows), False)
+    # #698 r2 probe: a labelled copy and a bare copy of the same value in two candidates.
+    labelled = "API_TOKEN=" + SECRET
+    rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                output("call_2", "bare " + SECRET), output("call_1", labelled)], labelled)
+    case("bare copy in other candidate: redacted", any(SECRET in json.dumps(r) for r in rows), False)
+    case("bare copy in other candidate: state", state, "done")
+    rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                output("call_2", "doc " + example + " bare " + SECRET), output("call_1", labelled)],
+                               labelled)
+    by_call = {r["payload"]["call_id"]: json.dumps(r) for r in rows if r["payload"]["type"].endswith("_output")}
+    case("bare copy beside example: value redacted", SECRET in by_call["call_2"], False)
+    case("bare copy beside example: example kept", example in by_call["call_2"], True)
+    # #698 r2: labelled and bare copies, two candidates, every combination.
+    value = "aB2" * 12
+    text = "SERVICE_" + "TOKEN" + "=" + value
+    for first, second in ((text, text), (value, value), (text, value), (value, text)):
+        name = "+".join("labelled" if t == text else "bare" for t in (first, second))
+        rows, state = deferred_cli([call("call_1"), call("call_2"), item("exec-a"),
+                                    output("call_1", first), output("call_2", second)], text)
+        case(f"{name}: value gone", any(value in json.dumps(r) for r in rows), False)
+        case(f"{name}: state", state, "done")
+    # One candidate, two text parts (labelled and bare), both orders.
+    for parts in ([text, value], [value, text]):
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", parts)], text)
+        name = "one row " + "+".join("labelled" if t == text else "bare" for t in parts)
+        case(f"{name}: value gone", any(value in json.dumps(r) for r in rows), False)
+        case(f"{name}: state", state, "done")
+    # Copies outside the candidate rows still get the whole-transcript pass (automated review).
+    echo = {"type": "response_item", "payload": {"type": "message", "content": [{"text": "saw " + CANARY}]}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a", text=CANARY), echo, output("call_1", target)],
+                               target)
+    case("copy in item_completed and an echo: redacted", any(CANARY in json.dumps(r) for r in rows), False)
+    case("copy in item_completed and an echo: state", state, "done")
 
 
 def main():
