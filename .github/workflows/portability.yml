@@ -15,6 +15,7 @@ on:
       - "scripts/ops/stage1/**"
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
+      - "plugins/harness-core/bin/harness-hook"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/lib/**"
       - "plugins/harness-formation/bin/**"

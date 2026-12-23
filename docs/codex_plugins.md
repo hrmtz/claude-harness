@@ -9,15 +9,17 @@ The repository marketplace is `.agents/plugins/marketplace.json`. It exposes:
 
 ## Install
 
-From a clone of this repository:
+For a new, unused profile, start with a clean checkout of the reviewed
+commit. Register the local plugins before capturing their inventory.
+For an existing shared installation, follow [Update](#update).
 
 ```bash
 codex plugin marketplace add /absolute/path/to/claude-harness
 codex plugin add harness-core@claude-harness
-bash /absolute/path/to/claude-harness/plugins/harness-core/bin/install-cache-safe-entrypoints --replace
 codex plugin add harness-rails@claude-harness
 codex plugin add harness-formation@claude-harness
 codex plugin add harness-magi-codex@claude-harness
+bash /absolute/path/to/claude-harness/plugins/harness-core/bin/install-cache-safe-entrypoints --replace
 ```
 
 Codex discovers `hooks/hooks.json` and `skills/*/SKILL.md` from each enabled
@@ -30,7 +32,10 @@ non-replacing bootstrap as its first Codex `SessionStart` hook, but the explicit
 install step above ensures the dispatcher and direct-launch guard exist before
 the first plugin-backed session starts.
 
-The launcher needs Python 3, `jq`, `flock` and `timeout` (or `gtimeout`).
+The installer needs `jq`. The launcher needs Python 3 and `timeout` (or
+`gtimeout`). Publishing also needs Git and an atomic no-replace rename.
+The launcher uses `renamex_np` on macOS and requires a libc with `renameat2`
+on Linux. Publication fails if the system cannot perform this operation.
 It discovers configured marketplaces with `codex plugin marketplace list --json`
 and queries each by name, excluding `openai-curated` and `openai-curated-remote`.
 This avoids waiting for the remote catalog on startup. An explicit
@@ -42,10 +47,25 @@ process. For a slow local marketplace, set `CODEX_CACHE_SAFE_TIMEOUT_SECONDS`
 to an integer from 1 to 3600 before launching Codex or Formation. For example,
 `CODEX_CACHE_SAFE_TIMEOUT_SECONDS=120 formation spawn --cli codex brief.md worker`
 applies the same budget to preflight and worker startup. The generation lock
-still waits up to 30 seconds and the SessionStart hook keeps its own deadline.
-Formation prints progress and exits 70 before creating a pane if preflight
-times out. The saved snapshot can prepublish generations but cannot verify
-which versions Codex selects. Both fresh checks must succeed.
+waits up to 30 seconds and the SessionStart hook keeps its own deadline.
+Both fresh checks must succeed. The probes use a disposable `CODEX_HOME`
+with a link to the user config and empty directories for the installed
+version names. This keeps Codex's probe files out of the shared cache.
+
+Both direct launches and Formation check the saved local inventory and
+the selected versions. A missing generation, different tree or failed
+probe exits 70 before the session starts. Formation prints the reason and
+creates no pane. Neither preflight writes the snapshot or installs a plugin.
+SessionStart can seed a new profile. Successful explicit `codex plugin add`,
+`codex plugin remove` and `codex plugin marketplace remove` commands through
+the launcher refresh the snapshot under the generation lock. If the plugin
+selection changes outside the launcher, refresh it with the installer above.
+
+At launch the source comparison includes Git-tracked files and non-ignored
+additions. The dispatcher can write ignored `__pycache__` files into the
+checkout without blocking the next launch. Without a Git file list the
+launcher checks the entire source. It always checks the entire cache
+generation, including ignored files, and any existing digest record.
 
 Formation's CLI still needs a PATH entry:
 
@@ -98,20 +118,55 @@ instead of deleting the foreign entry through the harness installer.
 
 ## Update
 
-The install steps register a local marketplace. The marketplace upgrade
-command only handles Git-backed marketplaces. For an enabled local plugin
-with a new manifest version, pull the registered checkout and let the
-launcher publish the new generation alongside the old ones.
+**Publishing a new generation can invalidate guards in running threads.**
+The [Step 1 pause and proof procedure](designs/CODEX_HOOK_TRUST_528.md#step-1-pause-publish-and-repair)
+still applies. The lock serializes cooperating launchers for one host user.
+It cannot pause active tools, prevent a manual checkout move, or approve
+hooks. The Stage 2 deployment hold remains in effect.
+
+The deploy owner must first close admission across fleets, pause work and
+verify the reviewed commit and plugin versions. Use the registered source
+in `$CODEX_HOME/plugins/harness-local-inventory.json` (default home
+`~/.codex`). The source plugin must match its committed Git archive,
+including executable bits, with no local edits, extra files or test residue.
+Publication checks even ignored files such as hook bytecode and `.DS_Store`.
+While admission is closed, inspect the registered plugin directory and
+move any such artifacts outside it before publishing. Keep test worktrees
+separate. Give changed bundles fresh versions.
+
+During an authorized deployment, hold the lock across the checkout move
+and all publications. The following shows the publication of one missing
+generation when the checkout already matches. Set `REVIEWED_COMMIT` to
+the full reviewed Git commit ID and use the same `CODEX_HOME` as the workers.
 
 ```bash
-git pull --ff-only
+codex-cache-safe --with-deploy-lock codex-cache-safe --publish \
+  harness-core@claude-harness "${REVIEWED_COMMIT:?full reviewed commit ID required}"
 CODEX_CACHE_SAFE_CHECK_ONLY=1 codex-cache-safe
 ```
 
-Start a new Codex thread and re-review hooks whose definition hash changed.
-If the manifest version is unchanged, the launcher preserves the cached copy.
-Only reinstall with `codex plugin add` after all sessions using that cache
-have stopped. Reinstallation can remove paths they still use.
+`--with-deploy-lock COMMAND [ARG ...]` holds an exclusive file lock on
+`~/.local/state/harness/codex-deploy.lock`. It records the owner's UID,
+PID and acquisition time. A deployment shell can run several `--publish`
+commands as its direct children. A leftover file grants no authority.
+`--publish` verifies the inherited lock, extracts a fresh `git archive`,
+checks its paths and contents, and renames the staged tree exclusively.
+Existing generations are never replaced, even if identical.
+
+Compare the printed SHA-256 across hosts for each marketplace, plugin and
+version. The host ledger under
+`~/.local/state/harness/codex-generations/<marketplace>/<plugin>/<version>.sha256`
+covers relative paths, entry types, executable bits and file bytes. The
+publisher installs each complete record with an exclusive rename. Legacy
+copies without a record still undergo the launch comparison above. Any
+digest conflict requires a fresh version.
+
+Release the lock while keeping admission closed. Require the read-only
+check above, review the verified hooks and prove the guard in every
+surviving or new thread before reopening. If validation fails, stay
+paused and use a verified previous environment or an approved forward
+repair. Moving the checkout back alone leaves the newer cache selectable.
+Never use native `codex plugin add` to repair a shared installation.
 
 ### Recover a stale generation
 
@@ -123,7 +178,7 @@ or refreshing the local inventory snapshot does not remove that directory.
 1. Locate the registered checkout. In
    `${CODEX_HOME:-$HOME/.codex}/plugins/harness-local-inventory.json`, match the
    reported plugin ID to its `source_path`. A worker worktree may differ.
-2. Run the two update commands above in the registered checkout. For #326,
+2. Have the deploy owner follow [Update](#update). For #326,
    the replacement Magi generation is `0.3.1+codex.20261215164834`. This
    supersedes the abandoned `0.3.1+codex.20260913073531` without removing it.
 3. Retry the original launch only after the check exits zero. If the source
