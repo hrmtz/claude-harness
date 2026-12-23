@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Check record IDs against a previous snapshot without running either guard."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import signal
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence import CLIS, Invalid, require, sha
+from replay_report import candidate_table
+from session_logs import CandidateProof, SOURCES, UNMATCHED, UNRECOGNIZED, copy_log, decode_row, logs
+from verify_outputs import read_verified
+
+
+def observe_file(proof, cli, path, file, target):
+    # An append-only log can still contain the exact original snapshot as a prefix.
+    digest = hashlib.sha256()
+    with file.open("rb") as stream:
+        while digest.hexdigest() != target:
+            first = stream.tell() == 0
+            line = stream.readline()
+            if not line:
+                return False
+            digest.update(line)
+            if line.strip():
+                try:
+                    proof.observe(cli, decode_row(line, cli, path, first, digest.hexdigest() == target))
+                except Invalid:
+                    return False
+    return True
+
+
+def prove(home, stats):
+    results = {}
+    with tempfile.TemporaryDirectory(prefix=".stage7-logs-", dir="/tmp") as tmp:
+        for cli in CLIS:
+            expected = stats[cli].get("snapshot")
+            require(isinstance(expected, dict), "no-snapshot")
+            proof = CandidateProof()
+            pending = set(expected)
+            for root, pattern in SOURCES[cli]:
+                for entry in logs(home, root, pattern):
+                    if entry is None:
+                        continue
+                    path, parent, before = entry
+                    key = sha(os.fsencode(path))
+                    if key not in pending:
+                        continue
+                    copy = Path(tmp) / key
+                    try:
+                        if copy_log(parent, path.name, before, copy) is not None and observe_file(
+                                proof, cli, path, copy, expected[key]):
+                            pending.remove(key)
+                    finally:
+                        copy.unlink(missing_ok=True)
+            print(cli, "verified files", len(expected) - len(pending), "/", len(expected), flush=True)
+            # One missing file could supply the ID for any other record in this CLI.
+            if pending:
+                continue
+            counts = proof.counts()
+            require(counts[UNRECOGNIZED] == stats[cli][UNRECOGNIZED], "candidate-count")
+            if UNMATCHED in stats[cli]:
+                require(all(stats[cli].get(k) == v for k, v in counts.items()), "proof-drift")
+            results[cli] = counts
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--log-root", type=Path, default=Path.home(), help="local home layout holding session logs")
+    parser.add_argument("--sha256", required=True, help="trusted SHA-256 of the original SHA256SUMS")
+    args = parser.parse_args()
+    _, summary = read_verified(args.out, args.sha256)
+    require(args.log_root.is_absolute() and args.log_root.is_dir() and not args.log_root.is_symlink(), "log-root")
+    results = prove(args.log_root, summary["replay"]["denominators"])
+    print(*candidate_table(results), sep="\n")
+    require(set(results) == set(CLIS), "incomplete-snapshot")
+    return int(any(s[UNMATCHED] for s in results.values()))
+
+
+if __name__ == "__main__":
+    def stop(signum, frame):
+        raise InterruptedError
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        sys.exit(main())
+    except Exception as error:
+        print("proof failed", str(error) if isinstance(error, Invalid) else type(error).__name__, file=sys.stderr)
+        sys.exit(2)

@@ -3,6 +3,7 @@ import collections
 import errno
 import fnmatch
 import hashlib
+import json
 import os
 from pathlib import Path
 import posixpath
@@ -33,9 +34,17 @@ TOOL_ID = re.compile(r"(?:(?:toolu_|tool_|call_|exec-|fc_|tc_|toolcall_|tool_cal
 LEGACY_EXCLUSIONS = ("no-command", "no-cwd", "unparseable", "duplicate", "blocked-unresolved")
 UNKNOWN_SHAPE = "unknown-record-shape"
 UNRECOGNIZED = "unrecognized-candidate"
+UNMATCHED = "unrecognized-unmatched"
+UNOBSERVED = "unobserved-hook"
+CUT_EDGE = "cut-edge-row"
+UNOBSERVED_CANDIDATE = "unobserved-candidate"
+CUT = object()
+AGY_BRAIN = (Path(".gemini/antigravity-cli/brain"), Path(".gemini/antigravity/brain"))
 SHELL_NAME = re.compile(r"(?:functions\.)?(?:bash|shell|shell_command|exec_command|local_shell_call|"
                         r"run_terminal_command|run_command)", re.I)
 COMMAND_FIELD = re.compile(r"(?:cmd|command|command_?line)", re.I)
+CALL_IDS = ("toolUseID", "toolUseId", "tool_use_id", "toolCallId", "toolCallID", "tool_call_id",
+            "call_id", "callId", "callID", "id")
 EXCLUSIONS = (*LEGACY_EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE)
 DIR = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -186,20 +195,69 @@ def args(value):
     return value if isinstance(value, dict) else None
 
 
-def shell_candidate(row):
-    """Look for structural hints only. Never search prose or parse a guessed payload."""
-    pending = [row]
-    while pending:
-        value = pending.pop()
-        if isinstance(value, dict):
-            if any(COMMAND_FIELD.fullmatch(k) for k in value):
-                return True
-            pending.extend(value.values())
-        elif isinstance(value, list):
-            pending.extend(value)
-        elif isinstance(value, str) and SHELL_NAME.fullmatch(value):
-            return True
-    return False
+def decode_row(raw, cli, path, first, last):
+    try:
+        return parse(raw)
+    except (Invalid, ValueError) as error:
+        # Brain logs are windows. Parse intact records even without a final LF.
+        if (cli == "agy" and any(root in path.parents for root in AGY_BRAIN)
+                and isinstance(error, (json.JSONDecodeError, UnicodeDecodeError))
+                and (last or (first and not raw.lstrip().startswith((b"{", b"["))))):
+            return CUT
+        raise Invalid("malformed-log") from None
+
+
+class CandidateProof:
+    """Match record IDs across all files of one CLI, independent of file order."""
+    def __init__(self):
+        self.yielded, self.other = set(), set()
+        self.shell, self.hooks = collections.Counter(), collections.Counter()
+        self.candidates = self.cut = 0
+
+    def observe(self, cli, row):
+        if row is CUT:
+            self.cut += 1
+            return []
+        found = list(calls(cli, obj(row)))
+        self.yielded.update(uid for uid, *_ in found if string(uid))
+        hint = False
+        pending = [row]
+        while pending:
+            record = pending.pop()
+            if isinstance(record, list):
+                pending.extend(record)
+            elif isinstance(record, str):
+                hint = hint or bool(SHELL_NAME.fullmatch(record))
+            elif isinstance(record, dict):
+                pending.extend(record.values())
+                hint = hint or any(COMMAND_FIELD.fullmatch(k) for k in record)
+                # A call ID takes precedence over an enclosing message or item ID.
+                uid = next((record[k] for k in CALL_IDS if record.get(k) is not None), None)
+                if uid is None:
+                    continue
+                names = (record.get("name"), record.get("tool_name"), record.get("toolName"),
+                         record.get("tool"), record.get("type"), obj(record.get("function")).get("name"))
+                if any(SHELL_NAME.fullmatch(string(name)) for name in names):
+                    self.shell[string(uid)] += 1
+                elif record.get("type") == "tool_use" and string(record.get("name")) and string(record.get("id")):
+                    self.other.add(record["id"])
+                # SessionStart and Stop also have toolUseID, but do not refer to tool calls.
+                if "toolUseID" in record and record.get("hookEvent") in (
+                        "PreToolUse", "PostToolUse", "PostToolUseFailure"):
+                    self.hooks[string(record["toolUseID"])] += 1
+        self.candidates += hint and not found
+        return found
+
+    def counts(self):
+        named, hooks = self.shell.total(), self.hooks.total()
+        matched = sum(n for uid, n in self.shell.items() if uid in self.yielded)
+        linked = sum(n for uid, n in self.hooks.items() if uid in self.yielded)
+        other = sum(n for uid, n in self.hooks.items() if uid in self.other and uid not in self.yielded)
+        # Even a fragment with no surviving tool name could have lost it at the cut.
+        return {CUT_EDGE: self.cut, UNOBSERVED_CANDIDATE: self.cut,
+                UNRECOGNIZED: self.candidates, "shell_records": named, "shell_yielded": matched,
+                UNMATCHED: named - matched, "tool_hooks": hooks, "hook_yielded": linked,
+                "hook_non_shell": other, UNOBSERVED: hooks - linked - other}
 
 
 def calls(cli, row):
@@ -300,12 +358,14 @@ def cd_copy(blob, command):
     return len(words) == 3 and words[0] == "cd" and words[-1] == "&&"
 
 
-def extract(home, recover=None):
+def extract(home, recover=None, *, progress=False):
     # Raw snapshots never enter the checkout or a Colima bind mount.
     with tempfile.TemporaryDirectory(prefix=".stage7-logs-", dir="/tmp") as tmp:
         folder = Path(tmp)
         require(stat.S_IMODE(folder.stat().st_mode) == 0o700, "unsafe-snapshot")
         files, lost = snapshot(home, folder)
+        if progress:
+            print("snapshot files", sum(map(len, files.values())), VANISHED, sum(lost.values()), flush=True)
         return extract_snapshot(files, lost, recover)
 
 
@@ -315,12 +375,13 @@ def extract_snapshot(files, lost, recover):
     for cli, entries in files.items():
         excluded = dict.fromkeys(EXCLUSIONS, 0)
         stats[cli] = st = {"files": 0, "found": 0, "replayed": 0, "excluded": excluded,
-                           VANISHED: lost[cli], UNRECOGNIZED: 0,
+                           VANISHED: lost[cli],
                            "snapshot": {f.name: digest for _, f, _, digest in entries},
                            "cwd_fallback": 0, "sidechain_calls": 0, "hook_pairs": 0,
                            "hook_command_equal": 0, "different_copies": 0, "opaque_exec": 0}
         last, samples, best = {}, {}, {}
         unknown, recognized = set(), set()
+        proof = CandidateProof()
         code = CodeMode(st) if cli == "codex" else None
         blobs = []
         for path, dest, left, file_hash in entries:
@@ -341,20 +402,16 @@ def extract_snapshot(files, lost, recover):
                 elif cli == "agy":
                     sid = path.stem
                 while left:
+                    first = left == info.st_size
                     raw = stream.readline(left)
                     require(raw, "short-log")
                     actual.update(raw)
                     left -= len(raw)
                     if not raw.strip():
                         continue
-                    try:
-                        row = parse(raw)
-                    except (ValueError, Invalid, UnicodeError):
-                        # Without a parseable envelope the number of calls is unknown.
-                        # Do not turn a truncated log into a successful empty scan.
-                        raise Invalid("malformed-log") from None
+                    row = decode_row(raw, cli, path, first, not left)
+                    found = proof.observe(cli, row)
                     if not isinstance(row, dict):
-                        st[UNRECOGNIZED] += shell_candidate(row)
                         continue
                     if cli == "codex" and row.get("type") == "session_meta":
                         sid = string(obj(row.get("payload")).get("id"))
@@ -374,9 +431,6 @@ def extract_snapshot(files, lost, recover):
                         code.observe(row, p, sid, cwd or last.get(sid, ""), turn)
                     for uid, digest in sample(row):
                         samples.setdefault(uid, set()).add(digest)
-                    found = list(calls(cli, row))
-                    if not found:
-                        st[UNRECOGNIZED] += shell_candidate(row)
                     for uid, a, override, primary in found:
                         if cli in ("kimi", "grok", "agy"):
                             if string(uid):
@@ -412,6 +466,7 @@ def extract_snapshot(files, lost, recover):
                 require(actual.hexdigest() == file_hash, "snapshot-drift")
                 if code:
                     code.finish_file()
+        st.update(proof.counts())
         # An unsupported echo can precede or follow the usable copy in another file.
         excluded[UNKNOWN_SHAPE] += len(unknown - recognized)
         st["found"] += excluded[UNKNOWN_SHAPE]

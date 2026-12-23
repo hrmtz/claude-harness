@@ -19,7 +19,7 @@ from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
 from sandbox import PROTO, REPO, Sandbox, git
-from session_logs import SOURCES, VANISHED, extract
+from session_logs import CUT_EDGE, SOURCES, UNMATCHED, UNOBSERVED, extract
 
 
 def exchange(proc, value):
@@ -161,7 +161,9 @@ def save(out, records, real, gate, started):
     raw = b"".join(encode(r) + b"\n" for r in records)
     manifest = {"replay": real, "corpus": gate, "started_utc": started,
                 "records_sha256": sha(raw), "paths": SOURCES,
-                "pass": not real["unexplained"], "fixture_volume_deleted": True,
+                "pass": not real["unexplained"] and not any(
+                    st[UNMATCHED] for st in real["denominators"].values()),
+                "fixture_volume_deleted": True,
                 "frozen_worktree_removed": True}
     files = {"records.jsonl": raw, "coverage.md": report(real, gate).encode(),
              "summary.json": encode(manifest) + b"\n"}
@@ -181,14 +183,18 @@ def main():
     parser.add_argument("--dev", required=True, help="frozen dev commit, 40 hex digits")
     parser.add_argument("--build", type=Path, required=True, help="build.sh output")
     parser.add_argument("--fixture", type=Path, required=True, help="pinned synthetic #297 fixture")
+    parser.add_argument("--log-root", type=Path, default=Path.home(), help="local home layout holding session logs")
     parser.add_argument("--out", type=Path, required=True, help="new directory outside the repository")
     args = parser.parse_args()
     os.umask(0o077)
     check_checkout()
     home = Path.home()
     output = args.out.resolve()
-    require(not output.is_relative_to(REPO) and not any(output.is_relative_to(home / p)
-            for p in (".claude", ".codex", ".kimi-code", ".grok", ".gemini", ".local")), "unsafe-output")
+    require(args.log_root.is_absolute() and args.log_root.is_dir() and not args.log_root.is_symlink(), "log-root")
+    require(not output.is_relative_to(REPO) and not any(output.is_relative_to(root / p)
+            for root in (home.resolve(), args.log_root.resolve())
+            for p in (".claude", ".codex", ".kimi-code", ".kimi", ".grok", ".gemini", ".agy", ".local")),
+            "unsafe-output")
     require(not git("runner-status", "status", "--porcelain", "--", PROTO), "uncommitted-runner")
     output.mkdir(mode=0o700)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -196,9 +202,10 @@ def main():
         with frozen_tree(scratch, args.dev) as tree:
             box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
             print("snapshotting logs", flush=True)
-            calls, stats = extract(home, box.static_commands)
-            print("snapshot files", sum(s["files"] for s in stats.values()),
-                  VANISHED, sum(s[VANISHED] for s in stats.values()), flush=True)
+            calls, stats = extract(args.log_root, box.static_commands, progress=True)
+            print(CUT_EDGE, sum(s[CUT_EDGE] for s in stats.values()),
+                  UNMATCHED, sum(s[UNMATCHED] for s in stats.values()),
+                  UNOBSERVED, sum(s[UNOBSERVED] for s in stats.values()), flush=True)
             print("selected", len(calls), flush=True)
             records, real = replay(box, calls, stats)
             del calls

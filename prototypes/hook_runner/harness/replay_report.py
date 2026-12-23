@@ -1,6 +1,20 @@
 """Aggregate-only view. Its bytes can be reproduced from the checked summary."""
 from evidence import CLIS, counters, require
-from session_logs import OVERSIZE, UNKNOWN_SHAPE, UNRECOGNIZED, VANISHED
+from session_logs import (CUT_EDGE, OVERSIZE, UNKNOWN_SHAPE, UNMATCHED, UNOBSERVED,
+                          UNOBSERVED_CANDIDATE, UNRECOGNIZED, VANISHED)
+
+
+def candidate_table(stats):
+    lines = [f"| CLI | shell records with ID | yielded | {UNMATCHED} | tool hooks | yielded shell | other tool | {UNOBSERVED} | {CUT_EDGE} | {UNOBSERVED_CANDIDATE} |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for cli in CLIS:
+        if cli not in stats:
+            continue
+        s = stats[cli]
+        lines.append(f"| {cli} | {s['shell_records']} | {s['shell_yielded']} | {s[UNMATCHED]} | "
+                     f"{s['tool_hooks']} | {s['hook_yielded']} | {s['hook_non_shell']} | {s[UNOBSERVED]} | "
+                     f"{s[CUT_EDGE]} | {s[UNOBSERVED_CANDIDATE]} |")
+    return lines
 
 
 def report(real, gate):
@@ -39,6 +53,21 @@ def report(real, gate):
                   f"six bytes, so about 700,000 such characters can trigger `{OVERSIZE}`. "
                   f"Codex also skipped {c['oversize_context']} oversized context cells "
                   "without a target block notice. They are outside the blocked-call count."]
+    if UNMATCHED in a:
+        base = gate["baseline"]
+        changed = [name for name, item in sorted(base["source_comparison"].items()) if not item["equal"]]
+        lines += ["", "## Record checks", "", *candidate_table(real["denominators"]), "",
+                  "Every shell record with an ID is checked, including siblings in a row that yielded a call. "
+                  "Yielded IDs include explicitly excluded calls. Each unmatched record fails the gate. "
+                  "Tool-hook rows are checked separately. An unobserved hook ID has no matching shell call "
+                  "or non-shell tool_use in the snapshot. These rows could indicate missing calls. "
+                  "They do not enter the denominator or block the gate.",
+                  "", f"`{CUT_EDGE}` counts excluded fragments at the boundaries of agy brain logs. "
+                  f"Every fragment also counts once as an `{UNOBSERVED_CANDIDATE}` because a tool name "
+                  "could be missing. Its call count is unknown and outside the denominator.",
+                  "", "Runner commit " + base["head"] + ". " +
+                  ("Frozen files differing from the runner include " + ", ".join(changed) + "."
+                   if changed else "All checked guard and library files match the runner byte for byte.")]
     lines += ["", f"Claude kept the assistant form over {a['api_request_copies']} api-request-blob "
               f"copies with the same tool_use ID. Of {a['api_request_different']} differing copies, "
               f"{a['api_request_cd']} differed only by a `cd <dir> && ` prefix.",

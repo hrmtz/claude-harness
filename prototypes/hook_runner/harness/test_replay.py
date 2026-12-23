@@ -21,11 +21,13 @@ import sandbox
 import session_logs
 from evidence import CLIS, Invalid, check_explain, counters, decision, encode, parse, sha
 from replay import check_checkout, confirm_block, replay, replay_scratch, save
+from prove_candidates import prove
 from sandbox import Sandbox, image_tag
 from verify_outputs import checksums, verify
 from replay_worker import (check_run, compare, controls, expectation, request,
                            validate, validate_record)
-from session_logs import EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE, UNRECOGNIZED, denominator, extract
+from session_logs import (CUT_EDGE, EXCLUSIONS, OVERSIZE, UNKNOWN_SHAPE, UNMATCHED, UNOBSERVED,
+                          UNOBSERVED_CANDIDATE, UNRECOGNIZED, denominator, extract)
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256, verify_fixture
 
 CWD = "/project/../checkout"
@@ -221,6 +223,116 @@ class Logs(unittest.TestCase):
             self.assertEqual(st["found"], int(cli == "claude"))
             self.assertEqual(sum(st["excluded"].values()), 0)
 
+    def test_shell_ids_checked_per_record_across_files_and_mixed_rows(self):
+        echo = {"type": "call-started", "toolUseId": UID, "name": "Bash"}
+        mixed = claude()
+        mixed["extra"] = [echo, {"tool_name": "Bash", "tool_use_id": "call_missing"},
+                          [{"name": "Bash", "id": "call_missing"}]]
+        self.write(".claude/projects/a.jsonl", echo)
+        self.write(".claude/projects/b/subagents/c.jsonl", mixed)
+        self.write(".claude/projects/z.jsonl", [echo])
+        self.write(".grok/sessions/a/chat_history.jsonl", {"unknown": [
+            {"id": UID, "function": {"name": "run_terminal_command"}}]})
+        self.write(".kimi/sessions/a/wire.jsonl", {"event": {"toolCallId": UID, "name": "Bash"}})
+        self.write(".agy/sessions/a.jsonl", {"record": {"tool_call_id": UID, "name": "run_command"}})
+        calls, stats = extract(self.home)
+        self.assertEqual(calls, [CALL])
+        st = stats["claude"]
+        self.assertEqual((st[UNRECOGNIZED], st["shell_records"], st["shell_yielded"], st[UNMATCHED]),
+                         (2, 6, 4, 2))
+        for cli in ("kimi", "grok", "agy"):
+            self.assertEqual(stats[cli][UNMATCHED], 1)
+        self.assertNotIn(b"call_missing", encode(stats))
+
+    def test_tool_hook_ids_resolve_only_to_yielded_or_non_shell_calls(self):
+        def hook(uid, event="PostToolUse"):
+            return {"type": "attachment", "attachment": {
+                "type": "hook_additional_context", "hookEvent": event, "toolUseID": uid}}
+        other = {"type": "tool_use", "name": "Read", "id": "toolu_other"}
+        self.write(".claude/projects/a.jsonl", hook(UID, "PreToolUse"), hook("toolu_other"),
+                   hook("call_orphan"), hook("call_orphan"), hook("call_stop", "Stop"),
+                   {"name": "Read", "id": "call_orphan"})
+        self.write(".claude/projects/b.jsonl", claude(), {"message": {"content": [other]}},
+                   {"tool_name": "Bash", "tool_use_id": "toolu_other"})
+        _, stats = extract(self.home)
+        st = stats["claude"]
+        self.assertEqual((st["tool_hooks"], st["hook_yielded"], st["hook_non_shell"], st[UNOBSERVED]),
+                         (4, 1, 1, 2))
+        self.assertEqual(st[UNMATCHED], 1)
+        self.assertNotIn(b"call_orphan", encode(stats))
+
+    def test_frozen_sources_compare_committed_bytes_including_newlines(self):
+        for name in sandbox.SOURCE_FILES:
+            source = self.home / "plugins/harness-core" / name
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"synthetic\n" if name.endswith("/lib.sh") else b"synthetic")
+        with mock.patch("sandbox.checked", return_value=b"synthetic") as read:
+            result = sandbox.source_comparison(self.home, "a" * 40)
+        self.assertEqual([k for k, v in result.items() if not v["equal"]], ["hooks/lib.sh"])
+        for name, call in zip(sandbox.SOURCE_FILES, read.call_args_list):
+            self.assertEqual(call.args[1][-1], "a" * 40 + ":plugins/harness-core/" + name)
+        self.assertNotIn(b"synthetic", encode(result))
+
+    def test_snapshot_proof_binds_original_prefix_and_rejects_missing_files(self):
+        echo = {"name": "Bash", "toolUseId": UID}
+        log = self.write(".claude/projects/old.jsonl", echo, claude())
+        _, stats = extract(self.home)
+        with log.open("ab") as stream:
+            stream.write(encode(dict(echo, toolUseId="call_late")) + b"\n")
+        self.write(".claude/projects/new.jsonl", dict(echo, toolUseId="call_added"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            current = prove(self.home, stats)
+            self.assertEqual(set(current), set(CLIS))
+            self.assertEqual(current["claude"]["shell_records"], 2)
+            self.assertEqual(current["claude"][UNMATCHED], 0)
+            log.write_bytes(encode(echo) + b"\n")
+            self.assertNotIn("claude", prove(self.home, stats))
+            log.unlink()
+            self.assertNotIn("claude", prove(self.home, stats))
+
+    def test_brain_window_keeps_complete_calls_and_counts_each_cut_once(self):
+        def planner(uid):
+            return encode({"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+                           "tool_calls": [{"name": "run_command", "id": uid,
+                                           "args": {"CommandLine": CMD, "Cwd": CWD}}]})
+        def window(name, data):
+            self.write(f".gemini/antigravity-cli/brain/a/{name}.jsonl").write_bytes(data)
+        multibyte = "\u3042".encode()
+        window("both", multibyte[1:] + b'"}\n' + planner("call_one") +
+               b'\n{"CommandLine":"' + multibyte[:2])
+        window("newline", b'cut"}\n' + planner("call_two") + b'\n{"tool_calls":\n')
+        window("single", b'fragment')
+        window("intact", planner("call_three"))
+        calls, stats = extract(self.home)
+        self.assertEqual({row[1] for row in calls}, {"call_one", "call_two", "call_three"})
+        agy = stats["agy"]
+        self.assertEqual((agy[CUT_EDGE], agy[UNOBSERVED_CANDIDATE]), (5, 5))
+        self.assertEqual((agy["found"], agy["replayed"], sum(agy["excluded"].values())), (3, 3, 0))
+        self.assertEqual(agy[UNMATCHED], 0)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(prove(self.home, stats)["agy"][CUT_EDGE], 5)
+
+    def test_only_brain_window_edges_tolerate_corrupt_json(self):
+        self.write(".claude/projects/ok.jsonl", claude())
+        brain = ".gemini/antigravity-cli/brain/a/window.jsonl"
+        for path, data in [(brain, b'{}\ncut\n{}\n'), (brain, b'{}\n\x81\n{}\n'),
+                           (brain, b' {"broken"\n{}\n'), (brain, b'[\n{}\n'),
+                           (brain, b'{}\n{"a":1,"a":2}\n'),
+                           (".gemini/antigravity-cli/transcripts/brain/x.jsonl", b'cut\n{}\n'),
+                           (".agy/sessions/brain/x.jsonl", b'{}\ncut'),
+                           (".claude/projects/brain/b.jsonl", b'cut\n{}\n'),
+                           (".codex/sessions/rollout-x.jsonl", b'{}\n{'),
+                           (".kimi-code/sessions/x/wire.jsonl", b'cut\n{}\n'),
+                           (".grok/sessions/x/chat_history.jsonl", b'{}\n\x81')]:
+            with self.subTest(path=path):
+                log = self.write(path)
+                log.write_bytes(data)
+                with contextlib.redirect_stdout(io.StringIO()) as progress, self.assertRaisesRegex(
+                        Invalid, "^malformed-log$"):
+                    extract(self.home, progress=True)
+                self.assertEqual(progress.getvalue(), "snapshot files 2 vanished-before-snapshot 0\n")
+                log.unlink()
+
     def test_unknown_shape_id_deduplication_across_files_and_orders(self):
         def echo(*ids):
             return {"type": "other", "tool_calls": [
@@ -403,8 +515,10 @@ class Logs(unittest.TestCase):
                          {"id": OVERSIZE})
 
     def test_verify_report_rederives_records_and_tables(self):
-        self.write(".claude/projects/a.jsonl", claude())
+        self.write(".claude/projects/a.jsonl", claude(),
+                   {"attachment": {"hookEvent": "PostToolUse", "toolUseID": "call_unobserved"}})
         _, stats = extract(self.home)
+        self.assertEqual(stats["claude"][UNOBSERVED], 1)
         spec = expectation(0, CALL, *request(CALL))
         row = compare(*spec, OK, OK, [], FILES, {}, False)[0]
         per_cli = {c: counters() for c in CLIS}
@@ -421,6 +535,8 @@ class Logs(unittest.TestCase):
         pinned = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
         gate = dict(per_cli=table, old_per_cli=table, rules=rules, comparison_excluded=0,
                     baseline=dict(dev="a" * 40, head="b" * 40, fixture_blob=FIXTURE_BLOB,
+                                  source_comparison={k: dict(frozen_sha256=sha(b"a"), head_sha256=sha(b"a"),
+                                                             equal=True) for k in sandbox.SOURCE_FILES},
                                   fixture_sha256=FIXTURE_SHA256, dockerfile_sha256=image_tag()[1],
                                   image="sha256:" + sha(b""), binary_sha256=sha(b""), arch="arm64"),
                     totals=dict(standins=303, comparisons=3619, byte_equal=3284, block_to_allow=240),
@@ -435,9 +551,18 @@ class Logs(unittest.TestCase):
         anchor = verify(out)
         original = {p.name: p.read_bytes() for p in out.iterdir()}
         self.assertIn(b"| replayed | unrecognized-candidate |", original["coverage.md"])
+        self.assertIn(UNMATCHED.encode(), original["coverage.md"])
+        self.assertIn(UNOBSERVED.encode(), original["coverage.md"])
         self.assertIn(b"700,000", original["coverage.md"])
+        self.write(".claude/projects/missed.jsonl", {"name": "Bash", "id": "call_missing"})
+        _, missed = extract(self.home)
+        failed = self.home / "missed-report"
+        failed.mkdir()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertFalse(save(failed, [row], dict(real, denominators=missed), gate, "2026-01-01T00:00:00Z"))
+        verify(failed)
         for fault in ("missing", "alter", "drop", "duplicate", "schema", "match", "summary", "table",
-                      "snapshot", "candidate", "anchor"):
+                      "snapshot", "candidate", "source", "unmatched", "hook", "cut", "anchor"):
             with self.subTest(fault=fault):
                 files = original.copy()
                 summary = parse(files["summary.json"])
@@ -458,6 +583,14 @@ class Logs(unittest.TestCase):
                     summary["replay"]["denominators"]["claude"]["snapshot"].clear()
                 elif fault == "candidate":
                     summary["replay"]["denominators"]["kimi"][UNRECOGNIZED] = -1
+                elif fault == "source":
+                    summary["corpus"]["baseline"]["source_comparison"]["hooks/lib.sh"]["equal"] = False
+                elif fault == "unmatched":
+                    summary["replay"]["denominators"]["claude"][UNMATCHED] = 1
+                elif fault == "hook":
+                    summary["replay"]["denominators"]["claude"][UNOBSERVED] = 0
+                elif fault == "cut":
+                    summary["replay"]["denominators"]["claude"][CUT_EDGE] = 1
                 elif fault == "table":
                     files["coverage.md"] += b" "
                 else:
