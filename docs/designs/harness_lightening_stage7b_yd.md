@@ -40,8 +40,8 @@ Darwin arm64. A mismatch exits 2. Nothing is inferred. `summary.json` gains
   exclusion class. Consequence: `allowed_differences.json` pins exact
   stderr hashes, and some pinned texts contain the plan paths (e.g.
   `cd-error-text`) or Linux Bash wording. Under YD those pins can miss and
-  the 7a totals gate (3,705 / 3,370 / 335) can fail by construction. That
-  is reported as a YD result, not re-pinned.
+  the 7a totals gate (3,705 / 3,370 / 335) can fail by construction. See
+  decision 4 for the Darwin pin list.
 - **Isolation**: every worker and the 7a script run under `sandbox-exec`
   with an allowlist profile: default deny; allow process fork/exec and reads
   of the system, the hook PATH directories and the root; writes only below
@@ -93,10 +93,21 @@ record (keys, hashes, before/after drift refused). Tests use fakes for
 1. Root: option B above. `/etc/synthetic.conf` (root-level links, sudo) was
    rejected: it is a host root change.
 2. No GNU grep or other tool added for YD.
-3. Open: the exact hook PATH. It is not readable without reading another
-   process's environment, which the guard denies. The owner supplies it
-   from the live hook environment; the runner validates it (absolute,
-   existing directories, no empty or relative entries) and records it.
+3. Hook PATH (probe done): a throwaway Claude Code session with one
+   SessionStart hook recorded only `PATH`, once started the Formation way
+   (tmux pane, `$SHELL -lic`) and once from a plain login shell. They
+   differ (Formation: Homebrew Bash 5 and Python first; login: `/bin/bash`
+   3.2 and `/usr/bin/python3`). YD therefore runs twice, once per PATH, each
+   with its own report; values stay in local notes, not in the repo.
+   `--hook-path` is validated syntactically (absolute, no empty, `.` or `..`
+   entries); each entry's existence is recorded, not required, because
+   Claude Code adds a per-session directory.
+4. Darwin pins: a separate Darwin allowed-differences list, same class
+   (stderr wording) and new pins. An entry is allowed only when both
+   decisions, exit codes and stdout are equal, and carries its reason; a
+   verdict difference always fails. The candidate list is generated only
+   from a real YD run, then reviewed (Grok, then the lead). Until then YD
+   uses no Darwin pins and such differences stay unexplained.
 
 ## Cutover memo
 
