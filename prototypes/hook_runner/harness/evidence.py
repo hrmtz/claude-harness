@@ -2,6 +2,7 @@
 import collections
 import hashlib
 import json
+import os
 import re
 
 
@@ -10,6 +11,7 @@ DECISIONS = ("allow", "deny", "refuse", "timeout", "killed")
 KILLED = "capture/test_guard_scanner_failclosed.py#0019"
 ID = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,63}")
 HEX = re.compile(r"[0-9a-f]{64}")
+ROOT_PATH = re.compile(r"(/[A-Za-z0-9._-]+)+")
 
 
 class Invalid(Exception):
@@ -19,6 +21,26 @@ class Invalid(Exception):
 def require(ok, code):
     if not ok:
         raise Invalid(code)
+
+
+def plain_dir(path):
+    return bool(ROOT_PATH.fullmatch(path)) and not {".", ".."} & set(path.split("/"))
+
+
+def at(path):
+    """A plan path. Container lanes leave STAGE7_ROOT unset and keep the fixed paths."""
+    root = os.environ.get("STAGE7_ROOT", "")
+    require(not root or plain_dir(root), "stage7-root")
+    return root + path
+
+
+def hook_path(default):
+    """The lane's PATH: the native lane passes the live hooks' PATH explicitly."""
+    path = os.environ.get("STAGE7_PATH")
+    if path is None:
+        return default
+    require(path and all(plain_dir(d) for d in path.split(":")), "stage7-path")
+    return path
 
 
 def unique(pairs):
