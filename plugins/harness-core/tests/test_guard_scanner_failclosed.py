@@ -52,11 +52,14 @@ class GuardScannerFailClosed(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         self.shim = self.tmp / "shim"
         self.shim.mkdir()
+        # The guard writes hook logs under $HOME: keep them out of the owner's account.
+        self.home = self.tmp / "home"
+        self.home.mkdir()
 
     def run_guard(self, command, cwd=None, payload=None, agy_env=False, extra_env=None):
         env = {k: v for k, v in os.environ.items()
-               if not k.startswith("GROK_") and k != "ANTIGRAVITY_CONVERSATION_ID"}
-        env["PATH"] = f"{self.shim}:{env['PATH']}"
+               if not k.startswith("GROK_") and k not in ("ANTIGRAVITY_CONVERSATION_ID", "HARNESS_CHASSIS")}
+        env.update(PATH=f"{self.shim}:{env['PATH']}", HOME=str(self.home), HISTFILE="/dev/null")
         env.update(extra_env or {})
         if agy_env:
             env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
@@ -263,7 +266,7 @@ exec "{BASH}" "$@"''')
         real_grep = shutil.which("grep")
         write_exe(self.shim / "grep", f'case "$1" in -qE) exec sleep 30 ;; esac\nexec "{real_grep}" "$@"')
         env = {k: v for k, v in os.environ.items() if not k.startswith("GROK_")}
-        env["PATH"] = f"{self.shim}:{env['PATH']}"
+        env.update(PATH=f"{self.shim}:{env['PATH']}", HOME=str(self.home), HISTFILE="/dev/null")
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}})
         with tempfile.TemporaryFile() as out:
             proc = subprocess.Popen([BASH, str(GUARD)], stdin=subprocess.PIPE, stdout=out,

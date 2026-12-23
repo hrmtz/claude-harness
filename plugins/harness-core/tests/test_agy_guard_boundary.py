@@ -54,7 +54,8 @@ class AgyGuardBoundary(unittest.TestCase):
     def run_guard(self, guard, payload=PLAIN, env=None, hold_stdin=False):
         e = {k: v for k, v in os.environ.items()
              if not k.startswith("GROK_") and k != "ANTIGRAVITY_CONVERSATION_ID"}
-        e.update(HOME=str(self.home), PATH=f"{self.shim}:{e['PATH']}")
+        e.update(HOME=str(self.home), PATH=f"{self.shim}:{e['PATH']}", HISTFILE="/dev/null")
+        e.pop("HARNESS_CHASSIS", None)
         e.update(env or {})
         with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
             start = time.monotonic()
