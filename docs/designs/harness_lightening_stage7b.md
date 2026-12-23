@@ -4,284 +4,293 @@ Stage 7a (PR #493) built `harness-check`, a Go port of the whole decision of
 `plugins/harness-core/hooks/bash_command_guard.sh`, and a container gate that
 compares it byte for byte with today's guard. The owner approved 7b: first
 shadow, then an owner-decided cutover per CLI. This memo fixes the shape of
-the 7b implementation PR and of the live steps.
+the 7b implementation PR and the live steps.
 
 Terms:
 
-- "outer" is the guard's watchdog process (`bash_command_guard.sh:25-66`).
-- "inner" is its re-exec, which decides.
-- "the CLI sees" is what reaches the host.
+- "outer": the guard process the host starts.
+- "job": the watched pipeline the outer runs.
+- "inner": today's decision code (the guard's re-exec).
+- "the CLI sees": what reaches the host.
+
+Stage 3 (lighten-orch-b) may rewrite `bash_command_guard.sh` into one pass.
+If it lands first, the 7b implementation rebases on that dev and regenerates
+the drift hashes and the gate baseline. Shadow records carry the live guard's
+hash, so periods before and after a guard change are counted separately.
 
 ## 1. Threat model
 
 Everything runs as the user. The same uid can replace the binary,
-`SHA256SUMS`, the conf, the guard and `lib.sh`, so no check here is a boundary
-against that user.
-
-The checks exist to catch:
+`SHA256SUMS`, the conf, the guard and `lib.sh`, so no check is a boundary
+against that user. The checks catch:
 
 - stale, partial or wrong-architecture files;
 - conf typos;
 - hung, crashed or signalled children;
 - shadow work disturbing the live answer.
 
-A binary hashing itself only detects corruption; the trusted check is the
-shell's (section 4).
+A binary hashing itself only detects corruption. The trusted check is the
+outer's `sha256sum` before exec (section 4).
 
-## 2. CLI identity, fixed before input
+## 2. CLI identity
 
-The CLI comes from the registration path, never from payload substrings. It
-is fixed by the outer before the inner reads input, and it is used for both
-the answer protocol and the counts.
+The outer fixes the CLI from the environment before reading any input. It
+takes the first match in this order:
 
-| CLI | how it is identified | its protocol |
+| order | signal | CLI |
 |---|---|---|
-| agy | `ANTIGRAVITY_CONVERSATION_ID` set. The 7b PR also stamps `export HARNESS_CHASSIS=agy;` in the `hooks.json` agy branch (the `exec bash ...bash_command_guard.sh` fallback). | deny = exit 0 + one `{"decision":"deny",...}` |
-| grok | `HARNESS_CHASSIS=grok`, stamped by `install-grok-hooks.sh` via `chassis_stamp.stamp`; also `GROK_SESSION_ID` / `GROK_HOOK_EVENT`, as `lib.sh` decides today | JSON deny; refuse = stderr + exit 2 (as today) |
-| kimi | `HARNESS_CHASSIS=kimi` (`render_kimi_hooks.py`) | hookSpecificOutput deny; refuse = stderr + exit 2 |
-| claude, codex | Both read the same `hooks.json` natively, so a stamp cannot tell them apart. The PR adds a Codex stamp at Codex's install step if Codex permits one. Otherwise the two are one group, `hso`: same protocol, switched together, counted against both session logs. | hookSpecificOutput deny; refuse = stderr + exit 2 |
+| 1 | `ANTIGRAVITY_CONVERSATION_ID` set | agy |
+| 2 | `GROK_SESSION_ID` or `GROK_HOOK_EVENT` set | grok |
+| 3 | `HARNESS_CHASSIS=kimi` (the existing stamp from `render_kimi_hooks.py`) | kimi |
+| 4 | native `PLUGIN_ROOT` set, as in `tmux_self_name.sh:50`. Codex 0.179.0 sets `PLUGIN_ROOT` and `PLUGIN_DATA`, and `harness-hook` keeps them. | codex |
+| 5 | `CLAUDE_PROJECT_DIR` set (Claude Code's hook env) and none of the above | claude |
+| — | none of these, or two that conflict (for example `HARNESS_CHASSIS=kimi` together with `PLUGIN_ROOT`) | unknown: today's shell guard, unchanged |
 
-An unknown or missing identity gets the Claude shape and is never in
-`binary_clis`. Payload-only agy (toolCall keys, no env var) is not a live
-registration path. The gate keeps #493's payload-only cases to compare today's
-guard. In binary mode such a call gets the Claude shape, which is a listed
-difference from today's guard.
+No stamp is added anywhere. The `hooks.json:78` fallback (`exec bash
+.../bash_command_guard.sh`) is shared by Claude, Codex and Kimi when the
+dispatcher is missing, so it carries no CLI. Codex records also store the
+payload's `turn_id` (Claude has none); a disagreement with the env is a
+fault.
 
-## 3. Shadow: outside everything the watchdog waits on
+**Test**: with `harness-hook` absent, Claude, Codex and Kimi each reach the
+fallback and each get their own deny protocol. agy and Grok get theirs.
 
-**Completion signal.** Today the outer waits for the inner's exit. In 7b the
-outer's completion condition becomes a status fd: whichever of these comes
-first ends the wait.
-
-- The inner writes its exit code (`0\n` or `2\n`) on the status fd right
-  after the answer is written. Every answer path ends in `emit_deny`,
-  `refuse_tool` or a final `exit`; the EXIT trap writes the status.
-- Then the inner closes the status fd and its stdout and stderr
-  (`exec 3>&- >&- 2>&-`).
-- The status fd reaching EOF without a status, or the 3 s watchdog, also
-  ends the wait.
-
-The outer then exits with that code and does no shadow work.
-
-**Hand-off.** Only after closing its fds does the inner hand off, if the
-conf (section 5) puts this CLI in shadow:
-
-- one `fork`, run as `set -m` so the child has its own process group;
-- `{ printf '%s' "<frame>" | <abs path>/harness-check shadow-record; } </dev/null >/dev/null 2>/dev/null &`;
-- a fork failure is ignored (`|| :`).
-
-At that point nobody waits for the inner, and it holds no fd the host reads.
-
-**The frame** holds:
-
-- the input, exactly as `read_guard_input` read it;
-- the CLI;
-- the live answer's exit code, which is the status written;
-- live stdout and stderr, as captured by the answer paths;
-- the startup cwd, `$PWD` before agy's `cd` at `bash_command_guard.sh:1726`;
-- the chosen mode.
-
-**What the CLI sees:**
-
-- **Child fault** (crash, hang, SIGSTOP, huge output): no effect. The answer,
-  its exit code and the host's EOF all came before the fork.
-- **Inner killed by the watchdog before it wrote status**: the outer refuses
-  in the CLI's protocol (agy: exit 0 + JSON deny), as today. No record from
-  the inner, so the outer writes a `live=guard-timeout` record through the
-  same hand-off after it has written its refusal.
-
-**Required tests** (PR):
-
-- Every #493 gate input and existing-test call, run under each of these
-  variants, gives live stdout, stderr and exit byte-equal to the frozen old
-  guard (section 7):
-  - shadow off;
-  - shadow on;
-  - the child hung (`sleep 30`) or SIGSTOPped right after the fork;
-  - a 250 ms delay injected before the hand-off;
-  - the watchdog shortened to 150 ms. That variant reproduces codex's
-    0→2 and double agy JSON case against the old trap design, and it must
-    pass with this one.
-- The captured live stdout and stderr equal the real bytes the host
-  received, for every gate input and existing test. Bash's own diagnostic
-  lines (#493 pin classes `cd-error-text` and `bash-nul-warning`) are the only
-  allowed gap, and the record names the pin class.
-
-## 4. Same binary in both modes, verified by the trusted side
-
-- **One absolute path**, `$HOME/.local/libexec/claude-harness/harness-check`,
-  and the approved `SHA256SUMS` committed in the PR.
-- **Binary mode**: the parent checks the file with `/usr/bin/sha256sum`
-  (Linux; yoichi container p50 2.3 ms) or `/usr/bin/openssl dgst -sha256`
-  (macOS; p50 3.2 ms) against `SHA256SUMS` before every exec.
-- **Shadow**: `shadow-record` hashes the same file asynchronously, then
-  records a mismatch and compares nothing.
-- **Versions** recorded separately:
-  - the guard's sha256 (`bash_command_guard.sh`, hashed by the child);
-  - the dependency set's sha256 (`lib.sh`, `lib/portable.sh`,
-    `guard_heredocs.py`, `credential_patterns.sh`,
-    `credential_file_read_guard.sh`, `grep_files.py`; the catalog's
-    `sources` list);
-  - the binary's sha256.
-- **Deadlines**: harness-check's internal deadline is 2.5 s, below the
-  watchdog's 3 s.
-
-## 5. Conf and mode precedence
+## 3. Conf, read by the outer before the watchdog
 
 The path is fixed: `$HOME/.config/claude-harness/bash_guard.conf`, with no
-environment override. It is read by the inner as its first step, under the
-watchdog.
+environment override.
 
-- **Validity check**: `[ -f ] && [ ! -L ] && [ -O ]`, then the real mode,
-  read with `/usr/bin/stat -c %a` (Linux) or `/usr/bin/stat -f %Lp`
-  (macOS), must be `600`. The PR measures that call's cost.
-- **Fallback**: a failed check, an unknown key or value, or a missing file
-  means shell for every CLI: today's guard, no shadow.
+- **Before the watchdog**: builtin tests `[ -f ] && [ ! -L ] && [ -O ]`, one
+  `read` of a regular file (which does not block), and one
+  `/usr/bin/stat -c %a` (Linux) or `/usr/bin/stat -f %Lp` (macOS), which
+  must print `600`.
+- **Fallback**: any failure, an unknown key or value, or an unknown CLI
+  means today's guard, unchanged: today's outer, inner and watchdog, with the
+  agy EXIT trap.
 - **Keys**:
-  - `shadow_clis=<list>`;
-  - `binary_clis=<list>`: an empty value is valid and means none;
-  - `sha256=<64 hex>`: the binary's hash, required when `binary_clis` is not
-    empty, else every binary-mode call denies.
-- **Precedence**: a CLI in `binary_clis` runs the binary and is not shadowed.
-  It still hands off a `mode=binary` record, which proves the path and is
-  excluded from shadow counts. Shadow applies only to `shadow_clis` minus
-  `binary_clis`.
-- **Writes**: always `umask 077`, write `bash_guard.conf.tmp`, then `mv`.
+  - `shadow_clis=`;
+  - `binary_clis=` (an empty value is valid);
+  - `sha256=` (required when `binary_clis` is not empty; if missing, the
+    binary CLIs deny).
+- **Precedence**: a CLI in `binary_clis` runs the binary. The rest of
+  `shadow_clis` run the shadow. Other CLIs run today's guard.
+- **Writes**: always `umask 077`, write a temp file, then `mv`.
 
-## 6. Binary mode: the parent owns the call
+## 4. The call, for shadow and binary CLIs: only the outer writes
 
-The inner is the parent, under the watchdog from its first step. CLI is
-fixed (section 2). It runs, with `LC_ALL=C`:
+The outer starts today's 3 s watcher around one job in its own process group
+(`set -m`). The watcher's output goes to `/dev/null`, and it holds no job
+pipe. The job, inside `raw=$( ... )`, runs these steps:
 
-```
-frame=$( { printf '%s' "$HOOK_INPUT" | "$HC" bash-guard --framed | /usr/bin/head -c 1048577; } 2>/dev/null
-         printf '\n:%s:%s:%s' "${PIPESTATUS[@]}" )
-```
+1. **Read input**: `/usr/bin/head -c 4194305` from stdin. The raw bytes
+   then go through `/usr/bin/od -An -v -tx1`, so the shell variable holds
+   hex, with no NUL loss and no LF loss.
+2. **Accept hand-off** (section 6), with a fork failure ignored.
+3. **Decide**: the producer gets the input bytes on a pipe, with NULs
+   dropped exactly as today's `HOOK_INPUT=$(head -c ...)` drops them.
+   - In shadow mode the producer is the inner, run with
+     `HARNESS_GUARD_FRAME=1`. In that mode `emit_deny`, `refuse_tool` and
+     the inner's EXIT trap write one frame to the inner's stdout instead of
+     the host's fds. The inner's stderr goes to `/dev/null`.
+   - In binary mode the producer is `harness-check bash-guard --framed`,
+     after the outer has run `/usr/bin/sha256sum` (Linux, p50 2.3 ms) or
+     `/usr/bin/openssl dgst -sha256` (macOS, p50 3.2 ms) on the file and
+     found it equal to `SHA256SUMS`.
+   - Each producer reads stdin to EOF before it answers. That is part of the
+     contract: the writer never gets SIGPIPE.
+   - Each producer runs every child with the frame pipe closed or
+     redirected, so the pipe reaches EOF when the producer exits.
+4. **Capture the frame**: the producer's stdout goes through
+   `/usr/bin/head -c 1048577 | /usr/bin/od -An -v -tx1`.
+5. **Pipeline status**: the job prints `:` followed by every
+   `${PIPESTATUS[@]}`, then exits.
 
-It accepts the answer only if every one of these holds:
+**The frame** is `HC1 <exit> <n_out> <n_err>\n<out bytes><err bytes>HC1-END`,
+with no trailing LF.
 
-- the trailer is `:0:0:0`: writer, harness-check process and `head` all
-  succeeded. The process exit is separate from the in-frame decision.
-- the frame (trailer removed) is at most 1,048,576 bytes;
-- it starts `HC1 <exit> <n_out> <n_err>\n`, carries exactly `n_out` and
-  `n_err` bytes, and ends with `HC1-END\n`, followed immediately by the
-  trailer. The trailing `printf` keeps every final LF. A NUL dropped by
-  `$(...)` breaks the byte count.
-- the in-frame exit is 0 or 2;
-- stdout is empty or exactly one deny JSON of the CLI's shape (a builtin
-  `[[ =~ ]]` on the exact Go encoding);
+The outer validates the decoded hex, not a lossy variable. It accepts the
+answer only if every one of these holds:
+
+- the job finished before the watchdog;
+- every status is exactly `0`;
+- at most 1,048,576 bytes were captured (1,048,577 means over the limit);
+- there is no `00` byte;
+- the header parses, and exactly `n_out + n_err` bytes follow it;
+- `HC1-END` is the last 7 bytes, then EOF;
+- `<exit>` is exactly `0` or `2` (today's mapping, `bash_command_guard.sh:55-65`);
+- stdout is empty or one deny JSON of the CLI's exact shape;
 - stderr is empty on exit 0 and one refusal line on exit 2;
 - agy has exit 0.
 
-Then the parent writes stdout, stderr and the exit code once. Anything else
-makes the parent deny on its own, without jq, in the CLI's protocol.
+The outer then writes stdout and stderr once, and only then does any shadow
+work (section 5).
 
-What the CLI sees, per fault:
+Anything else discards every byte of the frame and makes the outer deny on
+its own, without jq or `lib.sh`. Today's outer agy EXIT trap is not armed on
+this path.
 
-| fault | agy sees | other CLIs see |
-|---|---|---|
-| binary missing, wrong sha256, `sha256` line missing | exit 0 + one JSON deny | stderr line + exit 2 |
-| exec fails (E2BIG from a large environment, ENOEXEC) | same | same |
-| harness-check exit 2 from a Go fatal error, or a signal, even after a complete allow frame | same | same |
-| partial frame, over 1 MiB, wrong byte count, missing terminator | same | same |
-| input read fails mid-way | same | same |
-| hang, deadlock, SIGSTOP | the watchdog at 3 s: exit 0 + JSON deny (from `HARNESS_CHASSIS`, not only the env var) | stderr line + exit 2 |
-| jq or `lib.sh` broken | the parent's deny path uses neither | same |
-| a well-formed frame | the frame's answer | the frame's answer |
+What the CLI sees:
 
-Each row gets one test per CLI, with a stand-in binary.
+| fault | agy | grok | claude, codex, kimi |
+|---|---|---|---|
+| EOF without a frame, a partial frame, an invalid exit value, a read failure mid-way | exit 0 + one `{"decision":"deny",...}` | stderr line + exit 2 | stderr line + exit 2 |
+| any non-zero stage status: producer exit 2 from a Go fatal error, a signal after a complete allow frame, a `head` or `od` failure, writer SIGPIPE | same | same | same |
+| a frame over 1 MiB, a NUL, wrong byte counts, a bad terminator | same | same | same |
+| binary missing, sha256 mismatch, `sha256=` missing, exec E2BIG or ENOEXEC | same | same | same |
+| watchdog at 3 s (hang, SIGSTOP, deadlock): the job's group is killed and partial output discarded | same | same | same |
+| a valid frame | the frame's answer | the frame's answer | the frame's answer |
 
-## 7. Equivalence, drift and #499
+There is one test per row per CLI, including:
 
-- **Placement**: `plugins/harness-core/hook_runner/`, holding `go.mod`,
-  `vendor/`, `guard/`, `cmd/harness-check/`, `gen_catalog.sh`, `harness/` and
-  `SHA256SUMS`. Building, pinning and install are as in section 9.
-- **Baseline**: the PR rebases on the current dev. The gate's old side is a
-  frozen, unmodified worktree of that dev head (`git worktree add --detach`),
-  mounted read-only. The new side is the PR tree, which contains the move,
-  the selector and the status fd.
-- **Gate scripts**: the PR updates the moved paths in `gen_catalog.sh` and
-  `in_container.sh`. Drift hashes add `lib/portable.sh` and `grep_files.py`.
-- **#499**: it changed `grep_files.py` on the read guard's Grep path
-  (`credential_file_read_guard.sh:360`). `--classify-path`, the only way the
-  bash guard reaches the read guard, returns before that (`:65-71`), so
-  harness-check has nothing of #499 to port.
-  - The agy `grep_search` comparison runs the read guard itself on the
-    frozen tree and on the PR tree, byte for byte. It proves the PR leaves
-    the read guard alone.
-  - Cases (`test_audit0803_guard_holes.py:536-556`): all 11 deny cases (four
-    without `.ignore`, seven with it) and every allow control.
-- **Before a CLI switches**: the gate stage `selector` runs the real PR
-  `bash_command_guard.sh`, with a conf naming that CLI in `binary_clis` and
-  the `--framed` binary, against the frozen old guard on every case. The
-  answers must be byte-equal or pinned.
+- a 4 MiB allow input (no SIGPIPE);
+- a producer child that keeps the pipe open for 180 ms (EOF timing);
+- a deadline racing a complete frame.
 
-## 8. Shadow log, bounds and cutover criteria
+harness-check's internal deadline is 2.5 s, below the watchdog's 3 s.
 
-**Bound** (independent of the child's own deadline):
+**Known byte differences from today**: bash's own diagnostics from the
+inner (the #493 pin classes `cd-error-text` and `bash-nul-warning`) no
+longer reach the host on shadow and binary CLIs. Decisions are unchanged.
 
-- The hand-off job is one process group: writer plus `shadow-record`. A
-  sibling reaper forked in the same hand-off, run as
-  `( /bin/sleep 5; kill -KILL -- -<pgid> ) &` in its own group, kills it at
-  5 s, stopped or not.
-- At most 4 concurrent records: `shadow-record` takes one of 4 slot locks
-  with `LOCK_NB` and exits at once if none is free. A dropped call shows as
-  missing.
-- The log lock is `flock` with `LOCK_NB`, retried at most 20 times, 10 ms
-  apart; then it gives up, and the call shows as missing.
-- `shadow-record` writes a `fault:deadline` record at 4 s, before the
-  reaper's kill.
-- **Test**: one SIGSTOPped child followed by 50 calls leaves zero residual
-  processes after 6 s.
+## 5. Shadow: after the answer, bounded, outside the watchdog
+
+After the outer has written the answer and fixed its exit code, it hands off
+once and then exits. A fork failure is ignored.
+
+1. **Slot before fork**:
+   - The outer tries `set -C; : > slots/<i>` for i = 1..4, in
+     `~/.local/state/claude-harness/slots/`, created at install with mode
+     0700. No `mkdir`, no `lib.sh`.
+   - If no slot is free, there is no fork, and the call shows as missing.
+2. **Fork**, run as `set -m` so the hand-off is one process group:
+   `{ printf '%s' "<frame>" | harness-check shadow-record --slot <i>; } </dev/null >/dev/null 2>&1 &`.
+   A sibling reaper, `( /bin/sleep 5; [ -e slots/<i> ] && kill -KILL -- -<pgid>; rm -f slots/<i> ) &`,
+   runs in its own group.
+3. **Normal end**: `shadow-record` kills its reaper and removes the slot, so
+   a reused PGID is never killed.
+4. **Priority**: `shadow-record` sets `setpriority` +10 and, on Linux,
+   `ioprio_set` IDLE on itself at start. The `printf` writer is a plain
+   subshell.
+5. **Shadow frame** carries:
+   - the nonce;
+   - the CLI;
+   - the input bytes;
+   - the live answer's exit code, stdout and stderr: the exact bytes the
+     outer wrote;
+   - the startup cwd, `$PWD` before agy's `cd`;
+   - the mode.
+6. **What `shadow-record` does**:
+   - re-hashes the binary at the same absolute path;
+   - decides with `Decide`;
+   - compares exit, stdout and stderr byte for byte, plus the decision kind
+     by the CLI's protocol;
+   - appends one record (section 6).
+
+**What the CLI sees on a shadow fault** (crash, hang, SIGSTOP, huge output,
+no slot, fork failure): nothing. The answer was written and the exit code
+fixed before the fork, and the hand-off holds none of the host's fds.
+
+**Watchdog-timeout calls**: the outer first writes its deny, then hands off
+a `live=guard-timeout` record the same way, then exits.
+
+**Tests**: every #493 gate input and existing-test call must give
+byte-equal live output against the frozen old guard, apart from the pin
+classes in section 4, under each of these:
+
+- shadow off;
+- shadow on;
+- the child hung, or SIGSTOPped before taking a slot;
+- the watchdog shortened to 150 ms, with a 250 ms delay before the
+  hand-off.
+
+Residual processes must be zero 6 s after one SIGSTOPped child and 50
+following calls.
+
+## 6. Counting with a known denominator
+
+**Accept record** (step 2 of section 4):
+
+- Before deciding, the outer hands the input and a per-call nonce
+  (`$$`, start seconds, `$RANDOM`) to `harness-check shadow-accept`. That
+  hand-off is forked the same way, with its own slot.
+- `shadow-accept` writes one content-free record: CLI, `session_id`,
+  `tool_use_id`, nonce, and a sequence number assigned under the log lock.
+  The ids are parsed from the payload by Go.
+- A fork failure or no slot means no accept record, which the transcript
+  match below catches.
+
+**Shadow record**: one per call, content-free. Fields:
+
+- time, nonce, CLI, `session_id`, `tool_use_id`, `turn_id`;
+- mode;
+- the three version hashes: guard, dependency set, binary;
+- sha256 of the live exit, stdout and stderr, and of harness-check's;
+- decision match and byte match;
+- the pin class of a byte-only difference;
+- decide ms;
+- outcome: `ok`, or `fault:<what>`.
+
+`shadow-record` writes a `fault:deadline` record at 4 s, before the reaper.
+
+**Matching**:
+
+- accept and shadow records match one to one by nonce, in both directions;
+- accept records match each CLI's transcripts by `tool_use_id`:
+  - Claude: tool_use ids, including subagent sidechain transcripts;
+  - Codex: the rollout's `call_id`;
+  - Kimi, Grok and agy: their session logs' call ids.
+- A missing or duplicate record, in either direction, fails.
+- A path whose completeness cannot be proven is not eligible for cutover.
+  Example: Codex `--ephemeral`, which has no transcript and no rollout. A
+  Codex window containing an accept record with no rollout match is not
+  eligible.
 
 **Log**:
 
 - **Path**: `${HARNESS_CHECK_SHADOW_LOG:-$HOME/.local/state/claude-harness/harness-check-shadow.jsonl}`.
-  The child checks, with `lstat`, that it is a regular file owned by the
-  user with mode 0600, in a directory owned by the user with mode 0700, and
-  creates it with umask 077. Otherwise it writes nothing, and the call
-  counts as missing.
-- **One content-free record per call**:
-  - time and CLI;
-  - mode (shadow, binary, or `live=guard-timeout`);
-  - the three version hashes;
-  - a payload digest;
-  - sha256 of the live exit/stdout/stderr and of harness-check's;
-  - decision match and byte match;
-  - the pin class of a byte-only difference;
-  - decide ms;
-  - outcome (`ok`, or `fault:<what>`).
-- **Cap**: 64 MiB, with the sentinel line's length reserved. Under the
-  lock, a line is written only if size + line + sentinel ≤ cap. Otherwise
-  the child writes the sentinel once and stops. A failed write is a missing
-  call.
+  It must be a regular file, owned by the user, mode 0600, checked with
+  `lstat`, created with umask 077.
+- **Lock**: `flock` `LOCK_NB`, retried 20 times, 10 ms apart.
+- **Cap**: 64 MiB, with the sentinel line's length reserved. A failed or
+  skipped write is a missing record.
 
-**Denominator**: each CLI's session log (Claude/Codex/Kimi/Grok/agy
-transcripts on chichibu). Bash tool calls are matched to records by payload
-digest and time, per hour. `shadow_report.py` prints everything from the log
-plus these counts.
-
-**Live latency** is not measured per call. The PR bench and the step-7 smoke
-measure the hand-off and the parent's added time on chichibu.
-
-Cutover **fails** for a CLI on any of these:
+**Cutover criteria, per CLI** (all must hold; then the owner decides):
 
 | criterion | bound |
 |---|---|
-| shadow window | ≥ 72 h on one guard, dependency and binary version |
-| completed records | ≥ 300 per CLI, absolute |
-| records per session-log call, every hour | exactly 1; a missing or duplicate record, or an hour with calls and no records, fails |
+| window | ≥ 72 h on one guard hash, one dependency hash and one binary hash |
+| completed `mode=shadow` comparisons | ≥ 300 |
+| accept ↔ shadow ↔ transcript matching | complete and one to one, no unproven path |
 | decision mismatches | 0 |
-| byte-only mismatches | only #493's pinned classes |
-| binary faults (hash, crash, deadline, lock give-up, cap) | 0 |
-| today's guard timeouts (`live=guard-timeout`) | counted separately; they do not block cutover |
+| byte-only mismatches | only the pinned classes |
+| binary or shadow faults | 0 |
+| today's guard timeouts | counted separately; they do not block cutover |
 | decide time | p50 ≤ 5 ms, p99 ≤ 25 ms, max ≤ 100 ms |
-| hand-off (bench and smoke) | ≤ 1 ms at 200 KB, ≤ 5 ms at 4 MiB (yoichi: 170 µs at 2 KB, 770 µs at 200 KB) |
+| hand-off and outer overhead (PR bench and step-7 smoke, not per call) | ≤ 1 ms at 200 KB, ≤ 5 ms at 4 MiB (yoichi: 170 µs at 2 KB, 770 µs at 200 KB) |
 
-The owner decides each CLI after all criteria hold. #489 is out of 7b
-acceptance.
+#489 is out of 7b acceptance.
 
-## 9. Build and handover
+## 7. Equivalence, drift and #499
+
+- **Placement**: `plugins/harness-core/hook_runner/`, holding `go.mod`,
+  `vendor/`, `guard/`, `cmd/harness-check/`, `gen_catalog.sh`, `harness/`
+  and `SHA256SUMS`.
+- **Baseline**: the old side of the gate is a frozen, unmodified worktree of
+  the dev head the PR is rebased on (`git worktree add --detach`). The new
+  side is the PR tree.
+- **Gate scripts**: the PR updates the moved paths in `gen_catalog.sh` and
+  `in_container.sh`. Drift hashes add `lib/portable.sh` and `grep_files.py`.
+- **#499**: it changed `grep_files.py` on the read guard's Grep path
+  (`credential_file_read_guard.sh:360`). `--classify-path` returns before
+  that (`:65-71`), so harness-check has nothing of #499 to port. The agy
+  `grep_search` comparison runs the read guard itself on the frozen and PR
+  trees, byte for byte: all 11 deny cases and the allow controls of
+  `test_audit0803_guard_holes.py:536-556`.
+- **Before a CLI switches**: the gate stage `selector` runs the real PR
+  guard, with a conf naming that CLI in `binary_clis`, against the frozen old
+  guard on every case. The answers must be byte-equal or pinned.
+
+## 8. Build and handover
 
 - **Build**: yoichi builds both targets with
   `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor go build -trimpath -buildvcs=false -ldflags='-s -w'`,
@@ -289,50 +298,48 @@ acceptance.
   `linux/amd64` sha256.
 - **Pin**: both hashes go into `SHA256SUMS` in the PR.
 - **Handover**: yoichi hands the `linux/amd64` file and its hash to the
-  parent and installs nothing live.
+  parent. yoichi installs nothing live.
 
-## 10. Live steps on chichibu (the parent runs these)
+## 9. Live steps on chichibu (the parent runs these)
 
 1. **Back up** to `~/sanada_backup_persistent/stage7b_<ts>/`:
    - the live checkout's `HEAD` sha;
    - `~/.config/claude-harness/`;
    - `~/.local/libexec/claude-harness/`;
-   - agy's installed plugin directories, with their sha256 list.
+   - agy's installed plugin directories, with a sha256 list.
 2. **Assert no conf**: `bash_guard.conf` must not exist, else stop.
 3. **Update the checkout** to the merged dev commit. With no conf, it is
    today's guard.
 4. **Install the binary**:
-   - `mkdir -m 0700 -p ~/.local/libexec/claude-harness ~/.local/state/claude-harness ~/.config/claude-harness`;
+   - `mkdir -m 0700 -p ~/.local/libexec/claude-harness ~/.local/state/claude-harness/slots ~/.config/claude-harness`;
    - copy the yoichi file to a temp name there, check its sha256 equals
-     `SHA256SUMS` `linux/amd64`, `chmod 0555`, then `mv` it to
-     `harness-check`.
+     `SHA256SUMS`, `chmod 0555`, then `mv` it into place.
 5. **Reinstall agy**: `agy plugin install` for harness-core and
-   harness-rails, check that `scripts/check_agy_plugin_drift.py` shows no
-   drift, and start a new agy conversation.
+   harness-rails, check that `check_agy_plugin_drift.py` shows no drift, and
+   start a new agy conversation.
 6. **Enable shadow**: `umask 077`, write the conf through a temp file and
    `mv`, with `shadow_clis=<all>`, `binary_clis=` and `sha256=<hash>`.
 7. **Smoke each CLI's real path**: one harmless command and one
    fake-credential command per CLI.
    - The answers are unchanged.
-   - The log holds exactly one `ok` record per call, with the expected CLI
-     and `mode=shadow`.
-   - Measure the hand-off and parent cost.
+   - Each call has one accept record and one `ok` shadow record with the
+     right CLI, and its `tool_use_id` matches the transcript.
+   - Measure the hand-off and outer overhead.
 8. **Report**: after at least 72 h, run `shadow_report.py` and give it to the
    owner.
 9. **Cutover, per CLI** on the owner's go:
    - run the gate `selector` stage for that CLI;
    - rewrite the conf with only that CLI added to `binary_clis`;
-   - smoke that CLI: the record shows `mode=binary` and the answers are
+   - smoke that CLI: it shows `mode=binary` records and its answers are
      unchanged;
    - check that every other CLI still shows its old mode.
-   - On any failure, take that CLI back out of `binary_clis`, confirm a
-     `mode=shadow` record, and stop.
-10. **Rollback check**, right after step 9: remove that CLI only, confirm a
-    `mode=shadow` record, then add it back.
+   - On any failure, take that CLI back out, confirm a `mode=shadow`
+     record, and stop.
+10. **Rollback check**: remove that CLI only, confirm, then add it back.
 
-**Rollback**: remove the CLI from `binary_clis`; it takes effect on the next
-call. This needs no Bash tool. If the binary denies everything, edit or
-delete the conf in a terminal or editor; a missing conf means today's guard.
+**Rollback**: remove the CLI from `binary_clis`. This needs no Bash tool. If
+the binary denies everything, edit or delete the conf in a terminal or
+editor; a missing conf means today's guard.
 
 **Full restore**:
 
@@ -343,7 +350,7 @@ delete the conf in a terminal or editor; a missing conf means today's guard.
 - check agy's plugin directories against the saved sha256 list;
 - start a new agy conversation.
 
-## 11. Carry-over from #493
+## 10. Carry-over from #493
 
 From its round-4 review
 (https://github.com/hrmtz/claude-harness/pull/493#issuecomment-7975120542):
@@ -353,5 +360,4 @@ From its round-4 review
 - Each result is bound by hash to its input, fault, environment and cwd.
 - agy is judged only by agy's protocol.
 - A timeout is never counted as a block.
-- The 7b review includes a search for new bypass inputs, which 7a did not
-  do.
+- The 7b review includes a search for new bypass inputs.
