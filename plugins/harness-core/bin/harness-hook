@@ -37,8 +37,13 @@ esac
 
 self="${BASH_SOURCE[0]}"
 while [[ -L "$self" ]]; do self="$(readlink -f "$self")"; done
-core_root="$(cd "$(dirname "$self")/.." && pwd)"
-plugins_root="$(dirname "$core_root")"
+# Parameter expansion instead of dirname: two fewer forks on every hook call.
+# Same results as dirname: no slash -> ".", a parent of "/" -> "/".
+self_dir="${self%/*}"
+[[ "$self" == */* ]] || self_dir=.
+core_root="$(cd "${self_dir:-/}/.." && pwd)"
+plugins_root="${core_root%/*}"
+plugins_root="${plugins_root:-/}"
 plugin_root="$plugins_root/$plugin"
 script="$plugin_root/$relative_script"
 
