@@ -1,31 +1,47 @@
 """Run the #374 catalog against the installed hook layout, without external helpers."""
 import json
 import os
-from pathlib import Path
 import re
-import shutil
 import subprocess
-import tempfile
 import time
 import unittest
 
+if __package__:
+    from .value_scrub_fixture import HOOKS, ValueScrubFixture
+else:
+    from value_scrub_fixture import HOOKS, ValueScrubFixture
 
-HOOKS = Path(__file__).resolve().parents[1] / "hooks"
 VALUE = "aB2" * 12
 MASK = "<REDACTED>"
 
 
-class CatalogControls(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name) / "hooks"
-        self.home.mkdir()
-        (self.home.parent / "lib").symlink_to(HOOKS.parent / "lib")
-        for name in ("credential_value_scrub.sh", "credential_value_scrub.py",
-                     "credential_patterns.sh", "lib.sh"):
-            shutil.copyfile(HOOKS / name, self.home / name)
-        self.path = self.home / "session.jsonl"
+class CatalogControls(ValueScrubFixture):
+    def test_generated_rules_fit_bsd_tools(self):
+        # Force every branch of the generator without matching or rewriting any data.
+        # FD 3 collects the actual grep arguments, sed scripts and both writer programs.
+        self.path.touch()
+        event = {"transcript_path": str(self.path), "tool_output": "fixture"}
+        script = r'''
+            exec 3>&1
+            grep() {
+                cat >/dev/null
+                if [[ $2 == -f ]]; then cat "$3" >&3; else printf '%s\n' "${@: -1}" >&3; fi
+            }
+            sed() { cat; printf '%s\n' "${@: -1}" >&3; }
+            python3() { :; }
+            source "$0" >/dev/null
+            (( ${#SCRUB_RULES[@]} == 2 * (${#PATTERNS[@]} + ${#ASSIGNMENT_PREFIXES[@]}) )) || exit 1
+            printf '%s\n' "${SCRUB_RULES[@]}"
+        '''
+        rules = subprocess.check_output(
+            ["bash", "-c", script, self.home / "credential_value_scrub.sh", "--scan", self.path],
+            env={"HOME": str(self.home), "PATH": os.environ["PATH"]}, input=json.dumps(event).encode(),
+            timeout=10,
+        )
+        # Reserve 128 bytes below BSD sed's 2048-byte physical line limit.
+        self.assertTrue(rules)
+        self.assertLessEqual(max(map(len, rules.split(b"\n"))), 2048 - 128,
+                             "generated rule leaves less than 128 bytes of BSD line headroom")
 
     def invoke(self, text, tool="Bash", *, content=False, plain=False):
         response = {"content": [{"text": text}]} if content else {"stdout": text}
@@ -35,18 +51,13 @@ class CatalogControls(unittest.TestCase):
         # An assistant echo and a tool result can both contain the value.
         metadata = {"cwd": "/work/fixture", "timestamp": "2026-12-23T08:00:00.001Z"}
         self.path.write_text(json.dumps({"command": text, **metadata}) + "\n" + json.dumps(response) + "\n")
-        result = subprocess.run(
-            ["bash", self.home / "credential_value_scrub.sh"], input=json.dumps(event),
-            env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
-            capture_output=True, text=True, timeout=10, check=True,
-        )
-        self.assertFalse(result.stderr)
-        self.assertNotIn(VALUE, result.stdout)
+        reply = self.run_hook(event)
+        self.assertNotIn(VALUE, reply)
         echo, record = map(json.loads, self.path.read_text().splitlines())
         output = record["content"][0]["text"] if content else record["stdout"]
         self.assertTrue(echo["command"] == output, "inconsistent rewrite across rows")
         self.assertEqual({key: echo[key] for key in metadata}, metadata)
-        return result.stdout, output
+        return reply, output
 
     def check_cases(self, cases, **kwargs):
         message, cleaned = self.invoke("\n".join(raw for raw, _ in cases), **kwargs)
@@ -265,6 +276,37 @@ class CatalogControls(unittest.TestCase):
                 message, cleaned = self.invoke(text)
                 self.assertIn("sanitized", message)
                 self.assertNotIn(VALUE, cleaned)
+
+    def test_dense_settings_finish_or_warn_before_hook_timeout(self):
+        row = "api_key = settings.api_key\n"
+        text = row * (1024 * 1024 // len(row)) + "SERVICE_TOKEN=" + VALUE
+        response = {"stdout": text}
+        self.path.write_text(json.dumps(response) + "\n")
+
+        def canary_left():
+            return VALUE in self.path.read_text()
+
+        self.assertTrue(canary_left(), "negative control missed the untouched canary")
+        reply = self.run_hook({"tool_name": "Bash", "tool_input": {"command": "cat f"},
+                               "transcript_path": str(self.path), "tool_response": response})
+        context = json.loads(reply)["hookSpecificOutput"]["additionalContext"]
+        self.assertNotIn(VALUE, reply)
+        log = self.home / ".claude/state/hook_logs/hooks.log"
+        if "FAILED" in context:
+            self.assertIn("scan FAILED", log.read_text())
+            self.assertIn("did not complete", context)
+            self.assertIn("may remain", context)
+            self.assertNotIn("sanitized", context)
+            self.assertNotIn("safe to continue", context)
+            deadline = time.monotonic() + 120
+            while "in-place rewrite confirmed" not in log.read_text() and time.monotonic() < deadline:
+                time.sleep(0.25)
+        else:
+            self.assertIn("sanitized", context)
+        self.assertIn("in-place rewrite confirmed", log.read_text())
+        self.assertNotIn(VALUE, log.read_text())
+        self.assertFalse(canary_left())
+        self.assertTrue(json.loads(self.path.read_text())["stdout"] == text.replace(VALUE, MASK))
 
     def test_only_shell_metadata_can_authorize_rotation(self):
         capture = self.home / "trust"

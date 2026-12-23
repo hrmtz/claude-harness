@@ -45,11 +45,12 @@ on:
       - "plugins/harness-core/hooks/credential_leak_followup.sh"
       - "plugins/harness-core/tests/test_public_safe_config.py"
       - "plugins/harness-core/hooks/credential_value_scrub.py"
-      - "plugins/harness-core/tests/test_value_scrub_append.py"
+      - "plugins/harness-core/tests/test_value_scrub_*.py"
+      - "plugins/harness-core/tests/value_scrub_fixture.py"
+      - "plugins/harness-core/tests/test_scrub_perf.py"
       - "plugins/harness-core/hooks/credential_patterns.sh"
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
-      - "plugins/harness-core/tests/test_value_scrub_catalog.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
@@ -179,11 +180,12 @@ on:
       - "plugins/harness-core/hooks/credential_leak_followup.sh"
       - "plugins/harness-core/tests/test_public_safe_config.py"
       - "plugins/harness-core/hooks/credential_value_scrub.py"
-      - "plugins/harness-core/tests/test_value_scrub_append.py"
+      - "plugins/harness-core/tests/test_value_scrub_*.py"
+      - "plugins/harness-core/tests/value_scrub_fixture.py"
+      - "plugins/harness-core/tests/test_scrub_perf.py"
       - "plugins/harness-core/hooks/credential_patterns.sh"
       - "plugins/harness-core/hooks/credential_value_scrub.sh"
       - "plugins/harness-core/tests/test_credential_assignments.py"
-      - "plugins/harness-core/tests/test_value_scrub_catalog.py"
       - "plugins/harness-core/tests/test_scrub_deferred.py"
       - "plugins/harness-core/bin/discord-bot"
       - "plugins/harness-core/bin/discord-notify"
@@ -375,16 +377,16 @@ jobs:
       - name: Test credential assignment detection and JSONL redaction
         run: |
           python3 plugins/harness-core/tests/test_credential_assignments.py
-          python3 plugins/harness-core/tests/test_value_scrub_catalog.py
+          python3 -m unittest discover -s plugins/harness-core/tests -p 'test_value_scrub_*.py'
           python3 plugins/harness-core/tests/test_scrub_deferred.py
       - name: Check review examples against the credential catalog
         run: python3 plugins/harness-core/tests/test_credential_eradication.py
-      - name: Test hash scrub on payloads over the env-string limit
-        run: python3 plugins/harness-core/tests/test_credential_scrub_large_payload.py
-      - name: Test concurrent JSONL appends and detached leak handling
+      - name: Test hash scrub coverage and performance on large payloads
         run: |
-          python3 plugins/harness-core/tests/test_value_scrub_append.py
-          python3 plugins/harness-core/tests/test_public_safe_config.py
+          python3 plugins/harness-core/tests/test_credential_scrub_large_payload.py
+          python3 plugins/harness-core/tests/test_scrub_perf.py
+      - name: Test incident reporting defaults
+        run: python3 plugins/harness-core/tests/test_public_safe_config.py
       - name: "Test audit guard holes, Grep scope and heredocs (#361-#364, #366)"
         run: |
           command -v rg >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }

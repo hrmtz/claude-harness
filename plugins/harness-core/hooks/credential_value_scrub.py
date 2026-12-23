@@ -20,6 +20,7 @@ import time
 
 PENDING = 3
 RESULT_TIMEOUT = 600  # a slower parallel tool call can hold back this row
+SCAN_TIMEOUT = 7  # leave time to warn before the CLI's 10-second hook timeout
 STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
 CALL_ID_FIELDS = ("tool_use_id", "tool_call_id", "toolCallId", "call_id")
 
@@ -238,8 +239,26 @@ def sed_rewrite(path, rules, tail):
                    lambda data, count: filter_rows(data, compact, count), tail)
 
 
+def supervise(shell, hook, transcript):
+    """Keep scanning after the reply deadline. Only the final context goes to stdout."""
+    payload = sys.stdin.buffer.read()
+    worker = subprocess.Popen([shell, hook, "--scan", transcript], start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        reply, errors = worker.communicate(payload, timeout=SCAN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        # Leave the worker running to finish the same rewrite or defer it (#460).
+        return 124
+    sys.stderr.buffer.write(errors)
+    if worker.returncode == 0:
+        sys.stdout.buffer.write(reply)
+    return worker.returncode
+
+
 def main(argv):
     mode = call_id = None
+    if argv[0] == "--supervise":
+        return supervise(*argv[1:])
     if argv[0] == "--report":
         return int(report_failures(argv[1]))
     if argv[0] in ("--pending", "--now", "--result", "--deferred"):
