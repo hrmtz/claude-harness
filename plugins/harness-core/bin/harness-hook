@@ -98,12 +98,14 @@ hh_gated() {
 # #693). Grok reads a top-level decision. A chassis stamp decides first. Live
 # Claude Code and Codex hooks carry no stamp, so then the buffered payload, when
 # there is one ($2, an fd), decides: Codex and Kimi payloads carry turn_id /
-# client_type, Grok's has camelCase toolName and no tool_name. A payload with
-# both, or one grep could not read, leaves the host undecided, and so do the
-# GROK_* variables without a payload (they reach every process a Grok shell
-# starts): refuse on stderr with status 2, which Claude Code, Codex and Grok
+# client_type, Grok's has camelCase toolName and no tool_name. If grep cannot
+# read the payload (missing, killed: any status but 0 or 1), the host stays
+# unknown and the answer is a deny in the hookSpecificOutput form, status 0.
+# A payload with both toolName and tool_name, or the GROK_* variables without a
+# payload (they reach every process a Grok shell starts), leaves the host
+# undecided: refuse on stderr with status 2, which Claude Code, Codex and Grok
 # all treat as a block. (A registration that discards status 2, such as the
-# fabricated-user-turn guard's '|| exit 0', loses that block: follow-up issue.)
+# fabricated-user-turn guard's '|| exit 0', loses that block: #708.)
 hh_decide() {
   local decision=deny form=hook chassis="${HARNESS_CHASSIS:-}" keys=
   local reason="Harness could not $1, so no guard checked this tool input (#651)."
