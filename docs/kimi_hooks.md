@@ -31,6 +31,11 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
+Both credential scrubbers select `PostToolUse` and `PostToolUseFailure` separately
+in the overlay. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
+lists the failure event for failed or blocked tools. The scrubbers read the
+top-level `error` on failure and keep reading `tool_output` on success.
+
 Not ported: the Stop/SubagentStop gates (`sr_depth_gate.py`,
 `stall_autocontinue.sh`) parse Claude transcript structure and stay
 Claude/Codex-only. The wire.jsonl cron scrubber remains as the detective layer

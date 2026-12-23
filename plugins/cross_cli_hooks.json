@@ -4,7 +4,7 @@
     "note": "Antigravity CLI 1.6 converts the harness-core and harness-rails plugin manifests directly. No overlay hook list is required. See docs/agy_hooks.md."
   },
   "grok": {
-    "note": "Native Grok hooks via ~/.grok/hooks/harness.json (install-grok-hooks.sh). Bash-shaped PreToolUse/PostToolUse/UserPromptSubmit only; Read/Write matchers deferred to Phase 1.5 (Grok toolInput schema confirmation). Grok maps matcher 'Bash' -> run_terminal_command; event/matcher/timeout are looked up from the owning plugin's hooks.json (same SSOT as codex). Deny shape + payload differences are absorbed by harness-core/hooks/lib.sh (emit_deny/parse_tool_command). Order within an event is preserved.",
+    "note": "Native Grok hooks via ~/.grok/hooks/harness.json (install-grok-hooks.sh). Bash-shaped PreToolUse/PostToolUse/PostToolUseFailure/UserPromptSubmit only; Read/Write matchers deferred to Phase 1.5 (Grok toolInput schema confirmation). Grok maps matcher 'Bash' -> run_terminal_command; event/matcher/timeout are looked up from the owning plugin's hooks.json (same SSOT as codex). Deny shape + payload differences are absorbed by harness-core/hooks/lib.sh (emit_deny/parse_tool_command). Order within an event is preserved.",
     "hooks": [
       "harness-core/hooks/sanada_autobackup.sh",
       "harness-core/hooks/bash_command_guard.sh",
@@ -13,7 +13,8 @@
       "harness-rails/hooks/pipeline_preflight_gate.sh",
       "harness-rails/hooks/phase_review_gate.sh",
       "harness-core/hooks/long_task_advisor.sh",
-      "harness-core/hooks/credential_value_scrub.sh",
+      {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUse"},
+      {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUseFailure"},
       "harness-core/hooks/admission_reminder.sh",
       "harness-core/hooks/secret_delivery_prompt.py"
     ],
@@ -27,7 +28,7 @@
     ]
   },
   "kimi": {
-    "note": "Native Kimi hooks via ~/.kimi-code/config.toml [[hooks]] (install-kimi-hooks.sh), Kimi Code CLI >= 0.28 (gh #54). Kimi's payload is Claude-shaped snake_case and honors the same hookSpecificOutput JSON contract (verified 2026-07-21), so the hook scripts run unmodified; only lib.sh absorbs .tool_output (PostToolUse result string) and wire.jsonl resolution. Supersedes the BASH_ENV interception layer (#52, deprecated). Stop/SubagentStop gates (sr_depth_gate, stall_autocontinue) are NOT ported: they parse Claude transcript structure. event/matcher/timeout are looked up from the owning plugin's hooks.json (same SSOT as codex/grok). Order within an event is preserved.",
+    "note": "Native Kimi hooks via ~/.kimi-code/config.toml [[hooks]] (install-kimi-hooks.sh), Kimi Code CLI >= 0.28 (gh #54). Kimi's payload is Claude-shaped snake_case and honors the same hookSpecificOutput JSON contract (verified 2026-07-21), so the hook scripts run unmodified; lib.sh reads .tool_output on PostToolUse and .error on PostToolUseFailure and resolves wire.jsonl. Supersedes the BASH_ENV interception layer (#52, deprecated). Stop/SubagentStop gates (sr_depth_gate, stall_autocontinue) are NOT ported: they parse Claude transcript structure. event/matcher/timeout are looked up from the owning plugin's hooks.json (same SSOT as codex/grok). Order within an event is preserved.",
     "hooks": [
       "harness-core/hooks/sanada_autobackup.sh",
       "harness-core/hooks/bash_command_guard.sh",
@@ -48,8 +49,10 @@
       },
       "harness-core/hooks/check_zsh_reserved_vars.sh",
       "harness-core/hooks/check_early_check_timer.sh",
-      "harness-core/hooks/credential_value_scrub.sh",
-      "harness-core/hooks/credential_scrub.sh",
+      {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUse"},
+      {"path": "harness-core/hooks/credential_scrub.sh", "event": "PostToolUse"},
+      {"path": "harness-core/hooks/credential_value_scrub.sh", "event": "PostToolUseFailure"},
+      {"path": "harness-core/hooks/credential_scrub.sh", "event": "PostToolUseFailure"},
       "harness-core/hooks/admission_reminder.sh",
       "harness-core/hooks/secret_delivery_prompt.py"
     ]

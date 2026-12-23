@@ -26,12 +26,14 @@ CALL = "toolu_fixture"
 BOTH = ("credential_value_scrub.sh", "credential_scrub.sh")
 
 
-def rows(call=CALL, text=TEXT):
+def rows(call=CALL, text=TEXT, *, failure=False):
     use = {"type": "assistant", "message": {"content": [
         {"type": "tool_use", "id": call, "input": {"command": "run"}}]}}
-    result = {"type": "user", "message": {"content": [
-        {"type": "tool_result", "tool_use_id": call, "content": text}]},
-        "toolUseResult": {"stdout": text}}
+    part = {"type": "tool_result", "tool_use_id": call, "content": text}
+    if failure:
+        part["is_error"] = True
+    result = {"type": "user", "message": {"content": [part]},
+              "toolUseResult": text if failure else {"stdout": text}}
     return json.dumps(use) + "\n", json.dumps(result) + "\n"
 
 
@@ -71,8 +73,9 @@ class DeferredScrubTest(unittest.TestCase):
 
     def hook(self, name, text=TEXT, raw_suffix="", **fields):
         event = {"session_id": "s", "transcript_path": str(self.path), "tool_name": "Bash",
-                 "tool_input": {"command": "run"}, "tool_response": {"stdout": text + "@@"},
-                 "tool_use_id": CALL, **fields}
+                 "tool_input": {"command": "run"}, "tool_use_id": CALL, **fields}
+        if "error" not in fields:
+            event.setdefault("tool_response", {"stdout": text + "@@"})
         payload = json.dumps(event).replace("@@", raw_suffix)
         result = subprocess.run(["bash", self.hooks / name], input=payload, capture_output=True,
                                 text=True, timeout=30, check=True,
@@ -122,6 +125,45 @@ class DeferredScrubTest(unittest.TestCase):
                 self.assertNotIn(VALUE, text)
                 self.assertEqual(text.count("<REDACTED>"), 3)
                 self.assertEqual(json.loads(text.splitlines()[-1]), {"next": True})
+
+    def test_failure_registrations_match_success(self):
+        hooks = json.loads((HOOKS / "hooks.json").read_text())["hooks"]
+        for name in BOTH:
+            with self.subTest(name=name):
+                def entries(event):
+                    return [(group["matcher"], hook) for group in hooks[event]
+                            for hook in group["hooks"] if "hooks/" + name in hook["command"]]
+                self.assertEqual(len(entries("PostToolUse")), 1)
+                self.assertEqual(entries("PostToolUseFailure"), entries("PostToolUse"))
+
+    def test_failed_tool_error_is_redacted_after_the_hook(self):
+        # Claude Code 2.1.352 writes the error twice, after PostToolUseFailure (#556).
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.forget_incidents()
+                error = "Exit code 7\napiKey:\n  " + VALUE
+                use, result = rows(text=error, failure=True)
+                self.path.write_text(use)
+                message = self.hook(name, hook_event_name="PostToolUseFailure",
+                                    error=error, is_interrupt=False, duration_ms=1)
+                self.assertIn("background pass", message)
+                self.assertEqual(json.loads(message)["hookSpecificOutput"]["hookEventName"],
+                                 "PostToolUseFailure")
+                with self.path.open("a") as writer:
+                    writer.write(result)
+                self.assertIn("transcript_sanitized=yes", self.incidents())
+                self.assertEqual(json.loads(self.path.read_text().splitlines()[1]),
+                                 json.loads(result.replace(VALUE, "<REDACTED>")))
+
+    def test_clean_failure_leaves_transcript_untouched(self):
+        error = "Exit code 7\nordinary failure"
+        before = "".join(rows(text=error, failure=True))
+        self.path.write_text(before)
+        for name in BOTH:
+            with self.subTest(name=name):
+                self.assertEqual(self.hook(name, hook_event_name="PostToolUseFailure",
+                                           error=error, tool_input={"command": TEXT}), "")
+                self.assertEqual(self.path.read_text(), before)
 
     def test_both_scrubbers_confirm_the_same_result(self):
         use, result = rows()

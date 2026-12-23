@@ -255,6 +255,7 @@ class TestInstaller(unittest.TestCase):
         lib = repo / "scripts" / "lib"
         lib.mkdir(parents=True)
         shutil.copy2(REPO / "scripts" / "lib" / "chassis_stamp.py", lib / "chassis_stamp.py")
+        shutil.copy2(REPO / "scripts" / "lib" / "cross_cli_externals.py", lib / "cross_cli_externals.py")
         shutil.copy2(
             REPO / "scripts" / "lib" / "resolve_harness_root.sh",
             lib / "resolve_harness_root.sh",

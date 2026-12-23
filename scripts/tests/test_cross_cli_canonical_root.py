@@ -202,6 +202,18 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             )
             self.assertIn("in sync", canonical_live.stdout)
 
+            # Same commands and counts, but the failure hook is wired to success twice.
+            grok = json.loads(configs[0].read_text())
+            events = grok["hooks"]
+            events["PostToolUse"].extend(events.pop("PostToolUseFailure"))
+            configs[0].write_text(json.dumps(grok))
+            drift = subprocess.run(
+                ["bash", str(linked / "scripts/check_cross_cli_hooks.sh"), "--live"],
+                cwd=linked, env=env, text=True, capture_output=True,
+            )
+            self.assertEqual(drift.returncode, 1)
+            self.assertIn("grok harness.json hook set differs", drift.stderr)
+
     def test_claude_sync_preserves_external_hooks_in_shared_events(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
