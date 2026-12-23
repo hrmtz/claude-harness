@@ -26,6 +26,8 @@ def run(*args, home=None):
     env = dict(os.environ)
     if home is not None:
         env["HOME"] = home
+        # The dry-run syntax gate calls py_compile on the primary checkout.
+        env["PYTHONPYCACHEPREFIX"] = os.path.join(home, "pycache")
     return subprocess.run(
         [sys.executable, SCRIPT, *args], capture_output=True, text=True, env=env
     )
@@ -118,14 +120,18 @@ class TestArgvHandling(unittest.TestCase):
             self.assertNotIn("unknown argument", r.stdout)
 
     def test_dry_run_still_plans_without_writing(self):
-        r = run("--dry-run")
+        with FakeHome() as home:
+            r = run("--dry-run", home=home.dir)
+            self.assertTrue(home.unchanged())
         self.assertEqual(r.returncode, 0)
         self.assertIn("would copy", r.stdout)
         self.assertIn("would write settings.json", r.stdout)
         self.assertIn("(dry-run, skipped)", r.stdout)
 
     def test_ts_value_reaches_the_backup_path(self):
-        r = run("--dry-run", "--ts", "19700101_000000")
+        with FakeHome() as home:
+            r = run("--dry-run", "--ts", "19700101_000000", home=home.dir)
+            self.assertTrue(home.unchanged())
         self.assertEqual(r.returncode, 0)
         self.assertIn("hooks_sync_19700101_000000", r.stdout)
 
