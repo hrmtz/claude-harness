@@ -35,7 +35,34 @@ def base_payload(event, transcript):
     }
 
 
+def test_code_mode_inner_commands():
+    """Replay the two Bash events from one ephemeral Codex 0.179.0 exec (#542)."""
+    # Synthetic hook inputs only. The guard never executes these commands.
+    cases = (
+        ("printf '%s%s\\n' GD542_ OK", False),
+        ("pgrep -af '[z]zz-nonexistent-probe-542'", True),
+    )
+    with tempfile.TemporaryDirectory() as home:
+        payload = base_payload("PreToolUse", None)
+        for index, (command, deny) in enumerate(cases, start=1):
+            payload["tool_use_id"] = f"call_inner_{index}"
+            payload["tool_input"] = {"command": command}
+            proc = subprocess.run(
+                ["bash", GUARD], input=json.dumps(payload), capture_output=True,
+                text=True, check=True, timeout=10, env=dict(HOME=home, PATH=os.environ["PATH"]),
+            )
+            if deny:
+                out = json.loads(proc.stdout)["hookSpecificOutput"]
+                assert out["hookEventName"] == "PreToolUse"
+                assert out["permissionDecision"] == "deny"
+                assert "pgrep" in out["permissionDecisionReason"]
+            else:
+                assert not proc.stdout.strip()
+    print(f"Codex code mode (#542) inner Bash controls {index}/{len(cases)}")
+
+
 def main():
+    test_code_mode_inner_commands()
     with tempfile.TemporaryDirectory() as home:
         # Codex session layout: ~/.codex/sessions/<date>/rollout-*.jsonl
         rollout_dir = os.path.join(home, ".codex", "sessions", "2026", "05", "10")

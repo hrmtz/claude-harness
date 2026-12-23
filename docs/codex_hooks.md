@@ -70,6 +70,40 @@ as `Edit` and `Write`), MCP tool names, and most local function tools.
 `spawn_agent` also matches `Agent`. Hosted tools such as `WebSearch` do not
 currently traverse the local tool-hook path.
 
+### Shell calls from code mode
+
+On codex-cli 0.179.0, each `tools.exec_command` inside a JavaScript `exec`
+invokes `PreToolUse` as `Bash`. Its only `tool_input` field is `command`
+(string). Keep the existing Bash matcher. A denial rejects the inner call
+before the shell starts, as described in [Codex hooks](https://learn.chatgpt.com/docs/hooks).
+
+The [#542](https://github.com/hrmtz/claude-harness/issues/542) measurement
+used a loopback Responses provider and fresh homes. `codex features list`
+showed `code_mode_host` enabled and `code_mode` disabled by default.
+`--enable code_mode` exposed the custom `exec` tool. Counts below are
+invocations per matcher in one run of each case.
+
+| Model request | `Bash` | `exec` | `*` | Observed result |
+| --- | ---: | ---: | ---: | --- |
+| Plain `exec_command` with code mode disabled | 1 | 0 | 1 | Marker denied |
+| `exec` calling only `text()` | 0 | 0 | 0 | Text returned |
+| `exec` with one harmless command | 1 | 0 | 1 | Output returned |
+| `exec` with one marker command | 1 | 0 | 1 | Promise rejected |
+| `exec` starting a TTY reader and calling `tools.write_stdin` | 1 | 0 | 1 | Reader returned the synthetic line |
+| `exec` with two commands | 2 | 0 | 2 | First allowed, second denied |
+| Same pair with `--enable code_mode_only` as well | 2 | 0 | 2 | First allowed, second denied |
+| `exec` with the repository's `bash_command_guard.sh` | 2 | 0 | 2 | `printf` allowed, synthetic `pgrep` probe denied |
+
+The probe passed 8/8 cases. Neither the outer script nor the TTY input generated
+a separate `PreToolUse` event. The `exec_command` and `write_stdin` matchers
+had zero hits. Input to an existing session is tracked in
+[#541](https://github.com/hrmtz/claude-harness/issues/541).
+
+`python3 plugins/harness-core/tests/test_codex_hook_contract_smoke.py`
+replays the last pair with synthetic Bash events and the null
+`transcript_path` observed under `--ephemeral`. It checks guard decisions
+offline. Repeat the CLI measurement to verify dispatch on a new version.
+
 ---
 
 ## Hook stdin payload

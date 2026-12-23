@@ -102,6 +102,7 @@ on:
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_tmux_isolation.py"
       - "plugins/harness-core/tests/test_credential_guard.sh"
@@ -234,6 +235,7 @@ on:
       - "plugins/harness-core/tests/test_harness_hook_resolution.sh"
       - "scripts/tests/test_cross_cli_canonical_root.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_cross_cli_guard.sh"
       - "plugins/harness-core/tests/test_tmux_isolation.py"
       - "plugins/harness-core/tests/test_credential_guard.sh"
@@ -366,6 +368,7 @@ jobs:
       - name: Test Bash command guard
         run: |
           bash plugins/harness-core/tests/test_credential_guard.sh
+          python3 plugins/harness-core/tests/test_codex_hook_contract_smoke.py
           python3 plugins/harness-core/tests/test_tmux_isolation.py
       - name: Test credential assignment detection and JSONL redaction
         run: |
