@@ -197,7 +197,7 @@ printf 'Checkpoint directory %s\n' "${RESUME:-$out.scratch}"
 rc=0
 nice -n 19 ionice -c3 python3 -IB -u "$p/harness/replay.py" \
   --dev "$dev" --build "$build" --fixture "$fixture" --out "$out" --log-root "$logs" \
-  --workers "$workers" "${resume[@]}" \
+  --lane CH --workers "$workers" "${resume[@]}" \
   | tee "$base/progress" || rc=$?
 test "$rc" -le 1 || exit 2
 digest=$(awk '/^verified SHA256SUMS / {n++; digest=$3}

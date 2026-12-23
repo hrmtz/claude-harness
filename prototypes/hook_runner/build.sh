@@ -17,4 +17,7 @@ for arch in arm64 amd64; do
     GOARCH="$arch" GOFLAGS=-mod=vendor go build -trimpath -buildvcs=false -ldflags='-s -w' \
         -o "$out/harness-check-$arch" ./cmd/harness-check
 done
+# Lane YD runs this one natively on Darwin arm64.
+GOOS=darwin GOARCH=arm64 GOFLAGS=-mod=vendor go build -trimpath -buildvcs=false -ldflags='-s -w' \
+    -o "$out/harness-check-darwin-arm64" ./cmd/harness-check
 (cd "$out" && shasum -a 256 harness-check-*)
