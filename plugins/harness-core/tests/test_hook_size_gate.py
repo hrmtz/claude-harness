@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -214,6 +215,70 @@ def test_quarantined_guard_input_over_the_limit_asks(env, monkeypatch):
     assert "64 KiB" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+def tool_dir(tmp_path, *, python=None) -> str:
+    """A PATH with only the tools the dispatcher needs, and a chosen python3."""
+    bin_dir = tmp_path / "toolbin"
+    bin_dir.mkdir()
+    for tool in ("bash", "cat", "wc", "mktemp", "rm"):
+        (bin_dir / tool).symlink_to(shutil.which(tool))
+    if python is not None:
+        (bin_dir / "python3").write_text(python)
+        (bin_dir / "python3").chmod(0o755)
+    return str(bin_dir)
+
+
+def explicit(out, want):
+    assert out is not None and decision(out) == want, out
+    return out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+FAILURE_HOSTS = (({}, "ask"), ({"PLUGIN_ROOT": "/p"}, "deny"), ({"HARNESS_CHASSIS": "codex"}, "deny"),
+                 ({"HARNESS_CHASSIS": "kimi"}, "deny"), ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/p"}, "ask"))
+
+
+def test_no_private_buffer_is_an_explicit_decision(env, tmp_path):
+    small = pre("Bash", {"command": "echo ok"})
+    # root writes into a read-only directory, so that variant needs another user.
+    broken_dirs = [tmp_path / "missing"] + ([tmp_path / "readonly"] if os.geteuid() else [])
+    for broken in broken_dirs:
+        if broken.name == "readonly":
+            broken.mkdir()
+            broken.chmod(0o500)
+        for host, want in FAILURE_HOSTS:
+            code, out, _ = dispatch(dict(env, TMPDIR=str(broken)), small, host=host)
+            assert code == 0 and "private buffer" in explicit(out, want), (broken.name, host)
+
+
+def test_without_python_a_large_input_is_decided(env, tmp_path):
+    big = pre("Bash", {"command": "echo " + "a" * 70_000})
+    path = tool_dir(tmp_path)
+    for host, want in FAILURE_HOSTS:
+        code, out, _ = dispatch(dict(env, PATH=path), big, host=host)
+        assert code == 0 and "measure a large input" in explicit(out, want), host
+
+
+def test_a_crashing_gate_is_an_explicit_decision(env, tmp_path):
+    big = pre("Bash", {"command": "echo " + "a" * 70_000})
+    for name, script in (("exit 1", "#!/bin/sh\nexit 1\n"), ("killed", "#!/bin/sh\nkill -9 $$\n"),
+                         ("silent 0", "#!/bin/sh\nexit 0\n")):
+        folder = tmp_path / name.replace(" ", "_")
+        folder.mkdir()
+        code, out, _ = dispatch(dict(env, PATH=tool_dir(folder, python=script)), big)
+        assert code == 0 and decision(out) == "ask", name
+
+
+def test_an_unreadable_input_is_an_explicit_decision(env, tmp_path):
+    for host, want in FAILURE_HOSTS:
+        stdin = os.open(tmp_path, os.O_RDONLY)  # reading a directory fails
+        try:
+            result = subprocess.run(["bash", str(DISPATCHER), "harness-core", SUBARU], stdin=stdin,
+                                    env=dict(env, **host), capture_output=True, timeout=30)
+        finally:
+            os.close(stdin)
+        assert result.returncode == 0
+        assert "read the hook input" in explicit(json.loads(result.stdout), want), host
+
+
 def files_holding(directory: Path, marker: bytes) -> list[str]:
     found = []
     for path in directory.rglob("*"):
@@ -230,16 +295,17 @@ def test_no_payload_bytes_on_disk(env):
     payload = json.dumps(pre("Bash", {"command": "echo " + CANARY + "x" * 3_000_000})).encode()
     proc = subprocess.Popen(["bash", str(DISPATCHER), "harness-core", SUBARU], stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-    seen, checks = [], 0
+    seen, named, checks = [], [], 0
     for start in range(0, len(payload), 64 * 1024):
         proc.stdin.write(payload[start:start + 64 * 1024])
         proc.stdin.flush()
         seen += files_holding(scratch, CANARY.encode())
+        named += [p.name for p in scratch.iterdir() if p.name.startswith("harness-hook.")]
         checks += 1
     proc.stdin.close()
     proc.wait(30)
     seen += files_holding(scratch, CANARY.encode())
-    assert not seen and proc.returncode == 0 and checks > 40
+    assert not seen and not named and proc.returncode == 0 and checks > 40
 
     killed = subprocess.Popen(["bash", str(DISPATCHER), "harness-core", SUBARU], stdin=subprocess.PIPE,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
@@ -250,5 +316,5 @@ def test_no_payload_bytes_on_disk(env):
     os.killpg(killed.pid, signal.SIGKILL)  # a hook timeout in the middle of the write
     killed.wait(10)
     assert not files_holding(scratch, CANARY.encode())
-    assert not [p for p in scratch.iterdir() if p.name.startswith(".harness-hook.")]
+    assert not [p for p in scratch.iterdir() if p.name.startswith("harness-hook.")]
     print(f"no payload file in {checks + 2} checks, normal run and SIGKILL")

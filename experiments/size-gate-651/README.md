@@ -20,18 +20,23 @@ MARKER exists.
 | Claude Code 2.1.352 (`claude_size_probe.py`, `--settings` hook, `-p --permission-mode dontAsk`) | pg_rotation, 150 KB | **ran 2/2** (hook killed at 5.07 s) | blocked 2/2 (ask, which `dontAsk` cannot prompt; 0.09 s) |
 | | pg_rotation, small (control) | blocked 2/2 by the guard | blocked 2/2 by the guard |
 
+Rerun on the private-directory head (`after-privatedir` rows): Codex 150 KB blocked 2/2
+(0.05-0.08 s), Claude Code blocked 2/2 (0.10 s).
+
 ## Added dispatcher cost (`dispatch_cost.py`, 60 runs each, interleaved)
 
 | case | mac added p50 | linux added p50 |
 |---|---|---|
-| gated guard, PreToolUse, 92 B | +4.7 ms | +1.4 ms |
-| gated guard, PreToolUse, 60 KB | +6.8 ms | -0.1 ms |
-| guard not gated, PreToolUse | -0.9 ms | +0.1 ms |
-| gated guard (futg), PostToolUse, 155 B | +5.4 ms | +1.4 ms |
-| gated guard (futg), PostToolUse, 1 MB (the gate reads the event) | +28.1 ms | +15.1 ms |
-| Stop hook, not gated | +1.6 ms | -0.5 ms |
+| gated guard, PreToolUse, 92 B | +5.2 ms | +1.3 ms |
+| gated guard, PreToolUse, 60 KB | +5.3 ms | +1.3 ms |
+| guard not gated, PreToolUse | +0.2 ms | +0.1 ms |
+| gated guard (futg), PostToolUse, 155 B | +5.1 ms | +1.1 ms |
+| gated guard (futg), PostToolUse, 1 MB (the gate reads the event) | +28.8 ms | +12.0 ms |
+| Stop hook, not gated | +0.4 ms | +0.1 ms |
 
-mac load1 was 5-9 during the run, so its p99 values in `results/` are noisy.
+Measured on the head that buffers in a private `mktemp -d` directory (one more process
+than the first version).
+mac load1 was 4.6-4.9 during the run, so its p99 values in `results/` are noisy.
 
 ```bash
 git show origin/dev:plugins/harness-core/bin/harness-hook > /tmp/old && chmod 755 /tmp/old

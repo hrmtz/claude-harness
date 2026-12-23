@@ -5,11 +5,14 @@ The dispatcher (bin/harness-hook) buffers the hook input of every gated guard in
 an unlinked temporary file and starts this gate only when the input is over
 64 KiB. Over the limit for its tool, a PreToolUse call is decided here, before
 any guard parses it: "ask" on hosts that prompt, "deny" on hosts that run the
-tool on "ask" (hook_compat.permission, #693). Anything else runs the guard on
-the same input, unchanged.
+tool on "ask" (hook_compat.permission, #693). Anything else is left to the guard,
+which reads the same input unchanged.
 
-    harness_hook_size_gate.py --run <script> [args...]   stdin: the buffered input
-    harness_hook_size_gate.py --list                      the gated guards, from hooks.json
+    harness_hook_size_gate.py --decide   stdin: the buffered input; prints the decision
+                                         and exits 0, or exits 3 (DEFER) to run the guard
+    harness_hook_size_gate.py --list     the gated guards, from hooks.json
+
+Any other exit makes the dispatcher decide itself (fail closed).
 
 Limits (lead, #651): 64 KiB of compact JSON tool input for command tools and any
 other tool, 128 KiB for file-writing tools. Bytes, not characters.
@@ -34,6 +37,7 @@ EXEMPT = frozenset({
 PLUGINS = ("harness-core", "harness-formation", "harness-magi-codex", "harness-rails")
 BIN = Path(__file__).resolve().parent
 LIST = BIN / "harness-hook-gated"
+DEFER = 3  # exit status: the guard decides
 
 
 def gated(plugins_root: Path = BIN.parent.parent) -> list[str]:
@@ -100,26 +104,16 @@ def decide(raw: bytes) -> str | None:
     return hook_compat.permission(payload, "ask", reason)
 
 
-def run(script: str, args: list[str]) -> None:
-    decision = decide(sys.stdin.buffer.read())
-    if decision is not None:
-        print(decision)
-        sys.exit(0)
-    os.lseek(0, 0, os.SEEK_SET)  # the guard reads the same input from the start
-    if script.endswith(".sh"):
-        os.execvp("bash", ["bash", script, *args])
-    if script.endswith(".py"):
-        os.execvp("python3", ["python3", script, *args])
-    os.execv(script, [script, *args])
-
-
 def main(argv: list[str]) -> None:
     if argv == ["--list"]:
         print("\n".join(gated()))
-    elif len(argv) >= 2 and argv[0] == "--run":
-        run(argv[1], argv[2:])
+    elif argv == ["--decide"]:
+        decision = decide(sys.stdin.buffer.read())
+        if decision is None:
+            sys.exit(DEFER)
+        print(decision)
     else:
-        sys.exit("usage: harness_hook_size_gate.py --run <script> [args...] | --list")
+        sys.exit("usage: harness_hook_size_gate.py --decide | --list")
 
 
 if __name__ == "__main__":
