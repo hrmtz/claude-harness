@@ -60,35 +60,41 @@ def scrub(script, payload, *, sweep=False):
 
 
 def unchecked_tail(stream, path):
-    """The strings in the rows a rewrite left unchecked, and their markers (tail_marker)."""
+    """The text of the rows a rewrite left unchecked, their markers (tail_marker) and
+    the offset of the first row not read: a partial row is left for a later sweep."""
     try:
         cursor = state_file(path)
         markers = list(cursor.parent.glob(cursor.name + ".*.tail"))
-        offsets = [int(marker.read_text() or 0) for marker in markers]
-    except (OSError, ValueError):
-        return "", []  # Without a marker the rows were rechecked or the state is unusable.
+        offsets = [marker.read_text() for marker in markers]
+    except OSError:
+        return "", [], 0  # Unusable state: nothing marks rows as unchecked.
     if not markers:
-        return "", []
-    start = min(offsets)
+        return "", [], 0
+    start = min(int(offset) if offset.isdigit() else 0 for offset in offsets)  # unreadable: all
     if start > os.fstat(stream.fileno()).st_size:
         start = 0  # The transcript was replaced.
-    # Start at the row that holds the offset.
-    head = os.pread(stream.fileno(), min(start, 1 << 20), start - min(start, 1 << 20))
-    start -= len(head) - head.rfind(b"\n") - 1 if b"\n" in head else len(head)
+    while start:  # Start at the row that holds the offset.
+        size = min(start, 1 << 20)
+        head = os.pread(stream.fileno(), size, start - size)
+        if b"\n" in head:
+            start -= size - head.rfind(b"\n") - 1
+            break
+        start -= size
     stream.seek(start)
     texts = []
     for line in stream:
-        if not line.endswith(b"\n"):
+        if not line.endswith(b"\n") and not is_json(line):
             break  # The cursor revisits a partial row.
+        start += len(line)
         try:
             texts += [node for node in nodes(json.loads(line)) if isinstance(node, str)]
         except ValueError:
-            continue
-    return "\n".join(texts), markers
+            texts.append(line.decode(errors="replace"))  # still check a malformed row
+    return "\n".join(texts), markers, start
 
 
 def scrub_notifications(stream, offset, path, session):
-    tail, markers = unchecked_tail(stream, path)
+    tail, markers, checked = unchecked_tail(stream, path)
     text, end = notifications(stream, offset)
     text = "\n".join(filter(None, (text, tail)))
     messages = []
@@ -119,7 +125,13 @@ def scrub_notifications(stream, offset, path, session):
             try:
                 os.kill(int(marker.name.split(".")[1]), 0)
             except ProcessLookupError:
-                marker.unlink(missing_ok=True)  # Its rewrite died; this sweep rechecked the rows.
+                # Its rewrite died. This sweep rechecked the rows up to `checked`.
+                if checked < os.fstat(stream.fileno()).st_size:
+                    flags = os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW
+                    with os.fdopen(os.open(marker, flags), "w") as file:
+                        file.write(str(checked))
+                else:
+                    marker.unlink(missing_ok=True)
             except (OSError, ValueError):
                 pass  # Its rewrite is still running and removes it.
     return (offset if retry else end), messages

@@ -547,6 +547,44 @@ def test_an_append_after_the_last_trigger_is_rechecked(session, tmp_path, monkey
     assert VALUE not in data and known not in data and all(map(json.loads, data.splitlines()))
 
 
+def dead_marker(tmp_path, path, offset):
+    # A tail marker left by a rewrite that died (see tail_marker).
+    child = subprocess.Popen(["true"])
+    child.wait()
+    state = tmp_path / STATE / "notifications"
+    state.mkdir(parents=True, exist_ok=True)
+    marker = state / f"{hashlib.sha256(os.fsencode(str(path))).hexdigest()}.{child.pid}.tail"
+    marker.write_text(str(offset))
+    return marker
+
+
+def test_tail_recheck_keeps_partial_rows_and_reads_malformed_ones(session, tmp_path):
+    path, run = session
+    clean = lines([echo("x")])
+    malformed = '{"type": "assistant", "text": "' + TEXT + '"\n'
+    partial = lines([echo(TEXT)])
+    cut = partial.index(VALUE) + 4
+    path.write_text(clean + malformed + partial[:cut])
+    marker = dead_marker(tmp_path, path, len(clean) + 3)  # inside the malformed row
+    run(), run()  # redact, then confirm without a retry
+    assert VALUE not in path.read_text()[:len(clean) + len(malformed)]
+    assert marker.read_text() == str(len(clean) + len(malformed))  # the partial row is pending
+    with path.open("a") as writer:
+        writer.write(partial[cut:])
+    run(), run()
+    assert VALUE not in path.read_text() and not marker.exists()
+
+
+def test_tail_recheck_finds_the_start_of_a_long_row(session, tmp_path):
+    path, run = session
+    long_row = lines([echo(TEXT + " " + "y" * (3 << 20))])
+    path.write_text(lines([echo("x")]) + long_row)
+    marker = dead_marker(tmp_path, path, path.stat().st_size - 10)
+    run(), run()
+    assert VALUE not in path.read_text() and not marker.exists()
+    assert all(map(json.loads, path.read_text().splitlines()))
+
+
 def test_a_sweep_waiting_for_the_cursor_keeps_its_own_record(session, tmp_path):
     path, run = session
     detector = tmp_path / "hooks/credential_value_scrub.sh"
