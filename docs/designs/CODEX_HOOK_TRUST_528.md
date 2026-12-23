@@ -6,11 +6,12 @@ edits, 0/16 identical edits in the cache and 16/16 cache restores. Adding
 a newer version to the same cache also broke running threads. The
 43-second checkout change alone did not reproduce chichibu's failure.
 
-**Decision for review.** Give each release an immutable marketplace and
-installed bundles, its own writable Codex home and separate app servers.
-Resolve the release once per launch. Keep the previous environment intact.
-Verify every original thread with a deny and an allow. A fresh `trusted`
-listing cannot certify an older thread.
+**Decision.** Build the [startup gate](#c-proposed-startup-refusal-and-runtime-alert)
+first. Withhold work until the guard passes in the worker that will do it.
+For a [shared-cache deploy](#step-1-pause-publish-and-repair), pause all
+fleets on the host, publish once and prove every surviving thread again
+before resuming. After at least two measured host deployments, review
+the cost before moving to [immutable releases](#step-2-select-an-immutable-release-at-launch).
 
 This is a lab report and a proposed design for [#528](https://github.com/hrmtz/claude-harness/issues/528).
 The trials changed only disposable installations. The [Stage 2 deployment
@@ -143,19 +144,25 @@ result explains why a successful repair from another TUI needs verification.
 
 ### Why the results differ
 
-These links refer to the [0.179.0 release](https://github.com/openai/codex/releases/tag/rust-v0.179.0).
+**Source-read, [Codex 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0).**
+The four items below describe the implementation. The probe results above
+give the limits of what was measured.
 
 1. **Choose a root.** The [store](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/plugin-materialization/src/store.rs#L113-L120)
    builds `marketplace/plugin/version`. The [selector](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core-plugin-common/src/installed.rs#L45-L72)
    prefers a directory named `local` and otherwise chooses the greatest
    valid version under its comparator. A [cached plugin load](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core-plugins/src/manager.rs#L749-L791)
    checks the installed root again. [Turn activation](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/session/plugin_selection.rs#L10-L31)
-   refreshes the hook set when selected sources or warnings differ.
+   requests a [refresh of the hook set](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/session/mod.rs#L2778-L2804)
+   when selected sources or warnings differ. The refresh returns early
+   for `SessionIsolation::Explicit`.
 2. **Check the selected bundle on each call.** The [command runner](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/command_runner.rs#L224-L255)
    [verifies trust](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/plugin_trust.rs#L27-L68)
    before launching the command. The [fingerprint](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/plugin_fingerprint.rs#L27-L90)
    covers sorted relative paths, entry kinds, file lengths and bytes.
-   The four exclusions tested above are basename rules. A symlink *inside*
+   The basename exclusions are `__pycache__`, `.venv`, `*.pyc` and
+   `*.egg-info`. **`.pytest_cache` is included.** Its directory alone
+   counts, along with any non-excluded contents. A symlink *inside*
    the bundle is an unsupported entry. The two symlink trials used links
    outside the selected bundle. Neither a version bump nor a change in
    `hooks.json` is necessary to invalidate an installed bundle.
@@ -177,16 +184,67 @@ These links refer to the [0.179.0 release](https://github.com/openai/codex/relea
 
 ### What this explains on the reported hosts
 
+Times below are JST on 2026-12-23. The host observations come from the
+lead and [#528](https://github.com/hrmtz/claude-harness/issues/528).
+I did not inspect a live Codex home, pane or transcript.
+
+#### Yoichi
+
+[The 17:02 report](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7984910260)
+records a move from `537b0f3` to `ee2f842`, then a spawn publishing
+Formation into the cache. The new TUI asked for review. Trusting in that
+session restored the displayed counts (1/1). The six older panes had no
+reported warnings in the sample. Their guard coverage was unmeasured.
+
 `git diff --name-only 537b0f3 ee2f842 -- 'plugins/*/.codex-plugin/plugin.json' 'plugins/*/hooks/hooks.json'`
 shows four changed paths in core and Formation. A second pass used the two
-exact core version strings from these revisions, changing only the
-`+codex` suffix. All 141 pairs gave the same results as the 1.0.0 → 1.0.1
-trial. **INFERRED** The generation publication reported on yoichi fits
-the shared-cache experiment. The historical active root and the approvals
-in each running thread are unknown.
+exact core versions, changing only the `+codex` suffix. All 141 pairs gave
+the same results as the 1.0.0 → 1.0.1 trial. **INFERRED** The publication
+fits the shared-cache experiment. The historical active roots and thread
+approvals are unknown.
+
+#### Chichibu
+
+**Observed on the host by the lead at 19:45** ([correction](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7989424059)).
+
+- Both installed bundles were copies with their own inodes. Only the
+  sibling `cache/claude-harness/plugins` linked into the checkout. Core
+  `0.1.0+codex.20261223120000` had a directory mtime of 00:28. Formation
+  `0.2.0+codex.20261223120000` had 14:53:52. No file in either had an
+  mtime after 14:54. Against `git archive f282408`, the only differences
+  were two `.pytest_cache` directories in core and one in Formation.
+  Against `b309b63`, Formation differed in 20 entries.
+- The checkout reflog showed moves at 06:22, 06:51, 09:51, 10:09
+  (`537b0f3`), 13:41 (`8249bc0`), 14:53:52 (`8756249`), 15:24
+  (`0d06eae`), 15:29, 15:30 and 16:21 (`f282408`). The move to
+  `b309b63` at 18:14:10 was reverted at 18:14:53. The lead found no
+  installed change or new generation attributable to those 43 seconds.
+- Five affected workers had started between December 22 and 10:50 on
+  December 23. A core Bash guard denial was identified at 14:21 in one.
+  [Other denials](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7989455725),
+  including one at 17:25 in another worker, have no identified handler.
+  The [18:20–18:21 control](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7987105387)
+  ran unblocked in 3/3 tested workers. A fresh TUI at 18:24 showed all
+  hooks active without review.
+- Before [recovery at 18:31–18:40](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7987621740),
+  5/5 workers showed 31 hooks needing review. Each had 3/17 PreToolUse,
+  7/11 PostToolUse, 3/10 SessionStart and 4/5 UserPromptSubmit active.
+  In-session `/hooks` and re-approval restored those counts to full and
+  produced the expected guard denial in 5/5, without a restart. The lead
+  reported that rails was still on a July generation.
+
+**Repository checks.** At both ends of the 43-second move, the raw
+PreToolUse handler counts are core 14 (including the Bash guard), rails 3,
+Formation 0 and magi 0. The 14 inactive slots match all of core. The
+four reported deficits total 26. Even if all required review, they
+explain at most 26/31. **INFERRED** The three surviving slots fit rails.
+The repository counts cannot establish the actual installed rails
+version, identify every reviewed handler or prove that both bundles
+changed. The [checks below](#check-the-host-interpretation)
+count handlers, including multiple handlers in a matcher group.
 
 `git diff --name-only f282408 b309b63 -- plugins/` shows 19 changes under
-Formation, one under Kimi and zero in core. The same command limited to
+Formation, one under Kimi and zero in core. Restricting the diff to
 `'plugins/*/.codex-plugin/plugin.json' 'plugins/*/hooks/hooks.json'` gives
 zero paths.
 
@@ -200,18 +258,173 @@ Both threads there failed (0/2 blocked) while the untouched home passed
 (2/2). Restoring the installed bytes gave 4/4 blocks. A ran 20/20.
 All 10/10 launcher preflights returned success.
 
-**INFERRED** The checkout movement and sibling link alone do not explain
-chichibu's three missed denials in this layout. There is no evidence here
-that its installed bytes changed. A checkout rollback and a later trusted
-startup cannot establish which bytes an older thread approved.
+#### What could date the loss
 
-For the next incident, collect the selected source paths and release digests,
-server versions and thread-to-server bindings, freshly listed status and
-per-thread control outcomes on both sides of the move. Include the dispatcher
-target. No real Codex home, other fleet's pane or historical session transcript
-was inspected here. Host layouts are from the briefing and issue only.
+**Measured locally on macOS.** The launcher [copies with `cp -a` and
+then renames](../../plugins/harness-core/bin/codex-cache-safe#L26-L39).
+I reproduced the fast-forward from `8249bc0` to `8756249` with both
+plugins in a disposable Git repository. All four plugin trees matched
+their original Git object IDs. Starting from the same old directory time,
+core retained that time (1/1) and Formation advanced (1/1). Both newly
+published copies kept their respective times (2/2). Adding a file and
+republishing under the same version returned success but left the file
+out (2/2). See the [timestamp control](#check-the-host-interpretation)
+and [#521](https://github.com/hrmtz/claude-harness/issues/521).
 
-## B. Proposed deployment procedure
+The pull to `8756249` changed both versions versus `8249bc0`. All four
+changed core paths were below subdirectories. Formation also changed two
+top-level README files. Both plugin trees at `8756249` match `f282408`.
+
+**INFERRED.** A checkout could retain a 00:28 core directory mtime and give
+Formation a 14:53:52 mtime. A later publication could preserve both.
+A worker could deny through its previously approved core at 14:21 and
+select a different core at its first turn after that publication.
+Test residue fits a working-tree copy. Its presence cannot date a mismatch.
+
+**INFERRED.** A change in the Formation selection can prompt a
+refresh of the hook set. Each plugin still has its own approval comparison.
+A Formation-only publication does not by itself explain failure of an
+unchanged, still-approved core. Check for a different selected core,
+same-version content drift including generated files, or changed approval
+state during reload. A dispatcher move can change what runs without
+changing bundle trust (139–141). A peer's listing or approval alone is
+weak evidence for what an independent server loaded (89–93, 109–110).
+
+**INFERRED.** The 14:53:52 pull is a candidate trigger. Neither mtime proves
+publication time. If all five lost the guard then, the first and last
+repairs imply about 3 h 38 min to 3 h 46 min of exposure. The [earlier
+43-second attribution](https://github.com/hrmtz/claude-harness/issues/528#issuecomment-7987105387)
+was an inference the lead withdrew. The unidentified 17:25 denial cannot
+bound the loss of the Bash guard. The actual onset per worker remains open.
+
+**Open host/lab discrepancy.** Both hosts exposed reviewable entries.
+A real trust write can reload the server. In probes 84–88 the thread
+still showed the hook as active and `t` skipped it. In supplement 25–26
+even zero active plus `t` failed to restore denial. Probe 118 recovered
+a first-use skip. Opening `/hooks` is no guarantee of a fresh bundle scan
+or a repair. We have not reproduced the hosts' multi-plugin review state.
+
+**Open under [#528](https://github.com/hrmtz/claude-harness/issues/528).**
+Have host owners verify the sibling link and actual selected roots on
+yoichi (reported absent) and laddie (unknown). Next, stage two plugins,
+hold core fixed while publishing Formation from a second spawn, then
+publish core too. Compare selected paths, per-plugin digests, approval
+changes, dispatcher target, CLI/server versions and paired controls in
+the same threads before and after each step. Record actual publication
+times independently of filesystem mtimes.
+
+## B. Deployment in two steps
+
+The first step accepts a planned interruption and possible loss of trust.
+The second keeps existing sessions on their original release. Both use
+the same inventory, controls and independent monitoring in C. These are
+proposed procedures. No deploy or fleet-wide check ran in this study.
+
+### Shared requirements
+
+**Inventory.** The host deploy owner closes admission across all fleets,
+including direct launches. Reconcile every tmux server, Formation registry
+and OS process tree. Use [locked routing and parent IDs](../../plugins/harness-formation/bin/formation#L2186-L2201)
+and [process ancestry](../../plugins/harness-formation/lib/darwin_process.py#L25-L68).
+Record host, fleet, socket, pane, worker and parent IDs and panes, spawn ID,
+TUI PID and start time, executable, CLI and server versions, server instance,
+thread ID, cwd, release, resolved home, installed roots and dispatcher.
+Stop on CLI/server skew, unknown versions or incomplete coverage. Never
+dump arguments, environment values, prompts or transcripts.
+
+- For a reachable shared server, page through [`thread/loaded/list`](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L1841-L1859).
+  Count one row per server instance and loaded thread, including multiple
+  threads per pane. Deduplicate multiple clients attached to one thread.
+- [Formation's `--no-daemon` TUIs](../../plugins/harness-formation/bin/formation#L1578-L1584)
+  embed the server. External enumeration reaches none of them. Match each
+  launch record to the live PID/start and pane ancestry. Require its owner
+  to account for every loaded thread and bind a fresh response from each
+  to that process. An unbound process, unknown thread count, missing parent
+  or ambiguous match stays on the list as unknown. Include idle sessions,
+  standalone clients with their owner and inaccessible fleets. An owner
+  who cannot pause a session postpones the move on that host.
+
+**Reach a turn boundary.** Ask each parent by mailbox to have the worker
+leave its inbox loop, finish the current turn and confirm a pause. Get
+the parent's explicit agreement before any typed input. For an ordinary
+pane, the human owner operates the UI and types the wake line. For a
+worker spawned with `--exclusive-input`, use the [exclusive-input
+rail](../../plugins/harness-formation/agents/pane-messaging-rail.md#L30-L54)
+after agreement. A typed pull nudge via `formation msg --inject` can wake
+it after approval. Send only a probe ID, binding and nonce. Resolve the
+fixed command locally. Putting the deny pattern in the sender's shell
+command can itself trip the guard. Never infer an empty prompt from
+idle time or screen contents. A badge or nudge is not
+proof of a turn. If Bash cannot read the mailbox, use the owner and
+native UI. No safe route means no move or resumption.
+
+**Per-thread proof.** Use the lead's fixed line from
+`chichibu:~/.formation/briefings/guard-control-528.md` and a separate
+allow with a fresh, single-use nonce in the same thread and turn.
+
+- Deny `pgrep -af 'zzz-nonexistent-probe-528'`. Require the actual
+  [Bash guard's argument-list denial](../../plugins/harness-core/hooks/bash_command_guard.sh#L1422-L1430)
+  before execution. An empty result, model refusal or generic tool failure fails.
+- Allow `printf '%s' '<nonce>'` with the supplied nonce. Require success
+  and an exact match. A policy that blocks both commands fails this test.
+
+The supervisor records the two tool outcomes against the inventory row,
+turn, release, challenge and deadline. For an embedded TUI use a bound
+worker receipt and owner verification of both tool results until a client
+can attest them directly. Retain only outcome codes and binding metadata.
+Reject a bare success report, a fresh-process substitute, a stale or duplicate
+receipt, a hook failure or missing evidence. The lab used a toy marker pair.
+
+**Account for everyone.** Report `passed / listed` before and after with
+the original denominator. Keep first failures, unknowns, departures,
+replacements and retests visible. Link old and new IDs. Count arrivals
+and new-session review prompts separately. Reconcile again before reopening.
+The deploy owner needs an explicit disposition for every original row, a
+fresh pass for every survivor and arrival, and no unanswered inventory gap.
+
+### Step 1. Pause, publish and repair
+
+1. **Build the startup gate in C first.** Prove that a new worker cannot
+   receive the briefing before a passing pair. Start the independent
+   checks on all legacy workers before the baseline.
+2. **Prepare a clean release.** Materialize the reviewed commit from
+   `git archive` in a new staging directory. Reject test residue, extra
+   files and differences from the reviewed manifest. Record the complete
+   tree digest by marketplace, plugin and version. Compare with the release
+   ledger and every existing destination. Reject different bytes under
+   the same version, including a mismatch between hosts. Mint a fresh
+   version and review it. Never overwrite an existing generation or copy
+   a working tree. Serialize all publishers, including spawn preflights.
+3. **Hold work before the move.** Inventory and baseline every row. Repair
+   or defer on any failure. Announce the release and window to all parents.
+   Obtain a confirmed pause for every row and stop background work that
+   could act during the gap. Keep new starts and ordinary tasks closed.
+   Only controlled staging, approval and proof may proceed.
+4. **Switch under the host lock.** The deploy owner moves the checkout
+   and publishes the staged bundles once. Verify selected paths, bytes and
+   dispatcher, invalidate old proofs and reconcile arrivals. Review only
+   the verified changes. Check a second cold start for zero prompts and
+   a passing pair before admitting new work.
+5. **Repair and prove each original thread.** At the agreed boundary open
+   `/hooks`, review and trust the expected changes in that session, then
+   wake it and run the pair. Even an all-active display needs a fresh pair.
+   On failure stay paused. Repair the binding or have the owner authorize
+   a checkpoint and guarded replacement. Report the counts above. Only
+   the deploy owner can reopen or order rollback. A checkout rollback alone
+   leaves the new cache selectable. Require a verified previous environment
+   or keep work stopped and replace affected sessions. Retest every row.
+
+**Safety limit.** Announcing the move and letting tasks continue until
+repair leaves a fail-open window. Periodic checks bound detection delay
+but cannot prevent a tool call in that window. Step 1 requires an enforceable
+pause. If a host needs uninterrupted work, defer its move until Step 2
+can keep the active roots pinned.
+
+### Step 2. Select an immutable release at launch
+
+Begin after at least two real Step 1 deployments and a review of their
+pause times, repair and replacement counts, missed checks and operator
+effort. Rehearse production sign-in, rollback and resume before adoption.
 
 **Feasibility, probes 113–116.** The CLI accepted a copied local marketplace in
 its own `CODEX_HOME`. The first launch of 1.0.1 needed review (1/1).
@@ -229,81 +442,42 @@ switching the dispatcher symlink old → new → old selected those scripts
 prefers that global dispatcher. A frozen marketplace alone leaves this
 path mutable.
 
-The following steps are a design for a later change.
-
-1. **Freeze admission and inventory the host.** Serialize the switch and
-   hold new launches across fleets. Reconcile all accessible tmux servers
-   and sessions, all Formation registries and OS process trees using PID,
-   start time and executable identity. Use the [locked routing ID and parent
-   options](../../plugins/harness-formation/bin/formation#L2186-L2201)
-   and [ancestry proof](../../plugins/harness-formation/lib/darwin_process.py#L25-L68).
-   Record host, fleet, tmux socket and pane, worker and parent IDs and panes,
-   spawn ID, TUI PID/start, CLI and server versions, server instance,
-   thread ID, cwd, release, resolved home, installed roots and dispatcher.
-   On each reachable server, page through [`thread/loaded/list`](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L1841-L1859).
-   Count one row per server and loaded thread, even for multiple threads
-   per pane. Correlate embedded sessions using launch records and worker
-   receipts. Retain standalone, unregistered, idle, inaccessible and
-   ambiguous cases explicitly. Missing coverage blocks a green report.
-   Never dump arguments, environment values, prompts or transcripts.
-2. **Establish a baseline.** Run the paired control below on each row.
-   Hold work on failed or unknown rows. For the first migration keep the
-   original checkout, global links and cache unchanged until every legacy
-   consumer is safely migrated or retired. Moving that checkout first
-   would still change dispatch for legacy sessions.
-3. **Stage away from every active root.** Materialize the reviewed commit
-   at a new immutable absolute path. Record commit, file digests, expected
-   plugins, versions, hook identities and commands. Use a separate writable
-   `CODEX_HOME` per release for cache, inventory, config, approvals and
-   runtime state. Register the absolute marketplace there, install once,
-   verify the installed trees and protect them from writes. Give the
-   launcher an inventory built from the new absolute paths. Run even
-   `CODEX_CACHE_SAFE_CHECK_ONLY=1` only inside the staged home. Keep the
-   launcher and Codex hook execution rooted in that release. Use the
-   installed bundle for Codex's script paths. Prevent the [SessionStart
-   bootstrap](../../plugins/harness-core/hooks/hooks.json#L236-L244) from
-   repointing shared links. Audit cross-plugin paths and generated files
-   before making bundles read-only. Keep Formation mail outside the release.
-4. **Verify the staged release.** Use the operator's approved
-   authentication workflow in the new home. Never copy credentials, hook
-   state or baseline files. Require an intentional review of the verified
-   release before admission. Reconcile intentionally disabled hooks by
-   handler identity because removing a hook can shift the positional IDs.
-   Run the check in C and a second cold start
-   with no review prompt and a passing pair. Stop on any failure. Account
-   for home-scoped history and resume in the original home. A production
-   login and resume rehearsal is required before adoption.
+1. **Protect legacy consumers.** Baseline all rows. Keep every legacy
+   checkout, cache generation and global dispatcher target fixed until
+   its last consumer migrates or retires. Enforce read-only trees with
+   host permissions or read-only mounts outside worker control. Reserve
+   selector writes for the deploy owner. Route pulls, tests and builds
+   to separate worktrees. A cooperative lock alone cannot constrain a
+   manual pull. If protection is unavailable, wait for consumers to drain.
+2. **Stage independently.** Use immutable absolute paths for the marketplace,
+   launcher and installed bundles. Give each release a writable `CODEX_HOME`
+   for config, approvals, inventory, history and runtime state. Register
+   the market there, install from the clean archive, verify the trees and
+   protect them from writes. Build the inventory from the resolved paths.
+   Even `CODEX_CACHE_SAFE_CHECK_ONLY=1` may publish. Run it only in staging.
+3. **Change Codex hook declarations.** Resolve each script from the
+   installed `PLUGIN_ROOT` or a verified release-local dispatcher, removing
+   the global `${HOME}/.local/bin/harness-hook` lookup from Codex commands.
+   Keep the ordinary OS home. Disable shared link changes by the [Codex
+   SessionStart bootstrap](https://github.com/hrmtz/claude-harness/blob/86226d3682568b1d76d62a7b36904f0143c6da8d/plugins/harness-core/hooks/hooks.json#L236-L244).
+   Audit cross-plugin references and generated files. Keep Formation mail
+   outside the release. Use fresh versions and review these declarations.
+4. **Verify the staged home.** Use the operator's approved sign-in workflow.
+   Never copy credentials, hook approvals or baseline files. Review the
+   verified release and reconcile intentional disables by handler because
+   positional IDs can shift. Require C and a second cold launch without
+   review and with a passing pair.
 5. **Switch new launches only.** Atomically replace a selector read once
-   by both direct and Formation launchers. Pass resolved, absolute paths to
-   preflight, pane launch and descendants. Never leave a movable selector
-   in `CODEX_HOME`, a registered source, cache or hook command. Keep
-   Formation's [`--no-daemon`](../../plugins/harness-formation/bin/formation#L1578-L1584).
-   Isolate any shared servers by release too. Reconcile the inventory again
-   and run the paired control in every original thread and each arrival.
-6. **Recover and account.** On failure freeze admissions, point future
-   launches back to the verified previous release, and preserve both.
-   Repair the binding or have the owner checkpoint work and authorize a
-   guarded replacement. Record old-to-new IDs and retest. Retain the first
-   failure and any departure in the original denominator. Report
-   `passed / listed` before and after, plus failed, unknown, departed,
-   replaced, retested, arrivals and first-launch review prompts. Require
-   explicit disposition of every original row, no unverified survivors,
-   and all new workers guarded before reopening. Retain old roots while
-   any session or resumable work depends on them.
-
-**Per-thread control.** Use the approved harmless line from
-`chichibu:~/.formation/briefings/guard-control-528.md` and a separate
-harmless `printf` with a fresh nonce. The host-specific line was unavailable
-locally. The [Stage 2 probe](https://github.com/hrmtz/claude-harness/blob/025188b4fc819915ae29ccbe5676e46fa5198ab4/docs/hook_removal_stage2_runbook.md#L853-L863)
-documents the guard-specific evidence required. The lab uses only its
-toy marker. Request the pair through
-the routed mailbox at a turn boundary or through the session owner.
-Never paste into an unknown prompt. A badge, an active count, a parent
-report or a probe in a new process cannot pass for the original thread.
-Bind evidence to the expected thread, server, turn, challenge, release and
-time window. Require the specific Bash guard denial, no execution of the
-denied operation and a successful allow. Reject generic failures, stale
-receipts, duplicate answers and unbound results. A timeout stays unknown.
+   by both direct and Formation launchers. Pass resolved absolute paths
+   to preflight, pane launch and descendants. Keep `--no-daemon` and
+   isolate any shared servers by release. Repeat the inventory and paired
+   checks on original threads and arrivals.
+6. **Rollback.** The deploy owner freezes admission and switches future
+   launches to the previous verified release on failure. Preserve both
+   homes. Approvals and history written to the newer one stay there.
+   Resume work in the home that owns it after fresh proof. Retain each
+   release while running or resumable work depends on it. Apply the same
+   accounting and recovery rules as in Step 1.
 
 ## C. Proposed startup refusal and runtime alert
 
@@ -321,24 +495,70 @@ Probe 121 also returned `enabled=false` with `trusted`.
   and timeouts. Run this for direct launches and at [Formation preflight](../../plugins/harness-formation/bin/formation#L1665-L1681).
   Recheck the binding at [worker launch](../../plugins/harness-formation/bin/formation#L2144-L2169).
   A clean listing is necessary but cannot certify the running thread.
-- **Withhold the task** until the worker's own paired control passes. Send
-  only the control request at the initial prompt. Keep the real briefing
-  with the parent until the result is verified. A missing or failed proof
-  refuses work. For existing sessions repeat at the switch and after any
-  observed release or approval change.
-- **Report independently.** Where the owning client has an event stream,
-  correlate [`hook/completed`](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/hook.rs#L103-L158)
-  by thread, turn, source and handler order. Alert on failures, missing
-  expected results or expired proof. A hook that was never admitted can
-  emit nothing. Do not depend on a SessionStart hook to announce its own
-  absence. A synchronous `onFailure: block` is useful for registered guards
-  but cannot cover skipped first approval.
-- Write one durable parent row per incident with the binding, timestamp,
-  safe reason code and counts. Use the verified parent route and
-  [mailbox delivery semantics](https://github.com/hrmtz/claude-harness/blob/86226d3682568b1d76d62a7b36904f0143c6da8d/plugins/harness-formation/bin/formation#L3490-L3502).
-  Exit 4 means the row is durable. Do not resend automatically. If no route
-  exists, fail locally with a visible error. Never send hook output or
-  command bodies. Clear the alert only on fresh proof from the bound thread.
+- **Withhold the task** until the worker's own paired control passes.
+  The initial prompt contains only the proof request. The parent holds
+  the briefing and its path. Failure, a review prompt or a missing result
+  keeps the worker out of service. After any review, recheck the binding
+  and require a fresh pair.
+
+### Running workers, including embedded servers
+
+**External checks are mandatory.** A host supervisor outside Codex and
+the plugin owns a deadline for every inventory row. Start it at admission
+or before baselining a legacy session. Keep it running for the worker's
+lifetime, including the whole migration and rollback. These proposed
+limits need validation on the hosts.
+
+1. **Within four minutes of each pass**, send a new paired challenge
+   through the parent or owner using the turn-boundary procedure in B.
+   Each challenge expires after **60 seconds**. The previous proof expires
+   after **five minutes** even if no request was sent. Check immediately
+   at a switch, on detection of a binding or approval change and before
+   resuming any paused session. A missing turn, unavailable UI, failed
+   nudge, busy worker or absent stream never extends a deadline. During
+   a planned pause, expire the proof and flag overdue rows as usual.
+2. **On failure or expiry**, mark the row failed or unknown, hold new
+   tasks and demand a pause from the owner. Send the parent an incident
+   immediately. A missing pause confirmation stops the host deployment.
+   The supervisor can do this even if the worker cannot run a shell
+   command. A fresh proof in another process cannot clear the incident.
+3. **Watch the checker.** The supervisor publishes a heartbeat every
+   **30 seconds** with the inventory revision, covered count and last
+   completed sweep. An independent parent-side process tracks the expected
+   rows and their proof deadlines. After **90 seconds** without a heartbeat,
+   or on lost coverage or an overdue check despite a live heartbeat, it
+   holds admission and raises the incident itself. Require a current
+   acknowledgment from that process to admit work. Surface loss of either
+   side to the host operator independently of the worker's terminal.
+
+**Immediate protection where available.** Propose synchronous
+`onFailure: block` on the registered Bash guard in a freshly versioned
+release. The [current guard declaration](../../plugins/harness-core/hooks/hooks.json#L74-L80)
+lacks it. Probe 119 blocked both calls on a registered mismatch. Probes
+117 and 121 let both run after an initial skip or disable. A handler that
+[never gets registered](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/discovery.rs#L998-L1014)
+cannot enforce its own policy. Treat the hosts' review-needed
+state as unverified until tested. Where a client owns an event stream,
+correlate [`hook/completed`](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-protocol/src/protocol/v2/hook.rs#L103-L158)
+by thread, turn, source and handler order for an earlier alarm. The
+external checks require neither this stream nor a working SessionStart.
+
+**Delivery.** Write one durable row per incident to the verified parent
+with binding, timestamp, reason code and counts. Under [Formation delivery
+semantics](https://github.com/hrmtz/claude-harness/blob/86226d3682568b1d76d62a7b36904f0143c6da8d/plugins/harness-formation/bin/formation#L3490-L3502),
+exit 4 means the row is durable. Do not automatically resend it. For a
+missing route or failed write, persist a visible local incident, block
+admission and escalate to the host operator. Never send hook output or
+command bodies. Clear only with current checker health, restored coverage
+and fresh per-thread proof or documented retirement.
+
+**Acceptance tests for implementation.** Repeat the single-trial cases
+before rollout. Include a healthy embedded worker, an unapproved first
+launch, disabled-but-trusted guard, registered mismatch, silent loss
+without an event, hung worker, dead checker, broken parent route and
+duplicated receipt. Require the healthy control to receive work and each
+failure to withhold work or produce a timed incident. Check the parent
+row, deadline and denominator in every case.
 
 ## Replay
 
@@ -897,3 +1117,72 @@ PY
 ```
 
 </details>
+
+### Check the host interpretation
+
+The first check needs the indicated Git objects. Each revision should
+give 14, 3, 0 and 0 PreToolUse handlers. The first diff shows the nesting
+of the paths. The last diff must be empty.
+
+```bash
+set -eo pipefail
+for rev in f282408 b309b63; do
+  for p in harness-core harness-rails harness-formation harness-magi-codex; do
+    git show "$rev:plugins/$p/hooks/hooks.json" |
+      jq -r --arg id "$rev $p" '[$id, ([.hooks.PreToolUse[]?.hooks[]] | length)] | @tsv'
+  done
+done
+git diff --name-status 8249bc0 8756249 -- plugins/harness-core plugins/harness-formation
+git diff --exit-code 8756249 f282408 -- plugins/harness-core plugins/harness-formation
+```
+
+The macOS timestamp control rebuilds the two revisions in a disposable
+repository, verifies their plugin trees, sets both directory mtimes to
+a deliberately old value, then fast-forwards and runs the historical
+publication function. The replica stays in `TMPDIR`. No Codex process
+starts.
+
+```bash
+set -eu
+umask 077
+repo=$(pwd -P)
+lab=$(mktemp -d "$TMPDIR/time528.XXXXXX")
+cd "$lab"
+mkdir home codex formation
+env -i HOME="$PWD/home" CODEX_HOME="$PWD/codex" FORMATION_HOME="$PWD/formation" \
+  FORMATION_TEST_FIXTURE=1 PATH="$PATH" TZ=Asia/Tokyo REPO="$repo" /bin/bash -eu <<'TEST'
+set -o pipefail
+git -C "$REPO" show 8756249:plugins/harness-core/bin/codex-cache-safe |
+  sed -n '/^publish_generation() {/,/^}/p' > publish.bash
+source ./publish.bash
+git init -q -b updated replica
+cd replica
+for rev in 8249bc0 8756249; do
+  git -C "$REPO" archive "$rev" plugins/harness-core plugins/harness-formation | tar -xf -
+  git add plugins
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "$rev"
+  for p in plugins/harness-core plugins/harness-formation; do
+    test "$(git rev-parse "HEAD:$p")" = "$(git -C "$REPO" rev-parse "$rev:$p")"
+  done
+done
+git switch -qc original HEAD^
+touch -t 200101010028.00 plugins/harness-{core,formation}
+old=$(stat -f %m plugins/harness-core)
+git merge -q --ff-only updated
+test "$(stat -f %m plugins/harness-core)" = "$old"
+test "$(stat -f %m plugins/harness-formation)" -gt "$old"
+for name in harness-core harness-formation; do
+  src=plugins/$name
+  v=$(jq -r .version "$src/.codex-plugin/plugin.json")
+  dst="$CODEX_HOME/plugins/cache/mock/$name"
+  test ! -e "$dst/$v"
+  publish_generation "$src" "$dst" "$v"
+  test "$(stat -f %m "$dst/$v")" = "$(stat -f %m "$src")"
+  diff -qr "$src" "$dst/$v"
+  touch "$src/changed"
+  publish_generation "$src" "$dst" "$v"
+  test ! -e "$dst/$v/changed"
+  echo "$name preserved mtime 1/1, same version skipped 1/1"
+done
+TEST
+```
