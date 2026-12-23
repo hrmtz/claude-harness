@@ -569,6 +569,92 @@ def test_dynamic_command_words_in_quarantine(monkeypatch, tmp_path):
             assert guard.pre_tool_use(payload("PreToolUse", "safe", tool, command)) is None, command
 
 
+def test_runner_commands_globs_and_nested_heredocs(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOK.parent))
+    runners = [
+        r"find . -exec git push \;", r"find . -execdir git push \;", r"find . -ok git push \;",
+        r"find . -okdir git push \;",
+        r"find . -exec true \; -exec git push \;",
+        r"find . \( -name . -exec git push \; \)",
+        r"find . -exec echo {} + -execdir git push \;",
+        r"find . -exec true \; -ok git push \;", r"find . \( -okdir git push \; \)",
+        "parallel 'git {}' ::: push", "parallel 'git {1}' :::: jobs",
+        "echo status | parallel 'git {}'", "parallel -j 2 'sh -c {}' ::: fixture",
+        "parallel 'env git {}' ::: status",
+        "parallel ::: 'git push'", "parallel -j 2 ::: 'echo ok' 'git push'",
+        "echo 'git push' | parallel", r"printf '%s\n' 'git push' | parallel",
+        "cat jobs | parallel", "parallel", "parallel < jobs", "parallel :::: jobs",
+        "parallel -a jobs", "parallel --arg-file=jobs", "parallel ::: \"$job\"",
+        "parallel ::: 'echo ok' :::: jobs",
+        "parallel -n 1 ::: 'git push'", "parallel -N 1 ::: 'git push'",
+        "parallel --timeout 10 ::: 'git push'", "parallel --delay 1 ::: 'git push'",
+        "parallel -P 2 ::: 'git push'", "parallel --joblog j ::: 'git push'",
+        "parallel -n 1 'git {}' ::: push", "parallel --timeout 10 git ::: push",
+        "parallel -I @ 'git @' ::: push", "parallel --colsep , 'git {1}' ::: push,x",
+        "parallel --jobs=4 -n 1 'env git {}' ::: push",
+        "parallel -kj4 -n 1 'sh -c {}' ::: script",
+        "parallel --delay 1 \"$cmd\" ::: a", "echo 'git push' | parallel -n 1",
+        # Even a read-only target can be the command when the option arity is unknown.
+        "parallel ::: 'echo ok' 'git status'", "echo 'git status' | parallel",
+        "parallel <<< 'git status'", "parallel echo ::: 'git push'",
+        r"find . -exec true \; , -exec git push \;",
+        r"find . \( -print \) , -execdir git push \;",
+        "fd -d 0 -x git push", "fd -d 0 -X git push",
+        "fd --exec git push", "fd --exec-batch git push",
+        "caffeinate -i git push", "arch -arm64 git push", "parallel git push ::: fixture",
+        "watch -n 5 git push", "doas -u fixture git push", "ionice -c 2 -n 4 git push",
+        "taskset -c 0 git push", "chronic git push", "sandbox-exec -f fixture.sb git push",
+        "env arch -arch arm64 git push", "caffeinate -t 30 gh api x", "taskset 3 git push",
+        "watch 'git push'", "parallel -j 2 'git push' ::: fixture",
+    ]
+    patterns = ["/usr/bin/g?t push", "/usr/bin/gi[t] push", "./gi* push", "env ./g?t push"]
+    executable = [
+        "x=$(sh <<'E'\n$cmd\nE\n)", "x=$(cat <<E\n$(git push)\nE\n)",
+        "x=$(cat <<'E'\n$HOME\nE\n)\ngit push",
+        "x=$(cat <<'E'\n$HOME\nE\n)\ny=$(sh <<'F'\n$cmd\nF\n)",
+    ]
+    ordinary = [
+        "find . -name '*.py'", "find . -type f -print", "echo find -exec git push",
+        "find . -exec wc -l {} +", "parallel -j 2 wc -l ::: README", "watch 'git status'",
+        r"find . -exec true \; -exec wc -l {} \;", r"find . \( -name . -exec echo push \; \)",
+        "parallel 'wc -l {}' ::: README", "fd -d 0 -x wc -l", "fd -X echo status",
+        "parallel 'env wc -l {}' ::: README",
+        "parallel ::: 'echo ok' 'wc -l'", "parallel -a jobs wc -l",
+        "echo 'wc -l' | parallel", r"printf '%s\n' 'wc -l' | parallel",
+        "parallel <<< 'wc -l'", "echo parallel ::: 'git push'",
+        "parallel 'echo {}' ::: a b", "parallel -j4 gzip ::: a b",
+        "echo a | parallel echo", "parallel ::: ls 'echo hi'", "echo ls | parallel",
+        "parallel -n 1 echo ::: a", "parallel --jobs=4 -n 1 wc -l ::: README",
+        "parallel -kj4 -n 1 'wc -l {}' ::: README", "parallel --delay 1 ::: 'echo ok'",
+        r"find . \( -name a \) , -print", "find . -name a , -name b -print",
+        r"find . -exec ls {} \;",
+        r"find . -exec true \; , -exec wc -l {} \;",
+        r"find . \( -print \) , -execdir echo ok \;",
+        "echo fd -x git push", "echo -exec git push",
+        "arch -arm64 git status", "caffeinate -i git status", "chronic git status",
+        "doas -u fixture git status", "taskset -c 0 git status", "ionice -c 2 git status",
+        "sandbox-exec -f fixture.sb git status", "watch -n 5 git status",
+        "git status -- *.py", "echo ./g?t", "'./g?t' status", '"./gi[t]" status', r"./gi\* status",
+        "if [ -f README ]; then git status; fi", "[[ -n $value ]] && echo ok",
+        "x=$(cat <<'E'\n$HOME\nE\n)", 'x="$(cat <<-\'E\'\n\t$HOME\n\tE\n)"',
+    ]
+    for tool in ("Bash", "Monitor"):
+        for command in runners + patterns + executable + ordinary:
+            assert guard.pre_tool_use(payload("PreToolUse", "unarmed", tool, command)) is None
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+    for tool in ("Bash", "Monitor"):
+        for name, commands in (
+            ("runners", runners), ("patterns", patterns),
+            ("executable", executable), ("ordinary", ordinary),
+        ):
+            for i, command in enumerate(commands):
+                result = guard.pre_tool_use(payload("PreToolUse", f"{tool}-{name}-{i}", tool, command))
+                decision = result["hookSpecificOutput"]["permissionDecision"] if result else None
+                assert decision == (None if name == "ordinary" else "ask"), command
+            print(f"{tool} {name} {len(commands)}/{len(commands)}")
+
+
 def test_unmatched_substitution_finishes_before_hook_timeout(monkeypatch, tmp_path):
     monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
     # The quoted here-document is data. Syntax-check only, never execute it.
