@@ -40,6 +40,7 @@ UNDECIDED = ("Task output credential scan did not touch earlier transcript(s) {n
              "rows: it cannot tell whether their sessions are still running.")
 REGISTER_WAIT = 5  # seconds a session start waits for a sweep of its transcript
 TAIL_READ = 64 << 10  # the most read from the end to judge the last row
+LONG_ROW = "long"  # partial_tail: an unfinished last row longer than TAIL_READ
 STRAY = ("Task output credential scan removed {count} private copy file(s) left by an interrupted rewrite "
          "of an earlier transcript; that transcript is checked again.")
 UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
@@ -343,9 +344,9 @@ def unswept_bytes(path, info):
 
 
 def partial_tail(path, info):
-    """The start of an unfinished last row, or None when the file ends in a newline,
-    its last row is complete JSON, or the last row is longer than TAIL_READ (then
-    the byte limit decides; this never reads a whole long row)."""
+    """The start of an unfinished last row, None when the file ends in a newline or
+    its last row is complete JSON, or LONG_ROW when the last row is unterminated and
+    longer than TAIL_READ (its start is unknown; this never reads a whole long row)."""
     if not info.st_size:
         return None
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
@@ -359,7 +360,7 @@ def partial_tail(path, info):
         elif size == info.st_size:
             start = 0
         else:
-            return None
+            return LONG_ROW
         if is_json(os.pread(fd, info.st_size - start, start)):
             return None
         return start
@@ -367,17 +368,20 @@ def partial_tail(path, info):
         os.close(fd)
 
 
+def noted(path, info, kind):
+    """True when this file state was already reported for `kind`."""
+    try:
+        return state_file(path, kind).read_text() == f"{info.st_dev}:{info.st_ino}:{info.st_size}"
+    except OSError:
+        return False
+
+
 def note_once(path, info, kind):
     """True once per file state, so a notice is not repeated at every start (#583)."""
-    record = state_file(path, kind)
-    mark = f"{info.st_dev}:{info.st_ino}:{info.st_size}"
+    if noted(path, info, kind):
+        return False
     try:
-        if record.read_text() == mark:
-            return False
-    except OSError:
-        pass
-    try:
-        record.write_text(mark)
+        state_file(path, kind).write_text(f"{info.st_dev}:{info.st_ino}:{info.st_size}")
     except OSError:
         pass  # reported again next time
     return True
@@ -432,7 +436,10 @@ def earlier_transcripts(current):
             except OSError:
                 once(entry, info, "unreadable")  # and leave the slot to readable files
                 continue
-            if tail is not None and info.st_size - pending >= tail:
+            if tail == LONG_ROW:
+                if noted(entry.path, info, ".partial"):
+                    continue  # swept once in this state and reported; wait for a change
+            elif tail is not None and info.st_size - pending >= tail:
                 # Only a row the stopped session never finished is left: say so once
                 # instead of taking a place on every start.
                 once(entry, info, "partial")
@@ -509,8 +516,11 @@ def sweep_earlier(current):
                 if note_once(path, info, "." + kind):
                     report[kind].append(Path(path).name)  # on this start, not the next
             info = os.stat(path, follow_symlinks=False)
-            tail = partial_tail(path, info)
-            if tail is not None and cursor_offset(path, info) >= tail and note_once(path, info, ".partial"):
+            tail, cursor = partial_tail(path, info), cursor_offset(path, info)
+            # A long unfinished row: its start is unknown, so a cursor left short of
+            # the end after the sweep means only that row is left.
+            stuck = cursor < info.st_size if tail == LONG_ROW else tail is not None and cursor >= tail
+            if stuck and note_once(path, info, ".partial"):
                 report["partial"].append(Path(path).name)  # reported on this start, not the next
         except FileNotFoundError:
             continue  # removed meanwhile

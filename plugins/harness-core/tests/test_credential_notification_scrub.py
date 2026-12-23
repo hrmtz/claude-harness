@@ -1415,3 +1415,28 @@ def test_a_locked_private_copy_is_left_to_its_writer(tmp_path, session):
     assert held.exists() and not orphan.exists()
     assert "removed 1 private copy file(s)" in message
 
+
+def test_session_start_a_long_unfinished_row_is_reported_once_and_skipped(session, tmp_path):
+    # Held fix (2) of #706: an unterminated last row longer than TAIL_READ (64 KiB).
+    # One sweep checks the rows before it, then the file state is reported once and
+    # skipped, so it neither repeats nor holds a place over an older file.
+    hook = tmp_path / "hooks" / SCRIPT
+    hook.write_text(hook.read_text().replace("EARLIER_FILES = 8 ", "EARLIER_FILES = 1 ", 1))
+    folder = project(tmp_path)
+    older = transcript(folder, notification(TEXT), 1)
+    long = folder / "00000003-0000-4000-8000-000000000003.jsonl"
+    long.write_text(lines(notification(TEXT)) + '{"type": "user", "message": "' + "y" * (70 << 10))
+    register(long, "dead")
+    os.utime(older, (1_800_000_001, 1_800_000_001))
+    os.utime(long, (1_800_000_002, 1_800_000_002))
+    current = transcript(folder, [], 4)
+    first = start(session, current)["systemMessage"]
+    named = "cannot check the unfinished last row"
+    assert named in first and long.name in first and "left 1 earlier transcript(s)" in first
+    assert VALUE not in long.read_text() and older.read_text().count(VALUE) == 3
+    second = start(session, current).get("systemMessage", "")
+    assert named not in second and VALUE not in older.read_text()  # skipped: the older file ran
+    assert named not in start(session, current).get("systemMessage", "")
+    with long.open("a") as writer:
+        writer.write("more")  # it changed: one more sweep and one more notice
+    assert named in start(session, current).get("systemMessage", "")
