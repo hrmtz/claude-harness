@@ -181,6 +181,18 @@ scanning `~/.claude/projects/` when running inside Codex.
                           "permissionDecisionReason": "reason text" } }
 ```
 
+**`ask` is not supported (#693).** Codex 0.179.0 treats a PreToolUse
+`"permissionDecision": "ask"` as no decision and runs the tool: `codex exec`
+4/4 (approval policy `never` and `on-request`), the interactive TUI 4/4 (it shows
+"Hook failed: PreToolUse hook returned unsupported permissionDecision:ask"); no
+approval prompt appears. Until a Codex release honours `ask`, an `ask` gives no
+protection on Codex. Python guards answer through `hook_compat.permission`,
+which turns `ask` into `deny` on Codex (`HARNESS_CHASSIS=codex`, or the
+`PLUGIN_ROOT` that the Codex plugin host sets) and adds how to proceed: the
+parent agent or the owner runs the call. Claude Code, Kimi and agy keep `ask`.
+A guard that prints its own `ask` JSON must do the same. Probes:
+`experiments/codex-ask-693/`.
+
 Smoke fixture: `plugins/harness-core/tests/test_codex_hook_contract_smoke.py`
 feeds both envelopes above to `bash_command_guard.sh` (PreToolUse deny) and
 `credential_value_scrub.sh` (PostToolUse rollout-JSONL redaction) and asserts

@@ -45,7 +45,26 @@ def normalize(payload: dict) -> dict:
     return result
 
 
+CODEX_ASK = (" Codex cannot ask for approval, so this call is denied (#693). To proceed, "
+             "ask the parent agent or the owner to run it.")
+
+
+def is_codex(payload: object) -> bool:
+    """An explicit chassis, else the PLUGIN_ROOT that only the Codex plugin host sets
+    (the dispatcher passes it through and never invents it). Same rule as
+    versioning_autorun.codex_session; agy sets PLUGIN_ROOT too."""
+    if is_agy(payload):
+        return False
+    chassis = os.environ.get("HARNESS_CHASSIS", "")
+    if chassis:
+        return chassis == "codex"
+    return bool(os.environ.get("PLUGIN_ROOT"))
+
+
 def permission(payload: object, decision: str, reason: str) -> str:
+    if decision == "ask" and is_codex(payload):
+        # Codex 0.179.0 runs the tool on "ask", in exec and in the TUI (#693).
+        decision, reason = "deny", reason + CODEX_ASK
     if is_agy(payload):
         return json.dumps({"decision": decision, "reason": reason}, ensure_ascii=False, separators=(",", ":"))
     return json.dumps({"hookSpecificOutput": {

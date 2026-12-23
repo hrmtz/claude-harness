@@ -53,8 +53,12 @@ def payload(event: str, tool_id: str, tool_name: str = "Agent", command: str = "
     return result
 
 
-def run_hook(data: object, directory: Path, hook: Path = HOOK) -> subprocess.CompletedProcess[str]:
+def run_hook(data: object, directory: Path, hook: Path = HOOK,
+             host: dict | None = None) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
+    for name in ("HARNESS_CHASSIS", "PLUGIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID"):
+        env.pop(name, None)  # the host decides the output form (#693)
+    env.update(host or {})
     env["FABRICATED_USER_TURN_GUARD_STATE_DIR"] = str(directory)
     return subprocess.run(
         ["python3", str(hook)],
@@ -136,6 +140,37 @@ def test_pre_post_ack_semantics(monkeypatch, tmp_path):
     assert guard.arm_session(SESSION, FP1, "fabricated_user_turn")
     guard.post_tool_use(payload("PostToolUse", "denied"))
     assert read_state(tmp_path)["status"] == "active"
+
+
+def test_codex_gets_deny_where_other_hosts_get_ask(monkeypatch, tmp_path):
+    # Codex 0.179.0 runs the tool on "ask" (#693). Every other host keeps "ask".
+    hosts = [
+        ({"HARNESS_CHASSIS": "codex"}, "deny"),
+        ({"PLUGIN_ROOT": "/plugin"}, "deny"),  # native Codex plugin host
+        ({"HARNESS_CHASSIS": "codex", "PLUGIN_ROOT": "/plugin"}, "deny"),
+        ({}, "ask"),  # Claude Code
+        ({"HARNESS_CHASSIS": "claude", "PLUGIN_ROOT": "/plugin"}, "ask"),
+        ({"HARNESS_CHASSIS": "kimi"}, "ask"),
+        ({"ANTIGRAVITY_CONVERSATION_ID": "c", "PLUGIN_ROOT": "/plugin"}, "ask"),  # agy
+    ]
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path))
+    for index, (host, want) in enumerate(hosts):
+        assert run_hook(payload("PreToolUse", f"clean-{index}"), tmp_path, host=host).stdout == ""
+    assert guard.arm_session(SESSION, FP1, "fabricated_user_turn")
+    for index, (host, want) in enumerate(hosts):
+        result = run_hook(payload("PreToolUse", f"quarantined-{index}"), tmp_path, host=host)
+        assert result.returncode == 0 and not result.stderr, host
+        output = json.loads(result.stdout)
+        if "ANTIGRAVITY_CONVERSATION_ID" in host:
+            decision, reason = output["decision"], output["reason"]
+        else:
+            decision = output["hookSpecificOutput"]["permissionDecision"]
+            reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+        assert decision == want, host
+        assert reason.startswith(guard.ASK_REASON)
+        assert ("parent agent or the owner" in reason) == (want == "deny"), host
+    assert read_state(tmp_path)["status"] == "active"  # a deny never acknowledges
+    print(f"hosts {len(hosts)}/{len(hosts)} quarantined, {len(hosts)}/{len(hosts)} clean")
 
 
 def test_parallel_pending_and_stop_post_race(monkeypatch, tmp_path):
