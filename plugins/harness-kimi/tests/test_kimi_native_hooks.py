@@ -173,6 +173,21 @@ class TestInstaller(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(self.MARK_BEGIN in self.config.read_text(), script == INSTALLER)
 
+    def test_never_probes_python_from_relative_path_entries(self):
+        fake = self.repo / "python3"
+        fake.write_text('#!/bin/sh\ntouch "$HOME/relative-python-ran"\nexit 1\n')
+        fake.chmod(0o755)
+        relative = self.repo / "rel"
+        relative.mkdir()
+        (relative / "python3").symlink_to(fake)
+        (relative / "python3.12").symlink_to(fake)
+        self.env["PATH"] = f":.:rel:{self.env['PATH']}"
+        for script in (INSTALLER, UNINSTALLER):
+            result = self._run(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((self.tmp / "relative-python-ran").exists())
+            self.assertEqual(self.MARK_BEGIN in self.config.read_text(), script == INSTALLER)
+
     def test_missing_tomllib_refuses_before_backup_or_write(self):
         for command in ("bash", "cat", "cp", "date", "dirname", "git", "grep",
                         "head", "mkdir", "mktemp", "rm", "sed"):

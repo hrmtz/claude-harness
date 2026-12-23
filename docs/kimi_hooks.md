@@ -32,11 +32,12 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
-Install, uninstall, and the Kimi drift check look for a `python3` or
-versioned Python 3 executable on `PATH` with the standard library's `tomllib`
-(Python 3.11 or later). An older `python3` can come first. If no interpreter
-qualifies or the configuration fails validation, the command reports the
-error before creating a backup or writing the configuration.
+Install, uninstall, and the Kimi drift check search only absolute directories
+on `PATH`. They look for a `python3` or versioned Python 3 executable with
+the standard library's `tomllib` (Python 3.11 or later). An older `python3`
+can come first. If no interpreter qualifies or the configuration fails
+validation, the command reports the error before creating a backup or
+writing the configuration.
 
 The overlay registers both credential scrubbers on `PostToolUse` and
 `PostToolUseFailure`. The [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks)
