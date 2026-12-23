@@ -389,13 +389,27 @@ jobs:
       - name: Test bounded Codex preflight and mailbox delivery with local fixtures
         run: |
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
-          python3 -IB scripts/tests/test_codex_deploy.py
           bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
           bash plugins/harness-core/tests/test_harness_hook_resolution.sh
           python3 scripts/tests/test_cross_cli_canonical_root.py
           python3 scripts/tests/test_render_kimi_hooks.py
           python3 scripts/tests/test_hook_removal_runbook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
+      - name: Test the paused Codex deployment with two private fleets
+        run: |
+          set -o pipefail
+          kit="$PWD"
+          # Only this draft needs #604 staged separately until it lands on dev.
+          if [[ "$GITHUB_HEAD_REF" == feat/528-step1-deploy && ! -f plugins/harness-formation/lib/codex_gate.py ]]; then
+            gate=eaaaed09b4d1387c8aa480bb82327200329ca34f
+            kit="$(mktemp -d)"
+            git archive HEAD scripts/codex_deploy.py scripts/lib scripts/tests/test_codex_deploy.py \
+              plugins/harness-core/lib plugins/harness-formation/lib | tar -xf - -C "$kit"
+            git fetch --no-tags --depth=1 origin "$gate"
+            git archive "$gate" plugins/harness-formation/lib/codex_gate.py \
+              plugins/harness-formation/tests/test_codex_gate.py | tar -xf - -C "$kit"
+          fi
+          python3 -IB "$kit/scripts/tests/test_codex_deploy.py"
       - name: Test durable review request tracking
         run: bash plugins/harness-formation/tests/test_reviews.sh
       - name: Test structural stall watcher

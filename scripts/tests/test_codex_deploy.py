@@ -70,6 +70,8 @@ def driver():
     sys.path.insert(0, str(ROOT / "scripts"))
     import codex_deploy as app
     data = json.loads((Path.home() / "fixture.json").read_text())
+    if data.get("missing_gate"):
+        app.controls.LIB = Path.home() / "absent"
     jobs = data["jobs"]
     parents = {job["pid"]: job["pid"] - 1 for job in jobs}
     parents.update({job["pid"] - 1: 100 for job in jobs})
@@ -211,6 +213,9 @@ class Deploy(unittest.TestCase):
 
     def test_inventory(self):
         self.assertIn("covered=2/2", self.phase("inventory"))
+        self.data["missing_gate"] = True
+        self.assertIn("startup-gate-required", self.phase("baseline", 3))
+        self.data["missing_gate"] = False
         self.assertFalse(self.store.exists())
         self.assertFalse((self.fleets[0] / "requests").exists())
         self.data["jobs"].append(dict(pid=700, binary="codex", error="unreadable-process", files=[]))
@@ -223,7 +228,7 @@ class Deploy(unittest.TestCase):
         self.data["jobs"][1]["mode"] = "embedded"
         write(self.profile / "plugins/harness-local-inventory.json", [])
         self.assertIn("covered=0/2 unknown=2", self.phase("inventory", 3))
-        print("inventory two fleets 2/2, unowned and shared held 2/2, missing generations 2/2, read-only 2/2")
+        print("inventory 2/2, unowned and shared held 2/2, missing gate 1/1, missing generations 2/2, read-only 2/2")
 
     def test_two_homes(self):
         second = self.home / "other-profile"
