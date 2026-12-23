@@ -347,6 +347,44 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertEqual(saved, self.state.read_bytes())
         self.assertEqual(self.ack.read_text(), digest + "\n")
 
+    def test_ack_still_applies_when_another_file_cannot_be_read(self):
+        digest, = self.digests(self.invoke()[0])
+        self.ack.write_text(digest + "\n")
+        (self.root / "busy.jsonl").symlink_to(self.home / "vanished")
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        out, err, calls = self.invoke(*args, status=2)
+        self.assertEqual(out.strip(), "Acknowledged hits suppressed: 1")
+        self.assertEqual(calls, "")
+        self.assertIn("scan incomplete (1 errors: FileNotFoundError=1)", err)
+        self.assertNotIn(str(self.home), err)
+        self.ack.write_text("")
+        out, err, calls = self.invoke(*args)
+        self.assertEqual(self.digests(out), [digest])
+        self.assertIn("Acknowledged hits suppressed: 0", out)
+        self.assertIn("CALL gh", calls)
+        self.assertIn("scan incomplete", err)
+
+    def test_partial_scan_with_acks_keeps_issue_deduplication(self):
+        args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
+        self.assertIn("CALL gh", self.invoke(*args)[2])
+        second = self.root / "two.jsonl"
+        self.write(second, 1)
+        out, _, calls = self.invoke(*args)
+        self.assertEqual(len(self.digests(out)), 2)
+        acked, = (self.digests(row)[0] for row in out.splitlines() if self.shas[1] in row)
+        self.ack.write_text(acked + "\n")
+        # The first file's issue is already filed; it goes unread while another hit is acknowledged.
+        self.file.chmod(0)
+        self.addCleanup(self.file.chmod, 0o600)
+        out, err, calls = self.invoke(*args, status=2)
+        self.assertIn("Acknowledged hits suppressed: 1", out)
+        self.assertIn("PermissionError=1", err)
+        self.assertIn(self.shas[0], self.state.read_text())
+        self.file.chmod(0o600)
+        out, _, calls = self.invoke(*args)
+        self.assertIn(self.shas[0], out)
+        self.assertNotIn("CALL gh", calls)
+
     def test_ack_cannot_hide_new_material_in_a_pem_continuation(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
         block = header + "\n\n" + "QUJD" * 8 + "\n" + "REVG" * 8 + "\n" + header.replace("BEGIN", "END")

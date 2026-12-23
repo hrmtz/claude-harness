@@ -12,6 +12,7 @@ matched value — so the audit log itself cannot leak.
 Exit 0 when clean, 1 while hits remain, 2 on an incomplete scan without hits.
 """
 import argparse
+from collections import Counter
 import fcntl
 import hashlib
 import math
@@ -319,13 +320,18 @@ def run(args):
     observed = list(scan(args.root, args.days, pending, errors))
     hits = observed
     if args.ack_file:
-        accepted = set() if args.all_hits or errors else load_ack(args.ack_file)
+        # Each digest binds one file, line and offset, so it stays valid when other files fail.
+        accepted = set() if args.all_hits else load_ack(args.ack_file)
         hits = [h for h in observed if h.ack not in accepted]
         print(f"Acknowledged hits suppressed: {len(observed) - len(hits)}")
-        if accepted:
+        if accepted and not errors:
             reported.intersection_update(h.sha for h in hits)
     if errors:
-        print(f"WARNING: scan incomplete ({len(errors)} errors), previous findings retained", file=sys.stderr)
+        # Class names only: exception text can carry transcript paths.
+        kinds = Counter(e if isinstance(e, str) else type(e).__name__ for e in errors)
+        summary = ", ".join(f"{kind}={n}" for kind, n in sorted(kinds.items()))
+        print(f"WARNING: scan incomplete ({len(errors)} errors: {summary}), previous findings retained",
+              file=sys.stderr)
         if args.seed:
             return 2
     if args.seed:
