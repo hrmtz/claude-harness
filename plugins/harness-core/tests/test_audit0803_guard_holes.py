@@ -544,6 +544,9 @@ class GrepCoverage(unittest.TestCase):
         for includes in (["*.py"], "*.py", ["* notes"]):
             with self.subTest(includes=includes, ignored=False):
                 self.assertEqual(search(includes), "allow")
+        for includes in (["*", "!" + CRED_NAME], ["*", "!*"], ["*.ENV"], ["./*"]):
+            with self.subTest(includes=includes, ignored=False):
+                self.assertEqual(search(includes), "deny")
         # A positive include can override the ignore rule (#462).
         (self.root / ".ignore").write_text(CRED_NAME + "\n")
         self.assertEqual(search([]), "allow")

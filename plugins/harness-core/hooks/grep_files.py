@@ -59,10 +59,13 @@ def main():
     includes = event.get("toolCall", {}).get("args", {}).get("Includes", [])
     if isinstance(includes, str):
         includes = list(split_globs(includes))
-    if not isinstance(includes, list) or not all(isinstance(g, str) for g in includes):
+    if not isinstance(includes, list):
         sys.exit(1)
     for glob in includes:
-        args.extend(["--glob", glob])
+        # Don't assume agy handles exclusions, leading ./ or case like rg.
+        if not isinstance(glob, str) or glob.startswith(("!", "./")):
+            sys.exit(1)
+        args.extend(["--iglob", glob])
 
     data = bytearray()
     count = 0
