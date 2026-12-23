@@ -267,9 +267,60 @@ class AgyRegistration(Harness):
         self.assert_agy_deny(result)
         self.assertEqual(json.loads(result[1])["reason"], reason)
 
+    def use_interpreter(self, root, body):
+        """Point the copy's fixed interpreter at a stub."""
+        stub = self.tmp / "python3"
+        write_exe(stub, body)
+        entry = root / "hooks/agy_bash_guard_entry.sh"
+        text = entry.read_text()
+        self.assertEqual(text.count("\nPY=/usr/bin/python3\n"), 1)
+        entry.write_text(text.replace("\nPY=/usr/bin/python3\n", f"\nPY={stub}\n"))
+
+    def assert_gone(self, pidfile):
+        pid = int(pidfile.read_text())
+        time.sleep(0.2)  # the kill lands just before the hook's exit
+        with self.assertRaises(ProcessLookupError, msg=f"pid {pid} outlived the hook"):
+            os.kill(pid, 0)
+
     def test_check_unavailable(self):
-        # python3 missing or broken: the wrapper still denies.
+        # The interpreter missing or broken: the wrapper still denies.
         for body in ("exit 127", "exit 0", "echo allow; echo allow; exit 0"):
+            with self.subTest(body=body):
+                self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root: self.use_interpreter(root, body)))
+
+    def test_hanging_check_is_killed(self):
+        # #709 review 2: a check that never exits is killed before agy's 5 s.
+        pidfile = self.tmp / "check.pid"
+        result = self.entry(agy_payload("ls"), lambda root: self.use_interpreter(
+            root, f'echo $$ > "{pidfile}"; exec sleep 20'))
+        self.assert_agy_deny(result)
+        self.assert_gone(pidfile)
+
+    def test_slow_guard_is_killed(self):
+        pidfile = self.tmp / "guard.pid"
+
+        def slow(root):
+            (root / "hooks/lib.sh").write_text(f'echo $$ > "{pidfile}"; exec sleep 20\n')
+            self.repin(root)
+        self.assert_agy_deny(self.entry(agy_payload("ls"), slow))
+        self.assert_gone(pidfile)
+
+    def test_fifo_in_place_of_a_pinned_file(self):
+        # #709 review 2: reading a FIFO must not block the check.
+        def fifo(root):
+            guard = root / "hooks/bash_command_guard.sh"
+            guard.unlink()
+            os.mkfifo(self.tmp / "fifo")
+            guard.symlink_to(self.tmp / "fifo")
+        result = self.entry(agy_payload("ls"), fifo)
+        self.assert_agy_deny(result)
+        self.assertLess(result[3], 2)
+
+    def test_python3_on_path_does_not_decide(self):
+        # #709 review 2: a python3 earlier on PATH is not the check. (The shared
+        # guard runs PATH's python3 itself and refuses when it fails, so even
+        # "ls" is denied here; what matters is that no stub answer is an allow.)
+        for body in ("echo allow", "echo 'deny {not json}'", "exec sleep 20"):
             with self.subTest(body=body):
                 write_exe(self.shim / "python3", body)
                 self.assert_agy_deny(self.entry(agy_payload("ls")))

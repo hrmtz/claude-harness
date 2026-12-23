@@ -12,6 +12,9 @@
 # ANTIGRAVITY_CONVERSATION_ID or HARNESS_CHASSIS, and it needs neither jq nor
 # the harness-hook dispatcher.
 
+# A fixed interpreter: a python3 earlier on PATH does not decide the verdict.
+PY=/usr/bin/python3
+
 deny() {
     printf '{"decision":"deny","reason":"%s"}\n' "$1"
     exit 0
@@ -19,12 +22,26 @@ deny() {
 
 exec 4<&0
 # A pipe, never a file: a failed write must not leave an empty "allow".
-# The check's exit status follows as the last line. The 4 s read stays under
-# agy's 5 s hook kill; the check bounds the guard at 3.5 s itself.
-exec 3< <(python3 -IBS "$(dirname "$0")/agy_bash_guard_entry.py" <&4; printf '\n%s' "$?")
+# The check runs as a job in its own process group; its pid comes first, its
+# exit status last. A watchdog kills that group at 3.6 s, so the reply ends
+# and nothing outlives the hook even if the check hangs; agy kills hooks at 5 s.
+exec 3< <(
+    set -m
+    "$PY" -IBS "$(dirname "$0")/agy_bash_guard_entry.py" <&4 &
+    check=$!
+    echo "$check"
+    { sleep 3.6; kill -KILL -- "-$check"; } >/dev/null 2>&1 &
+    dog=$!
+    wait "$check"
+    status=$?
+    kill -KILL -- "-$dog" 2>/dev/null
+    printf '\n%s' "$status"
+)
 exec 4<&-
 IFS= read -r -d '' -t 4 reply <&3
-[ $? -le 128 ] || deny "Bash guard timed out."
+[ $? -le 128 ] && [ -n "$reply" ] || deny "Bash guard timed out."
+kill -KILL -- "-${reply%%$'\n'*}" 2>/dev/null
+reply=${reply#*$'\n'}
 [ "${reply##*$'\n'}" = 0 ] || deny "Bash guard check failed."
 reply=${reply%$'\n'*}
 reply=${reply%$'\n'}

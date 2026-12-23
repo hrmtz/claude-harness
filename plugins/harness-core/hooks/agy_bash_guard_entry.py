@@ -17,9 +17,12 @@ import hashlib
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
+import time
 
+START = time.monotonic()
 HOOKS = os.path.dirname(os.path.abspath(__file__))
 PINS = os.path.join(HOOKS, "agy_bash_guard.sha256")
 GUARD = "bash_command_guard.sh"
@@ -27,18 +30,28 @@ GUARD = "bash_command_guard.sh"
 # checks that every file these load by name is listed.
 FILES = (GUARD, "lib.sh", "../lib/portable.sh", "guard_heredocs.py", "credential_patterns.sh",
          "credential_file_read_guard.sh", "grep_files.py")
-GUARD_LIMIT = 3.5  # the guard refuses on its own after 3 s; agy kills hooks at 5 s
+# Counted from START: the wrapper kills this check at 3.6 s, and the guard, in
+# its own session, must be gone before that. The guard refuses by itself at 3 s.
+GUARD_LIMIT = 3.3
+
+
+def read(path):
+    """A regular file's bytes. O_NONBLOCK: a FIFO in place of a pinned file
+    fails at once instead of waiting for a writer."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        return f.read()
 
 
 def digest(name):
-    with open(os.path.join(HOOKS, name), "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
+    return hashlib.sha256(read(os.path.join(HOOKS, name))).hexdigest()
 
 
 def pinned():
     try:
-        with open(PINS) as f:
-            pins = dict(line.split("  ", 1)[::-1] for line in f.read().splitlines())
+        pins = dict(line.split("  ", 1)[::-1] for line in read(PINS).decode().splitlines())
         return {name.strip(): value for name, value in pins.items()} == {n: digest(n) for n in FILES}
     except (OSError, ValueError):
         return False
@@ -50,7 +63,7 @@ def verdict():
     proc = subprocess.Popen(["bash", os.path.join(HOOKS, GUARD)], stdout=subprocess.PIPE,
                             start_new_session=True)
     try:
-        out, _ = proc.communicate(timeout=GUARD_LIMIT)
+        out, _ = proc.communicate(timeout=max(0, START + GUARD_LIMIT - time.monotonic()))
     except subprocess.TimeoutExpired:
         os.killpg(proc.pid, signal.SIGKILL)
         proc.wait()
