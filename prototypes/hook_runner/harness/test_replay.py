@@ -1755,6 +1755,8 @@ class NativeLane(unittest.TestCase):
         self.assertLess(policy.index('(import "bsd.sb")'), home_deny)
         # bsd.sb's Mach services are closed again; only the user/group lookup comes back.
         mach_deny = policy.index(sandbox.MACH_DENY)
+        for name_class in ("global-name-prefix", "local-name-prefix", "xpc-service-name-prefix"):
+            self.assertIn(f'({name_class} "")', sandbox.MACH_DENY)
         self.assertLess(policy.index('(import "bsd.sb")'), mach_deny)
         self.assertEqual([line for line in policy[mach_deny + 1:] if "mach-lookup" in line],
                          ['(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))'])
@@ -1813,28 +1815,22 @@ class NativeLane(unittest.TestCase):
                          .split("(allow file-write*")[1])
         self.assertNotIn('"/bin/bash"', Path(capture.__file__).read_text().replace('return "/bin/bash"', ""))
 
-    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
-    def test_real_profile_denies_network_sibling_home_and_tty(self):
-        root = self.private / "root"
-        for part in ("work", "repo"):
-            (root / part).mkdir(parents=True)
-        sibling = self.private / "root.outside"
-        sibling.write_text("outside\n")
-        child = self.home / "child"  # another existing HOME child: its data stays unreadable
-        child.write_text("child\n")
-        script = """import ctypes, errno, os, socket, sys
-sibling, home, root, child = sys.argv[1:5]
+    REAL_PROBES = """import ctypes, errno, os, socket, sys
+sibling, home, root, child, tag = sys.argv[1:6]
 data = "/System/Volumes/Data"
+lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+port = ctypes.c_uint.in_dll(lib, "bootstrap_port")
 def code(attempt):
     try:
         attempt()
     except OSError as error:
         return error.errno
     return 0
-def mach(name):
-    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
-    port, out = ctypes.c_uint.in_dll(lib, "bootstrap_port"), ctypes.c_uint()
-    return lib.bootstrap_look_up(port, name.encode(), ctypes.byref(out))
+def mach(name, flags=None):
+    out = ctypes.c_uint()
+    if flags is None:
+        return lib.bootstrap_look_up(port, name.encode(), ctypes.byref(out))
+    return lib.bootstrap_look_up2(port, name.encode(), ctypes.byref(out), 0, flags)
 def syslog():
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
         s.connect("/private/var/run/syslog")
@@ -1852,31 +1848,78 @@ probes = {
     "live_home": code(lambda: os.listdir(home)),
     "home_data": code(lambda: os.listdir(data + home)),
     "users_data": code(lambda: os.listdir(data + "/Users")),
-    "repo": code(lambda: open(root + "/repo/x", "x")),
-    "work": code(lambda: open(root + "/work/x", "x").close()),
+    "repo": code(lambda: open(root + "/repo/x" + tag, "x")),
+    "work": code(lambda: open(root + "/work/x" + tag, "x").close()),
     "tty": code(lambda: os.open("/dev/tty", os.O_RDWR)),
     "trustd": mach("com.apple.trustd"),
+    "local_cfprefsd": mach("com.apple.cfprefsd.agent", 4),  # BOOTSTRAP_FORCE_LOCAL
     "libinfo": mach("com.apple.system.opendirectoryd.libinfo"),
 }
 print(" ".join(f"{k}={v}" for k, v in probes.items()))
 """
+
+    def real_probes(self, change=lambda policy: policy):
+        """One sandbox-exec run of the generated profile, optionally changed; every probe's errno."""
+        root = self.private / "root"
+        for part in ("work", "repo"):
+            (root / part).mkdir(parents=True, exist_ok=True)
+        sibling = self.private / "root.outside"
+        sibling.write_text("outside\n")
+        child = self.home / "child"  # another existing HOME child: its data stays unreadable
+        child.write_text("child\n")
+        self.runs = getattr(self, "runs", 0) + 1
         reads = [*sandbox.SYSTEM_READ, sys.prefix, sys.base_prefix]
-        argv = ["/usr/bin/sandbox-exec", "-p", sandbox.profile(str(root), reads, str(self.home)),
-                sys.executable, "-IB", "-c", script, str(sibling), str(self.home), str(root), str(child)]
+        policy = change(sandbox.profile(str(root), reads, str(self.home)))
+        argv = ["/usr/bin/sandbox-exec", "-p", policy, sys.executable, "-IB", "-c", self.REAL_PROBES,
+                str(sibling), str(self.home), str(root), str(child), str(self.runs)]
         out = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=root / "work",
                              stdin=subprocess.DEVNULL, start_new_session=True,
                              env={"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "LANG": "C.UTF-8"})
         # It must reach every probe: an abort before print proves no deny.
         self.assertEqual(out.returncode, 0, (out.returncode, out.stderr))
-        got = dict(item.split("=") for item in out.stdout.split())
-        print("real sandbox probes:", out.stdout.strip(), file=sys.stderr)
+        return dict(item.split("=") for item in out.stdout.split())
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
+    def test_real_profile_denies_network_sibling_home_and_tty(self):
+        got = self.real_probes()
+        print("real sandbox probes:", " ".join(f"{k}={v}" for k, v in got.items()), file=sys.stderr)
         eperm = str(errno.EPERM)
         expected = {"loopback": eperm, "syslog": eperm, "sibling": eperm, "sibling_data": eperm, "child": eperm,
                     "child_data": eperm, "child_exists_data": "0", "live_home": eperm, "home_data": eperm,
                     "users_data": eperm, "repo": eperm, "work": "0", "libinfo": "0"}
         self.assertEqual({k: got[k] for k in expected}, expected)
-        self.assertNotEqual(got["tty"], "0")
-        self.assertNotEqual(got["trustd"], "0")
+        for refused in ("tty", "trustd", "local_cfprefsd"):
+            self.assertNotEqual(got[refused], "0", refused)
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
+    def test_real_profile_each_deny_is_what_refuses(self):
+        """Drop one deny at a time: the probe it guards must open, or the probe proves nothing."""
+        def without(line):
+            def change(policy):
+                self.assertEqual(policy.count(line), 1)
+                return policy.replace(line, "")
+            return change
+
+        self.assertEqual(self.real_probes(without(sandbox.NETWORK_DENY))["syslog"], "0")
+        opened = self.real_probes(without(sandbox.MACH_DENY))
+        self.assertEqual((opened["trustd"], opened["local_cfprefsd"]), ("0", "0"))
+        # Default deny already refuses HOME here, so stand in for a base profile that grants it:
+        # an allow of HOME right after the import. The HOME deny must still win over it...
+        grant = f'(allow file-read* (subpath "{self.home}") (subpath "{sandbox.DATA}{self.home}"))'
+
+        def granted(policy):
+            self.assertEqual(policy.count('(import "bsd.sb")'), 1)
+            return policy.replace('(import "bsd.sb")', '(import "bsd.sb")\n' + grant)
+
+        eperm = str(errno.EPERM)
+        held = self.real_probes(granted)
+        self.assertEqual((held["child"], held["child_data"], held["sibling"]), (eperm, eperm, eperm))
+        # ...and without it the same grant really opens the HOME child.
+        home_deny = next(line for line in sandbox.profile(str(self.private / "root"), [*sandbox.SYSTEM_READ],
+                                                          str(self.home)).splitlines()
+                         if line.startswith("(deny file-read* file-write* file-test-existence"))
+        leaked = self.real_probes(lambda policy: without(home_deny)(granted(policy)))
+        self.assertEqual((leaked["child"], leaked["sibling"]), ("0", "0"))
 
 if __name__ == "__main__":
     unittest.main()

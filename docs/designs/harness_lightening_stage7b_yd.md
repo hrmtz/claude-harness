@@ -74,10 +74,17 @@ unfiltered deny, and the `network*` wildcard does not override
 `system.sb`'s syslog allow, so every deny names its operations and
 filters (`network-outbound network-inbound network-bind` with
 `remote/local ip`, `remote unix-socket` and the syslog path; Mach by
-`global-name-prefix ""` and `xpc-service-name-prefix ""`). A control run
-that drops one deny at a time shows the network and Mach denies are what
-close syslog and trustd. The HOME deny is a backstop on this host: without
-it the data-volume read of a HOME child stays EPERM. Right after the import `(deny mach-lookup)` closes the
+`global-name-prefix ""`, `local-name-prefix ""` (system.sb allows the
+local name `com.apple.cfprefsd.agent`) and `xpc-service-name-prefix ""`).
+`test_real_profile_each_deny_is_what_refuses` runs the drop-one-deny
+controls every time: without the network deny syslog opens; without the
+Mach deny trustd and a forced-local cfprefsd lookup open. Default deny
+already refuses HOME on this host, so the HOME control injects a base-like
+allow of HOME right after the import: the HOME deny still refuses the HOME
+child and the sibling probe, and without the HOME deny the same allow
+opens them. On this host a forced-local lookup was already refused before
+`local-name-prefix` was added; the filter is required by the static test,
+not shown necessary by a run. Right after the import `(deny mach-lookup)` closes the
 Mach services `system.sb` grants (trustd, the XPC prefix); only
 `opendirectoryd.libinfo` comes back. The HOME deny also names
 `file-test-existence`, which `system.sb` grants beside `file-read*` on

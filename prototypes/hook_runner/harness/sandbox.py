@@ -266,7 +266,8 @@ def sbpl(path):
 
 
 DATA = "/System/Volumes/Data"
-MACH_DENY = '(deny mach-lookup (global-name-prefix "") (xpc-service-name-prefix ""))'
+# system.sb allows global names, one local name (cfprefsd.agent) and the XPC prefix.
+MACH_DENY = '(deny mach-lookup (global-name-prefix "") (local-name-prefix "") (xpc-service-name-prefix ""))'
 NETWORK_DENY = ('(deny network-outbound network-inbound network-bind (remote ip) (local ip) (remote unix-socket)'
                 ' (literal "/private/var/run/syslog"))')
 
