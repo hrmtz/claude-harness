@@ -20,7 +20,8 @@ if [[ -z "$login_shell" ]]; then
   login_shell=/bin/bash
 fi
 
-fixture="$(mktemp -d /tmp/formation-spawn.XXXXXXXX)"
+# Physical path: macOS /tmp is a symlink, and tmux reports the resolved socket path.
+fixture="$(cd "$(mktemp -d /tmp/formation-spawn.XXXXXXXX)" && pwd -P)"
 a="$fixture/a" b="$fixture/b"
 data="$b/.formation-remote"
 unset TMUX TMUX_PANE FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE \
@@ -55,7 +56,7 @@ wait_file() {
     sleep 0.025
   done
 }
-uuid() { cat /proc/sys/kernel/random/uuid; }
+uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -I -c 'import uuid; print(uuid.uuid4())'; }
 other_mux() { TMUX_TMPDIR="$b" PATH="$b/bin" "$mux" "$@"; }
 latest() { jq -sce --arg id "$1" 'map(select(.id == $id)) | last' "$registry"; }
 no_worker() {
@@ -76,9 +77,17 @@ SH
 cp "$b/.zprofile" "$b/.bash_profile"
 printf '作業内容\n改行も保持\n\n' >"$brief"
 printf '%s\n' "$login_shell" >"$a/login"
-for tool in cat date mkdir mkfifo mktemp mv od perl ps rm rmdir sh sleep touch tr wc setsid; do
+for tool in cat date mkdir mkfifo mktemp mv od perl ps rm rmdir sh sleep touch tr wc; do
   ln -s "$(command -v "$tool")" "$b/bin/$tool"
 done
+if session_tool="$(command -v setsid)"; then
+  ln -s "$session_tool" "$b/bin/setsid"
+else
+  # macOS has no setsid(1). Same contract as `setsid -w`: new session, wait, child's status.
+  printf '#!/bin/bash\n[[ "$1" != -w ]] || shift\nexec %q -I -c %q "$@"\n' "$(command -v python3)" \
+    'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)' >"$b/bin/setsid"
+  chmod +x "$b/bin/setsid"
+fi
 [[ ! -e "$b/bin/tmux" ]]
 codex_fixture() {
   local tool
@@ -223,16 +232,23 @@ sleep 0.08
 } <"$HOME/reply"
 exit "$rc"
 SH
+ingest=("$cli" remote-ingest) ingest_path=/usr/bin:/bin
+# shortcut: macOS /bin/bash is 3.2 and the ingest needs bash 5 (#762); use PATH's bash until #762 is fixed.
+# macOS sshd's PATH also has /usr/sbin:/sbin, where sha256sum lives.
+if [[ "$OSTYPE" == darwin* ]]; then
+  ingest=("$(command -v bash)" "${cli%/*}/formation-remote-ingest") ingest_path=/usr/bin:/bin:/usr/sbin:/sbin
+fi
 relay_loop() {
   local canonical rc reply
-  canonical="$(getent passwd "$UID" | cut -d: -f6)/.formation"
+  # getpwuid reads the same passwd entry getent does; macOS has no getent (#571).
+  canonical="$(python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_dir)')/.formation"
   [[ "$FORMATION_HOME" == "$fixture/a/state" && "$FORMATION_HOME" != "$canonical" && -z "${TMUX:-}" ]]
   while :; do
     exec 8<"$b/in"
     rc=0
-    reply="$(env -i HOME="$a" PATH=/usr/bin:/bin TMUX_TMPDIR="$a" FORMATION_TEST_FIXTURE=1 \
+    reply="$(env -i HOME="$a" PATH="$ingest_path" TMUX_TMPDIR="$a" FORMATION_TEST_FIXTURE=1 \
       FORMATION_TEST_OPERATOR=1 FORMATION_HOME="$FORMATION_HOME" \
-      "$cli" remote-ingest <&8 8<&- 2>>"$a/ingest.err")" || rc=$?
+      "${ingest[@]}" <&8 8<&- 2>>"$a/ingest.err")" || rc=$?
     exec 8<&-
     printf '%s\n%s\n' "$rc" "$reply" >"$b/reply"
   done
