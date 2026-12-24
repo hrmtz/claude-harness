@@ -60,7 +60,10 @@ five seconds later starts one background recheck. The private request
 records the session, transcript path and file identity, call ID and optional
 saved filename. It contains no tool output or matched values. The recheck
 scans only the matching result and its referenced file for credentials,
-then records the outcome in `incidents.log`.
+then records the outcome in `incidents.log`. For an inline result, the
+value scrubber can also confirm a previous redaction when the same call's
+output contains a redaction marker and the rescan finds no matches. A clean
+row alone or a marker in another call cannot confirm it.
 The timeout entry is provisional. The recheck entry gives the final outcome.
 Requests older than 24 hours fail once without opening the transcript.
 
@@ -81,6 +84,8 @@ rules require at least 16 characters and cover quoted values, spaces around
 Lock, shard and similar key constants holding an integer or a word identifier,
 unquoted settings attributes, file options holding a path, and dates in name
 fields are left alone. A literal in the same position is still redacted.
+The value scrubber also preserves two [Kimi wire fields](../../docs/kimi_hooks.md)
+when their values match the protocol exactly.
 
 Allowlist filters out placeholders (`<REDACTED>`, `placeholder`, `example`, `changeme`, `<your-key>`, `YOUR_*`).
 

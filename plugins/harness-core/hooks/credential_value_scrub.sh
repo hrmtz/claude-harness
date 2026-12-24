@@ -73,19 +73,27 @@ JSONL=$2
 source "$HERE/lib.sh" && source "$HERE/credential_patterns.sh" || exit 1
 [[ ${3:-} != --rules ]] || normalize_hook_surrogates
 command -v grep >/dev/null && command -v sed >/dev/null || exit 1
-OUTPUT=$(parse_tool_output) || exit 1
-[ -n "$OUTPUT" ] || exit 0
+scan_output() {
+    # Only the scanner sees the protected copy. Keep the original for call binding.
+    local HOOK_INPUT="$HOOK_INPUT"
+    if [[ "$HOOK_INPUT" == *reasoningKey* || "$HOOK_INPUT" == *file-history/* ]]; then
+        HOOK_INPUT=$(printf '%s' "$HOOK_INPUT" | python3 -I "$SCRUBBER" --kimi-input) || exit 1
+    fi
+    OUTPUT=$(parse_tool_output) || exit 1
+    [ -n "$OUTPUT" ] || exit 0
 
-# grep scans one line at a time. Structured results already include their
-# JSON encoding, but plain-string adapters need it for multiline YAML and PEM.
-if [[ "$OUTPUT" == *$'\n'* ]]; then
-    serialized=$(printf '%s' "$HOOK_INPUT" | jq -c '
-        (.tool_response, .tool_output, .toolResponse, .toolOutput,
-         (select(.hook_event_name == "PostToolUseFailure" or
-                 (has("toolCall") and .hookEventName == "PostToolUse")) | .error))
-        | strings | select(contains("\n"))' 2>/dev/null)
-    [ -z "$serialized" ] || OUTPUT+=$'\n'"$serialized"
-fi
+    # grep scans one line at a time. Structured results already include their
+    # JSON encoding, but plain-string adapters need it for multiline YAML and PEM.
+    if [[ "$OUTPUT" == *$'\n'* ]]; then
+        serialized=$(printf '%s' "$HOOK_INPUT" | jq -c '
+            (.tool_response, .tool_output, .toolResponse, .toolOutput,
+             (select(.hook_event_name == "PostToolUseFailure" or
+                     (has("toolCall") and .hookEventName == "PostToolUse")) | .error))
+            | strings | select(contains("\n"))' 2>/dev/null)
+        [ -z "$serialized" ] || OUTPUT+=$'\n'"$serialized"
+    fi
+}
+scan_output
 
 LEAK_DETECTED=0
 LEAK_SUMMARY=""
