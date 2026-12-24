@@ -5,6 +5,8 @@ on:
     paths: &hook_runner_paths
       - "prototypes/hook_runner/**"
       - "plugins/harness-core/hooks/**"
+      - "plugins/harness-core/bin/harness-hook"
+      - "plugins/harness-core/tests/test_go_guard_switch.sh"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
       - ".github/workflows/hook-runner.yml"
   push:
@@ -42,3 +44,9 @@ jobs:
             ../../plugins/harness-core/tests/fp_corpus/corpus.jsonl > "$HC_ERE_LINES"
           # TestCatalogDrift reads shell sources outside the Go module.
           go test -count=1 -v ./...
+      - name: Go guard switch with the real binary (#786)
+        run: |
+          # The dispatcher's Go answer must equal the shell guard's, per CLI shape.
+          bin="$RUNNER_TEMP/harness-check"
+          (cd prototypes/hook_runner && CGO_ENABLED=0 go build -trimpath -o "$bin" ./cmd/harness-check)
+          HC_REAL_BIN="$bin" bash plugins/harness-core/tests/test_go_guard_switch.sh

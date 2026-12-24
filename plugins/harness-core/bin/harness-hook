@@ -143,7 +143,134 @@ hh_decide() {
   fi
   exit 0
 }
+# Go guard switch (#786). For the Bash guard only: when the owner created the
+# switch file and the pinned harness-check binary for this OS and architecture
+# is installed, the Go mirror answers first. Every doubt (missing or changed
+# binary, crash, signal, deadline, unknown exit status or output) discards the
+# Go answer, logs one line with a reason code and runs the shell guard on the
+# same input exactly as without the switch. One deadline covers buffering, the
+# hash check, Go and the answer; the shell guard keeps its own 3 s watchdog.
+# Deleting the switch file turns it off for the next call. agy never gets Go.
+HH_GO_SWITCH="$HOME/.config/harness/enable/go_guard"
+HH_GO_BIN="$HOME/.local/libexec/claude-harness/harness-check"
+HH_GO_LIMIT=0.5
+hh_go_log() {  # the hooks.log line of lib.sh hook_log; reason code only, no input
+  { mkdir -p "$HOME/.claude/state/hook_logs" &&
+    printf '[%s] [harness-hook] go_guard fallback %s\n' "$(date +%F_%T)" "$1" \
+      >>"$HOME/.claude/state/hook_logs/hooks.log"; } 2>/dev/null || :
+}
+hh_go_expire() {
+  hh_go_expired=1
+  if [[ -n "${hh_go_pid:-}" ]]; then kill -KILL "$hh_go_pid" 2>/dev/null || :; fi
+}
+hh_go_stop() {  # end the deadline; no signal can reach this process afterwards
+  if [[ -n "${hh_go_timer:-}" ]]; then
+    kill -TERM "$hh_go_timer" 2>/dev/null || :
+    wait "$hh_go_timer" 2>/dev/null || :
+    hh_go_timer=
+  fi
+  [[ -z "${hh_go_dir:-}" ]] || rm -rf "$hh_go_dir" || :
+  hh_go_dir=
+  trap - USR1 EXIT
+}
+hh_sha256() {  # the cheapest correct tool present (#786: timings in the PR)
+  local out
+  if [[ -x /usr/bin/sha256sum ]]; then out=$(/usr/bin/sha256sum "$1") || return 1
+  elif [[ -x /sbin/sha256sum ]]; then out=$(/sbin/sha256sum "$1") || return 1
+  elif [[ -x /usr/bin/shasum ]]; then out=$(/usr/bin/shasum -a 256 "$1") || return 1
+  else return 1
+  fi
+  printf '%s\n' "${out%% *}"
+}
+# Runs Go on fd 7 (its own open of the input) with stdout and stderr in a
+# private directory that hh_go_stop removes. (No fd above 9: bash keeps its
+# own saved descriptors there.)
+# Returns 0 with hh_go_rc/hh_go_out/hh_go_err set to a complete, known answer,
+# else 1 with hh_go_why set. Called from an if, so set -e is off in here:
+# every step checks its own status.
+hh_go_try() {
+  local os arch key pin line sum
+  [[ -n "${hh_go_why:-}" ]] && return 1
+  [[ -n "${hh_go_expired:-}" ]] && { hh_go_why=deadline; return 1; }
+  [[ -f "$HH_GO_BIN" && -x "$HH_GO_BIN" ]] || { hh_go_why=no-binary; return 1; }
+  case "$OSTYPE" in darwin*) os=darwin ;; linux*) os=linux ;; *) os= ;; esac
+  case "$HOSTTYPE" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) arch= ;; esac
+  key="$os-$arch" pin=
+  [[ -f "$core_root/bin/harness-check.sha256" && -r "$core_root/bin/harness-check.sha256" ]] ||
+    { hh_go_why=no-pin; return 1; }
+  while IFS= read -r line; do
+    [[ "$line" == *"  $key" ]] && pin="${line%%  *}"
+  done <"$core_root/bin/harness-check.sha256" || :
+  [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { hh_go_why=no-pin; return 1; }
+  sum=$(hh_sha256 "$HH_GO_BIN") || { hh_go_why=hash-tool; return 1; }
+  [[ "$sum" == "$pin" ]] || { hh_go_why=hash; return 1; }
+  [[ -n "${hh_go_expired:-}" ]] && { hh_go_why=deadline; return 1; }
+  hh_go_dir=$(mktemp -d "${hh_tmp%/}/harness-hook.XXXXXXXX" 2>/dev/null) || hh_go_dir=
+  [[ -n "$hh_go_dir" && -d "$hh_go_dir" && ! -L "$hh_go_dir" && -O "$hh_go_dir" ]] ||
+    { hh_go_why=open; return 1; }
+  "$HH_GO_BIN" bash-guard <&7 >"$hh_go_dir/out" 2>"$hh_go_dir/err" 3>&- 4<&- 5<&- 6<&- 7<&- &
+  hh_go_pid=$!
+  hh_go_rc=0
+  wait "$hh_go_pid" 2>/dev/null || hh_go_rc=$?
+  if [[ -n "${hh_go_expired:-}" ]]; then  # killed by the deadline (USR1 trap)
+    kill -KILL "$hh_go_pid" 2>/dev/null || :
+    wait "$hh_go_pid" 2>/dev/null || :
+    hh_go_why=timeout
+    return 1
+  fi
+  hh_go_out= hh_go_err=
+  # read -d '' stops early only at a NUL byte, which no answer contains.
+  [[ -f "$hh_go_dir/out" && -f "$hh_go_dir/err" ]] || { hh_go_why=output; return 1; }
+  IFS= read -r -d '' hh_go_out <"$hh_go_dir/out" && { hh_go_why=output; return 1; }
+  IFS= read -r -d '' hh_go_err <"$hh_go_dir/err" && { hh_go_why=output; return 1; }
+  # A file with bytes that read as empty (a failed read) is not an allow.
+  if [[ -s "$hh_go_dir/out" && -z "$hh_go_out" ]] || [[ ! -s "$hh_go_dir/out" && -n "$hh_go_out" ]] ||
+     [[ -s "$hh_go_dir/err" && -z "$hh_go_err" ]] || [[ ! -s "$hh_go_dir/err" && -n "$hh_go_err" ]]; then
+    hh_go_why=output
+    return 1
+  fi
+  case "$hh_go_rc" in
+    0)
+      [[ -z "$hh_go_err" ]] || { hh_go_why=output; return 1; }
+      [[ -z "$hh_go_out" ]] && return 0  # allow
+      # One deny in lib.sh emit_deny's exact layout (guard/input.go denyJSON):
+      # PreToolUse (Claude, Codex, Kimi), Grok top level, or agy's compact form.
+      # The reason is one JSON string, so it holds no raw line break.
+      local body
+      for line in \
+          $'{\n  "hookSpecificOutput": {\n    "hookEventName": "PreToolUse",\n    "permissionDecision": "deny",\n    "permissionDecisionReason": "|"\n  }\n}\n' \
+          $'{\n  "decision": "deny",\n  "reason": "|"\n}\n' \
+          $'{"decision":"deny","reason":"|"}\n'; do
+        [[ "$hh_go_out" == "${line%%|*}"*"${line#*|}" ]] || continue
+        body="${hh_go_out#"${line%%|*}"}"
+        body="${body%"${line#*|}"}"
+        [[ "$body" != *$'\n'* ]] && return 0
+      done
+      hh_go_why=output
+      return 1 ;;
+    2)
+      [[ -z "$hh_go_out" && -n "$hh_go_err" && "$hh_go_err" == *$'\n' ]] && return 0
+      hh_go_why=output
+      return 1 ;;
+    *)
+      if [[ "$hh_go_rc" -gt 128 ]]; then hh_go_why=signal; else hh_go_why=exit; fi
+      return 1 ;;
+  esac
+}
+hh_go=
+if [[ "$plugin/$relative_script" == harness-core/hooks/bash_command_guard.sh &&
+      -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && -f "$HH_GO_SWITCH" && -r "$HH_GO_SWITCH" ]]; then
+  hh_go=on
+fi
 if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_script"; then
+  if [[ -n "$hh_go" ]]; then  # the one deadline starts before buffering
+    trap hh_go_expire USR1
+    trap hh_go_stop EXIT
+    ( trap 'kill -KILL "$hh_s" 2>/dev/null; exit 0' TERM
+      /bin/sleep "$HH_GO_LIMIT" & hh_s=$!
+      wait "$hh_s" && kill -USR1 "$$" ) </dev/null >/dev/null 2>&1 &
+    hh_go_timer=$!
+  fi
   hh_tmp="${TMPDIR:-/tmp}"
   hh_dir=$(mktemp -d "${hh_tmp%/}/harness-hook.XXXXXXXX" 2>/dev/null) || hh_dir=
   [[ -n "$hh_dir" && -d "$hh_dir" && ! -L "$hh_dir" && -O "$hh_dir" ]] ||
@@ -151,6 +278,10 @@ if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_s
   if ! { exec 3>"$hh_dir/input" 4<"$hh_dir/input" 5<"$hh_dir/input" 6<"$hh_dir/input"; } 2>/dev/null; then
     rm -rf "$hh_dir"
     hh_decide "open its buffer"
+  fi
+  # Go reads its own open of the input, so the shell guard's fd 6 keeps its offset.
+  if [[ -n "$hh_go" ]] && ! { exec 7<"$hh_dir/input"; } 2>/dev/null; then
+    hh_go_why=open
   fi
   rm -rf "$hh_dir"  # no name refers to the input from here on
   cat >&3 || hh_decide "read the hook input"
@@ -172,6 +303,21 @@ if [[ -r "$core_root/bin/harness-hook-gated" ]] && hh_gated "$plugin/$relative_s
       3) ;;  # under its limit, or not a tool permission decision: the guard decides
       *) hh_decide "measure a large input" 6 ;;
     esac
+  fi
+  if [[ -n "$hh_go" ]]; then
+    if hh_go_try; then
+      hh_go_stop
+      if [[ -z "${hh_go_expired:-}" ]]; then
+        # A deny that cannot be written must not read as allow.
+        [[ -z "$hh_go_out" ]] || printf '%s' "$hh_go_out" || exit 2
+        [[ -z "$hh_go_err" ]] || printf '%s' "$hh_go_err" >&2 || :
+        exit "$hh_go_rc"
+      fi
+      hh_go_why=deadline
+    fi
+    hh_go_stop
+    hh_go_log "${hh_go_why:-unknown}"
+    exec 7<&-
   fi
   exec 4<&- 0<&6 6<&-  # the guard reads the buffered input from the start
 fi
