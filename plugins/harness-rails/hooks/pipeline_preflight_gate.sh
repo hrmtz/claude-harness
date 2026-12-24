@@ -80,9 +80,10 @@ fi
 # Match either:
 #  - for X in 0 1 2 3 ... do ... &
 #  - for X in $(seq ...) do ... &
-# Only a lone & starts a job: &&, |&, &> and an FD copy (>&2, <&0, >&-) are not jobs (#800).
-# A quoted target is stripped first, so `>"$log" &` leaves `> &`: that & is still a job.
-loop_has_job() { sed -E 's/&&|\|&|&>|[<>]&[0-9-]//g' | grep -qE 'do.*&'; }
+# Only a lone & starts a job: &&, |&, &> and a redirect with a target (>&2, <&0, >&/dev/null)
+# are not jobs (#800). A quoted target is stripped first, so `>"$log" &` leaves `> &`:
+# a >& or <& followed by a space or a shell operator is still a job.
+loop_has_job() { sed -E 's/&&|\|&|&>|[<>]&[^[:space:]&;|)]//g' | grep -qE 'do.*&'; }
 if { echo "$CMD_UNQUOTED" | grep -qE 'for[[:space:]]+[a-zA-Z_]+[[:space:]]+in[[:space:]]+(0[[:space:]]+1[[:space:]]+2[[:space:]]+3|.*\$\(seq)' && \
      echo "$CMD_UNQUOTED" | loop_has_job; } || \
    { [ "$HAS_SHELL_SINK" -eq 1 ] && \

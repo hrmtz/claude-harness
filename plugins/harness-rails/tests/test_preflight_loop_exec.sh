@@ -43,6 +43,7 @@ check ALLOW 'for i in $(seq 1 30); do x &>/dev/null; sleep 10; done'
 check ALLOW 'for i in $(seq 1 30); do x >&2; sleep 10; done'
 check ALLOW 'for i in $(seq 1 30); do x <&0; sleep 10; done'
 check ALLOW 'for i in $(seq 1 30); do x |& tail -1; sleep 10; done'
+check ALLOW 'for i in $(seq 1 30); do grep -q ready status.log >&/dev/null && break; sleep 10; done'
 
 echo "== #800: a real job next to those shapes still BLOCKs =="
 check BLOCK 'for i in $(seq 1 30); do test -f a && x & done'
