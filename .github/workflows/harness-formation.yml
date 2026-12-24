@@ -502,6 +502,8 @@ jobs:
         run: python3 -IB plugins/harness-formation/tests/test_tmux_context.py
       - name: Backfill existing registrations on private tmux servers
         run: python3 -IB plugins/harness-formation/tests/test_registry_backfill.py
+      - name: Repair stale remote parent panes on a private tmux server
+        run: bash plugins/harness-formation/tests/test_registry_repair_parent_pane.sh
       - name: Test interrupted local spawns and offline CLI placements (private tmux)
         run: |
           python3 plugins/harness-formation/tests/test_probe_spawn_claude_real.py
