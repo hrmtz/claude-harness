@@ -28,23 +28,21 @@ Claude, Codex, Kimi and Grok read `hooks/hooks.json` and never the root file.
 
 agy reads any nonzero exit, timeout or invalid JSON from a hook as allow. The
 entry always exits 0. It allows only when the guard exits 0 with no output
-and the guard's files match `hooks/agy_bash_guard.sha256`; an empty or broken
-file could also exit 0 silently. It forwards a guard deny only after decoding
-it as one deny object and encoding it again. Everything else, including a
-timeout, a crash, invalid input, a missing jq, `lib.sh` or `python3`, is a
-fixed deny. It needs `python3` but not jq or the dispatcher.
+and, in the same run, turns down a known-bad input (an empty agy command)
+with its own deny; an empty or broken file could also exit 0 silently. It
+forwards a guard deny only after decoding it as one deny object and encoding
+it again. Everything else, including a timeout, a crash, invalid input, a
+missing jq or `lib.sh`, is a fixed deny. A watchdog kills the check's process
+group at 3.6 s, under agy's 5 s hook timeout. It runs `/usr/bin/python3` (where
+that is missing, agy denies every shell command) but not jq or the dispatcher.
 
-Keep two files in step with the checkout. `test_agy_hooks.py` fails until
-you do:
+Keep the root `hooks.json` in step with the checkout. `test_agy_hooks.py`
+fails until you do:
 
 - After changing `hooks/hooks.json`, update the root `hooks.json` to match.
   To regenerate it, run `agy plugin install` on a copy without
   `.antigravity-plugin` into a scratch HOME. Take the installed `hooks.json`
   and point the Bash guard at the entry.
-- After changing a file the guard loads (listed in
-  `hooks/agy_bash_guard_entry.py`), run
-  `python3 plugins/harness-core/hooks/agy_bash_guard_entry.py --write-pins`.
-  If the pins are stale, agy denies every shell command.
 
 A copy installed before #495 still holds the converted registration and
 keeps running it until you reinstall. Run

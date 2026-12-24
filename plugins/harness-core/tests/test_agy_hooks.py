@@ -1,6 +1,5 @@
 """Synthetic Antigravity CLI 1.6 hook / transcript contracts. No model calls."""
 import json
-import re
 import os
 from pathlib import Path
 import subprocess
@@ -140,23 +139,6 @@ class AntigravityHooks(unittest.TestCase):
         # Only agy reaches the entry: no other CLI's registration names it.
         for other in (HOOKS / "hooks.json", CORE.parent / "cross_cli_hooks.json"):
             self.assertNotIn("agy_bash_guard_entry", other.read_text())
-
-    def test_agy_guard_pins(self):
-        # The agy entry allows only when these files match their pins (#495).
-        sys.path.insert(0, str(HOOKS))
-        try:
-            import agy_bash_guard_entry as entry
-        finally:
-            sys.path.pop(0)
-        self.assertTrue(entry.pinned(), "run: python3 plugins/harness-core/hooks/agy_bash_guard_entry.py --write-pins")
-        # Every file a pinned file loads by name is pinned too.
-        loads = re.compile(r'(?:\$GUARD_HOOKS|\$\(dirname "\$0"\)|\$_h_hooks_dir)/([\w./-]+\.(?:sh|py))'
-                           r'|^\s*from (\w+) import', re.M)
-        for name in entry.FILES:
-            for path, module in loads.findall((HOOKS / name).read_text()):
-                target = path or f"{module}.py"
-                if (HOOKS / target).is_file():
-                    self.assertIn(os.path.normpath(target), [os.path.normpath(f) for f in entry.FILES], name)
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"

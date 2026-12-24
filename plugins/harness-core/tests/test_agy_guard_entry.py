@@ -226,33 +226,29 @@ class AgyRegistration(Harness):
                 self.each(self.assert_agy_deny, agy_payload("ls"),
                           prepare=lambda root: (root / "hooks/lib.sh").write_text(body + "\n"))
 
-    # The entry is agy-only and pinned (#495 review 1): these go straight to it.
+    # The entry is agy-only (#495 review 1): these go straight to it.
     def entry(self, payload, prepare=None):
         return self.agy(payload, prepare=prepare)
 
-    @staticmethod
-    def repin(root):
-        subprocess.run(["python3", str(root / "hooks/agy_bash_guard_entry.py"), "--write-pins"], check=True)
-
     def test_silent_exit_from_a_changed_guard_is_not_an_allow(self):
-        # Exit 0 with no output is an allow only from the pinned guard.
+        # #709 review 1: exit 0 with no output is an allow only from a guard
+        # that also turns down the check's known-bad input.
         for name, body in (("empty guard", ("bash_command_guard.sh", "")),
                            ("lib.sh exits 0", ("lib.sh", "exit 0\n")),
                            ("portable.sh exits 0", ("../lib/portable.sh", "exit 0\n"))):
             with self.subTest(name):
                 self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root, b=body: (
                     root / "hooks" / b[0]).write_text(b[1])))
-        with self.subTest("pins file missing"):
+        with self.subTest("a guard that allows everything"):
             self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root: (
-                root / "hooks/agy_bash_guard.sha256").unlink()))
-        with self.subTest("pinned guard allows"):
+                root / "hooks/bash_command_guard.sh").write_text("exit 0\n")))
+        with self.subTest("the shipped guard allows"):
             self.assert_allow(self.entry(agy_payload("ls")))
 
     def test_deny_json_is_checked_and_rebuilt(self):
-        # A pinned guard that prints a broken deny still yields a valid one.
+        # A guard that prints a broken deny still yields a valid one.
         def broken(root):
             (root / "hooks/lib.sh").write_text('printf \'{"decision":"deny","reason":"a\\001b"}\\n\'; exit 0\n')
-            self.repin(root)
         result = self.entry(agy_payload("ls"), broken)
         self.assert_agy_deny(result)
         self.assertNotIn("\x01", result[1])
@@ -262,7 +258,6 @@ class AgyRegistration(Harness):
 
         def valid(root):
             (root / "hooks/lib.sh").write_text(f"printf '%s\\n' {shlex.quote(line)}; exit 0\n")
-            self.repin(root)
         result = self.entry(agy_payload("ls"), valid)
         self.assert_agy_deny(result)
         self.assertEqual(json.loads(result[1])["reason"], reason)
@@ -277,10 +272,12 @@ class AgyRegistration(Harness):
         entry.write_text(text.replace("\nPY=/usr/bin/python3\n", f"\nPY={stub}\n"))
 
     def assert_gone(self, pidfile):
-        pid = int(pidfile.read_text())
+        pids = [int(p) for p in pidfile.read_text().split()]
+        self.assertTrue(pids)
         time.sleep(0.2)  # the kill lands just before the hook's exit
-        with self.assertRaises(ProcessLookupError, msg=f"pid {pid} outlived the hook"):
-            os.kill(pid, 0)
+        for pid in pids:
+            with self.assertRaises(ProcessLookupError, msg=f"pid {pid} outlived the hook"):
+                os.kill(pid, 0)
 
     def test_check_unavailable(self):
         # The interpreter missing or broken: the wrapper still denies.
@@ -300,21 +297,18 @@ class AgyRegistration(Harness):
         pidfile = self.tmp / "guard.pid"
 
         def slow(root):
-            (root / "hooks/lib.sh").write_text(f'echo $$ > "{pidfile}"; exec sleep 20\n')
-            self.repin(root)
+            (root / "hooks/lib.sh").write_text(f'echo $$ >> "{pidfile}"; exec sleep 20\n')
         self.assert_agy_deny(self.entry(agy_payload("ls"), slow))
         self.assert_gone(pidfile)
 
-    def test_fifo_in_place_of_a_pinned_file(self):
-        # #709 review 2: reading a FIFO must not block the check.
+    def test_fifo_in_place_of_the_guard(self):
+        # #709 review 2: a guard that blocks on a FIFO is killed in time.
         def fifo(root):
             guard = root / "hooks/bash_command_guard.sh"
             guard.unlink()
             os.mkfifo(self.tmp / "fifo")
             guard.symlink_to(self.tmp / "fifo")
-        result = self.entry(agy_payload("ls"), fifo)
-        self.assert_agy_deny(result)
-        self.assertLess(result[3], 2)
+        self.assert_agy_deny(self.entry(agy_payload("ls"), fifo))
 
     def test_python3_on_path_does_not_decide(self):
         # #709 review 2: a python3 earlier on PATH is not the check. (The shared
