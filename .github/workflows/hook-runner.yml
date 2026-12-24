@@ -44,7 +44,7 @@ jobs:
             ../../plugins/harness-core/tests/fp_corpus/corpus.jsonl > "$HC_ERE_LINES"
           # TestCatalogDrift reads shell sources outside the Go module.
           go test -count=1 -v ./...
-      - name: Go guard switch with the real binary (#786)
+      - name: Go guard switch with the real binary (#788)
         run: |
           # The dispatcher's Go answer must equal the shell guard's, per CLI shape.
           bin="$RUNNER_TEMP/harness-check"

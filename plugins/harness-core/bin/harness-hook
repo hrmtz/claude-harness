@@ -143,7 +143,7 @@ hh_decide() {
   fi
   exit 0
 }
-# Go guard switch (#786). For the Bash guard only: when the owner created the
+# Go guard switch (#788). For the Bash guard only: when the owner created the
 # switch file and the pinned harness-check binary for this OS and architecture
 # is installed, the Go mirror answers first. Every doubt (missing or changed
 # binary, crash, signal, deadline, unknown exit status or output) discards the
@@ -173,7 +173,7 @@ hh_go_stop() {  # end the deadline; no signal can reach this process afterwards
   hh_go_dir=
   trap - USR1 EXIT
 }
-hh_sha256() {  # the cheapest correct tool present (#786: timings in the PR)
+hh_sha256() {  # the cheapest correct tool present (#788: timings in the PR)
   local out
   if [[ -x /usr/bin/sha256sum ]]; then out=$(/usr/bin/sha256sum "$1") || return 1
   elif [[ -x /sbin/sha256sum ]]; then out=$(/sbin/sha256sum "$1") || return 1

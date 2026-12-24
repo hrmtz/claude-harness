@@ -1,5 +1,5 @@
 #!/bin/bash
-# Install the pinned harness-check for this OS and architecture (#786).
+# Install the pinned harness-check for this OS and architecture (#788).
 #
 # usage: install-harness-check BUILD_DIR
 #   BUILD_DIR is the output of prototypes/hook_runner/build.sh. The binary for

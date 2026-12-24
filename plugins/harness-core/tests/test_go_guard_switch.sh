@@ -1,5 +1,5 @@
 #!/bin/bash
-# Go guard switch in the dispatcher (#786). Every line of the fallback contract:
+# Go guard switch in the dispatcher (#788). Every line of the fallback contract:
 # with the switch on, a missing or changed binary, a crash, a signal, the
 # deadline, another exit status or unknown output discards Go's answer, logs one
 # reason line and runs the shell guard on the same, complete input. Only the
