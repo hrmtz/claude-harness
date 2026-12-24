@@ -68,6 +68,15 @@ appends to a final row without a newline. Older reports need the original
 end to be a line boundary or EOF. The proof leaves reports untouched and needs neither
 Docker nor the fixture. Unset both proof variables for a fresh replay.
 
+To rejudge exactly two unexplained records under a changed comparison (#753),
+also set `RERUN_IDS` to their two tool_use_ids, separated by a space. The
+proof then builds the image, rebuilds only those two calls from the snapshot
+logs and runs each once through the replay worker (old shell and Go), after
+the worker's usual controls on the first call the record holds as equal.
+Both answers must hash to the record's old and new answers, otherwise it
+fails. It prints `2 calls rerun, N from the record` and the new matches; it
+is not a full replay and does not rewrite the report.
+
 ## Disk and progress
 
 Check free space with `df -h /tmp`. Allow room for one private copy of
@@ -175,8 +184,14 @@ p=prototypes/hook_runner
 cmp -s "$build/REPLAY_CHICHIBU.md" "$p/REPLAY_CHICHIBU.md"
 if test -n "${PROOF_REPORT:-}"; then
   [[ -z ${RESUME:-} && $count_only == 0 ]]
+  rerun=()
+  if test -n "${RERUN_IDS:-}"; then
+    bash "$p/harness/build_image.sh"
+    for id in $RERUN_IDS; do rerun+=(--rerun "$id"); done
+    rerun+=(--build "$build")
+  fi
   nice -n 19 ionice -c3 python3 -IB -u "$p/harness/prove_candidates.py" \
-    "$PROOF_REPORT" --sha256 "${REPORT_SHA256:?}" --log-root "$logs"
+    "$PROOF_REPORT" --sha256 "${REPORT_SHA256:?}" --log-root "$logs" "${rerun[@]}"
   exit 0
 fi
 test -z "${REPORT_SHA256:-}"

@@ -74,6 +74,10 @@ def claude_result(uid=UID, error=True, content="<tool_use_error>No such tool ava
             "message": {"role": "user", "content": [result]}}
 
 
+def json_round(value):
+    return parse(encode(value))
+
+
 def claude_flow(*ids):
     return {"type": "data-flow-records", "sessionId": SID, "v": 1,
             "records": [{"tool_use_id": uid, "tool_name": "Bash"} for uid in ids]}
@@ -1418,6 +1422,80 @@ class Comparator(unittest.TestCase):
         # The allow case is unchanged: only with NUL in the input.
         self.assertEqual(match((0, b"", warning), OK), "bash-nul-warning")
         self.assertEqual(match((0, b"", warning), OK, False), "unexplained")
+
+    def test_proof_rerun_takes_exactly_two_recorded_unexplained_calls(self):
+        """#753: the proof mode reruns exactly RERUN_COUNT named, recorded, unexplained calls; both
+        answers must hash to the record's, only the match may change."""
+        warning = (b"/repo/plugins/harness-core/hooks/bash_command_guard.sh: line 145: "
+                   b"warning: command substitution: ignored null byte in input\n")
+        refusal = b"bash command guard command parsing failed; refusing tool execution\n"
+        pins = {(sha(warning), sha(b"")): "bash-nul-warning"}
+        ids = ["call_" + c * 24 for c in "ab"]
+        calls = [("codex", "call_" + "e" * 24, SID, "/checkout", "ls", "")]
+        calls += [("codex", uid, SID, "/checkout", "a\0b", "") for uid in ids]
+        specs = [expectation(seq, call, *request(call)) for seq, call in enumerate(calls)]
+        answers = [(OK, OK)] + [((2, b"", warning + refusal), (2, b"", refusal))] * 2
+        saved = [compare(*spec, old, new, [], FILES, {}, "\0" in call[4])[0]
+                 for spec, call, (old, new) in zip(specs, calls, answers)]
+        self.assertEqual([r["match"] for r in saved], ["equal", "unexplained", "unexplained"])
+        # Count, unknown or equal ids are refused before any guard runs.
+        for bad in ([ids[0]], ids + ["call_" + "c" * 24], [ids[0], ids[0]], [ids[0], "call_" + "c" * 24],
+                    [ids[0], calls[0][1]]):
+            with self.subTest(ids=bad), self.assertRaisesRegex(Invalid, "^rerun-(count|id)$"):
+                prove_candidates.rerun_plan(saved, bad)
+        self.assertEqual(set(prove_candidates.rerun_plan(saved, ids)), set(ids))
+
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        raw = b"".join(encode(r) + b"\n" for r in saved)
+        out = Path(tempfile.mkdtemp(dir=home))
+        (out / "records.jsonl").write_bytes(raw)
+        summary = {"records_sha256": sha(raw), "corpus": {"baseline": {"dev": "d" * 40}}}
+
+        def run(rerun_answers):
+            sent = []
+
+            def exchange(proc, value):
+                sent.append(value)
+                if isinstance(value, dict):
+                    planted = dict.fromkeys(("stdout", "stderr", "exit"), list(specs[0][0]))
+                    return {"controls": {"planted": planted, "dropped": "rejected", "duplicated": "rejected"},
+                            "rules": []}
+                if value is None:
+                    return {"completed": 2, "tmp_deleted": True}
+                seq, call = value
+                old, new = rerun_answers[seq]
+                return json_round(compare(*specs[seq], old, new, [], FILES, pins, "\0" in call[4]))
+
+            box = mock.Mock()
+            box.worker.return_value = contextlib.nullcontext(mock.Mock(**{"stdout.read.return_value": b"",
+                                                                          "wait.return_value": 0}))
+            with (mock.patch("replay.check_checkout"), mock.patch("replay.check_lane"),
+                  mock.patch("replay.replay_scratch", return_value=contextlib.nullcontext(home)),
+                  mock.patch("replay.frozen_tree", return_value=contextlib.nullcontext(home)),
+                  mock.patch("replay.Sandbox", return_value=box),
+                  mock.patch("replay.extract", return_value=(calls, {})),
+                  mock.patch("replay.exchange", side_effect=exchange),
+                  contextlib.redirect_stdout(io.StringIO()) as log):
+                rc = prove_candidates.rerun(out, summary, ids, home, home)
+            return rc, log.getvalue(), sent
+
+        rc, log, sent = run(answers)
+        self.assertEqual(rc, 0)
+        self.assertEqual(log.splitlines()[0], f"2 calls rerun, 1 from the record (records sha256 {sha(raw)})")
+        self.assertIn("rerun match bash-nul-warning 2", log)
+        self.assertIn("unexplained after rerun 0", log)
+        self.assertNotIn("pass", log)
+        self.assertEqual(sent[0], {"controls": calls[0], "cached": True})  # controls on the equal call only
+        self.assertEqual([v[0] for v in sent[1:-1]], [1, 2])
+        # A rerun answer that differs from the record fails, whatever the new match would be.
+        drift = answers[:2] + [((2, b"", warning + refusal + b" "), (2, b"", refusal + b" "))]
+        with self.assertRaisesRegex(Invalid, "^rerun-drift$"):
+            run(drift)
+        # --build without --rerun, or --rerun without --build, never runs the plain proof.
+        argv = ["prove_candidates.py", str(out), "--sha256", "0" * 64, "--log-root", str(home), "--rerun", ids[0]]
+        with (mock.patch.object(sys, "argv", argv), mock.patch("prove_candidates.read_verified",
+              return_value=(None, summary)), self.assertRaisesRegex(Invalid, "^rerun-build$")):
+            prove_candidates.main()
 
     def test_codex_recovery_requires_old_block_and_matching_notice(self):
         call = ("codex", *CALL[1:])
