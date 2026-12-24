@@ -603,9 +603,9 @@ def _spans(text, program):
 
 
 def structural_values(path):
-    """String values of structural fields at envelope positions only: the row, its
-    payload, payload.item and the turn metadata, plus the type of each entry of a payload
-    list. Nested content (a tool's JSON output) cannot plant an exemption (#716 (4))."""
+    """String values of structural fields anywhere in the transcript except inside tool
+    content: a tool's JSON result or arguments cannot plant an exemption (#716 (4)), and
+    any other nested position stays protected."""
     out = set()
     with regular_file(path) as stream:
         for row in stream:
@@ -613,17 +613,23 @@ def structural_values(path):
                 data = json.loads(row)
             except ValueError:
                 continue
-            payload = data.get("payload") if isinstance(data, dict) else None
-            envelope = [data]
-            if isinstance(payload, dict):
-                envelope += [payload, payload.get("item"),
-                             payload.get("internal_chat_message_metadata_passthrough")]
-                out.update(e["type"] for v in payload.values() if isinstance(v, list)
-                           for e in v if isinstance(e, dict) and isinstance(e.get("type"), str))
-            for node in envelope:
-                if isinstance(node, dict):
-                    out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
+            for node in transcript_structure(data):
+                out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
     return out
+
+
+TOOL_CONTENT = {"result", "structuredContent", "structured_content", "arguments"}  # tool-provided JSON
+
+
+def transcript_structure(value):
+    """The dicts of a row, not descending into tool-provided JSON."""
+    if isinstance(value, dict):
+        yield value
+        children = [v for k, v in value.items() if k not in TOOL_CONTENT]
+    else:
+        children = value if isinstance(value, list) else ()
+    for child in children:
+        yield from transcript_structure(child)
 
 
 def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=None):

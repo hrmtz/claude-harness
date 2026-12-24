@@ -381,6 +381,13 @@ def check_716_planted_structure():
     cases += [("envelope id: state", state, "failed"),
               ("envelope id: kept", [r["payload"].get("id") for r in rows if r["payload"]["type"] == "message"]
                == [value], True)]
+    # Nested transcript structure outside tool content stays protected (security review).
+    policy = "danger-" + "full-access"
+    labelled = "API_" + "TOKEN=" + policy
+    context = {"type": "turn_context", "payload": {"sandbox_policy": {"type": policy}}}
+    rows, state = deferred_cli([context, call("call_1"), item("exec-a"), output("call_1", labelled)], labelled)
+    cases += [("nested policy type: state", state, "failed"),
+              ("nested policy type: kept", rows[0]["payload"]["sandbox_policy"]["type"] == policy, True)]
     point("(4)", cases)
 
 
