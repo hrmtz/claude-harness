@@ -21,7 +21,9 @@ on:
       - "plugins/harness-formation/bin/**"
       - "plugins/harness-formation/lib/**"
       - "plugins/harness-formation/tests/test_claude_accounts.py"
+      - "plugins/harness-formation/tests/test_footprint.py"
       - "plugins/harness-formation/tests/test_registry_backfill.py"
+      - "plugins/harness-formation/tests/test_rss_stall.py"
       - "plugins/harness-rails/hooks/**"
       - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_agy_hooks.py"
@@ -95,6 +97,7 @@ jobs:
           python3 -IB plugins/harness-formation/tests/test_registry_backfill.py
           /bin/bash plugins/harness-formation/tests/test_host_portable.sh
           python3 -IB plugins/harness-formation/tests/test_rss_stall.py
+          python3 -IB plugins/harness-formation/tests/test_footprint.py
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH

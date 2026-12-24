@@ -638,7 +638,7 @@ Parent (lead) commands:
                                           hook check passes. Failure leaves the pane for review.
                                           --memory-mib sets a worker limit (default 8192 MiB).
                                           Linux uses cgroup v2 MemoryMax or per-process RLIMIT_AS.
-                                          macOS samples the pane tree's RSS every second.
+                                          macOS samples the pane tree's physical footprint every second.
                                           FORMATION_WORKER_MEMORY_MIB sets the macOS default.
                                           FORMATION_RSS_INTERVAL_S sets the sampling interval.
                                           Visibility (#93): pane border shows '<id> · <task>' colored

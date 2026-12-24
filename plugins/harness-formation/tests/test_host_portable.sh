@@ -195,7 +195,14 @@ if len(sys.argv) == 1:
 else:
     assert os.getsid(0) == os.getpid()
     (home / "child.pid").write_text(str(os.getpid()))
+    for _ in range(1200):
+        if not (home / "hold").exists():
+            break
+        time.sleep(0.025)
+    else:
+        sys.exit("allocation was never released")
     data = b"C" * (64 * 1024 * 1024)
+    (home / "allocated").touch()
 time.sleep(60)
 PY
 
@@ -217,14 +224,19 @@ home = Path(directory)
 os.environ["HOME"] = directory
 real = subprocess.check_output
 calls = []
-def failed_ps(args, **kwargs):
-    assert args[0] == "/bin/ps"
+(home / "hold").touch()
+
+
+def wait_for(name):
     for _ in range(200):
-        if (home / "child.pid").exists():
-            break
+        if (home / name).exists():
+            return
         time.sleep(0.025)
-    else:
-        raise AssertionError("child did not start")
+    raise AssertionError(f"missing {name}")
+
+def failed_ps(args, **kwargs):
+    assert args == ["/bin/ps", "-axo", "pid=,ppid="]
+    wait_for("child.pid")
     calls.append(args)
     if len(calls) == 1:
         raise subprocess.CalledProcessError(1, args)
@@ -232,12 +244,13 @@ def failed_ps(args, **kwargs):
         raise subprocess.TimeoutExpired(args, kwargs["timeout"])
     for path in (home / "parent.pid", home / "child.pid"):
         os.kill(int(path.read_text()), 0)
-    # One GiB more per process: a real reading above the 512 MiB limit.
-    rows = (row.split() for row in real(args, **kwargs).splitlines())
-    return b"\n".join(b"%s %s %d" % (pid, ppid, int(kib) + 1024 * 1024) for pid, ppid, kib in rows)
+    # The second 64 MiB allocation puts the real tree above the limit.
+    (home / "hold").unlink()
+    wait_for("allocated")
+    return real(args, **kwargs)
 
 subprocess.check_output = failed_ps
-sys.argv = [script, "supervise", "512", sys.executable, "-I", str(home / "allocate.py")]
+sys.argv = [script, "supervise", "128", sys.executable, "-I", str(home / "allocate.py")]
 try:
     runpy.run_path(script, run_name="__main__")
 except SystemExit as error:
@@ -254,6 +267,7 @@ for path in (home / "parent.pid", home / "child.pid"):
     else:
         raise AssertionError(f"survived the overrun: {path}")
     path.unlink()
+print("PASS: 2/2 failed listings kept the tree, 2/2 processes stopped on overrun")
 PY
 fi
 

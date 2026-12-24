@@ -508,6 +508,7 @@ jobs:
           python3 -I plugins/harness-formation/tests/test_interrupted_spawn.py
           /bin/bash plugins/harness-formation/tests/test_host_portable.sh
           python3 -IB plugins/harness-formation/tests/test_rss_stall.py
+          python3 -IB plugins/harness-formation/tests/test_footprint.py
       - name: Test remote Kimi, Grok and agy workers (private tmux, fake SSH)
         run: |
           bash plugins/harness-formation/tests/test_remote_cli.sh

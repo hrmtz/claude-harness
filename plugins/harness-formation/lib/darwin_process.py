@@ -117,29 +117,31 @@ def process_start(pid):
     return usage[10]
 
 
-def tree_rss(root, worker):
+def listed_pids(root, worker, started):
     """Follow parent links across setsid/setpgid, excluding this monitor and ps."""
-    table = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid=,rss="], timeout=5)
+    table = subprocess.check_output(["/bin/ps", "-axo", "pid=,ppid="], timeout=5)
     children = collections.defaultdict(list)
-    rss = {}
+    listed = set()
     monitor = os.getpid()
     for row in table.splitlines():
-        pid, parent, kib = map(int, row.split())
+        pid, parent = map(int, row.split())
         if parent == monitor and pid != worker:
             continue
         children[parent].append(pid)
-        rss[pid] = kib
+        listed.add(pid)
+    if root not in listed or process_start(root) != started:
+        raise ValueError("lost the worker pane")
     pending = [root]
     seen = set()
     while pending:
         pid = pending.pop()
-        if pid in seen or pid not in rss or rss[pid] < 0:
+        if pid in seen:
             raise ValueError("invalid process tree")
         seen.add(pid)
         pending.extend(children[pid])
     if monitor not in seen or worker not in seen:
         raise ValueError("lost the worker pane or command")
-    return sum(rss[pid] for pid in seen if pid != monitor)
+    return seen - {monitor}
 
 
 def child_pids(parent):
@@ -155,49 +157,51 @@ def child_pids(parent):
         capacity *= 2
 
 
-def resident_kib(pid):
-    """RSS in KiB, 0 for a process that has exited, None if unreadable."""
+def footprint_bytes(pid):
+    """Physical footprint including compressed pages, 0 if exited, None if unreadable."""
     usage = (ctypes.c_uint64 * 12)()
     if libc.proc_pid_rusage(pid, 0, ctypes.byref(usage)):
         return 0 if ctypes.get_errno() == errno.ESRCH else None
-    return usage[8] // 1024  # ri_resident_size, bytes
+    return usage[9]  # <sys/resource.h> rusage_info_v0.ri_phys_footprint
 
 
-def tree_rss_libproc(root, worker, started, limit, budget=1.0):
-    """The tree_rss() sum without a subprocess, for when the listing is late (#722).
-
-    A partial sum is a lower bound: return it as soon as the readable part
-    exceeds the limit. A walk that cannot read or reach every process and stays
-    at or below the limit is no reading (raises), so the worker is kept.
-    """
+def libproc_pids(root, worker, started, budget=1.0):
+    """Walk the tree without a subprocess when the listing is late (#722)."""
     deadline = time.monotonic() + budget
     if process_start(root) != started:
         raise ValueError("lost the worker pane")
     monitor = os.getpid()
-    pending, seen, total, unread = [root], set(), 0, 0
+    pending, seen = [root], set()
     while pending:
         if time.monotonic() > deadline:
-            raise TimeoutError(f"libproc tree walk exceeded its time budget below the limit ({total} KiB)")
+            raise TimeoutError("libproc tree walk exceeded its time budget")
         pid = pending.pop()
         if pid in seen:
             continue
         seen.add(pid)
-        children = child_pids(pid)
         if pid == monitor:
-            children = [child for child in children if child == worker]
+            if worker in child_pids(pid):
+                pending.append(worker)
         else:
-            kib = resident_kib(pid)
-            if kib is None:
-                unread += 1
-            else:
-                total += kib
-                if total > limit:
-                    return total
-        pending.extend(children)
+            yield pid
+            pending.extend(child_pids(pid))
     if monitor not in seen or worker not in seen:
         raise ValueError("lost the worker pane or command")
+
+
+def tree_footprint(pids, limit):
+    """A partial sum proves an overrun, but cannot prove the tree is under the cap."""
+    total = unread = 0
+    for pid in pids:
+        size = footprint_bytes(pid)
+        if size is None:
+            unread += 1
+        else:
+            total += size
+            if total > limit:
+                return total
     if unread:
-        raise OSError(f"cannot read RSS of {unread} processes, {total} KiB below the limit")
+        raise OSError(f"cannot read the footprint of {unread} processes")
     return total
 
 
@@ -232,6 +236,7 @@ def stop_tree(root, started):
 
 
 def supervise(mib, command):
+    limit = mib << 20
     interval = float(os.environ.get("FORMATION_RSS_INTERVAL_S", "1"))
     if not math.isfinite(interval) or interval <= 0:
         sys.exit("formation: invalid FORMATION_RSS_INTERVAL_S")
@@ -239,12 +244,12 @@ def supervise(mib, command):
     if command[:1] == ["--pane"]:
         pane, sessions, root = prove_pane(os.getpid())
         if len(command) < 3 or root is None or pane != command[1] or sessions >= 2:
-            sys.exit("formation: cannot bind RSS monitor to worker pane")
+            sys.exit("formation: cannot bind memory monitor to worker pane")
         command = command[2:]
     started = process_start(root)
     if started is None:
-        sys.exit("formation: cannot identify RSS monitor root")
-    print(f"formation: monitoring worker tree RSS, {mib} MiB every {interval:g}s", file=sys.stderr)
+        sys.exit("formation: cannot identify memory monitor root")
+    print(f"formation: monitoring worker tree footprint, {mib} MiB every {interval:g}s", file=sys.stderr)
 
     def interrupt(signum, frame):
         sys.exit(128 + signum)
@@ -258,36 +263,34 @@ def supervise(mib, command):
         signal.signal(signal.SIGHUP, interrupt)
         signal.signal(signal.SIGTERM, interrupt)
         while True:
-            # A late or failed listing says nothing about the worker: on a stalled
-            # host it hits every monitor at once (#722). Measure the same tree with
-            # libproc instead, so a stalled listing is no escape from the limit.
-            # Only a reading above the limit stops the worker. If both paths fail,
-            # the worker runs unmonitored for as long as that lasts, never ended
-            # for it; each change of state is reported once.
+            # A stalled listing must neither end the worker nor hide an overrun
+            # (#722). Both walks charge the same footprint, including compression.
             total, now = None, "ps"
             try:
-                total = tree_rss(root, child.pid)
+                total = tree_footprint(listed_pids(root, child.pid, started), limit)
             except failures as error:
                 try:
-                    total, now = tree_rss_libproc(root, child.pid, started, mib * 1024), "libproc"
+                    total = tree_footprint(libproc_pids(root, child.pid, started), limit)
+                    now = "libproc"
                 except failures as fallback:
                     now, reason = "none", f"{error}; libproc: {fallback}"
                 else:
                     reason = str(error)
             if now != state:
                 if now == "libproc":
-                    notice = f"process listing failed, measuring worker RSS with libproc: {reason}"
+                    notice = f"primary sample failed, walking the worker tree with libproc: {reason}"
                 elif now == "none":
-                    notice = f"cannot measure worker RSS, keeping the worker unmonitored and retrying: {reason}"
+                    notice = f"cannot measure worker footprint, keeping the worker unmonitored and retrying: {reason}"
                 else:
-                    notice = f"worker RSS listing recovered after {missed} samples"
+                    notice = f"worker footprint measurement recovered after {missed} samples"
                 # A closed stderr must not turn a notice into a stop.
                 with contextlib.suppress(OSError):
                     print(f"formation: {notice}", file=sys.stderr)
                 state = now
             missed = 0 if now == "ps" else missed + 1
-            if total is not None and total > mib * 1024:
-                print("formation: worker tree RSS exceeded limit", file=sys.stderr)
+            if total is not None and total > limit:
+                with contextlib.suppress(OSError):
+                    print("formation: worker tree footprint exceeded limit", file=sys.stderr)
                 return 137
             try:
                 status = child.wait(timeout=interval)
@@ -296,7 +299,7 @@ def supervise(mib, command):
                 pass
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         # Signal setup or waiting on the worker failed; measurements are caught above.
-        print(f"formation: cannot monitor worker RSS: {error}", file=sys.stderr)
+        print(f"formation: cannot monitor worker footprint: {error}", file=sys.stderr)
         return 70
     finally:
         if child.returncode is None:
