@@ -9,10 +9,9 @@ is independent, cheap, and catches:
 
 - `ORPHAN`: live-wired but absent from every plugin.
 - `DORMANT`: plugin-wired but absent from live wiring.
-- `DUPLICATE`: the same entry point is wired twice, for example once from this
-  checkout and once from another clone. `sync_hooks_to_live.py` keeps both
-  unless one is identical to an entry it writes; remove the other by hand
-  (see below).
+- `DUPLICATE` flags extra registrations of the same entry point, for example
+  one from this checkout and one from another clone. Sync preserves the
+  other clone's entry. Review it before removing it by hand.
 - `UNRESOLVED`: the command may reach a harness hook in a form the checker
   cannot follow, such as a wrapper argument, `~user` or `HOOK=<path> <wrapper>`.
 
@@ -41,16 +40,18 @@ install, so reinstall after a change to hook events or matchers.
 
 ## Removing a hook from the live settings
 
-`scripts/sync_hooks_to_live.py` never removes or alters a live entry that is
-not identical to an entry it writes now: identical in every field, in a block
-with the same attributes (the `matcher` key present with the same value, or
-absent in both) ([#496](https://github.com/hrmtz/claude-harness/issues/496)).
-So the entry of a hook that a manifest no longer declares stays, and so do
-personal copies, entries for other clones and hand-written forms. The drift
-check reports the leftovers, kept copies and duplicates it can identify; it
-does not compare every entry, so some kept entries are not reported.
+`scripts/sync_hooks_to_live.py` backs up the live settings and hooks before
+writing. It replaces registrations of managed scripts with the current
+manifest entries, including all declared matchers. **A custom matcher, timeout
+or status message on a managed script will be lost.** This changes the
+ownership rule from [#496](https://github.com/hrmtz/claude-harness/issues/496).
+Personal scripts, commands from separate clones and unrecognized wrappers
+stay in their original blocks.
 
-Removing a retired hook from the live settings is a manual step, taken after
-a backup. [`hook_removal_stage2_runbook.md`](hook_removal_stage2_runbook.md) is
-the procedure for each CLI, written for the two hooks of Stage 2
-([#497](https://github.com/hrmtz/claude-harness/issues/497)).
+Sync also removes registrations of the three harness-core scripts retired in
+[#648](https://github.com/hrmtz/claude-harness/pull/648) under any event.
+These are `check_early_check_timer.sh`, `long_task_advisor.sh` and
+`admission_reminder.sh`. Other undeclared scripts still require manual
+review and removal after a backup. See the
+[Stage 2 runbook](hook_removal_stage2_runbook.md) for the two scripts in
+[#497](https://github.com/hrmtz/claude-harness/issues/497).

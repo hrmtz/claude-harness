@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync owns only entries identical to one it writes; personal entries survive (#496)."""
+"""Sync replaces managed scripts and leaves foreign registrations intact (#496)."""
 
 from __future__ import annotations
 
@@ -56,6 +56,95 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
     def entries(self, hooks: dict, event: str):
         return [(b.get("matcher"), h) for b in hooks.get(event, []) for h in b["hooks"]]
 
+    def test_stale_matchers_and_retired_dispatchers(self) -> None:
+        core = ("bash_command_guard.sh", "subaruedit_hex_codec_guard.py", "branch_policy_guard.sh",
+                "pg_rotation_propagation_guard.sh", "sanada_autobackup.sh")
+        rails = ("pipeline_preflight_gate.sh", "phase_review_gate.sh")
+        retired = ("check_early_check_timer.sh", "long_task_advisor.sh", "admission_reminder.sh")
+
+        # The dispatcher forms installed before #525 and #648, including the fallback.
+        def old(name, plugin="harness-core"):
+            dispatcher = '"${HOME}/.local/bin/harness-hook"'
+            guard = '' if name == retired[2] else 'test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && '
+            interpreter = "python3" if name.endswith(".py") else "bash"
+            command = (f"{guard}test -x {dispatcher} && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+                       f'{dispatcher} 2>/dev/null || exec {interpreter} "{self.home}/.claude/hooks/{name}"; '
+                       f'exec {dispatcher} {plugin} hooks/{name}')
+            return {"type": "command", "command": command, "timeout": 12 if name == "sanada_autobackup.sh" else 5}
+
+        foreign = [
+            {"matcher": "Edit", "note": {"a": [True, 1]}, "hooks": [{"type": "command", "command": "/opt/edit"}]},
+            {"hooks": [{"type": "command", "command": "/opt/check", "timeout": 7}], "matcher": "Read"},
+            {"hooks": [{"type": "command", "command": "/opt/notify"}], "note": "keep"},
+        ]
+        hooks = {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [old(name) for name in core] + [old(retired[1])]},
+                foreign[0],
+                {"matcher": "Write|Edit|apply_patch", "hooks": [old(retired[0])]},
+                {"matcher": "Bash", "hooks": [old(name, "harness-rails") for name in rails]},
+                foreign[1],
+            ],
+            "UserPromptSubmit": [{"hooks": [old(retired[2])]}, foreign[2]],
+        }
+        before = json.dumps({"hooks": hooks}, indent=2).encode()
+        self.settings.write_bytes(before)
+        (self.home / ".claude/hooks/bash_command_guard.sh").write_bytes(b"# previous\n")
+        self.run_sync()
+        first = self.settings.read_bytes()
+        after = json.loads(first)["hooks"]
+        backup = self.home / "sanada_backup_persistent/hooks_sync_19700101_000000"
+        self.assertEqual((backup / "settings.json").read_bytes(), before)
+        self.assertEqual((backup / "hooks/bash_command_guard.sh").read_bytes(), b"# previous\n")
+        self.run_sync()
+        self.assertEqual(self.settings.read_bytes(), first)
+
+        pre = self.entries(after, "PreToolUse")
+        matches = [[m for m, h in pre if f"/{name}" in h["command"]] for name in core + rails]
+        duplicates = sum(len(ms) > 1 for ms in matches)
+        remaining = sum(name.encode() in first for name in retired)
+        # Compare the actual bytes at the settings file's three-level block indentation.
+        fragments = [json.dumps(b, indent=2).replace("\n", "\n      ").encode() for b in foreign]
+        unchanged = sum(before.count(fragment) == first.count(fragment) == 1 for fragment in fragments)
+        print(f"duplicate guards {duplicates}/{len(matches)}, retired left {remaining}/{len(retired)}, "
+              f"foreign unchanged {unchanged}/{len(foreign)}, backup 2/2, byte-identical rerun 1/1")
+        self.assertEqual((duplicates, remaining, unchanged), (0, 0, len(foreign)))
+        self.assertEqual(matches, [["Bash|Monitor|monitor"]] * len(matches))
+        standard = self.sync({})["hooks"]
+        self.assertEqual(after, {**standard, "PreToolUse": standard["PreToolUse"] + foreign[:2],
+                                 "UserPromptSubmit": standard["UserPromptSubmit"] + foreign[2:]})
+
+    def test_only_managed_targets_are_removed_from_live_only_events(self) -> None:
+        def command(value):
+            return {"type": "command", "command": value}
+
+        dispatcher = '"${HOME}/.local/bin/harness-hook"'
+        foreign = [
+            command("bash /opt/other/long_task_advisor.sh"),
+            command("bash ~/.claude/hooks/personal/long_task_advisor.sh"),
+            command(f"bash {self.repo}/plugins/harness-rails/hooks/long_task_advisor.sh"),
+            command(f"{dispatcher} harness-rails hooks/admission_reminder.sh"),
+            command("bash /opt/wrapper ~/.claude/hooks/long_task_advisor.sh"),
+            command("/opt/wrapper --file=$HOME/.claude/hooks/branch_policy_guard.sh"),
+            {"type": "prompt", "prompt": "keep"},
+        ]
+        managed = [
+            command("bash ~/.claude/hooks/long_task_advisor.sh"),
+            command(f'bash "{self.repo}/plugins/harness-core/hooks/check_early_check_timer.sh"'),
+            command(f"exec {dispatcher} harness-core hooks/admission_reminder.sh"),
+            command("sh ${HOME}/.claude/hooks/branch_policy_guard.sh"),
+            command('python3 "$HOME/.claude/hooks/subaruedit_hex_codec_guard.py"'),
+            command("$HOME/.local/bin/harness-hook harness-rails hooks/phase_review_gate.sh"),
+        ]
+        mixed = {"matcher": "custom", "hooks": [*foreign[:2], *managed, *foreign[2:]], "flag": False}
+        after = self.sync({"Notification": [mixed], "PostCompact": [{"hooks": managed}], "TaskCreated": []})
+        self.assertEqual(after["hooks"]["Notification"], [dict(mixed, hooks=foreign)])
+        self.assertNotIn("PostCompact", after["hooks"])
+        self.assertEqual(after["hooks"]["TaskCreated"], [])
+        first = self.settings.read_bytes()
+        self.run_sync()
+        self.assertEqual(self.settings.read_bytes(), first)
+
     def test_personal_entries_survive_and_standard_wiring_is_written(self) -> None:
         standard = self.sync({})["hooks"]
         for event, name in PROTECTIONS:
@@ -67,20 +156,22 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         personal = {"hooks": [{"type": "command", "command": "bash ~/.claude/hooks/personal.sh"}]}
         branch = next(h for _, h in self.entries(standard, "PreToolUse") if "branch_policy_guard.sh" in h["command"])
         copy = dict(branch, timeout=99, statusMessage="mine")
+        foreign = dict(copy, command="bash /opt/personal/branch_policy_guard.sh")
         hooks = json.loads(json.dumps(standard))
         hooks["UserPromptSubmit"].append(personal)
-        hooks["PreToolUse"].append({"matcher": "Bash", "hooks": [copy]})
+        hooks["PreToolUse"].append({"matcher": "Bash", "hooks": [copy, foreign]})
 
         after = self.sync(hooks)
         self.assertEqual(after["model"], "keep")
         with self.subTest(repro="personal.sh"):
             self.assertIn(personal, after["hooks"]["UserPromptSubmit"])
         with self.subTest(repro="branch_policy_guard.sh copy"):
-            self.assertIn({"matcher": "Bash", "hooks": [copy]}, after["hooks"]["PreToolUse"])
+            self.assertNotIn(("Bash", copy), self.entries(after["hooks"], "PreToolUse"))
+            self.assertIn({"matcher": "Bash", "hooks": [foreign]}, after["hooks"]["PreToolUse"])
         self.assertTrue(script.is_file())
         expected = {**standard,
                     "UserPromptSubmit": standard["UserPromptSubmit"] + [personal],
-                    "PreToolUse": standard["PreToolUse"] + [{"matcher": "Bash", "hooks": [copy]}]}
+                    "PreToolUse": standard["PreToolUse"] + [{"matcher": "Bash", "hooks": [foreign]}]}
         self.assertEqual(after["hooks"], expected)
         for event, name in PROTECTIONS:
             with self.subTest(protection=name):
@@ -91,22 +182,24 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.run_sync()
         self.assertEqual(self.settings.read_bytes(), first)
 
-    def test_block_attributes_are_part_of_identity(self) -> None:
+    def test_mixed_blocks_keep_foreign_attributes(self) -> None:
         standard = self.sync({})["hooks"]
         block = next(b for b in standard["UserPromptSubmit"] if "matcher" not in b)
         hook = block["hooks"][0]
-        # Same hook, but its block differs from the one sync writes (no matcher key).
-        for label, other in (("empty matcher", {"matcher": "", "hooks": [hook]}),
-                             ("null matcher", {"matcher": None, "hooks": [hook]}),
-                             ("extra block attribute", {"note": "mine", "hooks": [hook]})):
+        foreign = {"type": "command", "command": "/opt/personal"}
+        for label, attrs in (("empty matcher", {"matcher": ""}),
+                             ("null matcher", {"matcher": None}),
+                             ("extra block attribute", {"note": "mine"})):
             with self.subTest(block=label):
+                other = dict(attrs, hooks=[hook, foreign])
                 after = self.sync({**standard, "UserPromptSubmit": standard["UserPromptSubmit"] + [other]})
-                self.assertEqual(after["hooks"]["UserPromptSubmit"], standard["UserPromptSubmit"] + [other])
+                self.assertEqual(after["hooks"]["UserPromptSubmit"],
+                                 standard["UserPromptSubmit"] + [dict(attrs, hooks=[foreign])])
                 first = self.settings.read_bytes()
                 self.run_sync()
                 self.assertEqual(self.settings.read_bytes(), first)
 
-    def test_json_types_are_part_of_identity(self) -> None:
+    def test_foreign_entries_keep_json_types(self) -> None:
         # Python == holds for True/1 and False/0; the JSON entries still differ.
         manifest = self.repo / "plugins/harness-core/hooks/hooks.json"
         payload = json.loads(manifest.read_text())
@@ -125,10 +218,11 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
                 standard = self.sync({})["hooks"]
                 mine = next(dict(h, **live) for _, h in self.entries(standard, "UserPromptSubmit")
                             if all(json.dumps(h.get(k)) == json.dumps(v) for k, v in written.items()))
-                personal = {"hooks": [mine]}
+                foreign = dict(mine, command="/opt/personal")
+                personal = {"hooks": [mine, foreign]}
                 after = self.sync({**standard, "UserPromptSubmit": standard["UserPromptSubmit"] + [personal]})
                 self.assertEqual(json.dumps(after["hooks"]["UserPromptSubmit"]),
-                                 json.dumps(standard["UserPromptSubmit"] + [personal]))
+                                 json.dumps(standard["UserPromptSubmit"] + [{"hooks": [foreign]}]))
                 first = self.settings.read_bytes()
                 self.run_sync()
                 self.assertEqual(self.settings.read_bytes(), first)
