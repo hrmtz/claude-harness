@@ -137,10 +137,17 @@ Shared pages can count more than once. Processes reparented outside the
 tree before a sample are outside its reach. Set the default in MiB with
 `FORMATION_WORKER_MEMORY_MIB` (8192). A per-spawn `--memory-mib` wins.
 
-On excess RSS, the supervisor stops the pane tree and exits 137. If
-`ps` fails, times out or loses the worker, it uses macOS libproc to
-enumerate the tree independently, stops it and exits 70. The command
-never starts if the supervisor cannot verify the worker pane.
+On excess RSS, the supervisor stops the pane tree and exits 137, using
+macOS libproc to enumerate the tree independently of `ps`. A `ps` that
+fails, times out or loses the worker is not a reason to stop it: on a
+stalled host that would stop every worker at once (#722). The supervisor
+then measures the same tree with libproc alone (no subprocess, bounded
+time), so a stalled listing is no way around the limit. Only a reading
+above the limit, from either path, stops the tree. If both paths fail,
+the worker keeps running unmonitored for as long as that lasts and is
+never stopped for it; the next interval retries. Each change between
+listing, libproc and no reading prints one notice. The command never
+starts if the supervisor cannot verify the worker pane.
 
 ### Worker approval prompts
 

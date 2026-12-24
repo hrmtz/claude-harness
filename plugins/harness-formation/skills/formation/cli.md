@@ -15,8 +15,10 @@ allow room for runtimes that reserve large address ranges, such as WebAssembly.
 On macOS, `--memory-mib` overrides `FORMATION_WORKER_MEMORY_MIB` (default
 8192). The supervisor sums RSS in the worker's pane tree every
 `FORMATION_RSS_INTERVAL_S` seconds (default 1), including children in other
-process sessions. The limit is not instantaneous. Excess usage or loss of
-monitoring stops that tree. These limits apply to all CLIs, including
+process sessions. The limit is not instantaneous. Excess usage stops that
+tree. A failed or late `ps` does not: the supervisor measures with libproc
+instead, and if that fails too the worker keeps running, unmonitored,
+until a sample succeeds (#722). These limits apply to all CLIs, including
 split panes. Existing or manually registered panes keep their original limits.
 
 #### Local Qwen offload
