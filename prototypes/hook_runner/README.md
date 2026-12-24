@@ -3,7 +3,12 @@
 This prototype carries the Go decision engine and comparison corpus from
 [#493](https://github.com/hrmtz/claude-harness/pull/493) at `639f8ac`.
 It implements the [offline design](https://github.com/hrmtz/claude-harness/pull/502).
-No installer, hook registration or live configuration uses it.
+Since [#788](https://github.com/hrmtz/claude-harness/pull/788), the
+dispatcher `plugins/harness-core/bin/harness-hook` runs the pinned
+`harness-check bash-guard` first for the Bash guard when the opt-in switch
+`~/.config/harness/enable/go_guard` exists, and falls back to the shell
+guard on any doubt. `plugins/harness-core/bin/install-harness-check`
+installs the binary; hook registrations are unchanged.
 
 ## Run on yoichi
 
