@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"./hooks/fabricated_user_turn_guard.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fabricated_user_turn_guard.py || [ \"$?\" -ne 2 ] || exit 2",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" fabricated_user_turn_guard.py 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           }
         ]
@@ -73,17 +73,17 @@
           },
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"./hooks/subaruedit_hex_codec_guard.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/subaruedit_hex_codec_guard.py",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" subaruedit_hex_codec_guard.py 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/branch_policy_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/branch_policy_guard.sh",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" branch_policy_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/pg_rotation_propagation_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/pg_rotation_propagation_guard.sh",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" pg_rotation_propagation_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
@@ -108,7 +108,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/credential_file_read_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_file_read_guard.sh",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" credential_file_read_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           }
         ]
@@ -118,12 +118,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/check_zsh_reserved_vars.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/check_zsh_reserved_vars.sh",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" check_zsh_reserved_vars.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/check_psycopg_placeholders.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/check_psycopg_placeholders.sh",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" check_psycopg_placeholders.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {

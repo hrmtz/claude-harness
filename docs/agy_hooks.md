@@ -1,6 +1,6 @@
 # Antigravity CLI hooks
 
-Tested on agy 1.6.0 with Bash, Python 3, `jq` and Git. Install both plugins
+Tested on agy 1.6.2 with Bash, Python 3, `jq` and Git. Install both plugins
 from the same checkout. Run these commands from the repository root.
 
 ```bash
@@ -9,50 +9,48 @@ agy plugin install "$PWD/plugins/harness-rails"
 agy plugin list
 ```
 
-Check that both plugins are enabled. Repeat both installs after updating the
-checkout and start a new conversation. agy copies each plugin into
-`~/.gemini/config/plugins/<plugin>/`. harness-rails is a Claude Code plugin,
-so agy converts its `hooks/hooks.json`. Apart from the harness-core Bash
-guard, the hooks use those copies only when agy sets
-`ANTIGRAVITY_CONVERSATION_ID`. Without it they go through a separate
-`harness-hook` dispatcher when one is installed (#680).
+Check that both plugins are enabled. After updating the checkout, reinstall
+both plugins in the order shown above, then start a new conversation. Each
+install replaces one directory under `~/.gemini/config/plugins/`. A copy from
+before #691 keeps its old registrations until you reinstall it.
 
-harness-core has its own agy manifest, `.antigravity-plugin/plugin.json`, so
-agy installs it as a native plugin (#495). The copy holds both the root
-`hooks.json` and `hooks/hooks.json`; agy reads only the root one. That file
-lists what the converter would import, in the same order and with the same
-matchers, types and timeouts, except that the Bash guard goes through
-`hooks/agy_bash_guard_entry.sh`. The SessionStart
-`install-cache-safe-entrypoints` hook always runs from the copy.
-Claude, Codex, Kimi and Grok read `hooks/hooks.json` and never the root file.
+Both plugins ship an agy manifest in `.antigravity-plugin/plugin.json`. agy
+reads the installed root `hooks.json`. Claude, Codex, Kimi and Grok use the
+shared `hooks/hooks.json`. The native lists preserve the converter's events,
+order, matchers, types and timeouts.
 
-agy reads any nonzero exit, timeout or invalid JSON from a hook as allow. The
-entry always exits 0. It allows only when the guard exits 0 with no output
-and the guard and `lib.sh` end with their known last lines (`ENDINGS` in
-`hooks/agy_bash_guard_entry.py`); an empty or cut-off file could also exit
-0 silently. It forwards a guard deny only after decoding it as one deny
-object and encoding it again. Everything else, including a timeout, a crash, invalid input, a
-missing jq or `lib.sh`, is a fixed deny. A watchdog kills the check's process
-group at 3.6 s, under agy's 5 s hook timeout. It runs `/usr/bin/python3` (where
-that is missing, agy denies every shell command) but not jq or the dispatcher.
+## PreToolUse checks
 
-Keep two things in step with the checkout. `test_agy_hooks.py` fails until
-you do:
+The Bash command guard keeps its own [#495 entry](../plugins/harness-core/hooks/agy_bash_guard_entry.sh)
+and watchdog. It can deny before agy's five-second timeout. Its registration
+and size handling are unchanged.
 
-- After changing `hooks/hooks.json`, update the root `hooks.json` to match.
-  To regenerate it, run `agy plugin install` on a copy without
-  `.antigravity-plugin` into a scratch HOME. Take the installed `hooks.json`
-  and point the Bash guard at the entry.
-- After changing the last lines of `bash_command_guard.sh` or `lib.sh`,
-  update `ENDINGS`. Each entry must occur only once in its file. A stale
-  entry makes agy deny every shell command.
+Seven other core guards and the two rails preflight guards run through the
+[agy size check](../plugins/harness-core/hooks/agy_guard_entry.py) in the
+installed core plugin. It measures the compact UTF-8 JSON for the entire
+`toolCall.args` object. The [#651 limits](../plugins/harness-core/bin/harness_hook_size_gate.py)
+are 64 KiB for commands, reads, searches and other tools, and 128 KiB for
+`write_to_file`, `write_file`, `replace_file_content` and `edit_file`.
+Input exactly at the limit goes to the guard with the original stdin bytes.
+Larger input gets a top-level deny. The rails guards also deny when the
+installed core entry is missing.
 
-A copy installed before #495 still holds the converted registration and
-keeps running it until you reinstall. Run
-`agy plugin install "$PWD/plugins/harness-core"` and start a new
-conversation. The install replaces the plugin directory, so exactly one
-harness-core registration remains. The drift check below reports a stale
-copy as `/hooks.json (differs)`.
+The backup and advisory registrations keep their existing commands. In
+particular, `ssh_fanout_canonical_check.sh` only emits a warning. These
+unchanged commands can still use a separate `harness-hook` dispatcher if
+`ANTIGRAVITY_CONVERSATION_ID` is absent (#680).
+
+agy treats a nonzero exit, a timeout or invalid JSON as allow. Both entries
+return status 0 and allow silently only after checking the guard files and
+receiving an empty successful response. They validate and re-encode a deny
+response. Failed checks produce a fixed deny. They use `/usr/bin/python3`
+and a watchdog that kills the check's process group at 3.6 seconds.
+
+`test_agy_hooks.py` checks both native lists against agy's conversion rules.
+To regenerate a list, install a copy without `.antigravity-plugin` into a
+scratch HOME. Copy the converted `hooks.json` and restore the guard commands
+above. If a guard or helper's last lines change, update the corresponding
+`ENDINGS` in its entry. Each ending must occur exactly once in that file.
 
 The nightly [drift observer](hook_wiring_drift.md) reports installed copies that
 differ from the checkout. It never reinstalls them. Run the check directly:
@@ -71,6 +69,8 @@ Run the local checks without using model quota.
 ```bash
 bash plugins/harness-core/tests/test_lib_agy_compat.sh
 python3 plugins/harness-core/tests/test_agy_hooks.py
+python3 plugins/harness-core/tests/test_agy_guard_entry.py
+python3 scripts/tests/test_check_agy_plugin_drift.py
 python3 plugins/harness-core/tests/test_codex_shell_guard.py
 ```
 
@@ -104,8 +104,7 @@ confirm a temporal anchor in the session's system messages.
 ## Coverage
 
 The converter imports `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop`.
-The harness-core root `hooks.json` follows the same rules.
-It skips `UserPromptSubmit`, `SubagentStop`, `PreCompact`, `PostToolUseFailure`
+Both native manifests follow the same rules. The converter skips `UserPromptSubmit`, `SubagentStop`, `PreCompact`, `PostToolUseFailure`
 and unmatched tool patterns. The prompt-based delivery hook is therefore
 unavailable. The [agy hook contract](https://antigravity.google/docs/hooks/)
 supplies errors but omits the original tool result in `PostToolUse`. Scrubbers

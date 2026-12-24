@@ -16,6 +16,7 @@ on:
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
       - "plugins/harness-core/bin/harness-hook"
+      - "plugins/harness-core/bin/harness_hook_size_gate.py"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/lib/**"
       - "plugins/harness-formation/bin/**"
@@ -30,6 +31,8 @@ on:
       - "plugins/harness-core/tests/test_agy_guard_entry.py"
       - "plugins/harness-core/hooks.json"  # agy native manifest (#495)
       - "plugins/harness-core/.antigravity-plugin/**"
+      - "plugins/harness-rails/hooks.json"
+      - "plugins/harness-rails/.antigravity-plugin/**"
       - "scripts/check_agy_plugin_drift.py"
       - "scripts/tests/test_check_agy_plugin_drift.py"
       - "plugins/harness-core/tests/test_portable_userland.sh"

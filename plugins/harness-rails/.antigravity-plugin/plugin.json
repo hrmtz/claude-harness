@@ -1,0 +1,6 @@
+{
+  "name": "harness-rails",
+  "version": "0.1.0",
+  "description": "Antigravity CLI hooks for pipeline preflight, phase review and operational checks.",
+  "author": "hrmtz"
+}
