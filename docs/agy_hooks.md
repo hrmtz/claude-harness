@@ -22,8 +22,11 @@ order, matchers, types and timeouts.
 ## PreToolUse checks
 
 The Bash command guard keeps its own [#495 entry](../plugins/harness-core/hooks/agy_bash_guard_entry.sh)
-and watchdog. It can deny before agy's five-second timeout. Its registration
-and size handling are unchanged.
+and watchdog. It can deny before agy's five-second timeout. Its size handling
+is its own, not the shared check below. Its registration runs the entry only
+when it is a regular file whose last line is `# agy-bash-guard-entry-end`;
+an empty or truncated entry, or one that is not a regular file, gets a
+top-level deny (#748).
 
 Seven other core guards and the two rails preflight guards run through the
 [agy size check](../plugins/harness-core/hooks/agy_guard_entry.py) in the
@@ -33,7 +36,9 @@ are 64 KiB for commands, reads, searches and other tools, and 128 KiB for
 `write_to_file`, `write_file`, `replace_file_content` and `edit_file`.
 Input exactly at the limit goes to the guard with the original stdin bytes.
 Larger input gets a top-level deny. The rails guards also deny when the
-installed core entry is missing.
+installed core entry is missing. The shell wrapper `agy_guard_entry.sh` runs
+only when its last line is `# agy-guard-entry-end`, so a truncated wrapper
+also gets a deny.
 
 The backup and advisory registrations keep their existing commands. In
 particular, `ssh_fanout_canonical_check.sh` only emits a warning. These
