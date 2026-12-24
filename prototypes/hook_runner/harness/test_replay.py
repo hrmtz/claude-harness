@@ -855,7 +855,35 @@ class Logs(unittest.TestCase):
         tests = re.search(r'^TESTS="([^"]*)"', (here / "capture_tests.sh").read_text(), re.M).group(1).split()
         self.assertEqual(tuple(tests), sandbox.GUARD_TESTS)
         self.assertIn("stage7-step capture_tests:%s", (here / "capture_tests.sh").read_text())
-        self.assertIn('print(f"stage7-step summarize:{exc}"', (here / "summarize.py").read_text())
+        self.assertIn('print(f"stage7-step summarize:{str(exc).split(\' \', 1)[0]}"', (here / "summarize.py").read_text())
+        # A require code that carries a case id still reaches the host by its code name.
+        self.assertEqual(sandbox.check_code(b"stage7-step summarize:pin-drift\n"), "summarize:pin-drift")
+
+    def test_7a_race_pin_takes_exactly_its_two_refusals(self):
+        """#753: #0059's shell answer is either refusal of the race (total timeout or the named
+        step's failure), each by full hash and rc 2; anything else, and any unlisted case, is unchanged."""
+        from summarize import TIMEOUT_ERR, pinform, race_answer
+        races = parse(Path(__file__).with_name("allowed_races.json").read_bytes())
+        pins = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
+        cid = "capture/test_guard_scanner_failclosed.py#0059"
+        self.assertEqual(set(races), {cid})
+        step = (2, b"", b"bash command guard symlink target scan failed; refusing tool execution\n")
+        timeout = (2, b"", TIMEOUT_ERR)
+        self.assertEqual(pinform(timeout), pins[cid]["old"])  # the canonical answer is the pinned one
+        for observed, which in ((timeout, "timeout"), (step, "step")):
+            self.assertEqual(race_answer(cid, observed, races), (timeout, which))
+        third = (2, b"", b"bash command guard body-file path scan failed; refusing tool execution\n")
+        for bad in (third, (0, b"", TIMEOUT_ERR), (0, b"", step[2]), (2, b"x", TIMEOUT_ERR)):
+            with self.assertRaisesRegex(Invalid, "^race-drift " + re.escape(cid) + "$"):
+                race_answer(cid, bad, races)
+        # Not listed: either answer comes back as observed, for its own single pin to judge.
+        other = "capture/test_guard_scanner_failclosed.py#0058"
+        for observed in (timeout, step):
+            self.assertEqual(race_answer(other, observed, races), (observed, None))
+        # A list entry whose hashes do not match its own two answers is refused.
+        broken = {cid: dict(races[cid], step=pinform(third))}
+        with self.assertRaisesRegex(Invalid, "^race-pin$"):
+            race_answer(cid, timeout, broken)
 
     def test_7a_script_failure_prints_its_stage(self):
         # Containers leave STAGE7_ROOT unset; outside one, the first stage fails at once.
