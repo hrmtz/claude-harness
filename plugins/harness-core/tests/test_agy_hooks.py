@@ -140,6 +140,25 @@ class AntigravityHooks(unittest.TestCase):
         for other in (HOOKS / "hooks.json", CORE.parent / "cross_cli_hooks.json"):
             self.assertNotIn("agy_bash_guard_entry", other.read_text())
 
+    def test_agy_guard_endings(self):
+        # The agy entry allows only when the guard and lib.sh end with these
+        # lines (#495). If one changes, update ENDINGS in agy_bash_guard_entry.py;
+        # otherwise agy denies every shell command.
+        sys.path.insert(0, str(HOOKS))
+        try:
+            import agy_bash_guard_entry as entry
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(set(entry.ENDINGS), {"bash_command_guard.sh", "lib.sh"})
+        for name, ending in entry.ENDINGS.items():
+            with self.subTest(name):
+                text = (HOOKS / name).read_bytes()
+                self.assertTrue(text.endswith(ending), f"{name} no longer ends with its ENDINGS entry")
+                # Once only, so a copy cut short anywhere cannot end with it.
+                self.assertEqual(text.count(ending), 1, name)
+                self.assertGreaterEqual(ending.count(b"\n"), 3, name)
+                self.assertTrue(entry.whole(name))
+
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
         payload = self.event("echo ok")

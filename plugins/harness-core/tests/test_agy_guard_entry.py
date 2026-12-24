@@ -75,6 +75,12 @@ def guard_line():
     return found[0]
 
 
+def stub_lib(root, body):
+    """Run body first in the copy's lib.sh; the real file stays after it."""
+    lib = root / "hooks/lib.sh"
+    lib.write_text(body + "\n" + lib.read_text())
+
+
 def write_exe(path, body):
     path.write_text("#!/bin/sh\n" + body + "\n")
     path.chmod(0o755)
@@ -224,7 +230,7 @@ class AgyRegistration(Harness):
                      'printf \'{"hookSpecificOutput":{"permissionDecision":"deny"}}\\n\'; exit 0'):
             with self.subTest(body=body):
                 self.each(self.assert_agy_deny, agy_payload("ls"),
-                          prepare=lambda root: (root / "hooks/lib.sh").write_text(body + "\n"))
+                          prepare=lambda root: stub_lib(root, body))
 
     # The entry is agy-only (#495 review 1): these go straight to it.
     def entry(self, payload, prepare=None):
@@ -232,10 +238,10 @@ class AgyRegistration(Harness):
 
     def test_silent_exit_from_a_changed_guard_is_not_an_allow(self):
         # #709 review 1: exit 0 with no output is an allow only from a guard
-        # that also turns down the check's known-bad input.
+        # and lib.sh that end with their known last lines.
         for name, body in (("empty guard", ("bash_command_guard.sh", "")),
-                           ("lib.sh exits 0", ("lib.sh", "exit 0\n")),
-                           ("portable.sh exits 0", ("../lib/portable.sh", "exit 0\n"))):
+                           ("empty lib.sh", ("lib.sh", "")),
+                           ("lib.sh exits 0", ("lib.sh", "exit 0\n"))):
             with self.subTest(name):
                 self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root, b=body: (
                     root / "hooks" / b[0]).write_text(b[1])))
@@ -243,16 +249,17 @@ class AgyRegistration(Harness):
             self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root: (
                 root / "hooks/bash_command_guard.sh").write_text("exit 0\n")))
 
-        def truncated(root):
-            # Cut right after command parsing: parse failures still refuse.
-            guard = root / "hooks/bash_command_guard.sh"
-            text = guard.read_text()
-            cut = '[ -z "$CMD" ] && exit 0\n'
-            self.assertEqual(text.count(cut), 1)
-            guard.write_text(text[:text.index(cut) + len(cut)] + "exit 0\n")
-        for name, prepare in (("guard truncated after parsing", truncated),
-                              ("credential_patterns.sh exits 0", lambda root: (
-                                  root / "hooks/credential_patterns.sh").write_text("exit 0\n"))):
+        def cut_after(name, cut):
+            def prepare(root):
+                path = root / "hooks" / name
+                text = path.read_text()
+                self.assertEqual(text.count(cut), 1)
+                path.write_text(text[:text.index(cut) + len(cut)])
+            return prepare
+        # Cut short at a line that still exits 0 or closes a function.
+        for name, prepare in (("guard cut after parsing", cut_after("bash_command_guard.sh", '[ -z "$CMD" ] && exit 0\n')),
+                              ("guard cut before its last lines", cut_after("bash_command_guard.sh", 'done <<< "$SYMLINK_TARGETS"\n')),
+                              ("lib.sh cut after a function", cut_after("lib.sh", "    exit 2\n}\n"))):
             with self.subTest(name):
                 self.assert_agy_deny(self.entry(agy_payload("ls"), prepare))
         with self.subTest("the shipped guard allows"):
@@ -261,7 +268,7 @@ class AgyRegistration(Harness):
     def test_deny_json_is_checked_and_rebuilt(self):
         # A guard that prints a broken deny still yields a valid one.
         def broken(root):
-            (root / "hooks/lib.sh").write_text('printf \'{"decision":"deny","reason":"a\\001b"}\\n\'; exit 0\n')
+            stub_lib(root, 'printf \'{"decision":"deny","reason":"a\\001b"}\\n\'; exit 0')
         result = self.entry(agy_payload("ls"), broken)
         self.assert_agy_deny(result)
         self.assertNotIn("\x01", result[1])
@@ -270,7 +277,7 @@ class AgyRegistration(Harness):
         line = json.dumps({"decision": "deny", "reason": reason}, ensure_ascii=False)
 
         def valid(root):
-            (root / "hooks/lib.sh").write_text(f"printf '%s\\n' {shlex.quote(line)}; exit 0\n")
+            stub_lib(root, f"printf '%s\\n' {shlex.quote(line)}; exit 0")
         result = self.entry(agy_payload("ls"), valid)
         self.assert_agy_deny(result)
         self.assertEqual(json.loads(result[1])["reason"], reason)
@@ -310,7 +317,7 @@ class AgyRegistration(Harness):
         pidfile = self.tmp / "guard.pid"
 
         def slow(root):
-            (root / "hooks/lib.sh").write_text(f'echo $$ >> "{pidfile}"; exec sleep 20\n')
+            stub_lib(root, f'echo $$ >> "{pidfile}"; exec sleep 20')
         self.assert_agy_deny(self.entry(agy_payload("ls"), slow))
         self.assert_gone(pidfile)
 
