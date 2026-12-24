@@ -24,7 +24,25 @@
 
 set -uo pipefail
 
-source "$(dirname "$0")/../../harness-core/hooks/lib.sh"
+# Match preflight_input.sh's lookup without its shell-command filter.
+here=$(dirname "${BASH_SOURCE[0]}")
+if [[ -f "$here/../../harness-core/hooks/lib.sh" ]]; then
+  source "$here/../../harness-core/hooks/lib.sh"
+elif [[ -f "$here/lib.sh" ]]; then
+  source "$here/lib.sh"
+else
+  # Marketplace plugins live in separate version directories.
+  parse_tool_name() { jq -r '.tool_use_name // .tool_name // .toolName // .payload.name // empty' <<<"$HOOK_INPUT"; }
+  parse_tool_file_path() { jq -r '(.tool_input // .toolInput) | .file_path // .path // empty' <<<"$HOOK_INPUT"; }
+  parse_tool_content() {
+    jq -r '(.tool_input // .toolInput) as $args |
+      $args.content // $args.new_string // $args.patch // $args.input // .payload.input // .input //
+      (if .tool_name == "apply_patch" then $args.command else empty end)' <<<"$HOOK_INPUT"
+  }
+  emit_context() {
+    jq -n --arg event "$1" --arg ctx "$2" '{hookSpecificOutput:{hookEventName:$event, additionalContext:$ctx}}'
+  }
+fi
 
 HOOK_INPUT=$(head -c 131072 || true)
 tool=$(parse_tool_name)
