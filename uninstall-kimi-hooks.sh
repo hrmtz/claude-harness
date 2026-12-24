@@ -8,6 +8,17 @@
 
 set -euo pipefail
 
+if (( $# )); then
+    usage="Usage: ${0##*/} [-h|--help]"
+    if (( $# == 1 )) && [[ $1 == -h || $1 == --help ]]; then
+        printf '%s\n' "$usage" \
+            'With no arguments, remove the harness-kimi hook block from ~/.kimi-code/config.toml (honors KIMI_CODE_HOME).'
+        exit 0
+    fi
+    printf '%s\n' "$usage" >&2
+    exit 64
+fi
+
 KIMI_HOME="${KIMI_CODE_HOME:-$HOME/.kimi-code}"
 CONFIG="$KIMI_HOME/config.toml"
 

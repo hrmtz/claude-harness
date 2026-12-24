@@ -21,6 +21,17 @@
 
 set -euo pipefail
 
+if (( $# )); then
+    usage="Usage: ${0##*/} [-h|--help]"
+    if (( $# == 1 )) && [[ $1 == -h || $1 == --help ]]; then
+        printf '%s\n' "$usage" \
+            'With no arguments, write the harness-kimi hook block to ~/.kimi-code/config.toml (honors KIMI_CODE_HOME).'
+        exit 0
+    fi
+    printf '%s\n' "$usage" >&2
+    exit 64
+fi
+
 INVOKED_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_RESOLVER="$INVOKED_HARNESS_DIR/scripts/lib/resolve_harness_root.sh"
 [[ -r "$ROOT_RESOLVER" ]] || {

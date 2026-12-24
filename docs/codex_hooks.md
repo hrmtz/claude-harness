@@ -266,6 +266,11 @@ remove only those, keeping unrelated config and trust state:
 bash ~/projects/claude-harness/uninstall-codex-hooks.sh
 ```
 
+Run the uninstaller without arguments to edit `~/.codex/config.toml` or the
+file named by `CODEX_CONFIG`. Pass `-h` or `--help` alone to print usage to
+stdout and exit 0. Any other arguments print usage to stderr and exit 64.
+Neither case writes files.
+
 The live drift check reports a leftover block:
 
 ```bash

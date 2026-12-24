@@ -613,6 +613,43 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/sync_fixture.sh")
             self.assertEqual(deploy({"UserPromptSubmit": [own]}), canonical)
 
+    def test_hook_scripts_handle_arguments_before_setup(self) -> None:
+        home = Path(os.environ["HOME"])
+        # Help and usage errors must work without Git, a CLI or a renderer.
+        env = {"HOME": str(home), "PATH": str(home / "no-tools")}
+        targets = {
+            "install-grok-hooks.sh": ".grok/hooks/harness.json",
+            "install-kimi-hooks.sh": ".kimi-code/config.toml",
+            "uninstall-kimi-hooks.sh": ".kimi-code/config.toml",
+            "uninstall-codex-hooks.sh": ".codex/config.toml",
+        }
+        for target in set(targets.values()):
+            config = home / target
+            config.parent.mkdir(parents=True)
+            config.write_text("{}\n" if config.suffix == ".json" else 'model = "keep"\n')
+
+        def snapshot():
+            return {p: p.read_bytes() if p.is_file() else None for p in home.rglob("*")}
+
+        before = snapshot()
+        help_args = (("-h",), ("--help",))
+        for name, target in targets.items():
+            for args in (*help_args, ("--bogus",), ("extra",), ("",), ("--help", "extra")):
+                with self.subTest(script=name, args=args):
+                    result = subprocess.run(
+                        ["/bin/bash", str(ROOT / name), *args], env=env,
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(snapshot(), before)
+                    self.assertIn(f"Usage: {name}", result.stdout + result.stderr)
+                    if args in help_args:
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(result.stderr, "")
+                        self.assertIn(target, result.stdout)
+                    else:
+                        self.assertEqual(result.returncode, 64)
+                        self.assertEqual(result.stdout, "")
+
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -32,6 +32,12 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
+Run `install-kimi-hooks.sh` without arguments to install the block or
+`uninstall-kimi-hooks.sh` without arguments to remove it. Both use
+`$KIMI_CODE_HOME/config.toml` (default `~/.kimi-code/config.toml`).
+Pass `-h` or `--help` alone to print usage to stdout and exit 0. Any other
+arguments print usage to stderr and exit 64. Neither case writes files.
+
 Rerun `install-kimi-hooks.sh` and start a new Kimi session to pick up #691.
 The eight gated PreToolUse registrations use the checkout's absolute
 `plugins/harness-core/bin/harness-hook` path. The dispatcher denies compact
