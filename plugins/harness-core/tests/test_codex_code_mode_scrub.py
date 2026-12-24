@@ -323,11 +323,27 @@ def check_716_rewrite_without_span():
     point("(3)", positive + negative)
 
 
+def check_716_unencodable_span():
+    """(1): a span holding a lone surrogate is skipped; the other spans still go."""
+    good = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    labelled = "API_" + "TOKEN=" + good
+    bad = "postgresql://probe716:" + "Zq8x\ud800K2mWv9TfLp3R" + "@127.0.0.1/db"
+    cases = []
+    for name, extra, want in (("surrogate in a span", bad, "failed"),
+                              ("surrogate outside any span", "note \ud800 here", "done")):
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", [extra, labelled]),
+                                    echo_row("saw " + good)], labelled)
+        cases += [(f"{name}: state", state, want),
+                  (f"{name}: good value gone", any(good in json.dumps(r) for r in rows), False)]
+    point("(1)", cases)
+
+
 def main():
+    checks_716 = [check_716_rewrite_without_span, check_716_unencodable_span]
     tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
-             check_allowlisted_example_on_another_candidate, check_716_rewrite_without_span]
+             check_allowlisted_example_on_another_candidate, *checks_716]
     if sys.argv[1:] == ["--716-only"]:
-        tests = [check_716_rewrite_without_span]
+        tests = checks_716
     if sys.argv[1:] == ["--deferred-only"]:  # also runs against the hook before #578
         tests = [check_deferred_redaction]
     for test in tests:

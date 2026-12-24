@@ -560,7 +560,11 @@ def matched_values(path, parts, rules=None, found=None):
             continue
         for value in found_here:
             if len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
-                value.encode("utf-8")
+                try:
+                    value.encode("utf-8")
+                except UnicodeError:  # a lone surrogate: skip it, keep the others (#716 (1))
+                    found.complete = False
+                    continue
                 found.values.add(value)
             elif value:
                 found.short.add(value)  # never replaced; its copies block confirmation
