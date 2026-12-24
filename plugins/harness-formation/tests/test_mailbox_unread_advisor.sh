@@ -31,9 +31,9 @@ REAL_PATH="$PATH"
 export PATH="$FAKE_BIN:$REAL_PATH"
 
 cat >"$FORMATION_MAILBOX" <<'EOF'
-{"seq":7,"ts":"2026-07-27T09:12:03Z","from":"worker-a","to":"tester","body":"first"}
-{"seq":8,"ts":"2026-07-27T09:13:03Z","from":"worker-b","to":"someone-else","body":"other"}
 {"seq":9,"ts":"2026-07-27T09:14:03Z","from":"worker-c","to":"tester","body":"second"}
+{"seq":8,"ts":"2026-07-27T09:13:03Z","from":"worker-b","to":"someone-else","body":"other"}
+{"seq":7,"ts":"2026-07-27T09:12:03Z","from":"worker-a","to":"tester","body":"first"}
 EOF
 mkdir -p "$(dirname "$FORMATION_MAILBOX")/cursor"
 CURSOR="$(dirname "$FORMATION_MAILBOX")/cursor/tester.txt"
@@ -71,6 +71,28 @@ fi
 
 # Re-open the two fixture rows for hook cooldown tests.
 printf '5\n' >"$CURSOR"
+START='{"hook_event_name":"SessionStart","session_id":"issue-232-start"}'
+printf '%s\n' '📬 formation inbox 2 件未読 (最古 2026-07-27T09:12:03Z) — `formation inbox` で読むこと (advisory、gh claude-harness#232)' >"$TEST_TMP/expected"
+if bash "$HOOK" <<<"$START" >"$TEST_TMP/out" 2>"$TEST_TMP/err" &&
+   cmp -s "$TEST_TMP/expected" "$TEST_TMP/out" && [[ ! -s "$TEST_TMP/err" ]] &&
+   bash "$HOOK" <<<"$START" >"$TEST_TMP/out" && [[ ! -s "$TEST_TMP/out" ]] &&
+   [[ "$(cksum "$CURSOR")" == "$CURSOR_BEFORE" ]]; then
+  ok "SessionStart prints the exact reminder once and leaves the cursor alone"
+else
+  bad "SessionStart bytes, cooldown, exit status or cursor changed"
+fi
+
+state="$XDG_RUNTIME_DIR/claude-mailbox-advisor"
+if bash "$HOOK" <<<'{"session_id":"eventless"}' >"$TEST_TMP/out" &&
+   jq -e '.hookSpecificOutput.hookEventName == "UserPromptSubmit"' "$TEST_TMP/out" >/dev/null &&
+   [[ -s "$state/eventless" ]] &&
+   bash "$HOOK" <<<'{"hook_event_name":"SessionStart","session_id":"a\tb\nc"}' >"$TEST_TMP/out" &&
+   cmp -s "$TEST_TMP/expected" "$TEST_TMP/out" && [[ -s "$state/a_b_c" ]]; then
+  ok "missing events and escaped session IDs keep their own state files"
+else
+  bad "event and session fields shifted"
+fi
+
 PAYLOAD='{"hook_event_name":"UserPromptSubmit","session_id":"issue-232-test"}'
 FIRST_HOOK="$(printf '%s' "$PAYLOAD" | bash "$HOOK")"
 if printf '%s' "$FIRST_HOOK" |

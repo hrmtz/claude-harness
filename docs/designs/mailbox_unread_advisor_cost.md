@@ -1,12 +1,18 @@
 # Cost of the Formation unread-mail advisor
 
-> **Status:** proposal, not implemented.
+The advisor now checks for the Formation CLI immediately after reading the
+bounded input. It reads the event and session together with one `jq` call for
+ordinary payloads. Escaped fields and unusual inputs retain the original
+per-field parsing. Existing state directories need no `mkdir`, and Bash uses
+its built-in clock when available.
 
-**Keep all three advisory events and the independent Stop check.** With
-Formation installed, parsing the event and session together could save
-about 7 ms of a 54 ms throttled PostToolUse call on yoichi. A call that
-probes still takes roughly 300 ms. The proposal leaves the probe interval,
-identity checks and mailbox scan unchanged.
+`formation inbox --count` still checks identity and reads the entire log.
+The same `jq` process now selects unread rows and returns the count, maximum
+sequence and oldest timestamp. Message bodies stay out of shell variables
+on this path. All three advisory events, the probe interval, cooldown and
+independent Stop check are unchanged.
+
+The measurements and options below describe the original implementation.
 
 ## What the 171 ms measured
 

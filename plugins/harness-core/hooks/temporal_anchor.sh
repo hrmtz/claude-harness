@@ -10,8 +10,7 @@
 
 set -uo pipefail
 
-TODAY=$(date '+%Y-%m-%d')
-TODAY_TS=$(date +%s)
+read -r TODAY TODAY_TS <<<"$(date '+%Y-%m-%d %s')"
 
 HOOK_INPUT=$(cat)
 CWD=$(printf '%s' "$HOOK_INPUT" | jq -r '.cwd // .workspace.current_dir // empty' 2>/dev/null)
@@ -31,8 +30,9 @@ elif [[ -f "$here/portable.sh" ]]; then
     source "$here/portable.sh"
 fi
 
-FIRST_COMMIT=$(cd "$PROJ_ROOT" && git log --reverse --format=%ai 2>/dev/null | awk 'NR == 1 {print $1}')
-LAST_COMMIT=$(cd "$PROJ_ROOT" && git log -1 --format=%ai 2>/dev/null | awk '{print $1}')
+# Keep traversal order even when author dates are out of order.
+read -r FIRST_COMMIT LAST_COMMIT <<<"$(git -C "$PROJ_ROOT" log --format=%ai 2>/dev/null |
+    awk 'NR == 1 { latest = $1 } END { if (NR) print $1, latest }')"
 
 # age 日数
 AGE_DAYS=""
@@ -49,7 +49,8 @@ if [ -n "$FIRST_COMMIT" ]; then
     fi
 fi
 
-RECENT_COMMITS=$(cd "$PROJ_ROOT" && git log --since "1 week ago" --oneline 2>/dev/null | wc -l)
+# Avoid resolving a unique abbreviation per commit. Keep wc's platform-specific padding.
+RECENT_COMMITS=$(git -C "$PROJ_ROOT" log --since "1 week ago" --oneline --no-abbrev-commit 2>/dev/null | wc -l)
 
 # Optional memory file mtimes (= extra grounding for "recently" claims).
 MEM_DIR="${HARNESS_TEMPORAL_MEMORY_DIR:-}"

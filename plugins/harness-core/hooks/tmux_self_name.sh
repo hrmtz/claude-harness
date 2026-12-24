@@ -5,9 +5,9 @@ set -uo pipefail
 
 HOOK_INPUT=$(cat 2>/dev/null || true)
 # agy sets PLUGIN_ROOT too. It has no Claude or Codex pane identity.
-source "$(dirname "$0")/lib.sh"
+HERE=$(dirname "$0")
+source "$HERE/lib.sh"
 is_agy_hook && exit 0
-SESSION_ID=$(echo "$HOOK_INPUT" | jq -r '.session_id // empty' 2>/dev/null || true)
 
 # hooks.json is shared with the native Codex plugin, so this one entry has to
 # reach two different identity adapters. Which one is a fact about the host, and
@@ -39,7 +39,7 @@ fi
 # empty and the adapter path degraded to "/hooks/codex_tmux_self_name.sh" — an
 # explicit codex chassis then produced no codex identity at all. This file sits
 # beside the adapter in every layout, so resolve from here when no host said.
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(cd "$HERE" && pwd)"
 ADAPTER_ROOT="${PLUGIN_ROOT:-${CLAUDE_PLUGIN_ROOT:-}}"
 if [ -n "$ADAPTER_ROOT" ] && [ -x "$ADAPTER_ROOT/hooks/codex_tmux_self_name.sh" ]; then
     CODEX_ADAPTER="$ADAPTER_ROOT/hooks/codex_tmux_self_name.sh"
@@ -64,9 +64,11 @@ case "$HARNESS_CHASSIS" in
     *) exit 0 ;;
 esac
 
+[ -n "${TMUX_PANE:-}" ] || exit 0
 CORE="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude}/hooks/tmux_self_name_core.sh"
 [ -x "$CORE" ] || exit 0
 
+SESSION_ID=$(echo "$HOOK_INPUT" | jq -r '.session_id // empty' 2>/dev/null || true)
 ctx=$("$CORE" --chassis claude --session-id "$SESSION_ID" 2>/dev/null || true)
 
 if [ -n "$ctx" ]; then

@@ -13,18 +13,31 @@ set -uo pipefail
 
 payload=$(head -c 65536 2>/dev/null || true)
 
-event="$(printf '%s' "$payload" |
-  jq -r '.hook_event_name // empty' 2>/dev/null || true)"
+formation_bin="$(command -v formation 2>/dev/null || true)"
+if [[ -z "$formation_bin" && -n "${HOME:-}" &&
+      -x "${HOME}/.local/bin/formation" ]]; then
+  formation_bin="${HOME}/.local/bin/formation"
+fi
+[[ -n "$formation_bin" ]] || exit 0
 
-session="$(printf '%s' "$payload" |
-  jq -r '.session_id // empty' 2>/dev/null || true)"
+# Split at the literal tab so an absent event never consumes the session ID.
+if fields=$(jq -ers 'select(length == 1) | .[0] |
+    [.hook_event_name // "", .session_id // ""] | @tsv' 2>/dev/null <<<"$payload") &&
+    [[ "$fields" != *\\* ]]; then
+  event="${fields%%$'\t'*}"
+  session="${fields#*$'\t'}"
+else
+  # Preserve raw jq output for escaped fields, objects and partial input.
+  event=$(jq -r '.hook_event_name // empty' 2>/dev/null <<<"$payload" || true)
+  session=$(jq -r '.session_id // empty' 2>/dev/null <<<"$payload" || true)
+fi
 [[ -n "$session" ]] || session="ppid-$PPID"
 session="${session//[^a-zA-Z0-9_-]/_}"
 
 state_dir="${XDG_RUNTIME_DIR:-/tmp}/claude-mailbox-advisor"
 state_file="$state_dir/$session"
 umask 077
-mkdir -p "$state_dir" 2>/dev/null || exit 0
+[[ -d "$state_dir" ]] || mkdir -p "$state_dir" 2>/dev/null || exit 0
 
 last_seq=0
 last_epoch=0
@@ -35,7 +48,7 @@ fi
 [[ "$last_seq" =~ ^[0-9]+$ ]] || last_seq=0
 [[ "$last_epoch" =~ ^[0-9]+$ ]] || last_epoch=0
 [[ "${last_probe:-}" =~ ^[0-9]+$ ]] || last_probe=0
-now="$(date +%s 2>/dev/null)" || exit 0
+printf -v now '%(%s)T' -1 2>/dev/null || now="$(date +%s 2>/dev/null)" || exit 0
 [[ "$now" =~ ^[0-9]+$ ]] || exit 0
 
 probe_interval="${FORMATION_MAILBOX_ADVISOR_PROBE_INTERVAL:-20}"
@@ -53,13 +66,6 @@ write_state() {
     return 1
   }
 }
-
-formation_bin="$(command -v formation 2>/dev/null || true)"
-if [[ -z "$formation_bin" && -n "${HOME:-}" &&
-      -x "${HOME}/.local/bin/formation" ]]; then
-  formation_bin="${HOME}/.local/bin/formation"
-fi
-[[ -n "$formation_bin" ]] || exit 0
 
 # Record the probe before running it: a probe that is refused or times out
 # must not be retried on every tool boundary (#335).

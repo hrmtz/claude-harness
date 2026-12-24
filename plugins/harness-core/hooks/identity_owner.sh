@@ -123,7 +123,7 @@ _hi_ancestors() {
         [ "$pid" -gt 1 ] || return 0
         printf '%s\n' "$pid"
         [ -n "$stop" ] && [ "$pid" = "$stop" ] && return 0
-        next=$(ps -o ppid= -p "$pid" 2>/dev/null | awk 'NR==1 { print $1 }')
+        read -r next _ <<<"$(ps -o ppid= -p "$pid" 2>/dev/null)"
         [ "$next" = "$pid" ] && return 0
         pid="$next"
         guard=$((guard + 1))
@@ -141,7 +141,7 @@ _hi_ancestors() {
 # pane_pid resolves to pane_pid rather than to nothing.
 _hi_pane_root_pid() {
     local pane_pid="$1" pid last=""
-    case "$pane_pid" in ''|*[!0-9]*) _hi_ancestors | tail -n1; return 0 ;; esac
+    case "$pane_pid" in ''|*[!0-9]*) printf '%s\n' "${2##*$'\n'}"; return 0 ;; esac
     while read -r pid; do
         [ -n "$pid" ] || continue
         if [ "$pid" = "$pane_pid" ]; then
@@ -149,9 +149,7 @@ _hi_pane_root_pid() {
             return 0
         fi
         last="$pid"
-    done <<EOF
-$(_hi_ancestors)
-EOF
+    done <<<"$2"
     return 1
 }
 
@@ -160,9 +158,7 @@ _hi_is_ancestor() {
     [ -n "$target" ] || return 1
     while read -r pid; do
         [ "$pid" = "$target" ] && return 0
-    done <<EOF
-$(_hi_ancestors)
-EOF
+    done <<<"$2"
     return 1
 }
 
@@ -304,12 +300,13 @@ _hi_routing_id_in_use() {
 # no command lines, no environment.
 _hi_log() {
     local log="$HARNESS_IDENTITY_SENTINEL_DIR/decisions.jsonl" lines
-    mkdir -p "$HARNESS_IDENTITY_SENTINEL_DIR" 2>/dev/null || return 0
+    [ -d "$HARNESS_IDENTITY_SENTINEL_DIR" ] || mkdir -p "$HARNESS_IDENTITY_SENTINEL_DIR" 2>/dev/null || return 0
     printf '{"pane":"%s","chassis":"%s","mode":"%s","decision":"%s","reason":"%s","routing_id":"%s","pid":%s}\n' \
         "$HARNESS_IDENTITY_PANE" "$HARNESS_IDENTITY_CHASSIS" "$HARNESS_IDENTITY_MODE" \
         "$HARNESS_IDENTITY_DECISION" "$HARNESS_IDENTITY_REASON" \
         "$HARNESS_IDENTITY_ROUTING_ID" "$$" >> "$log" 2>/dev/null || return 0
-    lines=$(wc -l < "$log" 2>/dev/null | tr -d ' ')
+    lines=$(wc -l < "$log" 2>/dev/null)
+    lines=${lines// /}
     case "$lines" in ''|*[!0-9]*) return 0 ;; esac
     if [ "$lines" -gt "$HARNESS_IDENTITY_DECISION_LOG_MAX" ]; then
         tail -n "$((HARNESS_IDENTITY_DECISION_LOG_MAX / 2))" "$log" > "$log.tmp" 2>/dev/null \
@@ -395,7 +392,7 @@ harness_identity_resolve() {
     if [ -z "$HARNESS_IDENTITY_SESSION_KEY" ]; then
         HARNESS_IDENTITY_SESSION_KEY="${HARNESS_IDENTITY_PANE//[^a-zA-Z0-9]/_}"
     fi
-    mkdir -p "$HARNESS_IDENTITY_SENTINEL_DIR" 2>/dev/null || true
+    [ -d "$HARNESS_IDENTITY_SENTINEL_DIR" ] || mkdir -p "$HARNESS_IDENTITY_SENTINEL_DIR" 2>/dev/null || true
     HARNESS_IDENTITY_SENTINEL="$HARNESS_IDENTITY_SENTINEL_DIR/$HARNESS_IDENTITY_SESSION_KEY"
     # 7 days, not 30: at this host's session rate 30 days accumulated 729
     # sentinels against a 672-name pool, so fresh claims fought a ~30% burned
@@ -413,8 +410,9 @@ harness_identity_resolve() {
     # this the walk simply fails to find an owner and a fallback would go on to
     # rename a live stranger's window. Descent from the pane's own process is
     # the proof, and it is checked before anything else reads pane state.
-    local pane_root
-    if ! pane_root=$(_hi_pane_root_pid "$pane_pid"); then
+    local pane_root ancestors
+    ancestors=$(_hi_ancestors)
+    if ! pane_root=$(_hi_pane_root_pid "$pane_pid" "$ancestors"); then
         _hi_decide REFUSE not-in-pane; return 0
     fi
 
@@ -425,9 +423,20 @@ harness_identity_resolve() {
         _hi_decide PRESERVE one-shot; return 0
     fi
 
-    owner_chassis=$(_hi_tmux_get '#{@harness_chassis}')
-    owner_key=$(_hi_tmux_get '#{@harness_owner_key}')
-    HARNESS_IDENTITY_WINDOW_PANES=$(_hi_tmux_get '#{window_panes}')
+    # Read the owner and routing options together only after proving ancestry.
+    local fields pane_locked pane_alias current_window_name
+    fields=$(_hi_tmux_get '#{window_panes}|#{@harness_chassis}|#{@harness_owner_key}|#{@formation_identity_locked}|#{@formation_id}|#{window_name}')
+    if [[ "${fields//[!|]/}" == '|||||' && "$fields" != *$'\n'* ]]; then
+        IFS='|' read -r HARNESS_IDENTITY_WINDOW_PANES owner_chassis owner_key pane_locked pane_alias current_window_name <<<"$fields"
+    else
+        # Option values and window names can themselves contain delimiters.
+        owner_chassis=$(_hi_tmux_get '#{@harness_chassis}')
+        owner_key=$(_hi_tmux_get '#{@harness_owner_key}')
+        HARNESS_IDENTITY_WINDOW_PANES=$(_hi_tmux_get '#{window_panes}')
+        pane_locked=$(_hi_tmux_get '#{@formation_identity_locked}')
+        pane_alias=$(_hi_tmux_get '#{@formation_id}')
+        current_window_name=$(_hi_tmux_get '#{window_name}')
+    fi
 
     # Ownership, recorded rather than inferred.
     #
@@ -437,7 +446,7 @@ harness_identity_resolve() {
     # owner token with its own, exit — and hand the pane to any chassis while
     # the original was still resumable.
     if _hi_key_alive "$owner_key"; then
-        if ! _hi_is_ancestor "${owner_key%%:*}"; then
+        if ! _hi_is_ancestor "${owner_key%%:*}" "$ancestors"; then
             _hi_decide REFUSE owner-live-elsewhere; return 0
         fi
         if [ -n "$owner_chassis" ] && [ "$owner_chassis" != "$HARNESS_IDENTITY_CHASSIS" ]; then
@@ -451,13 +460,11 @@ harness_identity_resolve() {
 
     # A chassis label can outlive its owner key. A foreign CLI still in the
     # pane's ancestry rules out sequential reuse even in that case (#358).
-    if [ "$owner_chassis" != "$HARNESS_IDENTITY_CHASSIS" ] && _hi_legacy_foreign_ancestor; then
+    if [ "$owner_chassis" != "$HARNESS_IDENTITY_CHASSIS" ] && _hi_legacy_foreign_ancestor "$ancestors"; then
         _hi_decide REFUSE legacy-foreign-ancestor; return 0
     fi
     # Pre-core panes also need the old shared-window label check.
     if [ -z "$owner_chassis" ]; then
-        local current_window_name
-        current_window_name=$(_hi_tmux_get '#{window_name}')
         case "$current_window_name" in
             "${HARNESS_IDENTITY_CHASSIS}-"*) : ;;
             claude-*|codex-*|kimi-*|grok-*|agy-*)
@@ -478,10 +485,6 @@ harness_identity_resolve() {
     if [ -z "$HARNESS_IDENTITY_OWNER_KEY" ]; then
         HARNESS_IDENTITY_OWNER_KEY=$(_hi_proc_key "${HARNESS_IDENTITY_OWNER_PID:-$pane_root}" 2>/dev/null || true)
     fi
-
-    local pane_locked pane_alias
-    pane_locked=$(_hi_tmux_get '#{@formation_identity_locked}')
-    pane_alias=$(_hi_tmux_get '#{@formation_id}')
 
     # Formation owns the worker identity outright. A worker whose pane says it
     # belongs to someone else is a spawn that landed on the wrong pane.
@@ -557,16 +560,16 @@ harness_identity_resolve() {
 # Fallback for a missing or stale owner key. Stop at the pane shell.
 _hi_legacy_foreign_ancestor() {
     local pid comm
+    # A single multi-PID ps was slower than these individual lookups on macOS.
     while read -r pid; do
-        comm=$(ps -o comm= -p "$pid" 2>/dev/null | awk 'NR==1 { print $1 }')
+        [ -n "$pid" ] || continue
+        read -r comm _ <<<"$(ps -o comm= -p "$pid" 2>/dev/null)"
         comm="${comm##*/}"
         case "$comm" in
             claude|codex|kimi|kimi-code|grok|agy)
                 [ "$comm" = "$HARNESS_IDENTITY_CHASSIS" ] || return 0 ;;
         esac
-    done <<EOF
-$(_hi_ancestors)
-EOF
+    done <<<"$1"
     return 1
 }
 
@@ -618,7 +621,7 @@ _HI_LOCK=""
 _hi_lock() {
     local key="$1" dir
     dir="$HARNESS_IDENTITY_SENTINEL_DIR/.locks"
-    mkdir -p "$dir" 2>/dev/null || return 1
+    [ -d "$dir" ] || mkdir -p "$dir" 2>/dev/null || return 1
     # A process killed between mkdir and release leaves the lock behind.
     find "$dir" -mindepth 1 -maxdepth 1 -type d -mmin +1 -exec rm -rf {} + 2>/dev/null || true
     # uutils mkdir 0.10.0 can return success to both racers. Use the syscall result (#365).

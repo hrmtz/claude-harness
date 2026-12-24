@@ -62,7 +62,7 @@ _mailbox_redact_lib="$(dirname "${BASH_SOURCE[0]}")/redact.sh"
 [[ -f "$_mailbox_redact_lib" ]] && source "$_mailbox_redact_lib"
 
 mailbox_init() {
-  mkdir -p "$MAILBOX_DIR" "$MAILBOX_CURSOR_DIR" || return 1
+  [[ -d "$MAILBOX_CURSOR_DIR" ]] || mkdir -p "$MAILBOX_DIR" "$MAILBOX_CURSOR_DIR" || return 1
   touch "$MAILBOX_LOG"
 }
 
@@ -191,12 +191,18 @@ mailbox_read() {
   mailbox_init
   local cursor_file="$MAILBOX_CURSOR_DIR/$self.txt"
   local after=0
-  [[ -f "$cursor_file" ]] && after="$(cat "$cursor_file")"
+  [[ -f "$cursor_file" ]] && after="$(<"$cursor_file")"
   [[ "$after" =~ ^[0-9]+$ ]] || after=0
-  jq -nc --rawfile log "$MAILBOX_LOG" --arg self "$self" --arg pane "$pane_alias" --argjson after "$after" \
-        "$MAILBOX_ROWS_JQ"'mailbox_rows
+  # Count in the same pass so advisory probes never copy message bodies into Bash.
+  jq -nrc --rawfile log "$MAILBOX_LOG" --arg self "$self" --arg pane "$pane_alias" \
+        --argjson after "$after" --arg mode "${3:-}" \
+        "$MAILBOX_ROWS_JQ"'def unread: mailbox_rows
          | select((.to == $self or ($pane != "" and .to == $pane))
-                  and ((.seq? | type) == "number") and .seq > $after)'
+                  and ((.seq? | type) == "number") and .seq > $after);
+        if $mode == "--count" then
+          [unread | {seq, ts}] |
+          "\(length) \(map(.seq) | max // 0) \((min_by(.seq).ts // "-") | tostring)"
+        else unread end'
 }
 
 mailbox_mark_read() {
