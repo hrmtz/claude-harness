@@ -28,10 +28,20 @@ import sys
 from pathlib import Path
 
 
+DISPATCHER = "harness-core/bin/harness-hook"
+# Grok can prompt on the dispatcher's #651 ask. Keep other decisions and exit 2 intact.
+GROK_SIZE_DENY = (
+    '"$@" | LC_ALL=C sed '
+    """'/so no guard checked it (#651)/s/^{"decision":"ask","reason":/{"decision":"deny","reason":/'"""
+)
+
+
 def plugin_hooks(overlay_path: Path, cli: str, harness_dir: Path) -> list[dict]:
     """Resolve selected plugin scripts by path and event before applying matcher overrides."""
     selected = json.loads(overlay_path.read_text(encoding="utf-8"))[cli]["hooks"]
     plugins_dir = harness_dir / "plugins"
+    dispatcher = (plugins_dir / DISPATCHER).absolute()
+    gated = set(dispatcher.with_name("harness-hook-gated").read_text(encoding="utf-8").splitlines())
     lookup: dict[str, dict[str, tuple]] = {}
     plugins = sorted(
         {
@@ -88,11 +98,19 @@ def plugin_hooks(overlay_path: Path, cli: str, harness_dir: Path) -> list[dict]:
         if event not in events:
             raise ValueError(f"{path}: expected a registered event in {cli} overlay, got {event!r}")
         matcher, timeout = events[event]
-        runner = "python3" if path_token.endswith(".py") else "bash"
+        if event == "PreToolUse" and path_token in gated:
+            # A checkout can lose the executable bit on the dispatcher.
+            argv = ["bash", str(dispatcher), *path_token.split("/", 1)]
+            if cli == "grok":
+                argv = ["bash", "-o", "pipefail", "-c", GROK_SIZE_DENY, "--", *argv]
+            command = shlex.join(argv) + path[len(path_token):]
+        else:
+            runner = "python3" if path_token.endswith(".py") else "bash"
+            command = f"{runner} {plugins_dir}/{path}"
         if entry.get("matcher") is not None:
             matcher = entry["matcher"]
         result.append({"event": event, "matcher": matcher,
-                       "command": f"{runner} {plugins_dir}/{path}", "timeout": timeout})
+                       "command": command, "timeout": timeout})
     return result
 
 

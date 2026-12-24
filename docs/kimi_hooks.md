@@ -32,6 +32,14 @@ Wiring: `install-kimi-hooks.sh` reads the kimi section of
 `config.toml` inside a marker block (idempotent, backup + tomllib validation
 before install). Drift check: `scripts/check_cross_cli_hooks.sh --live`.
 
+Rerun `install-kimi-hooks.sh` and start a new Kimi session to pick up #691.
+The eight gated PreToolUse registrations use the checkout's absolute
+`plugins/harness-core/bin/harness-hook` path. The dispatcher denies compact
+tool input over 64 KiB, or over 128 KiB for Write, Edit, MultiEdit,
+NotebookEdit and apply_patch. The installer migrates exact old direct commands,
+including both file-read matchers. A personal variant survives the merge and
+the drift check flags extra registrations of the same target script.
+
 Kimi Code CLI 2.10.2 can expose `TowerExec` when
 `KIMI_CODE_EXPERIMENTAL_TOWER` is set. The Kimi-only `external` entry in
 `plugins/cross_cli_hooks.json` denies every `TowerExec` call at `PreToolUse`

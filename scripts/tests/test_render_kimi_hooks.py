@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,9 +41,11 @@ def hook(
 
 class RenderKimiHooksTest(unittest.TestCase):
     def setUp(self) -> None:
+        # The checkout itself can live under a directory named plugins.
         self.command = (
             "export HARNESS_CHASSIS=kimi; bash "
-            "/canonical/plugins/harness-core/hooks/bash_command_guard.sh"
+            "/canonical/plugins/checkout/plugins/harness-core/bin/harness-hook "
+            "harness-core hooks/bash_command_guard.sh"
         )
         self.expected = [hook(self.command)]
 
@@ -62,7 +68,7 @@ class RenderKimiHooksTest(unittest.TestCase):
 
     def test_migrates_exact_legacy_root_and_preserves_user_entries(self) -> None:
         legacy = self.table(
-            "bash /disposable/plugins/harness-core/hooks/"
+            "bash /disposable/plugins/old/plugins/harness-core/hooks/"
             "bash_command_guard.sh"
         )
         user_before = self.table(
@@ -95,7 +101,8 @@ class RenderKimiHooksTest(unittest.TestCase):
             "export HARNESS_CHASSIS=kimi; bash "
             "/canonical/plugins/harness-core/hooks/credential_file_read_guard.sh"
         )
-        expected = [hook(command, matcher="Read|Grep")]
+        expected = [hook(self.command.replace("bash_command", "credential_file_read"),
+                         matcher="Read|Grep")]
         old = self.table(command, matcher="Read")
         new, removed = MODULE.merge_config(old, expected)
         self.assertEqual(removed, 1)
@@ -114,6 +121,53 @@ class RenderKimiHooksTest(unittest.TestCase):
                 [(entry["event"], Path(entry["command"]).name) for entry in scrubbers],
                 [(event, name) for event in ("PostToolUse", "PostToolUseFailure") for name in names],
             )
+
+    def test_rendered_size_gate_decisions_without_exec_bit(self) -> None:
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "plugins", checkout / "plugins", symlinks=True)
+        overlay = checkout / "plugins/cross_cli_hooks.json"
+        dispatcher = checkout / "plugins/harness-core/bin/harness-hook"
+        self.assertFalse(dispatcher.is_symlink())
+        dispatcher.chmod(0o644)
+        for cli, count in (("kimi", 8), ("grok", 5)):
+            hooks = MODULE.plugin_hooks(overlay, cli, checkout)
+            gated = [h for h in hooks if str(dispatcher) in h["command"]]
+            self.assertEqual(len(gated), count)
+            for h in gated:
+                self.assertEqual(h["event"], "PreToolUse")
+                tool = h["matcher"].split("|")[0]
+                if tool.startswith("mcp__"):
+                    tool = "mcp__fixture__read_file"
+                field = {"Write": "content", "Read": "file_path", "Bash": "command"}.get(tool, "path")
+                args = {field: "x" * (128 * 1024 if tool == "Write" else 64 * 1024)}
+                payload = ({"tool_name": tool, "tool_input": args} if cli == "kimi" else
+                           {"toolName": "run_terminal_command", "toolInput": args})
+                command = MODULE.chassis_stamp.stamp(h["command"], cli)
+                with self.subTest(cli=cli, hook=h["command"], tool=tool), tempfile.TemporaryDirectory() as home:
+                    proc = subprocess.run(
+                        ["sh", "-c", command], input=json.dumps(payload).encode(),
+                        capture_output=True, timeout=h["timeout"], cwd=home,
+                        env={"PATH": os.environ["PATH"], "HOME": home, "TMPDIR": home},
+                    )
+                    self.assertEqual((proc.returncode, proc.stderr), (0, b""))
+                    result = json.loads(proc.stdout)
+                    decision = (result["hookSpecificOutput"]["permissionDecision"]
+                                if cli == "kimi" else result["decision"])
+                    self.assertEqual(decision, "deny")
+                    self.assertIn(b"(#651)", proc.stdout)
+
+    def test_grok_preserves_other_decisions_and_status(self) -> None:
+        hooks = MODULE.plugin_hooks(ROOT / "plugins/cross_cli_hooks.json", "grok", ROOT)
+        command = next(h["command"] for h in hooks if h["command"].endswith("/bash_command_guard.sh"))
+        dispatcher = shlex.quote(str(ROOT / "plugins/harness-core/bin/harness-hook"))
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "test dispatcher"
+            stub.write_text("#!/bin/sh\ncat\nprintf 'blocked' >&2\nexit 2\n")
+            stub.chmod(0o700)
+            reply = b'{"decision":"ask","reason":"review this (#651)"}\n\n'
+            proc = subprocess.run(["sh", "-c", command.replace(dispatcher, shlex.quote(str(stub)))],
+                                  input=reply, capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (2, reply, b"blocked"))
 
     def test_ambiguous_script_requires_an_event(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -143,9 +197,17 @@ class RenderKimiHooksTest(unittest.TestCase):
         widened = [entry for entry in expected if entry["event"] != "PostToolUseFailure"
                    and "Monitor" in str(entry.get("matcher") or "").split("|")]
         self.assertGreaterEqual(len(widened), 8)
+
+        def previous_command(entry):
+            command = str(entry["command"])
+            if "/bin/harness-hook " in command:
+                _, plugin, script = command.rsplit(" ", 2)
+                return f"bash /old/plugins/{plugin}/{script}"
+            return command
+
         old = "".join(
             self.table(
-                str(entry["command"]), event=str(entry["event"]),
+                previous_command(entry), event=str(entry["event"]),
                 matcher="|".join(m for m in str(entry["matcher"]).split("|")
                                  if m not in ("Monitor", "monitor")),
                 timeout=int(entry["timeout"]),
@@ -164,6 +226,7 @@ class RenderKimiHooksTest(unittest.TestCase):
         # The installer never issued a pre-Monitor failure registration (#556).
         personal += self.table(str(value_scrub["command"]), event="PostToolUseFailure",
                                matcher="Bash|Grep|Task|Agent|WebFetch|mcp__.*", timeout=10)
+        personal += self.table(self.command, matcher="Bash")
         user = self.table("printf user", event="Stop", matcher=None)
         managed = MODULE.render_block(expected)
         for label, old_config in (("before markers", user + personal + old + managed),
@@ -189,19 +252,22 @@ class RenderKimiHooksTest(unittest.TestCase):
         )
 
     def test_managed_block_with_foreign_root_is_drift(self) -> None:
-        foreign = [
-            hook(
-                "export HARNESS_CHASSIS=kimi; bash "
-                "/stale-worktree/plugins/harness-core/hooks/"
-                "bash_command_guard.sh"
-            )
-        ]
+        foreign = [hook(self.command.replace("/canonical/", "/stale-worktree/"))]
         problems = MODULE.verify_config(
             MODULE.render_block(foreign), self.expected
         )
         self.assertIn(
             "managed marker hook tuples differ from overlay", problems
         )
+
+    def test_dispatcher_ownership_is_per_target(self) -> None:
+        self.assertEqual(MODULE.owned_path(self.command), "harness-core/hooks/bash_command_guard.sh")
+        other = self.command.replace("bash_command_guard", "personal")
+        managed = MODULE.render_block(self.expected)
+        self.assertEqual(MODULE.verify_config(self.table(other) + managed, self.expected), [])
+        for command in (self.command, self.command + " --extra"):
+            problems = MODULE.verify_config(self.table(command) + managed, self.expected)
+            self.assertTrue(any("duplicate_or_unexpected=1" in p for p in problems), problems)
 
     def test_plain_uninstalled_config_is_not_drift(self) -> None:
         plain = 'default_model = "kimi-code/k3"\n'
