@@ -58,7 +58,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh fabricated_user_turn_guard.py 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" fabricated_user_turn_guard.py 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           }
         ]
@@ -73,17 +73,17 @@
           },
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh subaruedit_hex_codec_guard.py 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" subaruedit_hex_codec_guard.py 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh branch_policy_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" branch_policy_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh pg_rotation_propagation_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" pg_rotation_propagation_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
@@ -108,7 +108,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh credential_file_read_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" credential_file_read_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           }
         ]
@@ -118,12 +118,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh check_zsh_reserved_vars.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" check_zsh_reserved_vars.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh check_psycopg_placeholders.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=./hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" check_psycopg_placeholders.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {

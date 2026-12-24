@@ -28,12 +28,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ../harness-core/hooks/agy_guard_entry.sh pipeline_preflight_gate.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=../harness-core/hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" pipeline_preflight_gate.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
             "type": "command",
-            "command": "bash ../harness-core/hooks/agy_guard_entry.sh phase_review_gate.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "entry=../harness-core/hooks/agy_guard_entry.sh; [ -f \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && bash \"$entry\" phase_review_gate.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           }
         ]

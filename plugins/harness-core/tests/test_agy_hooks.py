@@ -152,7 +152,10 @@ class AntigravityHooks(unittest.TestCase):
         for guard in AGY_GUARDS[root.name]:
             old = [h for b in expected["PreToolUse"] for h in b["hooks"] if f"hooks/{guard}" in h["command"]]
             self.assertEqual(len(old), 1, guard)
-            old[0]["command"] = (f"bash {base}/hooks/agy_guard_entry.sh {guard}"
+            old[0]["command"] = (f"entry={base}/hooks/agy_guard_entry.sh; "
+                                 '[ -f "$entry" ] && tail -n 1 "$entry" 2>/dev/null | '
+                                 "{ IFS= read -r last && [ \"$last\" = '# agy-guard-entry-end' ]; } && "
+                                 f'bash "$entry" {guard}'
                                  " 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'")
         manifest = json.loads((root / "hooks.json").read_text())
         self.assertEqual(manifest, {root.name: expected})
@@ -290,6 +293,28 @@ class AntigravityHooks(unittest.TestCase):
         for guard in AGY_GUARDS[root.name]:
             result = self.native(root, guard, json.dumps(self.event("echo ok")).encode())
             self.assertEqual(json.loads(result)["decision"], "deny")
+
+    def test_incomplete_native_wrapper_never_allows(self):
+        wrapper = self.root / "harness-core/hooks/agy_guard_entry.sh"
+        wrapper.parent.mkdir(parents=True)
+        for plugin in AGY_GUARDS:
+            (self.root / plugin).mkdir(exist_ok=True)
+            shutil.copy2(CORE.parent / plugin / "hooks.json", self.root / plugin)
+        source = (HOOKS / wrapper.name).read_bytes()
+        raw = json.dumps(self.event("echo ok")).encode()
+        # Include an empty file, every line boundary and a missing final newline.
+        cuts = {0, len(source) - 1}
+        cuts.update(i + 1 for i, byte in enumerate(source[:-1]) if byte == 10)
+        for end in sorted(cuts):
+            wrapper.write_bytes(source[:end])
+            for plugin, guards in AGY_GUARDS.items():
+                for guard in guards:
+                    with self.subTest(end=end, guard=guard):
+                        result = self.native(self.root / plugin, guard, raw)
+                        self.assertEqual(json.loads(result)["decision"], "deny")
+                        self.assertIn(b"Reinstall", result)
+        self.assertTrue(source.endswith(b"# agy-guard-entry-end\n"))
+        self.assertEqual(source.count(b"# agy-guard-entry-end"), 1)
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
