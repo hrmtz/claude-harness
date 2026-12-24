@@ -38,6 +38,9 @@ class AgyPluginDriftTest(unittest.TestCase):
         else:
             (hooks / "hooks.json").unlink()
             (hooks.parent / "hooks.json").write_text("{}")
+        if plugin == "harness-core":
+            (hooks.parent / "bin").mkdir()
+            shutil.copy(native.parent / "bin/harness_hook_size_gate.py", hooks.parent / "bin")
         (hooks / "__pycache__").mkdir()
         (hooks / "__pycache__/lib.pyc").write_bytes(b"cache")
         return hooks
@@ -74,10 +77,17 @@ class AgyPluginDriftTest(unittest.TestCase):
 
     def test_copy_converted_before_the_native_manifest_is_drift(self) -> None:
         self.install("harness-core", convert=True)
-        self.install("harness-rails")
+        self.install("harness-rails", convert=True)
         result = self.check()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("/hooks.json (differs)", result.stdout)
+        self.assertEqual(result.stdout.count("/hooks.json (differs)"), 2)
+
+    def test_missing_size_limits_are_drift(self) -> None:
+        hooks = self.install("harness-core")
+        (hooks.parent / "bin/harness_hook_size_gate.py").unlink()
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("/bin/harness_hook_size_gate.py (missing)", result.stdout)
 
     def test_installed_plugin_without_hooks_is_drift(self) -> None:
         shutil.rmtree(self.install("harness-core"))

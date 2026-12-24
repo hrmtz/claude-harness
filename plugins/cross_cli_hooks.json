@@ -1,7 +1,7 @@
 {
   "description": "Cross-CLI hook overlay (gh #55). The SSOT for events/matchers/timeouts is each plugin's hooks/hooks.json; this file only selects WHICH hooks each non-Claude CLI consumes, and in what order. Claude Code consumes the full hooks.json union via scripts/sync_hooks_to_live.py. Codex consumes each plugin's hooks.json natively (docs/codex_plugins.md), so it has no section here. Consumers: install-grok-hooks.sh (grok), install-kimi-hooks.sh (kimi), scripts/check_cross_cli_hooks.sh (drift test).",
   "agy": {
-    "note": "Antigravity CLI 1.6 converts the harness-rails plugin manifest directly. harness-core ships a native agy manifest (.antigravity-plugin/plugin.json and the root hooks.json) so the Bash guard goes through an agy-only entry (#495). No overlay hook list is required here. See docs/agy_hooks.md."
+    "note": "Antigravity CLI 1.6 loads the native harness-core and harness-rails manifests (.antigravity-plugin/plugin.json and root hooks.json). No overlay hook list is required here. See docs/agy_hooks.md."
   },
   "grok": {
     "note": "Native Grok hooks via ~/.grok/hooks/harness.json (install-grok-hooks.sh). Bash-shaped PreToolUse/PostToolUse/PostToolUseFailure/UserPromptSubmit only; Read/Write matchers deferred to Phase 1.5 (Grok toolInput schema confirmation). Grok maps matcher 'Bash' -> run_terminal_command; event/matcher/timeout are looked up from the owning plugin's hooks.json (same SSOT as codex). Deny shape + payload differences are absorbed by harness-core/hooks/lib.sh (emit_deny/parse_tool_command). Order within an event is preserved.",

@@ -224,10 +224,14 @@ class AntigravityHooks(unittest.TestCase):
                     self.assertEqual(answer["decision"], "deny")
                     self.assertIn("(#651)", answer["reason"])
 
-    def test_native_limit_counts_all_argument_bytes_and_replays_stdin(self):
+    def guard_fixture(self):
         root = self.root / CORE.name
         name = "branch_policy_guard.sh"
         shutil.copytree(CORE, root, ignore=shutil.ignore_patterns(name, "__pycache__", "tests"))
+        return root, name
+
+    def test_native_limit_counts_all_argument_bytes_and_replays_stdin(self):
+        root, name = self.guard_fixture()
         (root / "hooks" / name).write_text('if true; then\n    cat > "$HOME/seen"\nfi\n\nexit 0\n')
         seen = self.root / "seen"
         for tool in ("run_command", "write_file", "write_to_file", "edit_file", "replace_file_content"):
@@ -247,6 +251,27 @@ class AntigravityHooks(unittest.TestCase):
                 result = self.native(root, name, json.dumps(data).encode())
                 self.assertEqual(json.loads(result)["decision"], "deny")
                 self.assertFalse(seen.exists())
+
+    def test_native_guard_failure_is_an_explicit_deny(self):
+        root, name = self.guard_fixture()
+        guard = root / "hooks" / name
+        raw = json.dumps(self.event("echo ok")).encode()
+        for body in ("", "exit 2", "printf invalid", "sleep 30"):
+            with self.subTest(body=body):
+                if body:
+                    guard.write_text(f"if true; then\n    {body}\nfi\n\nexit 0\n")
+                result = self.native(root, name, raw)
+                self.assertEqual(json.loads(result)["decision"], "deny")
+
+    def test_native_rejects_malformed_input_and_unknown_guards(self):
+        for raw in (b"{", b'{"toolCall":{"name":"run_command","args":[]}}'):
+            result = self.native(CORE, "branch_policy_guard.sh", raw)
+            self.assertEqual(json.loads(result)["decision"], "deny")
+        for name in ("lib.sh", "other.sh", "bash_command_guard.sh"):
+            proc = subprocess.run(["bash", str(HOOKS / "agy_guard_entry.sh"), name],
+                                  input=json.dumps(self.event("echo ok")).encode(), cwd=CORE,
+                                  env=self.env, capture_output=True, check=True, timeout=5)
+            self.assertEqual(json.loads(proc.stdout)["decision"], "deny")
 
     def test_native_deny_keeps_compact_output(self):
         name = "check_zsh_reserved_vars.sh"
