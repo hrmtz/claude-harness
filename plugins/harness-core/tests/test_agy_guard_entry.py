@@ -35,8 +35,7 @@ BASH = shutil.which("bash")
 # plugins/harness-core/hooks/hooks.json as agy's converter writes it
 # (${CLAUDE_PLUGIN_ROOT} -> "."). Set it to the agy-only entry once it exists,
 # e.g. 'exec bash ./hooks/<agy entry>.sh'.
-AGY_ENTRY = next(h["command"] for b in json.loads((CORE / "hooks.json").read_text())["harness-core"]["PreToolUse"]
-                 for h in b["hooks"] if "bash_command_guard.sh" in h["command"])
+AGY_ENTRY = "exec bash ./hooks/agy_bash_guard_entry.sh"  # root hooks.json (test_agy_hooks.py checks it)
 
 # Must stay under agy's hook kill with margin (the guard's watchdog is 3 s).
 DEADLINE = 4.8
@@ -288,7 +287,7 @@ class AgyRegistration(Harness):
         """Point the copy's fixed interpreter at a stub."""
         stub = self.tmp / "python3"
         write_exe(stub, body)
-        entry = root / "hooks/agy_guard_entry.sh"
+        entry = root / "hooks/agy_bash_guard_entry.sh"
         text = entry.read_text()
         self.assertEqual(text.count("\nPY=/usr/bin/python3\n"), 1)
         entry.write_text(text.replace("\nPY=/usr/bin/python3\n", f"\nPY={stub}\n"))

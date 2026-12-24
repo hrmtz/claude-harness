@@ -21,22 +21,21 @@ import time
 
 START = time.monotonic()
 HOOKS = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HOOKS, "../bin"))
+sys.path[:0] = [HOOKS, os.path.join(HOOKS, "../bin")]
 try:
+    import agy_bash_guard_entry as bash_entry
     from harness_hook_size_gate import COMMAND_LIMIT, FILE_LIMIT
 finally:
-    sys.path.pop(0)
+    del sys.path[:2]
 
 RAILS = os.path.normpath(os.path.join(HOOKS, "../../harness-rails/hooks"))
-GUARD = "bash_command_guard.sh"
 RAILS_GUARDS = {"pipeline_preflight_gate.sh", "phase_review_gate.sh"}
 HELPERS = {"lib.sh", "hook_compat.py", "preflight_input.sh"}
 FILE_TOOLS = {"write_to_file", "write_file", "replace_file_content", "edit_file"}
 # The current last lines of each file. test_agy_hooks.py checks that they still
 # are and occur once. Only these guards may be selected by a native manifest.
 ENDINGS = {
-    GUARD: b'    emit_deny "$MSG"\nfi\n\nexit 0\n',
-    "lib.sh": b"                  | .event.part.text)' 2>/dev/null \\\n        | head -n \"$n\"\n}\n",
+    "lib.sh": bash_entry.ENDINGS["lib.sh"],
     "fabricated_user_turn_guard.py": b'\nif __name__ == "__main__":\n    raise SystemExit(_hook())\n',
     "subaruedit_hex_codec_guard.py": b'\nif __name__ == "__main__":\n    raise SystemExit(main())\n',
     "hook_compat.py": (b'== "MODEL":\n                text = row.get("content") if row.get("status") == "DONE" else None\n'
@@ -51,9 +50,6 @@ ENDINGS = {
     "pipeline_preflight_gate.sh": "\n🔥 修造: $shuzo\nEOF\n".encode(),
     "phase_review_gate.sh": "\n# All 4 layers OK + within TODO threshold → allow\nexit 0\n".encode(),
 }
-# Counted from START, so this check answers just before the wrapper's 3.6 s
-# group kill when start-up was quick. The inner body has no watchdog of its own.
-GUARD_LIMIT = 3.3
 
 
 def script(name):
@@ -71,17 +67,6 @@ def whole(name):
             return stat.S_ISREG(os.fstat(fd).st_mode) and f.read().endswith(ENDINGS[name])
     except OSError:
         return False
-
-
-def deny_reason(out):
-    try:
-        answer = json.loads(out.decode("utf-8"))
-    except ValueError:
-        return None
-    if (isinstance(answer, dict) and set(answer) == {"decision", "reason"} and answer["decision"] == "deny"
-            and isinstance(answer["reason"], str) and answer["reason"]):
-        return answer["reason"]
-    return None
 
 
 def size_refusal(raw):
@@ -111,22 +96,17 @@ def verdict(name):
         files.append("preflight_input.sh")
     if not all(whole(f) for f in files):
         return "deny", "Guard files are missing or cut short. Reinstall the agy plugins."
-    # The guard runs as its own inner body: its outer part would move the body
-    # and its watchdog into process groups of their own (set -m), out of reach
-    # of the wrapper's group kill. Here the guard and everything it starts stay
-    # in this check's group, and the wrapper kills that group when it is done.
-    env = dict(os.environ, BASH_COMMAND_GUARD_INNER=str(os.getpid())) if name == GUARD else None
     interpreter = [sys.executable, "-EsSB"] if python else ["bash"]
-    proc = subprocess.Popen([*interpreter, script(name)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    proc = subprocess.Popen([*interpreter, script(name)], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
-        out, _ = proc.communicate(raw, timeout=max(0, START + GUARD_LIMIT - time.monotonic()))
+        out, _ = proc.communicate(raw, timeout=max(0, START + bash_entry.GUARD_LIMIT - time.monotonic()))
     except subprocess.TimeoutExpired:
         proc.kill()
         return "deny", "Guard timed out."
     if proc.returncode != 0:
         return "deny", f"Guard failed (status {proc.returncode})."
     if out:
-        return "deny", deny_reason(out) or "Guard gave no agy decision."
+        return "deny", bash_entry.deny_reason(out) or "Guard gave no agy decision."
     return "allow", None
 
 
@@ -139,10 +119,8 @@ def main():
     if kind == "allow":
         print("allow")
     else:
-        # #495 used Python's default JSON. The direct guards used compact UTF-8.
         reply = {"decision": "deny", "reason": reason}
-        encoded = json.dumps(reply) if name == GUARD else json.dumps(reply, ensure_ascii=False, separators=(",", ":"))
-        print("deny " + encoded)
+        print("deny " + json.dumps(reply, ensure_ascii=False, separators=(",", ":")))
 
 
 if __name__ == "__main__":

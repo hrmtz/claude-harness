@@ -1,5 +1,5 @@
 #!/bin/bash
-# agy-only entry for the deny-capable guards (#495, #691).
+# agy-only size gate and watchdog for the nine guards outside the #495 Bash entry.
 #
 # agy reads any nonzero exit, timeout or invalid JSON from a PreToolUse hook as
 # allow, so this always exits 0: silent for a clean guard allow, the deny JSON
@@ -43,15 +43,15 @@ exec 3< <(
 )
 exec 4<&-
 IFS= read -r -d '' -t 4 reply <&3
-[ $? -le 128 ] && [ -n "$reply" ] || deny "Bash guard timed out."
+[ $? -le 128 ] && [ -n "$reply" ] || deny "Guard timed out."
 kill -KILL -- "-${reply%%$'\n'*}" 2>/dev/null
 reply=${reply#*$'\n'}
-[ "${reply##*$'\n'}" = 0 ] || deny "Bash guard check failed."
+[ "${reply##*$'\n'}" = 0 ] || deny "Guard check failed."
 reply=${reply%$'\n'*}
 reply=${reply%$'\n'}
 case "$reply" in
-    *$'\n'*) deny "Bash guard check gave no verdict." ;;
+    *$'\n'*) deny "Guard check gave no verdict." ;;
     allow) exit 0 ;;
     "deny {"*"}") printf '%s\n' "${reply#deny }" ;;
-    *) deny "Bash guard check gave no verdict." ;;
+    *) deny "Guard check gave no verdict." ;;
 esac

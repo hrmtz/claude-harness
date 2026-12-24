@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash ./hooks/agy_guard_entry.sh bash_command_guard.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "command": "exec bash ./hooks/agy_bash_guard_entry.sh",
             "timeout": 5
           },
           {

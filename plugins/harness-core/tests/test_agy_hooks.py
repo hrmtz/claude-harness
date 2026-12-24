@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,7 @@ AGY_MATCHERS = {
 AGY_UNMATCHED = ("PowerShell", "mcp__.*__(read_file|read_text_file|get_file)$")  # "no tool matches it"
 AGY_GUARDS = {
     "harness-core": {
-        "fabricated_user_turn_guard.py", "bash_command_guard.sh", "subaruedit_hex_codec_guard.py",
+        "fabricated_user_turn_guard.py", "subaruedit_hex_codec_guard.py",
         "branch_policy_guard.sh", "pg_rotation_propagation_guard.sh", "credential_file_read_guard.sh",
         "check_zsh_reserved_vars.sh", "check_psycopg_placeholders.sh",
     },
@@ -143,6 +144,10 @@ class AntigravityHooks(unittest.TestCase):
                 elif matcher not in AGY_UNMATCHED:
                     self.assertIn(matcher, AGY_MATCHERS, "new matcher: regenerate the root hooks.json")
                     expected[event].append({"matcher": AGY_MATCHERS[matcher], "hooks": hooks})
+        if root == CORE:
+            bash, = (h for b in expected["PreToolUse"] for h in b["hooks"]
+                     if 'exec bash "./hooks/bash_command_guard.sh"' in h["command"])
+            bash["command"] = "exec bash ./hooks/agy_bash_guard_entry.sh"
         base = "." if root == CORE else "../harness-core"
         for guard in AGY_GUARDS[root.name]:
             old = [h for b in expected["PreToolUse"] for h in b["hooks"] if f"hooks/{guard}" in h["command"]]
@@ -155,9 +160,29 @@ class AntigravityHooks(unittest.TestCase):
         self.assertEqual(plugin["name"], root.name)
         # Only agy reaches the entry: no other CLI's registration names it.
         for other in (shared, CORE.parent / "cross_cli_hooks.json"):
+            self.assertNotIn("agy_bash_guard_entry", other.read_text())
             self.assertNotIn("agy_guard_entry", other.read_text())
 
     def test_agy_guard_endings(self):
+        # The agy entry allows only when the guard and lib.sh end with these
+        # lines (#495). If one changes, update ENDINGS in agy_bash_guard_entry.py;
+        # otherwise agy denies every shell command.
+        sys.path.insert(0, str(HOOKS))
+        try:
+            import agy_bash_guard_entry as entry
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(set(entry.ENDINGS), {"bash_command_guard.sh", "lib.sh"})
+        for name, ending in entry.ENDINGS.items():
+            with self.subTest(name):
+                text = (HOOKS / name).read_bytes()
+                self.assertTrue(text.endswith(ending), f"{name} no longer ends with its ENDINGS entry")
+                # Once only, so a copy cut short anywhere cannot end with it.
+                self.assertEqual(text.count(ending), 1, name)
+                self.assertGreaterEqual(ending.count(b"\n"), 3, name)
+                self.assertTrue(entry.whole(name))
+
+    def test_agy_size_guard_endings(self):
         # The agy entry checks the last lines of the guard and its helpers (#495).
         # Update ENDINGS in agy_guard_entry.py when those lines change.
         sys.path.insert(0, str(HOOKS))
@@ -174,6 +199,72 @@ class AntigravityHooks(unittest.TestCase):
                 self.assertEqual(text.count(ending), 1, name)
                 self.assertGreaterEqual(ending.count(b"\n"), 3, name)
                 self.assertTrue(entry.whole(name))
+
+    def native(self, root, name, raw):
+        blocks = json.loads((root / "hooks.json").read_text())[root.name]["PreToolUse"]
+        command, = (h["command"] for b in blocks for h in b["hooks"] if name in h["command"])
+        proc = subprocess.run(["sh", "-c", command], input=raw, cwd=root, env=self.env,
+                              capture_output=True, check=True, timeout=5)
+        self.assertEqual(proc.stderr, b"")
+        return proc.stdout
+
+    def test_all_native_guards_refuse_oversize(self):
+        for plugin, guards in AGY_GUARDS.items():
+            for guard in guards:
+                tool = "run_command"
+                if guard == "credential_file_read_guard.sh":
+                    tool = "grep_search"
+                elif guard.startswith("check_"):
+                    tool = "write_file"
+                with self.subTest(guard=guard):
+                    data = self.event("echo ok")
+                    data["toolCall"]["name"] = tool
+                    data["toolCall"]["args"]["other"] = "x" * (128 * 1024)
+                    answer = json.loads(self.native(CORE.parent / plugin, guard, json.dumps(data).encode()))
+                    self.assertEqual(answer["decision"], "deny")
+                    self.assertIn("(#651)", answer["reason"])
+
+    def test_native_limit_counts_all_argument_bytes_and_replays_stdin(self):
+        root = self.root / CORE.name
+        name = "branch_policy_guard.sh"
+        shutil.copytree(CORE, root, ignore=shutil.ignore_patterns(name, "__pycache__", "tests"))
+        (root / "hooks" / name).write_text('if true; then\n    cat > "$HOME/seen"\nfi\n\nexit 0\n')
+        seen = self.root / "seen"
+        for tool in ("run_command", "write_file", "write_to_file", "edit_file", "replace_file_content"):
+            with self.subTest(tool=tool):
+                data = self.event("echo ok")
+                data["toolCall"]["name"] = tool
+                args = data["toolCall"]["args"]
+                args["other"] = "水"
+                limit = (64 if tool == "run_command" else 128) * 1024
+                size = len(json.dumps(args, ensure_ascii=False, separators=(",", ":")).encode())
+                args["other"] += "x" * (limit - size)
+                raw = json.dumps(data, indent=2).encode() + b"\n"
+                self.assertEqual(self.native(root, name, raw), b"")
+                self.assertEqual(seen.read_bytes(), raw)
+                seen.unlink()
+                args["other"] += "x"
+                result = self.native(root, name, json.dumps(data).encode())
+                self.assertEqual(json.loads(result)["decision"], "deny")
+                self.assertFalse(seen.exists())
+
+    def test_native_deny_keeps_compact_output(self):
+        name = "check_zsh_reserved_vars.sh"
+        data = self.event("echo ok")
+        data["toolCall"] = {"name": "write_file", "args": {"Path": "sample.sh", "Content": "status=1\n"}}
+        raw = json.dumps(data).encode()
+        direct = subprocess.run(["bash", str(HOOKS / name)], input=raw, cwd=CORE, env=self.env,
+                                capture_output=True, check=True, timeout=5)
+        self.assertEqual(json.loads(direct.stdout)["decision"], "deny")
+        self.assertEqual(self.native(CORE, name, raw), direct.stdout)
+
+    def test_native_rails_requires_core_entry(self):
+        root = self.root / "harness-rails"
+        root.mkdir()
+        shutil.copy2(CORE.parent / root.name / "hooks.json", root)
+        for guard in AGY_GUARDS[root.name]:
+            result = self.native(root, guard, json.dumps(self.event("echo ok")).encode())
+            self.assertEqual(json.loads(result)["decision"], "deny")
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
