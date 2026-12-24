@@ -6,8 +6,8 @@ runs must answer every refusal with agy's deny JSON and exit 0. Claude and
 Codex registrations must keep their own protocol even when the agy session
 they started from leaks HARNESS_CHASSIS=agy or ANTIGRAVITY_CONVERSATION_ID.
 
-Swap the entry under test with AGY_ENTRY (one place). Point the tests at a
-checkout with HARNESS_REPO (default: the checkout this file sits in, at
+Run the installed command from the native agy manifest. Point the tests at
+a checkout with HARNESS_REPO (default: the checkout this file sits in, at
 plugins/harness-core/tests/). Every run uses a scratch HOME, HISTFILE=/dev/null,
 no tmux and no inherited host variables. Commands are classified, never run.
 
@@ -30,12 +30,10 @@ REPO = Path(os.environ.get("HARNESS_REPO") or HERE.parents[3])
 CORE = REPO / "plugins/harness-core"
 BASH = shutil.which("bash")
 
-# The command agy's registration runs, with cwd = agy's plugin copy
-# ($HOME/.gemini/config/plugins/harness-core). None: the Bash guard's line in
-# plugins/harness-core/hooks/hooks.json as agy's converter writes it
-# (${CLAUDE_PLUGIN_ROOT} -> "."). Set it to the agy-only entry once it exists,
-# e.g. 'exec bash ./hooks/<agy entry>.sh'.
-AGY_ENTRY = "exec bash ./hooks/agy_bash_guard_entry.sh"  # root hooks.json (test_agy_hooks.py checks it)
+(AGY_ENTRY,) = (
+    h["command"] for b in json.loads((CORE / "hooks.json").read_text())["harness-core"]["PreToolUse"]
+    for h in b["hooks"] if "agy_bash_guard_entry.sh" in h["command"]
+)
 
 # Must stay under agy's hook kill with margin (the guard's watchdog is 3 s).
 DEADLINE = 4.8
@@ -187,9 +185,8 @@ class AgyRegistration(Harness):
             self.dispatcher()
         if prepare:
             prepare(root)
-        command = AGY_ENTRY or guard_line().replace("${CLAUDE_PLUGIN_ROOT}", ".")
         try:
-            return self.run_command(command, payload, root, env, hold_stdin)
+            return self.run_command(AGY_ENTRY, payload, root, env, hold_stdin)
         finally:
             shutil.rmtree(self.home)
             self.home.mkdir()

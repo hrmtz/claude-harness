@@ -68,7 +68,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "exec bash ./hooks/agy_bash_guard_entry.sh",
+            "command": "entry=./hooks/agy_bash_guard_entry.sh; [ -f \"$entry\" ] && [ ! -L \"$entry\" ] && tail -n 1 \"$entry\" 2>/dev/null | { IFS= read -r last && [ \"$last\" = '# agy-bash-guard-entry-end' ]; } && bash \"$entry\" 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
             "timeout": 5
           },
           {
