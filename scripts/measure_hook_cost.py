@@ -612,10 +612,18 @@ def synthetic_transcript(path: Path, size: int) -> None:
                            "cwd": "/work/project", "sessionId": sid, "version": "2.1.0",
                            "gitBranch": "dev", "type": kind, "message": message, "uuid": uid,
                            "timestamp": f"2026-12-24T01:{n // 60 % 60:02d}:{n % 60:02d}.000Z", **extra},
-                          ensure_ascii=False) + "\n"
+                          ensure_ascii=False, separators=(",", ":")) + "\n"  # compact, as Claude writes it
         out.write(line)
         written += len(line.encode())
         parent = uid
+
+    def reply(content: list, stop: str, tokens: int) -> None:
+        mid = f"{n:024x}"
+        record("assistant", {"id": f"msg_{mid}", "type": "message", "role": "assistant",
+                             "model": "claude-opus-5-5", "content": content, "stop_reason": stop,
+                             "usage": {"input_tokens": 6, "cache_creation_input_tokens": 400,
+                                       "cache_read_input_tokens": tokens, "output_tokens": 80}},
+               requestId=f"req_{mid}")
 
     listing = "".join(f"-rw-r--r--  1 user  staff  {1000 + i * 37:6d} Dec 24 09:{i % 60:02d} file_{i:03d}.py\n"
                       for i in range(60))
@@ -623,16 +631,13 @@ def synthetic_transcript(path: Path, size: int) -> None:
         while written < size:
             tid = f"toolu_{n:024d}"
             record("user", {"role": "user", "content": "テストを実行して、失敗した箇所をまとめて。"})
-            record("assistant", {"role": "assistant", "model": "claude-opus-5-5", "content": [
-                {"type": "tool_use", "id": tid, "name": "Bash",
-                 "input": {"command": "ls -l src", "description": "List source files"}}],
-                "usage": {"input_tokens": 1200, "output_tokens": 80}})
+            reply([{"type": "tool_use", "id": tid, "name": "Bash",
+                    "input": {"command": "ls -l src", "description": "List source files"}}], "tool_use", 20000 + n)
             record("user", {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": tid, "content": listing, "is_error": False}]},
                 toolUseResult={"stdout": listing, "stderr": "", "interrupted": False, "isImage": False})
-            record("assistant", {"role": "assistant", "model": "claude-opus-5-5", "content": [
-                {"type": "text", "text": "ドーモ。src 配下 60 file 確認。失敗 test なし、全件 pass。次は lint を回す。"}],
-                "usage": {"input_tokens": 2400, "output_tokens": 60}})
+            reply([{"type": "text", "text": "ドーモ。src 配下 60 file 確認。失敗 test なし、全件 pass。次は lint を回す。"}],
+                  "end_turn", 20000 + n)
 
 
 def scratch_home(root: Path, repo: Path, transcript: Path | None) -> Path:

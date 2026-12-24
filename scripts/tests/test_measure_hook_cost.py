@@ -622,6 +622,17 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertEqual(rows[-1]["message"]["content"][0]["type"], "text")  # ends on an assistant reply
         self.assertTrue(all(r["sessionId"] == SID and r["uuid"] for r in rows))
         self.assertEqual([r["parentUuid"] for r in rows[1:]], [r["uuid"] for r in rows[:-1]])
+        # compact like real logs: the stall hook's grep finds the last assistant reply
+        lines = path.read_text(encoding="utf-8").splitlines()
+        needle = "grep -m1 '\"type\":\"assistant\"'"
+        self.assertIn(needle, (ROOT / "plugins/harness-core/hooks/stall_autocontinue.sh").read_text())
+        self.assertEqual(next(x for x in reversed(lines) if '"type":"assistant"' in x), lines[-1])
+        self.assertIn("ドーモ", lines[-1])  # ensure_ascii=False
+        # context_lifecycle counts an assistant row only with a message id and paid usage
+        replies = [r for r in rows if r["type"] == "assistant"]
+        self.assertTrue(all(r["message"]["id"].startswith("msg_") and r["requestId"]
+                            and r["message"]["usage"]["cache_read_input_tokens"] > 0 for r in replies))
+        self.assertEqual(len({r["message"]["id"] for r in replies}), len(replies))
         # the run copies it into each trial HOME and says which transcript it used
         stop = self.settings("ts", {"Stop": [hook('test "$(wc -c < "$HOME/transcript.jsonl")" -ge 50000')]})
         result = self.run_script("--a", f"{ROOT}={stop}", "--pairs", "1", "--warmup", "0", "--steps", "Stop",
