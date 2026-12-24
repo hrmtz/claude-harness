@@ -350,6 +350,20 @@ def check_716_structural_containment():
         types = [r["payload"]["type"] for r in rows]
         cases += [(f"{name}: row types intact", types, ["custom_tool_call", "item_completed", row_type]),
                   (f"{name}: state", state, want)]
+        if value != row_type[1:17]:
+            cases.append((f"{name}: value gone", any(value in json.dumps(r) for r in rows), False))
+    # A short structural value inside a secret keeps the pass failed, but the bare copy
+    # of the secret is still replaced (security review of the (2) head).
+    value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    labelled = "API_" + "TOKEN=" + value
+    short_id = {"type": "response_item", "payload": {"type": "message", "id": "1", "content": []}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), short_id, output("call_1", labelled),
+                                echo_row("saw " + value)], labelled)
+    cases += [("short structural id inside the value: state", state, "failed"),
+              ("short structural id inside the value: bare copy gone",
+               any(value in json.dumps(r) for r in rows), False),
+              ("short structural id inside the value: id kept",
+               [r["payload"].get("id") for r in rows if r["payload"]["type"] == "message"], ["1", None])]
     point("(2)", cases)
 
 
