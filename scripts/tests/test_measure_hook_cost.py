@@ -465,6 +465,10 @@ class MeasureHookCostTest(unittest.TestCase):
                                           '{ python3 "/home/someone/.claude/hooks/x.py" 2>/dev/null || exit 0; exit 0; }; ')
         guarded = mhc.guard_command(python_shape + " 2>/dev/null || exit 0", trust=False)
         self.assertNotIn("/home/someone", guarded)
+        refusal = python_shape + ' || [ "$?" -ne 2 ] || exit 2'
+        self.assertEqual(mhc.guard_command(refusal, trust=False), mhc.guard_command(python_shape, trust=False))
+        with self.assertRaises(SystemExit):
+            mhc.guard_command(refusal + " || exit 0", trust=False)
         # live settings, if present, are all accepted
         live = Path(REAL_HOME) / ".claude/settings.json"
         if live.is_file() and "hooks" in json.loads(live.read_text()):

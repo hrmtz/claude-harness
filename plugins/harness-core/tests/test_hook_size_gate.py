@@ -324,6 +324,57 @@ def test_without_a_payload_inherited_grok_variables_refuse_on_stderr(env, tmp_pa
     assert result.returncode == 0 and json.loads(result.stdout)["decision"] == "deny"
 
 
+def gated_commands():
+    targets = set(gate.gated())
+    for plugin in gate.PLUGINS:
+        path = CORE.parent / plugin / "hooks/hooks.json"
+        if not path.exists():
+            continue
+        for event, blocks in json.loads(path.read_text())["hooks"].items():
+            for block in blocks:
+                for hook in block["hooks"]:
+                    command = hook["command"]
+                    for target in targets:
+                        if f'harness-hook" {target.replace("/", " ", 1)}' in command:
+                            yield event, target, command
+
+
+def test_gated_registrations_preserve_refusal(env, tmp_path):
+    # The same script is gated on PostToolUse and PostToolUseFailure too (#708).
+    link = tmp_path / ".local/bin/harness-hook"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(DISPATCHER)
+    commands = list(gated_commands())
+    assert {target for _, target, _ in commands} == set(gate.gated())
+    assert {event for event, target, _ in commands if target.endswith("/fabricated_user_turn_guard.py")} == {
+        "PreToolUse", "PostToolUse", "PostToolUseFailure"}
+    for event, target, command in commands:
+        payload = json.dumps(pre("Bash", {"command": "echo ok"}, event))
+        broken = dict(env, GROK_SESSION_ID="g", TMPDIR=str(tmp_path / "missing"))
+        result = subprocess.run(["sh", "-c", command], input=payload, env=broken, text=True,
+                                capture_output=True, timeout=10, cwd=tmp_path)
+        assert result.returncode == 2 and not result.stdout and "private buffer" in result.stderr, (event, target)
+        result = subprocess.run(["sh", "-c", command], input=payload, env=env, text=True,
+                                capture_output=True, timeout=10, cwd=tmp_path)
+        # The PowerShell guard refuses unconditionally, including on a small input.
+        expected = 2 if target.endswith("/powershell_guard.sh") else 0
+        assert result.returncode == expected and not result.stdout and "private buffer" not in result.stderr, target
+    print(f"refusals and small controls {len(commands)}/{len(commands)} each")
+
+
+def test_fabricated_turn_registrations_keep_fail_open(env, tmp_path):
+    link = tmp_path / ".local/bin/harness-hook"
+    link.parent.mkdir(parents=True)
+    link.write_text("#!/bin/sh\n# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1\nexit 1\n")
+    link.chmod(0o700)
+    commands = [cmd for _, target, cmd in gated_commands() if target.endswith("/fabricated_user_turn_guard.py")]
+    assert len(commands) == 3
+    for command in commands:
+        result = subprocess.run(["sh", "-c", command], input=b"{}", env=env, capture_output=True, timeout=10)
+        assert result.returncode == 0 and not result.stdout
+    print(f"non-refusal errors {len(commands)}/{len(commands)}")
+
+
 def test_an_unreadable_input_is_an_explicit_decision(env, tmp_path):
     for host, want in FAILURE_HOSTS:
         stdin = os.open(tmp_path, os.O_RDONLY)  # reading a directory fails
