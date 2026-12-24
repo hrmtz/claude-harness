@@ -573,6 +573,8 @@ def _spans(text, program):
     quoted = json.dumps(text, ensure_ascii=False).encode("utf-8", "backslashreplace")
     pieces = re.split(f"({SECRET_MARK}|{OTHER_MARK})", json.loads(filter_rows(quoted, program, 1)[0]))
     if len(pieces) == 1:
+        if pieces[0] != text:
+            raise ValueError("rewrite without a secret span")  # #716 (3)
         return []
     segments, marks = pieces[0::2], pieces[1::2]
     if not text.startswith(segments[0]):
@@ -590,6 +592,9 @@ def _spans(text, program):
         if mark == SECRET_MARK:
             spans.append(text[pos:end])
         pos = end + len(segment)
+    if not any(spans):
+        # A changed text with no secret span to trace: redact by rule, never confirm (#716 (3)).
+        raise ValueError("rewrite without a secret span")
     return spans
 
 

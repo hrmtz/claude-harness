@@ -143,14 +143,16 @@ def scan_rules_for(text):
     return out.decode().rstrip("\0").split("\0") if out.strip(b"\0") else []
 
 
-def deferred_cli(rows, target_text):
-    """Run the regex scrubber's real deferred pass on a synthetic rollout; return its rows."""
+def deferred_cli(rows, target_text, rules=None):
+    """Run the regex scrubber's real deferred pass on a synthetic rollout; return its rows.
+    rules: this call's own rules as the hook would pass them (default: a real scan)."""
     import subprocess
     path = rollout(rows)
     env = dict(os.environ, HOME=HOME)
     payload = json.dumps({"tool_response": [target_text], "tool_output": target_text}).encode()
-    rules = subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
-                           input=payload, capture_output=True, env=env).stdout.decode().rstrip("\0").split("\0")
+    rules = rules or subprocess.run(
+        ["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
+        input=payload, capture_output=True, env=env).stdout.decode().rstrip("\0").split("\0")
     assert rules and rules[0], "the target must be detected"
     alone = json.dumps({"tool_response": ["doc " + EXAMPLE], "tool_output": "doc " + EXAMPLE}).encode()
     assert not subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
@@ -292,9 +294,40 @@ def check_allowlisted_example_on_another_candidate():
     case("copy in item_completed and an echo: state", state, "done")
 
 
+def echo_row(text):
+    return {"type": "response_item", "payload": {"type": "message", "content": [{"text": text}]}}
+
+
+def point(name, cases):
+    """Record one #716 point's controls and print its k/n (names and states only)."""
+    passed = 0
+    for label, got, want in cases:
+        case(f"#716 {name}: {label}", got, want)
+        passed += got == want
+    print(f"#716 {name}: {passed}/{len(cases)}")
+
+
+def check_716_rewrite_without_span():
+    """(3): a rule that changes a text but yields no secret span never confirms."""
+    probe = "probe" + "716" + "Xy"
+    markless = ["s~" + probe + "~gone~g"] * 2  # rewrites without a redaction marker
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", "row " + probe),
+                                echo_row("saw " + probe)], "row " + probe, markless)
+    positive = [("markless rewrite: state", state, "failed")]
+    v = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    text = json.dumps({"API_" + "TOKEN": v})
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", text),
+                                echo_row("saw " + v)], text)
+    negative = [("json-key form + bare copy: state", state, "done"),
+                ("json-key form + bare copy: value gone", any(v in json.dumps(r) for r in rows), False)]
+    point("(3)", positive + negative)
+
+
 def main():
     tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
-             check_allowlisted_example_on_another_candidate]
+             check_allowlisted_example_on_another_candidate, check_716_rewrite_without_span]
+    if sys.argv[1:] == ["--716-only"]:
+        tests = [check_716_rewrite_without_span]
     if sys.argv[1:] == ["--deferred-only"]:  # also runs against the hook before #578
         tests = [check_deferred_redaction]
     for test in tests:
