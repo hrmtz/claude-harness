@@ -48,6 +48,9 @@ echo "== #800: a real job next to those shapes still BLOCKs =="
 check BLOCK 'for i in $(seq 1 30); do test -f a && x & done'
 check BLOCK 'for i in $(seq 1 30); do x 2>&1 & done'
 check BLOCK 'for i in $(seq 1 30); do x &>/dev/null & done'
+check BLOCK 'for i in $(seq 1 30); do x >"$i.log" & done'
+check BLOCK "for i in \$(seq 1 30); do x >'a.log'& done"
+check BLOCK 'for i in $(seq 1 30); do x <"$i.in" & done'
 
 echo "== git/gh prose whitelist unchanged (ALLOW) =="
 check ALLOW "gh issue create --body '$L'"
