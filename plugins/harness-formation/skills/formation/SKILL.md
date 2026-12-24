@@ -289,8 +289,8 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   resolution should transition somewhere other than `RUNNING`. The lead must
   close it with `formation ack <request-id> [summary]` or
   `formation resolve <request-id> <summary>`; an ordinary `formation msg`
-  does not clear the ASK. ACK/resolution returns through the normal
-  zero-keystroke mailbox relay.
+  does not clear the ASK. The answer arrives as a mailbox row plus one short
+  `[FORMATION-NUDGE]` line typed into the local worker's prompt.
 - If a tmux/server recovery changed the lead's identity, close the ASK as in
   [ASK parent recovery](recovery.md#ask-parent-recovery). Do not treat `lead`
   as a wildcard.
@@ -328,8 +328,9 @@ Drop these patterns into the briefing so the worker knows its own protocol:
   semantic transition is already durable but a known pane could not be
   signaled. Do not automatically resend `report` or `done` (that would append
   duplicates); the recipient will still pull the row with `formation inbox`.
-  A missing or unverified pane route degrades to pull-only exit `0` with
-  `signal=unavailable`.
+  For `report`, `done` and `ask` a missing or unverified pane route degrades to
+  pull-only exit `0` with `signal=unavailable`. The first `ack` or `resolve`
+  for a local worker without a pane route exits `4`; the answer is stored.
 
 ### 5. Remote intervention path
 
@@ -359,8 +360,9 @@ a leaked key lives there forever and shows up in every `tail`.
   spawn` (briefing file content) all run the same credential pattern check
   and **hard-refuse with exit 3** on match. Patterns covered: `sk-*`,
   `ghp_*`, `AKIA*`, `*_API_KEY=...`, PEM private keys, long JWTs, etc. The
-  refusal is logged to `~/.formation/mailbox/refuse.log` (timestamp + channel
-  + from-id only; the body itself is NOT logged).
+  refusal is logged to `~/.formation/mailbox/refuse.log` (timestamp,
+  channel, from-id and context such as the recipient or a file path; the body
+  itself is NOT logged).
 - If you hit the refusal, re-frame the message around a SOPS decrypt
   command — do not try to work around the filter by splitting the secret
   across messages or base64-encoding it.
@@ -376,8 +378,8 @@ If SOPS is not yet set up for the project, stop and ask the user to do
   their writes under `formation/<worker_id>/` to avoid stomping lead entries.
   See [patterns.md](patterns.md#memory-namespace-detailed) for the canonical
   filename convention and worked examples.
-- **CWD is inherited.** Workers run in the same working directory as the lead
-  pane. Do not support cross-project spawning in v1.
+- **CWD is inherited.** Local workers run in the same working directory as the
+  lead pane. A `--host` worker runs in the directory set for that host.
 - **Sanada and Matsuoka** protocols (backup-before-destructive, no-retreat)
   live in global `~/.claude/CLAUDE.md` and apply to all panes automatically.
 - **Observer privilege**: the user can `tail -f ~/.formation/mailbox/log.jsonl`

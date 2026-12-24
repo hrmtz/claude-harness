@@ -1,9 +1,17 @@
 # harness-magi
 
-Contract mirror for a three-perspective preflight review. This Claude surface
-documents the protocol but deliberately fails closed until a Claude-native
-structural runner can prove reviewer independence and artifact provenance.
-Use the `harness-magi-codex` companion for the working runner.
+Review skills for Claude Code.
+
+| Skill | State on Claude Code |
+|---|---|
+| `dual-magi-review` | Works. Three reviewer agents plus one from another model family, for design documents |
+| `bug-hunt` | Works. Adversarial review of an implementation diff |
+| `magi-battle` | Works. Red team against blue team on a design that already passed review |
+| `ultramagi` | Works. The whole loop: design, review, build, review, ship |
+| `magi` | **Stops with `ABORT`.** This one-shot preflight needs a runner that proves the reviewers were independent. Only [`harness-magi-codex`](../harness-magi-codex/README.md) has one |
+
+The first four are instructions for the agent, not mechanical gates. The rest of
+this page describes the `magi` preflight.
 
 ## Why "Magi"?
 
@@ -41,7 +49,7 @@ Trigger on **any one** of:
 /plugin install harness-magi@claude-harness
 ```
 
-The skill becomes available as `magi` and triggers on the conditions documented in `skills/magi/SKILL.md`.
+Each skill's triggers are in its `skills/<name>/SKILL.md`.
 
 ## What's inside
 
@@ -57,8 +65,6 @@ skills/magi/
 The persona prompts define the three lanes. `references/review-contract.md`
 defines the structured artifact consumed by the deterministic companion gate.
 
-**Sibling skills in this plugin:** `dual-magi-review` (per-round design review), `ultramagi` (the full design→review→build→review→ship loop), `bug-hunt` (adversarial review of an implementation diff), and `magi-battle` (red-vs-blue team battle that runs between plateau and ship — replaces the review convergence漸近 tail with a scored verdict on attack chains). See each skill's `SKILL.md`.
-
 ## Output
 
 For an optional second opinion on individual findings, see the
@@ -66,9 +72,8 @@ For an optional second opinion on individual findings, see the
 and its [synthetic calibration](../../docs/jev-verdict.md). Explicit approval
 is required to send public excerpts to TypeSafe. Keep every finding for synthesis.
 
-The deterministic gate requires a provider-specific structural runner. The
-Codex companion currently ships that runner; this Claude surface remains
-fail-closed until a Claude-native runner can produce truthful provenance.
+The `magi` gate needs a provider-specific structural runner, which only the
+Codex companion ships.
 
 ## Anti-patterns
 

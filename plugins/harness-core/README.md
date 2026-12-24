@@ -7,6 +7,11 @@ Stop/SubagentStop security-review depth gate (`sr_depth_gate.py`) blocks a
 `/security-review` no-findings verdict when a changed file was never opened
 with Read.
 
+Two registered hooks can surprise a new user:
+
+- `branch_policy_guard.sh` denies `git commit` on `main` in every repository.
+- `powershell_guard.sh` refuses every call to Claude Code's PowerShell tool.
+
 ## Hooks
 
 ### Clickable links inside tmux
@@ -206,7 +211,7 @@ Autonomous credential rotation is also disabled unless `HARNESS_AUTOROTATE_SCRIP
 points to an operator-owned runbook. Optional notification/comment destinations:
 `HARNESS_AUTOROTATE_DISCORD_CHANNEL` and `HARNESS_AUTOROTATE_ISSUE_REPO`.
 
-### 2. `bash_command_guard.sh` — PreToolUse / Bash
+### 2. `bash_command_guard.sh` — PreToolUse / Bash and Monitor
 
 Blocks dangerous Bash commands **before** they run, with a deny response and an explanation of the safer alternative.
 
@@ -235,6 +240,25 @@ nested Bash calls reach the regular Bash hooks. Claude Code 2.1.352 could
 not enable Code Mode through the test gateway, so the regression uses
 synthetic Bash events. Dispatch from an enabled `REPL` session remains
 unverified. The harness does not inspect the outer JavaScript.
+
+### 3. Other registered hooks
+
+| Hook | Event | What it does |
+|---|---|---|
+| `credential_file_read_guard.sh` | PreToolUse: Read, Grep, MCP file reads | Denies reading credential files such as `.env`, `.netrc` and private keys |
+| `credential_scrub.sh` | After a tool call | Redacts values whose hashes are in the local manifests. Without manifests it has nothing to match |
+| `branch_policy_guard.sh` | PreToolUse: Bash, Monitor | Denies `git commit` on `main`, and a push of `main` while it is ahead of `dev`. `HARNESS_ACK_MAIN_COMMIT=1`, `--no-verify` or `-n` in the command lets the commit through, `HARNESS_ACK_MAIN_PUSH=1` the push |
+| `pg_rotation_propagation_guard.sh` | PreToolUse: Bash, Monitor | Denies a PostgreSQL password change until `PG_ROTATION_PROPAGATION_ACK=1` confirms that every consumer gets the new value |
+| `sanada_autobackup.sh` | PreToolUse: Bash, Monitor | Copies files to `~/sanada_backup_persistent/` before a destructive file command. Never blocks |
+| `subaruedit_hex_codec_guard.py` | PreToolUse: Bash, Monitor | Denies one obsolete way to build subaruEdit `.hex` files |
+| `check_zsh_reserved_vars.sh`, `check_psycopg_placeholders.sh` | PreToolUse: Write, Edit | Deny assignments to zsh read-only variables, and two kinds of psycopg call that always fail |
+| `fat_output_advisor.sh`, `negative_claim_advisor.sh` | PreToolUse | Advice only: narrow a large output; say what was searched before writing that something does not exist |
+| `secret_delivery_prompt.py` | UserPromptSubmit | Records a one-time permission when the user's prompt authorizes one `scp` delivery of a secret file |
+| `fabricated_user_turn_advisor.py`, `fabricated_user_turn_guard.py` | Stop; before and after tool calls | Detect a user message that the model wrote itself, then hold back tool calls in that session until the operator acknowledges it |
+| `stall_autocontinue.sh` | Stop | Continues a turn that ended on a malformed tool call, up to a limit |
+| `context_lifecycle.py` | Several | Keeps a small checkpoint for continuing after a compaction |
+| `temporal_anchor.sh`, `tmux_self_name.sh` | SessionStart | Add the date and recent repository activity; name the tmux window |
+| `ghost_inject.sh`, `recent_topics_inject.sh`, `codex_hippocampus_session_start.sh` | SessionStart | Add context from the optional hippocampus-mcp companion. Without it they do nothing |
 
 ### Unregistered advisory hooks
 
@@ -266,20 +290,29 @@ mkdir -p ~/.config/harness/enable && touch ~/.config/harness/enable/japanese_rep
 
 ## Manual config (without plugin install)
 
-If you don't want to use the plugin marketplace, add to `~/.claude/settings.json`:
+This example wires only the command, PowerShell and file-read guards and the
+pattern scrubber. Take further entries from [`hooks/hooks.json`](hooks/hooks.json).
+Add to `~/.claude/settings.json`:
 
 ```json
 {
   "hooks": {
     "PreToolUse": [{
-      "matcher": "Bash",
+      "matcher": "Bash|Monitor",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/bash_command_guard.sh", "timeout": 5 }]
+    }, {
+      "matcher": "Read|Grep",
+      "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/credential_file_read_guard.sh", "timeout": 5 }]
     }, {
       "matcher": "PowerShell",
       "hooks": [{ "type": "command", "shell": "bash", "command": "bash ~/.claude/hooks/powershell_guard.sh", "onFailure": "block", "timeout": 5 }]
     }],
     "PostToolUse": [{
-      "matcher": "Bash|Grep|Task|Agent|WebFetch|mcp__.*",
+      "matcher": "Bash|Monitor|Grep|Task|Agent|WebFetch|mcp__.*",
+      "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/credential_value_scrub.sh", "timeout": 10 }]
+    }],
+    "PostToolUseFailure": [{
+      "matcher": "Bash|Monitor|Grep|Task|Agent|WebFetch|mcp__.*",
       "hooks": [{ "type": "command", "command": "bash ~/.claude/hooks/credential_value_scrub.sh", "timeout": 10 }]
     }]
   }

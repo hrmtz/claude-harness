@@ -14,13 +14,8 @@ Before kicking off a long-running build, check if it'll fit:
 
 ```bash
 safety-rails-preflight hnsw --rows 165000000 --dim 1024 --ram-gb 125
-# → REJECT: HNSW peak mem 480 GB > 80% of RAM (100 GB), over by 4.80x
-#   alternatives:
-#     - shard ×5 via partial WHERE indexes
-#     - int8 SBQ quantization → peak 30 GB, recall recoverable via Phase-7 rerank
-#     - IVFFlat (no graph overhead)
-#     - larger-RAM host (need 686 GB+ instance)
-#     - sparse-first + dense brute-force rerank
+# REJECT: HNSW peak mem 472 GB > 80% of RAM (100 GB), over by 4.72x
+# followed by a list of alternatives (shards, quantization, IVFFlat, more RAM)
 ```
 
 Exit code `2` on reject. Use in shell scripts to fail fast:
@@ -106,8 +101,10 @@ Trigger patterns (built from a 12-bug cascade incident, 2026-04-30):
 |---|---|---|
 | `cloud-instance-create` | `vastai create instance` / `hcloud server create` / `aws ec2 run-instances` / `gcloud compute instances create` | hourly billing locks in; smoke 1 instance with target workload before fleet rent |
 | `multi-component-pipe` | `curl …` + `zcat/gunzip/unzstd` + `python/jq/awk` + `psql … COPY` chained | 4-stage pipe has 4+ failure modes (partial transfer, EOF, parser-format mismatch, COPY back-pressure) |
-| `cross-host-pg-stream` | `ssh + pg_dump` / `COPY … FROM STDIN BINARY` | network bandwidth ceiling + TCP single-stream limit; measure raw bandwidth before parallelism |
+| `cross-host-pg-stream` | `pg_dump` piped to `psql` or `ssh` / `COPY … FROM STDIN WITH (FORMAT BINARY)` | network bandwidth ceiling + TCP single-stream limit; measure raw bandwidth before parallelism |
 | `bulk-parallel-loop` | `for X in 0 1 2 3 …; do … &; done` (N≥4 backgrounded) | for-loop with N≥4 amplifies any single-unit bug N times; verify N=1 happy path first |
+| `cloud-instance-destroy` | `vastai destroy instance` / `hcloud server delete` / `aws ec2 terminate-instances` / `gcloud compute instances delete` | cannot be undone; write down why destroying beats fixing |
+| `dual-magi-review-required` | `nohup bash …_(orchestrator\|orch\|kickoff\|launcher)….sh` / `bash …scripts/_vN_prod_….sh start` (also `resume`, `kick`, `launch`) | production scripts need a review and a one-unit smoke first |
 
 Bypass: complete pre-flight (sample 1 row, measure bandwidth, smoke 1 unit end-to-end, list assumptions) and:
 
@@ -119,20 +116,17 @@ echo "preflight done $(date -u +%Y-%m-%dT%H:%M:%SZ): assumptions verified" \
 
 Validity: 30 minutes. Re-create after major changes (new offer, new file format, new host).
 
-Install on `~/.claude/settings.json`:
+### 5. Other registered hooks
 
-```json
-{
-  "hooks": {
-    "PreToolUse": [{
-      "matcher": "Bash",
-      "hooks": [
-        { "type": "command", "command": "bash ~/.claude/hooks/pipeline_preflight_gate.sh", "timeout": 5 }
-      ]
-    }]
-  }
-}
-```
+[`hooks/hooks.json`](hooks/hooks.json) is the full list.
+
+| Hook | What it does |
+|---|---|
+| `phase_review_gate.sh` | Blocks `bash …/phaseN*.sh` until four review files exist in `docs/reviews/<phase>/`, or a 60-minute ack file exists |
+| `ssh_fanout_canonical_check.sh` | Warns when a written `.sh` file contains a risky SSH fan-out or GPU rental pattern. Does nothing in a marketplace install ([#777](https://github.com/hrmtz/claude-harness/issues/777)) |
+| `self_check_reminder.sh` | Reminds the agent to check a long background command soon after its start |
+| `vastai_create_followup_check.sh` | After `vastai create instance`, adds a one-time cron entry that checks the instance (default: 30 minutes later) |
+| `versioning_autorun.py` | **Codex only, off by default.** With `HARNESS_VERSIONING_AUTORUN=1`, or with the file `~/.config/harness/enable/versioning_autorun`, a push that moved `main` in a repository that already has a version tag creates the next tag and a GitHub release (skipped when only documents changed). `HARNESS_VERSIONING_AUTORUN=0` forces it off |
 
 ### 5. `hooks/phase_review_gate.sh` — phase reviews
 
@@ -152,15 +146,17 @@ to check `Write`, `Edit` and `apply_patch` events. The warning is advisory.
 
 ## Install
 
-Plugin path: `plugins/harness-rails/` (this directory).
+In Claude Code, after adding the marketplace (see the [root README](../../README.md#install)):
 
-Add bin to PATH:
-
-```bash
-echo 'export PATH="$HOME/.claude/plugins/claude-harness/plugins/harness-rails/bin:$PATH"' >> ~/.bashrc
+```text
+/plugin install harness-rails@claude-harness
 ```
 
-(Adjust path to wherever you installed the plugin.)
+This registers the hooks. To call the CLIs from your shell, add their directory to `PATH`:
+
+```bash
+echo 'export PATH="$HOME/.claude/plugins/marketplaces/claude-harness/plugins/harness-rails/bin:$PATH"' >> ~/.bashrc
+```
 
 Install crontab on each host that runs long ops:
 
@@ -203,20 +199,17 @@ A 1% subset or 1M-row test DB will not detect memory ceiling issues — the work
 
 ## Motivation: the 23h incident
 
-See the incident write-up in this repository for the full retrospective.
+The full account is in [`docs/INCIDENT_23H_HNSW.md`](../../docs/INCIDENT_23H_HNSW.md).
 
 Summary: 165M chunks × 1024d halfvec HNSW build started with `working_set (320 GB) > RAM (125 GB)`. The build progressed at 1/4 the projected rate, hit 23h41min elapsed at 44% progress, and was killed for a shard ×8 alternative.
 
 The fix was algorithmic (shard the build into RAM-fitting subsets), and that decision could have been made *before* kickoff if `preflight` had existed. This plugin retrofits that rail.
 
-## Roadmap
+## Not implemented
 
-- v0.1 (this release): heartbeat + watcher + preflight (HNSW/IVFFlat/DiskANN)
-- v0.2: declarative `jobs.yaml` per-project config
-- v0.3: dead-man-switch (external host pings the watcher's liveness)
-- v0.4: incident escalation (cron summing same-class issues)
-- v0.5: estimate confidence (range-based ETA, with extracted historical data)
+Per-project `jobs.yaml` settings, a check from another host that the watcher
+itself is alive, grouping of repeated incidents, and ETA ranges.
 
 ## License
 
-MIT — see `../LICENSE` at repo root.
+MIT — see [`LICENSE`](../../LICENSE).

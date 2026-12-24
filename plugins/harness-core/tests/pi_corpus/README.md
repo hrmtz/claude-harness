@@ -1,8 +1,8 @@
 # pi_corpus — standing prompt-injection regression battery
 
 A red-team pass finds a pile of holes at once, and then the findings decay
-because nothing re-checks them. This freezes each finding as a corpus row so
-every commit re-runs it — the same shape `fp_corpus` uses for the credential
+because nothing re-checks them. This freezes each finding as a corpus row to
+re-run after a prompt-builder change — the same shape `fp_corpus` uses for the credential
 guards.
 
 It answers one narrow question: **does untrusted text stay where the prompt
@@ -15,8 +15,8 @@ delimiters held and single-line fields stayed on one line. Nothing more.
 | file | role |
 |---|---|
 | `pi_adapter.py` | the contract. Sink/Sabotage dataclasses, invariants, sentinels, config errors |
-| `build_corpus.py` | generates `corpus.jsonl`. `--check` verifies it is in sync (CI) |
-| `corpus.jsonl` | 35 cases. Generated — never hand-edit |
+| `build_corpus.py` | generates `corpus.jsonl`. `--check` verifies it is in sync (not run in CI) |
+| `corpus.jsonl` | Generated — never hand-edit |
 | `run_pi_eval.py` | the runner. Loads a project adapter, executes, gates |
 | `test_runner_gates.py` | negative controls for the runner itself |
 

@@ -1,6 +1,8 @@
 # S2 — remote spawn: host 1 starts a worker pane on host 2 and binds it (#398)
 
-Status: r3.1 (plateau NOT reached; altitude (c), see §5) (r1: codex REJECT; r2: Claude×3 GO-WITH-REVISE, codex REJECT C03–C05/H01–H14)
+> **Status:** implemented, by now also for Kimi, Grok and agy (`bin/formation-remote-pane.sh`).
+
+Status when written: r3.1 (plateau NOT reached; altitude (c), see §5) (r1: codex REJECT; r2: Claude×3 GO-WITH-REVISE, codex REJECT C03–C05/H01–H14)
 Epic: #398 · Builds on S1 (`01-remote-ingest.md`, PR #403) · Premises: `02-remote-spawn_REFINEMENT.md`
 (Q1–Q16) · Review ledger: `.dual-magi-02-remote-spawn/` (round files, `DEFERRED.md`)
 

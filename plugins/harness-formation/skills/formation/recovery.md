@@ -98,8 +98,9 @@ named pane and registry before retrying.
     named on stderr and tagged on each row sent
     (`identity_note: "env-claimed:<claimed id>"`), and `mailbox-send --from
     <other>` is refused. Workers never prefix `FORMATION_SELF=` by hand.
-    **The `FORMATION_SELF` recovery path works only from a pane without an
-    identity lock or from a real terminal outside tmux.** A shell inside a
+    **The `FORMATION_SELF` recovery path needs a pane without an identity
+    lock.** From a terminal outside tmux, delivery to a registered local worker
+    exits 8. A shell inside a
     locked pane that drops `$TMUX` (`env -i`, `env -u TMUX`) is not outside
     tmux (#400).
   - `pane` and `lead` are findings, never what is left over when a lookup
@@ -173,10 +174,11 @@ named pane and registry before retrying.
   tmux/server recovery changes the lead's fallback identity, the local
   operator can recover without weakening the gate:
   `FORMATION_SELF=<original-parent-id> formation ack <request-id> <summary>`.
-  Outside tmux, add `--operator` (`formation --operator ack ...`) if that id
-  has a registry row (#405).
-  Run this from a plain shell pane without an identity lock, or from a real
-  terminal outside tmux (dropping `$TMUX` inside a pane does not count, #400).
+  Run this from a plain shell pane without an identity lock (dropping `$TMUX`
+  inside a pane does not count, #400). Outside tmux,
+  `formation --operator ack ...` works only for a worker without a local
+  registry row, such as a remote worker. For a registered local worker it exits
+  8 and leaves the ASK open.
   In a pane with an identity lock (a worker, a registered lead, a hook-named
   lead) the claim is overridden with a warning and the ack is judged as that
   pane's own identity.
@@ -188,9 +190,10 @@ named pane and registry before retrying.
 
 Spawn resolves the parent pane from process ancestry only (the
 controlling-TTY fallback of #216 was removed in #335); it never trusts a
-possibly inherited `TMUX_PANE`. Without a proven pane carrying a
-valid locked/legacy identity or an explicit `FORMATION_SELF`, it refuses to
-create an unaddressable worker. `formation status` shows legacy missing
+possibly inherited `TMUX_PANE`. A pane without a
+valid locked/legacy identity cannot spawn. A caller outside every pane needs a
+valid `FORMATION_SELF` and a `TMUX` that names a server; that id becomes a
+pull-only parent. Without `TMUX` spawn exits 8. `formation status` shows legacy missing
 routes as `parent=UNROUTABLE`; from the intended parent pane,
 `formation repair-parent <worker_id>` repairs one unambiguous null row
 only when the target child pane is live and still owns that worker identity.
@@ -289,11 +292,11 @@ It does not touch the mailbox, whose retention is separate.
   suggestions for that session so the launcher can recognize the empty editor.
   If the error reports `rc=11`, the seed may already have reached the worker.
   Check for work in progress before retrying.
-- **Parent `formation inbox` empty but worker claims it reported**: check
-  `FORMATION_PARENT` is set in the worker's pane env (`tmux show-environment
-  -t <pane>`). If missing, the worker sent to `lead` (default) — read that
-  mailbox explicitly: `FORMATION_SELF=lead formation inbox` (from the lead's
-  pane or a plain shell, not from a worker pane).
+- **Parent `formation inbox` empty but worker claims it reported**: run
+  `formation inbox --history` in the parent pane; the row may already be read.
+  If the worker's command exited 8, nothing was sent. If `formation status`
+  shows `parent=UNROUTABLE`, run `formation repair-parent <worker_id>` from the
+  intended parent pane.
 - **Stale registry rows after a tmux restart**: pane ids start again at `%0`
   when the tmux server restarts, so a row from the old server can name a pane
   that now belongs to someone else. The identity gate then refuses that pane
@@ -313,9 +316,9 @@ It does not touch the mailbox, whose retention is separate.
   unreadable, or the pane's row was lost (register the pane again). A row tagged
   `identity_note` in the mailbox log marks mail whose sender was corrected
   from a contradicting environment.
-- **`/rc` attach fails**: confirm the worker's claude started with the
-  `--session-name formation-<id>` flag (visible in `formation status` registry
-  row).
+- **`/rc` attach fails**: confirm the worker's claude started with
+  `--name formation-<id>` (`session_name` in
+  `~/.formation/formation/registry.jsonl`).
 - **A known injected message remains un-submitted, or the pane jumps into
   slash/file "search-mode"**:
   First establish the failure from the injection event and downstream
@@ -369,6 +372,8 @@ It does not touch the mailbox, whose retention is separate.
     echo "relay failed to become ready; inspect the log" >&2
   fi
   ```
+  A relay restarted this way only sets badges. It sends no `[APPROVAL]`
+  alerts, so check `formation status` for those.
   Do not publish the pidfile before the ready marker matches the child PID;
   doing so recreates the startup race where a sender defers to a relay that has
   not anchored its mailbox high-water yet. Tail

@@ -1,6 +1,8 @@
 # CODEX_MAGI_CONVERGENCE — bounded autonomous review campaigns
 
-status: implementation design
+> **Status:** implemented in `magi_campaign_guard.py`. The default limit per campaign is now 12, the global one 16.
+
+Status when written: implementation design
 author: codex-cinder-raven
 date: 2026-07-19
 scope: `plugins/harness-magi-codex/`

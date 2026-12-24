@@ -128,7 +128,8 @@ rm ~/.kimi-code/harness-scrub.disabled
 
 - Kimi の hook は **fail-open** (hook のエラー/timeout は allow)。「rail であって sandbox ではない」——高リスク操作は permission 承認と併用すること。
 - PostToolUse / SessionStart / SubagentStop は **observe-only** (block 不可、戻り値は main flow に影響しない)。credential scrub は従来通り detective 層 + cron scrubber の併用。
-- Stop/SubagentStop の gate (`sr_depth_gate`, `stall_autocontinue`) は Claude transcript 構造に依存するため **未移植**。
+- Stop/SubagentStop の gate (`sr_depth_gate`, `stall_autocontinue`) は Kimi の session log を読めないため **未移植**。
+- `fabricated_user_turn_guard`, `check_psycopg_placeholders`, `subaruedit_hex_codec_guard` も Kimi には配線していない。
 - hook は新規セッション開始 (または `/reload`) でロードされる。
 
 ## Legacy: BASH_ENV 傍受レイヤー (#52, deprecated)
@@ -161,6 +162,6 @@ uninstall 経路を断たないため、deprecated スクリプト自体は repo
 - deprecated: `guard-env.sh` / `guard-check.sh` / `guarded-bash.sh` / `install-kimi-bash-guard.sh` / `kimi_wire_watcher.*` / `install-kimi-watcher.sh` / `uninstall-kimi-watcher.sh`
 
 The Magi runtime is checkout-linked, not self-contained: keep this repository present or set
-`HARNESS_MAGI_RUNTIME` to a compatible checkout. Kimi does not install the Codex autorun Stop hook;
+`HARNESS_MAGI_RUNTIME` to the `plugins/harness-magi-codex` directory of a compatible checkout. Kimi does not install the Codex autorun Stop hook;
 campaign artifacts support inspection/resume, but only the mechanical G1-G9 gate may declare
 plateau.

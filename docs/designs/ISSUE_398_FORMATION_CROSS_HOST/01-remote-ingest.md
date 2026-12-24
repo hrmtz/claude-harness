@@ -1,6 +1,8 @@
 # S1 — remote ingest: host-2 workers append report/done to host-1's mailbox (#398)
 
-Status: draft r3 (r2 codex C01–C06) · Epic: #398 · Premises: `01-remote-ingest_REFINEMENT.md` (P1–P12)
+> **Status:** implemented (`bin/formation-remote-ingest`). Current behaviour: `plugins/harness-formation/skills/formation/remote.md`.
+
+Status when written: draft r3 (r2 codex C01–C06) · Epic: #398 · Premises: `01-remote-ingest_REFINEMENT.md` (P1–P12)
 Review: r1 = Claude×3 GO-WITH-REVISE, codex REJECT (`.dual-magi-01-remote-ingest/`). r2 narrows scope.
 
 ## 0. Scope

@@ -1,5 +1,7 @@
 # Cross-family publication validation repair
 
+> **Status:** implemented (`magi_validate_findings.py`, `magi_synthesize.py`).
+
 Shinfutsu PR53 at `348924558534d9dde410772c4abf2f714bec4519` exposed the gap on
 artifact `b989d65e2fb307642175ac386022ec1f312ea7ad7b7bb3bc2b6603bc2bb69df7`.
 Both Claude and Grok use `magi_xfamily.sh`. The adapter already checked staged files

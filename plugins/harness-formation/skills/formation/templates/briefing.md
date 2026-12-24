@@ -51,7 +51,7 @@
 - For tmux tests, use `unset TMUX` (or `env -i`) plus `tmux -S <private-socket>`.
   `TMUX_TMPDIR` alone does not isolate a client while `$TMUX` is set.
 - Forbidden actions: {{destructive ops outside project tree, pushes to main,
-   package removal, anything in D001-D010 of CLAUDE.md}}
+   package removal}}
 - Memory MCP: shared with lead. Write findings under a namespace prefix
   `formation/{{worker_id}}/` to avoid stepping on lead's entries.
 - Credential discipline: SOPS-decrypt on demand, never persist decrypted
@@ -83,8 +83,8 @@ discipline. Override only with a written reason below.
   is already a doorbell carrying only metadata (`seq= from= ts= kind=`), never
   the body, so a filter wakes you only for what it happens to list and any
   message kind left out (an ASK resolution, a plain lead message) is lost.
-- Unless this worker was spawned with `--exclusive-input`, parent messages
-  never type into the prompt. Even for an exclusive worker, an explicit
+- Unless this worker was spawned with `--exclusive-input`, only the answer to
+  your own ASK types into the prompt, as one short pull nudge. Even for an exclusive worker, an explicit
   `--inject` sends only a short pull nudge; the body is read through this inbox.
 - Input prefixed `[FORMATION-NUDGE from=<parent_id> seq=<n>]` is Formation
   control traffic from the named parent, not a user-authored message. Never
@@ -143,7 +143,7 @@ discipline. Override only with a written reason below.
 - R2: confirm disk pre-flight before any vast.ai contract:
   `required_disk_gb = expected_output_bytes / 1e9 * 1.5`. Don't accept the
   default `--disk 150` for shard processing.
-- R3: run `stall_watchdog.sh` (or equivalent) alongside the main task; alert
+- R3: run a progress check alongside the main task; alert
   parent if progress = 0 for 15 min.
 - R4: 30 min sustained ping loss + one failed `vastai reboot instance` =
   host death; destroy the contract and re-spawn. Don't trust dashboard

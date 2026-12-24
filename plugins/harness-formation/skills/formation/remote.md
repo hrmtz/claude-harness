@@ -442,7 +442,9 @@ Pull with `formation inbox` if signaling fails.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
 - A first-attempt refusal returns 2 for invalid input or a message conflict,
   3 for credential-like text, or 8 for a local pane or a registration mismatch.
-  Host 1 uses 75 with `reason=busy` only for heartbeat lock contention.
+  Host 1 also refuses with 75 and `reason=busy` during heartbeat lock
+  contention or while a lead handoff blocks `report`, `done` or `ask`. The
+  client retries it.
 - Exit 75 means the outcome is unknown, including a refusal after a lost
   reply. Do not resend. The parent can check `formation inbox` and match
   `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.

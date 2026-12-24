@@ -1,5 +1,7 @@
 # Hand a running worker to a new parent (#538)
 
+> **Status:** implemented (`formation reparent`, `lib/reparent.py`).
+
 Use the [interim handoff procedure](../../skills/formation/remote.md#hand-off-a-lead-with-remote-children-538)
 on installations without this command. Source references below describe
 the original behavior relative to

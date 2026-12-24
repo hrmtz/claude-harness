@@ -122,7 +122,7 @@ L1 only:
 === What true defense-in-depth looks like ===
 L1 behavioral: AI grep memory before design (= unreliable but cheap)
 L2 structural static: PreToolUse Write/Edit hook → ssh fanout anti-pattern detect
-   (= AI cannot bypass without explicit `# canonical-pattern-reviewed: <ref>` annotation)
+   (= warning only; silenced by a `# canonical-pattern-reviewed: <ref>` comment)
 L3 structural runtime: integration smoke gate (= 1-instance × 1-shard before full kick)
 L4 external observer: AgentShield nightly scan of scripts/ for anti-pattern
 
@@ -134,7 +134,7 @@ L4 external observer: AgentShield nightly scan of scripts/ for anti-pattern
 
 **Fix shipped**: new L2 hook `ssh_fanout_canonical_check.sh` (Write/Edit on .sh files, anti-pattern detect including ssh-in-loop, scp-to-vast, .setup_done bypass, novel-orchestrator-shape) + new trigger 6 in `pipeline_preflight_gate.sh` (= Bash kick of orch shell blocks unless dual-magi ack present).
 
-L3 (integration smoke gate) + L4 (AgentShield ssh-fanout yaml) still pending.
+The gate blocks matching launch commands until an ack file, valid for 30 minutes, exists. L3 and L4 were not built.
 
 ## Related
 

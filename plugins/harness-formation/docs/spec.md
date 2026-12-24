@@ -1,6 +1,9 @@
 # formation — 蒸留版スペック
 
-> Status: v0.1 shipped (`bin/formation` + `skills/formation/`) and now bundled as `harness-formation`.
+> **状態: 2026-04 の設計記録。現行の実装とは異なる。** 現在の動作は [README](../README.md) と
+> [`skills/formation/`](../skills/formation/SKILL.md) を参照。
+
+> 当時の Status: v0.1 shipped (`bin/formation` + `skills/formation/`) and now bundled as `harness-formation`.
 > 起源: 2026-04-13 の mini agent system が機能した経験を v6.x 鍛造方針に逆輸入した。旧 orchestration prototype の ceremony を落とし、公式 Claude Code primitives に乗る最小レイヤだけを残した。
 
 ## 設計原則

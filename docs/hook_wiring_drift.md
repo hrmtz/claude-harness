@@ -35,8 +35,8 @@ python3 scripts/check_hook_wiring_drift.py
 The same cron run also calls `scripts/check_agy_plugin_drift.py`, which compares
 the hook files of `harness-core` and `harness-rails` with the copies that
 `agy plugin install` made. It skips hosts without those copies and never
-reinstalls. It does not compare `hooks.json`, because agy converts that file on
-install, so reinstall after a change to hook events or matchers.
+reinstalls. It also compares each plugin's root `hooks.json` and the size check
+`bin/harness_hook_size_gate.py` of `harness-core`.
 
 ## Removing a hook from the live settings
 

@@ -1,14 +1,12 @@
-# claude-harness — architecture, status, roadmap
+# claude-harness — architecture, open work, decisions
 
-> One-stop project overview: current architecture, what's shipping, open work, and where this is going. Per-plugin detail lives in each plugin's README; this doc is the **cross-cutting view**.
-
-Last updated: 2026-05-01.
+> The view across plugins. What each plugin contains is in its README and its `hooks/hooks.json`.
 
 ---
 
 ## 1. Architecture
 
-### Three plugins, three workflow phases
+### Workflow phases
 
 ```mermaid
 graph LR
@@ -32,7 +30,8 @@ graph LR
     rails_watch -.detect anomaly.-> rails_emit
 ```
 
-Each plugin owns one workflow phase, with a small overlap at the boundaries:
+`harness-formation` runs beside these phases: it starts and coordinates other agents. The Kimi, Grok and
+Codex ports reuse the same hooks.
 
 | Phase | Question being answered | Plugins responsible |
 |---|---|---|
@@ -43,9 +42,9 @@ Each plugin owns one workflow phase, with a small overlap at the boundaries:
 
 ### Composition rules
 
-- **Independent**: no plugin requires another. Install whichever subset matches your risk surface.
+- **harness-formation needs harness-core** for its identity guard. The other plugins can be installed alone; one advisory hook of harness-rails loads `lib.sh` from harness-core.
 - **Layered**: each plugin maps to a different level of the 4-level rail model below — they're not redundant, they're complementary.
-- **Graceful degrade**: missing tools (Discord, gh, Task) cause a plugin to silently skip its dependent feature, not crash.
+- **Missing tools**: optional integrations (Discord, gh) are skipped. Guards refuse the call when something they need is missing.
 
 ### 4-level rail model
 
@@ -73,87 +72,27 @@ The lesson from the 23h HNSW incident ([INCIDENT_23H_HNSW.md](./INCIDENT_23H_HNS
 
 ---
 
-## 2. Status
+## 2. Open work
 
-### Currently shipping
+The [issue tracker](https://github.com/hrmtz/claude-harness/issues) is the list. Two things exist in the
+repository but are not in use:
 
-| Plugin | Version | Components | Real-world validation |
-|---|---|---|---|
-| **harness-core** | v1.0 | Shell and file-read guards, credential scrubbers and [other registered hooks](../plugins/harness-core/hooks/hooks.json) | 6+ months daily use; 8+ credential leak incidents prevented; one false-positive (issue #1) caught and fixed before public release |
-| **harness-magi** | v0.1 | 1 contract-mirror skill, 3 persona templates | Fail-closed on Claude until a Claude-native structural runner ships; working runner is in `harness-magi-codex` |
-| **harness-rails** | v1.0 | 4 components (preflight CLI, heartbeat helper, cron watcher, preflight_gate hook) | 165M-row HNSW build prevented re-occurrence of 23h incident; 12-bug cascade incident motivated 5 trigger patterns in preflight_gate |
+- **Go port of the Bash command guard**: `prototypes/hook_runner`, with its test bench. No host uses it; the
+  shell guard is the live one. See the [cutover design](./designs/harness_lightening_stage7b_cutover.md).
+- **Unregistered hooks**: `admission_reminder.sh`, `long_task_advisor.sh`, `check_early_check_timer.sh`,
+  `code_review_suggest.sh` and `formation_suggest.sh`. The scripts remain; no manifest registers them.
 
-### Bundled Runtime Plugins
+Planned without a date: a CLAUDE.md skeleton (`harness-claude-md-template`).
 
-| Project | Status | Notes |
-|---|---|---|
-| `harness-formation` | Public | Ships the `formation` CLI + mailbox runtime inside this repository |
+### Not planned
 
-### Repo metrics (informational)
-
-- 12 commits on main
-- 1 closed bug (#1, false positive)
-- 2 open issues (#2 documentation, #3 hook degradation bug)
+- **Auto-kill in harness-rails** — the operator decides; auto-correction would hide failure modes
+- **Sharing memory entries** — they are personal observations, not portable rules
+- **Hosting persona-specific Claude variants** — this is a harness, not a fork
 
 ---
 
-## 3. Open work (TODO)
-
-Canonical TODO is the [GitHub issue tracker](https://github.com/hrmtz/claude-harness/issues). This section is a snapshot for cross-reference, not a separate source of truth — close the issue, the TODO closes.
-
-### Tracked as issues
-
-| # | Title | Type | Priority | Blocker |
-|---|---|---|---|---|
-| [#2](https://github.com/hrmtz/claude-harness/issues/2) | Zenn 記事 publish: ハーネスを抜けた事故への 2 軸対応 (cracker round 編) | docs | medium | author bandwidth |
-| [#3](https://github.com/hrmtz/claude-harness/issues/3) | session degradation: hook 多重発火による judgement layer 劣化 | bug | high | reproduce + design fix |
-
-### Status-table residue (mentioned but not yet ticketed)
-
-These appear in README "Status" sections but don't have a corresponding issue yet. Convert to issues when they become actionable, drop if dropped.
-
-- ⏳ **harness-claude-md-template** — paste-able CLAUDE.md skeleton (personas + SOPS rule + 1-liner pointers)
-- 💭 **Smoke test runbook** — single-script that validates all plugins install + fire correctly in a fresh session
-- 💭 **Hook test harness** — fixture-based unit tests for harness-core hooks and the gate hook in harness-rails
-
----
-
-## 4. Roadmap (forward look)
-
-Speculative, ordered by how concrete the trigger is. Not a commitment; revise as incidents reshape priorities.
-
-### Near-term (drafted or ready to draft)
-
-| Item | Trigger / motivation | Effort |
-|---|---|---|
-| `harness-claude-md-template` plugin | Repeated "what should I put in CLAUDE.md" question; ship a skeleton + how-to | 1-2 days |
-| Hook degradation triage (#3) | High-priority bug; structural issue worth a deeper look | unbounded; reproduce first |
-| Zenn article (#2) | Public artifact for harness philosophy + 23h incident teardown | 2-3 days writing |
-
-### Mid-term (waiting on incident data)
-
-| Item | What would trigger it |
-|---|---|
-| `harness-budget` plugin | Recurring "I spent $X without realizing" incidents; need at least 2 to justify |
-| Hook telemetry | Want to know which hooks fire most often; useful for refining patterns |
-| Preflight_gate trigger pattern #6+ | Each new "wish I'd stopped to verify N=1" incident becomes a trigger |
-| MELCHIOR/BALTHASAR/CASPAR persona prompt v2 | After ≥ 3 real Magi runs reveal which questions actually surfaced new info |
-
-### Long-term / speculative
-
-- Multi-marketplace federation: `harness-` plugins from other operators, curated index
-- Hook visualization: trace which hook blocked which command, when, why — debugging aid
-- Auto-generated incident postmortems from gh-issue + commit + log triangulation
-
-### Explicitly NOT planned
-
-- **Auto-kill in harness-rails** — human-in-loop is load-bearing; auto-correction would hide failure modes from the operator
-- **Sharing memory entries** — they're personal observations, not portable rules
-- **Hosting persona-specific Claude variants** — out of scope; this is a harness, not a fork
-
----
-
-## 5. Decisions log
+## 3. Decisions log
 
 ADR-flavored notes on key choices. Each is one paragraph, linked back to the artifact that records it where applicable.
 
@@ -177,17 +116,13 @@ The watcher emits to Discord + gh issue and stops there. Auto-correction would h
 
 Templates live as standalone markdown under `templates/` rather than embedded in SKILL.md. Operators can adapt MELCHIOR/BALTHASAR/CASPAR for their domain (e.g., add a per-domain checklist) without forking the whole skill.
 
-### Bash + perl in harness-core hooks (not Python)
+### Trigger patterns in preflight_gate come from incidents
 
-Hooks fire on every Bash call. Python startup overhead (~100-300ms) would be felt in interactive sessions; bash + perl + jq is sub-50ms. Trade-off: pattern logic is harder to test. False positive #1 was caught in the wild rather than by unit tests.
+Each pattern represents an actual past incident. Adding speculative triggers would dilute the signal — when the gate fires, the operator should believe it.
 
-### Five trigger patterns in preflight_gate (not more)
+### Hook for Magi triggers — partly done
 
-Each pattern represents an actual past incident. Adding speculative triggers would dilute the signal — when the gate fires, the operator should believe it. Pattern #6 waits for incident #N+1.
-
-### Hook for Magi triggers — deferred
-
-`harness-magi` is currently invocation-driven (operator types `/magi <change>`). A future PreToolUse hook could detect Magi-trigger patterns (DDL on big tables, GPU rental, etc.) and prompt for Magi pre-flight automatically. Not yet implemented because the false-positive rate would be high without context the hook doesn't have.
+`pipeline_preflight_gate.sh` asks for a review acknowledgement before orchestrator and production-script launches. Other Magi triggers (DDL on big tables and so on) stay manual, because a hook lacks the context to avoid false positives.
 
 ### Credential transform-exfil (GAP #3) — taint correlator rejected, below-waterline
 
@@ -195,7 +130,7 @@ The HMAC value sensor catches a *known* secret crossing any egress channel, but 
 
 ---
 
-## 6. Cross-references
+## 4. Cross-references
 
 | Read first | When |
 |---|---|
@@ -204,13 +139,3 @@ The HMAC value sensor catches a *known* secret crossing any egress channel, but 
 | [PHILOSOPHY_RAIL_LEVELS.md](./PHILOSOPHY_RAIL_LEVELS.md) | The 4-level rail model in depth |
 | [INCIDENT_23H_HNSW.md](./INCIDENT_23H_HNSW.md) | The motivating case study for harness-rails |
 | Plugin READMEs | Per-plugin install + customize |
-
----
-
-## How to update this doc
-
-- **Add a row to Status** when a plugin gains/loses a component
-- **Add a row to TODO** when an issue is filed (or move it from Status-table residue → tracked)
-- **Add a row to Decisions log** when a non-trivial choice is made (especially "we explicitly didn't do X")
-- **Don't duplicate gh issues** — link, don't copy. The issue is the source of truth.
-- **Bump the date** at the top when you edit.

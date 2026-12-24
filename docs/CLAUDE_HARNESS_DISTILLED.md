@@ -50,7 +50,7 @@
 - インデックス再構築 (ingest, reindex, migrate, rebuild)
 - 一括置換 (`sed -i`, `find ... -exec sed`)
 
-**実装**: backup 先 `/tmp/sanada_backup/<task>_<YYYYMMDD_HHMMSS>/` (24h で揮発、`/tmp` の自然消滅に任せる)。
+**実装**: backup 先は `~/sanada_backup_persistent/`。`sanada_autobackup.sh` が、rm・上書き redirect・`sed -i`・mv/cp・`find -delete`・作業ツリーを壊す git 操作の前に自動で取る。DB 操作と migration は対象外なので手動で取る。
 
 **重要**: 報告するな。「backup 取りました」と毎回宣言すると signal-to-noise 比が落ちる。復元が必要になった瞬間だけ言え。
 
@@ -155,21 +155,7 @@ credential file path が command に現れた瞬間に **必ず trigger**:
 
 ### 2.5 credential_value_scrub hook (defense in depth #1)
 
-session jsonl に値が焼き付いた場合の damage control。`PostToolUse` Bash hook で session log を sed -i で REDACT する。
-
-```bash
-# 抜粋: ~/.claude/hooks/credential_value_scrub.sh
-PATTERNS=(
-    'sk-ant-[a-zA-Z0-9_-]{20,}|sk-ant-<REDACTED>'
-    'sk_live_[a-zA-Z0-9]{20,}|sk_live_<REDACTED>'
-    'tskey-[a-zA-Z0-9_-]{20,}|tskey-<REDACTED>'
-    'AKIA[0-9A-Z]{16}|AKIA<REDACTED>'
-    'TURSO_AUTH[A-Z_]*=eyJ[a-zA-Z0-9._-]+|TURSO_AUTH=<REDACTED>'
-    'ANTHROPIC_API_KEY=sk-[a-zA-Z0-9_-]+|ANTHROPIC_API_KEY=<REDACTED>'
-    # ...
-)
-ALLOWLIST_REGEX='<REDACTED|placeholder|example|changeme|<your-key>|YOUR_'
-```
+session jsonl に値が焼き付いた場合の damage control。tool の結果に既知の形の値を見つけると、transcript の該当箇所を REDACT する。パターンは [`credential_patterns.sh`](../plugins/harness-core/hooks/credential_patterns.sh)、対象の tool は [`hooks.json`](../plugins/harness-core/hooks/hooks.json) にある。
 
 **設計判断**: 値だけ消して構造は残す。「session 全削除」だと context 復元できなくなり、「何も消さない」と漏洩したまま。**dual purpose** (context 復元 + 漏洩防止) の妥協点。
 
@@ -294,7 +280,7 @@ Claude Code 標準の `Task` tool subagent は ephemeral (1 turn で死ぬ)。�
 worker と main の通信は **平文 jsonl** に統一:
 
 ```
-~/.njslyr7/mailbox/log.jsonl
+~/.formation/mailbox/log.jsonl
 ```
 
 - user は `tail -f` で全 pane 同時 peek 可
@@ -463,7 +449,7 @@ Claude Code のような agent CLI は今後も性能が上がっていくが、
 ├── settings.json                # hook 配線
 ├── hooks/
 │   ├── lib.sh                   # 共通 util
-│   ├── credential_value_scrub.sh    # PostToolUse: jsonl 内 value 検出 + sed REDACT
+│   ├── credential_value_scrub.sh    # PostToolUse: jsonl 内 value 検出 + REDACT
 │   ├── admission_reminder.sh        # Stage 2 で登録解除。スクリプトは保持
 │   └── bash_command_guard.sh        # PreToolUse: 危険 command の早期 block
 ├── skills/
@@ -493,4 +479,4 @@ Kimi Code CLI >= 0.28 には native hook API がある (claude-harness #54。旧
 2. **structural guard 層** — native `[[hooks]]` (PreToolUse 等) として `install-kimi-hooks.sh` が `~/.kimi-code/config.toml` に配線する。payload は Claude 型 snake_case で同一 guard がそのまま発火する (詳細: [docs/kimi_hooks.md](../docs/kimi_hooks.md))。なお Kimi hook は fail-open なので、旧来の BASH_ENV 層が担った「絶対パス `/bin/bash -c` での素通り防止」相当の残リスクには層 1/3 で補う。
 3. **post-hoc scrubbing 層** — `~/.kimi-code/sessions/*/session_*/agents/main/wire.jsonl` を定期的にスキャンし、既知 credential 値を redact する。
 
-claude-harness リポジトリの `plugins/harness-kimi/` に 3 層すべての実装を置いている。guard hook の選択は `plugins/cross_cli_hooks.json` (cross-CLI overlay) で Claude / Codex と共通管理する。
+claude-harness リポジトリの `plugins/harness-kimi/` に 3 層すべての実装を置いている。guard hook の選択は `plugins/cross_cli_hooks.json` (cross-CLI overlay) で行う。Claude と Codex は各 plugin の `hooks.json` を使う。

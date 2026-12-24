@@ -96,7 +96,7 @@ The default `--disk 150` for vast.ai contracts is **forbidden** for shard
 processing — it has lost $55+ to 88 % completion crashes. Always compute.
 
 ### R3 — Stall alarm (15 min progress = 0 → alert)
-Worker spawns `stall_watchdog.sh` alongside the main task. 15 min with no
+The worker runs its own progress check alongside the main task. 15 min with no
 progress → mailbox alert to parent. False positives are cheap; silent stalls
 are not.
 
@@ -108,8 +108,7 @@ mark, further wait is sunk cost — destroy the contract and re-spawn elsewhere.
 
 ### Applicability
 - 16+ daemon long-run, vast.ai $5+ rental, 1 h+ wall time → all four rules apply.
-- Local idle worker < 1 h → R3 only (a cron / `ScheduleWakeup` is acceptable
-  in lieu of `stall_watchdog.sh`).
+- Local idle worker < 1 h → R3 only (a cron / `ScheduleWakeup` is acceptable).
 
 ## Nesting: trunks and branches
 

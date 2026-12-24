@@ -1,6 +1,8 @@
 # CODEX_MAGI_MIRROR — Codex を主にした dual-magi / ultramagi 移植設計
 
-status: v0.7 (v0.5 plateau後、v0.6 G8/G9、v0.7 explicit Grok fallbackを追加。各revisionはexact SHAで再gateする)
+> **Status:** implemented as `plugins/harness-magi-codex`. The native plugin replaced the symlink installer of §3.
+
+Status when written: v0.7 (v0.5 plateau後、v0.6 G8/G9、v0.7 explicit Grok fallbackを追加。各revisionはexact SHAで再gateする)
 author: claude-ember-crane
 date: 2026-07-08
 scope: `plugins/harness-magi-codex/` 新設 + 原典へのone-line G1-G9 gate pointer（原典S1b-S3修理はbacklog）

@@ -1,5 +1,7 @@
 # Token lifecycle controls
 
+> **Status:** merged in #307. #306 stays open. The evidence section below is from before the merge.
+
 Follow-up to claude-harness #218, #143, #184, #282 and the September 6–8 usage audit.
 
 ## Global invariant

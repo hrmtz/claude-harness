@@ -109,14 +109,16 @@ confirm a temporal anchor in the session's system messages.
 ## Coverage
 
 The converter imports `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop`.
-Both native manifests follow the same rules. The converter skips `UserPromptSubmit`, `SubagentStop`, `PreCompact`, `PostToolUseFailure`
+Both native manifests follow the same rules. The converter skips `UserPromptSubmit`,
+`SessionEnd`, `SubagentStop`, `PreCompact`, `PostToolUseFailure`
 and unmatched tool patterns. The prompt-based delivery hook is therefore
 unavailable. The [agy hook contract](https://antigravity.google/docs/hooks/)
 supplies errors but omits the original tool result in `PostToolUse`. Scrubbers
 can inspect those errors only. User hooks can fail open on runtime errors
 and timeouts. Keep normal CLI permissions enabled for everyday use.
 
-Under agy, `credential_value_scrub` answers with `overwriteResult`, so a false positive replaces the real tool result.
+Under agy, both credential scrubbers answer with `overwriteResult`, so a false
+positive or a failed scan replaces the real tool result.
 
 ### Shell launches and task input (#543)
 

@@ -115,9 +115,8 @@ uninstaller takes a Sanada backup and preserves third-party hooks,
 `[hooks.state]`, profiles, and all non-harness config. It refuses ambiguous or
 duplicate managed markers. The Magi command removes only legacy skill links or
 copies carrying its ownership marker; native plugin skills remain in the plugin
-cache. The legacy Magi installer also refuses to overwrite a foreign directory
-or symlink at a managed skill path. Resolve that ownership conflict explicitly
-instead of deleting the foreign entry through the harness installer.
+cache. It leaves a foreign directory or symlink at a managed skill path in
+place and exits 1. Resolve that ownership conflict yourself.
 
 ## Update
 
@@ -189,9 +188,7 @@ or refreshing the local inventory snapshot does not remove that directory.
 1. Locate the registered checkout. In
    `${CODEX_HOME:-$HOME/.codex}/plugins/harness-local-inventory.json`, match the
    reported plugin ID to its `source_path`. A worker worktree may differ.
-2. Have the deploy owner follow [Update](#update). For #326,
-   the replacement Magi generation is `0.3.1+codex.20261215164834`. This
-   supersedes the abandoned `0.3.1+codex.20260913073531` without removing it.
+2. Have the deploy owner follow [Update](#update).
 3. Retry the original launch only after the check exits zero. If the source
    still lags, ask the plugin maintainer for a reviewed generation with a
    fresh `+codex.YYYYMMDDhhmmss` suffix later than the cached one for that

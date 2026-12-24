@@ -4,18 +4,9 @@
 
 tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen の worker を束ねる。`formation` CLI と同名の agent skill として出荷する。
 
-## なぜ作ったか
-
-旧 v6 prototype は育ちすぎた。8 体固定編成、YAML タスクキュー、guardian スクリプト群、CLI 別 instructions の多重化、二次 dashboard ── 動いてはいたが、日常タスクには儀式が重すぎた。
-
-切り替えのきっかけは 2026 年 4 月の長時間作業セッション。その場で即興した「共有 mailbox ファイル + bash ヘルパー数本」だけの 3 pane ミニシステムが、数時間タスクを綺麗に片付けた。同じ形の問題に v6 の重装備を持ち出すのは過剰、と気付かされた。
-
-`harness-formation` はその蒸留。**残すべきプロトコル (観測性 / peer メッセージング / human-in-the-loop)** だけを残し、**公式 Claude Code primitives (`Task` / `TaskCreate` / `ScheduleWakeup` / `Memory`) が既に提供している機能** は全部捨てた。
-
 ## 中身
 
-- `bin/formation` ── worker lifecycle / mailbox / durable request を束ねる CLI:
-  `spawn | msg | status | inbox | reap | report | done | ask | ack | resolve | ack-done | remote-check`
+- `bin/formation` ── worker lifecycle / mailbox / durable request を束ねる CLI。全コマンドは `formation help`
 - `bin/formation-mail-nudge` ── 無視された badge 用の任意 one-shot / watcher。自動起動しない
 - `bin/formation-stall-watch` ── mailbox 沈黙と pane 安定性を組み合わせた structural stall observer
 - `bin/install-formation-mail-nudge-service` ── 任意 watcher の明示的 systemd user service install / uninstall
@@ -25,7 +16,12 @@ tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen
 - `lib/mailbox_notify.sh` / `lib/mailbox_relay.sh` ── prompt に触れない signal primitive と worker 毎の relay daemon
 - `lib/requests.sh` ── transport と分離した durable ASK / ACK / resolve state
 - `lib/wake.sh` ── exceptional inject 専用の単一 `tmux_send_submit` primitive
-- `lib/redact.sh` ── credential パターン検知と metadata-only refusal audit (送信全パスで hard-refuse)
+- `lib/redact.sh` ── credential パターン検知と metadata-only refusal audit (検査を省けるのは `mailbox-send --force` だけ)
+- `lib/worker_memory.sh` ── worker のメモリ上限 (`spawn --memory-mib`、既定 8192 MiB)。Linux は cgroup v2 か `RLIMIT_AS`、macOS は pane のプロセスツリーを監視
+- `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` ── 未読メールを prompt・session 開始・tool 実行後に知らせる。新しい未読を残した turn の終了を 1 回だけ差し戻す
+- `hooks/pr_receipt.sh` ── 有効な Formation session に限り、作成した PR の所有記録を残す
+- `hooks/formation_suggest.sh` ── 登録解除済み ([#497](https://github.com/hrmtz/claude-harness/issues/497))。まだ登録している host がなくなれば削除
+- `skills/babysit-pr/SKILL.md` ── 所有記録のある PR の CI 監視、範囲を限った修正、レビュー対応
 - `skills/formation/SKILL.md` ── agent skill (claude + codex)。発火条件と実行フロー
 - `skills/formation/templates/briefing.md` ── lead と worker の契約書テンプレ
 
@@ -48,8 +44,20 @@ worker 起動には AI agent プロセス 1 個、tmux pane、数秒の bootstra
 /plugin install harness-formation@claude-harness
 
 # CLI を PATH に置く
-ln -sfn ~/.claude/plugins/harness-formation/bin/formation ~/.local/bin/formation
+ln -sfn ~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/bin/formation ~/.local/bin/formation
 ```
+
+このページの他のコマンド（`mailbox-send`、`formation-mail-nudge`、`formation-stall-watch`、
+`formation-window-status`、各 installer）も同じ `bin/` にある。同様に symlink するか絶対 path で実行する。
+Codex worker には [cache-safe launcher](../../docs/codex_plugins.md#install) も必要。
+
+動作確認は `formation status`（worker がなければ `(no workers)`）。PR・issue・ブランチ・worktree と
+worker の食い違いは、何も変更しない `formation integration-audit --repo OWNER/REPO --parent-checkout /path/to/parent`
+で調べる。要対応 (`ACTION`) があれば終了コード 1、なければ 0、入力の誤りは 2。
+
+Codex と Kimi の pane には、Formation skill を読んでいない agent も mailbox を使うよう、
+`bin/install-pane-messaging-rail.sh [<project>/AGENTS.md]` で送信規則を `AGENTS.md` に入れる
+（既定は `~/AGENTS.md`）。Kimi の `AGENTS.md.template` には同じ規則が入っている。
 
 `harness-core` は全 Formation worker 起動で使う cross-CLI identity guard を提供する。
 両 plugin を install すること。guard が見つからない場合、Formation は fail closed する。
@@ -136,20 +144,17 @@ skill が自動発火し、briefing を詰めた上で spawn してくれる。
 
 ```bash
 # briefing を書く
-cp ~/.claude/skills/formation/templates/briefing.md ./briefing.md
+cp ~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/skills/formation/templates/briefing.md ./briefing.md
 $EDITOR ./briefing.md
 
 # spawn — claude worker (デフォルト)
 formation spawn ./briefing.md refactor-1
 
-# spawn — codex worker
-formation spawn --cli codex --model gpt-4.1-mini ./briefing.md refactor-1
+# spawn — 他の CLI (codex, kimi, grok, agy, qwen)
+formation spawn --cli codex ./briefing.md refactor-2
 
-# spawn — grok worker
-formation spawn --cli grok ./briefing.md reviewer
-
-# Qwen でファイル編集やオフラインテストを行う。専用の作業ディレクトリから起動する。
-formation spawn --cli qwen ./briefing.md helper
+# 別ホストで起動 (qwen は不可)
+formation spawn --host <label> ./briefing.md refactor-3
 
 # Formation 外で起動済みの現在 pane を登録
 formation register --cli claude --task coordination lead
@@ -165,6 +170,9 @@ formation msg refactor-1 "approach B に切り替えて"
 formation reap refactor-1
 ```
 
+詳細: [CLI 別・アカウント・レビュー担当の選び方](skills/formation/cli.md)、
+[別ホスト](skills/formation/remote.md)、[修復とレジストリ](skills/formation/recovery.md)。
+
 `formation spawn --cli codex ./briefing.md worker` は、無害な検査コマンドの
 拒否と、別のコマンドによる一度限りの値の出力を確認してから briefing を送る。
 失敗時は pane を残して親に `[APPROVAL]` を 1 件送る。その pane で `/hooks` を確認し、
@@ -176,16 +184,33 @@ Grok は `--no-leader --always-approve --sandbox disabled` で対話起動し、
 位置引数で渡す（#378）。モデルは `--model` で指定できる。全権限で起動する前に
 [Grok hooks](../../docs/grok_hooks.md) を導入する。
 
-Qwen には PATH 上の [`formation-qwen` アダプター](skills/formation/cli.md#local-qwen-offload) が必要。
+Qwen はファイル編集やオフラインテスト用。専用の worktree で起動する。PATH 上の [`formation-qwen` アダプター](skills/formation/cli.md#local-qwen-offload) が必要。
 起動前に接続を確認し、作業中と完了後の追加指示を `formation msg` で受け取る。
 完了報告は `formation inbox` で読み、作業を終えたら `formation reap helper` で閉じる。
 
-Codex（#370）と Grok（#378）は `--sandbox` を指定すると worker 起動前に終了コード 2 で拒否する。
+Codex（#370）、Grok（#378）、agy は `--sandbox` を指定すると worker 起動前に終了コード 2 で拒否する。
 Codex の `workspace-write` と Grok の Linux workspace sandbox では tmux に接続できず、
 `formation report` や `formation done` の本人確認に失敗する。Grok は `~/.formation` への
 書き込みも制限する。`--bypass-sandbox` を併記しても拒否する。
 隔離が必要な場合は既定の全権限モードで再試行しない。Claude と Kimi の
 `--sandbox` は引き続き利用できる。
+
+prompt への注入は、pane が暇に見えても行わない。人が入力しない worker は
+`formation spawn --exclusive-input ...` で起動する。その worker にだけ
+`formation msg --inject <worker> ...` または `mailbox-send ... --inject` で短い pull 指示を送れる。
+本文は常に mailbox に残り、出力は `receipt unconfirmed` のまま。
+
+### 承認待ちの検知
+
+Codex のフォルダ・app・コマンド承認、Claude の tool 承認、Kimi の確認が pane に出ると、
+`formation status` は `[APPROVAL]` を表示し、relay が親に 1 回知らせる。知らせるのは
+worker・pane・種類だけで、画面の文やコマンドは含めない。判断はその pane で行う。
+検知は既知の英語の prompt に限る。知らせがないことは進行中の証明ではない。
+
+### 起動済み pane の登録
+
+起動時に `@formation_identity_locked` が付いた pane は、登録なしで `formation msg` と
+`mailbox-send` を受け取れる。同じ identity の pane が複数あれば拒否する。
 
 `formation register` は pane-local な `$TMUX_PANE` と、process ancestry
 から独立解決した pane、targeted tmux lookup の一致を要求する。
@@ -303,6 +328,8 @@ spawn は semantic parent identity と parent pane route を分離して worker
 append を先に確定し、同じ zero-keystroke の relay-or-direct signal policy
 を通る。relay が死んでいても badge の direct fallback が働き、本文を
 prompt へ注入しない。
+例外は 1 つ。待機中の ASK への最初の `ack` / `resolve` は、`--exclusive-input` がなくても、
+ローカル worker の prompt に短い `[FORMATION-NUDGE]` を 1 行入力する。
 worker の `report` / `done` / `ask` には、呼出元 pane の lock と一致する
 registry row と、その row に記録された parent ID が必要。経路を確定できなければ
 mailbox / ASK state への書き込み前に exit `8` を返す。parent ID が記録済みで
@@ -316,9 +343,10 @@ parent pane は `TMUX_PANE` を信用せず process ancestry だけで解決す�
 wrapper で root PID chain が切れる場合に controlling TTY の一致を使う
 fallback (#216) は #335 で削除した。その caller は拒否されるので、process chain
 を保つか tmux の外で実行する。stale/inherited な
-sibling id と mutable window name は無視し、valid な locked/legacy identity
-を持つ実 parent pane も明示 `FORMATION_SELF` も証明できなければ、返信不能
-worker を作らないよう spawn を fail-closed にする。
+sibling id と mutable window name は無視する。valid な locked/legacy identity の
+ない pane からの spawn は拒否する。どの pane にも属さない呼び出し元には、有効な
+`FORMATION_SELF` と、server を指す `TMUX` の両方が必要。その場合は警告を出し、その ID を
+pull-only の parent として起動する。`TMUX` がなければ exit 8 で拒否する。
 `formation status` は欠落/不正 route を registry を変更せず
 `parent=UNROUTABLE` と表示する。意図した parent pane 内の operator は
 `formation repair-parent <worker_id>` で一つの曖昧でない legacy row だけを
@@ -338,8 +366,14 @@ option を rollback し、closed/recycled child pane と異なる non-null route
 
 既知 pane の signal に失敗した場合、row/state は durable のまま exit `4`
 を返す。この code で `report` / `done` を自動 retry すると重複 row を作る
-ため再送しない。pane route が欠落または検証不能なら pull-only の exit `0`
-とし、stderr に `signal=unavailable` を出す。
+ため再送しない。`report` / `done` / `ask` では、pane route が欠落または検証不能なら
+pull-only の exit `0` とし、stderr に `signal=unavailable` を出す。pane route のない
+ローカル worker への最初の `ack` / `resolve` は exit `4` を返すが、回答は保存済み。
+
+レビュー依頼は別の状態として残る。依頼者が
+`formation review-request <reviewer-id> <subject>` を実行し、担当者が
+`formation verdict <review-id> <PASS|BLOCK> <summary>` で閉じる。
+未回答は `formation reviews --stale-minutes <N>` で見る。
 
 ### スマホ介入
 
@@ -365,7 +399,7 @@ formation remote-check
 ## 設計不変条件
 
 - **Memory MCP は lead と worker で共有**。worker は自分の entry を `formation/<worker_id>/` namespace 下に書き、親を汚染しないこと
-- **CWD 継承**。worker は lead pane と同じ作業ディレクトリで起動する。cross-project spawn は v1 では未対応
+- **CWD 継承**。ローカル worker は lead pane と同じ作業ディレクトリで起動する。`--host` の worker は設定したディレクトリを使う
 - **観測者特権**。`~/.formation/mailbox/log.jsonl` は平文 jsonl。tail すれば全 formation の通信が生で見える。mailbox 自体は暗号化しない ── redaction フィルタ + SOPS 規律が機密を mailbox から遠ざける役割
 - **Sanada (真田) / Matsuoka (松岡)** プロトコル (破壊操作前に黙って backup / 撤退禁止) はユーザーの global `~/.claude/CLAUDE.md` (Claude Code) または `~/AGENTS.md` (Codex) に常駐。formation は前提として動く、再掲しない
 
@@ -377,13 +411,7 @@ formation remote-check
 - agent は値ではなく「パスと decrypt コマンド」で参照する:
   - ✗ `formation msg worker-1 "key は sk-abc123..."`
   - ✓ `formation msg worker-1 "sops exec-env config/secrets.enc.yaml '<openai を使う cmd>' で参照"`
-- 送信時チェック: `formation msg / report / done / ask / spawn` はすべて body を `is_credential_like` に通す。マッチしたら exit 3 で hard-refuse、`~/.formation/mailbox/refuse.log` に試行を記録 (body 自体はログに残さない)
+- 送信時チェック: `formation msg / report / done / ask / spawn` はすべて body を `is_credential_like` に通す。マッチしたら exit 3 で拒否し、`~/.formation/mailbox/refuse.log` に試行を記録する (body は残さない)
 - 検知パターン: `sk-*`, `ghp_*`, `gho_*`, `AKIA*`, `*_API_KEY=...`, PEM private key, 長い JWT など
 
 SOPS 未整備のプロジェクトでは `sops --encrypt` を先に走らせてから依頼せよ。平文フォールバックは無い。
-
-## ステータス
-
-v0.1 ── 動作確認済、実戦 dogfood 未実施。`wake.sh` の ssh fallback と lead 側の inbox 自動 poll は v2 回し。
-
-設計の詳細と「v6 から意図的に落としたもの」は `docs/spec.md` 参照。
