@@ -94,14 +94,14 @@ def cron_plan(original, phase, *, report=False, rollback=None):
 
 
 def backup_pair(dest, *, adopt=None):
-    """Keep the original approval and reverse only its five exact rows after an independent edit."""
+    """Preserve independent edits and reverse only the five planned rows, even before acceptance."""
     before, after = (dest / "before").read_bytes(), (dest / "after").read_bytes()
     rollback = {}
     require(cron_plan(before, "backup", rollback=rollback) == after, "plan-changed")
     revised = dest / "rebased.json"
     if adopt is None and not revised.exists():
         return before, after
-    require((dest / "accepted").is_file(), "backup-required")
+    require((dest / "accepted").is_file() or (dest / "logs.json").is_file(), "backup-required")
     saved = None
     if adopt is None:
         saved = json.loads(revised.read_bytes())
