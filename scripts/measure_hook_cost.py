@@ -770,6 +770,10 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
                           "exit": code, "stdout_bytes": len(out),
                           # a member left running in its group after the hook answered (background work)
                           "left_group": group_alive(proc.pid)}
+        if not results[index]["left_group"]:
+            # gone for good: a long run wraps PIDs, and a reused ID must not read as this group later
+            with LIVE_LOCK:
+                GROUPS.remove(proc.pid)
         reason = denial(code, out)
         if reason:
             results[index]["failure"] = reason
