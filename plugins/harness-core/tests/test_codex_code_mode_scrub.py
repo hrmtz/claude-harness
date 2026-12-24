@@ -391,9 +391,27 @@ def check_716_planted_structure():
     point("(4)", cases)
 
 
+def check_716_trailing_punctuation():
+    """(5): a span ending in punctuation also yields its trimmed form."""
+    cases = []
+    value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    for name, end, want in (("period-terminated", ".", "done"), ("no punctuation", "", "done")):
+        labelled = "API_" + "TOKEN=" + value + end
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled),
+                                    echo_row("saw " + value + " here")], labelled)
+        cases += [(f"{name}: state", state, want),
+                  (f"{name}: bare copy gone", any(value in json.dumps(r) for r in rows), False)]
+    short = "Zq8xK2mW"  # under the literal floor once the dots are trimmed
+    labelled = "API_" + "TOKEN=" + short + "." * 8
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled)], labelled)
+    cases.append(("trimmed under the floor: state", state, "failed"))
+    point("(5)", cases)
+
+
 def main():
     checks_716 = [check_716_rewrite_without_span, check_716_unencodable_span,
-                  check_716_structural_containment, check_716_planted_structure]
+                  check_716_structural_containment, check_716_planted_structure,
+                  check_716_trailing_punctuation]
     tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
              check_allowlisted_example_on_another_candidate, *checks_716]
     if sys.argv[1:] == ["--716-only"]:

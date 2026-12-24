@@ -508,6 +508,7 @@ MIN_LITERAL = len("<REDACTED>")
 MIN_DISTINCT = 3
 SECRET_MARK = "\ue000"  # private use: cannot be part of a scanned value
 OTHER_MARK = "\ue001"
+TRAILING = ".,);'\""
 
 
 MARKER = r"<REDACTED(?:_[A-Z]+)?>"  # every redaction marker the rules write
@@ -558,7 +559,9 @@ def matched_values(path, parts, rules=None, found=None):
         except (ValueError, OSError, subprocess.SubprocessError, UnicodeError):
             found.complete = False
             continue
-        for value in found_here:
+        # A span can end in sentence punctuation its rule admits: the trimmed form is a
+        # literal too, so a bare copy without it goes (#716 (5)). Add-only.
+        for value in {form for span in found_here for form in (span, span.rstrip(TRAILING))}:
             if len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
                 try:
                     value.encode("utf-8")
