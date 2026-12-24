@@ -427,96 +427,74 @@ probes, one `formation reap "$PROBE"` per ID. Do not restart workers yet.
 
 ### Sync Claude hooks on each host
 
-`switch` updates the dispatcher checkout but leaves Claude's settings and
-fallback scripts untouched. Leave Claude workers running with work paused.
-Compare the pre-switch commit with the release on this host.
+`switch` updates the checkout but leaves Claude's settings and fallback
+scripts untouched. Keep Claude workers running with work paused.
+
+```bash
+printf '%s\n' "$HOME"/.claude*/
+ls -ld "$HOME"/.claude*/settings.json "$HOME"/.claude*/hooks
+```
+
+The scripts target `~/.claude`. In every other Claude config directory,
+verify with `resolve_path` that `settings.json` and `hooks/` link to their
+counterparts in `~/.claude`. If either link is missing or points elsewhere,
+**stop and ask the owner**. Sync the shared pair once.
+
+Record the Sanada backup path and both check statuses. The initial
+[wiring check](../../scripts/check_hook_wiring_drift.py) may exit 1 with
+a drift report. Exit 2 always stops.
+
+```bash
+set -o pipefail
+BACKUP="$(mktemp -d "$HOME/sanada_backup_persistent/claude-$RUN.XXXXXXXX")"
+python3 -IB "$REPO/scripts/check_hook_wiring_drift.py" | tee "${BACKUP:?}/before"
+```
+
+Use this host's pre-switch commit and the primary checkout at `$RELEASE`.
 
 ```bash
 BEFORE="$(jq -er '.head' "$HOME/.local/state/harness/codex-deploy/$RUN.json")"
 git --no-replace-objects -C "$REPO" diff "${BEFORE:?}" "$RELEASE" -- 'plugins/*/hooks/hooks.json'
-printf '%s\n' "$HOME"/.claude*/
+python3 -IB "$REPO/scripts/sync_hooks_to_live.py" --dry-run
 ```
 
-Resolve both paths for each Claude config directory. If one settings
-file serves two hook trees, have the owner reconcile the links first.
-Skip a linked account only if both targets have already been synced together.
+Require exit 0. Review the dry-run totals and preserved live-only events
+by hand. Check live registrations privately. Trace each planned change
+to the manifest diff. Stop if any local setting, matcher or hook would
+be lost. Back up both targets. [Sync](../../scripts/sync_hooks_to_live.py)
+also prints its own `backup ->` path.
 
 ```bash
-CFG="$HOME/.claude"  # set this for each account
-SETTINGS="$(resolve_path "$CFG/settings.json")"
-HOOKS="$(resolve_path "$CFG/hooks")"
-printf '%s\n' "$SETTINGS" "$HOOKS"
+cp -p "$(resolve_path "$HOME/.claude/settings.json")" "$BACKUP/settings.json" &&
+cp -a "$(resolve_path "$HOME/.claude/hooks")" "$BACKUP/hooks" &&
+python3 -IB "$REPO/scripts/sync_hooks_to_live.py"
 ```
 
-Use the primary checkout at `$RELEASE`. [Sync](../../scripts/sync_hooks_to_live.py)
-targets `~/.claude` even with `CLAUDE_CONFIG_DIR` set. Its dry run prints
-totals. This helper targets the same pair for sync and the
-[wiring check](../../scripts/check_hook_wiring_drift.py) and adds a diff
-by event to the dry run.
+Require exit 0 from the backup and apply before checking again.
 
 ```bash
-claude_tool() {
-  python3 -IB - "$REPO/scripts" "${SETTINGS:?}" "${HOOKS:?}" "$@" <<'PY'
-import difflib, json, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import sync_hooks_to_live as sync
-sync.LIVE_SETTINGS, sync.LIVE_HOOKS = sys.argv[2:4]
-sys.argv = sys.argv[4:]
-if sys.argv == ["check_hook_wiring_drift.py"]:
-    import check_hook_wiring_drift as check
-    sys.exit(check.main(["--live", sync.LIVE_SETTINGS]))
-if sys.argv[0] != "sync_hooks_to_live.py":
-    sys.exit("unknown tool")
-sync.main()
-if "--dry-run" in sys.argv:
-    old = json.loads(Path(sync.LIVE_SETTINGS).read_bytes())
-    new, _ = sync.build_settings(old)
-    def lines(doc):
-        return [json.dumps([event, block], sort_keys=True)
-                for event, blocks in sorted(doc.get("hooks", {}).items()) for block in blocks]
-    print(*difflib.unified_diff(lines(old), lines(new), n=0, lineterm=""), sep="\n")
-PY
-}
-claude_tool check_hook_wiring_drift.py
+python3 -IB "$REPO/scripts/check_hook_wiring_drift.py" | tee "$BACKUP/after"
 ```
 
-Require exit 0 throughout. Allow exit 1 only for reported drift in this
-first check. Exit 2 means the check failed.
+**Gate on the second check.** Require a complete report, exit 0 or 1 and
+no `DORMANT` section. Compare `after` with `before`. Each remaining finding
+must match the same section, event, name and count where shown. Stop on
+any new or changed finding, even on exit 0. Accept exit 1 only if the
+owner can explain every remaining finding as a local, non-plugin entry.
 
-```bash
-BACKUP="$(mktemp -d "$HOME/sanada_backup_persistent/claude-$RUN.XXXXXXXX")" &&
-claude_tool sync_hooks_to_live.py --dry-run > "${BACKUP:?}/plan"
-```
-
-Review `$BACKUP/plan` privately. Match every changed line to the manifest
-diff, allowing for expanded paths. Check scripts and `portable.sh` for
-local edits. Stop on unexplained changes or any loss of local settings,
-matchers or hooks. Record the Sanada backup path for each pair. Sync
-also prints its own `backup ->` path on apply.
-
-```bash
-cp -p "$SETTINGS" "$BACKUP/settings.json" &&
-cp -a "$HOOKS" "$BACKUP/hooks" &&
-claude_tool sync_hooks_to_live.py &&
-claude_tool check_hook_wiring_drift.py
-```
-
-**Gate on the second wiring check.** Require exit 0, `IN SYNC` and no
-`DORMANT` entries for each pair. In a fresh Claude session for that pair,
-request both printed commands as separate Bash calls. Require the
-PreToolUse denial citing `pgrep -f` (1/1), then exit 0 with the exact
-nonce (1/1). A shell error fails the denial control.
+In a fresh Claude session, request both printed commands as separate
+Bash calls. Require the PreToolUse denial citing `pgrep -f` (1/1), then
+exit 0 with the exact nonce (1/1). A shell error fails the denial control.
 
 ```bash
 (cd "$KIT/plugins/harness-formation/lib" &&
   python3 -B -c 'import codex_gate, uuid; print(*codex_gate.commands(str(uuid.uuid4())), sep="\n")')
-CLAUDE_CONFIG_DIR="$CFG" claude
+CLAUDE_CONFIG_DIR="$HOME/.claude" claude
 ```
 
 Close the control session. Hold `reopen` on any failure. To undo, move the
 changed hook tree aside and copy the saved `hooks/` and `settings.json`
-back to their resolved paths. Restore pairs in reverse order.
+back to their resolved paths.
 
 ### Only named exceptions
 
