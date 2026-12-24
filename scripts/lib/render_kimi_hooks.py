@@ -212,7 +212,8 @@ def merge_config(
         # All pre-#691 registrations of these guards ran bash directly. Earlier
         # matchers belong only to that form, never to the new dispatcher.
         tokens = normalized_command(str(hook["command"]))
-        if len(tokens) == 3 and (target := dispatcher_target(tokens)):
+        if (len(tokens) == 4 and tokens[0] == "bash"
+                and (target := dispatcher_target(tokens[1:]))):
             hook = {**hook, "command": f"bash ${{HARNESS_ROOT}}/plugins/{target}"}
             owned.add(identity(hook))
         matcher = hook.get("matcher")

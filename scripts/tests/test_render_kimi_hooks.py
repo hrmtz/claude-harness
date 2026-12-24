@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ class RenderKimiHooksTest(unittest.TestCase):
     def setUp(self) -> None:
         # The checkout itself can live under a directory named plugins.
         self.command = (
-            "export HARNESS_CHASSIS=kimi; "
+            "export HARNESS_CHASSIS=kimi; bash "
             "/canonical/plugins/checkout/plugins/harness-core/bin/harness-hook "
             "harness-core hooks/bash_command_guard.sh"
         )
@@ -121,12 +122,16 @@ class RenderKimiHooksTest(unittest.TestCase):
                 [(event, name) for event in ("PostToolUse", "PostToolUseFailure") for name in names],
             )
 
-    def test_rendered_size_gate_decisions(self) -> None:
-        overlay = ROOT / "plugins/cross_cli_hooks.json"
-        dispatcher = str(ROOT / "plugins/harness-core/bin/harness-hook")
+    def test_rendered_size_gate_decisions_without_exec_bit(self) -> None:
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shutil.copytree(ROOT / "plugins", checkout / "plugins", symlinks=True)
+        overlay = checkout / "plugins/cross_cli_hooks.json"
+        dispatcher = checkout / "plugins/harness-core/bin/harness-hook"
+        self.assertFalse(dispatcher.is_symlink())
+        dispatcher.chmod(0o644)
         for cli, count in (("kimi", 8), ("grok", 5)):
-            hooks = MODULE.plugin_hooks(overlay, cli, ROOT)
-            gated = [h for h in hooks if dispatcher in h["command"]]
+            hooks = MODULE.plugin_hooks(overlay, cli, checkout)
+            gated = [h for h in hooks if str(dispatcher) in h["command"]]
             self.assertEqual(len(gated), count)
             for h in gated:
                 self.assertEqual(h["event"], "PreToolUse")

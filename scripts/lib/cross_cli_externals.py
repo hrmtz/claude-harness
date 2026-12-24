@@ -99,7 +99,8 @@ def plugin_hooks(overlay_path: Path, cli: str, harness_dir: Path) -> list[dict]:
             raise ValueError(f"{path}: expected a registered event in {cli} overlay, got {event!r}")
         matcher, timeout = events[event]
         if event == "PreToolUse" and path_token in gated:
-            argv = [str(dispatcher), *path_token.split("/", 1)]
+            # A checkout can lose the executable bit on the dispatcher.
+            argv = ["bash", str(dispatcher), *path_token.split("/", 1)]
             if cli == "grok":
                 argv = ["bash", "-o", "pipefail", "-c", GROK_SIZE_DENY, "--", *argv]
             command = shlex.join(argv) + path[len(path_token):]

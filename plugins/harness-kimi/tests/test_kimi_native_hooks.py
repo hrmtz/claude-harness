@@ -311,7 +311,7 @@ class TestInstaller(unittest.TestCase):
         # Recreate the direct registrations from before #691, including both read matchers.
         for plugin in ("harness-core", "harness-rails"):
             inner = inner.replace(
-                f"{self.repo}/plugins/harness-core/bin/harness-hook {plugin} hooks/",
+                f"bash {self.repo}/plugins/harness-core/bin/harness-hook {plugin} hooks/",
                 f"bash /old/plugins/{plugin}/hooks/",
             )
         self.assertEqual(inner.count("bash /old/plugins/"), 8)
