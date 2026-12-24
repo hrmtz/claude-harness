@@ -41,7 +41,8 @@ outcome is also read by the CLI's protocol, from #493:
 **Isolation**: nothing runs except the two guards.
 
 - **yoichi**: a disposable colima container.
-- **chichibu**: `nice -n 19 ionice -c3`.
+- **chichibu**: the 7b replay workers run under `nice -n 19 ionice -c3`; the 7a
+  corpus step runs at normal priority.
 - **Both hosts**:
   - `HOME` is a fresh empty directory, so `lib.sh`'s `mkdir`, `hooks.log`
     and `~/.claude/state` go there.

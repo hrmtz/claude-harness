@@ -171,6 +171,11 @@ parent in the native lane only, so the search ends at the root as `/` ends
 it in a container. The guard tests and the guard run git too, so they see
 this variable; containers do not set it.
 
+Priority (lead decision, #753): the runner starts each YD replay worker
+under `/usr/bin/nice -n 19` (Darwin has no ionice), and 7a runs at normal
+priority. So YD's `replay.py` must be started without `nice`: an
+unprivileged child cannot undo a niceness it inherits.
+
 ## One guard test outside the sandbox (lead decision (iii))
 
 `test_guard_scanner_failclosed.py` checks for stray processes by running the
