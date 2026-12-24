@@ -96,8 +96,5 @@ Do not hallucinate citations or data. If uncertain, mark ❓.
 /dual-magi-review ~/projects/glaucoma-SR/output/combined_en.md \
   --perspectives sr-clinical,sr-methodology,jog-submission \
   --domain-preset ~/.claude/skills/dual-magi-review/examples/glaucoma_sr_perspectives.md \
-  --external codex-mailbox \
-  --codex-pane 0:8 \
-  --mailbox-path ~/.formation/mailbox/glaucoma-sr.jsonl \
   --apply-local
 ```

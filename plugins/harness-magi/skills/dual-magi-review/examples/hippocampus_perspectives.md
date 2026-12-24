@@ -84,41 +84,8 @@ review 観点 (= <perspective> 視点):
 # cross-family も使う (= migration SQL review、 schema + parser + security 視点)
 /dual-magi-review ~/projects/hippocampus-mcp/migrations/004_library_books_schema.sql \
   --perspectives schema-and-migration,parser-correctness,privacy-and-security \
-  --domain-preset ~/.claude/skills/dual-magi-review/examples/hippocampus_perspectives.md \
-  --external codex-mailbox
+  --domain-preset ~/.claude/skills/dual-magi-review/examples/hippocampus_perspectives.md
 ```
-
-## hippocampus session の isolation setup (= v0.3.0 canonical)
-
-session context 濁り回避のため、 hippocampus 専用 Codex pane + 専用 mailbox channel で **完全分離** が canonical (= shared pane pattern は v0.4.0 で削除候補):
-
-**β. 専用 pane + 専用 channel (= long-running 推奨)**:
-
-```bash
-# hippocampus 初回 bootstrap (= 1 度 manual、 再起動まで持続)
-tmux new-window -n codex-hippocampus
-codex  # = 専用 process
-touch ~/.formation/mailbox/hippocampus.jsonl
-
-# 以降 invocation
-/dual-magi-review ~/projects/hippocampus-mcp/docs/foo.md \
-  --domain-preset ~/.claude/skills/dual-magi-review/examples/hippocampus_perspectives.md \
-  --external codex-mailbox \
-  --codex-pane 0:<hippocampus-window> \
-  --mailbox-path ~/.formation/mailbox/hippocampus.jsonl
-```
-
-**γ. formation 経由 都度起動 (= short-lived)**:
-
-```bash
-/dual-magi-review ~/projects/hippocampus-mcp/docs/foo.md \
-  --domain-preset ~/.claude/skills/dual-magi-review/examples/hippocampus_perspectives.md \
-  --external codex-mailbox \
-  --spawn-via formation \
-  --codex-briefing "Magi reviewer for hippocampus, single doc review"
-```
-
-= seq stream / context / Codex prompt 完全分離、 PRS-LLM session ↔ hippocampus session 干渉ゼロ。 「[hippocampus]」 / 「[prs-llm]」 subject prefix で識別する shared pattern より cleaner。
 
 ## related (= 想定 hippocampus 内 doc)
 

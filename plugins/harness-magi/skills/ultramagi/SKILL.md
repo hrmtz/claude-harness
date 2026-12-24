@@ -236,10 +236,10 @@ edit lines within the block; do not promote a step to a heading or split the blo
                (backup-first for canonical writes), schema-grounded.
 [4] BUG-HUNT   dual-magi / adversarial review of the IMPLEMENTATION (not the design): a
                Workflow of parallel reviewers that RUN read-only verification against real data.
-               After each phase, run the report-only implementation convergence evaluator.
-               Follow only CONTINUE or FINAL_REVIEW_REQUIRED; BLOCKED/REDESIGN are terminal.
-               Never re-run until clean or exceed two full cycles. The evaluator cannot emit PASS;
-               existing exact-revision plateau + human judgment remain ship authority.
+               At most two full review cycles; never re-run until clean. The companion's
+               magi_convergence_gate.py reads only campaigns launched through the
+               harness-magi-codex adapters, so it cannot judge Workflow reviewers.
+               Exact-revision plateau + human judgment remain ship authority.
 [5] CODE-REVIEW /code-review (or /simplify for quality-only) on the final diff. Prefer
                Claude for design-intent/adversarial review, then Codex for final fixes/tests.
                Commit only when requested or policy allows.
@@ -379,8 +379,7 @@ Drive it from the main loop, or from inside a Workflow:
 - **Build** → write the repo-baked, backup-first, gated scripts.
 - **Implementation gate (bug-hunt)** → a Workflow with `parallel()` of 3–5 adversarial reviewer
   agents (**each spawned with `opts.model: "opus"`** — 上記) that RUN read-only verification and
-  return structured findings (`schema`-typed); the report-only convergence evaluator selects
-  CONTINUE / FINAL_REVIEW_REQUIRED / BLOCKED / REDESIGN and caps full cycles at two. Put one
+  return structured findings (`schema`-typed); cap full cycles at two. Put one
   schema-valid minimal JSON example in each reviewer prompt and state that `findings` is always an
   array (`[]` when empty) with no fields beyond the schema; without it reviewers return an object
   or extra fields and burn validation retries (claude-harness#278,

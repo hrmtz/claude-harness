@@ -24,9 +24,9 @@ allowed-tools:
 # magi — three-perspective preflight review
 
 Named after Evangelion's Magi supercomputer (three personalities decide
-together). Here, three parallel Task agents with distinct perspectives surface
-divergent observations in the planning phase — before you spend hours doing
-the wrong thing.
+together). The contract defines three independent perspectives that look at a
+plan before you spend hours on it. This Claude surface has no runner for them
+and stops at step 2.
 
 Before investigating or editing to address a review finding, apply the
 [Cause-first repair contract](../dual-magi-review/SKILL.md#cause-first-repair-contract).

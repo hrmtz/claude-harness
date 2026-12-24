@@ -95,7 +95,7 @@ Fallback when a family is unavailable:
 
 ```
 1. independent multi-perspective critique (= N sub-agents、 perspectives 直交)
-2. cross-family bias cancellation (= 異 model、 optional adapter)
+2. cross-family bias cancellation (= 異 model、 default `codex-exec`)
 3. iterative reroll (= round 毎に prior findings 反映 + 新 catch)
 4. Claude-native campaign は Step 6 の散文 stop criteria、companion campaign は
    `magi_design_convergence_gate.py` の bounded decision で stop / next action を決める
@@ -786,10 +786,7 @@ For project-specific perspectives (= not in generic), use `--domain-preset <path
 
 Example presets:
 - `examples/medical_rag_perspectives.md` (= PRS-LLM / mafutsu)
-- `examples/web_app_perspectives.md` (= future)
-- `examples/data_pipeline_perspectives.md` (= future)
-- `examples/ml_training_perspectives.md` (= future)
-- `examples/legal_document_perspectives.md` (= future)
+- その他は `examples/` を参照
 
 ## Finding verification
 
@@ -894,108 +891,11 @@ it.
 Codex 側 provenance は実在する: `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl` の
 `session_meta` + `turn_context.model` (= 実測、 380 files)。
 
-### `codex-mailbox` (= formation mailbox-based、 v0.3.0: per-project channel + spawn options)
+### Formation worker
 
-#### options
-
-- `--codex-pane <tmux-target>`: target pane (= e.g., `0:2`). default `auto-detect` (= search active codex pane)
-- `--mailbox-path <path>`: mailbox jsonl path. default `~/.formation/mailbox/<project-slug>.jsonl`
-- `--spawn-via <method>`: `manual` (= require pre-existing pane) / `formation` (= auto-spawn via formation skill) / `none` (= fail if not running). default `manual`
-- `--codex-briefing <text>`: briefing if spawning, e.g., "Magi reviewer for <project>". default skill-generated
-
-#### isolation pattern (= recommended, β)
-
-各 project に **専用 codex pane + 専用 mailbox channel** で isolate:
-
-```bash
-# hippocampus session で初回 bootstrap (= 1 度 manual)
-tmux new-window -n codex-hippocampus
-codex  # = 新 process、 hippocampus session 専用
-
-# 同 session 内で mailbox 別 channel 用意
-touch ~/.formation/mailbox/hippocampus.jsonl
-
-# Codex CLI に briefing inject
-# (= Codex 起動後 prompt で 「you are reviewer for hippocampus、 listen to ~/.formation/mailbox/hippocampus.jsonl」)
-```
-
-以降 hippocampus session で:
-
-```bash
-/dual-magi-review ~/projects/hippocampus-mcp/docs/foo.md \
-  --external codex-mailbox \
-  --codex-pane 0:3 \
-  --mailbox-path ~/.formation/mailbox/hippocampus.jsonl
-```
-
-= **seq stream / context / state 完全分離**、 PRS-LLM session ↔ hippocampus session 干渉ゼロ。
-
-#### ephemeral spawn pattern (= 都度起動、 γ)
-
-長期 use 不要なら formation skill で 都度 spawn → task 完了で kill:
-
-```bash
-/dual-magi-review ~/projects/foo/design.md \
-  --external codex-mailbox \
-  --spawn-via formation \
-  --codex-briefing "Magi reviewer, single doc, single round"
-```
-
-skill 内動作:
-1. `formation spawn codex --briefing "<briefing>" --mailbox <unique-mailbox>` invoke
-2. spawn 完了 ack 受領 → review request 送付
-3. review 完了後 `formation stop <worker-id>` で kill
-4. mailbox 該当 entries archive
-
-= **task scope 明確、 起動忘れ防止、 resource 効率**、 short-lived review に最適。
-
-#### shared pane pattern (= v0.2.0 default、 deprecated for v0.3.0)
-
-複数 project が **同一 Codex pane + 同一 mailbox** 共有:
-- seq stream 混在、 subject prefix で識別
-- ~~推奨しない (= context bleed risk)~~
-
-v0.3.0 で β / γ を canonical default、 shared pattern は v0.4.0 で削除候補。
-
-#### request schema (= v0.3.0、 correlation fields 拡張)
-
-```json
-{
-  "mailbox_seq": <int>,
-  "request_id": "<UUID v4>",
-  "project_slug": "<prs-llm|hippocampus|...>",
-  "round": <int>,
-  "artifact_path": "<absolute>",
-  "artifact_sha": "<sha256>",
-  "response_kind": "review",
-  "expected_count": 4,
-  "reviewer_id": "<codex-pane-id>",
-  "perspective": "<keyword>",
-  "ts": "<ISO 8601 UTC>",
-  "from": "<sender>",
-  "to": "<codex pane>",
-  "subject": "[<project_slug>] dual-magi-review request",
-  "body": "<request brief>"
-}
-```
-
-`project_slug` で hippocampus / prs-llm / etc を 明示識別、 Codex 側 context 切替 自動化。
-
-#### ACK / timeout / fallback
-
-- ACK: subject prefix `[ACK]` で response 内に echo、 5 min 以内
-- response timeout: 60 min for first、 30 min between subsequent
-- fallback: internal Magi only、 report に `external-skipped` mark
-- tmux notify: best-effort (= 既)、 mailbox + ACK が source of truth
-
-#### Codex side responsibility (= NOT Claude skill scope)
-
-- Codex CLI 起動 + briefing 受領
-- 指定 mailbox channel polling / tail
-- request 受信時 sub-agent spawn + review output
-- response の schema compliance (= request_id echo + structured findings)
-
-Codex 側 implementation は別 skill / command (= 「codex-side dual-magi-reviewer」 等) を Codex repository で 維持、 Claude skill は schema + adapter contract only。
+Formation 経由の cross-family review は § Cross-family mandate の手順
+(`formation spawn` → `formation review-request` → verdict) を使う。
+`--external` に渡す adapter ではない。
 
 ### `webhook` (= future)
 
@@ -1061,7 +961,6 @@ State persistence (= `.dual-magi/<doc-stem>/`、v0.10.1 per-doc namespace):
 | using domain preset for unrelated project | preset assumes project-specific context | start with generic presets, add custom |
 | treating Magi findings as ground truth | LLM reviewers have shared bias | dual-family OR human expert pass on critical decisions |
 | running cross-family at scale without auth | exposes content to external system | check adapter security, scope to non-sensitive docs |
-| omitting `--external` then asking why no Codex | adapter is opt-in | add `--external codex-mailbox` explicitly |
 
 ## Cost estimate (= Claude-side only, excludes adapter costs)
 
