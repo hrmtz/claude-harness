@@ -58,6 +58,15 @@ with zero workers. Compare every home, dispatcher and plugin digest with
 the reviewed release record. The same version must have the same bytes
 on every host. Do not use a different worktree's registry or launcher.
 
+**Check every registered Codex plugin** before cutting the release
+([#720](https://github.com/hrmtz/claude-harness/issues/720)). Compare each
+candidate bundle with both the live checkout and the generation selected
+in each home's cache. Give every differing bundle a fresh, higher version.
+On yoichi, `harness-rails` differed from the checkout and
+`harness-magi-codex` matched the checkout but differed from the cache.
+Never reuse a plugin version across commits with different bundle bytes,
+even if neither commit was published.
+
 ### Obtain the tool without moving the checkout
 
 Close admission, including direct starts, timers and unattended publishers.
@@ -157,8 +166,10 @@ CODEX_HOME="${PROFILE:?affected absolute home required}" "$NATIVE" app-server da
 
 Keep admission closed. The owner must account for all attached clients,
 save handoffs and check independent jobs before disconnecting them.
-Only after an approved drain may the owner stop that profile's managed
-daemon. The deploy operator then repeats inventory.
+After an approved drain, confirm **zero clients**. Have the owner use
+the built-in stop below, then repeat inventory. Leave the separate
+updater (`daemon-updater.pid`) alone. It starts nothing while the
+app-server daemon is stopped.
 
 ```bash
 CODEX_HOME="${PROFILE:?drained absolute home required}" "$NATIVE" app-server daemon stop
@@ -179,7 +190,8 @@ Record the following output alongside the approved generation digests.
 ```bash
 (
   set -euo pipefail
-  ACTUAL="$("$NATIVE" --version)"
+  TIMEOUT="$(command -v timeout || command -v gtimeout)"
+  ACTUAL="$("$TIMEOUT" 10s "$NATIVE" --version)"
   test "$ACTUAL" = "codex-cli $CLI_PIN"
   python3 -IB - "$NATIVE" "$RELEASE" "$CLI_PIN" <<'PY'
 import hashlib, sys
@@ -191,6 +203,11 @@ print(f"commit={sys.argv[2]} codex-cli={sys.argv[3]} native_sha256={digest.hexdi
 PY
 )
 ```
+
+On macOS, if `--version` times out and the process sleeps in `_dyld_start`,
+check Gatekeeper's `syspolicyd` log first. For
+`Error checking with notarization daemon`, have the host owner restart
+`syspolicyd` and repeat the check. Do not change quarantine or reinstall.
 
 Each spawning parent, including the probe owner, checks its own target
 tmux session. Run `formation whoami` there and set `PARENT_PANE` to the
@@ -224,6 +241,45 @@ daemon versions before announcing. Repeat these checks before the probe
 and the replacement spawns. The deployer records the CLI version and
 binary SHA-256 at `announce`, checks them on every later phase and
 rechecks under the deploy lock before the move.
+
+### Prove the release before announcing
+
+**Stage on a copy.** For each live home (normally `~/.codex`), copy
+`plugins/`, `config.toml` and `.tmp/marketplaces/` into a private directory
+(mode 0700). Preserve the layout. Never copy auth or run `switch` as a
+rehearsal.
+
+1. Run the release kit's [`stage(repo, home, commit, stack)`](../../scripts/lib/codex_deploy_release.py)
+   with the registered checkout, the copy, `$RELEASE` and an `ExitStack`.
+   Check every version and digest. Before closing the stack, copy only
+   missing bundles to the destinations verified by [`check_destination()`](../../plugins/harness-core/lib/codex_cache_safe.py)
+   inside the private copy. Require exit 0.
+2. In a fresh process, stage the previous release against that copy.
+   Require a hold for a version conflict or `target-not-selectable`.
+   An unrelated error fails this negative control.
+
+**Count approvals.** Use the candidate cache and a private copy of the
+live hook trust state. Request `hooks/list` with `cwds: [probe_cwd]`
+using the probe's CLI and profile. Require an error-free listing of the
+expected bundles in the copy. Preserve intentional disables. Give the
+owner the exact count of approvals per plugin and in total. Remeasure
+after every cut. On yoichi, release 2 needed 48 approvals and release 3
+needed 5, all in `harness-formation`.
+
+**Run the real model.** Have the owner use the live home without copying
+auth, a throwaway directory outside any repository and a private tmux
+server (`unset TMUX`, `tmux -S`). Use `--no-daemon` and the default sandbox.
+Generate each thread's sole turn with the kit's [`codex_gate.py prompt`](../../plugins/harness-formation/lib/codex_gate.py)
+and a fresh nonce. Verify each completed turn with
+`observe(path, thread, nonce)`. Fixtures missed the trailing newline
+in code mode on yoichi.
+
+* Require `pass` on 3/3 turns with hooks enabled.
+* For one turn only, add `-c features.hooks=false`. Require 1/1 refusal
+  with `DENY=fail ALLOW=pass`.
+* Record all four thread IDs. Compare the live `config.toml` SHA-256
+  before and after each run. Stop on any byte change or unexpected result.
+  Close the test TUIs and repeat inventory before `announce`.
 
 ## Announce the window and checkpoint
 
@@ -286,6 +342,12 @@ both rounds. Have the operator repeat the corresponding `announce` or
 on that request. Use `announce --retry` only after clearing a declined
 decision with its parent.
 
+Ask the owner to keep ordinary Codex TUIs closed from `quiet` until
+fm-orch releases the host. Until [#719](https://github.com/hrmtz/claude-harness/issues/719)
+lands, the launcher does not enforce this pause. One interactive start
+can restart the managed app-server and make `switch` return
+`HOLD inventory-gap`. Allow only the printed probes and gated replacements.
+
 ```bash
 "${DEPLOY[@]}" quiet
 ```
@@ -328,7 +390,8 @@ Only now run the check-only launcher and a no-work probe.
 )
 ```
 
-On a review hold, inspect the changed handlers at the probe's own prompt.
+On a review hold, match the handlers and per-plugin counts at the probe's
+own prompt to the pre-announcement measurement. Stop on any mismatch.
 Approve only the expected hooks once for this home. Preserve intentional
 disables. Use `/hooks` if needed. Only the spawning parent retries a held
 gate after review.
@@ -378,7 +441,11 @@ reviewed recovery run with the owner.
 "${DEPLOY[@]}" reopen
 ```
 
-Each parent pulls the new ASK. Set `PROFILE` to the worker's original home.
+Each parent pulls the new ASK. For a [recovery run](#rollback-and-recovery),
+check the old roster too. The new ASK omits workers already stopped.
+With an empty inventory, no parent gets an ASK.
+
+Set `PROFILE` to the worker's original home.
 Recreate the launch options, use the same fleet, parent and worker ID,
 and return to the recorded worktree. Verify the original briefing digest,
 branch, HEAD and local changes. Combine the briefing and handoff under a
@@ -433,9 +500,20 @@ the host is green. Parents relay the release to their own workers.
 
 ## Rollback and recovery
 
+**After an aborted run.** Keep the old run ID, inventory and handoffs.
+Until [#732](https://github.com/hrmtz/claude-harness/issues/732) lands,
+a recovery run with all workers stopped starts with an inventory of zero.
+Never accept `0/0` for earlier stops. After replacements arrive,
+`report` returns `HOLD unverified-respawns` (exit 3). Match every
+stopped worker by hand against the old run. Verify a fresh process
+(PID and start time), spawn UUID, thread ID and passing gate for each
+replacement. Record each retirement separately with its parent's decision.
+Keep the hold until fm-orch reconciles the full original roster and
+explicitly releases the host.
+
 **CLI or shell drift.** Keep the fleet paused. Have the host operator
 pin or reinstall the recorded native CLI and restore the verified shell
-resolution. Repeat both pre-announcement checks, including the binary
+resolution. Repeat the CLI and shell checks, including the binary
 digest. Before publication, retry the held phase with the same run ID.
 After publication, repeat from the probe with the recorded CLI. If a
 failed probe needs replacing, resolve its delivery status first, retire
@@ -466,10 +544,7 @@ for comparison. Do not reset, overwrite, delete or retag a generation.
    versions. Verify native selection and the new digest record.
 3. Close outstanding ASKs as aborted. Set `REVIEWED_COMMIT` to the approved
    recovery commit. Use a fresh kit, run ID and window. Repeat from
-   inventory through report. Carry the original handoffs and missing
-   worker list forward. A new inventory of zero cannot discharge the
-   previous roster. Account separately for each earlier stop with a
-   verified fresh spawn before fm-orch releases the host.
+   inventory through report. Reconcile the original roster as above.
 
 ## What the yoichi rehearsal measured
 
