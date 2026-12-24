@@ -21,7 +21,7 @@
 
 ```bash
 # Claude Code 内
-/plugin marketplace add github:hrmtz/claude-harness
+/plugin marketplace add hrmtz/claude-harness
 /plugin install harness-core@claude-harness
 ```
 

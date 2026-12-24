@@ -43,7 +43,7 @@ worker 起動には AI agent プロセス 1 個、tmux pane、数秒の bootstra
 
 ```bash
 # Claude Code 内
-/plugin marketplace add github:hrmtz/claude-harness
+/plugin marketplace add hrmtz/claude-harness
 /plugin install harness-core@claude-harness
 /plugin install harness-formation@claude-harness
 
