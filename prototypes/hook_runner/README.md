@@ -285,5 +285,16 @@ original host, use `python3 -IB "$p/harness/prove_candidates.py" "$out" --sha256
 It verifies the original report, copies one selected file at a time
 privately and accepts only bytes matching the recorded SHA-256. An
 unchanged prefix is sufficient after an append. A missing or changed
-prefix makes that CLI incomplete and the command exits 2. It never runs
-a guard or writes to the supplied report.
+prefix makes that CLI incomplete and the command exits 2. It never writes
+to the supplied report, and without `--rerun` it never runs a guard.
+
+`--rerun ID --rerun ID --build "$build"` (runbook: `RERUN_IDS`) rejudges
+exactly two records the report holds once each as unexplained, under the
+current comparison (#753). Any other count or id is refused before a guard
+runs. It needs Docker and the image, rebuilds only those two calls from the
+snapshot logs (identity checked against the record's input hash) and runs
+each once through the replay worker, old shell and Go, after the worker's
+controls on the first call the record holds as equal. Both answers and the
+rule ids must equal the record, else it fails with `rerun-drift`. It prints
+`2 calls rerun, N from the record`, the new matches and the unexplained
+count left; it is not a full replay.

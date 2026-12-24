@@ -159,7 +159,10 @@ when a dependency is replaced by a stand-in that Go does not use. Each requires 
 matching injected-fault twin that still blocks. A pin is a reviewed byte
 difference, never evidence that a production fault may allow. Only the
 exact `cd-error-text` and `bash-nul-warning` diagnostics are eligible for
-real replay, with unchanged exit, stdout and decision
+real replay, with unchanged exit, stdout and decision. Since #753,
+`bash-nul-warning` also covers a refusal on both sides whose old stderr is
+the pinned warning line followed byte for byte by the new stderr
+(`prototypes/hook_runner/harness/replay_worker.py`, `nul_refusal`)
 (`prototypes/hook_runner/harness/summarize.py:193-219`,
 `prototypes/hook_runner/harness/verify_outputs.py:48-55`,
 `prototypes/hook_runner/harness/verify_outputs.py:79-82`,
