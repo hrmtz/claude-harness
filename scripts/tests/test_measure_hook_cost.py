@@ -486,25 +486,34 @@ class MeasureHookCostTest(unittest.TestCase):
 
     def test_payloads_follow_the_claude_shape_per_step(self) -> None:
         steps = mhc.parse_steps(mhc.ALL_STEPS)
-        self.assertEqual(len(steps), 11)
+        self.assertEqual(len(steps), 15)
         self.assertIn(("SessionStart", "startup"), steps)
         self.assertIn(("Stop", None), steps)
-        sample = str(self.tmp / "work" / mhc.SAMPLE_FILE)
         for event, tool in steps:
             body = json.loads(mhc.payload(event, tool, "ls", self.tmp, "toolu_1"))
             self.assertEqual(body["hook_event_name"], event)
             self.assertEqual(body["session_id"], SID)
             if event in mhc.EVENTS:
-                self.assertEqual((body["tool_name"], body["tool_use_id"]), (tool, "toolu_1"))
+                name, ext = mhc.tool_parts(tool)
+                self.assertEqual((body["tool_name"], body["tool_use_id"]), (name, "toolu_1"))
                 self.assertEqual("tool_response" in body, event == "PostToolUse")
-                if tool != "Bash":
-                    self.assertEqual(body["tool_input"]["file_path"], sample)
+                if name != "Bash":
+                    self.assertEqual(body["tool_input"]["file_path"], str(self.tmp / "work" / f"sample.{ext}"))
             else:
                 self.assertNotIn("tool_name", body)
+        # the edit is a real slice of the sample, and Write sends the edited file
+        for ext, (text, old, new) in mhc.SAMPLES.items():
+            edit = json.loads(mhc.payload("PreToolUse", f"Edit.{ext}", "", self.tmp, ""))["tool_input"]
+            self.assertIn(edit["old_string"], text)
+            write = json.loads(mhc.payload("PreToolUse", f"Write.{ext}", "", self.tmp, ""))["tool_input"]
+            self.assertEqual(write["content"], text.replace(old, new))
+        self.assertTrue(mhc.SAMPLES["sh"][0].startswith("#!/bin/sh\n"))  # not bash: the zsh check scans it
+        self.assertIn("executemany(", mhc.SAMPLES["py"][1])  # the psycopg check parses the edit
+        self.assertEqual(mhc.step_label("PreToolUse", "Edit.sh"), "PreToolUse[Edit.sh]")
         self.assertEqual(json.loads(mhc.payload("SessionStart", "startup", "", self.tmp, ""))["source"], "startup")
         self.assertIn("prompt", json.loads(mhc.payload("UserPromptSubmit", None, "", self.tmp, "")))
         self.assertIs(json.loads(mhc.payload("Stop", None, "", self.tmp, ""))["stop_hook_active"], False)
-        for bad in ("PreToolUse", "Stop:Bash", "Nope", ""):
+        for bad in ("PreToolUse", "Stop:Bash", "Nope", "", "PreToolUse:Bash.sh", "PreToolUse:Edit.rb"):
             with self.assertRaises(SystemExit):
                 mhc.parse_steps(bad)
 
@@ -521,9 +530,10 @@ class MeasureHookCostTest(unittest.TestCase):
         row = result["a"]["trials"][0]
         ran = sorted(f'{h["event"]}:{h["hook"]}' for h in row["per_hook"])
         self.assertEqual(ran, sorted(["PreToolUse[Read]:cat", "PreToolUse[Edit]::", "PreToolUse[Write]::",
-                                      "PostToolUse[Edit]:cat", "UserPromptSubmit::", "Stop::",
-                                      "SessionStart::"]))
-        self.assertEqual(len(row["event_wait_ms"]), 11)
+                                      "PreToolUse[Edit.sh]::", "PreToolUse[Write.sh]::",
+                                      "PostToolUse[Edit]:cat", "PostToolUse[Edit.sh]:cat",
+                                      "UserPromptSubmit::", "Stop::", "SessionStart::"]))
+        self.assertEqual(len(row["event_wait_ms"]), 15)
         self.assertIn("p90", result["a"]["summary"]["per_hook_ms"]["Stop::"])
         self.assertIn("SessionStart", result["a"]["summary"]["event_wait_ms"])
         # a hook of a measured non-Bash step is checked against the dispatcher shape
@@ -579,11 +589,87 @@ class MeasureHookCostTest(unittest.TestCase):
         loads = iter([[1.0], [9.0], [1.0]])  # start, then busy once before the step
         with mock.patch.object(mhc, "load_average", lambda: next(loads, [1.0])), \
                 mock.patch.object(mhc.time, "sleep") as sleep:
+            done = len(mhc.TRIALS_DONE)
+            # the wait comes after the shim trial and before any trial of the step
+            sleep.side_effect = lambda _: self.assertEqual(len(mhc.TRIALS_DONE) - done, 1)
             code = mhc.main(["--a", f"{ROOT}={path}", "--trust-commands", "--loo", "--aa", "1", "--pairs", "1",
                              "--warmup", "0", "--steps", "Stop", "--max-load", "8", "--json", str(self.out)])
         self.assertEqual(code, 0)
         sleep.assert_called_once_with(15)
         self.assertEqual(json.loads(self.out.read_text())["loo"]["Stop"]["load_wait_s"], 15)
+
+    def test_a_failed_step_voids_only_its_own_call(self) -> None:
+        path = self.settings("f", {"SessionStart": [hook("exit 4")],
+                                   "PreToolUse": [hook("exit 5", "Edit")],
+                                   "PostToolUse": [hook(": post")],
+                                   "Stop": [hook(": stop")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "SessionStart,PreToolUse:Edit,PostToolUse:Edit,PostToolUse:Bash,Stop",
+                                 code=3)
+        row = result["a"]["trials"][0]
+        self.assertEqual(row["failures"], ["SessionStart:exit: exit 4", "PreToolUse[Edit]:exit: exit 5"])
+        # the denied Edit runs no PostToolUse; the other steps still run
+        self.assertEqual(list(row["event_wait_ms"]), ["SessionStart", "PreToolUse[Edit]", "PostToolUse", "Stop"])
+
+    def test_synthetic_transcript_has_the_claude_shape_and_size(self) -> None:
+        path = self.tmp / "t.jsonl"
+        mhc.synthetic_transcript(path, 200_000)
+        size = path.stat().st_size
+        self.assertGreaterEqual(size, 200_000)
+        self.assertLess(size, 210_000)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual({r["type"] for r in rows}, {"user", "assistant"})
+        self.assertEqual(rows[-1]["message"]["content"][0]["type"], "text")  # ends on an assistant reply
+        self.assertTrue(all(r["sessionId"] == SID and r["uuid"] for r in rows))
+        self.assertEqual([r["parentUuid"] for r in rows[1:]], [r["uuid"] for r in rows[:-1]])
+        # the run copies it into each trial HOME and says which transcript it used
+        stop = self.settings("ts", {"Stop": [hook('test "$(wc -c < "$HOME/transcript.jsonl")" -ge 50000')]})
+        result = self.run_script("--a", f"{ROOT}={stop}", "--pairs", "1", "--warmup", "0", "--steps", "Stop",
+                                 "--transcript-bytes", "50000")
+        self.assertEqual(result["transcript"]["kind"], "synthetic")
+        self.assertGreaterEqual(result["transcript"]["bytes"], 50000)
+        self.assertIn("transcript=synthetic bytes=", self.stdout)
+        self.assertEqual(result["a"]["trials"][0]["failures"], [])
+        self.run_script("--a", f"{ROOT}={stop}", "--pairs", "1", "--warmup", "0", "--steps", "Stop", code=3)
+        self.assertIn("transcript=empty bytes=0", self.stdout)
+
+    def test_within_noise_and_the_a_a_floor(self) -> None:
+        entries = [("Stop", None, "big.sh", 5, None), ("Stop", None, "tiny.sh", 5, None)]
+        wiring = {"repo": ROOT, "source": "x", "entries": entries}
+        # A/A pairs run a,b then b,a then a,b: differences a - b are -1, +3, 0, IQR 2
+        aa = iter([100, 101, 100, 103, 100, 100])
+
+        def fake(spec, args, root, shim, w=None, steps=None):
+            cmds = {e[2] for e in w["entries"]}
+            wait = next(aa, 100) if len(cmds) == 2 else (99 if "big.sh" in cmds else 50)
+            return {"failures": [], "wait_ms": wait, "event_wait_ms": {"Stop": wait},
+                    "per_hook": [{"event": "Stop", "hook": c, "ms": wait} for c in sorted(cmds)]}
+
+        args = mock.Mock(aa=3, pairs=2, loo_extend=4)
+        with mock.patch.object(mhc, "run_trial", fake):
+            out = mhc.loo_step(wiring, ("Stop", None), args, self.tmp)
+        self.assertEqual(out["aa_iqr"], 2)
+        big, tiny = out["hooks"]
+        self.assertEqual((big["hook"], big["diff"]["median"], big["within_noise"], big["pairs"]),
+                         ("Stop:big.sh", 50, False, 2))
+        # +1 lies inside the A/A IQR: marked, and extended because it is within 2x
+        self.assertEqual((tiny["diff"]["median"], tiny["within_noise"], tiny["pairs"]), (1, True, 4))
+
+    def test_load_wait_is_capped_and_an_unreadable_load_fails(self) -> None:
+        path = self.settings("lc", {"Stop": [hook(": stop")]})
+        argv = ["--a", f"{ROOT}={path}", "--trust-commands", "--loo", "--aa", "1", "--pairs", "1",
+                "--warmup", "0", "--steps", "Stop", "--max-load", "8", "--max-load-wait", "30",
+                "--json", str(self.out)]
+        for loads, why in (([1.0], "stayed at or above 8.0 for 30 s"), (None, "cannot be read")):
+            seq = iter([[1.0]])  # run start reads fine
+            with mock.patch.object(mhc, "load_average", lambda: next(seq, [9.0] if loads else None)), \
+                    mock.patch.object(mhc.time, "sleep"):
+                self.assertEqual(mhc.main(argv), 3)
+            result = json.loads(self.out.read_text())
+            self.assertIn(why, result["load_failure"])
+            self.assertNotIn("Stop", result["loo"])
+        with self.assertRaises(SystemExit):
+            mhc.main([*argv[:-2], "--max-load", "-1"])
 
     def test_bad_wiring_exits_2(self) -> None:
         done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(self.tmp)],

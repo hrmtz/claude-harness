@@ -53,7 +53,11 @@ plan's criterion), and clearly when every paired difference is below zero.
 `--steps` widens the call beyond Bash: PreToolUse and PostToolUse of Bash,
 Edit, Write or Read, and UserPromptSubmit, Stop and SessionStart (source
 startup), each with a payload of the Claude Code shape; Edit, Write and Read
-name a sample file in the scratch HOME. Per hook it reports median and p90.
+name a sample file in the scratch HOME: `Edit` a Python module, `Edit.sh` a
+shell script (likewise Write and Read). Per hook it reports median and p90.
+`--transcript-bytes N` writes a synthetic transcript of about N bytes (Claude
+record shape, made-up content) for every trial; the report names the
+transcript kind and size, "empty" when neither option is given.
 
 `--loo` (leave-one-out, --a only) ranks hooks by what they add to the wait:
 per step, `--aa` pairs of the full wiring against itself give the noise floor
@@ -62,7 +66,9 @@ wait with and without that hook, in alternating order. A hook whose median
 difference lies within twice the A/A IQR gets pairs up to `--loo-extend`; a
 difference within the A/A IQR is marked "within A/A" and does not count.
 These trials run in this process, without a PID namespace; process counts
-come from one shim trial over all steps.
+come from one shim trial over all steps. `--max-load L` holds each step
+while the 1-minute load is at or above L; past `--max-load-wait` seconds, or
+when the load cannot be read, the run stops with exit 3.
 
 Exit 0 on success, 2 on unusable input, 3 if any trial was invalid, 4 if the
 temporary root could not be cleanly removed: a hook process group this run
@@ -96,9 +102,116 @@ TOOL = "Bash"
 # --steps: a tool event names its tool; SessionStart matchers see the source.
 KNOWN_EVENTS = (*EVENTS, "UserPromptSubmit", "Stop", "SessionStart")
 ALL_STEPS = ("SessionStart,UserPromptSubmit,PreToolUse:Bash,PostToolUse:Bash,PreToolUse:Edit,"
-             "PostToolUse:Edit,PreToolUse:Write,PostToolUse:Write,PreToolUse:Read,PostToolUse:Read,Stop")
-SAMPLE_FILE = "sample.py"
-SAMPLE_TEXT = "x = 1\n"
+             "PostToolUse:Edit,PreToolUse:Edit.sh,PostToolUse:Edit.sh,PreToolUse:Write,PostToolUse:Write,"
+             "PreToolUse:Write.sh,PostToolUse:Write.sh,PreToolUse:Read,PostToolUse:Read,Stop")
+# Sample files for Edit, Write and Read: a tool "Edit" uses .py, "Edit.sh" the
+# shell one. Realistic enough that the content-scanning hooks do their full
+# work (a psycopg execute call, a shell script without a bash shebang) without
+# tripping a denial. Per sample: text, then the edited line before and after.
+SAMPLES = {
+    "py": ('''"""Load daily counts into the report table."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+
+import psycopg2
+
+QUERY = """
+    SELECT day, source, count(*)
+    FROM events
+    WHERE day >= %s AND day < %s
+    GROUP BY day, source
+    ORDER BY day, source
+"""
+
+
+def fetch(conn, start: dt.date, end: dt.date) -> list[tuple]:
+    with conn.cursor() as cur:
+        cur.execute(QUERY, (start, end))
+        return cur.fetchall()
+
+
+def store(conn, rows: list[tuple]) -> int:
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO report (day, source, n) VALUES (%s, %s, %s) "
+            "ON CONFLICT (day, source) DO UPDATE SET n = EXCLUDED.n",
+            rows,
+        )
+    conn.commit()
+    return len(rows)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dsn-env", default="REPORT_DSN")
+    ap.add_argument("--days", type=int, default=7)
+    args = ap.parse_args()
+    end = dt.date.today()
+    start = end - dt.timedelta(days=args.days)
+    with psycopg2.connect("") as conn:
+        print(store(conn, fetch(conn, start, end)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+''', '''        cur.executemany(
+            "INSERT INTO report (day, source, n) VALUES (%s, %s, %s) "
+            "ON CONFLICT (day, source) DO UPDATE SET n = EXCLUDED.n",
+            rows,
+        )''', '''        cur.executemany(
+            "INSERT INTO report (day, source, n) VALUES (%s, %s, %s) "
+            "ON CONFLICT (day, source) DO UPDATE SET n = report.n + EXCLUDED.n",
+            rows,
+        )'''),
+    "sh": ('''#!/bin/sh
+# Rotate the nightly export and keep the last seven copies.
+set -eu
+
+src_dir=${EXPORT_DIR:-/var/lib/export}
+dest_dir=${ARCHIVE_DIR:-/var/backups/export}
+keep=7
+stamp=$(date +%Y%m%d)
+
+log() {
+  printf '%s %s\\n' "$(date +%H:%M:%S)" "$*" >&2
+}
+
+mkdir -p "$dest_dir"
+if [ ! -d "$src_dir" ]; then
+  log "no export directory: $src_dir"
+  exit 0
+fi
+
+archive="$dest_dir/export-$stamp.tar.gz"
+tar -C "$src_dir" -czf "$archive.tmp" .
+mv "$archive.tmp" "$archive"
+log "wrote $archive"
+
+count=0
+for f in $(ls -1t "$dest_dir"/export-*.tar.gz 2>/dev/null); do
+  count=$((count + 1))
+  if [ "$count" -gt "$keep" ]; then
+    rm -f -- "$f"
+    log "removed $f"
+  fi
+done
+
+result=$?
+if [ "$result" -ne 0 ]; then
+  log "rotation failed with $result"
+  exit "$result"
+fi
+log "done, $count archives seen"
+''', '''for f in $(ls -1t "$dest_dir"/export-*.tar.gz 2>/dev/null); do
+  count=$((count + 1))
+  if [ "$count" -gt "$keep" ]; then''', '''for f in $(ls -1t "$dest_dir"/export-*.tar.gz 2>/dev/null); do
+  count=$((count + 1))
+  if [ "$count" -ge "$keep" ]; then'''),
+}
 DISPATCHER_ID = "# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1"
 FALLBACK_EXIT = 97
 # The fallback branch of a dispatcher command, up to the dispatcher call.
@@ -328,8 +441,11 @@ def parse_steps(text: str) -> tuple:
     steps = []
     for part in filter(None, (p.strip() for p in text.split(","))):
         event, _, tool = part.partition(":")
-        if event not in KNOWN_EVENTS or (event in EVENTS) != bool(tool):
-            die(f"bad step {part!r}: a tool event needs :TOOL, other events take none")
+        name, dot, ext = tool.partition(".")
+        if (event not in KNOWN_EVENTS or (event in EVENTS) != bool(tool)
+                or (dot and (ext not in SAMPLES or name not in ("Edit", "Write", "Read")))):
+            die(f"bad step {part!r}: a tool event needs :TOOL (Edit, Write and Read may add "
+                f".{'/.'.join(SAMPLES)}), other events take none")
         steps.append((event, tool or ("startup" if event == "SessionStart" else None)))
     if not steps:
         die("no steps")
@@ -347,7 +463,17 @@ def step_label(event: str, tool: str | None) -> str:
 
 def runs_in(event: str, matcher: str | None, step: tuple) -> bool:
     """Claude Code ignores the matcher of UserPromptSubmit and Stop."""
-    return event == step[0] and (step[1] is None or matches(matcher, step[1]))
+    return event == step[0] and (step[1] is None or matches(matcher, tool_parts(step[1])[0]))
+
+
+def tool_parts(tool: str) -> tuple:
+    """"Edit.sh" -> ("Edit", "sh"); a bare tool uses the .py sample."""
+    name, _, ext = tool.partition(".")
+    return name, ext or "py"
+
+
+def sample_path(scratch: Path, ext: str) -> Path:
+    return scratch / "work" / f"sample.{ext}"
 
 
 def step_hooks(entries, event: str, tool: str | None) -> list:
@@ -431,22 +557,29 @@ def payload(event: str, tool: str, command: str, scratch: Path, tool_use_id: str
     elif event == "Stop":
         body["stop_hook_active"] = False
     else:
-        path = str(scratch / "work" / SAMPLE_FILE)
-        patch = [{"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-x = 1", "+x = 2"]}]
+        name, ext = tool_parts(tool)
+        path = str(sample_path(scratch, ext))
+        text, old, new = SAMPLES[ext]
+        edited = text.replace(old, new, 1)
+        start = text[:text.index(old)].count("\n") + 1
+        patch = [{"oldStart": start, "oldLines": old.count("\n") + 1, "newStart": start,
+                  "newLines": new.count("\n") + 1,
+                  "lines": [f"-{x}" for x in old.split("\n")] + [f"+{x}" for x in new.split("\n")]}]
+        lines = text.count("\n")
         tool_input, tool_response = {
             "Bash": ({"command": command, "description": "sample"},
                      {"stdout": "", "stderr": "", "interrupted": False, "isImage": False}),
-            "Edit": ({"file_path": path, "old_string": "x = 1", "new_string": "x = 2", "replace_all": False},
-                     {"filePath": path, "oldString": "x = 1", "newString": "x = 2", "originalFile": SAMPLE_TEXT,
+            "Edit": ({"file_path": path, "old_string": old, "new_string": new, "replace_all": False},
+                     {"filePath": path, "oldString": old, "newString": new, "originalFile": text,
                       "structuredPatch": patch, "userModified": False, "replaceAll": False}),
-            "Write": ({"file_path": path, "content": "x = 2\n"},
-                      {"type": "update", "filePath": path, "content": "x = 2\n", "structuredPatch": patch,
-                       "originalFile": SAMPLE_TEXT}),
+            "Write": ({"file_path": path, "content": edited},
+                      {"type": "update", "filePath": path, "content": edited, "structuredPatch": patch,
+                       "originalFile": text}),
             "Read": ({"file_path": path},
-                     {"type": "text", "file": {"filePath": path, "content": SAMPLE_TEXT, "numLines": 1,
-                                               "startLine": 1, "totalLines": 1}}),
-        }.get(tool, ({}, {}))
-        body.update(tool_name=tool, tool_input=tool_input, tool_use_id=tool_use_id)
+                     {"type": "text", "file": {"filePath": path, "content": text, "numLines": lines,
+                                               "startLine": 1, "totalLines": lines}}),
+        }.get(name, ({}, {}))
+        body.update(tool_name=name, tool_input=tool_input, tool_use_id=tool_use_id)
         if event == "PostToolUse":
             body["tool_response"] = tool_response
     return json.dumps(body).encode()
@@ -462,12 +595,53 @@ def make_shims(directory: Path, log: Path, real_path: str) -> None:
             shim.chmod(0o755)
 
 
+def synthetic_transcript(path: Path, size: int) -> None:
+    """Write a made-up Claude transcript of at least `size` bytes: turns of a
+    user prompt, an assistant tool_use, its tool_result and a Japanese
+    assistant reply, in the record shape of ~/.claude/projects/*.jsonl. No
+    content comes from a real session, and nothing in it looks like a credential."""
+    sid = "00000000-0000-4000-8000-000000000000"
+    out = path.open("w", encoding="utf-8")
+    parent, n, written = None, 0, 0
+
+    def record(kind: str, message: dict, **extra) -> None:
+        nonlocal parent, n, written
+        n += 1
+        uid = str(uuid.UUID(int=n, version=4))
+        line = json.dumps({"parentUuid": parent, "isSidechain": False, "userType": "external",
+                           "cwd": "/work/project", "sessionId": sid, "version": "2.1.0",
+                           "gitBranch": "dev", "type": kind, "message": message, "uuid": uid,
+                           "timestamp": f"2026-12-24T01:{n // 60 % 60:02d}:{n % 60:02d}.000Z", **extra},
+                          ensure_ascii=False) + "\n"
+        out.write(line)
+        written += len(line.encode())
+        parent = uid
+
+    listing = "".join(f"-rw-r--r--  1 user  staff  {1000 + i * 37:6d} Dec 24 09:{i % 60:02d} file_{i:03d}.py\n"
+                      for i in range(60))
+    with out:
+        while written < size:
+            tid = f"toolu_{n:024d}"
+            record("user", {"role": "user", "content": "テストを実行して、失敗した箇所をまとめて。"})
+            record("assistant", {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": tid, "name": "Bash",
+                 "input": {"command": "ls -l src", "description": "List source files"}}],
+                "usage": {"input_tokens": 1200, "output_tokens": 80}})
+            record("user", {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": listing, "is_error": False}]},
+                toolUseResult={"stdout": listing, "stderr": "", "interrupted": False, "isImage": False})
+            record("assistant", {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "text", "text": "ドーモ。src 配下 60 file 確認。失敗 test なし、全件 pass。次は lint を回す。"}],
+                "usage": {"input_tokens": 2400, "output_tokens": 60}})
+
+
 def scratch_home(root: Path, repo: Path, transcript: Path | None) -> Path:
     home = Path(tempfile.mkdtemp(prefix="trial.", dir=root))
     (home / ".local/bin").mkdir(parents=True)
     (home / ".local/bin/harness-hook").symlink_to(repo / "plugins/harness-core/bin/harness-hook")
     (home / "work").mkdir()
-    (home / "work" / SAMPLE_FILE).write_text(SAMPLE_TEXT)
+    for ext, (text, _, _) in SAMPLES.items():
+        sample_path(home, ext).write_text(text)
     (home / "tmp").mkdir()
     if transcript:
         shutil.copyfile(transcript, home / "transcript.jsonl")
@@ -601,11 +775,14 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
     # Without a PID namespace, count PIDs under strace in the untimed shim trial only.
     trace = shim and pid0 is None and platform.system() == "Linux" and shutil.which("strace") is not None
     events = []
+    denied: set = set()
     for ev, step_tool in steps or default_steps(tool):
+        if ev == "PostToolUse" and step_tool in denied:
+            continue  # a denied or failed PreToolUse ends that call, as in Claude Code
         tool_use_id = ids.setdefault(step_tool, "toolu_measure_" + uuid.uuid4().hex[:20])
         events.append(run_event(wiring["entries"], ev, step_tool, command, home, base_env, tool_use_id, trace))
-        if any("failure" in h for h in events[-1]["hooks"]):
-            break  # a denied or failed PreToolUse ends the call, as in Claude Code
+        if ev == "PreToolUse" and any("failure" in h for h in events[-1]["hooks"]):
+            denied.add(step_tool)
     pid1 = last_pid() if pid0 is not None else None
     hooks = [h for ev in events for h in ev["hooks"]]
     row = {
@@ -778,6 +955,10 @@ def fmt(x) -> str:
 def report(result: dict) -> None:
     print(f'host={result["host"]} load_start={result["load_start"]} load_end={result["load_end"]} '
           f'pid_count={"namespace" if result["pid_namespace"] else "strace in the shim trial, if installed"}')
+    if "transcript" in result:
+        print(f'transcript={result["transcript"]["kind"]} bytes={result["transcript"]["bytes"]}')
+    if "load_failure" in result:
+        print(f'INVALID: stopped before {result["load_failure"]}')
     if "loo" in result:
         shim = result["shim"]
         for failure in shim["failures"]:
@@ -791,6 +972,7 @@ def report(result: dict) -> None:
                 w, aa = s["wait_all"], s["aa"]
                 print(f'\n[{label}] wait with all hooks median {w["median"]:.1f} p90 {w["p90"]:.1f} ms; '
                       f'A/A diff median {aa["median"]:+.1f} IQR {s["aa_iqr"]:.1f} ms; invalid pairs {s["invalid"]}')
+            print(f'  load wait {s["load_wait_s"]} s, load at end {s["load_end"]}')
             for failure in s.get("failures", []) + s["warmup_failures"]:
                 print(f"  INVALID: {failure}")
             for h in s["hooks"]:
@@ -859,11 +1041,19 @@ def main(argv: list[str] | None = None) -> int:
                     help="--loo: total pairs for a hook whose difference is within 2x the A/A IQR (default 40)")
     ap.add_argument("--max-load", type=float, default=0,
                     help="--loo: before each step wait while the 1-minute load is at or above this (0: no wait)")
+    ap.add_argument("--max-load-wait", type=int, default=1800,
+                    help="--max-load: seconds to wait per step before the run fails with exit 3 (default 1800)")
+    ap.add_argument("--transcript-bytes", type=positive,
+                    help="generate a synthetic transcript of about this size instead of --transcript")
     ap.add_argument("--inner", help=argparse.SUPPRESS)
     ap.add_argument("--root", help=argparse.SUPPRESS)
     ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     args.steps_text, args.steps = args.steps, parse_steps(args.steps)
+    if args.max_load < 0:
+        die("--max-load must be 0 (off) or positive")
+    if args.transcript_bytes and args.transcript:
+        die("--transcript and --transcript-bytes exclude each other")
 
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, on_signal)
@@ -891,15 +1081,34 @@ def main(argv: list[str] | None = None) -> int:
     completed = False
     try:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, stoppers)  # one held back is handled here
+        if args.transcript_bytes:
+            synthetic = Path(tempfile.mkdtemp(prefix="measure_hook_transcript.")) / "transcript.jsonl"
+            args.transcript = str(synthetic)  # set first: the finally below removes it
+            synthetic_transcript(synthetic, args.transcript_bytes)
+        result["transcript"] = (
+            {"kind": "synthetic" if args.transcript_bytes else "file",
+             "bytes": os.path.getsize(args.transcript)} if args.transcript else {"kind": "empty", "bytes": 0})
         if args.loo:
             wiring = load_wiring(args.a, args.trust_commands, args.steps)
             result["shim"] = run_trial(args.a, args, root, True, wiring)
             result["loo"] = {}
             for step in args.steps:
-                waited = 0
-                while args.max_load and (load_average() or [0])[0] >= args.max_load:
-                    time.sleep(15)  # each step starts on a quiet host
+                waited, busy = 0, None
+                while args.max_load:  # each step starts on a quiet host
+                    load = load_average()
+                    if load is None:
+                        busy = "the load average cannot be read"
+                    elif load[0] < args.max_load:
+                        break
+                    elif waited >= args.max_load_wait:
+                        busy = f"1-minute load {load[0]} stayed at or above {args.max_load} for {waited} s"
+                    if busy:
+                        break
+                    time.sleep(15)
                     waited += 15
+                if busy:
+                    result["load_failure"] = f"{step_label(*step)}: {busy}"
+                    break
                 warm = [run_trial("", args, root, False, wiring, (step,)) for _ in range(args.warmup)]
                 result["loo"][step_label(*step)] = loo_step(wiring, step, args, root)
                 result["loo"][step_label(*step)].update(
@@ -920,6 +1129,8 @@ def main(argv: list[str] | None = None) -> int:
         completed = True
     finally:
         stop_all()  # nothing this runner started may write into root while it is removed
+        if args.transcript_bytes and args.transcript:
+            shutil.rmtree(Path(args.transcript).parent, ignore_errors=True)
         why = remove_root(root, completed)
         if why:
             print(f"measure_hook_cost: {root} not removed: {why}; nothing was killed. "
@@ -931,7 +1142,7 @@ def main(argv: list[str] | None = None) -> int:
     invalid = any(r["failures"] for name in specs
                   for r in [result[name]["shim"], *result[name]["warmup"], *result[name]["trials"]])
     if "loo" in result:
-        invalid = bool(result["shim"]["failures"]) or any(
+        invalid = bool(result["shim"]["failures"]) or "load_failure" in result or any(
             s["invalid"] or s["warmup_failures"] for s in result["loo"].values())
     if "b" in specs:
         pairs = [(a, b) for a, b in zip(result["a"]["trials"], result["b"]["trials"])
