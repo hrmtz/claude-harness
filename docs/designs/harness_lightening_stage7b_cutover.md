@@ -12,7 +12,10 @@ Paths, deadlines and thresholds below are proposed release requirements.
 **Release number (owner decision, 2026-12-24):** the release that puts the
 Go guard into use is tagged `v2.0.0`. No earlier release may use that
 number. The cutover itself and the merge into main still need the owner's
-explicit go.
+explicit go. Before `v2.0.0` is tagged, a document audit against the code
+(`docs/DOC_AUDIT_RUNBOOK.md`), run by an agent that wrote none of the
+audited code, must be finished and merged. docs-real lists the places that
+change on cutover day.
 
 ## 1. Blocking criteria before round 1
 
