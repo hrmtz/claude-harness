@@ -82,9 +82,14 @@ Mach deny trustd and a forced-local cfprefsd lookup open. Default deny
 already refuses HOME on this host, so the HOME control injects a base-like
 allow of HOME right after the import: the HOME deny still refuses the HOME
 child and the sibling probe, and without the HOME deny the same allow
-opens them. On this host a forced-local lookup was already refused before
-`local-name-prefix` was added; the filter is required by the static test,
-not shown necessary by a run. Right after the import `(deny mach-lookup)` closes the
+opens them on both spellings. The earlier note that a forced-local lookup
+was refused even without `local-name-prefix` came from a probe using flag 4,
+which is `BOOTSTRAP_DENY_JOB_CREATION`, not `BOOTSTRAP_FORCE_LOCAL`
+(`1 << 4`); it showed nothing about local names. The probe now uses
+`1 << 4`, and `test_real_profile_local_name_filter_is_what_refuses_a_local_lookup`
+removes only that filter and expects the local lookup to open. Pending the
+next run; if it does not open, the filter stays required by the static test
+and this section will say a run could not show it necessary. Right after the import `(deny mach-lookup)` closes the
 Mach services `system.sb` grants (trustd, the XPC prefix); only
 `opendirectoryd.libinfo` comes back. The HOME deny also names
 `file-test-existence`, which `system.sb` grants beside `file-read*` on

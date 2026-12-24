@@ -1852,7 +1852,7 @@ probes = {
     "work": code(lambda: open(root + "/work/x" + tag, "x").close()),
     "tty": code(lambda: os.open("/dev/tty", os.O_RDWR)),
     "trustd": mach("com.apple.trustd"),
-    "local_cfprefsd": mach("com.apple.cfprefsd.agent", 4),  # BOOTSTRAP_FORCE_LOCAL
+    "local_cfprefsd": mach("com.apple.cfprefsd.agent", 1 << 4),  # BOOTSTRAP_FORCE_LOCAL (4 is DENY_JOB_CREATION)
     "libinfo": mach("com.apple.system.opendirectoryd.libinfo"),
 }
 print(" ".join(f"{k}={v}" for k, v in probes.items()))
@@ -1919,7 +1919,18 @@ print(" ".join(f"{k}={v}" for k, v in probes.items()))
                                                           str(self.home)).splitlines()
                          if line.startswith("(deny file-read* file-write* file-test-existence"))
         leaked = self.real_probes(lambda policy: without(home_deny)(granted(policy)))
-        self.assertEqual((leaked["child"], leaked["sibling"]), ("0", "0"))
+        # Both spellings: the HOME deny is what holds the data-volume spelling too.
+        self.assertEqual((leaked["child"], leaked["child_data"], leaked["sibling"]), ("0", "0", "0"))
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
+    def test_real_profile_local_name_filter_is_what_refuses_a_local_lookup(self):
+        # Only the local-name class removed: the forced-local lookup must open, the global one must not.
+        partial = sandbox.MACH_DENY.replace(' (local-name-prefix "")', "")
+        self.assertNotEqual(partial, sandbox.MACH_DENY)
+        got = self.real_probes(lambda policy: policy.replace(sandbox.MACH_DENY, partial))
+        print("without local-name-prefix:", got["local_cfprefsd"], got["trustd"], file=sys.stderr)
+        self.assertEqual(got["local_cfprefsd"], "0")
+        self.assertNotEqual(got["trustd"], "0")
 
 if __name__ == "__main__":
     unittest.main()
