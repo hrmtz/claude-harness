@@ -575,6 +575,9 @@ def payload(event: str, tool: str, command: str, scratch: Path, tool_use_id: str
             "Write": ({"file_path": path, "content": edited},
                       {"type": "update", "filePath": path, "content": edited, "structuredPatch": patch,
                        "originalFile": text}),
+            # key shapes as in yoichi transcripts (input: command, description, timeout_ms)
+            "Monitor": ({"command": command, "description": "sample watch", "timeout_ms": 300000},
+                        {"taskId": "b0000001", "timeoutMs": 300000, "persistent": False}),
             "Read": ({"file_path": path},
                      {"type": "text", "file": {"filePath": path, "content": text, "numLines": lines,
                                                "startLine": 1, "totalLines": lines}}),
@@ -655,7 +658,24 @@ def scratch_home(root: Path, repo: Path, transcript: Path | None) -> Path:
     if MAILBOX[0]:  # a private Formation home: the repo's CLI and a synthetic mailbox
         (home / ".formation/mailbox").mkdir(parents=True)
         shutil.copyfile(MAILBOX[0], home / ".formation/mailbox/log.jsonl")
-        (home / ".local/bin/formation").symlink_to(repo / "plugins/harness-formation/bin/formation")
+        cli = repo / "plugins/harness-formation/bin/formation"
+        if MAILBOX[2]:
+            # --mailbox-proof: mailbox_read leaves nothing behind, so record each `inbox --count`
+            # that answered in its success shape (the count path runs mailbox_read or fails).
+            # Costs one extra sh per CLI call: use it to verify the path, not for timing.
+            wrapper = home / ".local/bin/formation"
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                f'out=$("{cli}" "$@"); rc=$?\n'
+                'case "$*:$rc:$out" in\n'
+                '  "inbox --count:0:"[0-9]*) echo scanned >> "$HOME/.formation/probe.log" ;;\n'
+                '  *) echo "other $rc" >> "$HOME/.formation/probe.log" ;;\n'
+                'esac\n'
+                '[ -n "$out" ] && printf "%s\\n" "$out"\n'
+                'exit "$rc"\n')
+            wrapper.chmod(0o755)
+        else:
+            (home / ".local/bin/formation").symlink_to(cli)
         if MAILBOX[1] == "throttled":
             # mailbox_unread_advisor's state: a probe just ran in this session, so PostToolUse skips it
             state = home / "tmp/claude-mailbox-advisor"
@@ -665,7 +685,7 @@ def scratch_home(root: Path, repo: Path, transcript: Path | None) -> Path:
     return home
 
 
-MAILBOX: list = [None, "unread"]  # template of the synthetic mailbox log (--mailbox-rows), and --mailbox-case
+MAILBOX: list = [None, "unread", False]  # synthetic mailbox template (--mailbox-rows), --mailbox-case, --mailbox-proof
 MAILBOX_CASES = ("unread", "empty", "throttled")
 MAILBOX_SELF = "measure-self"
 
@@ -854,7 +874,13 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
             per = row["shim_by_hook"].setdefault(hook, {})
             per[name] = per.get(name, 0) + 1
     if MAILBOX[0]:  # the CLI creates its registry on every run: proof that a probe executed
-        row["formation_ran"] = (home / ".formation/formation/registry.jsonl").exists()
+        # the CLI creates its registry before the identity gate: this only says it started
+        row["cli_started"] = (home / ".formation/formation/registry.jsonl").exists()
+        if MAILBOX[2]:
+            probes = (home / ".formation/probe.log")
+            lines = probes.read_text().split("\n") if probes.exists() else []
+            row["scanned"] = lines.count("scanned")
+            row["cli_other"] = sum(1 for x in lines if x.startswith("other"))
     shutil.rmtree(home, ignore_errors=True)
     return row
 
@@ -880,7 +906,7 @@ def one_trial(spec: str, args, root: Path, shim: bool) -> dict:
         cmd = [*args.pid_namespace, sys.executable, os.path.abspath(__file__), "--inner",
                spec, "--command", args.command, "--root", str(root), "--steps", args.steps_text]
         if MAILBOX[0]:
-            cmd += ["--mailbox-template", str(MAILBOX[0]), "--mailbox-case", MAILBOX[1]]
+            cmd += ["--mailbox-template", str(MAILBOX[0]), "--mailbox-case", MAILBOX[1]] + (["--mailbox-proof"] if MAILBOX[2] else [])
         if args.trust_commands:
             cmd.append("--trust-commands")
         if args.transcript:
@@ -978,7 +1004,9 @@ def loo_step(wiring: dict, step: tuple, args, root: Path) -> dict:
     noise = out["aa_iqr"] = out["aa"]["p75"] - out["aa"]["p25"]
     if MAILBOX[0]:  # A/A trials in which the formation CLI ran, out of the valid ones
         valid = [r for r in aa_rows if not r["failures"]]
-        out["formation_ran"] = [sum(1 for r in valid if r.get("formation_ran")), len(valid)]
+        out["cli_started"] = [sum(1 for r in valid if r.get("cli_started")), len(valid)]
+        if MAILBOX[2]:  # CLI calls that scanned the log / that answered otherwise (refused, failed)
+            out["scanned"] = [sum(r.get("scanned", 0) for r in valid), sum(r.get("cli_other", 0) for r in valid)]
     for entry in hooks:
         name = f'{step_label(*step)}:{hook_label(entry[2])}'
         rest = dict(wiring, entries=[e for e in wiring["entries"] if e[2] != entry[2] or e[0] != step[0]])
@@ -1018,7 +1046,10 @@ def report(result: dict) -> None:
         print(f'transcript={result["transcript"]["kind"]} bytes={result["transcript"]["bytes"]}')
     if "mailbox" in result:
         print(f'mailbox=synthetic rows={result["mailbox"]["rows"]} bytes={result["mailbox"]["bytes"]} '
-              f'case={result["mailbox"]["case"]}')
+              f'case={result["mailbox"]["case"]}{" proof-wrapper (not for timing)" if result["mailbox"]["proof"] else ""}')
+        if result["mailbox"]["case"] == "throttled":
+            print("  throttled: the advisor's probe stamp is set at trial start; only PostToolUse is throttled "
+                  "(SessionStart and UserPromptSubmit always probe), and Stop is not measurable in this case")
     if "load_failure" in result:
         print(f'INVALID: stopped before {result["load_failure"]}')
     if "loo" in result:
@@ -1035,8 +1066,11 @@ def report(result: dict) -> None:
                 print(f'\n[{label}] wait with all hooks median {w["median"]:.1f} p90 {w["p90"]:.1f} ms; '
                       f'A/A diff median {aa["median"]:+.1f} IQR {s["aa_iqr"]:.1f} ms; invalid pairs {s["invalid"]}')
             print(f'  load wait {s["load_wait_s"]} s, load at end {s["load_end"]}')
-            if "formation_ran" in s:
-                print(f'  formation CLI ran in {s["formation_ran"][0]} of {s["formation_ran"][1]} A/A trials')
+            if "cli_started" in s:
+                print(f'  formation CLI started in {s["cli_started"][0]} of {s["cli_started"][1]} A/A trials'
+                      ' (started, not proof of a scan)')
+            if "scanned" in s:
+                print(f'  inbox scans {s["scanned"][0]}, other CLI answers (refused or failed) {s["scanned"][1]}')
             for failure in s.get("failures", []) + s["warmup_failures"]:
                 print(f"  INVALID: {failure}")
             for h in s["hooks"]:
@@ -1116,14 +1150,18 @@ def main(argv: list[str] | None = None) -> int:
                          "(run outside any tmux ancestry, or formation refuses the caller and hooks exit early)")
     ap.add_argument("--mailbox-case", choices=MAILBOX_CASES, default="unread",
                     help="--mailbox-rows: unread (2 rows to this worker), empty (none), or throttled "
-                         "(mailbox_unread_advisor's state says a probe just ran)")
+                         "(mailbox_unread_advisor's state, stamped at trial start, says a probe just ran; only "
+                         "PostToolUse honours it, and Stop cannot be measured: the stop gate blocks on the unread rows)")
+    ap.add_argument("--mailbox-proof", action="store_true",
+                    help="--mailbox-rows: wrap the CLI to count inbox scans and refused calls (adds a shell; "
+                         "verification only, not timing)")
     ap.add_argument("--mailbox-template", help=argparse.SUPPRESS)
     ap.add_argument("--inner", help=argparse.SUPPRESS)
     ap.add_argument("--root", help=argparse.SUPPRESS)
     ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     args.steps_text, args.steps = args.steps, parse_steps(args.steps)
-    MAILBOX[:] = [None, "unread"]  # set below for --mailbox-rows; main may run more than once in a process
+    MAILBOX[:] = [None, "unread", False]  # set below for --mailbox-rows; main may run more than once in a process
     if args.max_load < 0:
         die("--max-load must be 0 (off) or positive")
     if args.transcript_bytes and args.transcript:
@@ -1132,7 +1170,7 @@ def main(argv: list[str] | None = None) -> int:
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, on_signal)
     if args.inner:  # one trial inside the PID namespace; JSON to stdout
-        MAILBOX[:] = [Path(args.mailbox_template) if args.mailbox_template else None, args.mailbox_case]
+        MAILBOX[:] = [Path(args.mailbox_template) if args.mailbox_template else None, args.mailbox_case, args.mailbox_proof]
         row = trial(load_wiring(args.inner, args.trust_commands, args.steps), TOOL, args.command,
                     Path(args.root), args.transcript, args.shim, args.steps)
         print(json.dumps(row))
@@ -1162,10 +1200,10 @@ def main(argv: list[str] | None = None) -> int:
             synthetic_transcript(synthetic, args.transcript_bytes)
         if args.mailbox_rows:
             MAILBOX[0] = Path(tempfile.mkdtemp(prefix="measure_hook_mailbox.")) / "log.jsonl"
-            MAILBOX[1] = args.mailbox_case
+            MAILBOX[1:] = [args.mailbox_case, args.mailbox_proof]
             synthetic_mailbox(MAILBOX[0], args.mailbox_rows, 0 if args.mailbox_case == "empty" else 2)
             result["mailbox"] = {"rows": args.mailbox_rows, "bytes": MAILBOX[0].stat().st_size,
-                                 "case": args.mailbox_case}
+                                 "case": args.mailbox_case, "proof": args.mailbox_proof}
         result["transcript"] = (
             {"kind": "synthetic" if args.transcript_bytes else "file",
              "bytes": os.path.getsize(args.transcript)} if args.transcript else {"kind": "empty", "bytes": 0})

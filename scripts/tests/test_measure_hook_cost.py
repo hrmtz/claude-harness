@@ -714,16 +714,46 @@ class MeasureHookCostTest(unittest.TestCase):
             'mkdir -p "$FORMATION_HOME/formation" && : > "$FORMATION_HOME/formation/registry.jsonl"')]})
         result = self.run_script("--a", f"{ROOT}={probe}", "--loo", "--aa", "2", "--pairs", "1", "--warmup", "0",
                                  "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "throttled")
-        self.assertEqual(result["loo"]["Stop"]["formation_ran"], [4, 4])
+        self.assertEqual(result["loo"]["Stop"]["cli_started"], [4, 4])
         self.assertEqual(result["mailbox"]["case"], "throttled")
-        self.assertIn("formation CLI ran in 4 of 4 A/A trials", self.stdout)
+        self.assertIn("formation CLI started in 4 of 4 A/A trials", self.stdout)
         # empty: no row to this worker; unread: the last two
         quiet = self.settings("pe", {"Stop": [hook(
             f'grep -q \'"to":"{mhc.MAILBOX_SELF}"\' "$FORMATION_HOME/mailbox/log.jsonl" && exit 9; '
             f'test -e "{state}" && exit 9; exit 0')]})
         result = self.run_script("--a", f"{ROOT}={quiet}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
                                  "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty")
-        self.assertEqual(result["loo"]["Stop"]["formation_ran"], [0, 2])
+        self.assertEqual(result["loo"]["Stop"]["cli_started"], [0, 2])
+
+    def test_monitor_steps_run_the_bash_gates(self) -> None:
+        steps = mhc.parse_steps("PreToolUse:Monitor,PostToolUse:Monitor")
+        pre = json.loads(mhc.payload(*steps[0], "tail -f log", self.tmp, "toolu_1"))
+        post = json.loads(mhc.payload(*steps[1], "tail -f log", self.tmp, "toolu_1"))
+        self.assertEqual((pre["tool_name"], sorted(pre["tool_input"])), ("Monitor", ["command", "description", "timeout_ms"]))
+        self.assertEqual(sorted(post["tool_response"]), ["persistent", "taskId", "timeoutMs"])
+        self.assertEqual(mhc.step_label(*steps[0]), "PreToolUse[Monitor]")
+        path = self.settings("mo", {"PreToolUse": [hook(": gate", "Bash|Monitor|monitor"), hook(": bash", "Bash")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "PreToolUse:Monitor")
+        self.assertEqual([h["hook"] for h in result["a"]["trials"][0]["per_hook"]], [":"])
+
+    def test_mailbox_proof_tells_a_scan_from_a_cli_that_only_started(self) -> None:
+        # the real CLI behind the proof wrapper: a refused or failed call still creates the registry
+        bad = self.settings("mp", {"Stop": [hook("formation inbox --count --bogus >/dev/null 2>&1; exit 0")]})
+        result = self.run_script("--a", f"{ROOT}={bad}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty",
+                                 "--mailbox-proof")
+        stop = result["loo"]["Stop"]
+        self.assertEqual(stop["cli_started"], [2, 2])
+        self.assertEqual(stop["scanned"], [0, 2])  # started twice, scanned never
+        self.assertIn("inbox scans 0, other CLI answers (refused or failed) 2", self.stdout)
+        self.assertTrue(result["mailbox"]["proof"])
+        # a plain count: scanned outside tmux, refused (exit 8) under a tmux ancestor; each call is one or the other
+        plain = self.settings("mq", {"Stop": [hook("formation inbox --count >/dev/null 2>&1; exit 0")]})
+        result = self.run_script("--a", f"{ROOT}={plain}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty",
+                                 "--mailbox-proof")
+        self.assertEqual(sum(result["loo"]["Stop"]["scanned"]), 2)
 
     def test_a_hook_that_leaves_background_work_is_named(self) -> None:
         # the background child stays in the hook's process group past the hook's answer
