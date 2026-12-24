@@ -281,7 +281,7 @@ def retired_dispatchers():
                f'exec {dispatcher} harness-core hooks/{name}')
 
 
-def build_settings():
+def build_settings(live=None):
     root, _ = plugin_layout()
     merged, commands, scripts = plugin_wiring()
     commands.update(retired_dispatchers())
@@ -310,7 +310,9 @@ def build_settings():
         path = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
         return path in paths or os.path.realpath(target) in paths
 
-    live = json.load(open(LIVE_SETTINGS))
+    if live is None:
+        with open(LIVE_SETTINGS, encoding="utf-8") as source:
+            live = json.load(source)
     final = {}
     for event, blocks in live.get("hooks", {}).items():
         external = []
@@ -327,6 +329,51 @@ def build_settings():
         final.setdefault(event, blocks)
     new = dict(live); new["hooks"] = final
     return new, sorted(set(final) - set(merged))
+
+
+def block_spans(text, settings):
+    """Locate hook blocks in already validated JSON, skipping strings and nested values intact."""
+    decode = json.JSONDecoder().raw_decode
+    separators = re.compile(r"[\s,:]*")
+
+    def members(start):
+        mapping = text[start] == "{"
+        pos = start + 1
+        while True:
+            pos = separators.match(text, pos).end()
+            if text[pos] in "]}":
+                return
+            key = None
+            if mapping:
+                key, pos = decode(text, pos)
+                pos = separators.match(text, pos).end()
+            _, end = decode(text, pos)
+            yield key, (pos, end)
+            pos = end
+
+    if "hooks" in settings:
+        root = dict(members(separators.match(text).end()))
+        events = dict(members(root["hooks"][0]))
+        for event, blocks in settings["hooks"].items():
+            for block, (_, (start, end)) in zip(blocks, members(events[event][0])):
+                yield id(block), start, end
+
+
+def render_settings(source, live, new):
+    # Only untouched blocks retain object identity, even if two blocks compare equal.
+    original = {key: source[i:j] for key, i, j in block_spans(source, live)}
+    rendered = json.dumps(new, indent=2)
+    parts = []
+    last = 0
+    for key, start, end in block_spans(rendered, new):
+        if key in original:
+            parts.extend((rendered[last:start], original[key]))
+            last = end
+    parts.append(rendered[last:])
+    result = "".join(parts)
+    if json.dumps(json.loads(result), indent=2) != rendered:
+        raise ValueError("refusing to write settings after a hook block changed during formatting")
+    return result
 
 
 def main():
@@ -363,9 +410,14 @@ def main():
             shutil.copy2(f, dst)
     print(f"{'would copy' if dry else 'copied'} {len(hook_files)} hook files -> {LIVE_HOOKS}")
 
-    new, preserved = build_settings()
+    with open(LIVE_SETTINGS, encoding="utf-8", newline="") as handle:
+        source = handle.read()
+    live = json.loads(source)
+    new, preserved = build_settings(live)
     if not dry:
-        json.dump(new, open(LIVE_SETTINGS, "w"), indent=2)
+        result = render_settings(source, live, new)
+        with open(LIVE_SETTINGS, "w", encoding="utf-8", newline="") as handle:
+            handle.write(result)
     print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")
     print("done." + ("  run check_hook_wiring_drift.py to confirm." if not dry else ""))
 

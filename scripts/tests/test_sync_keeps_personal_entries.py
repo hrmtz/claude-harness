@@ -114,6 +114,23 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.assertEqual(after, {**standard, "PreToolUse": standard["PreToolUse"] + foreign[:2],
                                  "UserPromptSubmit": standard["UserPromptSubmit"] + foreign[2:]})
 
+    def test_foreign_blocks_keep_original_json_bytes(self) -> None:
+        # Equal JSON values can have different spacing, escaping and line endings.
+        compact = '{"matcher":"Read","note":"手元 }{","hooks":[{"type":"command","command":"/opt/tool"}]}'
+        pretty = json.dumps(json.loads(compact), indent=4).replace("\n", "\r\n")
+        stale = '{"hooks":[{"type":"command","command":"bash ~/.claude/hooks/long_task_advisor.sh"}]}'
+        source = ('{"other":{"hooks":[]}, "hooks":{"PreToolUse":['
+                  + ",".join([compact, stale, pretty]) + ']}}')
+        self.settings.write_bytes(source.encode())
+        self.run_sync()
+        first = self.settings.read_bytes()
+        self.assertEqual(first.count(compact.encode()), 1)
+        self.assertEqual(first.count(pretty.encode()), 1)
+        self.assertLess(first.index(compact.encode()), first.index(pretty.encode()))
+        self.assertNotIn(b"long_task_advisor.sh", first)
+        self.run_sync()
+        self.assertEqual(self.settings.read_bytes(), first)
+
     def test_only_managed_targets_are_removed_from_live_only_events(self) -> None:
         def command(value):
             return {"type": "command", "command": value}
