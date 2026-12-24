@@ -173,14 +173,44 @@ hh_go_stop() {  # end the deadline; no signal can reach this process afterwards
   hh_go_dir=
   trap - USR1 EXIT
 }
-hh_sha256() {  # the cheapest correct tool present (#788: timings in the PR)
-  local out
-  if [[ -x /usr/bin/sha256sum ]]; then out=$(/usr/bin/sha256sum "$1") || return 1
-  elif [[ -x /sbin/sha256sum ]]; then out=$(/sbin/sha256sum "$1") || return 1
-  elif [[ -x /usr/bin/shasum ]]; then out=$(/usr/bin/shasum -a 256 "$1") || return 1
+# The guard sources the Go mirror was built from (harness-check sources), in
+# its sorted order. A live file that differs means Go would answer for older
+# or newer rules than the shell guard: fall back ("stale").
+HH_GO_SOURCES="bash_command_guard.sh credential_file_read_guard.sh credential_patterns.sh guard_heredocs.py lib.sh"
+hh_sha256() {  # one digest per argument, space separated; the cheapest correct tool present
+  local out rest line sums=
+  if [[ -x /usr/bin/sha256sum ]]; then out=$(/usr/bin/sha256sum "$@") || return 1
+  elif [[ -x /sbin/sha256sum ]]; then out=$(/sbin/sha256sum "$@") || return 1
+  elif [[ -x /usr/bin/shasum ]]; then out=$(/usr/bin/shasum -a 256 "$@") || return 1
   else return 1
   fi
-  printf '%s\n' "${out%% *}"
+  rest="$out"$'\n'
+  while [[ -n "$rest" ]]; do
+    line="${rest%%$'\n'*}" rest="${rest#*$'\n'}"
+    line="${line#\\}"  # an escaped file name prefixes the line with a backslash
+    sums="$sums${line%% *} "
+  done
+  printf '%s' "$sums"
+}
+# Runs the pinned binary in the background with one mode, input on fd 7 (none
+# for "sources"), output
+# into the private directory; the deadline (USR1) kills it. Sets hh_go_rc.
+hh_go_run() {
+  if [[ "$1" == sources ]]; then  # reads no input: keep fd 7 at offset 0 for the guard
+    "$HH_GO_BIN" sources </dev/null >"$hh_go_dir/out" 2>"$hh_go_dir/err" 3>&- 4<&- 5<&- 6<&- 7<&- &
+  else
+    "$HH_GO_BIN" "$1" <&7 >"$hh_go_dir/out" 2>"$hh_go_dir/err" 3>&- 4<&- 5<&- 6<&- 7<&- &
+  fi
+  hh_go_pid=$!
+  hh_go_rc=0
+  wait "$hh_go_pid" 2>/dev/null || hh_go_rc=$?
+  if [[ -n "${hh_go_expired:-}" ]]; then  # killed by the deadline (USR1 trap)
+    kill -KILL "$hh_go_pid" 2>/dev/null || :
+    wait "$hh_go_pid" 2>/dev/null || :
+    hh_go_why=timeout
+    return 1
+  fi
+  return 0
 }
 # Runs Go on fd 7 (its own open of the input) with stdout and stderr in a
 # private directory that hh_go_stop removes. (No fd above 9: bash keeps its
@@ -189,7 +219,7 @@ hh_sha256() {  # the cheapest correct tool present (#788: timings in the PR)
 # else 1 with hh_go_why set. Called from an if, so set -e is off in here:
 # every step checks its own status.
 hh_go_try() {
-  local os arch key pin line sum
+  local os arch key pin line sum name files want
   [[ -n "${hh_go_why:-}" ]] && return 1
   [[ -n "${hh_go_expired:-}" ]] && { hh_go_why=deadline; return 1; }
   [[ -f "$HH_GO_BIN" && -x "$HH_GO_BIN" ]] || { hh_go_why=no-binary; return 1; }
@@ -202,22 +232,26 @@ hh_go_try() {
     [[ "$line" == *"  $key" ]] && pin="${line%%  *}"
   done <"$core_root/bin/harness-check.sha256" || :
   [[ "$pin" =~ ^[0-9a-f]{64}$ ]] || { hh_go_why=no-pin; return 1; }
-  sum=$(hh_sha256 "$HH_GO_BIN") || { hh_go_why=hash-tool; return 1; }
-  [[ "$sum" == "$pin" ]] || { hh_go_why=hash; return 1; }
+  # One hash call for the binary and the live guard sources.
+  set -- "$HH_GO_BIN"
+  for name in $HH_GO_SOURCES; do set -- "$@" "$core_root/hooks/$name"; done
+  sum=$(hh_sha256 "$@") || { hh_go_why=hash-tool; return 1; }
+  [[ "${sum%% *}" == "$pin" ]] || { hh_go_why=hash; return 1; }
   [[ -n "${hh_go_expired:-}" ]] && { hh_go_why=deadline; return 1; }
   hh_go_dir=$(mktemp -d "${hh_tmp%/}/harness-hook.XXXXXXXX" 2>/dev/null) || hh_go_dir=
   [[ -n "$hh_go_dir" && -d "$hh_go_dir" && ! -L "$hh_go_dir" && -O "$hh_go_dir" ]] ||
     { hh_go_why=open; return 1; }
-  "$HH_GO_BIN" bash-guard <&7 >"$hh_go_dir/out" 2>"$hh_go_dir/err" 3>&- 4<&- 5<&- 6<&- 7<&- &
-  hh_go_pid=$!
-  hh_go_rc=0
-  wait "$hh_go_pid" 2>/dev/null || hh_go_rc=$?
-  if [[ -n "${hh_go_expired:-}" ]]; then  # killed by the deadline (USR1 trap)
-    kill -KILL "$hh_go_pid" 2>/dev/null || :
-    wait "$hh_go_pid" 2>/dev/null || :
-    hh_go_why=timeout
-    return 1
-  fi
+  # The pinned binary names the sources it mirrors; they must be the live ones.
+  want= files="${sum#* }"
+  for name in $HH_GO_SOURCES; do
+    want="$want${files%% *}  $name"$'\n'
+    files="${files#* }"
+  done
+  hh_go_run sources || return 1
+  [[ "$hh_go_rc" == 0 && ! -s "$hh_go_dir/err" ]] || { hh_go_why=stale; return 1; }
+  IFS= read -r -d '' line <"$hh_go_dir/out" && { hh_go_why=stale; return 1; }
+  [[ "$line" == "$want" ]] || { hh_go_why=stale; return 1; }
+  hh_go_run bash-guard || return 1
   hh_go_out= hh_go_err=
   # read -d '' stops early only at a NUL byte, which no answer contains.
   [[ -f "$hh_go_dir/out" && -f "$hh_go_dir/err" ]] || { hh_go_why=output; return 1; }

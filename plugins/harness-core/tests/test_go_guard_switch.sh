@@ -23,6 +23,8 @@ printf '%s\n' harness-core/hooks/bash_command_guard.sh >"$CORE/bin/harness-hook-
 # The stand-in shell guard reports how many input bytes it read.
 printf '%s\n' '#!/bin/bash' 'n=$(wc -c | tr -d " ")' 'printf "shell read %s\n" "$n" >&2' 'exit 2' \
   >"$CORE/hooks/bash_command_guard.sh"
+SOURCES="bash_command_guard.sh credential_file_read_guard.sh credential_patterns.sh guard_heredocs.py lib.sh"
+for name in $SOURCES; do [[ -e "$CORE/hooks/$name" ]] || printf '# %s\n' "$name" >"$CORE/hooks/$name"; done
 SWITCH="$FAKE_HOME/.config/harness/enable/go_guard"
 BIN="$FAKE_HOME/.local/libexec/claude-harness/harness-check"
 LOG="$FAKE_HOME/.claude/state/hook_logs/hooks.log"
@@ -35,8 +37,14 @@ INPUT_BYTES=${#PAYLOAD}
 source "$HERE/../lib/portable.sh"
 sha() { h_sha256 "$1"; }
 pin() { printf '%s  %s-%s\n' "$(sha "$BIN")" "$OS" "$ARCH" >"$CORE/bin/harness-check.sha256"; }
-fake() {  # fake <sh body>: a stand-in harness-check, pinned
-  printf '%s\n' '#!/bin/sh' "$1" >"$BIN"
+sources() {  # what a binary built from the fixture's guard sources prints
+  local name
+  for name in $SOURCES; do printf '%s  %s\n' "$(sha "$CORE/hooks/$name")" "$name"; done
+}
+fake() {  # fake <sh body> [sources body]: a stand-in harness-check, pinned
+  sources >"$FIXTURE/sources.txt"
+  printf '%s\n' '#!/bin/sh' \
+    "if [ \"\$1\" = sources ]; then ${2:-cat '$FIXTURE/sources.txt'}; exit; fi" "$1" >"$BIN"
   chmod 755 "$BIN"
   pin
 }
@@ -102,6 +110,15 @@ fake 'printf "{\"decision\":\"deny\",\"reason\":\"r\"}"'; run; shell_ran "partia
 fake 'printf "{\"decision\":\"deny\",\"reason\":\"r\0\"}\n"'; run; shell_ran "NUL in answer" output
 fake 'printf "{\"decision\":\"allow\",\"reason\":\"r\"}\n"'; run; shell_ran "allow JSON" output
 fake 'printf "{\"decision\":\"deny\",\"reason\":\"a\nb\"}\n"'; run; shell_ran "raw line break in reason" output
+# The binary must name exactly the live guard sources (else "stale").
+fake 'exit 0'; printf '%s\n' '# edited' >>"$CORE/hooks/lib.sh"; run; shell_ran "guard source changed" stale
+printf '# %s\n' lib.sh >"$CORE/hooks/lib.sh"
+fake 'exit 0' 'exit 3'; run; shell_ran "sources fails" stale
+fake 'exit 0' 'printf "x\n"'; run; shell_ran "sources wrong" stale
+fake 'exit 0' "cat '$FIXTURE/sources.txt'; printf 'w\n' >&2"; run; shell_ran "sources with stderr" stale
+fake 'exit 0' 'exec /bin/sleep 5'; run; shell_ran "sources hangs" "timeout"
+fake 'test "$(cat)" = '"'$PAYLOAD'"' || exit 1; exit 0' "cat >/dev/null; cat '$FIXTURE/sources.txt'"
+run; check "sources reads no input; Go still gets all of it" "0||" "$RC|$OUT|$ERR"
 # Go consumes its own open of the input; the shell guard still reads all of it.
 fake 'cat >/dev/null; exit 1'; run; shell_ran "Go read the input first" exit
 
@@ -144,9 +161,15 @@ if [[ -n "${HC_REAL_BIN:-}" ]]; then
           grok) p="{\"toolName\":\"run_terminal_command\",\"toolInput\":{\"command\":$(printf '%s' "$cmd" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')},\"hookEventName\":\"PreToolUse\"}"; envs=(GROK_SESSION_ID=s HARNESS_CHASSIS=grok) ;;
           kimi) p="{\"tool_name\":\"$tool\",\"tool_input\":{\"command\":$(printf '%s' "$cmd" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')},\"hook_event_name\":\"PreToolUse\"}"; envs=(HARNESS_CHASSIS=kimi) ;;
         esac
-        rm -f "$SWITCH"; run "$p" "${envs[@]+"${envs[@]}"}"; shell="$RC|$OUT|$ERR"
+        # Exit status and stdout always; stderr only for a refusal (exit 2). On
+        # an allow, shell under GNU grep >= 3.8 may add "stray \ before n"
+        # warnings for the P19 pattern (#741); Go prints none, and the
+        # dispatcher passes a Go allow only with empty stderr.
+        rm -f "$SWITCH"; run "$p" "${envs[@]+"${envs[@]}"}"
+        shell="$RC|$OUT|"; [[ "$RC" != 2 ]] || shell="$shell$ERR"
         touch "$SWITCH"; run "$p" "${envs[@]+"${envs[@]}"}"
-        check "real Go = shell: $tool $cli $(printf '%s' "$cmd" | cut -c1-4)" "$shell" "$RC|$OUT|$ERR"
+        go="$RC|$OUT|"; [[ "$RC" != 2 ]] || go="$go$ERR"
+        check "real Go = shell: $tool $cli $(printf '%s' "$cmd" | cut -c1-4)" "$shell" "$go"
         check "real Go answered: $tool $cli" "" "$(log_reasons)"
       done
     done
