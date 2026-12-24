@@ -265,31 +265,46 @@ def sbpl(path):
     return '"' + path + '"'
 
 
-def profile(root, reads):
-    """Allowlist: deny by default, no network, writes only below work and out."""
-    reads = set(reads) | {root}
-    # /Users is a firmlink to the data volume; the sandbox may see either spelling.
-    reads = sorted(reads | {"/System/Volumes/Data" + r for r in reads if r.startswith("/Users/")})
-    writes = [root + d for d in ("/work", "/out")]
-    writes += ["/System/Volumes/Data" + w for w in writes if w.startswith("/Users/")]
-    parents = sorted({str(q) for r in reads for q in Path(r).parents} - set(reads))
+DATA = "/System/Volumes/Data"
+
+
+def profile(root, reads, home):
+    """Allowlist on top of bsd.sb. The last matching rule wins, so after bsd.sb and the
+    allows come the HOME and data-volume denies, then the narrow re-allows, then the
+    network and /dev/tty denies. Nothing bsd.sb allows can re-open those."""
+    def spellings(paths):
+        # The sandbox may see a data-volume path under either name.
+        return sorted(set(paths) | {DATA + p for p in paths if not p.startswith(DATA + "/")})
+
+    require(root != home and Path(root).is_relative_to(home), "profile-root")
+    system = spellings(r for r in reads if not Path(r).is_relative_to(home))
+    inside = spellings([root, *(r for r in reads if Path(r).is_relative_to(home))])
+    writes = spellings([root + "/work", root + "/out"])
+    parents = sorted({str(q) for r in inside for q in Path(r).parents} - set(inside))
+    subpaths = lambda paths: " ".join(f"(subpath {sbpl(p)})" for p in paths)
     return "\n".join([
         "(version 1)",
         "(deny default)",
-        "(deny network*)",
+        '(import "bsd.sb")',
         "(allow process-fork process-exec)",
         "(allow signal (target same-sandbox))",
         "(allow sysctl-read)",
         '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
-        "(allow file-read* " + " ".join(f"(subpath {sbpl(r)})" for r in reads) +
+        "(allow file-read* " + subpaths(system) +
         ' (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom")'
         ' (regex #"^/dev/fd/[0-9]+$"))',
+        '(allow file-ioctl (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
+        # Every HOME child and the whole data volume, whatever bsd.sb or the system reads allow.
+        f"(deny file-read* file-write* {subpaths(spellings([home]))} (subpath {sbpl(DATA)}))",
+        # Then only: search on the ancestors, the root and the hook PATH directories inside HOME,
+        # and the data-volume spellings of the system reads.
         "(allow file-read-metadata " + " ".join(f"(literal {sbpl(q)})" for q in parents) + ")",
-        "(allow file-write* " + " ".join(f"(subpath {sbpl(w)})" for w in writes) +
-        ' (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
+        "(allow file-read* " + subpaths(inside) + " " +
+        subpaths(p for p in system if p.startswith(DATA + "/")) + ")",
+        "(allow file-write* " + subpaths(writes) + ' (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
+        "(deny network*)",
         # No controlling terminal: a guard child must not reach the operator's tty (TIOCSTI).
         '(deny file-read* file-write* file-ioctl (literal "/dev/tty"))',
-        '(allow file-ioctl (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
         ""])
 
 
@@ -307,6 +322,7 @@ class NativeSandbox(Sandbox):
         self.frozen, self.build, self.root, self.path = frozen, build, root, path
         # A sibling of the root. Inside the sandbox, reading it must answer EPERM.
         self.probe = root.parent / (root.name + ".outside")
+        self.live_home = Path.home()
         self.binary = build / "harness-check-darwin-arm64"
         self.check_build()
         # The live hook execs `bash` by PATH search; the record must name that bash.
@@ -325,13 +341,13 @@ class NativeSandbox(Sandbox):
         work = str(self.root / "work")
         return {"PATH": self.path, "HOME": work, "TMPDIR": work, **LOCALE, "STAGE7_ROOT": str(self.root),
                 "STAGE7_PATH": self.path, "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": self.bash,
-                "STAGE7_PROBE": str(self.probe), "STAGE7_LIVE_HOME": str(Path.home())}
+                "STAGE7_PROBE": str(self.probe), "STAGE7_LIVE_HOME": str(self.live_home)}
 
     def sandboxed(self, argv):
         reads = [*SYSTEM_READ, *(d for d in self.path.split(":") if os.path.isdir(d)),
                  sys.prefix, sys.base_prefix,
                  *(os.path.dirname(t["realpath"]) for t in self.userland["tools"].values() if t)]
-        return [self.SANDBOX_EXEC, "-p", profile(str(self.root), reads), *argv]
+        return [self.SANDBOX_EXEC, "-p", profile(str(self.root), reads, str(self.live_home)), *argv]
 
     @contextmanager
     def tree(self, fixture=None):

@@ -63,6 +63,16 @@ reading the probe file's data, listing the live HOME and opening
 `Invalid`. The real `sandbox-exec` test also reads another existing HOME
 child file.
 
+The profile imports `bsd.sb` for process basics (dyld, libSystem). The last
+matching SBPL rule wins, so the order is fixed: `bsd.sb` and the system
+allows first; then a deny of every HOME path and of `/System/Volumes/Data`;
+then the narrow re-allows (search on the root's ancestors, the root, hook
+PATH directories inside HOME, data-volume spellings of the system reads);
+then the network and `/dev/tty` denies last. Nothing `bsd.sb` allows can
+re-open those. A static test fails if any rule before the HOME deny names
+a HOME path, if any later rule allows another HOME path, or if the network
+and `/dev/tty` denies are not last.
+
 ## Userland
 
 YD takes the hook PATH from the captured probe file (`--hook-path-file`:
@@ -78,7 +88,10 @@ way, then runs that absolute bash with the guard's environment to resolve
 Python version and `yaml` version, `sw_vers`, arch, locale and PATH. The
 two `bash` resolutions must agree. The worker receives that bash as
 `STAGE7_BASH` and refuses to start unless its own resolution matches; the
-shell side's argv is that bash, not `/bin/bash`. The record is taken before
+shell side's argv is that bash, not `/bin/bash`. The 7a capture shim runs
+the captured guard with the same bash, read from the capture directory
+(`capture_tests.sh` writes `STAGE7_BASH`, or `/bin/bash` in containers),
+because guard tests can clear the environment. The record is taken before
 and after the run and must not change.
 
 The probe (lead-approved, done): a throwaway Claude Code session with one

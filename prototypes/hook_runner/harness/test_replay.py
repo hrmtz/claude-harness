@@ -1641,6 +1641,7 @@ class NativeLane(unittest.TestCase):
         box = sandbox.NativeSandbox.__new__(sandbox.NativeSandbox)
         box.root, box.path, box.bash = root, str(self.bin), str(self.bin / "bash")
         box.probe = root.parent / (root.name + ".outside")
+        box.live_home = self.home
         box.userland = {"tools": {"bash": {"realpath": str(self.bin / "bash")}, "jq": None}}
         return box
 
@@ -1659,11 +1660,12 @@ class NativeLane(unittest.TestCase):
         self.assertIn('(deny file-read* file-write* file-ioctl (literal "/dev/tty"))', policy)
         self.assertNotIn('(subpath "/System")', policy)
         self.assertNotIn('(subpath "/dev")', policy)
-        self.assertNotIn(f'(subpath "{self.home}")', policy)
         self.assertNotIn(f'(subpath "{self.private}")', policy)
         self.assertIn(f'(subpath "{root}/work")', policy)
         with self.assertRaises(Invalid):
-            sandbox.profile('/a"b', [])
+            sandbox.profile(str(self.home) + '/a"b', [], str(self.home))
+        with self.assertRaises(Invalid):
+            sandbox.profile(str(self.home), [], str(self.home))  # the root is never the live HOME
 
     def test_tree_is_filled_then_removed_even_on_failure(self):
         root = self.private / "root"
@@ -1737,6 +1739,53 @@ class NativeLane(unittest.TestCase):
         self.assertFalse(firmlink_only(logical, b"bash: line 1: cd: /Users/u/root/work/wd/x: No such file\n"))
         self.assertFalse(firmlink_only(b"/System/Volumes/Database", b"base"))
 
+    def test_profile_denies_win_over_bsd_sb_and_the_allows(self):
+        root = str(self.private / "root")
+        policy = sandbox.profile(root, [*sandbox.SYSTEM_READ, str(self.bin)], str(self.home)).splitlines()
+
+        def last(prefix):
+            return max(i for i, line in enumerate(policy) if line.startswith(prefix))
+
+        home_deny = next(i for i, line in enumerate(policy) if line.startswith("(deny file-read* file-write*")
+                         and f'(subpath "{self.home}")' in line)
+        self.assertIn(f'(subpath "{sandbox.DATA}{self.home}")', policy[home_deny])
+        self.assertIn(f'(subpath "{sandbox.DATA}")', policy[home_deny])
+        self.assertLess(policy.index('(import "bsd.sb")'), home_deny)
+        # Rules before the HOME deny never name a HOME path, so only the later lines can re-open one.
+        for line in policy[:home_deny]:
+            self.assertNotIn(str(self.home), line)
+        # After it, HOME paths are allowed only for the root, the PATH directory and search on ancestors.
+        for line in policy[home_deny + 1:]:
+            for word in line.split('"')[1::2]:
+                if Path(word).is_relative_to(self.home) or Path(word).is_relative_to(sandbox.DATA + str(self.home)):
+                    plain = word.removeprefix(sandbox.DATA)
+                    self.assertTrue(plain in (root, root + "/work", root + "/out", str(self.bin)) or
+                                    (line.startswith("(allow file-read-metadata") and
+                                     Path(root).is_relative_to(plain)), line)
+        self.assertEqual(policy[-2:], ["(deny network*)",
+                                       '(deny file-read* file-write* file-ioctl (literal "/dev/tty"))'])
+        self.assertGreater(last("(deny network*)"), last("(allow"))
+        self.assertNotIn('(subpath "/System")', "\n".join(policy))
+
+    def test_capture_runs_the_recorded_bash(self):
+        import capture
+        root = self.private / "capture"
+        root.mkdir()
+        (root / ".bash").write_text(str(self.bin / "bash"))
+        self.assertEqual(capture.guard_bash(root), str(self.bin / "bash"))
+        for bad in ("bash", str(self.bin / "missing"), ""):
+            (root / ".bash").write_text(bad)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                capture.guard_bash(root)
+        (root / ".bash").unlink()
+        with self.assertRaises(OSError):
+            capture.guard_bash(root)
+        source = (Path(capture.__file__).read_text())
+        self.assertNotIn('"/bin/bash"', source)
+        shim = (Path(capture.__file__).with_name("capture_tests.sh")).read_text()
+        self.assertIn('printf \'%s\' "${STAGE7_BASH:-/bin/bash}" >"$r/work/capture/.bash"', shim)
+        self.assertIn('rm -f "$r/out/capture/.current_test" "$r/out/capture/.bash"', shim)
+
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
     def test_real_profile_denies_network_sibling_home_and_tty(self):
         root = self.private / "root"
@@ -1760,7 +1809,7 @@ print(code(lambda: s.connect(("127.0.0.1", 9))), code(lambda: open(sys.argv[1]).
       code(lambda: open(sys.argv[4]).read()), code(lambda: os.listdir(sys.argv[5])))
 """
         reads = [*sandbox.SYSTEM_READ, sys.prefix, sys.base_prefix]
-        argv = ["/usr/bin/sandbox-exec", "-p", sandbox.profile(str(root), reads),
+        argv = ["/usr/bin/sandbox-exec", "-p", sandbox.profile(str(root), reads, str(self.home)),
                 sys.executable, "-IB", "-c", script, str(sibling), str(Path.home()), str(root), str(child),
                 str(self.home)]
         out = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=root / "work",

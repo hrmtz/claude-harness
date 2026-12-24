@@ -17,11 +17,21 @@ def plan_root(script):
 ROOT = plan_root(__file__)
 
 
+def guard_bash(root):
+    """The bash capture_tests.sh recorded: /bin/bash in containers, the hook-PATH bash natively.
+    Guard tests may clear the environment, so it is read from the capture directory."""
+    bash = (root / ".bash").read_text()
+    if not (bash.startswith("/") and os.path.isfile(bash) and os.access(bash, os.X_OK)):
+        raise ValueError("capture-bash")
+    return bash
+
+
 def main():
     root = Path(ROOT + "/work/capture")
     d = root / f"{time.time_ns()}-{os.getpid()}"
     d.mkdir()
     test = (root / ".current_test").read_text()
+    bash = guard_bash(root)
     with (root / "started.tsv").open("a") as f:
         f.write(f"{d.name}\t{test}\n")
     env = dict(os.environ)
@@ -37,7 +47,7 @@ def main():
     if not waiter:
         os.setpgid(0, 0)
         real = Path(sys.argv[1]).with_name("bash_command_guard.real.sh")
-        proc = subprocess.run(["/bin/bash", str(real), *sys.argv[2:]], input=data,
+        proc = subprocess.run([bash, str(real), *sys.argv[2:]], input=data,
                               capture_output=True, env=env, process_group=pgid, timeout=30)
         dump(d, "old", proc)
         os._exit(0)
