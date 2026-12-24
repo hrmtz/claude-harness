@@ -9,6 +9,11 @@ promotion. This design authorizes no host change. Current-behavior references us
 Section 4 distinguishes merged changes from the remaining work for G.
 Paths, deadlines and thresholds below are proposed release requirements.
 
+**Release number (owner decision, 2026-12-24):** the release that puts the
+Go guard into use is tagged `v2.0.0`. No earlier release may use that
+number. The cutover itself and the merge into main still need the owner's
+explicit go.
+
 ## 1. Blocking criteria before round 1
 
 Three Claude reviewers and one Codex reviewer judge the same head. Any of
