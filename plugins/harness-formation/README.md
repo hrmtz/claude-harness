@@ -150,8 +150,10 @@ supervisor cannot verify the worker pane.
 ### Worker approval prompts
 
 `formation status` shows `[APPROVAL]` ahead of a stale report when a worker
-pane displays a recognized Codex folder, app or command approval, Claude tool
-approval or Kimi confirmation. The per-worker relay checks the visible pane
+pane displays a recognized Codex folder, app or command approval, the Codex
+model-switch dialog shown after a content-filter hold (`class=codex-model-switch`;
+switching models is an owner decision), Claude tool approval or Kimi
+confirmation. The per-worker relay checks the visible pane
 every few seconds. It sends one alert per visible prompt class to the verified
 parent. A change of class or a cleared dialog followed by a recurrence can
 trigger another alert. The alert contains the worker ID, pane ID, prompt class

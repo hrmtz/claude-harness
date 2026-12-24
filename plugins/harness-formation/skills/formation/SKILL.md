@@ -210,7 +210,8 @@ status text: see [patterns.md](patterns.md#leases-between-workers-288).
 
 When `formation status` or a `formation-relay` message shows `[APPROVAL]`,
 inspect the named worker pane. Known Codex trust and approval dialogs,
-Claude tool approvals and Kimi confirmations can block a worker before
+the Codex model-switch dialog after a content-filter hold (`class=codex-model-switch`:
+choose in the pane; switching models is an owner decision), Claude tool approvals and Kimi confirmations can block a worker before
 it can ask. The alert is advisory. Never send blind keystrokes or infer
 approval from it. The relay sends one notice per visible dialog class,
 and can alert again after the dialog clears.

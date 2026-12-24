@@ -32,10 +32,11 @@ mailbox_approval_prompt() (
       # A newer editor or activity footer displaces old dialog text.
       if ((line ~ /^(›|❯|>)( |$)/ && line !~ /^(›|❯|>) +([0-9]+[.)]|yes|no|approve once|allow once|deny|reject|cancel)( |$)/) ||
           line ~ /[?] for shortcuts|esc to interrupt|^working([ .]|$)/) {
-        found=""; folder=0; next
+        found=""; folder=0; daybreak=0; next
       }
       if (cli == "codex") {
         if (line == "folder access") folder=n
+        if (line ~ /^turn on .+ for this chat[?]$/) daybreak=n
         if (line ~ /^(do you )?trust (this folder|the contents of this (folder|directory))[?]$/ ||
             (folder && n-folder < 16 && line ~ /enter (to )?continue.*esc (to )?back/))
           mark("class=codex-folder action=Review folder trust")
@@ -43,6 +44,11 @@ mailbox_approval_prompt() (
           mark("class=codex-app action=Review app access")
         else if (line ~ /^would you like to run the following command[?]$/)
           mark("class=codex-command action=Review command approval")
+        # Shown after the content-filter hold notice (#739). The model switch it
+        # offers is an owner decision: report it, never answer it. Require the
+        # option line so a quoted question alone does not page the parent.
+        else if (daybreak && n-daybreak < 4 && line ~ /^((›|❯|>) +)?1[.)] +switch to /)
+          mark("class=codex-model-switch action=Content-filter model-switch dialog; choose in the pane (switching models is an owner decision)")
       } else if (cli == "claude" &&
                  line ~ /^(this (command|tool) requires approval[.]?|do you want to (allow .+|proceed|make this edit to .+)[?])$/)
         mark("class=claude-tool action=Review tool approval")
