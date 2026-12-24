@@ -126,6 +126,8 @@ func dataCommand(words []string) bool {
 	switch words[0] {
 	case "cat", "tee", "printf", "echo", "true":
 		return true
+	case "python3":
+		return len(words) >= 3 && words[1] == "-m" && words[2] == "json.tool"
 	}
 	var fileFlag string
 	switch {

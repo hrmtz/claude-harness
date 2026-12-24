@@ -19,6 +19,9 @@ substitution_open = re.compile(r"\$(?:\\\n)*\(")
 def data_command(words):
     if words[0] in {"cat", "tee", "printf", "echo", "true"}:
         return True
+    # Arguments after -m json.tool belong to the JSON reader (#802).
+    if words[:3] == ["python3", "-m", "json.tool"]:
+        return True
     if (len(words) >= 3 and words[0] == "gh" and words[1] in {"issue", "pr"}
             and words[2] in {"create", "edit", "comment"}):
         file_flag = "--body-file"

@@ -190,6 +190,27 @@ def test_bash_command_guard_monitor_parity(tmp_path):
     assert parity(hook, "tail -f app.log | grep --line-buffered ERROR", tmp_path) == "allow"
 
 
+def test_quoted_heredoc_parity(tmp_path):
+    """#802: a later JSON reader must not turn literal prose into shell input."""
+    hook = CORE / "bash_command_guard.sh"
+    note = "cat > /tmp/a.md <<'E'\nit is the owner's note\nE"
+    json_tool = "\npython3 -m json.tool /tmp/b.json"
+    for command in (
+        note + json_tool, note, note + "\necho ok", note + "\ncat <<'F'\nsecond\nF",
+        note.replace("owner's", "owner") + json_tool,
+        "tee notes <<'E'\nowner's note\nsystemctl status fixture\nE" + json_tool,
+    ):
+        assert parity(hook, command, tmp_path) == "allow", command
+
+    assert parity(hook, "bash <<'E'\n# owner's note\nsystemctl status fixture\nE", tmp_path) == "deny"
+    script = " <<'E'\necho \"owner's note\"\nsystemctl status fixture\nE"
+    for reader in ("bash", "sh"):
+        assert parity(hook, reader + script + json_tool, tmp_path) == "deny", reader
+    program = " <<'E'\nimport os\nprint(\"owner's note\")\nos.system(\"systemctl status fixture\")\nE"
+    for reader in ("python3 -", "python3 -m other"):
+        assert parity(hook, reader + program + json_tool, tmp_path) == "deny", reader
+
+
 def test_bash_command_guard_monitor_shapes(tmp_path):
     hook = CORE / "bash_command_guard.sh"
     base = {"session_id": "s525", "hook_event_name": "PreToolUse", "tool_name": "Monitor",
