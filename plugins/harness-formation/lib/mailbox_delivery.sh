@@ -348,8 +348,20 @@ mailbox_prove_caller_pane() {
 
   local -a chain_pid=() chain_sid=() chain_comm=()
   local -A pane_by_pid=() seen_sid=()
+  local -A ppid_by_pid=() sid_by_pid=() comm_by_pid=()
+  local row_pid
+  out="$(ps -eo pid=,ppid=,sid=,comm= 2>/dev/null)" || out=""
+  while read -r row_pid next sid comm; do
+    [[ "$row_pid" =~ ^[0-9]+$ ]] || continue
+    ppid_by_pid["$row_pid"]="$next"
+    sid_by_pid["$row_pid"]="$sid"
+    comm_by_pid["$row_pid"]="$comm"
+  done <<<"$out"
+
   while [[ "$guard" -lt 64 && "$pid" =~ ^[0-9]+$ && "$pid" -gt 1 ]]; do
-    read -r next sid comm < <(ps -o ppid=,sid=,comm= -p "$pid" 2>/dev/null) || true
+    next="${ppid_by_pid[$pid]:-}"
+    sid="${sid_by_pid[$pid]:-}"
+    comm="${comm_by_pid[$pid]:-}"
     if [[ ! "${next:-}" =~ ^[0-9]+$ || ! "${sid:-}" =~ ^[0-9]+$ ]]; then
       # Outside tmux (as far as $TMUX says) an unreadable table keeps the
       # operator meaning; evading through it means breaking ps on purpose.
