@@ -108,6 +108,7 @@ class Deploy(unittest.TestCase):
         self.cache = self.profile / "plugins/cache" / MARKET
         self.fleets = [self.home / "east", self.home / "west"]
         self.env = dict(PATH=os.environ["PATH"], HOME=str(self.home), CODEX_HOME=str(self.profile),
+                        HISTFILE="/dev/null",
                         FORMATION_TEST_FIXTURE="1", FORMATION_HOME=str(self.fleets[0]),
                         GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
         self.git("-c", "init.defaultBranch=dev", "init")
@@ -236,12 +237,16 @@ class Deploy(unittest.TestCase):
                             "rejected" if wrong else expected], check=True, stdout=subprocess.DEVNULL,
                            env=dict(self.env, FORMATION_HOME=str(fleet)))
 
-    def quiet(self):
-        self.phase("announce")
+    def quiet(self, exceptions=()):
+        options = []
+        for i in exceptions:
+            options.extend(("--exception", Path(self.data["jobs"][i]["files"][0]).stem[-36:]))
+        self.phase("announce", 0, *options)
         self.resolve()
-        self.stop(0, 1)
+        stops = {0, 1} - set(exceptions)
+        self.stop(*stops)
         self.data["now"] += 3
-        self.assertIn("stopped=2/2", self.phase("quiet"))
+        self.assertIn(f"stopped={len(stops)}/{len(stops)}", self.phase("quiet"))
 
     def probe(self):
         ids = self.state()["probe_ids"]
@@ -318,11 +323,15 @@ class Deploy(unittest.TestCase):
         self.assertEqual(self.state()["runtime"]["version"], OTHER_CLI)
         print("stale release kit and old CLI held 2/2, reviewed version change accepted 1/1")
 
-    def test_two_homes(self):
+    def second_home(self):
         second = self.home / "other-profile"
         shutil.copytree(self.profile, second)
         job = self.data["jobs"][1]
         job.update(home=str(second), files=[str(second / "sessions" / Path(job["files"][0]).name)])
+        return second
+
+    def test_two_homes(self):
+        second = self.second_home()
         self.assertIn("homes=2/2", self.phase("inventory"))
         self.quiet()
         self.assertEqual(self.phase("switch").count("published harness-"), 4)
@@ -341,14 +350,193 @@ class Deploy(unittest.TestCase):
         self.git("checkout", "--detach", self.original)
         self.assertIn("wrong-release-kit", self.phase("announce", 3))
         self.assertFalse((self.fleets[0] / "requests").exists())
-        self.git("checkout", "--detach", self.target + "^")
+        self.target = self.git("rev-parse", self.target + "^")
+        self.held_switch()
+        print("unreviewed kit refused before ASK 1/1, reused source version refused before move 1/1")
+
+    def held_switch(self, exceptions=()):
+        reviewed = self.target
+        self.git("checkout", "--detach", reviewed)
         write(self.repo / "plugins/harness-core/.codex-plugin/plugin.json", dict(name=NAMES[0], version=OLD))
         self.target = self.commit("changed bytes under existing version")
         self.git("checkout", "--detach", self.original)
-        self.quiet()
+        self.quiet(exceptions)
         self.assertIn("version-reuse", self.phase("switch", 3))
         self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
-        print("unreviewed kit refused before ASK 1/1, reused source version refused before move 1/1")
+        roster = {row["worker"]: row for row in self.state()["before"]}
+        self.target, self.run_id, self.when = reviewed, "recovery", self.data["now"] + 1
+        return roster
+
+    def recover(self, *options):
+        self.assertIn("inventory covered=0/0", self.phase("inventory"))
+        self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture", *options))
+        self.resolve()
+        self.data["now"] += 3
+        self.assertIn("stopped=2/2", self.phase("quiet"))
+        self.phase("switch")
+        self.probe()
+        self.phase("reopen")
+
+    def test_carry(self):
+        second = self.second_home()
+        old = self.held_switch()["worker-0"]
+        self.recover()
+        self.resolve()
+        self.assertIn("respawned=0/2", self.phase("report", 3))
+        self.add_worker(0)
+        self.add_worker(1, profile=second)
+        job = self.data["jobs"][0]
+        fresh = job.copy()
+        job["start"] = old["start"]
+        self.assertIn("missing=1 failed=0 unknown=1 live=1/2", self.phase("report", 3))
+        job.update(fresh)
+        job["files"] = [old["path"]]
+        spawn = json.loads((self.fleets[0] / "formation/registry.jsonl").read_text())["session_id"]
+        self.receipt(0, spawn)
+        self.assertIn("missing=1 failed=0 unknown=1 live=1/2", self.phase("report", 3))
+        job.update(fresh)
+        self.assertIn("respawned=2/2", self.phase("report"))
+        print("carry stopped 2/2 from inventory 0/0, missing, old process and resumed thread held 3/3, "
+              "homes 2/2, fresh 2/2")
+
+    def test_carry_departed_exception(self):
+        self.held_switch((0,))
+        self.stop(0)
+        self.recover()
+        self.resolve()
+        self.add_worker(1)
+        self.assertIn("respawned=1/2 exceptions=0/0 retired=0/2 missing=1", self.phase("report", 3))
+        self.add_worker(0)
+        self.assertIn("respawned=2/2", self.phase("report"))
+        print("departed exception missing 1/2 held, fresh 2/2")
+
+    def test_carry_all_exceptions(self):
+        self.held_switch((0, 1))
+        self.stop(0, 1)
+        self.recover()
+        self.resolve()
+        self.assertIn("respawned=0/2 exceptions=0/0 retired=0/2 missing=2", self.phase("report", 3))
+        self.add_worker(0)
+        self.add_worker(1)
+        self.assertIn("respawned=2/2", self.phase("report"))
+        print("departed exceptions 2/2, zero live held 1/1, fresh 2/2")
+
+    def test_carry_live_exception(self):
+        old = self.held_switch((0,))
+        thread = old["worker-0"]["thread"]
+        options = ("--carry", "fixture", "--exception", thread)
+        self.data["jobs"][0]["start"] += 1
+        self.assertIn("carried-thread-live", self.phase("announce", 3, *options))
+        self.data["jobs"][0]["start"] -= 1
+        self.assertIn("parents=0/2", self.phase("announce", 0, *options))
+        self.resolve()
+        self.data["now"] += 3
+        self.assertIn("stopped=1/1 exceptions=1/1", self.phase("quiet"))
+        self.phase("switch")
+        self.probe()
+        self.assertIn("exception-control-required", self.phase("reopen", 3))
+        self.receipt(0, self.state()["challenges"][thread])
+        self.phase("reopen")
+        self.resolve()
+        self.add_worker(1)
+        self.assertIn("respawned=1/2 exceptions=1/1 retired=0/2", self.phase("report"))
+        print("changed exception and missing challenge held 2/2, kept 1/2 plus fresh 1/2")
+
+    def test_carry_retirement(self):
+        old = self.held_switch((1,))["worker-1"]
+        self.stop(1)
+        options = ("--carry", "fixture", "--retire")
+        self.assertIn("unknown-retirement", self.phase("announce", 3, *options, str(uuid.uuid4()), "done"))
+        self.phase("announce", 2, *options, old["thread"], "")
+        self.phase("announce", 2, *options, old["thread"], "done", "--retire", old["thread"], "other")
+        self.recover("--retire", old["thread"], "no-open-items")
+        events = (self.fleets[1] / "requests/events.jsonl").read_text().splitlines()
+        disposition = f"retire=worker-1@{old['pane']}/{old['thread']} reason=no-open-items"
+        self.assertEqual(sum(disposition in row["question"] for row in map(json.loads, events)
+                             if row["event"] == "ask"), 2)
+        self.resolve((0,))
+        self.add_worker(0)
+        self.assertIn("restarts-unconfirmed", self.phase("report", 3))
+        self.resolve((1,))
+        result = self.phase("report")
+        self.assertIn("respawned=1/2", result)
+        self.assertIn("retired=1/2", result)
+        self.assertIn("worker=worker-1 retired_by=parent-1 reason=no-open-items", result)
+        self.assertIn("missing=0 failed=0 unknown=0 live=1/1", result)
+        self.add_worker(1)
+        self.assertIn("unknown=1", self.phase("report", 3))
+        print("carry respawned 1/2, parent-retired 1/2, live 1/1, bound ASKs 2/2, invalid retirements refused 3/3, "
+              "missing parent confirmation and unexpected return held 2/2")
+
+    def test_refuse_carry(self):
+        self.quiet()
+        self.run_id, self.when = "recovery", self.data["now"] + 1
+        self.phase("announce", 2, "--carry", "../fixture")
+        self.assertIn("carry-run-not-found", self.phase("announce", 3, "--carry", "absent"))
+        self.assertIn("carry-run-not-held", self.phase("announce", 3, "--carry", "fixture"))
+        folder = self.store / "codex-deploy"
+        old = json.loads((folder / "fixture.json").read_text())
+        write(folder / "elsewhere.json", dict(old, host="elsewhere", held=True))
+        self.assertIn("carry-host-mismatch", self.phase("announce", 3, "--carry", "elsewhere"))
+        write(folder / "fixture.json", dict(old, held=True))
+        self.assertIn("carry-hold-unverified", self.phase("announce", 3, "--carry", "fixture"))
+        self.assertFalse((folder / "recovery.json").exists())
+        print("invalid ID, missing, quiet-only, other-host and edited held flag refused 5/5, new states 0/5")
+
+    def test_carry_evidence(self):
+        self.held_switch()
+        folder = self.store / "codex-deploy"
+        path = folder / "fixture.json"
+        source = json.loads(path.read_bytes())
+        before = source["before"]
+        for change, reason in (
+                (dict(moving={}), "carry-run-not-held"),
+                (dict(published={}), "carry-run-not-held"),
+                (dict(repo=str(self.home)), "carry-repo-mismatch"),
+                (dict(exceptions=before), "carry-hold-unverified"),
+                (dict(before=[]), "carry-empty-roster"),
+                (dict(before=before[:1]), "carry-hold-unverified"),
+                (dict(before=[dict(row, start=7) for row in before]), "carry-hold-unverified")):
+            write(path, dict(source, **change))
+            self.assertIn(reason, self.phase("announce", 3, "--carry", "fixture"))
+        write(path, source)
+        mailbox = self.fleets[1] / "mailbox/log.jsonl"
+        parked = mailbox.rename(mailbox.with_name("offline"))
+        self.assertIn("carry-hold-unverified", self.phase("announce", 3, "--carry", "fixture"))
+        parked.rename(mailbox)
+        events = self.fleets[0] / "requests/events.jsonl"
+        lines = events.read_text().splitlines(keepends=True)
+        write(events, lines[0])
+        self.assertIn("carry-announce-unconfirmed", self.phase("announce", 3, "--carry", "fixture"))
+        self.assertFalse((folder / "recovery.json").exists())
+        self.assertFalse((folder / "fixture.carried").exists())
+        write(events, "".join(lines))
+        self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture"))
+        print("moving, published and other checkout refused 3/3, roster edits refused 4/4, "
+              "missing HOLD or unconfirmed source refused 2/2, restored approvals 2/2")
+
+    def test_carry_consumes_source(self):
+        self.quiet()
+        path = self.store / "codex-deploy/fixture.json"
+        source = self.state()
+        for rows, reason in (([], "approval-roster-empty"), (source["before"][:1], "approval-not-requested")):
+            write(path, dict(source, before=rows))
+            self.assertIn(reason, self.phase("switch", 3))
+        write(path, source)
+        link = self.home / ".local/bin/harness-hook"
+        parked = link.rename(link.with_name("offline"))
+        self.assertIn("dispatcher-mismatch", self.phase("switch", 3))
+        parked.rename(link)
+        self.run_id, self.when = "recovery", self.data["now"] + 1
+        for _ in range(2):
+            self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture"))
+        self.run_id = "other-recovery"
+        self.assertIn("carry-run-consumed", self.phase("announce", 3, "--carry", "fixture"))
+        self.run_id = "fixture"
+        self.assertIn("run-consumed", self.phase("switch", 3))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        print("source roster truncations refused 2/2, same recovery announced 2/2, "
+              "second carry and source switch refused 2/2, moves 0/1")
 
     def test_conflicting_locks(self):
         self.phase("announce")
@@ -571,7 +759,7 @@ class Discovery(unittest.TestCase):
 
     def test_worker_image(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation")
+            env = dict(HOME=tmp, HISTFILE="/dev/null", FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation")
             with subprocess.Popen(["/bin/bash", "-c", "echo ready; read -r -t 30"], env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 self.assertEqual(child.stdout.readline(), b"ready\n")
@@ -649,7 +837,7 @@ class Discovery(unittest.TestCase):
         if sys.platform == "linux":
             with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
                 children = []
-                env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation",
+                env = dict(HOME=tmp, HISTFILE="/dev/null", FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation",
                            CODEX_HOME=tmp + "/codex")
                 for name in names[:4]:
                     # A renamed multicall sleep can exit before discovery. Bash waits on our pipe.
@@ -671,7 +859,8 @@ class Discovery(unittest.TestCase):
     def test_private_tmux(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             socket = str(Path(tmp) / "tmux")
-            env = dict(HOME=tmp, PATH=os.environ["PATH"], FORMATION_HOME=tmp, FORMATION_TEST_FIXTURE="1")
+            env = dict(HOME=tmp, PATH=os.environ["PATH"], HISTFILE="/dev/null",
+                       FORMATION_HOME=tmp, FORMATION_TEST_FIXTURE="1")
 
             def mux(*args):
                 return subprocess.check_output(["tmux", "-f", "/dev/null", "-S", socket, *args],

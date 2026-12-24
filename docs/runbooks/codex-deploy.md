@@ -303,7 +303,9 @@ Expect an ASK per parent in each fleet with the time, target, worker,
 pane and thread list. `parents=0/P` is normal on the first call. Have
 each parent pull `formation inbox` in its own store. Check the complete
 list, release ID, time and owner. Each parent closes admission and sends
-a message per named worker. Do not restart Claude.
+a message per live worker. For a [recovery](#recover-a-held-switch-before-the-move-732),
+verify handoffs for `stopped=` and `retire=` entries without contacting or
+reaping their old panes. Do not restart Claude.
 
 ```bash
 formation msg "${WORKER:?owned Codex ID required}" 'Finish this turn. Save a private handoff with job status. Report the path and stop work until released.'
@@ -446,9 +448,10 @@ reviewed recovery run with the owner.
 "${DEPLOY[@]}" reopen
 ```
 
-Each parent pulls the new ASK. For a [recovery run](#rollback-and-recovery),
-check the old roster too. The new ASK omits workers already stopped.
-With an empty inventory, no parent gets an ASK.
+Each parent pulls the new ASK and checks it against the original roster.
+With `--carry`, the ASK includes earlier stops and retirements. For
+[old-format runs](#rollback-and-recovery), the ASK omits earlier stops
+and no parent gets an ASK if the new inventory is empty.
 
 Set `PROFILE` to the worker's original home.
 Recreate the launch options, use the same fleet, parent and worker ID,
@@ -494,9 +497,10 @@ ASK. As with announce, only `reopen --retry` replaces declined requests.
 "${DEPLOY[@]}" report
 ```
 
-Require `reopen parents=P/P`, `respawned=S/N exceptions=E/E`,
-`missing=0 failed=0 unknown=0 live=N/N` and exit 0. The original
-denominator includes exceptions. A stopped worker must have a new
+Require `reopen parents=P/P`, `respawned=F/N exceptions=E/E retired=R/N`,
+`missing=0 failed=0 unknown=0 live=L/L` and exit 0. The original
+denominator includes exceptions and approved retirements. Require
+`F + E + R = N` and `L = N - R`. Normally `R = 0`. Each replacement needs a new
 process identity, spawn UUID and thread. A departure, an extra arrival,
 a resumed old thread or an unverified survivor holds the host. Retain
 `~/.local/state/harness/codex-deploy/$RUN.json` privately. Share only
@@ -506,8 +510,11 @@ the host is green. Parents relay the release to their own workers.
 ## Rollback and recovery
 
 **After an aborted run.** Keep the old run ID, inventory and handoffs.
-Until [#732](https://github.com/hrmtz/claude-harness/issues/732) lands,
-a recovery run with all workers stopped starts with an inventory of zero.
+For a recorded pre-move hold, [use `announce --carry`](#recover-a-held-switch-before-the-move-732).
+Add `--retire` for each retirement recorded by the worker's parent.
+
+**Old-format runs only (no hold record).** `--carry` refuses these runs.
+If all workers stopped, recovery starts with an inventory of zero.
 Never accept `0/0` for earlier stops. After replacements arrive,
 `report` returns `HOLD unverified-respawns` (exit 3). Match every
 stopped worker by hand against the old run. Verify a fresh process
@@ -535,6 +542,52 @@ Account for already stopped workers and their handoffs. Reopen the prior
 guarded environment only after approval, checking its selected versions,
 startup controls and full roster first.
 
+### Recover a held switch before the move (#732)
+
+**Trust limit.** The restart count relies on honest records. Formation
+stores the `[HOLD]` row in each parent's mailbox and the confirmed
+`announce` ASK in its request log. Any process running as the same OS
+user can append to or edit both. An agent with that access can forge a
+hold or shrink the roster without detection. This is the same limit
+measured for [ASK approvals in #621](https://github.com/hrmtz/claude-harness/issues/621).
+
+For a switch held during preparation (for example, `version-reuse`), keep
+the original handoffs and record `PREVIOUS_RUN` before preparing the new
+reviewed kit, run ID and window. Repeat inventory, even if it shows zero.
+On the first announcement of the recovery run, use the previous **run ID**.
+
+```bash
+"${DEPLOY[@]}" announce --at "${SWITCH_UTC:?agreed UTC time required}" --owner "${PROBE_PARENT:-fm-orch}" \
+  --carry "${PREVIOUS_RUN:?held run ID required}"
+```
+
+Freeze `PREVIOUS_RUN`. The first valid carry reserves it for the new run
+ID and prevents the old run from switching. Keep `$PREVIOUS_RUN.carried`
+beside the original JSON. Retry with the same recovery ID.
+
+The host and checkout must match. The deployer checks the full roster
+against each parent's confirmed announce ASK and pre-move hold record.
+A quiet run alone or a run that started moving cannot authorize a carry.
+Keep the host paused if evidence is missing or inconsistent.
+
+The recovery roster includes all previous workers and their homes.
+Name each unchanged live exception again with `--exception` and prove
+it with the new challenge. A departed exception needs a fresh gated
+replacement or a recorded retirement. Each parent verifies the handoffs
+for `stopped=` entries. Never reap a historical pane ID.
+
+If a parent has retired a stopped worker, append
+`--retire "$OLD_THREAD_UUID" no-open-items` to that same announcement,
+once per retirement. Use the old thread UUID and a public reason code
+(1–48 lowercase letters, digits or hyphens, starting with a letter).
+Both ASKs bind the decision and reason to the original parent. Check
+each `retire=` entry before resolving. Leave retired workers stopped.
+Repeat the usual quiet, switch, probe, reopen and report phases. Match
+each `retired_by=` and `reason=` to the handoff. A live retired worker
+holds the host.
+
+### Recover after the move
+
 After the move, **a checkout rollback alone leaves the new cache
 selectable**. Keep all fleets paused. The backup tar preserves source
 for comparison. Do not reset, overwrite, delete or retag a generation.
@@ -549,7 +602,9 @@ for comparison. Do not reset, overwrite, delete or retag a generation.
    versions. Verify native selection and the new digest record.
 3. Close outstanding ASKs as aborted. Set `REVIEWED_COMMIT` to the approved
    recovery commit. Use a fresh kit, run ID and window. Repeat from
-   inventory through report. Reconcile the original roster as above.
+   inventory through report. The previous run has already started moving,
+   so `--carry` refuses it. Reconcile the full original roster against the
+   [restart and report checks](#reopen-for-gated-starts) before release.
 
 ## What the yoichi rehearsal measured
 
