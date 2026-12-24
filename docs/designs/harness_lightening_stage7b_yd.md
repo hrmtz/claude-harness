@@ -69,7 +69,15 @@ allows first; then a deny of every HOME path and of `/System/Volumes/Data`;
 then the narrow re-allows (search on the root's ancestors, the root, hook
 PATH directories inside HOME, data-volume spellings of the system reads);
 then the network and `/dev/tty` denies last. Nothing `bsd.sb` allows can
-re-open those. Right after the import `(deny mach-lookup)` closes the
+re-open those. Measured on the first real run: a filtered allow beats an
+unfiltered deny, and the `network*` wildcard does not override
+`system.sb`'s syslog allow, so every deny names its operations and
+filters (`network-outbound network-inbound network-bind` with
+`remote/local ip`, `remote unix-socket` and the syslog path; Mach by
+`global-name-prefix ""` and `xpc-service-name-prefix ""`). A control run
+that drops one deny at a time shows the network and Mach denies are what
+close syslog and trustd. The HOME deny is a backstop on this host: without
+it the data-volume read of a HOME child stays EPERM. Right after the import `(deny mach-lookup)` closes the
 Mach services `system.sb` grants (trustd, the XPC prefix); only
 `opendirectoryd.libinfo` comes back. The HOME deny also names
 `file-test-existence`, which `system.sb` grants beside `file-read*` on
