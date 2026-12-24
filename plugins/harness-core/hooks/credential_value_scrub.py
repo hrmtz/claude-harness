@@ -508,6 +508,7 @@ MIN_LITERAL = len("<REDACTED>")
 MIN_DISTINCT = 3
 SECRET_MARK = "\ue000"  # private use: cannot be part of a scanned value
 OTHER_MARK = "\ue001"
+TRAILING = ".,;:!?)]}'\""  # sentence punctuation a value class may admit
 
 
 MARKER = r"<REDACTED(?:_[A-Z]+)?>"  # every redaction marker the rules write
@@ -558,9 +559,15 @@ def matched_values(path, parts, rules=None, found=None):
         except (ValueError, OSError, subprocess.SubprocessError, UnicodeError):
             found.complete = False
             continue
-        for value in found_here:
+        # A span can end in sentence punctuation its rule admits: the trimmed form is a
+        # literal too, so a bare copy without it goes (#716 (5)). Add-only.
+        for value in {form for span in found_here for form in (span, span.rstrip(TRAILING))}:
             if len(value) >= MIN_LITERAL and len(set(value)) >= MIN_DISTINCT:
-                value.encode("utf-8")
+                try:
+                    value.encode("utf-8")
+                except UnicodeError:  # a lone surrogate: skip it, keep the others (#716 (1))
+                    found.complete = False
+                    continue
                 found.values.add(value)
             elif value:
                 found.short.add(value)  # never replaced; its copies block confirmation
@@ -573,6 +580,8 @@ def _spans(text, program):
     quoted = json.dumps(text, ensure_ascii=False).encode("utf-8", "backslashreplace")
     pieces = re.split(f"({SECRET_MARK}|{OTHER_MARK})", json.loads(filter_rows(quoted, program, 1)[0]))
     if len(pieces) == 1:
+        if pieces[0] != text:
+            raise ValueError("rewrite without a secret span")  # #716 (3)
         return []
     segments, marks = pieces[0::2], pieces[1::2]
     if not text.startswith(segments[0]):
@@ -590,11 +599,16 @@ def _spans(text, program):
         if mark == SECRET_MARK:
             spans.append(text[pos:end])
         pos = end + len(segment)
+    if not any(spans):
+        # A changed text with no secret span to trace: redact by rule, never confirm (#716 (3)).
+        raise ValueError("rewrite without a secret span")
     return spans
 
 
 def structural_values(path):
-    """String values of structural fields anywhere in the transcript."""
+    """String values of structural fields anywhere in the transcript except inside tool
+    content: a tool's JSON result or arguments cannot plant an exemption (#716 (4)), and
+    any other nested position stays protected."""
     out = set()
     with regular_file(path) as stream:
         for row in stream:
@@ -602,10 +616,24 @@ def structural_values(path):
                 data = json.loads(row)
             except ValueError:
                 continue
-            for node in nodes(data):
-                if isinstance(node, dict):
-                    out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
+            for node in transcript_structure(data):
+                out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
     return out
+
+
+TOOL_CONTENT = {"result", "structuredContent", "structured_content", "arguments", "input",
+                "content_items", "tools", "_meta"}  # tool-provided JSON or definitions
+
+
+def transcript_structure(value):
+    """The dicts of a row, not descending into tool-provided JSON."""
+    if isinstance(value, dict):
+        yield value
+        children = [v for k, v in value.items() if k not in TOOL_CONTENT]
+    else:
+        children = value if isinstance(value, list) else ()
+    for child in children:
+        yield from transcript_structure(child)
 
 
 def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=None):
@@ -627,8 +655,11 @@ def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=N
     if item is not None:
         matched_values(path, [item], None, found)
     structure = structural_values(path)
-    literals = {v for v in found.values if v not in structure}
-    blocked = found.values - literals  # equal to a structural value: checked, never replaced
+    # Inside a structural value: a replacement would corrupt it, so never replaced. Around
+    # one: replacing it cannot touch the field, so it is replaced. Neither confirms (#716 (2)).
+    inside = {v for v in found.values if any(v in s for s in structure)}
+    blocked = inside | {v for v in found.values if any(s in v for s in structure if s)}
+    literals = found.values - inside
     changed = redact(path, "wait", keep=tuple(outer))
     changed += sum(row_redact(path, call, identity) for call in outer)
     if literals:

@@ -143,14 +143,16 @@ def scan_rules_for(text):
     return out.decode().rstrip("\0").split("\0") if out.strip(b"\0") else []
 
 
-def deferred_cli(rows, target_text):
-    """Run the regex scrubber's real deferred pass on a synthetic rollout; return its rows."""
+def deferred_cli(rows, target_text, rules=None):
+    """Run the regex scrubber's real deferred pass on a synthetic rollout; return its rows.
+    rules: this call's own rules as the hook would pass them (default: a real scan)."""
     import subprocess
     path = rollout(rows)
     env = dict(os.environ, HOME=HOME)
     payload = json.dumps({"tool_response": [target_text], "tool_output": target_text}).encode()
-    rules = subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
-                           input=payload, capture_output=True, env=env).stdout.decode().rstrip("\0").split("\0")
+    rules = rules or subprocess.run(
+        ["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
+        input=payload, capture_output=True, env=env).stdout.decode().rstrip("\0").split("\0")
     assert rules and rules[0], "the target must be detected"
     alone = json.dumps({"tool_response": ["doc " + EXAMPLE], "tool_output": "doc " + EXAMPLE}).encode()
     assert not subprocess.run(["bash", str(HOOKS / "credential_value_scrub.sh"), "--scan", path, "--rules"],
@@ -292,9 +294,136 @@ def check_allowlisted_example_on_another_candidate():
     case("copy in item_completed and an echo: state", state, "done")
 
 
+def echo_row(text):
+    return {"type": "response_item", "payload": {"type": "message", "content": [{"text": text}]}}
+
+
+def point(name, cases):
+    """Record one #716 point's controls and print its k/n (names and states only)."""
+    passed = 0
+    for label, got, want in cases:
+        case(f"#716 {name}: {label}", got, want)
+        passed += got == want
+    print(f"#716 {name}: {passed}/{len(cases)}")
+
+
+def check_716_rewrite_without_span():
+    """(3): a rule that changes a text but yields no secret span never confirms."""
+    probe = "probe" + "716" + "Xy"
+    markless = ["s~" + probe + "~gone~g"] * 2  # rewrites without a redaction marker
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", "row " + probe),
+                                echo_row("saw " + probe)], "row " + probe, markless)
+    positive = [("markless rewrite: state", state, "failed")]
+    v = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    text = json.dumps({"API_" + "TOKEN": v})
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", text),
+                                echo_row("saw " + v)], text)
+    negative = [("json-key form + bare copy: state", state, "done"),
+                ("json-key form + bare copy: value gone", any(v in json.dumps(r) for r in rows), False)]
+    point("(3)", positive + negative)
+
+
+def check_716_unencodable_span():
+    """(1): a span holding a lone surrogate is skipped; the other spans still go."""
+    good = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    labelled = "API_" + "TOKEN=" + good
+    bad = "postgresql://probe716:" + "Zq8x\ud800K2mWv9TfLp3R" + "@127.0.0.1/db"
+    cases = []
+    for name, extra, want in (("surrogate in a span", bad, "failed"),
+                              ("surrogate outside any span", "note \ud800 here", "done")):
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", [extra, labelled]),
+                                    echo_row("saw " + good)], labelled)
+        cases += [(f"{name}: state", state, want),
+                  (f"{name}: good value gone", any(good in json.dumps(r) for r in rows), False)]
+    point("(1)", cases)
+
+
+def check_716_structural_containment():
+    """(2): a value inside (or around) a structural value is never replaced."""
+    row_type = "custom_tool_call_output"
+    cases = []
+    for name, value, want in (("inside the row type", row_type[1:17], "failed"),
+                              ("around the row type", "Zq8" + row_type + "x", "failed"),
+                              ("unrelated value", "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3", "done")):
+        labelled = "API_" + "TOKEN=" + value
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled)], labelled)
+        types = [r["payload"]["type"] for r in rows]
+        cases += [(f"{name}: row types intact", types, ["custom_tool_call", "item_completed", row_type]),
+                  (f"{name}: state", state, want)]
+        if value != row_type[1:17]:
+            cases.append((f"{name}: value gone", any(value in json.dumps(r) for r in rows), False))
+    # A short structural value inside a secret keeps the pass failed, but the bare copy
+    # of the secret is still replaced (security review of the (2) head).
+    value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    labelled = "API_" + "TOKEN=" + value
+    short_id = {"type": "response_item", "payload": {"type": "message", "id": "1", "content": []}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), short_id, output("call_1", labelled),
+                                echo_row("saw " + value)], labelled)
+    cases += [("short structural id inside the value: state", state, "failed"),
+              ("short structural id inside the value: bare copy gone",
+               any(value in json.dumps(r) for r in rows), False),
+              ("short structural id inside the value: id kept",
+               [r["payload"].get("id") for r in rows if r["payload"]["type"] == "message"], ["1", None])]
+    point("(2)", cases)
+
+
+def check_716_planted_structure():
+    """(4): an "id" inside tool content is no structural value; an envelope id still is."""
+    value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    labelled = "API_" + "TOKEN=" + value
+    planted = {"type": "event_msg", "payload": {"type": "mcp_tool_call_end", "call_id": "call_9",
+                                                "result": {"Ok": {"structuredContent": {"id": value}}}}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), planted, output("call_1", labelled)], labelled)
+    cases = [("planted content id: state", state, "done"),
+             ("planted content id: value gone", any(value in json.dumps(r) for r in rows), False)]
+    for key in ("arguments", "input", "content_items", "tools", "_meta"):
+        row = {"type": "response_item", "payload": {"type": "function_call", "call_id": "call_8",
+                                                    key: [{"id": value, "name": value, "type": value}]}}
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), row, output("call_1", labelled)], labelled)
+        cases += [(f"planted under {key}: state", state, "done"),
+                  (f"planted under {key}: value gone", any(value in json.dumps(r) for r in rows), False)]
+    envelope = {"type": "response_item", "payload": {"type": "message", "id": value, "content": []}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), envelope, output("call_1", labelled)], labelled)
+    cases += [("envelope id: state", state, "failed"),
+              ("envelope id: kept", [r["payload"].get("id") for r in rows if r["payload"]["type"] == "message"]
+               == [value], True)]
+    # Nested transcript structure outside tool content stays protected (security review).
+    policy = "danger-" + "full-access"
+    labelled = "API_" + "TOKEN=" + policy
+    context = {"type": "turn_context", "payload": {"sandbox_policy": {"type": policy}}}
+    rows, state = deferred_cli([context, call("call_1"), item("exec-a"), output("call_1", labelled)], labelled)
+    cases += [("nested policy type: state", state, "failed"),
+              ("nested policy type: kept", rows[0]["payload"]["sandbox_policy"]["type"] == policy, True)]
+    point("(4)", cases)
+
+
+def check_716_trailing_punctuation():
+    """(5): a span ending in punctuation also yields its trimmed form."""
+    cases = []
+    value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    for name, end, want in (("period-terminated", ".", "done"), ("ends in !", "!", "done"),
+                            ("ends in ?", "?", "done"), ("ends in :", ":", "done"),
+                            ("no punctuation", "", "done")):
+        labelled = "API_" + "TOKEN=" + value + end
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled),
+                                    echo_row("saw " + value + " here")], labelled)
+        cases += [(f"{name}: state", state, want),
+                  (f"{name}: bare copy gone", any(value in json.dumps(r) for r in rows), False)]
+    short = "Zq8xK2mW"  # under the literal floor once the dots are trimmed
+    labelled = "API_" + "TOKEN=" + short + "." * 8
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled)], labelled)
+    cases.append(("trimmed under the floor: state", state, "failed"))
+    point("(5)", cases)
+
+
 def main():
+    checks_716 = [check_716_rewrite_without_span, check_716_unencodable_span,
+                  check_716_structural_containment, check_716_planted_structure,
+                  check_716_trailing_punctuation]
     tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
-             check_allowlisted_example_on_another_candidate]
+             check_allowlisted_example_on_another_candidate, *checks_716]
+    if sys.argv[1:] == ["--716-only"]:
+        tests = checks_716
     if sys.argv[1:] == ["--deferred-only"]:  # also runs against the hook before #578
         tests = [check_deferred_redaction]
     for test in tests:
