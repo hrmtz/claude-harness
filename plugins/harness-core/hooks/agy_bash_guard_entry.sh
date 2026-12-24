@@ -55,3 +55,4 @@ case "$reply" in
     "deny {"*"}") printf '%s\n' "${reply#deny }" ;;
     *) deny "Bash guard check gave no verdict." ;;
 esac
+# agy-bash-guard-entry-end

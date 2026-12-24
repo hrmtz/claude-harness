@@ -147,7 +147,12 @@ class AntigravityHooks(unittest.TestCase):
         if root == CORE:
             bash, = (h for b in expected["PreToolUse"] for h in b["hooks"]
                      if 'exec bash "./hooks/bash_command_guard.sh"' in h["command"])
-            bash["command"] = "exec bash ./hooks/agy_bash_guard_entry.sh"
+            bash["command"] = (
+                'entry=./hooks/agy_bash_guard_entry.sh; [ -f "$entry" ] && [ ! -L "$entry" ] && '
+                'tail -n 1 "$entry" 2>/dev/null | '
+                "{ IFS= read -r last && [ \"$last\" = '# agy-bash-guard-entry-end' ]; } && "
+                'bash "$entry" 2>/dev/null || '
+                "printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'")
         base = "." if root == CORE else "../harness-core"
         for guard in AGY_GUARDS[root.name]:
             old = [h for b in expected["PreToolUse"] for h in b["hooks"] if f"hooks/{guard}" in h["command"]]
@@ -315,6 +320,35 @@ class AntigravityHooks(unittest.TestCase):
                         self.assertIn(b"Reinstall", result)
         self.assertTrue(source.endswith(b"# agy-guard-entry-end\n"))
         self.assertEqual(source.count(b"# agy-guard-entry-end"), 1)
+
+    def test_invalid_bash_entry_never_allows(self):
+        root = self.root / CORE.name
+        wrapper = root / "hooks/agy_bash_guard_entry.sh"
+        wrapper.parent.mkdir(parents=True)
+        shutil.copy2(CORE / "hooks.json", root)
+        raw = json.dumps(self.event("echo ok")).encode()
+        source = (HOOKS / wrapper.name).read_bytes()
+        self.assertTrue(source.endswith(b"# agy-bash-guard-entry-end\n"))
+        self.assertEqual(source.count(b"# agy-bash-guard-entry-end"), 1)
+
+        def check():
+            result = self.native(root, wrapper.name, raw)
+            self.assertEqual(json.loads(result), {
+                "decision": "deny", "reason": "Reinstall the agy harness-core plugin."})
+
+        cuts = {0, len(source) - 1}
+        cuts.update(i + 1 for i, byte in enumerate(source[:-1]) if byte == 10)
+        for end in sorted(cuts):
+            with self.subTest(end=end):
+                wrapper.write_bytes(source[:end])
+                check()
+        wrapper.unlink()
+        check()
+        wrapper.symlink_to(HOOKS / wrapper.name)
+        check()
+        wrapper.unlink()
+        wrapper.mkdir()
+        check()
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"
