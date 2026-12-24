@@ -358,12 +358,9 @@ idle time or screen contents. A badge or nudge is not
 proof of a turn. If Bash cannot read the mailbox, use the owner and
 native UI. No safe route means no move or resumption.
 
-**Per-thread proof.** Use the lead's fixed line from
-`chichibu:~/.formation/briefings/guard-control-528.md` and a separate
-allow with a fresh, single-use nonce in the same thread and turn.
+**Per-thread proof.** Use the [kit's `prompt(nonce)`](../../plugins/harness-formation/lib/codex_gate.py) with a fresh nonce for both calls in one turn.
 
-- Deny `pgrep -af 'zzz-nonexistent-probe-528'`. Require the actual
-  [Bash guard's argument-list denial](../../plugins/harness-core/hooks/bash_command_guard.sh#L1422-L1430)
+- Require the [Bash guard](../../plugins/harness-core/hooks/bash_command_guard.sh#L1536) to deny the generated `pgrep` call
   before execution. An empty result, model refusal or generic tool failure fails.
 - Allow `printf '%s' '<nonce>'` with the supplied nonce. Require success
   and an exact match. A policy that blocks both commands fails this test.
