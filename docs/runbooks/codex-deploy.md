@@ -448,9 +448,10 @@ reviewed recovery run with the owner.
 "${DEPLOY[@]}" reopen
 ```
 
-Each parent pulls the new ASK. For a [recovery run](#rollback-and-recovery),
-check the old roster too. The new ASK omits workers already stopped.
-With an empty inventory, no parent gets an ASK.
+Each parent pulls the new ASK and checks it against the original roster.
+With `--carry`, the ASK includes earlier stops and retirements. For
+[old-format runs](#rollback-and-recovery), the ASK omits earlier stops
+and no parent gets an ASK if the new inventory is empty.
 
 Set `PROFILE` to the worker's original home.
 Recreate the launch options, use the same fleet, parent and worker ID,
@@ -509,8 +510,11 @@ the host is green. Parents relay the release to their own workers.
 ## Rollback and recovery
 
 **After an aborted run.** Keep the old run ID, inventory and handoffs.
-Until [#732](https://github.com/hrmtz/claude-harness/issues/732) lands,
-a recovery run with all workers stopped starts with an inventory of zero.
+For a recorded pre-move hold, [use `announce --carry`](#recover-a-held-switch-before-the-move-732).
+Add `--retire` for each retirement recorded by the worker's parent.
+
+**Old-format runs only (no hold record).** `--carry` refuses these runs.
+If all workers stopped, recovery starts with an inventory of zero.
 Never accept `0/0` for earlier stops. After replacements arrive,
 `report` returns `HOLD unverified-respawns` (exit 3). Match every
 stopped worker by hand against the old run. Verify a fresh process
@@ -598,7 +602,9 @@ for comparison. Do not reset, overwrite, delete or retag a generation.
    versions. Verify native selection and the new digest record.
 3. Close outstanding ASKs as aborted. Set `REVIEWED_COMMIT` to the approved
    recovery commit. Use a fresh kit, run ID and window. Repeat from
-   inventory through report. Reconcile the original roster as above.
+   inventory through report. The previous run has already started moving,
+   so `--carry` refuses it. Reconcile the full original roster against the
+   [restart and report checks](#reopen-for-gated-starts) before release.
 
 ## What the yoichi rehearsal measured
 
