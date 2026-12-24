@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import CLIS, DECISIONS, HEX, ID, Invalid, counters, encode, parse, require, sha
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from replay_report import report
-from replay_worker import PROBES, validate_record
+from replay_worker import EMPTY, PROBES, validate_record
 from sandbox import SOURCE_FILES, image_tag
 from session_logs import (ALL_CUT, CLASS_FIELDS, CLAUDE_CLASSES, CUT_EDGE, DEFINITION, NO_ID, OTHER, OVERSIZE,
                           SOURCES, SYMLINK_SKIPPED, UNMATCHED, UNOBSERVED, UNOBSERVED_CANDIDATE, UNRECOGNIZED,
@@ -169,7 +169,12 @@ def reconcile(m, raw):
         if match == "unexplained":
             bad.append(identity)
         elif match != "equal":
-            require((before["stderr_sha256"], after["stderr_sha256"], match) in allowed
+            # A NUL refusal (replay_worker.nul_refusal) is checked byte for byte by the worker; the
+            # record holds only hashes, so here: both exit 2, same refusal, different nonempty stderr.
+            nul_refusal = (match == "bash-nul-warning" and before["exit"] == 2 and
+                           before["decision"] in ("refuse", "deny") and
+                           EMPTY != after["stderr_sha256"] != before["stderr_sha256"])
+            require(((before["stderr_sha256"], after["stderr_sha256"], match) in allowed or nul_refusal)
                     and all(before[k] == after[k] for k in ("exit", "stdout_sha256", "decision"))
                     and (match != "cd-error-text" or (cli == "agy" and "refuse.cwd" in row["rule_ids"])),
                     "unrecognized-pin")

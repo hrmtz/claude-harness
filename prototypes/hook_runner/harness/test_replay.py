@@ -1385,6 +1385,40 @@ class Comparator(unittest.TestCase):
         with self.assertRaises(Invalid):
             parse(b'{"a":1,"a":2}')
 
+    def test_nul_warning_before_an_equal_refusal_is_the_only_new_shape(self):
+        """bash-nul-warning on refusals: NUL input, exit 2 both, same stdout and decision, and old
+        stderr == bash's pinned NUL warning line + new stderr, byte for byte. Allow is unchanged."""
+        warning = (b"/repo/plugins/harness-core/hooks/bash_command_guard.sh: line 145: "
+                   b"warning: command substitution: ignored null byte in input\n")
+        pinned = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
+        pins = {(v["old"][2], v["new"][2]): v["reason"] for v in pinned.values()
+                if v["reason"] in ("cd-error-text", "bash-nul-warning")}
+        self.assertEqual(pins[(sha(warning), sha(b""))], "bash-nul-warning")  # the allow pin's whole old stderr
+        call = ("codex", *CALL[1:])
+        spec = expectation(0, call, *request(call))
+        refusal = b"bash command guard command parsing failed; refusing tool execution\n"
+
+        def match(old, new, nul=True):
+            proof = compare(*spec, old, new, [], FILES, pins, nul)
+            validate(spec, proof, [])
+            return proof[0]["match"]
+
+        self.assertEqual(match((2, b"", warning + refusal), (2, b"", refusal)), "bash-nul-warning")
+        other = warning.replace(b"line 145", b"line 146")
+        for old, new, nul in [
+                ((2, b"", other + refusal), (2, b"", refusal), True),          # a different warning
+                ((2, b"", refusal + warning), (2, b"", refusal), True),        # warning after the refusal
+                ((2, b"", warning + warning + refusal), (2, b"", refusal), True),  # two warnings
+                ((2, b"", warning + refusal), (2, b"", refusal.replace(b"parsing", b"reading")), True),
+                ((2, b"", warning + refusal), (0, b"", refusal), True),         # exit 0 on one side
+                ((0, b"", warning + refusal), (2, b"", refusal), True),
+                ((2, b"", warning + refusal), (2, b"", refusal), False)]:      # no NUL in the input
+            with self.subTest(old=old, new=new, nul=nul):
+                self.assertEqual(match(old, new, nul), "unexplained")
+        # The allow case is unchanged: only with NUL in the input.
+        self.assertEqual(match((0, b"", warning), OK), "bash-nul-warning")
+        self.assertEqual(match((0, b"", warning), OK, False), "unexplained")
+
     def test_codex_recovery_requires_old_block_and_matching_notice(self):
         call = ("codex", *CALL[1:])
         spec = expectation(0, call, *request(call))

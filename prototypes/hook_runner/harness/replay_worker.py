@@ -130,6 +130,16 @@ def summary(cli, answer):
             "decision": decision(cli, answer)}
 
 
+def nul_refusal(old, new, before, after, pins):
+    """bash-nul-warning on a refusal: both sides exit 2 with the same stdout and decision, and the
+    old stderr is exactly one pinned line, bash's NUL warning (the allow pin's whole old stderr),
+    followed byte for byte by the new stderr. Anything else stays unexplained."""
+    line, sep, rest = old[2].partition(b"\n")
+    return (old[0] == new[0] == 2 and old[1] == new[1] and bool(new[2]) and
+            before["decision"] == after["decision"] in ("refuse", "deny") and
+            bool(sep) and rest == new[2] and pins.get((sha(line + sep), EMPTY)) == "bash-nul-warning")
+
+
 def compare(identity, binding, old, new, ids, files, pins, nul):
     cli, uid, digest = identity
     before, after = summary(cli, old), summary(cli, new)
@@ -141,6 +151,8 @@ def compare(identity, binding, old, new, ids, files, pins, nul):
         if (reason == "bash-nul-warning" and nul) or (
                 reason == "cd-error-text" and cli == "agy" and "refuse.cwd" in ids):
             match = reason
+    elif nul_refusal(old, new, before, after, pins) and nul:
+        match = "bash-nul-warning"
     record = {"cli": cli, "tool_use_id": uid, "input_sha256": digest,
               "old": before, "new": after, "rule_ids": ids, "match": match}
     reason = None
