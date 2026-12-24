@@ -30,6 +30,7 @@ WAIT = 30  # under the 40-second Stop/SessionEnd hook timeout (#593)
 START_WAIT = 3  # the session waits this long at most; the rest runs in the background
 EARLIER_FILES = 8  # newest first
 EARLIER_BYTES = 256 << 20  # not yet swept, across those files
+READ_LIMIT = EARLIER_BYTES  # the most one reader pass reads, whatever a cursor says
 SESSION_FILE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl")
 SKIPPED = ("Task output credential scan left {count} earlier transcript(s) of this project unchecked "
            "(over its limit). Each session start checks the newest ones first.")
@@ -43,6 +44,8 @@ TAIL_READ = 64 << 10  # the most read from the end to judge the last row
 LONG_ROW = "long"  # partial_tail: an unfinished last row longer than TAIL_READ
 STRAY = ("Task output credential scan removed {count} private copy file(s) left by an interrupted rewrite "
          "of an earlier transcript; that transcript is checked again.")
+OVERLONG = ("Task output credential scan cannot check a row of {name} longer than 256 MiB: it was not "
+            "read. Check that file before sharing it.")
 UNFINISHED = ("Task output credential scan cannot check the unfinished last row of earlier transcript(s) "
               "{names}: the session stopped while writing it. Check the end of those files before sharing them.")
 ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError)
@@ -62,17 +65,51 @@ def task_read(payload, session):
             and re.fullmatch(r"[A-Za-z0-9_-]+\.output", path.name) is not None)
 
 
+def read_row(stream, remaining):
+    """The next row, reading at most `remaining` bytes (b"" at the end or when none are
+    left), or None for a row that does not end within them: such a row is never held
+    in memory, only scanned for its end in 1 MiB pieces (#583, rev-706 r3)."""
+    if remaining <= 0:
+        return b""  # the rest waits for the next sweep
+    first = stream.readline(min(remaining, 1 << 20))
+    if first.endswith(b"\n") or len(first) < min(remaining, 1 << 20):
+        return first  # a whole row, or the last one cut by the end of the file
+    start = stream.tell() - len(first)
+    offset, limit = stream.tell(), start + remaining
+    while offset < limit:
+        chunk = os.pread(stream.fileno(), min(1 << 20, limit - offset), offset)
+        if not chunk:
+            break  # the end of the file: an unfinished last row
+        if (newline := chunk.find(b"\n")) >= 0:
+            offset += newline + 1
+            break
+        offset += len(chunk)
+    else:
+        stream.seek(start)
+        return None
+    stream.seek(start)
+    return stream.read(offset - start)
+
+
 def notifications(stream, offset):
-    """A queued message can land as a user turn or as an in-turn attachment."""
+    """A queued message can land as a user turn or as an in-turn attachment. Returns
+    the texts, the offset of the first row not read and whether that row is longer
+    than READ_LIMIT (it is never read)."""
     stream.seek(offset)
-    texts = {}
-    for line in stream:
+    texts, remaining = {}, READ_LIMIT
+    while True:
+        line = read_row(stream, remaining)
+        if line is None:
+            return "\n".join(texts), stream.tell(), True
+        if not line:
+            break
+        remaining -= len(line)
         if not line.endswith(b"\n") and not is_json(line):
             # Keep the partial row pending without postponing complete events.
-            return "\n".join(texts), stream.tell() - len(line)
+            return "\n".join(texts), stream.tell() - len(line), False
         for text in notification_texts(line):
             texts[text] = None
-    return "\n".join(texts), stream.tell()
+    return "\n".join(texts), stream.tell(), False
 
 
 def scrub(script, payload, *, sweep=False):
@@ -83,13 +120,13 @@ def scrub(script, payload, *, sweep=False):
 
 def unchecked_tail(stream, path):
     """The text of the rows after the tail marker, the marker as read, the offset of
-    the first row not read (a partial row waits for a later sweep) and whether the
-    marker was damaged. No marker: no trigger was ever redacted here."""
+    the first row not read (a partial row waits for a later sweep), whether the
+    marker was damaged and whether that row is longer than READ_LIMIT. No marker: no trigger was ever redacted here."""
     try:
         with os.fdopen(os.open(tail_marker(path), os.O_RDONLY | os.O_NOFOLLOW), "r") as file:
             mark = file.read()
     except FileNotFoundError:
-        return "", None, 0, False
+        return "", None, 0, False, False
     except (OSError, ValueError):
         mark = ""  # Unreadable: recheck every row.
     start = marked_offset(mark, os.fstat(stream.fileno()))
@@ -103,8 +140,9 @@ def unchecked_tail(stream, path):
             break
         start -= size
     stream.seek(start)
-    texts = []
-    for line in stream:
+    texts, remaining = [], READ_LIMIT
+    while line := read_row(stream, remaining):  # None: a row over READ_LIMIT stops it too
+        remaining -= len(line)
         if not line.endswith(b"\n") and not is_json(line):
             break  # The cursor revisits a partial row.
         start += len(line)
@@ -112,14 +150,17 @@ def unchecked_tail(stream, path):
             texts += [node for node in nodes(json.loads(line)) if isinstance(node, str)]
         except ValueError:
             texts.append(line.decode(errors="replace"))  # still check a malformed row
-    return "\n".join(texts), mark, start, broken
+    return "\n".join(texts), mark, start, broken, line is None
 
 
 def scrub_notifications(stream, offset, path, session):
-    tail, mark, checked, broken = unchecked_tail(stream, path)
-    text, end = notifications(stream, offset)
+    tail, mark, checked, broken, tail_overlong = unchecked_tail(stream, path)
+    text, end, overlong = notifications(stream, offset)
     text = "\n".join(filter(None, (text, tail)))
     messages = [RECHECKED] if broken else []
+    if overlong or tail_overlong:
+        if note_once(path, os.fstat(stream.fileno()), ".overlong"):
+            messages.append(OVERLONG.format(name=Path(path).name))
     retry = False
     for script in (VALUE, HASH):
         if not text:
@@ -221,8 +262,22 @@ def cursor_offset(path, info):
     except OSError:
         return 0
     if previous == f"{info.st_dev}:{info.st_ino}".encode() and saved.isdigit() and int(saved) <= info.st_size:
-        return int(saved)
+        return int(saved) if aligned(path, int(saved)) else 0  # the offset the reader will use
     return 0
+
+
+def aligned(path, offset):
+    """A cursor is usable only right after a newline; the reader starts at 0 otherwise."""
+    if not offset:
+        return True
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return os.pread(fd, 1, offset - 1) == b"\n"
+    finally:
+        os.close(fd)
 
 
 def process_start(pid):
@@ -303,8 +358,12 @@ def liveness(record, path=None):
     pid, _, started = record.partition(" ")
     if not pid.isdigit() or int(pid) <= 1:
         return "unknown"
-    if path is not None and not os.access(state_file(path, ".live"), os.W_OK):
-        return "unknown"  # a resumed session may have failed to update it
+    record_file = state_file(path, ".live") if path is not None else None
+    if record_file is not None and not (os.access(record_file, os.W_OK)
+                                        and os.access(record_file.parent, os.W_OK | os.X_OK)):
+        # A resumed session may have failed to replace or remove it: either the record
+        # or its folder cannot be written, whatever the reason (rev-706 r3 hole A).
+        return "unknown"
     try:
         os.kill(int(pid), 0)
     except ProcessLookupError:
@@ -609,9 +668,11 @@ def sweep(path, session, owner=None, skip=None):
             previous, _, saved = checkpoint.read(128).partition(b" ")
             if previous == identity and saved.isdigit() and int(saved) <= info.st_size:
                 offset = int(saved)
-        if offset and os.pread(stream.fileno(), 1, offset - 1) != b"\n":
-            offset = 0
         earlier = late_messages(path, sys.argv[2]) if checkpoint else []
+        if offset and os.pread(stream.fileno(), 1, offset - 1) != b"\n":
+            offset = 0  # the budget at selection counted from 0 too
+            if note_once(path, info, ".cursor"):
+                earlier.append(RECHECKED)
         end, messages = scrub_notifications(stream, offset, path, session)
         if checkpoint and end != offset:
             checkpoint.seek(0)

@@ -1474,3 +1474,70 @@ def test_session_start_a_late_record_outranks_a_long_unfinished_row(session, tmp
     digest = hashlib.sha256(os.fsencode(str(long))).hexdigest()
     (tmp_path / STATE / "notifications" / f"{digest}.late").write_text("? run\n")  # never reported back
     assert "stopped early" in start(session, current).get("systemMessage", "")
+
+
+def test_session_start_a_record_folder_it_cannot_write_is_undecided(session, tmp_path):
+    # rev-706 r3 hole A: with the record folder at 0555 a resume can neither replace
+    # nor remove the dead-pid record. The live holder's file must not be swept.
+    if os.geteuid() == 0:
+        pytest.skip("root writes read-only folders")
+    folder = project(tmp_path)
+    earlier = transcript(folder, notification(TEXT), 1)  # dead process recorded
+    current = transcript(folder, [], 2)
+    records = tmp_path / STATE / "notifications"
+    records.chmod(0o555)
+    try:
+        resumed = start(session, earlier)["systemMessage"]  # this test process resumes it
+        message = start(session, current)
+    finally:
+        records.chmod(0o700)
+    assert "could not record" in resumed
+    assert earlier.read_text().count(VALUE) == 3 and earlier.name in message.get("systemMessage", "")
+
+
+RSS_PROBE = r"""
+import json, os, resource, subprocess, sys
+hook, home, current = sys.argv[1:4]
+payload = dict(session_id="x", transcript_path=current, hook_event_name="SessionStart", source="startup")
+out = subprocess.run([sys.executable, hook], input=json.dumps(payload), text=True, capture_output=True,
+                     env={"HOME": home, "PATH": os.environ["PATH"], "HARNESS_CHASSIS": "claude"}).stdout
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+print(json.dumps({"message": json.loads(out).get("systemMessage", "") if out.strip() else "",
+                  "peak_kib": peak // 1024 if sys.platform == "darwin" else peak}))
+"""
+
+
+def test_session_start_a_cursor_off_a_row_start_budgets_from_zero(session, tmp_path):
+    # rev-706 r3 hole B: cursor 128 inside a 256 MiB + 70 B newline-free file. The
+    # reader would start at 0, so the budget does too: oversize, reported once, unread.
+    folder = project(tmp_path)
+    huge = folder / "00000001-0000-4000-8000-000000000001.jsonl"
+    with huge.open("wb") as out:
+        out.truncate((256 << 20) + 70)
+    register(huge, "dead")
+    info = huge.stat()
+    cursor = tmp_path / STATE / "notifications" / hashlib.sha256(os.fsencode(str(huge))).hexdigest()
+    cursor.write_text(f"{info.st_dev}:{info.st_ino} 128")
+    current = transcript(folder, [], 2)
+    probe = lambda: json.loads(subprocess.run(
+        [sys.executable, "-c", RSS_PROBE, tmp_path / "hooks" / SCRIPT, tmp_path, current],
+        capture_output=True, text=True, timeout=60, check=True).stdout)
+    first, second = probe(), probe()
+    assert huge.name in first["message"] and "more unchecked bytes than one session start" in first["message"]
+    assert huge.name not in second["message"]  # once per file state
+    assert max(first["peak_kib"], second["peak_kib"]) < 128 << 10, (first, second)  # never read whole
+    assert huge.stat().st_blocks == info.st_blocks
+
+
+def test_sweep_never_reads_a_row_past_the_read_limit(session, tmp_path):
+    # rev-706 r3 hole B (b): whatever the cursor says, one reader pass reads at most
+    # READ_LIMIT; a longer row is reported once per file state, never silently passed.
+    hook = tmp_path / "hooks" / SCRIPT
+    hook.write_text(hook.read_text().replace("READ_LIMIT = EARLIER_BYTES ", "READ_LIMIT = 4096 ", 1))
+    path, run = session
+    path.write_text(lines([echo("x" * 8192)]) + lines(notification(TEXT)))
+    named = "longer than 256 MiB"
+    first = run("Stop").get("systemMessage", "")
+    assert named in first and path.name in first
+    assert named not in run("Stop").get("systemMessage", "")  # once per file state
+    assert path.read_text().count(VALUE) == 3  # not read past the long row, and said so
