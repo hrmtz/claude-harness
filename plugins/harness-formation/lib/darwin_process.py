@@ -314,6 +314,9 @@ def supervise(mib, command):
 
 if __name__ == "__main__":
     try:
+        if sys.argv[1] == "start":
+            print(process_start(int(sys.argv[2])) or "")
+            sys.exit(0)
         if sys.argv[1] == "relay":
             sys.exit(0 if relay_alive(int(sys.argv[2]), sys.argv[3]) else 1)
         if sys.argv[1] == "supervise":
