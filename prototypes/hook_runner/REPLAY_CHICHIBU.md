@@ -65,8 +65,8 @@ also set `PROOF_REPORT` to the original report directory and
 kit's reader and checks the recorded log hashes, including exact prefixes
 of growing files. New reports record the original byte length to handle
 appends to a final row without a newline. Older reports need the original
-end to be a line boundary or EOF. The proof leaves reports untouched and needs neither
-Docker nor the fixture. Unset both proof variables for a fresh replay.
+end to be a line boundary or EOF. The proof leaves reports untouched and, without
+`RERUN_IDS`, needs neither Docker nor the fixture. Unset both proof variables for a fresh replay.
 
 To rejudge exactly two unexplained records under a changed comparison (#753),
 also set `RERUN_IDS` to their two tool_use_ids, separated by a space. The
