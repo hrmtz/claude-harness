@@ -178,7 +178,9 @@ the new preamble, and is now byte-identical to `AGENTS.md`.
 
 - `hippocampus-mcp/AGENTS.md` lags the template; reinstall it there to make the
   default drift check exit 0.
-- `test_remote_spawn.sh` needs `getent` and so cannot pass on macOS.
+- `test_remote_spawn.sh` needs Linux procfs for its token-exposure checks;
+  since #571 it reports SKIP (exit 0) on any non-Linux kernel instead of
+  failing on `getent`.
 - The topology rule routes bulk transfers through R2, while a memory slug
   beside it is named `feedback_r2_not_for_transport`. The owner should check
   which is current (every draft's probe raised it).
