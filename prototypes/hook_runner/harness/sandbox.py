@@ -336,16 +336,20 @@ def install_wheel(data, site):
                 ".." not in parts and not link, "wheel-member")
         dest = site.joinpath(*[p for p in parts if p])
         require(os.path.normpath(dest).startswith(str(site) + os.sep), "wheel-member")
-        plan.append((m, dest))
-    records = [d for m, d in plan if m.filename.endswith(".dist-info/RECORD") and m.filename.count("/") == 1]
+        try:  # read (and CRC-check) every member before anything is written
+            body = None if m.is_dir() else archive.read(m)
+        except (zipfile.BadZipFile, ValueError, OSError):
+            raise Invalid("wheel-member") from None
+        plan.append((m, dest, body))
+    records = [d for m, d, _ in plan if m.filename.endswith(".dist-info/RECORD") and m.filename.count("/") == 1]
     require(len(records) == 1, "wheel-record")
-    for m, dest in plan:
-        if m.is_dir():
+    for m, dest, body in plan:
+        if body is None:
             dest.mkdir(parents=True, exist_ok=True)
         else:
             dest.parent.mkdir(parents=True, exist_ok=True)
             with open(dest, "xb") as stream:
-                stream.write(archive.read(m))
+                stream.write(body)
     record = records[0].read_bytes()
     for line in record.decode().splitlines():
         rel, digest, _ = line.rsplit(",", 2)

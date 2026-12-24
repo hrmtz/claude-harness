@@ -5,6 +5,7 @@ from collections import Counter
 import contextlib
 import errno
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -1827,7 +1828,7 @@ class NativeLane(unittest.TestCase):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "TMPDIR": str(root / "work"),
                "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "STAGE7_ROOT": str(root), "STAGE7_PATH": "/usr/bin:/bin",
                "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": "/bin/bash", "STAGE7_PROBE": str(probe),
-               "STAGE7_LIVE_HOME": str(self.home)}
+               "STAGE7_LIVE_HOME": str(self.home), "STAGE7_PART": "inside"}
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(root / "work")
@@ -1843,12 +1844,261 @@ class NativeLane(unittest.TestCase):
                 mock.patch("replay_worker.denied", return_value=True), mock.patch("replay_worker.no_tty", return_value=True):
             self.assertFalse(replay_worker.native_isolated())  # the probe must be a sibling
 
+    @staticmethod
+    def wheel(members, record=True, link=None, wrong_hash=False):
+        """A synthetic wheel: name -> bytes, with a RECORD of their sha256 unless record is False."""
+        import base64
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            rows = []
+            for name, data in members.items():
+                z.writestr(name, data)
+                digest = base64.urlsafe_b64encode(bytes.fromhex(sha(data + b"!" * wrong_hash))).rstrip(b"=").decode()
+                rows.append(f"{name},sha256={digest},{len(data)}")
+            if link:
+                info = zipfile.ZipInfo(link)
+                info.external_attr = (0o120777 << 16)
+                z.writestr(info, "/etc/passwd")
+            if record:
+                z.writestr("yaml_x.dist-info/RECORD", "\n".join(rows + ["yaml_x.dist-info/RECORD,,"]) + "\n")
+        return buf.getvalue()
+
+    def test_wheel_extraction_refuses_unsafe_members_before_writing(self):
+        good = {"yaml/__init__.py": b"__version__ = '9.9'\n"}
+        site = self.private / "site"
+        site.mkdir()
+        self.assertEqual(len(sandbox.install_wheel(self.wheel(good), site)), 64)
+        self.assertEqual((site / "yaml/__init__.py").read_bytes(), good["yaml/__init__.py"])
+        for bad in ({"/abs/x.py": b"x"}, {"yaml/../../escape.py": b"x"}, {"..": b"x"}, {"a\\b.py": b"x"}):
+            target = self.private / "bad"
+            target.mkdir()
+            with self.assertRaises(Invalid, msg=bad):
+                sandbox.install_wheel(self.wheel({**good, **bad}), target)
+            self.assertEqual(list(target.iterdir()), [], bad)  # nothing written
+            shutil.rmtree(target)
+        target = self.private / "linked"
+        target.mkdir()
+        with self.assertRaises(Invalid):
+            sandbox.install_wheel(self.wheel(good, link="yaml/evil"), target)
+        self.assertEqual(list(target.iterdir()), [])
+        with self.assertRaises(Invalid):  # no RECORD
+            sandbox.install_wheel(self.wheel(good, record=False), self.private / "linked")
+        tampered = self.wheel(good).replace(b"__version__ = '9.9'", b"__version__ = '6.6'")
+        with self.assertRaises(Invalid):  # a changed member fails its CRC before any write
+            sandbox.install_wheel(tampered, self.private / "linked")
+        self.assertEqual(list((self.private / "linked").iterdir()), [])
+        with self.assertRaisesRegex(Invalid, "^wheel-record$"):  # sound archive, RECORD disagrees
+            sandbox.install_wheel(self.wheel(good, wrong_hash=True), self.private / "linked")
+
+    def test_wheel_file_must_be_the_pinned_one_for_the_hook_python(self):
+        name = "pyyaml-6.0.5-cp315-cp315-macosx_11_0_arm64.whl"
+        path = self.private / name
+        path.write_bytes(b"not the pinned bytes")
+        path.chmod(0o600)
+        with self.assertRaises(Invalid):
+            sandbox.read_wheel(path, "cp315")  # sha mismatch
+        with mock.patch.dict(sandbox.PYYAML_WHEELS, {name: sha(b"not the pinned bytes")}):
+            self.assertEqual(sandbox.read_wheel(path, "cp315"), (name, b"not the pinned bytes"))
+            with self.assertRaises(Invalid):
+                sandbox.read_wheel(path, "cp39")  # built for another python
+            path.chmod(0o644)
+            with self.assertRaises(Invalid):
+                sandbox.read_wheel(path, "cp315")  # not 0600
+            path.chmod(0o600)
+            link = self.private / "pyyaml-link.whl"
+            link.symlink_to(path)
+            with self.assertRaises(Invalid):
+                sandbox.read_wheel(link, "cp315")
+        other = self.private / "pyyaml-9-cp315-cp315-macosx_11_0_arm64.whl"
+        other.write_bytes(b"x")
+        other.chmod(0o600)
+        with self.assertRaises(Invalid):
+            sandbox.read_wheel(other, "cp315")  # not a pinned name
+        self.assertEqual(set(sandbox.PYYAML_WHEELS.values()),
+                         {"898692e16e960e3fc48a300f4b005b89041eb6381cfbf09a9fdfc8cdbb03daac",
+                          "c3355370a2c156cffb25e876646f149d5d68f5e0a3ce86a5084dd0b64a994917"})
+
+    def test_venv_is_built_without_pip_and_imports_the_wheel(self):
+        root = self.private / "root"
+        root.mkdir()
+        box = self.native_box(root)
+        del box.make_venv  # the real one
+        box.python, box.hook_path = sys.executable, os.environ.get("PATH", "/usr/bin:/bin")
+        box.wheel_data = self.wheel({"yaml/__init__.py": b"__version__ = '9.9'\n"})
+        sandbox.NativeSandbox.make_venv(box)
+        py = box.venv / "bin/python3"
+        out = subprocess.run([str(py), "-I", "-c", "import yaml, sys; print(yaml.__version__, sys.prefix)"],
+                             capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(out.stdout.split(), ["9.9", str(box.venv)])
+        self.assertFalse(list(box.venv.glob("bin/pip*")))
+        self.assertEqual(len(box.record_sha256), 64)
+        self.assertFalse(os.path.lexists(root / "tmp"))
+
+    def outside_box(self):
+        root = self.private / "root"
+        box = self.native_box(root)
+        box.path = f"{root}/venv/bin:/usr/bin:/bin"
+        for part in ("work", "build"):
+            (root / part).mkdir(parents=True)
+        (root / "build/harness-check").write_bytes(b"binary")
+        return box, root
+
+    def test_outside_phase_runs_unsandboxed_first_and_must_pass(self):
+        box, root = self.outside_box()
+
+        def script(rc_lines):
+            def run(step, argv, codes=False, **kw):
+                self.assertEqual((step, codes), ("7a-outside", True))
+                self.assertEqual(argv, [box.bash, str(root / "runner/harness/capture_tests.sh")])  # no sandbox
+                env = kw["env"]
+                self.assertEqual(env["STAGE7_PART"], "outside")
+                self.assertEqual(env["PATH"].split(":")[0], str(root / "venv/bin"))  # venv first
+                self.assertEqual((env["HOME"], env["TMPDIR"]), (str(root / "work/home"), str(root / "work/tmp")))
+                self.assertEqual(kw["cwd"], root / "work")
+                for side in ("base", "shim"):
+                    (root / "work/logs" / side).mkdir(parents=True, exist_ok=True)
+                    (root / "work/logs" / side / "rc.tsv").write_text("".join(l + "\n" for l in rc_lines))
+                return b""
+            return run
+
+        with mock.patch("sandbox.checked", side_effect=script([sandbox.OUTSIDE_TEST + "\t0"])):
+            box.outside_phase()
+        self.assertEqual((root / "work/bin/harness-check").read_bytes(), b"binary")
+        for bad in ([sandbox.OUTSIDE_TEST + "\t1"], [sandbox.OUTSIDE_TEST + "\t0"] * 2,
+                    ["test_agy_hooks.py\t0"], []):
+            shutil.rmtree(root / "work")
+            (root / "work").mkdir()
+            with mock.patch("sandbox.checked", side_effect=script(bad)), self.assertRaises(Invalid, msg=bad):
+                box.outside_phase()
+        # A stale log or capture from before the phase refuses before anything runs.
+        for stale in ("logs/base", "capture"):
+            shutil.rmtree(root / "work")
+            (root / "work" / stale).mkdir(parents=True)
+            with mock.patch("sandbox.checked") as run, self.assertRaisesRegex(Invalid, "^outside-stale$"):
+                box.outside_phase()
+            run.assert_not_called()
+
+    def test_corpus_needs_all_13_guard_tests_by_name(self):
+        box, root = self.outside_box()
+        box.check_build, box.check_corpus, box.baseline = (lambda: None), (lambda result: result), {}
+        fixture = self.home / "test_scrub_fixtures.py"
+        fixture.write_text("x")
+
+        @contextlib.contextmanager
+        def tree(_):
+            yield
+        box.tree = tree
+        order = []
+        box.outside_phase = lambda: order.append("outside")
+        twelve = [t + "\t0" for t in sandbox.GUARD_TESTS if t != sandbox.OUTSIDE_TEST]
+        for lines, ok in (([t + "\t0" for t in sandbox.GUARD_TESTS], True), (twelve, False),
+                          (twelve + [sandbox.OUTSIDE_TEST + "\t0"] * 2, False)):
+            box.rc_lines = lambda side, lines=lines: lines
+            with mock.patch("sandbox.verify_fixture"), \
+                    mock.patch("sandbox.checked", side_effect=lambda *a, **k: order.append("inside") or b"{}"):
+                if ok:
+                    box.corpus(fixture)
+                else:
+                    with self.assertRaisesRegex(Invalid, "^outside-gate$"):
+                        box.corpus(fixture)
+            self.assertEqual(order[:2], ["outside", "inside"])
+            order.clear()
+
+    def stub_root(self):
+        """A root whose 13 guard tests are stubs that log their name and side; the outside one
+        starts one detached capture writer on the shim side (it hangs while work/hang exists)."""
+        root = self.private / "root"
+        tests = root / "repo/plugins/harness-core/tests"
+        tests.mkdir(parents=True)
+        (root / "repo/plugins/harness-core/hooks").mkdir()
+        (root / "repo/plugins/harness-core/hooks/bash_command_guard.sh").write_text("#!/bin/bash\n")
+        shutil.copytree(Path(__file__).parent, root / "runner/harness", ignore=shutil.ignore_patterns("__pycache__"))
+        for part in ("work/home", "out"):
+            (root / part).mkdir(parents=True)
+        writer = ("import os, pathlib, sys, time\nd = pathlib.Path(sys.argv[1])\n"
+                  "while (d.parent.parent / 'hang').exists(): time.sleep(0.2)\n"
+                  "time.sleep(1)\nfor s in ('old', 'new'): (d / (s + '.sha256')).write_text('x')\n")
+        py = ("import os, subprocess, sys, time\nr = os.environ['STAGE7_ROOT']\nname = os.path.basename(__file__)\n"
+              "side = 'shim' if os.path.exists('plugins/harness-core/hooks/bash_command_guard.real.sh') else 'base'\n"
+              "open(r + '/work/ran.txt', 'a').write(f'{name} {side} {os.path.basename(os.getcwd())} '"
+              " + os.environ.get('STAGE7_PART', '-') + '\\n')\n"
+              "if name == %r and side == 'shim':\n"
+              "    d = r + '/work/capture/' + str(time.time_ns())\n    os.mkdir(d)\n"
+              "    open(r + '/work/capture/started.tsv', 'a').write(os.path.basename(d) + '\\t' + name + '\\n')\n"
+              "    subprocess.Popen([sys.executable, '-c', %r, d], start_new_session=True,\n"
+              "                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+              "if __name__ == '__main__':\n    pass\n") % (sandbox.OUTSIDE_TEST, writer)
+        for t in sandbox.GUARD_TESTS:
+            body = py if t.endswith(".py") else (
+                '#!/bin/bash\nside=base; [ -e plugins/harness-core/hooks/bash_command_guard.real.sh ] && side=shim\n'
+                'echo "$(basename "$0") $side $(basename "$PWD") ${STAGE7_PART:--}" >>"$STAGE7_ROOT/work/ran.txt"\n')
+            (tests / t).write_text(body)
+        return root
+
+    def run_capture(self, root, part, timeout=120):
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(root / "work/home"),
+               "TMPDIR": str(root / "work"), "LANG": "C", "STAGE7_ROOT": str(root),
+               "STAGE7_PYTHON": sys.executable, **({"STAGE7_PART": part} if part is not None else {})}
+        return subprocess.run(["bash", str(root / "runner/harness/capture_tests.sh")], capture_output=True,
+                              text=True, timeout=timeout, cwd=root / "work", env=env, stdin=subprocess.DEVNULL)
+
+    def ran(self, root):
+        path = root / "work/ran.txt"
+        lines = path.read_text().splitlines() if path.exists() else []
+        path.unlink(missing_ok=True)
+        return lines
+
+    def test_capture_parts_split_the_13_tests(self):
+        root = self.stub_root()
+        out = self.run_capture(root, "outside")
+        self.assertEqual(out.returncode, 0, out.stderr[-500:])
+        t = sandbox.OUTSIDE_TEST
+        # Only the outside test, both sides, in its own copies; the guard tests never see STAGE7_PART.
+        self.assertEqual(self.ran(root), [f"{t} base base-outside -", f"{t} shim repo-outside -"])
+        self.assertFalse((root / "out/capture_tests_started.txt").exists())
+        d = (root / "work/capture/started.tsv").read_text().split("\t")[0]
+        self.assertTrue((root / "work/capture" / d / "new.sha256").exists())  # waited for its writer
+        self.assertFalse((root / "out/capture").exists())  # no copy, no collect
+        out = self.run_capture(root, "inside")
+        self.assertEqual(out.returncode, 0, out.stderr[-500:])
+        ran = self.ran(root)
+        self.assertEqual(len(ran), 24)
+        self.assertFalse(any(line.startswith(t + " ") for line in ran))
+        self.assertEqual((root / "out/capture_tests_started.txt").read_text().split(), list(sandbox.GUARD_TESTS))
+        for side in ("base", "shim"):
+            names = [l.split("\t")[0] for l in (root / "work/logs" / side / "rc.tsv").read_text().splitlines()]
+            self.assertEqual(sorted(names), sorted(sandbox.GUARD_TESTS))
+        self.assertEqual(set(json.loads((root / "out/capture_tests.json").read_text())), set(sandbox.GUARD_TESTS))
+
+    def test_capture_outside_refuses_a_live_writer(self):
+        root = self.stub_root()
+        (root / "work/hang").write_text("")
+        out = self.run_capture(root, "outside")
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(out.stderr.splitlines()[-1], "stage7-step capture_tests")
+        (root / "work/hang").unlink()
+
+    def test_capture_part_is_required_natively_and_refused_in_containers(self):
+        root = self.stub_root()
+        for part in (None, "", "both", "OUTSIDE"):
+            out = self.run_capture(root, part, timeout=30)
+            self.assertEqual((out.returncode, out.stderr), (2, "stage7-step capture_tests\n"), part)
+        self.assertEqual(self.ran(root), [])
+        env = {"PATH": "/usr/bin:/bin", "HOME": str(root / "work/home"), "STAGE7_PART": "inside"}
+        out = subprocess.run(["bash", str(Path(__file__).with_name("capture_tests.sh"))], capture_output=True,
+                             text=True, timeout=30, cwd=root / "work", env=env, stdin=subprocess.DEVNULL)
+        self.assertEqual((out.returncode, out.stderr), (2, "stage7-step capture_tests\n"))
+
     def native_box(self, root):
         box = sandbox.NativeSandbox.__new__(sandbox.NativeSandbox)
         box.root, box.path, box.bash = root, str(self.bin), str(self.bin / "bash")
         box.probe = root.parent / (root.name + ".outside")
         box.live_home = self.home
         box.userland = {"tools": {"bash": {"realpath": str(self.bin / "bash")}, "jq": None}}
+        box.venv = root / "venv"
+        # A stand-in for the venv build; test_venv_* build a real one.
+        box.make_venv = lambda: (box.venv / "bin").mkdir(parents=True)
         return box
 
     def test_native_7a_runs_at_normal_priority(self):
@@ -1863,6 +2113,8 @@ class NativeLane(unittest.TestCase):
         def tree(_):
             yield
         box.tree = tree
+        box.outside_phase = lambda: None
+        box.rc_lines = lambda side: [t + "\t0" for t in sandbox.GUARD_TESTS]
         with mock.patch("sandbox.verify_fixture"), mock.patch("sandbox.checked", return_value=b"{}") as run:
             box.corpus(fixture)
         argv = run.call_args.args[1]
@@ -1950,7 +2202,7 @@ class NativeLane(unittest.TestCase):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "TMPDIR": str(root / "work"),
                "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "STAGE7_ROOT": str(root), "STAGE7_PATH": "/usr/bin:/bin",
                "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": "/bin/bash", "STAGE7_PROBE": str(probe),
-               "STAGE7_LIVE_HOME": str(self.home)}
+               "STAGE7_LIVE_HOME": str(self.home), "STAGE7_PART": "inside"}
         cwd = os.getcwd()
         self.addCleanup(os.chdir, cwd)
         os.chdir(root / "work")
