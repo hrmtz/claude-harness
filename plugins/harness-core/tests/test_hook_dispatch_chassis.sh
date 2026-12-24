@@ -70,11 +70,12 @@ new_pane() {
 # of this harness reported drift that had not happened yet.
 run_chain() { # pane env... --
     local pane="$1"; shift
-    local done_file="$WORK/done.$RANDOM"
-    tmux send-keys -t "$pane" "printf '{}' | $* >$WORK/out.$$ 2>&1; touch $done_file" Enter
+    local done_file
+    done_file=$(mktemp "$WORK/done.XXXXXXXX") || return 1
+    tmux send-keys -t "$pane" "printf '{}' | $* >$WORK/out.$$ 2>&1; echo \$? >$done_file" Enter
     local n=0
     while [ "$n" -lt 40 ]; do
-        [ -f "$done_file" ] && return 0
+        if [ -s "$done_file" ]; then return "$(<"$done_file")"; fi
         sleep 0.5; n=$((n+1))
     done
     return 1
@@ -94,6 +95,24 @@ case "${S%%|*}" in
     claude-*) ok "and the pane is named claude-<codename>" ;;
     *)        bad "and the pane is named claude-<codename>" "window_name=${S%%|*}" ;;
 esac
+
+P=$(new_pane formation-anchor)
+tmux set-option -p -t "$P" @formation_identity_locked fixture-wren
+run_chain "$P" "FORMATION_SELF=fixture-wren" "$DISPATCH" harness-core hooks/tmux_self_name.sh \
+    || bad "Formation startup failed"
+cat >"$WORK/expected" <<EOF
+{
+  "hookSpecificOutput": {
+    "hookEventName": "SessionStart",
+    "additionalContext": "## Formation identity anchor (tmux pane $P)\n\nあなたの Formation identity は **fixture-wren** デス (= routing id / self-reference の source of truth、 claude chassis)。 window/pane title は **claude-fixture-wren**。 user への第一声と以降の self-reference には **fixture-wren** を使う。 compact/resume 後も変更禁止。"
+  }
+}
+EOF
+if cmp -s "$WORK/expected" "$WORK/out.$$"; then
+    ok "Formation startup emits the exact Claude identity anchor"
+else
+    bad "Formation startup output changed"
+fi
 
 # ── the dispatcher must not fabricate a plugin host ──────────────────────────
 P=$(new_pane no-fabricate)

@@ -85,7 +85,7 @@ source "$LIB_DIR/reviews.sh"
 source "$LIB_DIR/codex_gate.sh"
 
 registry_init() {
-  mkdir -p "$FORMATION_DIR"
+  [[ -d "$FORMATION_DIR" ]] || mkdir -p "$FORMATION_DIR"
   touch "$REGISTRY"
 }
 
@@ -3486,19 +3486,12 @@ cmd_inbox() {
     # the whole operation so every failure collapses to one machine-safe line.
     local count_output
     count_output="$(
-      local count_self count_pane_id count_pane_alias="" count_unread
+      local count_self count_pane_id count_pane_alias=""
       count_self="$(self_id)" || exit 1
       count_pane_id="$(mailbox_resolve_caller_pane || true)"
       [[ -n "$count_pane_id" ]] &&
         count_pane_alias="pane-${count_pane_id#%}"
-      count_unread="$(mailbox_read "$count_self" "$count_pane_alias")" || exit 1
-      if [[ -z "$count_unread" ]]; then
-        printf '0 0 -\n'
-      else
-        printf '%s\n' "$count_unread" | jq -sr '
-          "\(length) \(map(.seq) | max // 0) \((min_by(.seq).ts // "-") | tostring)"
-        ' || exit 1
-      fi
+      mailbox_read "$count_self" "$count_pane_alias" --count
     )" || {
       printf '0 0 -\n'
       return 0

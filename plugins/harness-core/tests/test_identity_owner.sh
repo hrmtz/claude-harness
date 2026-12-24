@@ -417,6 +417,10 @@ R=$(FORMATION_SELF=fixture-wren resolve %fm2 kimi session-start)
 check "a worker on someone else's pane refuses" "REFUSE" "$(field "$R" 1)"
 check "and names the mismatch" "formation-mismatch" "$(field "$R" 2)"
 
+pane_reset %delim "@harness_owner_key=stale|key" "@formation_identity_locked=fixture-rook"
+R=$(FORMATION_SELF=fixture-wren resolve %delim claude session-start)
+check "an embedded separator cannot shift the routing lock" "formation-mismatch" "$(field "$R" 2)"
+
 # The 2026-07-24 regression: a kimi child stamped `kimi-` onto a codex parent.
 pane_reset %parent "@harness_chassis=codex" "@harness_owner_key=$(proc_key_of $$)" \
     "@formation_identity_locked=issue107-codex" "@formation_id=issue107-codex" \
