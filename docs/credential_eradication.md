@@ -1,8 +1,8 @@
 # Credential eradication
 
 Deleting a leaked credential is not sufficient when the Sanada hook snapshots
-the deletion target. Eradication means that a shape-based scan completes and
-reports zero remaining plaintext copies.
+the deletion target. The verifier below reports when a shape-based scan finds
+no match in the text files it read.
 
 ## Procedure
 
@@ -16,7 +16,10 @@ reports zero remaining plaintext copies.
    persistent-backup, legacy-agent, temporary-session, and project roots using
    the transcript scrubber's shared shape catalog. It prints candidate paths
    only, never file contents; credential-shaped substrings in a path are
-   redacted before display.
+   redacted before display. **`CLEAN` covers only the scanned roots.** The
+   defaults leave out `~/.formation`, `~/.codex`, `~/.kimi-code`, `~/.grok` and
+   `~/.gemini`; pass those as arguments in a second run. Binary files such as
+   SQLite databases are skipped, and a root that does not exist is not reported.
 5. Repeat redaction and verification until the verifier exits 0 with `CLEAN`.
    Exit 1 means matches remain. Exit 2 means the scan was incomplete and cannot
    establish eradication.

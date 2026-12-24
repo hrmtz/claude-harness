@@ -16,7 +16,7 @@
     },
     {
       "name": "harness-magi",
-      "description": "Three-perspective preflight review skill (MELCHIOR/BALTHASAR/CASPAR personas, parallel Task spawn) for high-stakes changes — front-loads post-hoc optimization insights before walltime / cost / destructive state is committed. Triggers on walltime >= 2h, >= 100M row DML, non-reversible cutover, new pipeline layer, >= $10 spend, or long-poll scripts.",
+      "description": "Review skills for high-stakes changes: multi-perspective design review with a second model family, adversarial diff review and red-vs-blue battle. The one-shot magi preflight stops with ABORT on Claude Code; harness-magi-codex runs it.",
       "source": "./plugins/harness-magi",
       "category": "workflow",
       "homepage": "https://github.com/hrmtz/claude-harness/tree/main/plugins/harness-magi"

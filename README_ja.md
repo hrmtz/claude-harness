@@ -1,85 +1,97 @@
 # claude-harness
 
-[Claude Code](https://claude.com/claude-code) の自前運用から蒸留した、operational harness (防御 hook + workflow guardrail + persona-based behavioral rail)。
+> [English README](./README.md)
 
-> **なぜ「ハーネス」？** LLM agent は patterned に失敗する — credential leak / recovery loop / premature script generation。`CLAUDE.md` に書く behavioral rule は何度書いても同じ事故を繰り返す。本 marketplace は **structural fix** (hook / guard / 反射的 context 注入) を ship する。「気をつける」に頼らず、agent の判断を待たずに発火する layer。
+コーディング agent 用の hook・検査・道具。中心は [Claude Code](https://claude.com/claude-code) で、Codex、Kimi、Grok、Antigravity (`agy`) にも移植している。
 
-## 同梱 plugin
+LLM agent の失敗には型がある。認証情報を漏らす、復旧を繰り返して抜けられない、高くつく作業を早く始めすぎる。`CLAUDE.md` の規則で防げるものもあるが、同じ事故は繰り返す。このリポジトリは規則を hook にする。hook は agent が覚えていなくても動く。防ぐのは間違いであり、サンドボックスではない。
 
-| Plugin | 内容 | trigger |
-|---|---|---|
-| **harness-core** | [登録済み hook](plugins/harness-core/hooks/hooks.json) がシェルコマンド・ファイル読み取りの制御、認証情報のマスク、明示的な配送指示の確認、ブランチ・ローテーションの検査、真田バックアップ、セッション情報の提供、セキュリティレビュー深度の確認を行う。 | 全 Bash 呼び出し・全 user prompt・全 session stop |
-| **harness-magi** | 多視点 preflight の Claude 側 contract mirror。Claude-native structural runner が ship するまでは fail-closed。MELCHIOR/BALTHASAR/CASPAR fan-out と cross-family review の実動系は `harness-magi-codex` companion を使う | walltime ≥ 2h / ≥ 100M row DML / 非可逆 cutover / 新 layer build / ≥ $10 確実消費 / >1h sleep-loop script |
-| **harness-rails** | 長時間 op の operational safety rail: pre-flight algorithm fitness CLI (working set vs RAM ceiling 計算)、in-flight heartbeat + cron watcher (stale + ETA overrun 検知)、Discord 通知 + opt-in gh issue emit。auto-kill / auto-revert は禁止 (人間介入必須)。23h sunk-cost incident で「memory に書いた philosophy が rail 化されてないと fire しない」教訓から構造化 | walltime > 1h の長時間 op、watcher は cron `*/1 * * * *` |
-| **harness-formation** | tmux pane で Claude Code、Codex、Kimi、Grok の worker を起動・管理。append-only jsonl mailbox にセッション固有 ID を付与して同一コードネーム別セッションの identity drift を防止。auto-relay daemon + credential-safe body guard 内蔵 | 数時間単位の walltime が必要で live observability や mid-flight redirection が要るタスク |
-| **harness-kimi** | Kimi Code CLI 向けの harness-core 移植。Kimi >= 0.28 の **native hook API** に配線 (`install-kimi-hooks.sh` が `~/.kimi-code/config.toml` の `[[hooks]]` に `cross_cli_hooks.json` のセットを書き込む)。ペイロードは Claude 形状の snake_case で hookSpecificOutput JSON contract も受理されるため guard スクリプトは無改変で動き、差分は `lib.sh` が吸収 ([#54](https://github.com/hrmtz/claude-harness/issues/54), [docs/kimi_hooks.md](./docs/kimi_hooks.md))。+ プロジェクト単位の `AGENTS.md` (behavioral) + 定期 session log scrubber | Kimi セッション全般 (native PreToolUse gate) + 1 分毎の cron scrubber |
-| **harness-grok** | Grok CLI の **native hook API** への harness-core/rails 移植。`install-grok-hooks.sh` が共有 overlay から `~/.grok/hooks/harness.json` を生成、`lib.sh` が Grok の camelCase payload (`toolInput`/`toolName`/`sessionId`) と `{"decision":"deny"}` 出力形式を吸収して同じ guard を発火させる ([docs/grok_hooks.md](./docs/grok_hooks.md))。Grok payload が guard を silently pass する fail-open を塞ぐ | Grok セッション全般; `bash install-grok-hooks.sh` + 二重発火回避に `[compat.claude] hooks = false` |
+## プラグイン
 
-将来予定: CLAUDE.md persona template、repo-init skeleton。状況は [GitHub issues](https://github.com/hrmtz/claude-harness/issues) 参照。
+| プラグイン | 内容 |
+|---|---|
+| [**harness-core**](plugins/harness-core/README.md) | 危険なシェルコマンドと認証情報ファイルの読み取りを拒否する。session log の認証情報を伏せる。ブランチとパスワード変更の規則を検査する。破壊的なコマンドの前にファイルを退避する。session の始めに情報を加える。 |
+| [**harness-rails**](plugins/harness-rails/README.md) | 長時間ジョブ用。開始前のメモリ適合検査、heartbeat と cron の監視、大量処理や課金の前に小さな試行を求める hook。ジョブを自動で止めることはない。 |
+| [**harness-formation**](plugins/harness-formation/README_ja.md) | 別の agent を tmux pane で起動し、mailbox ファイルで連携させる。このホストでも別ホストでも動く。 |
+| [**harness-magi**](plugins/harness-magi/README.md) | Claude Code 用のレビュー skill。独立した複数のレビュー担当と、別系統のモデル 1 つを使う。単発の `magi` 事前審査だけは Claude Code では `ABORT` で止まり、Codex 版が必要。 |
+| [**harness-magi-codex**](plugins/harness-magi-codex/README.md) | 同じレビューを Codex から実行する。機械的な判定と予算の上限がある。 |
+| [**harness-kimi**](plugins/harness-kimi/README.md) | Kimi Code CLI 用。hook の installer、`AGENTS.md` の規則、session log の伏字化、レビュー skill。 |
 
-## Install
+harness-formation には harness-core が必要。
 
-```bash
-# Claude Code 内
+## CLI ごとの対応範囲
+
+| CLI | hook の導入元 | 対象 | 対象外 |
+|---|---|---|---|
+| Claude Code | プラグイン | 上記のうち harness-magi-codex と harness-kimi 以外すべて | |
+| Codex | プラグイン | Claude Code と同じ hook ファイル | Web 検索など、サーバー側で動く tool。**hook は `/hooks` で承認するまで動かない** |
+| Kimi ≥ 0.28 | `install-kimi-hooks.sh` | シェルとファイル読み取りの guard、ファイル書き込みの検査 1 つ、認証情報の伏字化 2 種 | turn 終了時の検査 |
+| Grok | `install-grok-hooks.sh` | シェルの guard、パターンによる伏字化 | ファイルの読み書き、turn 終了時の検査 |
+| agy (1.6.2 で確認) | プラグイン | シェル・ファイル読み取り・書き込みの guard、turn 終了時の検査 | 通常の tool 結果の伏字化。agy は結果を hook に渡さない |
+| Qwen | なし | Formation の worker としてのみ。別途 `formation-qwen` アダプターが必要 | hook すべて |
+
+hook が異常終了や時間切れになると、多くの場合 tool はそのまま実行される。危険な作業では通常の権限確認を残す。
+
+## 導入前に知っておくこと
+
+- harness-core を入れると、日本語が主でない最終返答は 1 回差し戻される。無効にする設定はない ([#768](https://github.com/hrmtz/claude-harness/issues/768))。
+- どのリポジトリでも `main` での `git commit` を拒否する。コマンドの前に `HARNESS_ACK_MAIN_COMMIT=1` を付ければ通る。
+- Claude Code の PowerShell tool は拒否する。Windows では WSL2 を使う。
+- Codex では、`main` への push の後に harness-rails が tag を付け、GitHub release を公開する。`HARNESS_VERSIONING_AUTORUN=0` で止まる。
+
+hook には `bash` 3.2 以上、`jq`、`rg`、**PyYAML 入りの** `python3` 3.10 以上が必要。macOS には PyYAML も十分新しい `python3` もない。PyYAML がないと guard は `sops exec-env` をすべて拒否する。[依存関係](plugins/harness-core/README.md#dependencies)を参照。
+
+## インストール
+
+**Claude Code**
+
+```text
 /plugin marketplace add hrmtz/claude-harness
 /plugin install harness-core@claude-harness
+/plugin install harness-rails@claude-harness
+/plugin install harness-formation@claude-harness
+/plugin install harness-magi@claude-harness
 ```
 
-install 後は `${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json` で hook が auto-wire される。`~/.claude/settings.json` の手動編集不要。
+必要なものだけ入れればよい。hook は自動で登録される。`~/.claude/settings.json` に同じスクリプトを書いてある場合は消す。残すと hook が 2 回動く。marketplace を使わない方法は [harness-core README](plugins/harness-core/README.md#manual-config-without-plugin-install) にある。
 
-Codex は `.agents/plugins/` のnative repository marketplaceを使う。install・
-trust・旧global hook移行・update・enable/disable・uninstallは
-[`docs/codex_plugins.md`](./docs/codex_plugins.md) を参照。
-
-> ⚠️ 既に `~/.claude/settings.json` に同名 hook を手動配線している場合、plugin install 前に削除すること (二重発火回避)。
-
-### 動作確認
-
-```bash
-# credential scrub の回帰確認: synthetic fixture を使う
-python3 plugins/harness-core/tests/test_value_scrub_jwt.py
-
-# bash guard の発火確認: 禁止 pattern を試す
-sops -d secrets.enc.yaml
-# 期待動作: PreToolUse で block + 安全な代替案表示
-```
-
-## plugin 経由しない手動 install
-
-直接 file copy で導入したい場合:
+他の CLI は、置いたままにする clone を使う。
 
 ```bash
 git clone https://github.com/hrmtz/claude-harness
-cp -r claude-harness/plugins/harness-core/hooks/* ~/.claude/hooks/
-# その後 ~/.claude/settings.json に追記 — 詳細は plugins/harness-core/README.md
+cd claude-harness
 ```
 
-## 設計思想
+| CLI | 手順 |
+|---|---|
+| Codex | [`docs/codex_plugins.md`](docs/codex_plugins.md) に従う (プラグイン、launcher、`/hooks` での承認)。共有ホストの更新は[配備手順](docs/runbooks/codex-deploy.md) |
+| Kimi | `bash install-kimi-hooks.sh` を実行し、新しい session を始める。規則と伏字化は [harness-kimi README](plugins/harness-kimi/README.md) |
+| Grok | `bash install-grok-hooks.sh` を実行し、`~/.grok/config.toml` の `[compat.claude]` に `hooks = false` を設定する。設定しないと hook が 2 回動く。詳細は [`docs/grok_hooks.md`](docs/grok_hooks.md) |
+| agy | `agy plugin install "$PWD/plugins/harness-core"`、続けて `harness-rails` も同様に。詳細は [`docs/agy_hooks.md`](docs/agy_hooks.md) |
 
-本 marketplace は **harness 全体の半分**。残り半分は philosophy + memory 構造 + persona stack の解説 doc:
+### 動作確認
 
-- **`docs/CLAUDE_HARNESS_DISTILLED.md`** — 設計根拠 (3-tier memory 構造、真田/松岡/仗助 persona stack、SOPS 2-command 原則、credential leak 8 incidents → structural fix への昇格 timeline)
+agent に次のコマンドを実行させる。ファイルは存在しなくてよい。
 
-install 前に上記 doc を読むことを強く推奨。**なぜ** これらの hook が必要なのかを理解せずに導入すると、自分の workflow に合わない部分を持て余す。
+```bash
+sops -d secrets.enc.yaml
+```
 
-## Status
+guard が理由を付けて拒否すれば正常。`sops` 自身のエラーが出たら hook は動いていない。
 
-- ✅ `harness-core` — production で運用中
-- ⚠️ `harness-magi` — Claude contract mirror。Claude-native structural runner が ship するまでは fail-closed。実動 protocol は `harness-magi-codex` を使う
-- ✅ `harness-rails` — 165M-row HNSW build で実 production 検証済 ([docs/INCIDENT_23H_HNSW.md](./docs/INCIDENT_23H_HNSW.md) 参照)
-- ✅ `harness-formation` — `formation` skill + CLI。Claude Code、Codex、Kimi、Grok の worker に対応。session-scoped mailbox identity
-- ✅ `harness-kimi` — Kimi Code CLI >= 0.28 native hook 移植 (BASH_ENV 層は deprecated); 詳細は [plugins/harness-kimi/README.md](./plugins/harness-kimi/README.md)
-- ✅ `harness-grok` — Grok CLI native-hook 移植; Phase 1 Grok Verifier sign-off 済 2026-07-03 ([docs/grok_hooks.md](./docs/grok_hooks.md) Verification record)
-- ⏳ `harness-claude-md-template` — paste 可能な CLAUDE.md skeleton
+## まだ使っていないもの
 
-## 既知 issue
+- `prototypes/hook_runner` は、シェルコマンドの guard を Go に移植したものとその試験環境。使っているホストはない。動いているのはシェル版。
+- コピーして使う `CLAUDE.md` のひな形を予定している。
 
-- [#1](https://github.com/hrmtz/claude-harness/issues/1) — false positive: `-m` / `--body` / `--title` 引数に禁止 pattern の literal mention があると guard が trip した (commit `fdd01f6` で fix 済)
+残作業は [issue](https://github.com/hrmtz/claude-harness/issues) にある。
 
-## License
+## 文書
 
-MIT — `LICENSE` 参照。
+- [`docs/INDEX.md`](docs/INDEX.md): 全文書の一覧
+- [`docs/CLAUDE_HARNESS_DISTILLED.md`](docs/CLAUDE_HARNESS_DISTILLED.md): hook が必要な理由。導入前に読むこと
+- [`docs/ROADMAP.md`](docs/ROADMAP.md): 構成と設計判断
 
-## English README
+## ライセンス
 
-See [README.md](./README.md) for the English version.
+MIT。[`LICENSE`](LICENSE) を参照。

@@ -1,6 +1,6 @@
 # Hook output design rule
 
-> Every hook in this marketplace follows this rule. Without it, plugins eventually generate the retreat bias they were designed to prevent.
+> New hooks should follow this rule. Several registered hooks do not yet. Without it, plugins eventually generate the retreat bias they were designed to prevent.
 
 When a hook injects text into Claude's context (block message, reminder, warning), that text becomes part of the agent's next-token generation context. **Treat every hook string as if it were spoken aloud in front of the agent** — it shapes what the agent says next, not just what action it takes.
 
@@ -130,11 +130,11 @@ This rule is therefore a **meta-rail** — a constraint on how the rails themsel
 ## Enforcement
 
 - **Plugin PR review**: every hook with a non-silent code path must show the failure-mode prose during review.
-- **Existing hook audit**: the 2026-05-01 audit (see commit log) revised `admission_reminder.sh` (assistant-turn scan removed, top-1 match only, prose terse-rewritten) and `bash_command_guard.sh` (trail prose dropped) as the canonical first applications.
+- **Existing hook audit**: the 2026-05-01 audit (see commit log) revised `admission_reminder.sh` (unregistered since #648; assistant-turn scan removed, top-1 match only, prose terse-rewritten) and `bash_command_guard.sh` (trail prose dropped) as the canonical first applications.
 - **Issue tracking**: [#3](https://github.com/hrmtz/claude-harness/issues/3) tracks the meta-mechanism analysis that motivated this rule.
 
 ## Related
 
 - [`CLAUDE_HARNESS_DISTILLED.md`](./CLAUDE_HARNESS_DISTILLED.md) §1 — persona stack and 撤退バイアス protocol that this rule preserves
 - [`PHILOSOPHY_RAIL_LEVELS.md`](./PHILOSOPHY_RAIL_LEVELS.md) — 4-level rail model; this rule applies to levels 3-4 (script and external rails)
-- [`ROADMAP.md`](./ROADMAP.md) §5 Decisions log — this rule is the post-2026-05-01 update to "Auto-kill rejected for harness-rails" line of reasoning
+- [`ROADMAP.md`](./ROADMAP.md) §3 Decisions log — this rule is the post-2026-05-01 update to "Auto-kill rejected for harness-rails" line of reasoning

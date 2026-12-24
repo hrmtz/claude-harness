@@ -1,6 +1,8 @@
 # S3a — remote inbox and ask: pull paths for host-2 workers (#398)
 
-Status: draft r3 (r1: Claude×3 REVISE, codex REJECT; r2: sec GO-WITH-REVISE, ops REVISE, codex REJECT C03–C05/H09–H11) · Epic: #398
+> **Status:** implemented (`bin/formation-remote.sh`).
+
+Status when written: draft r3 (r1: Claude×3 REVISE, codex REJECT; r2: sec GO-WITH-REVISE, ops REVISE, codex REJECT C03–C05/H09–H11) · Epic: #398
 Builds on S1 (ingest) and S2 (spawn + proof, PR #412) · Premises: `03a-remote-inbox-ask_REFINEMENT.md` (R1–R12)
 
 ## 0. Scope

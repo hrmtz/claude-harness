@@ -1,5 +1,7 @@
 # Grok termination and zero-blocker design review recovery
 
+> **Status:** implemented (`magi_xfamily.sh`, `magi_convergence_kernel.py`).
+
 2026-09-10. Two bounded compatibility fixes to unblock the existing shinfutsu
 information-boundary review. User explicitly authorized proceeding after the
 post-distribution checkpoint and the concrete proposal. Local source and tests

@@ -32,8 +32,8 @@ code (`"$Command blocked by PreToolUse hook:"`, `HookStartedEvent`,
 ## Hook config format
 
 Hooks can live inline in `~/.codex/config.toml`, in an adjacent
-`~/.codex/hooks.json`, or in an enabled plugin. This installer owns a marked
-inline TOML block:
+`~/.codex/hooks.json`, or in an enabled plugin. The harness uses enabled
+plugins. The inline form looks like this:
 
 ```toml
 [[hooks.PreToolUse]]
@@ -290,16 +290,8 @@ definition makes its hash stale, and you must re-trust it.
 ## What each hook does in Codex
 
 The authoritative hook set is the union of the enabled plugins'
-`hooks/hooks.json`. It includes the portable Bash gates (sanada, bash_command_guard,
-branch_policy, pg_rotation, pipeline_preflight, phase_review),
-patch-aware Write/Edit rails (`check_zsh_reserved_vars`,
-`negative_claim_advisor`, `ssh_fanout_canonical_check`), Stop hooks
-(`stall_autocontinue`, `sr_depth_gate`), Bash PostToolUse hooks
-(`credential_value_scrub`, `credential_scrub`, `self_check_reminder`,
-`vastai_create_followup_check`, `versioning_autorun`), the UserPromptSubmit
-hook `secret_delivery_prompt`, and SessionStart context
-(`temporal_anchor`, hippocampus injector, codex tmux self-name). Hook behavior
-uses the same scripts and pattern catalogs where the Codex payload shape is
+`hooks/hooks.json`; read those files for the current list. The scripts and
+pattern catalogs are the ones Claude Code uses where the Codex payload is
 compatible. Notable Codex-specific points:
 
 | Hook | Event | Codex-specific note |
@@ -319,7 +311,7 @@ compatible. Notable Codex-specific points:
 
 | Aspect | Claude Code | Codex |
 |---|---|---|
-| Hook config location | `~/.claude/settings.json` | `~/.codex/config.toml` |
+| Harness hook location | `~/.claude/settings.json` or installed plugins | installed plugins' `hooks/hooks.json`; approvals in `~/.codex/config.toml` |
 | Feature gate | none (always on) | canonical `hooks` feature (stable) |
 | Trust step | none | review changed definitions in interactive `/hooks` |
 | Session JSONL path | `~/.claude/projects/<hash>/*.jsonl` | `~/.codex/sessions/<date>/rollout-*.jsonl` (in `transcript_path`) |

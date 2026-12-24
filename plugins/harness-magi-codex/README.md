@@ -1,9 +1,9 @@
 # harness-magi-codex
 
 **Codex is the orchestrator; Claude or Grok is the cross-family reviewer.** Claude remains the
-default; Grok is an explicit fallback for Claude quota/capacity failures. The Claude
-[`harness-magi`](../harness-magi/) package mirrors the human-readable contract but currently
-fails closed because it does not yet ship a Claude-native structural runner.
+default; Grok is an explicit fallback for Claude quota/capacity failures. In the Claude
+[`harness-magi`](../harness-magi/) package only the one-shot `magi` preflight fails closed,
+because it has no Claude-native structural runner.
 
 version: see [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) (authoritative) · design:
 [`docs/designs/CODEX_MAGI_MIRROR.md`](../../docs/designs/CODEX_MAGI_MIRROR.md)
@@ -433,7 +433,7 @@ Fan-out lock I/O failure exits `2`; live lock contention exits `5`.
 
 Env: `MAGI_XFAMILY_CLAUDE_MODEL` (fallback legacy `MAGI_XFAMILY_MODEL`, default
 `claude-fable-5`) · `MAGI_XFAMILY_GROK_MODEL` (default `grok-4.6`) ·
-`MAGI_XFAMILY_TIMEOUT_S` (default `900`) · `MAGI_MAX_AUTONOMOUS_MODEL_LAUNCHES` (default `16`, tightening
+`MAGI_XFAMILY_TIMEOUT_S` (default `900`) · `MAGI_MAX_AUTONOMOUS_MODEL_LAUNCHES` (default `12`, tightening
 only) · `MAGI_FANOUT_TIMEOUT_S` (default/max `900`, tightening only).
 `MAGI_CANONICAL_SKILLS_DIR` may override the canonical `harness-magi/skills` template root for a
 compatible checkout layout.

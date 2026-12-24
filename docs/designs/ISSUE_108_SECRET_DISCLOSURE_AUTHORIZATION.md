@@ -1,6 +1,6 @@
 # Issue #108 Epic — Secret disclosure authorization
 
-Status: active; Slice 1 merged, Slice 2A implemented
+Status: active; Slice 1 (#146) and Slice 2A (#150) merged, Slice 3 not started
 Parent issue: <https://github.com/hrmtz/claude-harness/issues/108>
 Invariant: a credential read authorization alone must never authorize disclosure.
 
@@ -41,7 +41,7 @@ Completion evidence:
 
 - [x] 2A implementation and synthetic tests;
 - [x] Claude, Codex, Grok, and Kimi hook selection;
-- [ ] merged PR linked from Issue #108.
+- [x] merged as PR #150.
 
 Dependency: Slice 1.
 

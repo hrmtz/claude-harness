@@ -1,5 +1,7 @@
 # Cost of the Formation unread-mail advisor
 
+> **Status:** proposal, not implemented.
+
 **Keep all three advisory events and the independent Stop check.** With
 Formation installed, parsing the event and session together could save
 about 7 ms of a 54 ms throttled PostToolUse call on yoichi. A call that

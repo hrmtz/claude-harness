@@ -55,7 +55,7 @@ session, and keep that shell for the whole CLI step (the variables below are
 used throughout). The shell must be Bash: `$NAMES` below relies on Bash word
 splitting, and zsh passes it as one argument.
 
-> Do not execute this section until the #528 Codex deploy procedure (fm-orch) exists; the live Stage 2 deploy stays frozen.
+> Do not execute this section. It describes the legacy launcher. Codex deployments follow [the per-host runbook](runbooks/codex-deploy.md).
 
 > The Codex steps below describe the legacy launcher at `8756249`. Keep them
 > frozen. The [current launcher](codex_plugins.md#update) refuses to publish
@@ -686,7 +686,7 @@ CLI=kimi F=${KIMI_CODE_HOME:-$HOME/.kimi-code}/config.toml FMT=toml NAMES=code_r
 
 ## Codex
 
-> Do not execute this section until the #528 Codex deploy procedure (fm-orch) exists; the live Stage 2 deploy stays frozen.
+> Do not execute this section. It describes the legacy launcher. Codex deployments follow [the per-host runbook](runbooks/codex-deploy.md).
 > This is the legacy procedure. The current `CODEX_CACHE_SAFE_CHECK_ONLY=1`
 > leaves the inventory and cache unchanged and exits 70 for missing generations.
 > See [locked publication](codex_plugins.md#update) for the new contract.
@@ -997,7 +997,7 @@ replace.
 
 3. **Codex.**
 
-   > Do not execute this section until the #528 Codex deploy procedure (fm-orch) exists; the live Stage 2 deploy stays frozen.
+   > Do not execute this section. It describes the legacy launcher. Codex deployments follow [the per-host runbook](runbooks/codex-deploy.md).
 
    Repeat the whole Codex section with the reverted checkout, in
    a new `D` and a new `W`: the exported profile and work directory, the

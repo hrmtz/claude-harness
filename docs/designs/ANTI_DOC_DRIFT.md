@@ -1,5 +1,7 @@
 # Anti-doc-drift — design (v2, post cross-family REJECT)
 
+> **Status:** implemented. CI now runs the dispatch test (`harness-formation.yml`); the "no CI" text below is from before that.
+
 _ultramagi. Design **PLATEAU**: Claude ×3 (GO-WITH-REVISE) → codex REJECT (2 CRITICAL)
 → v2 → codex confirm (GO-WITH-REVISE, "plateau permitted; both CRITICALs closed, no
 new CRITICAL"). The loop turned a 3-part "detector framework" into one test + a

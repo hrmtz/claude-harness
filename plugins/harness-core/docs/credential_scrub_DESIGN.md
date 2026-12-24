@@ -1,6 +1,7 @@
 # credential_scrub: design (v2, post round-1 revise)
 
-**Status**: skeleton v2 for dual-magi round 2. NOT deployed. NOT wired into settings.json.
+**Status**: implemented and registered ([`hooks/hooks.json`](../hooks/hooks.json), PostToolUse and
+PostToolUseFailure). This is the design record of 2026-05; where it differs, the code is right.
 **Author**: claude-moss-lantern, 2026-05-24
 **Predecessor**: v1 skeleton at `/tmp/cred_hash_skeleton/` REJECTED by all 4 reviewers in round 1.
 
@@ -15,10 +16,10 @@
 | **Codex-5 HIGH** (char vs byte length) | Manifest stores `byte_length = len(value.encode('utf-8'))`. Scanner slices output bytes by byte_length. |
 | **Codex-6 HIGH** (P4 violated by scan-time ImportError) | `scan_output` + `redact_jsonl` wrapped in fail-safe try/except. Top-level `BaseException` handler also exits 0. `set -e` removed from bash wrapper. |
 | **Codex-10 MED** (additionalContext leaks key + length) | additionalContext emits count only, no key names, no lengths. Detail goes to hook log only. |
-| **Codex-11 HIGH** (settings matcher) | DESIGN.md §6 below specifies exact entry: `matcher: "Bash\|Read\|Edit\|Task"`, timeout 30. |
+| **Codex-11 HIGH** (settings matcher) | See `hooks/hooks.json` for the current matcher. |
 | **Codex-12 LOW** (sed vs python rewrite drift) | DESIGN.md and code both describe Python JSON-aware rewrite; sed not mentioned. |
 | **Melchior-1 REJECT** (corpus / mutation target mismatch) | Detection corpus = decoded `parse_tool_output` (= stdout + stderr + output + content concat via lib.sh `jq` script). Mutation target = jsonl record string fields via JSON traversal. Match in decoded form must ALSO produce string-field hit in jsonl; if zero hits despite detection, log + warn (= leaked via boundary not covered, e.g., field outside the four). |
-| **Melchior-2 REJECT** (perf) | (a) `MAX_SCAN_BYTES = 256_000` hard cap; oversize → scan SKIPPED + visible warning. (b) Candidate-run pre-filter (= regex `[A-Za-z0-9._\-+/=:@%!#$&*()|~?\[\]]{16,}`) reduces effective scan corpus to base64-ish runs only. Only candidate runs are sliding-hashed. (c) `MAX_MANIFEST_ENTRIES = 500` caps loaded set. Rabin-Karp deferred — Phase A perf measured against (a)+(b). |
+| **Melchior-2 REJECT** (perf) | (a) Large output is scanned within a window budget and an 8-second deadline; an incomplete scan is reported. (b) Candidate-run pre-filter (= regex `[A-Za-z0-9._\-+/=:@%!#$&*()|~?\[\]]{16,}`) reduces effective scan corpus to base64-ish runs only. Only candidate runs are sliding-hashed. (c) `MAX_MANIFEST_ENTRIES = 500` caps loaded set. Rabin-Karp deferred — Phase A perf measured against (a)+(b). |
 | **Melchior-3 REJECT** (lib.sh ignored) | The Bash wrapper sources the adjacent `lib.sh`, keeps `HOOK_INPUT` local to the shell and calls `active_jsonl` and `parse_tool_output`. Both scrubbers require the event's transcript or an unambiguous session ID match. A missing transcript fails the scan for nonempty output (#609). |
 | **Melchior-4 REJECT** (blake3 silent fallback) | Build script `preflight_algorithm()` raises RuntimeError if requested algo unavailable. Manifest declares algorithm truthfully (= what was actually used). Scrub hook compares manifest algorithm to runtime availability; mismatch → fail-safe + hook_log. |
 | **Melchior-8 HIGH** (os.replace race) | Rows are rewritten in place under `flock` by `credential_value_scrub.rewrite`, keeping the inode and row length. Lone surrogates stay JSON escapes (#417). The tool result row lands after the hook returns, so a detached pass redacts it (#450). |
@@ -61,7 +62,7 @@ Replace the v1 split (= L2 hash + L3 pattern) with **one unified PostToolUse scr
 │   │     sources lib.sh → resolves transcript_path, all-4-field      │     │
 │   │     output. Invokes Python with env. Python:                   │     │
 │   │       1. Load HMAC manifests from ~/.claude/state/.../manifest/ │     │
-│   │       2. Candidate-run prefilter on output (256KB cap)         │     │
+│   │       2. Candidate-run prefilter on output                      │     │
 │   │       3. HMAC-window match against manifest                    │     │
 │   │       4. In-place redact of transcript_path                    │     │
 │   │       5. Generic context out to Claude (count only)            │     │
@@ -115,7 +116,7 @@ Replace the v1 split (= L2 hash + L3 pattern) with **one unified PostToolUse scr
 | `~/.claude/hooks/credential_scrub.sh` | bash wrapper, sources lib.sh, sets env, execs Python |
 | `~/.claude/hooks/credential_scrub.py` | scan + redact implementation |
 | `~/.claude/hooks/credential_scrub_build.py` | manifest generator (invoked under `sops exec-env`) |
-| `<secrets-repo>/scripts/credential_scrub_build_all.sh` | bootstrap loop |
+| `~/.claude/hooks/credential_scrub_build_all.sh` | bootstrap loop |
 | `~/.local/bin/sops-rotate` (symlink) | wrapper around `sops edit` + auto-rebuild |
 | `~/.claude/state/credential_scrub/salt.bin` | 32-byte per-host HMAC salt, 0o400 |
 | `~/.claude/state/credential_scrub/manifest/<basename>.scrub.json` | per-source manifest, 0o600 |
@@ -149,27 +150,7 @@ Replace the v1 split (= L2 hash + L3 pattern) with **one unified PostToolUse scr
 
 ## 6. settings.json wiring
 
-Insert AFTER the existing `credential_value_scrub.sh` entry so the new hook runs second. Both receive the same hook payload (independent processes); ordering does not affect detection but does affect log ordering for audit.
-
-```json
-{
-  "matcher": "Bash|Read|Edit|Task",
-  "hooks": [
-    {
-      "type": "command",
-      "command": "bash ~/.claude/hooks/credential_value_scrub.sh",
-      "timeout": 10
-    },
-    {
-      "type": "command",
-      "command": "bash ~/.claude/hooks/credential_scrub.sh",
-      "timeout": 30
-    }
-  ]
-}
-```
-
-Timeout 30s budget split: ~50ms python startup + ~5-10ms yaml load × ≤64 manifests + ~5s scan worst-case (256KB cap + candidate-run filter). 30s allows margin for cold-cache filesystem access.
+The registration is in [`hooks/hooks.json`](../hooks/hooks.json).
 
 ## 7. Multi-host scope (= per-host)
 
@@ -229,9 +210,9 @@ This hook does **NOT** cover the following leak vectors. These require complemen
 | **Split across tool calls** | NOT covered — credential split into two Bash invocations bypasses literal-match. Phase C considers a rolling buffer of recent tool outputs. |
 | **base64 / hex / URL encode / gzip** | Partially covered by existing pattern-based hook (= matches `sk-ant-*` etc. prefix patterns); HMAC literal-match cannot. KEEP `credential_value_scrub.sh` during migration. |
 | **Anthropic API retention** | Out of scope — the moment a credential is in tool_response, it has been sent to Anthropic infrastructure for the current turn. Hook cannot retract. Mitigated by rotation policy. |
-| **Codex / formation peer panes** | NOT covered — peer agents run their own sessions; their tool outputs do not flow through another agent's Claude Code hook. Each peer needs its own scrubber (Codex side is a separate skill out of scope here). |
+| **Codex / formation peer panes** | Peers run their own sessions and need their own scrubber. Codex runs both scrubbers from the plugin manifest, Kimi both from the overlay, Grok only the pattern scrubber. |
 
-The reader is expected to internalize: **this hook is one layer in a defense-in-depth chain, not a complete solution**. Rotation discipline + sops 2-command principle + PreToolUse guards + this hook + L3 pattern + AgentShield nightly scan together form the chain. Removing any one layer leaves a known gap.
+The reader is expected to internalize: **this hook is one layer in a defense-in-depth chain, not a complete solution**. Rotation discipline + sops 2-command principle + PreToolUse guards + this hook + L3 pattern together form the chain. Removing any one layer leaves a known gap.
 
 ## 11. Operational runbook
 
@@ -243,34 +224,20 @@ PEP 668 hosts: use `--break-system-packages` or a dedicated venv). Phase A may
 ship with sha256-hmac and upgrade later.
 
 ```bash
-# 1. Place hook scripts
-mkdir -p ~/.claude/hooks
-cp /tmp/cred_hash_skeleton/v2/hooks/credential_scrub.{sh,py} ~/.claude/hooks/
-cp /tmp/cred_hash_skeleton/v2/hooks/credential_scrub_build.py ~/.claude/hooks/
-chmod +x ~/.claude/hooks/credential_scrub.sh
+# 1. Install the harness-core plugin, or run scripts/sync_hooks_to_live.py from a
+#    clone. The paths below are the ones the sync script writes.
 
-# 2. Place ops scripts
-mkdir -p "$SECRETS_REPO"/scripts
-cp /tmp/cred_hash_skeleton/v2/scripts/credential_scrub_build_all.sh \
-   "$SECRETS_REPO"/scripts/
-cp /tmp/cred_hash_skeleton/v2/scripts/sops_edit_wrapper.sh \
-   ~/.claude/hooks/sops_edit_wrapper.sh
-chmod +x "$SECRETS_REPO"/scripts/credential_scrub_build_all.sh \
-         ~/.claude/hooks/sops_edit_wrapper.sh
-
-# 3. Install sops-rotate symlink so muscle memory uses the wrapper (H4 round 2 fix)
+# 2. Install sops-rotate symlink so muscle memory uses the wrapper (H4 round 2 fix)
 mkdir -p ~/.local/bin
 ln -sf ~/.claude/hooks/sops_edit_wrapper.sh ~/.local/bin/sops-rotate
 
-# 4. Initialize per-host salt (one-time)
+# 3. Initialize per-host salt (one-time)
 python3 ~/.claude/hooks/credential_scrub_build.py --init-salt
 
-# 5. Build all manifests
-bash "$SECRETS_REPO"/scripts/credential_scrub_build_all.sh
+# 4. Build all manifests
+SECRETS_DIR="$SECRETS_REPO/secrets-template" bash ~/.claude/hooks/credential_scrub_build_all.sh
 
-# 6. Wire into settings.json (see §6)
-
-# 7. Verify
+# 5. Verify
 tail -n 20 ~/.claude/state/hook_logs/hooks.log | grep credential_scrub
 ls -la ~/.claude/state/credential_scrub/manifest/   # should show N manifests, mode 0600
 ```
@@ -312,7 +279,7 @@ If using raw `sops edit`:
 ```bash
 sops edit "$SECRETS_REPO"/secrets-template/llm.enc.yaml
 # → manually trigger rebuild:
-bash /tmp/cred_hash_skeleton/v2/scripts/credential_scrub_build_all.sh --secrets-dir "$SECRETS_REPO"/secrets-template
+SECRETS_DIR="$SECRETS_REPO/secrets-template" bash ~/.claude/hooks/credential_scrub_build_all.sh
 ```
 
 ### 11.3 Disable hook (incident triage)

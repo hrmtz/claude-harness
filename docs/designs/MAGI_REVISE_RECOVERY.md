@@ -1,5 +1,7 @@
 # Magi: REVISE後の原因分析と修正の契約
 
+> **状態:** 実装済み (`magi_autorun.py` と各 Magi skill)。
+
 日付: 2026-09-11。状態: ローカル実装対象。配布・既存campaignの再開承認ではない。
 確認基点: claude-harness `e9a7cf6da18834f6febd80d1d675e43bb944fa15`。
 

@@ -19,7 +19,9 @@ The mailbox-first contract is:
    mailbox row; the relay sets a badge/signal with **zero keystrokes** sent to
    the recipient prompt. `mailbox-send <pane> <body>` has the same safe
    default. Worker `formation report/done/ask` and parent `ack/resolve` use the
-   same relay-or-direct signaling policy after their durable append. The
+   same relay-or-direct signaling policy after their durable append. The first
+   `ack/resolve` also types one short pull nudge into the local worker that
+   waits on that ASK. The
    mailbox row is the delivery guarantee; a signal is not a receipt.
    Recipients run `formation inbox` at turn boundaries.
    Lifecycle senders return exit `4` only when the row/state is already durable

@@ -1,6 +1,7 @@
 # REVIEW_FLOW_PORT — review flow 4 要素の移植 (gh #233 / coordination epic)
 
-- status: **v0.5 (coordination epic)** — 2026-07-28
+- status: **slice ① (#240)、② (#260)、④ (babysit-pr skill) は実装済み。③ の収穫 script は hippocampus-mcp 側。#233 は open**
+- 設計の版: v0.5 (coordination epic) — 2026-07-28
 - source: https://zenn.dev/kimuchan/articles/bc8e98682f8594 の運用要素の移植
 - umbrella: gh #233、関連 #218 / #231。round 1-5 findings: `docs/designs/.dual-magi/REVIEW_FLOW_PORT/`
 - **changelog**: v0.5 = R5 8-fix micro-reroll, no new mechanisms; design-done checkpoint。round 5 の 8 findings (r5-1..r5-8) を

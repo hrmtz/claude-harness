@@ -1,5 +1,8 @@
 # Codex hook trust during a harness deploy (#528)
 
+> **Status:** partly implemented. The startup gate (`plugins/harness-formation/lib/codex_gate.py`) and the
+> Step 1 deployer (`scripts/codex_deploy.py`) exist. The Step 2 immutable releases and the runtime supervisor do not.
+
 **Measured on Codex 0.179.0.** The hook runner checks the selected installed
 bundle on each invocation. The guard denied the marker after 16/16 source
 edits, 0/16 identical edits in the cache and 16/16 cache restores. Adding

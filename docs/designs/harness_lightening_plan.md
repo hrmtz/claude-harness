@@ -1,8 +1,10 @@
 # Harness lightening plan
 
 Date: 2026-12-22. Base: dev `93ad3e1`. Author: fable-lighten (planning worker on yoichi).
-Status: plan, revision 6. Implemented: Stage 1 (option 2) and the part of
-Stage 4 merged in #483; the rest is not.
+Status: plan, revision 6. Merged: Stage 1 option 2 (#494), part of Stage 4
+(#483), the harness-craft removal of Stage 5 (#504), Stage 6 (#503). Stage 2:
+five hooks unregistered (#518, #648), removal on the hosts open (#497).
+Stage 3: open (#508).
 
 Revision 2 answers the cross-family review of `f5b1e1d` (verdict BLOCK, nine
 findings). The main changes:

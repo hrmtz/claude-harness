@@ -1,6 +1,8 @@
 # Deja Review Slice 0 corpus foundation
 
-Status: implementation candidate under fresh exact-revision review
+> **Status:** implemented (`deja_review_slice0.py`).
+
+Status when written: implementation candidate under fresh exact-revision review
 Owners: claude-harness#106 and hippocampus-mcp#111
 Implementation owner for this slice: claude-harness
 Date: 2026-07-24

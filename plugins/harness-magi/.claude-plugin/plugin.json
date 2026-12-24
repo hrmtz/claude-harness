@@ -1,6 +1,6 @@
 {
   "name": "harness-magi",
-  "description": "Fail-closed Claude contract mirror for MELCHIOR/BALTHASAR/CASPAR preflight; use harness-magi-codex until a Claude-native structural runner ships.",
+  "description": "Review skills for high-stakes changes. The one-shot magi preflight stops with ABORT on Claude Code; harness-magi-codex runs it.",
   "author": {
     "name": "hrmtz",
     "url": "https://github.com/hrmtz"

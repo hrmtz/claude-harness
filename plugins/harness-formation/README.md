@@ -22,6 +22,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `lib/requests.sh` | Durable semantic ASK/ACK/resolve state, separate from transport |
 | `lib/wake.sh`, `lib/redact.sh` | The single exceptional submit primitive and shared credential refusal/audit |
 | `hooks/formation_suggest.sh` | Unregistered in Stage 2 ([#497](https://github.com/hrmtz/claude-harness/issues/497)); kept until no host still registers it, then deleted |
+| `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` | Report unread mail at the prompt, at session start and after tool calls; send a turn back once when it ends with new unread mail |
 | `hooks/pr_receipt.sh` | PostToolUse hook: mints a local PR ownership receipt only for an active Formation session |
 
 ## Install
@@ -41,9 +42,12 @@ After install:
 
 1. Symlink the CLI onto `PATH`:
    ```bash
-   ln -sfn ~/.claude/plugins/harness-formation/bin/formation ~/.local/bin/formation
-   # (path may differ — adjust to your Claude Code plugin install root)
+   ln -sfn ~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/bin/formation ~/.local/bin/formation
    ```
+   The other commands on this page (`mailbox-send`, `formation-mail-nudge`,
+   `formation-stall-watch`, `formation-window-status`, the installers) are in
+   the same `bin/`. Link them the same way or use full paths. Codex workers
+   also need the [cache-safe launcher](../../docs/codex_plugins.md#install).
 2. Verify:
    ```bash
    formation status   # → "(no workers)"
@@ -67,13 +71,36 @@ After install:
    Formation skill still route through durable `formation msg`; the rail keeps
    `tmux_send_submit` only for explicitly exclusive prompt injection:
    ```bash
-   bash ~/.claude/plugins/harness-formation/bin/install-pane-messaging-rail.sh            # ~/AGENTS.md (Codex global)
-   bash ~/.claude/plugins/harness-formation/bin/install-pane-messaging-rail.sh <project>/AGENTS.md
+   RAIL=~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/bin/install-pane-messaging-rail.sh
+   bash "$RAIL"                       # ~/AGENTS.md (Codex global)
+   bash "$RAIL" <project>/AGENTS.md
    ```
    The Kimi `AGENTS.md.template` already carries the same rail (§9). The installer
    is marker-bounded and idempotent, fails closed on any inconsistent marker
    state, preserves foreign content, and takes a persistent Sanada backup
    before modifying an existing file.
+
+## Use
+
+```bash
+cp ~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/skills/formation/templates/briefing.md ./briefing.md
+$EDITOR ./briefing.md
+
+formation spawn ./briefing.md refactor-1                  # Claude Code worker
+formation spawn --cli codex ./briefing.md refactor-2      # codex, kimi, grok, agy or qwen
+formation spawn --host <label> ./briefing.md refactor-3   # on another host, not for qwen
+
+formation status                                          # all workers
+formation inbox                                           # their reports
+formation msg refactor-1 "switch to approach B"
+formation reap refactor-1
+```
+
+The worker answers with `formation report`, `formation ask` and
+`formation done`. `formation help` lists every command. More detail:
+[per CLI, accounts, reviewers](skills/formation/cli.md),
+[other hosts](skills/formation/remote.md),
+[repair and registry](skills/formation/recovery.md).
 
 `formation spawn --cli codex ./briefing.md worker` checks that the
 guard blocks a harmless marker and a separate command echoes a fresh nonce
@@ -93,7 +120,7 @@ Install the [Grok hooks](../../docs/grok_hooks.md) before granting this authorit
 Use a dedicated worktree for edits and offline tests. The adapter checks
 readiness before pane creation and handles follow-ups via `formation msg`.
 
-Codex (#370) and Grok (#378) both refuse `--sandbox` with exit 2 before
+Codex (#370), Grok (#378) and agy refuse `--sandbox` with exit 2 before
 creating a worker, even alongside `--bypass-sandbox`. Codex's `workspace-write`
 and Grok's Linux workspace sandbox block the tmux identity check required
 by `formation report` and `formation done`. Grok also blocks writes to
@@ -340,6 +367,9 @@ the parent's pane route separately from its semantic identity: worker
 same zero-keystroke relay-or-direct signal policy. `formation done` also stays
 pending in `status` and `inbox` until the parent runs `formation ack-done <id>`. A dead relay therefore does
 not silently remove the badge fallback, and the body never enters a prompt.
+One exception to zero keystrokes: the first `ack` or `resolve` of a waiting ASK
+types one short `[FORMATION-NUDGE]` line into the local worker's prompt, even
+without `--exclusive-input`.
 Worker `report`, `done`, and `ask` require the caller's proven pane lock to
 match its registry row and the row to name its parent. Exit 8 means the route
 check stopped the command before it wrote mail or ASK state. An absent parent
@@ -354,9 +384,9 @@ fallback that #216 added for wrapper processes that break the root-PID chain
 was removed in #335: such a caller is refused, so keep the process chain
 intact or run the command outside tmux. `TMUX_PANE` and mutable window names
 are never proof;
-stale/inherited sibling ids are ignored. Spawn fails closed when it can prove
-neither a real parent pane with a valid locked/legacy identity nor an explicit
-`FORMATION_SELF`, because replies would otherwise be unaddressable.
+stale/inherited sibling ids are ignored. Spawn refuses unless it can prove a
+parent pane with a valid locked/legacy identity on a live tmux server.
+`FORMATION_SELF` alone is not enough.
 `formation status` renders missing/invalid routes as `parent=UNROUTABLE`
 without mutating legacy rows. An operator in the intended parent pane can
 repair exactly one unambiguous legacy row with
@@ -388,8 +418,10 @@ from mailbox unread counts or pane text.
 
 Lifecycle commands return exit `4` when the row/state is durable but a known
 pane could not be signaled. Do not automatically retry `report` or `done` on
-that code—the retry would append a duplicate row. A missing or unverified pane
-route is pull-only and remains exit `0`, with `signal=unavailable` on stderr.
+that code—the retry would append a duplicate row. For `report`, `done` and `ask`
+a missing or unverified pane route is pull-only and remains exit `0`, with
+`signal=unavailable` on stderr. The first `ack` or `resolve` for a local worker
+without a pane route exits `4`; the answer is stored.
 
 ## Migration from legacy standalone formation
 
@@ -401,16 +433,11 @@ rm -f ~/.local/bin/formation ~/.claude/skills/formation
 
 # install plugin (above)
 
-# point new symlinks (paths above)
-ln -sfn ~/.claude/plugins/harness-formation/bin/formation ~/.local/bin/formation
-ln -sfn ~/.claude/plugins/harness-formation/skills/formation ~/.claude/skills/formation
+# the plugin brings the skill; only the CLI needs a link
+ln -sfn ~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/bin/formation ~/.local/bin/formation
 ```
 
 New installs use `~/.formation/` runtime state (mailbox/log.jsonl, formation/registry.jsonl). `FORMATION_HOME` can point elsewhere only for callers outside tmux (cron, an operator's terminal); from inside a tmux pane the identity gate reads the registry under `~/.formation/` and refuses a `FORMATION_HOME` that points away from it (#335), so move a legacy runtime dir to `~/.formation/` instead.
-
-## Why bundled (vs companion)
-
-Original design kept formation as a separate companion repo so users could opt in. After production use the friction was clear: users had to install and wire two repositories. Bundling ships the CLI, the skill and the hooks together; the session's skill listing surfaces the `formation` skill.
 
 ## Credential discipline
 

@@ -294,6 +294,7 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | `phase_review_gate.sh` | PreToolUse / Bash | same `exit 2` block path |
 | `credential_value_scrub.sh` | PostToolUse and PostToolUseFailure / Bash, Monitor, monitor, Grep, Task, Agent, WebFetch and MCP | Both events are registered. The measured cases above cover shell results and MCP dispatch failure. |
 | `secret_delivery_prompt.py` | UserPromptSubmit | Checks for explicit delivery authorization in the prompt. |
+| `grok_tmux_self_name.sh` | SessionStart | Names the tmux window and claims the pane identity. |
 
 ---
 
@@ -307,7 +308,7 @@ The authoritative set lives in `plugins/cross_cli_hooks.json` (`grok` section):
 | Deny shape | `hookSpecificOutput.permissionDecision` | `{"decision":"deny","reason":...}` |
 | Payload keys | `tool_input` / `tool_name` / `session_id` | `toolInput` / `toolName` / `sessionId` |
 | Session JSONL | `~/.claude/projects/<hash>/*.jsonl` | `updates.jsonl`, `chat_history.jsonl` and `events.jsonl` under the Grok session directory |
-| Error handling | deny on non-zero | **fail-open** on anything but explicit deny |
+| Error handling | exit 2 blocks, other non-zero exits allow | **fail-open** on anything but an explicit deny or exit 2 |
 
 ---
 

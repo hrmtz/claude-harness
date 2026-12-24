@@ -2,10 +2,8 @@
 name: harness-grok-port
 version: 0.1.0
 description: |
-  claude-harness を Grok CLI 向けに移植する実装仕様。
-  Implementer（Claude/Codex）が lib.sh 正規化・hook インストーラ・cross_cli overlay を実装し、
-  Verifier（Grok）が E2E チェックリストで受け入れ判定する。
-  Trigger: harness-grok 移植、Grok hook 対応、install-grok-hooks、cross_cli grok セクション。
+  claude-harness を Grok CLI へ移植した時の実装仕様 (実装済み、記録)。
+  現行の仕様・導入・検証は docs/grok_hooks.md を読む。
 allowed-tools:
   - Read
   - Write
@@ -16,6 +14,11 @@ allowed-tools:
 ---
 
 # harness-grok — 移植仕様（Implementer 用）
+
+> **状態: 実装済み。以下は移植前に書いた仕様の記録で、実装には使わない。** 現行は
+> [`docs/grok_hooks.md`](../../docs/grok_hooks.md) と `plugins/cross_cli_hooks.json` の `grok`。
+> 特に「deny を両形式で出す」案は不採用。`emit_deny` は実行中の CLI に合う 1 形式だけを出す
+> (2 つ出すと Claude の JSON 解析が壊れ、deny が効かない)。
 
 > **このファイルを Claude/Codex に読ませて実装させる。** 完了後は Grok が §7 のチェックリストで検証する。
 

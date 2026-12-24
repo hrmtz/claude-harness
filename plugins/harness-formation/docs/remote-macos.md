@@ -113,7 +113,7 @@ echo "$?"
 
 1 台目の名前付き親 pane で、未使用の ID と機密を含まない短い briefing を使います。受領報告後に `ask` を 1 回送り、`inbox` で ACK を読んだら `done` を送るように記載します。
 
-以下は Claude の通常承認を使う例です。既定では両 CLI とも権限確認を省略します。Codex で試す場合は `--cli claude --sandbox` を `--cli codex` に変更します。Codex は `--sandbox` を受け付けないため、実行権限を確認した作業に限ります。
+以下は Claude の通常承認を使う例です。既定ではどの CLI も権限確認を省略します。Codex で試す場合は `--cli claude --sandbox` を `--cli codex` に変更します。Codex は `--sandbox` を受け付けないため、実行権限を確認した作業に限ります。
 
 ```bash
 formation spawn --host mac-worker --cli claude --sandbox ./briefing.md mac-check-01

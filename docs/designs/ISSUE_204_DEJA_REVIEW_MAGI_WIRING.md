@@ -1,6 +1,8 @@
 # Issue 204: wire Deja Review into Magi
 
-Status: implementation-ready design  
+> **Status:** implemented (`magi_deja_context.py`). Section 1 describes the state before it.
+
+Status when written: implementation-ready design  
 Issue: https://github.com/hrmtz/claude-harness/issues/204  
 Related, not owned here: https://github.com/hrmtz/hippocampus-mcp/issues/222
 

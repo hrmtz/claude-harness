@@ -79,8 +79,8 @@ warnings appeared in that request. Treat the value as exposed even if the
 file is clean.
 
 Not ported: the Stop/SubagentStop gates (`sr_depth_gate.py`,
-`stall_autocontinue.sh`) parse Claude transcript structure and stay
-Claude/Codex-only. The wire.jsonl cron scrubber remains as the detective layer
+`stall_autocontinue.sh`) have no parser for Kimi's session log. The wire.jsonl
+cron scrubber remains as the detective layer
 (PostToolUse cannot block).
 
 ---
@@ -124,8 +124,8 @@ mount tricks:
    command string** — pipes, loops, redirections, everything the
    shell-construct-level guards need to see.
 
-So `kimi-wrapper.sh` exports `BASH_ENV=guard-env.sh` into the Kimi process
-tree. Every Bash tool call then runs the harness guards *before* the command
+So `kimi-wrapper.sh` exported `BASH_ENV=guard-env.sh` into the Kimi process
+tree. Every Bash tool call then ran the harness guards *before* the command
 executes; a deny `exit 2`s the shell before any side effect.
 
 Empirically verified inside a real Kimi session: each Bash tool call is a
@@ -157,49 +157,36 @@ The file is *sourced into the guarded shell*, so it must be side-effect-free:
 
 - no `set -e/-u/-o`, no `shopt` changes, no stray variables or functions left
   behind — the command's shell must be indistinguishable from unguarded
-- recursion sentinel `HARNESS_KIMI_GUARD_ACTIVE=1` so nested bash inside an
-  allowed command is not re-guarded (the guard already saw the full string)
+- recursion sentinel `HARNESS_KIMI_GUARD_ACTIVE=1`, passed only to the
+  `guard-check.sh` subprocess; a nested `bash -c` is checked again
 - heavy lifting happens in a `guard-check.sh` subprocess, keeping the parent
   shell environment clean
 - **fail-open** with a loud stderr warning if `guard-check.sh` is missing:
   this is a rail against the agent's own mistakes, not a sandbox; bricking
   every Bash call is worse than running unguarded
 
-## Setup
+## Setup (retired)
 
-```bash
-bash plugins/harness-kimi/install-kimi-bash-guard.sh   # installs to ~/.kimi-code/bin/guarded-bash-dir/
-bash plugins/harness-kimi/install-kimi-wrapper.sh      # kimi wrapper (PATH before real kimi)
-HARNESS_KIMI_BASH_GUARD=1 kimi                          # guard active
-bash plugins/harness-kimi/install-kimi-watcher.sh      # detective 2nd wall (cron, every minute)
-```
+These scripts no longer switch a guard on: `kimi-wrapper.sh` ignores
+`HARNESS_KIMI_BASH_GUARD` and does not export `BASH_ENV`. Use
+`install-kimi-hooks.sh`. To remove an old installation, follow "Legacy" in
+[`plugins/harness-kimi/README.md`](../plugins/harness-kimi/README.md).
 
 ### Detective 2nd wall (`kimi_wire_watcher.py`, #53)
 
 A per-minute cron re-runs `bash_command_guard` over every executed Bash command
 in each wire.jsonl. A command that the gate would deny but whose result lacks the
 guard's block marker means the 1st wall did not fire — a **gap** — and the
-watcher alerts via `discord-bot post "$HARNESS_KIMI_DISCORD_CHANNEL"` when
-that environment variable is set (falling back to
-`~/.kimi-code/harness-guard/watcher.log` otherwise). It is reactive (a race
-window exists), a detective net behind the preventive guard.
+watcher logs it to `~/.kimi-code/harness-guard/watcher.log` and posts it with
+`discord-bot post claude-harness`, including up to 200 characters of the
+command. It knows only the block marker of the legacy guard, so do not run it
+together with the native hooks.
 
 - **First run establishes a baseline**: pre-install history is recorded as
   settled without alerting, so installing on a machine with existing sessions
   does not flood the channel. Only gaps appearing *after* install alert, once.
 - Kill switch: `touch ~/.kimi-code/harness-watch.disabled`.
 - Uninstall: `bash plugins/harness-kimi/uninstall-kimi-watcher.sh`.
-
-Check sync state (overlay vs SSOT vs installed copies):
-
-```bash
-bash scripts/check_cross_cli_hooks.sh --live
-```
-
-After changing the kimi section of `cross_cli_hooks.json`, re-run
-`install-kimi-bash-guard.sh`. Guard *script* content changes need no
-re-install for hooks (they run from the repo), but `guard-check.sh` /
-`guard-env.sh` themselves are copied — re-run the installer.
 
 ## Threat model note
 
@@ -224,9 +211,7 @@ because it parses the command from argv itself and always guards inline
 (it does not defer based on `BASH_ENV` being set — a deferral there was a
 v0.10.1 regression closed in v0.10.2 after security review). But an
 **absolute-path** `/bin/bash --posix -c '…'` (or `-i`, or `sh`) bypasses both
-layers. There is no env-var mitigation for this; closing it requires either a
-native Kimi hook (#54) or the post-hoc wire.jsonl watcher as a detective
-control (#53). Documented rather than silently assumed-covered.
+layers. The native hooks (#54) close this gap.
 
 ## Verification record (2026-07-02)
 
