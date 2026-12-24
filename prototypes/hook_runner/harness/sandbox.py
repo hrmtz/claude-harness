@@ -286,6 +286,9 @@ def profile(root, reads, home):
         "(version 1)",
         "(deny default)",
         '(import "bsd.sb")',
+        # bsd.sb grants many Mach services (trustd, XPC prefixes); a daemon could reach the
+        # network for the guard. Keep only the user/group lookup.
+        "(deny mach-lookup)",
         "(allow process-fork process-exec)",
         "(allow signal (target same-sandbox))",
         "(allow sysctl-read)",

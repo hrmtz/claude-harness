@@ -1751,6 +1751,11 @@ class NativeLane(unittest.TestCase):
         self.assertIn(f'(subpath "{sandbox.DATA}{self.home}")', policy[home_deny])
         self.assertIn(f'(subpath "{sandbox.DATA}")', policy[home_deny])
         self.assertLess(policy.index('(import "bsd.sb")'), home_deny)
+        # bsd.sb's Mach services are closed again; only the user/group lookup comes back.
+        mach_deny = policy.index("(deny mach-lookup)")
+        self.assertLess(policy.index('(import "bsd.sb")'), mach_deny)
+        self.assertEqual([line for line in policy[mach_deny + 1:] if "mach-lookup" in line],
+                         ['(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))'])
         # Rules before the HOME deny never name a HOME path, so only the later lines can re-open one.
         for line in policy[:home_deny]:
             self.assertNotIn(str(self.home), line)
