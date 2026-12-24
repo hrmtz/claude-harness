@@ -116,14 +116,14 @@ echo "preflight done $(date -u +%Y-%m-%dT%H:%M:%SZ): assumptions verified" \
 
 Validity: 30 minutes. Re-create after major changes (new offer, new file format, new host).
 
-### 5. Other registered hooks
+### Other registered hooks
 
 [`hooks/hooks.json`](hooks/hooks.json) is the full list.
 
 | Hook | What it does |
 |---|---|
 | `phase_review_gate.sh` | Blocks `bash …/phaseN*.sh` until four review files exist in `docs/reviews/<phase>/`, or a 60-minute ack file exists |
-| `ssh_fanout_canonical_check.sh` | Warns when a written `.sh` file contains a risky SSH fan-out or GPU rental pattern. Does nothing in a marketplace install ([#777](https://github.com/hrmtz/claude-harness/issues/777)) |
+| `ssh_fanout_canonical_check.sh` | Warns when a written `.sh` file contains a risky SSH fan-out or GPU rental pattern. See section 6 |
 | `self_check_reminder.sh` | Reminds the agent to check a long background command soon after its start |
 | `vastai_create_followup_check.sh` | After `vastai create instance`, adds a one-time cron entry that checks the instance (default: 30 minutes later) |
 | `versioning_autorun.py` | **Codex only, off by default.** With `HARNESS_VERSIONING_AUTORUN=1`, or with the file `~/.config/harness/enable/versioning_autorun`, a push that moved `main` in a repository that already has a version tag creates the next tag and a GitHub release (skipped when only documents changed). `HARNESS_VERSIONING_AUTORUN=0` forces it off |

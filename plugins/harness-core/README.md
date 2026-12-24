@@ -230,22 +230,39 @@ Blocks dangerous Bash commands **before** they run, with a deny response and an 
 
 Returns `permissionDecision: deny` via `hookSpecificOutput`. The user / Claude sees the block reason and rewrites the command.
 
-**Optional Go guard (off by default).** The dispatcher `bin/harness-hook` can let
-`harness-check`, the Go mirror of this guard, answer first. This applies to every
-CLI whose registration goes through the dispatcher: Claude Code, Codex, Kimi and
-Grok. agy calls Bash directly and stays on the shell guard. It is on only while
-`~/.config/harness/enable/go_guard` is a readable regular file and the binary at
-`~/.local/libexec/claude-harness/harness-check` has the SHA-256 pinned for this
-OS and architecture in `bin/harness-check.sha256`. Install it from a
-`prototypes/hook_runner/build.sh` output directory with
-`plugins/harness-core/bin/install-harness-check <build-dir>`, then
-`mkdir -p ~/.config/harness/enable && touch ~/.config/harness/enable/go_guard`.
-Go gets 0.5 s, measured from the start of the dispatcher. Only a complete answer in a known form is passed on:
-exit 0 with no output, exit 0 with one deny, or exit 2 with a refusal on stderr.
-Anything else (missing or changed binary, crash, signal, deadline, other exit
-status or output) is discarded, one `go_guard fallback <reason>` line goes to
-`~/.claude/state/hook_logs/hooks.log`, and the shell guard runs on the same input
-as without the switch. Delete the switch file to turn it off.
+#### Go version of the guard (optional)
+
+`harness-check` is a Go version of this guard. It is off by default. When it is
+on, it answers first for Claude Code, Codex, Kimi and Grok. agy stays on the
+shell guard. To turn it on:
+
+1. Hooks must run through the dispatcher `bin/harness-hook`. Codex setup links it
+   already, and Kimi and Grok call it from the checkout. **For Claude Code alone,
+   create the link; without it the switch does nothing and logs nothing:**
+   ```bash
+   mkdir -p ~/.local/bin
+   ln -s /path/to/claude-harness/plugins/harness-core/bin/harness-hook ~/.local/bin/harness-hook
+   ```
+2. From a clone, build and install. The build directory must not exist yet.
+   Only a binary with the SHA-256 in `bin/harness-check.sha256` is accepted, and
+   that needs Go 1.27.5:
+   ```bash
+   bash prototypes/hook_runner/build.sh /tmp/harness-check-build
+   bash plugins/harness-core/bin/install-harness-check /tmp/harness-check-build
+   ```
+3. Create the switch file:
+   ```bash
+   mkdir -p ~/.config/harness/enable && touch ~/.config/harness/enable/go_guard
+   ```
+
+**To turn it off, delete the switch file.** The next command goes to the shell
+guard.
+
+The Go version has 0.5 s from the start of the dispatcher. If the binary is
+missing or changed, the shell guard's own files were edited, or the answer is
+late, incomplete or unknown, its answer is discarded and the shell guard checks
+the same input. Each time, one `go_guard fallback <reason>` line goes to
+`~/.claude/state/hook_logs/hooks.log`.
 
 Claude Code's [PowerShell tool](https://code.claude.com/docs/en/tools-reference#powershell-tool)
 uses a different command language. `powershell_guard.sh` refuses every call to
@@ -402,7 +419,7 @@ This means earlier blocks may be missing. It does not arm quarantine.
 ## Customization
 
 - **Add a credential pattern** by editing `PATTERNS` in `credential_patterns.sh`. The last `|` separates the POSIX ERE from the replacement. Reserve `~` for the sed delimiter.
-- **Add a block rule**: edit `bash_command_guard.sh` `PATTERNS_REASONS` array, format `'<regex>:::<explanation>'`
+- **Add a block rule**: edit `bash_command_guard.sh` `PATTERNS_REASONS` array, format `'<regex>:::<explanation>'`. After an edit the Go version no longer matches and the shell guard answers
 - **Include memory mtimes in temporal grounding**: set `HARNESS_TEMPORAL_MEMORY_DIR=/path/to/memory`.
 
 After editing, restart Claude Code (or just start a new session — hooks are loaded at session init).

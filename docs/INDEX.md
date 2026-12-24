@@ -54,4 +54,4 @@ These describe the day they were written and are not updated.
   [WSL host restart](INCIDENT_WSL_HOST_RESTART_ATTEMPT_2026-08-15.md),
   [false roundtrip](INCIDENT_EPIFAN_FALSE_ROUNDTRIP_2026-08-16.md)
 - [`handouts/`](handouts/), [`reports/`](reports/), [`redteam/`](redteam/), [`magi/`](magi/), [`evidence/`](evidence/)
-- Release notes: [GitHub releases](https://github.com/hrmtz/claude-harness/releases); [`releases/`](releases/) has two early ones
+- Release notes: [v2.0.0](releases/v2.0.0.md) ([日本語](releases/v2.0.0_ja.md)), [GitHub releases](https://github.com/hrmtz/claude-harness/releases); [`releases/`](releases/) has two older ones

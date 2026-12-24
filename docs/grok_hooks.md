@@ -275,7 +275,8 @@ reversible.)
 ```bash
 grok /hooks    # harness.json appears under Global
 
-# deny fires (expect {"decision":"deny",...}):
+# the shell guard denies (expect {"decision":"deny",...}); this call skips the
+# dispatcher, so it does not test the optional Go version:
 printf '%s' '{"toolName":"run_terminal_command","toolInput":{"command":"sops -d x.enc.yaml"}}' \
   | GROK_SESSION_ID=test bash plugins/harness-core/hooks/bash_command_guard.sh
 

@@ -36,7 +36,7 @@ hook が異常終了や時間切れになると、多くの場合 tool はその
 
 - どのリポジトリでも `main` での `git commit` を拒否する。コマンドに `HARNESS_ACK_MAIN_COMMIT=1` か `--no-verify` があれば通る。`dev` より進んだ `main` の push には `HARNESS_ACK_MAIN_PUSH=1` が必要。
 - Claude Code の PowerShell tool は拒否する。Windows では WSL2 を使う。
-- 次の 2 つの hook は、有効にするまで動かない。[日本語以外の返答の差し戻し](plugins/harness-core/README.md#opt-in-japanese-reply-gate)と、Codex で `main` に push した後の[自動 tag・release](plugins/harness-rails/README.md#5-other-registered-hooks)。
+- 次の 2 つの hook は、有効にするまで動かない。[日本語以外の返答の差し戻し](plugins/harness-core/README.md#opt-in-japanese-reply-gate)と、Codex で `main` に push した後の[自動 tag・release](plugins/harness-rails/README.md#other-registered-hooks)。
 
 hook には `bash` 3.2 以上、`jq`、`rg`、**PyYAML 入りの** `python3` 3.10 以上が必要。macOS には PyYAML も十分新しい `python3` もない。PyYAML がないと guard は `sops exec-env` をすべて拒否する。[依存関係](plugins/harness-core/README.md#dependencies)を参照。
 
@@ -78,10 +78,13 @@ sops -d secrets.enc.yaml
 
 guard が理由を付けて拒否すれば正常。`sops` 自身のエラーが出たら hook は動いていない。
 
-## まだ使っていないもの
+## 任意: 速いコマンド guard
 
-- `prototypes/hook_runner` は、シェルコマンドの guard を Go に移植したものとその試験環境。使っているホストはない。動いているのはシェル版。
-- コピーして使う `CLAUDE.md` のひな形を予定している。
+シェルコマンドの guard には Go 版がある。有効にすると先に答え、答えられないときはシェル版が検査する。既定では無効で、ファイル 1 つで切り替える。[手順](plugins/harness-core/README.md#go-version-of-the-guard-optional)
+
+## 予定
+
+コピーして使う `CLAUDE.md` のひな形。
 
 残作業は [issue](https://github.com/hrmtz/claude-harness/issues) にある。
 
@@ -89,6 +92,7 @@ guard が理由を付けて拒否すれば正常。`sops` 自身のエラーが�
 
 - [`docs/INDEX.md`](docs/INDEX.md): 全文書の一覧
 - [`docs/CLAUDE_HARNESS_DISTILLED.md`](docs/CLAUDE_HARNESS_DISTILLED.md): hook が必要な理由。導入前に読むこと
+- [`docs/releases/v2.0.0_ja.md`](docs/releases/v2.0.0_ja.md): v2.0.0 の変更点
 - [`docs/ROADMAP.md`](docs/ROADMAP.md): 構成と設計判断
 
 ## ライセンス

@@ -36,7 +36,7 @@ A hook that crashes or times out usually lets the tool run. Keep the normal perm
 
 - `git commit` on `main` is refused in every repository, unless the command contains `HARNESS_ACK_MAIN_COMMIT=1` or `--no-verify`. A push of `main` while it is ahead of `dev` needs `HARNESS_ACK_MAIN_PUSH=1`.
 - Claude Code's PowerShell tool is refused. On Windows use WSL2.
-- Two hooks are off until you enable them: [Japanese-only replies](plugins/harness-core/README.md#opt-in-japanese-reply-gate) and, on Codex, [automatic tags and releases](plugins/harness-rails/README.md#5-other-registered-hooks) after a push to `main`.
+- Two hooks are off until you enable them: [Japanese-only replies](plugins/harness-core/README.md#opt-in-japanese-reply-gate) and, on Codex, [automatic tags and releases](plugins/harness-rails/README.md#other-registered-hooks) after a push to `main`.
 
 The hooks need `bash` 3.2+, `jq`, `rg` and `python3` 3.10+ **with PyYAML**. macOS ships neither PyYAML nor a new enough `python3`; without PyYAML the guard denies every `sops exec-env`. See [Dependencies](plugins/harness-core/README.md#dependencies).
 
@@ -78,10 +78,13 @@ sops -d secrets.enc.yaml
 
 The guard must refuse it and give a reason. An error from `sops` itself means the hooks are not active.
 
-## Not in use yet
+## Optional: faster command guard
 
-- `prototypes/hook_runner` is a Go port of the shell command guard with its test bench. No host uses it; the shell guard is the live one.
-- A `CLAUDE.md` skeleton to copy is planned.
+A Go version of the shell command guard can answer first, with the shell guard as fallback. It is off by default and one file turns it on or off: [setup](plugins/harness-core/README.md#go-version-of-the-guard-optional).
+
+## Planned
+
+A `CLAUDE.md` skeleton to copy.
 
 Open work is in the [issues](https://github.com/hrmtz/claude-harness/issues).
 
@@ -89,6 +92,7 @@ Open work is in the [issues](https://github.com/hrmtz/claude-harness/issues).
 
 - [`docs/INDEX.md`](docs/INDEX.md) lists all documents.
 - [`docs/CLAUDE_HARNESS_DISTILLED.md`](docs/CLAUDE_HARNESS_DISTILLED.md) (Japanese) explains why the hooks exist. Read it before you install them.
+- [`docs/releases/v2.0.0.md`](docs/releases/v2.0.0.md): what changed in v2.0.0.
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) has the architecture and the decisions.
 
 ## License
