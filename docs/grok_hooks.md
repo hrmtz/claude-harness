@@ -230,7 +230,12 @@ would break its parse and fail-open the deny.
 bash ~/projects/claude-harness/install-grok-hooks.sh
 ```
 
-This:
+Only the no-argument command above writes files. Pass `-h` or `--help` alone
+to print usage to stdout and exit 0. Any other arguments print usage to
+stderr and exit 64.
+
+The installer performs three steps.
+
 1. Backs up any existing `~/.grok/hooks/harness.json`
 2. Generates `harness.json` from `plugins/cross_cli_hooks.json` (`grok` section)
    + each plugin's `hooks/hooks.json` (event/matcher/timeout SSOT — the same

@@ -4,6 +4,17 @@
 # wrote without markers. Other hooks, [hooks.state] and all other config stay.
 set -euo pipefail
 
+if (( $# )); then
+    usage="Usage: ${0##*/} [-h|--help]"
+    if (( $# == 1 )) && [[ $1 == -h || $1 == --help ]]; then
+        printf '%s\n' "$usage" \
+            'With no arguments, remove legacy inline claude-harness hooks from ~/.codex/config.toml (honors CODEX_CONFIG).'
+        exit 0
+    fi
+    printf '%s\n' "$usage" >&2
+    exit 64
+fi
+
 HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CODEX_CONFIG="${CODEX_CONFIG:-$HOME/.codex/config.toml}"
 [[ -f "$CODEX_CONFIG" ]] || { echo "no Codex config: $CODEX_CONFIG"; exit 0; }
