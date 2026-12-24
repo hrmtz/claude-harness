@@ -17,7 +17,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from registry_backfill import inventory, match
-from reparent import IDENTITY, Refused, encoded, locked, read, registry, replace, require, sync_dir
+from reparent import IDENTITY, PANE, Refused, encoded, locked, read, registry, replace, require, sync_dir
 
 
 def check(name, row, local, live, directory):
@@ -37,9 +37,9 @@ def check(name, row, local, live, directory):
     (pane, _, _), = matches
     if local[parent]["pane_id"] != pane:
         return None, "parent-row-mismatch"
-    if row.get("parent_pane") == pane:
-        return pane, None
-    if "tmux_socket" in row or "tmux_server_pid" in row:
+    # A current row passes the same checks: it must already be, or then be, a valid binding.
+    current = row.get("parent_pane") == pane
+    if not current and ("tmux_socket" in row or "tmux_server_pid" in row):
         return None, "already-bound"
     session = row.get("session_id")
     # A held remote Codex gate compares its recorded parent_pane with the row.
@@ -48,7 +48,7 @@ def check(name, row, local, live, directory):
         return None, "codex-gate-pending"
     # The repaired row must be one registry-backfill will then bind.
     binding, reason = match(dict(row, parent_pane=pane), True, local, live)
-    if not binding:
+    if not binding and not (current and reason == "bound"):
         return None, f"backfill-{reason}"
     return pane, None
 
@@ -69,17 +69,19 @@ def plan(data, names, extra, directory):
         if row.get("parent_pane") == pane:
             report.append(f"current id={name} parent={row['parent_id']} pane={pane}")
             continue
+        previous = row.get("parent_pane")
+        previous = previous if isinstance(previous, str) and PANE.fullmatch(previous) else "<malformed>"
         updated = dict(row, parent_pane=pane)
         require({k for k in row.keys() | updated.keys() if row.get(k) != updated.get(k)} == {"parent_pane"},
                 "only parent_pane may change")
         lines[latest[name]] = encoded(updated)
         changed += 1
-        report.append(f"plan id={name} parent={row['parent_id']} pane={row.get('parent_pane')}->{pane}")
+        report.append(f"plan id={name} parent={row['parent_id']} pane={previous}->{pane}")
     counts = f"planned={changed}/{len(names)} current={len(names) - changed - len(refused)} refused={len(refused)}"
     return [data[0], b"".join(lines)], report, refused, counts
 
 
-def apply(paths, before, after, names, extra, directory):
+def apply(paths, before, first, names, extra, directory):
     root = Path.home() / "sanada_backup_persistent"
     root.mkdir(mode=0o700, exist_ok=True)
     backup = Path(tempfile.mkdtemp(dir=root, prefix=time.strftime("formation_parent_pane_repair_%Y%m%d_%H%M%S_")))
@@ -89,10 +91,13 @@ def apply(paths, before, after, names, extra, directory):
         replace(target, data)
         require(read(target) == data, "backup verification failed", 7)
     print(f"backup={backup}", flush=True)
-    # registry.lock cannot keep a pane alive. Recheck right before the one write.
-    require(plan(before, names, extra, directory)[0] == after, "tmux panes changed before commit", 8)
-    replace(paths[1], after[1])
-    require(read(paths[1]) == after[1], "registry verification failed", 7)
+    # registry.lock cannot keep a pane alive. Recheck every verdict, not only the bytes, before the one write.
+    second = plan(before, names, extra, directory)
+    if second != first:
+        changed = sorted({line.split()[1] for line in set(first[1]) ^ set(second[1])})
+        raise Refused(f"verdict changed before commit for {' '.join(changed) or 'the plan'}: nothing written")
+    replace(paths[1], first[0][1])
+    require(read(paths[1]) == first[0][1], "registry verification failed", 7)
 
 
 def main(directory, args):
@@ -118,12 +123,13 @@ def main(directory, args):
             before = [read(p) for p in paths]
             if not opts.apply:
                 stack.close()  # Preview probes must not block registry heartbeats.
-            after, report, refused, counts = plan(before, opts.ids, opts.socket, directory)
+            first = plan(before, opts.ids, opts.socket, directory)
+            after, report, refused, counts = first
             for line in report:
                 print(line)
             require(not refused, f"refused {len(refused)}/{len(opts.ids)}: nothing written")
             if opts.apply and after != before:
-                apply(paths, before, after, opts.ids, opts.socket, directory)
+                apply(paths, before, first, opts.ids, opts.socket, directory)
             print("applied" if opts.apply else "dry-run", counts)
     except Refused as error:
         print(f"registry_repair_parent_pane: {error}", file=sys.stderr)

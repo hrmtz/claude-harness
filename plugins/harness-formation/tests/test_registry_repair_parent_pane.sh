@@ -135,12 +135,13 @@ twin_b="$(tmux new-window -dP -F '#{pane_id}' 'sleep 300')"
 tmux set-option -p -t "$twin_a" @formation_identity_locked twin
 tmux set-option -p -t "$twin_b" @formation_identity_locked twin
 cases=(unknown-id inactive invalid-route parent-not-registered no-live-lock ambiguous
-  parent-row-mismatch already-bound codex-gate-pending backfill-stale-or-incomplete-binding)
+  parent-row-mismatch already-bound codex-gate-pending backfill-stale-or-incomplete-binding
+  current-stale-binding current-gate-pending current-gate-sending)
 refused=0
-for reason in "${cases[@]}"; do
+for label in "${cases[@]}"; do
   cp "$fixture/local.base" "$registry"; cp "$fixture/remote.base" "$remote"
-  id=case-x row="$base_row" lrow=""
-  case "$reason" in
+  id=case-x row="$base_row" lrow="" reason="$label"
+  case "$label" in
     unknown-id) id=nobody row="" ;;
     inactive) row="$(jq -c '.state = "closed"' <<<"$base_row")" ;;
     invalid-route) row="$(jq -c '.parent_id = "case-x"' <<<"$base_row")" ;;
@@ -157,6 +158,14 @@ for reason in "${cases[@]}"; do
     backfill-stale-or-incomplete-binding)
       jq -c --arg s "$socket" 'if .id == "lead" then .tmux_socket = $s | .tmux_server_pid = 2 else . end' \
         "$fixture/local.base" >"$registry" ;;
+    # A row already on the right pane is checked as fully as the others (review #752 B1).
+    current-stale-binding) reason=backfill-stale-or-incomplete-binding
+      row="$(jq -c --arg p "$lead" --arg s "$socket" '.parent_pane = $p | .tmux_socket = $s | .tmux_server_pid = 2' <<<"$base_row")" ;;
+    current-gate-*) reason=codex-gate-pending
+      row="$(jq -c --arg p "$lead" '.parent_pane = $p' <<<"$base_row")"
+      gate="$dir/remote-codex-$(jq -r .session_id <<<"$base_row")"
+      [[ "$label" != *sending ]] || gate="$gate.sending"
+      touch "$gate" ;;
   esac
   [[ -z "$row" ]] || jq -c '.id = "case-x"' <<<"$row" >>"$remote"
   [[ -z "$lrow" ]] || printf '%s\n' "$lrow" >>"$registry"
@@ -169,7 +178,7 @@ for reason in "${cases[@]}"; do
     [[ "$(sha "$registry")" == "$l" && "$(sha "$remote")" == "$r" ]]
   done
   rm -f "$dir/remote-codex-"*
-  [[ "$reason" != parent-row-mismatch ]] || tmux set-option -p -t "$twin_a" @formation_identity_locked twin
+  [[ "$label" != parent-row-mismatch ]] || tmux set-option -p -t "$twin_a" @formation_identity_locked twin
   refused=$((refused + 1))
 done
 cp "$fixture/local.base" "$registry"; cp "$fixture/remote.base" "$remote"
@@ -179,6 +188,57 @@ rm -r "$dir/reparent"
 [[ ! -e "$HOME/sanada_backup_persistent" && "$(sha "$registry")" == "$before_local" &&
    "$(sha "$remote")" == "$before_remote" ]]
 echo "refusals: named reasons $refused/${#cases[@]} (dry run and apply), bad arguments 2/2, pending reparent 1/1, writes 0"
+
+# Recheck (review #752 B2): a verdict that changes between plan and write stops the run,
+# even when the planned bytes do not. orch-b is planned; case-y is current under another parent.
+tmux set-option -p -t "$twin_b" @formation_identity_locked lead3
+cp "$fixture/local.base" "$fixture/local.y"; cp "$fixture/remote.base" "$fixture/remote.y"
+printf '{"id":"lead3","pane_id":"%s"}\n' "$twin_b" >>"$fixture/local.y"
+jq -c --arg p "$twin_b" '.id = "case-y" | .parent_id = "lead3" | .parent_pane = $p' <<<"$base_row" >>"$fixture/remote.y"
+shims="$fixture/shims"
+mkdir -p "$shims"
+# Hold the recheck's first lock probe (the backup exists only then) until the driver lets go.
+cat >"$shims/tmux" <<EOF
+#!/bin/bash
+if [[ "\$3" == show-options && -f '$fixture/pause' && -d "\$HOME/sanada_backup_persistent" ]]; then
+  touch '$fixture/held'
+  while [[ -f '$fixture/pause' ]]; do sleep .02; done
+fi
+exec '$(command -v tmux)' "\$@"
+EOF
+chmod 700 "$shims/tmux"
+paused_apply() {  # $1: 1 removes case-y's parent lock while the recheck is held, 0 changes nothing
+  local rc=0 pid
+  rm -rf "$fixture/home2" "$fixture/held"; mkdir "$fixture/home2"; touch "$fixture/pause"
+  HOME="$fixture/home2" PATH="$shims:$PATH" python3 -IB "$repair" "$dir" --apply orch-b case-y &
+  pid=$!
+  for _ in {1..400}; do [[ ! -e "$fixture/held" ]] || break; sleep .025; done
+  [[ -e "$fixture/held" ]] || { rm -f "$fixture/pause"; fail "recheck never held"; }
+  [[ "$1" == 0 ]] || tmux set-option -pu -t "$twin_b" @formation_identity_locked
+  rm -f "$fixture/pause"
+  wait "$pid" || rc=$?
+  tmux set-option -p -t "$twin_b" @formation_identity_locked lead3
+  [[ -d "$fixture/home2/sanada_backup_persistent" ]] || return 99
+  return "$rc"
+}
+for mode in 1 0; do
+  cp "$fixture/local.y" "$registry"; cp "$fixture/remote.y" "$remote"
+  l="$(sha "$registry")" r="$(sha "$remote")"
+  if [[ "$mode" == 1 ]]; then
+    expect 5 paused_apply 1
+    grep -q '^registry_repair_parent_pane: verdict changed before commit for id=case-y: nothing written$' "$err" ||
+      fail "recheck: $(<"$err")"
+    [[ "$(sha "$registry")" == "$l" && "$(sha "$remote")" == "$r" ]]
+  else
+    expect 0 paused_apply 0  # control: the same held run with nothing changed writes orch-b
+    grep -q '^applied planned=1/2 current=1 refused=0$' "$out"
+    [[ "$(sha "$registry")" == "$l" && "$(sha "$remote")" != "$r" ]]
+  fi
+done
+tmux set-option -pu -t "$twin_b" @formation_identity_locked
+cp "$fixture/local.base" "$registry"; cp "$fixture/remote.base" "$remote"
+[[ "$(sha "$registry")" == "$before_local" && "$(sha "$remote")" == "$before_remote" ]]
+echo "recheck: changed verdict refused with nothing written 1/1; unchanged held control applied 1/1"
 
 # Apply: backup of both files first, then only the five latest rows change.
 expect 0 run_repair --apply "${workers[@]}"
