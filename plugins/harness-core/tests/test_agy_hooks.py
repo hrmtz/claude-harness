@@ -397,6 +397,7 @@ class AntigravityHooks(unittest.TestCase):
         return out["reason"]
 
     def test_stop_language_and_stall(self):
+        self.env["HARNESS_JAPANESE_REPLY_GATE"] = "1"  # opt-in (#768)
         english = "Please check the result of this change."
         self.stop("japanese_reply_gate.py", [self.response(english)])
         self.stop("stall_autocontinue.sh", [self.response('<invoke name="example">')])
