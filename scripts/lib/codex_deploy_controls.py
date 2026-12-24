@@ -13,6 +13,7 @@ from codex_deploy_release import binary_digest, require
 
 
 LIB = Path(__file__).resolve().parents[2] / "plugins/harness-formation/lib"
+APPEND = 'mailbox_append "$1" "$2" "$3" "" 0 "$4"'
 INSTRUCTIONS = {
     "announce": "Check every loaded thread. Close admission. Finish the turn, save and verify each "
                 "handoff and job disposition, then reap the named stops. Keep exceptions paused. "
@@ -37,6 +38,30 @@ def subject(row):
     return f"{row['worker']}@{row['pane']}/{row['thread']}"
 
 
+def roster_digest(state):
+    # Bind every parent to the entire inventory, including other parents and process identities.
+    return fingerprint([state["id"], state["host"], state["repo"], state["commit"],
+                        state["before"], state["exceptions"], state.get("carry"),
+                        state.get("carried"), state.get("retired")])
+
+
+def switch_hold(state, run, *, record=False):
+    sender = "deploy-" + state["id"][:16]
+    body = f"[HOLD] #528 switch stopped before move. Stay paused. run={run} roster={roster_digest(state)}"
+    for fleet, parent in sorted({(r["fleet"], r["parent"]) for r in state["before"]}):
+        msg = "deploy-" + fingerprint([state["id"], "hold", fleet, parent])[:24]
+        if record:
+            mailbox(fleet, APPEND, sender, parent, body, msg)
+        else:
+            found = mailbox(fleet, """[[ -f "$MAILBOX_LOG" ]] || exit 0
+                jq -n --rawfile log "$MAILBOX_LOG" --arg sender "$1" \
+                --arg parent "$2" --arg body "$3" --arg msg "$4" "$MAILBOX_ROWS_JQ"'
+                [mailbox_rows | select(.from == $sender and .msg_id == $msg)]
+                | length == 1 and (.[0] | .to == $parent and .body == $body)'""",
+                sender, parent, body, msg)
+            require(found.strip() == b"true", "carry-hold-unverified")
+
+
 def ask(state, phase, *, create=False, retry=False):
     groups = defaultdict(list)
     for row in state["before"]:
@@ -48,14 +73,16 @@ def ask(state, phase, *, create=False, retry=False):
         groups[row["fleet"], row["parent"]].append(item)
     sender = "deploy-" + state["id"][:16]
     approvals = state.setdefault("requests", {})
+    require(groups or not (approvals or state.get("carry")), "approval-roster-empty")
     instruction = INSTRUCTIONS[phase]
     if state.get("carry"):
         if phase == "announce":
             instruction += " Reap only stop= entries. Verify handoffs for stopped= and retire= entries."
         instruction += " Confirm each retire= reason and leave those workers stopped."
     confirmed = 0
+    digest = roster_digest(state)
     for (fleet, parent), subjects in groups.items():
-        binding = fingerprint([state["id"], state["commit"], phase, fleet, parent, subjects])
+        binding = fingerprint([digest, phase, fleet, parent, subjects])
         entry = approvals.setdefault(binding, {"attempt": 0})
         if retry and entry.get("status") == "declined":
             entry["attempt"] += 1
@@ -72,11 +99,13 @@ def ask(state, phase, *, create=False, retry=False):
                              sender, parent, question, msg)
             request = json.loads(result)["request_id"]
             require(re.fullmatch("req-[a-f0-9]{32}", request), "invalid-request")
-            mailbox(fleet, 'mailbox_append "$1" "$2" "$3" "" 0 "$4"', sender, parent,
+            mailbox(fleet, APPEND, sender, parent,
                     f"[ASK request_id={request}] " + question.replace("REQUEST_ID", request), msg)
             entry["request"] = request
         request = entry["request"]
-        event = json.loads(mailbox(fleet, 'request_current_one "$1" --existing', request))
+        current = mailbox(fleet, 'request_current_one "$1" --existing', request)
+        require(current.strip(), "request-missing")
+        event = json.loads(current)
         expected = dict(request_id=request, msg_id=msg, parent_id=parent,
                         worker_id=sender, question=question, next_state="RUNNING")
         require(all(event.get(key) == value for key, value in expected.items()), "request-mismatch")

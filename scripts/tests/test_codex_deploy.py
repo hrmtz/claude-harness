@@ -237,12 +237,16 @@ class Deploy(unittest.TestCase):
                             "rejected" if wrong else expected], check=True, stdout=subprocess.DEVNULL,
                            env=dict(self.env, FORMATION_HOME=str(fleet)))
 
-    def quiet(self):
-        self.phase("announce")
+    def quiet(self, exceptions=()):
+        options = []
+        for i in exceptions:
+            options.extend(("--exception", Path(self.data["jobs"][i]["files"][0]).stem[-36:]))
+        self.phase("announce", 0, *options)
         self.resolve()
-        self.stop(0, 1)
+        stops = {0, 1} - set(exceptions)
+        self.stop(*stops)
         self.data["now"] += 3
-        self.assertIn("stopped=2/2", self.phase("quiet"))
+        self.assertIn(f"stopped={len(stops)}/{len(stops)}", self.phase("quiet"))
 
     def probe(self):
         ids = self.state()["probe_ids"]
@@ -350,21 +354,21 @@ class Deploy(unittest.TestCase):
         self.held_switch()
         print("unreviewed kit refused before ASK 1/1, reused source version refused before move 1/1")
 
-    def held_switch(self):
+    def held_switch(self, exceptions=()):
         reviewed = self.target
         self.git("checkout", "--detach", reviewed)
         write(self.repo / "plugins/harness-core/.codex-plugin/plugin.json", dict(name=NAMES[0], version=OLD))
         self.target = self.commit("changed bytes under existing version")
         self.git("checkout", "--detach", self.original)
-        self.quiet()
+        self.quiet(exceptions)
         self.assertIn("version-reuse", self.phase("switch", 3))
         self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
-        stopped = {row["worker"]: row for row in self.state()["before"]}
+        roster = {row["worker"]: row for row in self.state()["before"]}
         self.target, self.run_id, self.when = reviewed, "recovery", self.data["now"] + 1
-        self.assertIn("inventory covered=0/0", self.phase("inventory"))
-        return stopped
+        return roster
 
     def recover(self, *options):
+        self.assertIn("inventory covered=0/0", self.phase("inventory"))
         self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture", *options))
         self.resolve()
         self.data["now"] += 3
@@ -395,8 +399,52 @@ class Deploy(unittest.TestCase):
         print("carry stopped 2/2 from inventory 0/0, missing, old process and resumed thread held 3/3, "
               "homes 2/2, fresh 2/2")
 
+    def test_carry_departed_exception(self):
+        self.held_switch((0,))
+        self.stop(0)
+        self.recover()
+        self.resolve()
+        self.add_worker(1)
+        self.assertIn("respawned=1/2 exceptions=0/0 retired=0/2 missing=1", self.phase("report", 3))
+        self.add_worker(0)
+        self.assertIn("respawned=2/2", self.phase("report"))
+        print("departed exception missing 1/2 held, fresh 2/2")
+
+    def test_carry_all_exceptions(self):
+        self.held_switch((0, 1))
+        self.stop(0, 1)
+        self.recover()
+        self.resolve()
+        self.assertIn("respawned=0/2 exceptions=0/0 retired=0/2 missing=2", self.phase("report", 3))
+        self.add_worker(0)
+        self.add_worker(1)
+        self.assertIn("respawned=2/2", self.phase("report"))
+        print("departed exceptions 2/2, zero live held 1/1, fresh 2/2")
+
+    def test_carry_live_exception(self):
+        old = self.held_switch((0,))
+        thread = old["worker-0"]["thread"]
+        options = ("--carry", "fixture", "--exception", thread)
+        self.data["jobs"][0]["start"] += 1
+        self.assertIn("carried-thread-live", self.phase("announce", 3, *options))
+        self.data["jobs"][0]["start"] -= 1
+        self.assertIn("parents=0/2", self.phase("announce", 0, *options))
+        self.resolve()
+        self.data["now"] += 3
+        self.assertIn("stopped=1/1 exceptions=1/1", self.phase("quiet"))
+        self.phase("switch")
+        self.probe()
+        self.assertIn("exception-control-required", self.phase("reopen", 3))
+        self.receipt(0, self.state()["challenges"][thread])
+        self.phase("reopen")
+        self.resolve()
+        self.add_worker(1)
+        self.assertIn("respawned=1/2 exceptions=1/1 retired=0/2", self.phase("report"))
+        print("changed exception and missing challenge held 2/2, kept 1/2 plus fresh 1/2")
+
     def test_carry_retirement(self):
-        old = self.held_switch()["worker-1"]
+        old = self.held_switch((1,))["worker-1"]
+        self.stop(1)
         options = ("--carry", "fixture", "--retire")
         self.assertIn("unknown-retirement", self.phase("announce", 3, *options, str(uuid.uuid4()), "done"))
         self.phase("announce", 2, *options, old["thread"], "")
@@ -430,8 +478,65 @@ class Deploy(unittest.TestCase):
         old = json.loads((folder / "fixture.json").read_text())
         write(folder / "elsewhere.json", dict(old, host="elsewhere", held=True))
         self.assertIn("carry-host-mismatch", self.phase("announce", 3, "--carry", "elsewhere"))
+        write(folder / "fixture.json", dict(old, held=True))
+        self.assertIn("carry-hold-unverified", self.phase("announce", 3, "--carry", "fixture"))
         self.assertFalse((folder / "recovery.json").exists())
-        print("invalid ID, missing, quiet-only and other-host carries refused 4/4, new states 0/4")
+        print("invalid ID, missing, quiet-only, other-host and edited held flag refused 5/5, new states 0/5")
+
+    def test_carry_evidence(self):
+        self.held_switch()
+        folder = self.store / "codex-deploy"
+        path = folder / "fixture.json"
+        source = json.loads(path.read_bytes())
+        before = source["before"]
+        for change, reason in (
+                (dict(moving={}), "carry-run-not-held"),
+                (dict(published={}), "carry-run-not-held"),
+                (dict(repo=str(self.home)), "carry-repo-mismatch"),
+                (dict(exceptions=before), "carry-hold-unverified"),
+                (dict(before=[]), "carry-empty-roster"),
+                (dict(before=before[:1]), "carry-hold-unverified"),
+                (dict(before=[dict(row, start=7) for row in before]), "carry-hold-unverified")):
+            write(path, dict(source, **change))
+            self.assertIn(reason, self.phase("announce", 3, "--carry", "fixture"))
+        write(path, source)
+        mailbox = self.fleets[1] / "mailbox/log.jsonl"
+        parked = mailbox.rename(mailbox.with_name("offline"))
+        self.assertIn("carry-hold-unverified", self.phase("announce", 3, "--carry", "fixture"))
+        parked.rename(mailbox)
+        events = self.fleets[0] / "requests/events.jsonl"
+        lines = events.read_text().splitlines(keepends=True)
+        write(events, lines[0])
+        self.assertIn("carry-announce-unconfirmed", self.phase("announce", 3, "--carry", "fixture"))
+        self.assertFalse((folder / "recovery.json").exists())
+        self.assertFalse((folder / "fixture.carried").exists())
+        write(events, "".join(lines))
+        self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture"))
+        print("moving, published and other checkout refused 3/3, roster edits refused 4/4, "
+              "missing HOLD or unconfirmed source refused 2/2, restored approvals 2/2")
+
+    def test_carry_consumes_source(self):
+        self.quiet()
+        path = self.store / "codex-deploy/fixture.json"
+        source = self.state()
+        for rows, reason in (([], "approval-roster-empty"), (source["before"][:1], "approval-not-requested")):
+            write(path, dict(source, before=rows))
+            self.assertIn(reason, self.phase("switch", 3))
+        write(path, source)
+        link = self.home / ".local/bin/harness-hook"
+        parked = link.rename(link.with_name("offline"))
+        self.assertIn("dispatcher-mismatch", self.phase("switch", 3))
+        parked.rename(link)
+        self.run_id, self.when = "recovery", self.data["now"] + 1
+        for _ in range(2):
+            self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture"))
+        self.run_id = "other-recovery"
+        self.assertIn("carry-run-consumed", self.phase("announce", 3, "--carry", "fixture"))
+        self.run_id = "fixture"
+        self.assertIn("run-consumed", self.phase("switch", 3))
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
+        print("source roster truncations refused 2/2, same recovery announced 2/2, "
+              "second carry and source switch refused 2/2, moves 0/1")
 
     def test_conflicting_locks(self):
         self.phase("announce")

@@ -45,7 +45,7 @@ def arguments(argv):
     parser.add_argument("--at", help="announced UTC switch time, YYYY-MM-DDTHH:MM:SSZ")
     parser.add_argument("--owner", help="local parent of the deploy probe (default fm-orch)")
     parser.add_argument("--exception", action="append", help="thread UUID that must stay alive, repeatable")
-    parser.add_argument("--carry", metavar="RUN", help="announce with the stops from a held switch")
+    parser.add_argument("--carry", metavar="RUN", help="announce with the roster from a held switch")
     parser.add_argument("--retire", nargs=2, action="append", metavar=("THREAD", "REASON"),
                         help="ask the parent to retire a carried thread with a reason code, repeatable")
     parser.add_argument("--retry", action="store_true", help="ask only parents who declined")
@@ -71,15 +71,17 @@ def identity(row):
     return row["fleet"], row["worker"], row["parent"], row["home"]
 
 
-def carry(root, args):
+def carry(root, args, claim):
     path = cache.plain(root / (args.carry + ".json"))
     require(path.is_file(), "carry-run-not-found")
+    require(not claim.exists() or json.loads(claim.read_bytes()) == args.run, "carry-run-consumed")
     previous = json.loads(path.read_bytes())
     require(previous["host"] == platform.node(), "carry-host-mismatch")
     require(previous["repo"] == str(args.repo), "carry-repo-mismatch")
     require(previous.get("quiet") is True and previous.get("held") is True
             and "moving" not in previous and "published" not in previous, "carry-run-not-held")
-    return [row for row in previous["before"] if row not in previous["exceptions"]]
+    require(previous["before"], "carry-empty-roster")
+    return previous
 
 
 def announce(args, state, rows, homes, carried):
@@ -182,14 +184,20 @@ def hold_readers(locks, rows, switching):
         shared(Path(fleet) / "formation", os.O_DIRECTORY)
 
 
-def perform(args, state, save, scan, homes, locks, carried):
+def perform(args, state, save, scan, homes, locks, previous):
     phase, repo, commit = args.phase, args.repo, args.commit
     rows = scan()
     if phase == "report":
         require(state.get("reopened_at") and report(state, rows), "unverified-respawns")
     require(not any(row["error"] for row in rows), "inventory-gap")
+    carried = previous.get("before", [])
     hold_readers(locks, state.get("before", carried) + rows, phase == "switch")
     require(scan() == rows, "roster-changed")
+    if previous:
+        controls.switch_hold(previous, args.carry)
+        require(controls.ask(previous, "announce"), "carry-announce-unconfirmed")
+        # Only an unchanged live exception is already counted in the new inventory.
+        carried = [r for r in carried if r not in previous["exceptions"] or r not in rows]
     homes = sorted(set(homes) | {row["home"] for row in rows + carried})
     runtime = release.runtime(repo)
     if not state:
@@ -219,6 +227,7 @@ def perform(args, state, save, scan, homes, locks, carried):
                 release.switch(state, lambda: check_quiet(state, scan()), save)
             except Hold:
                 if not state.get("moving"):
+                    controls.switch_hold(state, args.run, record=True)
                     state["held"] = True
                     save()
                 raise
@@ -323,19 +332,29 @@ def execute(args):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path = cache.plain(root / (args.run + ".json"))
+        require(not cache.plain(root / (args.run + ".carried")).exists(), "run-consumed")
         require(path.exists() or args.phase == "announce", "announcement-required")
         state = json.loads(path.read_bytes()) if path.exists() else {}
-        carried = carry(root, args) if args.carry and not state else []
+        previous = {}
+        if args.carry and not state:
+            claim = cache.plain(root / (args.carry + ".carried"))
+            previous = carry(root, args, claim)
 
-        def save():
+        def persist(destination, value):
             with tempfile.NamedTemporaryFile(dir=root, delete=False, mode="w") as output:
-                json.dump(state, output, sort_keys=True)
+                json.dump(value, output, sort_keys=True)
                 output.flush()
                 os.fsync(output.fileno())
-            os.replace(output.name, path)
+            os.replace(output.name, destination)
+
+        def save():
+            # Freeze the source first. Only this recovery can resume an interrupted claim.
+            if previous and not claim.exists():
+                persist(claim, args.run)
+            persist(path, state)
 
         with ExitStack() as locks:
-            perform(args, state, save, scan, homes, locks, carried)
+            perform(args, state, save, scan, homes, locks, previous)
     finally:
         os.close(fd)
 
