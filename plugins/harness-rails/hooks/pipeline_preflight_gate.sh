@@ -37,7 +37,8 @@ fi
 # ONLY inside quotes (echo/printf/python -c prose, doc strings) and there is no shell
 # interpreter sink, it is inert data — don't gate it. `echo '...loop...' | bash` keeps
 # gating because the sink is present.
-CMD_UNQUOTED=$(printf '%s' "$CMD" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+# A quoted word becomes Q, not nothing, so `>"$log" &` stays `>Q &` and keeps its job & (#800).
+CMD_UNQUOTED=$(printf '%s' "$CMD" | sed -E "s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g")
 HAS_SHELL_SINK=0
 if echo "$CMD" | grep -qE '\|[[:space:]]*(bash|zsh|dash|ksh|sh)([[:space:]]|$)|(^|[^a-zA-Z_/])(bash|zsh|dash|ksh|sh)[[:space:]]+-c|(^|[^a-zA-Z_])eval[[:space:]]'; then
   HAS_SHELL_SINK=1
@@ -80,10 +81,8 @@ fi
 # Match either:
 #  - for X in 0 1 2 3 ... do ... &
 #  - for X in $(seq ...) do ... &
-# Only a lone & starts a job: &&, |&, &> and a redirect with a target (>&2, <&0, >&/dev/null)
-# are not jobs (#800). A quoted target is stripped first, so `>"$log" &` leaves `> &`:
-# a >& or <& followed by a space or a shell operator is still a job.
-loop_has_job() { sed -E 's/&&|\|&|&>|[<>]&[^[:space:]&;|)]//g' | grep -qE 'do.*&'; }
+# Only a lone & starts a job: &&, |&, &>, >& and <& are not background jobs (#800).
+loop_has_job() { sed -E 's/&&|[<>|]&|&>//g' | grep -qE 'do.*&'; }
 if { echo "$CMD_UNQUOTED" | grep -qE 'for[[:space:]]+[a-zA-Z_]+[[:space:]]+in[[:space:]]+(0[[:space:]]+1[[:space:]]+2[[:space:]]+3|.*\$\(seq)' && \
      echo "$CMD_UNQUOTED" | loop_has_job; } || \
    { [ "$HAS_SHELL_SINK" -eq 1 ] && \
