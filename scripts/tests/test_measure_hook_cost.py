@@ -476,12 +476,293 @@ class MeasureHookCostTest(unittest.TestCase):
         s = mhc.spread([5, 1, 4, 2, 3])
         self.assertEqual((s["median"], s["p25"], s["p75"], s["min"], s["max"]), (3, 2, 4, 1, 5))
         self.assertEqual(mhc.spread([7])["p75"], 7)
+        self.assertAlmostEqual(mhc.spread(list(range(11)))["p90"], 9)
 
     def test_matcher_follows_claude_code(self) -> None:
         for matcher, expected in [(None, True), ("", True), ("*", True), ("Bash", True),
                                   ("Bash|Read", True), ("Bas", False), ("Read|Grep", False),
                                   ("B.", True), ("mcp__.*", False), ("Write|Edit|apply_patch", False)]:
             self.assertEqual(mhc.matches(matcher, "Bash"), expected, matcher)
+
+    def test_payloads_follow_the_claude_shape_per_step(self) -> None:
+        steps = mhc.parse_steps(mhc.ALL_STEPS)
+        self.assertEqual(len(steps), 15)
+        self.assertIn(("SessionStart", "startup"), steps)
+        self.assertIn(("Stop", None), steps)
+        for event, tool in steps:
+            body = json.loads(mhc.payload(event, tool, "ls", self.tmp, "toolu_1"))
+            self.assertEqual(body["hook_event_name"], event)
+            self.assertEqual(body["session_id"], SID)
+            if event in mhc.EVENTS:
+                name, ext = mhc.tool_parts(tool)
+                self.assertEqual((body["tool_name"], body["tool_use_id"]), (name, "toolu_1"))
+                self.assertEqual("tool_response" in body, event == "PostToolUse")
+                if name != "Bash":
+                    self.assertEqual(body["tool_input"]["file_path"], str(self.tmp / "work" / f"sample.{ext}"))
+            else:
+                self.assertNotIn("tool_name", body)
+        # the edit is a real slice of the sample, and Write sends the edited file
+        for ext, (text, old, new) in mhc.SAMPLES.items():
+            edit = json.loads(mhc.payload("PreToolUse", f"Edit.{ext}", "", self.tmp, ""))["tool_input"]
+            self.assertIn(edit["old_string"], text)
+            write = json.loads(mhc.payload("PreToolUse", f"Write.{ext}", "", self.tmp, ""))["tool_input"]
+            self.assertEqual(write["content"], text.replace(old, new))
+        self.assertTrue(mhc.SAMPLES["sh"][0].startswith("#!/bin/sh\n"))  # not bash: the zsh check scans it
+        self.assertIn("executemany(", mhc.SAMPLES["py"][1])  # the psycopg check parses the edit
+        self.assertEqual(mhc.step_label("PreToolUse", "Edit.sh"), "PreToolUse[Edit.sh]")
+        self.assertEqual(json.loads(mhc.payload("SessionStart", "startup", "", self.tmp, ""))["source"], "startup")
+        self.assertIn("prompt", json.loads(mhc.payload("UserPromptSubmit", None, "", self.tmp, "")))
+        self.assertIs(json.loads(mhc.payload("Stop", None, "", self.tmp, ""))["stop_hook_active"], False)
+        for bad in ("PreToolUse", "Stop:Bash", "Nope", "", "PreToolUse:Bash.sh", "PreToolUse:Edit.rb"):
+            with self.assertRaises(SystemExit):
+                mhc.parse_steps(bad)
+
+    def test_steps_run_the_hooks_of_each_event_and_tool(self) -> None:
+        path = self.settings("s", {
+            "PreToolUse": [hook("cat > /dev/null", "Read"), hook(": edit", "Edit|Write")],
+            "PostToolUse": [hook('cat > "$HOME/post.$$.json"', "Edit")],
+            "UserPromptSubmit": [hook(": prompt", "ignored")],  # Claude Code ignores this matcher
+            "Stop": [hook(": stop")],
+            "SessionStart": [hook(": resume", "resume"), hook(": any")],
+        })
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0",
+                                 "--steps", mhc.ALL_STEPS)
+        row = result["a"]["trials"][0]
+        ran = sorted(f'{h["event"]}:{h["hook"]}' for h in row["per_hook"])
+        self.assertEqual(ran, sorted(["PreToolUse[Read]:cat", "PreToolUse[Edit]::", "PreToolUse[Write]::",
+                                      "PreToolUse[Edit.sh]::", "PreToolUse[Write.sh]::",
+                                      "PostToolUse[Edit]:cat", "PostToolUse[Edit.sh]:cat",
+                                      "UserPromptSubmit::", "Stop::", "SessionStart::"]))
+        self.assertEqual(len(row["event_wait_ms"]), 15)
+        self.assertIn("p90", result["a"]["summary"]["per_hook_ms"]["Stop::"])
+        self.assertIn("SessionStart", result["a"]["summary"]["event_wait_ms"])
+        # a hook of a measured non-Bash step is checked against the dispatcher shape
+        done = subprocess.run([sys.executable, str(SCRIPT), "--a", f"{ROOT}={path}", "--steps", "Stop"],
+                              capture_output=True, text=True)
+        self.assertEqual(done.returncode, 2, done.stderr)
+
+    def test_leave_one_out_ranks_by_what_a_hook_adds_to_the_wait(self) -> None:
+        slow, fast = self.tmp / "slow.sh", self.tmp / "fast.sh"
+        slow.write_text("sleep 0.3\n")
+        fast.write_text("sleep 0.02\n")
+        path = self.settings("l", {"PreToolUse": [hook(f"sh {slow}"), hook(f"sh {fast}")],
+                                   "Stop": [hook(": stop")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--loo", "--aa", "3", "--pairs", "3",
+                                 "--loo-extend", "5", "--warmup", "0", "--steps", "PreToolUse:Bash,Stop")
+        pre = result["loo"]["PreToolUse"]
+        self.assertEqual((pre["invalid"], len(pre["hooks"])), (0, 2))
+        self.assertGreater(pre["wait_all"]["median"], 280)
+        top, hidden = pre["hooks"]
+        self.assertEqual(top["hook"], "PreToolUse:slow.sh")
+        self.assertGreater(top["diff"]["median"], 200)  # without it the wait is the fast hook's
+        self.assertFalse(top["within_noise"])
+        self.assertEqual(top["pairs"], 3)
+        self.assertGreater(top["own_ms"]["median"], 280)
+        # the fast hook runs inside the slow one's wait: removing it saves next to nothing
+        self.assertLess(abs(hidden["diff"]["median"]), 100)
+        self.assertGreater(hidden["own_ms"]["median"], 15)
+        self.assertIn(hidden["pairs"], (3, 5))
+        self.assertEqual([h["hook"] for h in result["loo"]["Stop"]["hooks"]], ["Stop::"])
+        self.assertEqual(result["shim"]["failures"], [])
+        self.assertIn("wait with all hooks", self.stdout)
+        self.assertNotIn("a", result)  # no plain trials in --loo
+
+    def test_leave_one_out_alternates_order_and_voids_failed_pairs(self) -> None:
+        log = self.tmp / "loo.log"
+        # each trial logs the hooks that ran, x before y
+        path = self.settings("v", {"PreToolUse": [hook(f"echo x >> '{log}'"),
+                                                  hook(f"sleep 0.1; echo y >> '{log}'")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--loo", "--aa", "1", "--pairs", "2",
+                                 "--loo-extend", "0", "--warmup", "0")
+        # shim trial, one A/A pair, then per hook: with, without; without, with
+        self.assertEqual("".join(log.read_text().split()), "xy" + "xyxy" + "xyyyxy" + "xyxxxy")
+        self.assertEqual([h["pairs"] for h in result["loo"]["PreToolUse"]["hooks"]], [2, 2])
+        bad = self.settings("w", {"PreToolUse": [hook("exit 5"), hook(": ok")]})
+        result = self.run_script("--a", f"{ROOT}={bad}", "--loo", "--aa", "2", "--pairs", "2",
+                                 "--warmup", "0", code=3)
+        pre = result["loo"]["PreToolUse"]
+        self.assertEqual(pre["invalid"], 2)
+        self.assertNotIn("wait_all", pre)
+
+    def test_leave_one_out_waits_for_a_quiet_host(self) -> None:
+        path = self.settings("q", {"Stop": [hook(": stop")]})
+        loads = iter([[1.0], [9.0], [1.0]])  # start, then busy once before the step
+        with mock.patch.object(mhc, "load_average", lambda: next(loads, [1.0])), \
+                mock.patch.object(mhc.time, "sleep") as sleep:
+            done = len(mhc.TRIALS_DONE)
+            # the wait comes after the shim trial and before any trial of the step
+            sleep.side_effect = lambda _: self.assertEqual(len(mhc.TRIALS_DONE) - done, 1)
+            code = mhc.main(["--a", f"{ROOT}={path}", "--trust-commands", "--loo", "--aa", "1", "--pairs", "1",
+                             "--warmup", "0", "--steps", "Stop", "--max-load", "8", "--json", str(self.out)])
+        self.assertEqual(code, 0)
+        sleep.assert_called_once_with(15)
+        self.assertEqual(json.loads(self.out.read_text())["loo"]["Stop"]["load_wait_s"], 15)
+
+    def test_a_failed_step_voids_only_its_own_call(self) -> None:
+        path = self.settings("f", {"SessionStart": [hook("exit 4")],
+                                   "PreToolUse": [hook("exit 5", "Edit")],
+                                   "PostToolUse": [hook(": post")],
+                                   "Stop": [hook(": stop")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "SessionStart,PreToolUse:Edit,PostToolUse:Edit,PostToolUse:Bash,Stop",
+                                 code=3)
+        row = result["a"]["trials"][0]
+        self.assertEqual(row["failures"], ["SessionStart:exit: exit 4", "PreToolUse[Edit]:exit: exit 5"])
+        # the denied Edit runs no PostToolUse; the other steps still run
+        self.assertEqual(list(row["event_wait_ms"]), ["SessionStart", "PreToolUse[Edit]", "PostToolUse", "Stop"])
+
+    def test_synthetic_transcript_has_the_claude_shape_and_size(self) -> None:
+        path = self.tmp / "t.jsonl"
+        mhc.synthetic_transcript(path, 200_000)
+        size = path.stat().st_size
+        self.assertGreaterEqual(size, 200_000)
+        self.assertLess(size, 210_000)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual({r["type"] for r in rows}, {"user", "assistant"})
+        self.assertEqual(rows[-1]["message"]["content"][0]["type"], "text")  # ends on an assistant reply
+        self.assertTrue(all(r["sessionId"] == SID and r["uuid"] for r in rows))
+        self.assertEqual([r["parentUuid"] for r in rows[1:]], [r["uuid"] for r in rows[:-1]])
+        # compact like real logs: the stall hook's grep finds the last assistant reply
+        lines = path.read_text(encoding="utf-8").splitlines()
+        needle = "grep -m1 '\"type\":\"assistant\"'"
+        self.assertIn(needle, (ROOT / "plugins/harness-core/hooks/stall_autocontinue.sh").read_text())
+        self.assertEqual(next(x for x in reversed(lines) if '"type":"assistant"' in x), lines[-1])
+        self.assertIn("ドーモ", lines[-1])  # ensure_ascii=False
+        # context_lifecycle counts an assistant row only with a message id and paid usage
+        replies = [r for r in rows if r["type"] == "assistant"]
+        self.assertTrue(all(r["message"]["id"].startswith("msg_") and r["requestId"]
+                            and r["message"]["usage"]["cache_read_input_tokens"] > 0 for r in replies))
+        self.assertEqual(len({r["message"]["id"] for r in replies}), len(replies))
+        # the run copies it into each trial HOME and says which transcript it used
+        stop = self.settings("ts", {"Stop": [hook('test "$(wc -c < "$HOME/transcript.jsonl")" -ge 50000')]})
+        result = self.run_script("--a", f"{ROOT}={stop}", "--pairs", "1", "--warmup", "0", "--steps", "Stop",
+                                 "--transcript-bytes", "50000")
+        self.assertEqual(result["transcript"]["kind"], "synthetic")
+        self.assertGreaterEqual(result["transcript"]["bytes"], 50000)
+        self.assertIn("transcript=synthetic bytes=", self.stdout)
+        self.assertEqual(result["a"]["trials"][0]["failures"], [])
+        self.run_script("--a", f"{ROOT}={stop}", "--pairs", "1", "--warmup", "0", "--steps", "Stop", code=3)
+        self.assertIn("transcript=empty bytes=0", self.stdout)
+
+    def test_within_noise_and_the_a_a_floor(self) -> None:
+        entries = [("Stop", None, "big.sh", 5, None), ("Stop", None, "tiny.sh", 5, None)]
+        wiring = {"repo": ROOT, "source": "x", "entries": entries}
+        # A/A pairs run a,b then b,a then a,b: differences a - b are -1, +3, 0, IQR 2
+        aa = iter([100, 101, 100, 103, 100, 100])
+
+        def fake(spec, args, root, shim, w=None, steps=None):
+            cmds = {e[2] for e in w["entries"]}
+            wait = next(aa, 100) if len(cmds) == 2 else (99 if "big.sh" in cmds else 50)
+            return {"failures": [], "wait_ms": wait, "event_wait_ms": {"Stop": wait},
+                    "per_hook": [{"event": "Stop", "hook": c, "ms": wait} for c in sorted(cmds)]}
+
+        args = mock.Mock(aa=3, pairs=2, loo_extend=4)
+        with mock.patch.object(mhc, "run_trial", fake):
+            out = mhc.loo_step(wiring, ("Stop", None), args, self.tmp)
+        self.assertEqual(out["aa_iqr"], 2)
+        big, tiny = out["hooks"]
+        self.assertEqual((big["hook"], big["diff"]["median"], big["within_noise"], big["pairs"]),
+                         ("Stop:big.sh", 50, False, 2))
+        # +1 lies inside the A/A IQR: marked, and extended because it is within 2x
+        self.assertEqual((tiny["diff"]["median"], tiny["within_noise"], tiny["pairs"]), (1, True, 4))
+
+    def test_load_wait_is_capped_and_an_unreadable_load_fails(self) -> None:
+        path = self.settings("lc", {"Stop": [hook(": stop")]})
+        argv = ["--a", f"{ROOT}={path}", "--trust-commands", "--loo", "--aa", "1", "--pairs", "1",
+                "--warmup", "0", "--steps", "Stop", "--max-load", "8", "--max-load-wait", "30",
+                "--json", str(self.out)]
+        for loads, why in (([1.0], "stayed at or above 8.0 for 30 s"), (None, "cannot be read")):
+            seq = iter([[1.0]])  # run start reads fine
+            with mock.patch.object(mhc, "load_average", lambda: next(seq, [9.0] if loads else None)), \
+                    mock.patch.object(mhc.time, "sleep"):
+                self.assertEqual(mhc.main(argv), 3)
+            result = json.loads(self.out.read_text())
+            self.assertIn(why, result["load_failure"])
+            self.assertNotIn("Stop", result["loo"])
+        with self.assertRaises(SystemExit):
+            mhc.main([*argv[:-2], "--max-load", "-1"])
+
+    def test_synthetic_mailbox_gives_each_trial_a_private_formation_home(self) -> None:
+        path = self.tmp / "log.jsonl"
+        mhc.synthetic_mailbox(path, 2800)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([r["seq"] for r in rows], list(range(1, 2801)))
+        self.assertTrue(1_300_000 < path.stat().st_size < 1_700_000)  # the live log: ~2,800 rows, 1.5 MB
+        self.assertEqual(sum(r.get("kind") == "done" for r in rows), 466)
+        self.assertEqual([r["to"] for r in rows[-3:]], ["peer-b", mhc.MAILBOX_SELF, mhc.MAILBOX_SELF])
+        # each trial HOME holds its own copy and the repo's CLI; the environment pins the CLI to it
+        probe = self.settings("mb", {"Stop": [hook(
+            'test "$FORMATION_HOME" = "$HOME/.formation" && test "$FORMATION_TEST_FIXTURE" = 1 && '
+            'test "$FORMATION_SELF" = measure-self && test "$(wc -l < "$FORMATION_HOME/mailbox/log.jsonl")" -eq 50 && '
+            f'test "$(readlink "$(command -v formation)")" = "{ROOT}/plugins/harness-formation/bin/formation"')]})
+        result = self.run_script("--a", f"{ROOT}={probe}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "50")
+        self.assertEqual(result["loo"]["Stop"]["invalid"], 0)
+        self.assertEqual(result["mailbox"]["rows"], 50)
+        self.assertIn("mailbox=synthetic rows=50", self.stdout)
+        # without the option the scratch HOME holds no formation and no Formation home
+        bare = self.settings("nb", {"Stop": [hook(
+            'test -e "$HOME/.local/bin/formation" && exit 9; test -e "$HOME/.formation" && exit 9; '
+            'test -z "$FORMATION_HOME$FORMATION_TEST_FIXTURE$FORMATION_SELF" || exit 9')]})
+        self.run_script("--a", f"{ROOT}={bare}", "--pairs", "1", "--warmup", "0", "--steps", "Stop")
+
+    def test_mailbox_cases_and_the_probe_count(self) -> None:
+        state = f'$HOME/tmp/claude-mailbox-advisor/{SID}'
+        # throttled: the advisor's state says a probe ran just now; the stand-in CLI run creates the registry
+        probe = self.settings("pc", {"Stop": [hook(
+            f'read -r a b c < "{state}" && test "$a $b" = "0 0" && test $(( $(date +%s) - c )) -lt 30 || exit 9; '
+            'mkdir -p "$FORMATION_HOME/formation" && : > "$FORMATION_HOME/formation/registry.jsonl"')]})
+        result = self.run_script("--a", f"{ROOT}={probe}", "--loo", "--aa", "2", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "throttled")
+        self.assertEqual(result["loo"]["Stop"]["cli_started"], [4, 4])
+        self.assertEqual(result["mailbox"]["case"], "throttled")
+        self.assertIn("formation CLI started in 4 of 4 A/A trials", self.stdout)
+        # empty: no row to this worker; unread: the last two
+        quiet = self.settings("pe", {"Stop": [hook(
+            f'grep -q \'"to":"{mhc.MAILBOX_SELF}"\' "$FORMATION_HOME/mailbox/log.jsonl" && exit 9; '
+            f'test -e "{state}" && exit 9; exit 0')]})
+        result = self.run_script("--a", f"{ROOT}={quiet}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty")
+        self.assertEqual(result["loo"]["Stop"]["cli_started"], [0, 2])
+
+    def test_monitor_steps_run_the_bash_gates(self) -> None:
+        steps = mhc.parse_steps("PreToolUse:Monitor,PostToolUse:Monitor")
+        pre = json.loads(mhc.payload(*steps[0], "tail -f log", self.tmp, "toolu_1"))
+        post = json.loads(mhc.payload(*steps[1], "tail -f log", self.tmp, "toolu_1"))
+        self.assertEqual((pre["tool_name"], sorted(pre["tool_input"])), ("Monitor", ["command", "description", "timeout_ms"]))
+        self.assertEqual(sorted(post["tool_response"]), ["persistent", "taskId", "timeoutMs"])
+        self.assertEqual(mhc.step_label(*steps[0]), "PreToolUse[Monitor]")
+        path = self.settings("mo", {"PreToolUse": [hook(": gate", "Bash|Monitor|monitor"), hook(": bash", "Bash")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "PreToolUse:Monitor")
+        self.assertEqual([h["hook"] for h in result["a"]["trials"][0]["per_hook"]], [":"])
+
+    def test_mailbox_proof_tells_a_scan_from_a_cli_that_only_started(self) -> None:
+        # the real CLI behind the proof wrapper: a refused or failed call still creates the registry
+        bad = self.settings("mp", {"Stop": [hook("formation inbox --count --bogus >/dev/null 2>&1; exit 0")]})
+        result = self.run_script("--a", f"{ROOT}={bad}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty",
+                                 "--mailbox-proof")
+        stop = result["loo"]["Stop"]
+        self.assertEqual(stop["cli_started"], [2, 2])
+        self.assertEqual(stop["scanned"], [0, 2])  # started twice, scanned never
+        self.assertIn("inbox scans 0, other CLI answers (refused or failed) 2", self.stdout)
+        self.assertTrue(result["mailbox"]["proof"])
+        # a plain count: scanned outside tmux, refused (exit 8) under a tmux ancestor; each call is one or the other
+        plain = self.settings("mq", {"Stop": [hook("formation inbox --count >/dev/null 2>&1; exit 0")]})
+        result = self.run_script("--a", f"{ROOT}={plain}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty",
+                                 "--mailbox-proof")
+        self.assertEqual(sum(result["loo"]["Stop"]["scanned"]), 2)
+
+    def test_a_hook_that_leaves_background_work_is_named(self) -> None:
+        # the background child stays in the hook's process group past the hook's answer
+        path = self.settings("bg", {"Stop": [hook("sleep 2 </dev/null >/dev/null 2>&1 & exit 0"), hook(": quick")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--loo", "--aa", "2", "--pairs", "1", "--warmup", "0",
+                                 "--loo-extend", "0", "--steps", "Stop", code=4)
+        left = {h["hook"]: h["left_group"] for h in result["loo"]["Stop"]["hooks"]}
+        self.assertEqual(left, {"Stop:sleep": 4, "Stop::": 0})
+        self.assertIn("left a running group in 4", self.stdout)
 
     def test_bad_wiring_exits_2(self) -> None:
         done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(self.tmp)],
