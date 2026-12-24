@@ -2,6 +2,8 @@
 """Codex PostToolUse hook: auto-tag and release after a main-branch push.
 
 This hook is intentionally narrow:
+- off unless opted in: HARNESS_VERSIONING_AUTORUN=1, or the marker file
+  ~/.config/harness/enable/versioning_autorun (the variable at 0 wins)
 - only reacts to Bash tool calls whose command looks like `git push`
 - only runs on the `main` ref
 - skips docs-only pushes
@@ -25,7 +27,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
-AUTORUN_ENV = "HARNESS_VERSIONING_AUTORUN"
 DRYRUN_ENV = "HARNESS_VERSIONING_DRYRUN"
 
 
@@ -162,13 +163,20 @@ def pushed_update(output: str, ref: str, push_url: str) -> tuple[str, str] | Non
     return None
 
 
+def enabled() -> bool:
+    """Opt-in (#768/#773): VAR=1 on, VAR=0 off; otherwise on only if the marker file exists."""
+    flag = os.environ.get("HARNESS_VERSIONING_AUTORUN")
+    if flag in ("0", "1"):
+        return flag == "1"
+    marker = os.path.join(os.path.expanduser("~"), ".config", "harness", "enable", "versioning_autorun")
+    return os.path.isfile(marker) and os.access(marker, os.R_OK)
+
+
 def is_dry_run(cmd: str) -> bool:
     return bool(re.search(r"\bgit\s+push\b[^;&|]*\s(?:--dry-run|-n)(?=\s|$)", cmd))
 
 
 def should_trigger(cmd: str, branch: str) -> bool:
-    if os.environ.get(AUTORUN_ENV, "1") != "1":
-        return False
     if not re.search(r"(^|[;&|]\s*|\s)git\s+push(\s|$)", cmd):
         return False
     if "--tags" in cmd or "refs/tags/" in cmd:
@@ -266,6 +274,8 @@ def codex_session() -> bool:
 
 
 def main() -> int:
+    if not enabled():
+        return 0
     if not codex_session():
         return 0
     payload = json.loads(sys.stdin.read() or "{}")
