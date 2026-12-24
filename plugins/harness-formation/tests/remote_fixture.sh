@@ -21,7 +21,8 @@ if [[ -z "$login_shell" ]]; then
 fi
 
 # Physical path: macOS /tmp is a symlink, and tmux reports the resolved socket path.
-fixture="$(cd "$(mktemp -d /tmp/formation-spawn.XXXXXXXX)" && pwd -P)"
+fixture="$(mktemp -d /tmp/formation-spawn.XXXXXXXX)"
+fixture="$(cd "$fixture" && pwd -P)"
 a="$fixture/a" b="$fixture/b"
 data="$b/.formation-remote"
 unset TMUX TMUX_PANE FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE \
