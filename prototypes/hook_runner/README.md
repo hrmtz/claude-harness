@@ -39,14 +39,20 @@ python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
   --lane YL
 ```
 
-Lane YD runs the same command natively with `--lane YD` and two more
+Lane YD runs the same command natively with `--lane YD` and three more
 inputs, and with `--workers 1` and no `--resume`
 ([design](../../docs/designs/harness_lightening_stage7b_yd.md)).
 `--native-root` names a new directory below a private (0700) directory
 under HOME; the runner creates, fills and removes it. `--hook-path-file`
 is the 0600 file a throwaway Claude Code SessionStart hook wrote with the
 PATH live hooks receive. Run YD once per captured PATH (Formation-started
-and login shell). The kit needs `harness-check-darwin-arm64` from `build.sh`.
+and login shell). `--pyyaml-wheel` is the 0600 PyYAML wheel pinned in
+`sandbox.PYYAML_WHEELS` for that PATH's python3; the runner builds a venv
+with it below the root and puts it first on the lane PATH. The kit needs
+`harness-check-darwin-arm64` from `build.sh`.
+Start YD's `replay.py` without `nice`: the runner starts each replay worker
+under `nice -n 19` itself and runs 7a at normal priority, and a niced parent
+would pass its niceness on to 7a.
 
 The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
 Ship that file verbatim as the kit's only runbook. The kit's checksummed

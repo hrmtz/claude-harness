@@ -325,7 +325,7 @@ the raw Bash payloads from `plugins/harness-core/tests/fp_corpus/corpus.jsonl`
 at G in file order. Extract them with `jq -r 'select(.type == "bash") | .payload'`
 as in [#594](https://github.com/hrmtz/claude-harness/pull/594). The full
 7a container run still uses its generated `/work/ere_lines.txt`
-(`prototypes/hook_runner/harness/in_container.sh:14-19`).
+(`prototypes/hook_runner/harness/in_container.sh:32-39`).
 Verify each behavior below at G, then record the 40-digit ID.
 On both hosts and in every lane set **`PR_HEAD = DEV_HEAD = G`** for the
 runner and frozen tree. Exclude topic heads, moving branches, run 6 at
@@ -490,7 +490,7 @@ Its `allowed_differences.json` SHA-256 is
 **Integration check required.** The cited #576 draft omits changes
 including #577's update to `hooks/lib.sh` and #565 at `5deaf84`. The latter's
 [additional watchdog tests](https://github.com/hrmtz/claude-harness/blob/5deaf8479cecfb63a3080e333c5045f478a3407b/plugins/harness-core/tests/test_guard_scanner_failclosed.py#L347-L408)
-are in a captured suite (`prototypes/hook_runner/harness/capture_tests.sh:9-12`).
+are in a captured suite (`prototypes/hook_runner/harness/capture_tests.sh:16-19`).
 Before either host runs, guard-orch must reconcile the **combined** plan,
 pin file and verifier at G. The owner and reviewers must approve any
 changed counts and an ID-by-ID cause for each change in the release record.

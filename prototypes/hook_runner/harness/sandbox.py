@@ -6,6 +6,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
@@ -290,6 +291,77 @@ def userland(bash, path):
             "locale": {**LOCALE, "locale": probe(["/usr/bin/locale"], path)}}
 
 
+# The private PyYAML of lane YD, one pinned wheel per hook-PATH python (PyPI digests).
+PYYAML_WHEELS = {
+    "pyyaml-6.0.5-cp315-cp315-macosx_11_0_arm64.whl": "898692e16e960e3fc48a300f4b005b89041eb6381cfbf09a9fdfc8cdbb03daac",
+    "pyyaml-6.0.3-cp39-cp39-macosx_11_0_arm64.whl": "c3355370a2c156cffb25e876646f149d5d68f5e0a3ce86a5084dd0b64a994917",
+}
+# The one guard test that runs outside sandbox-exec (it runs the setuid process lister).
+OUTSIDE_TEST = "test_guard_scanner_failclosed.py"
+
+
+def read_wheel(path, python_tag):
+    """The --pyyaml-wheel file: regular, 0600, ours, a pinned name for this python, the pinned bytes."""
+    try:
+        info = os.lstat(path)
+        data = Path(path).read_bytes()
+    except OSError:
+        raise Invalid("pyyaml-wheel") from None
+    name = Path(path).name
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o777 == 0o600 and
+            name in PYYAML_WHEELS and sha(data) == PYYAML_WHEELS[name] and
+            name.split("-")[2] == python_tag, "pyyaml-wheel")
+    return name, data
+
+
+def install_wheel(data, site):
+    """Extract a wheel into site-packages with zipfile. Every member is checked before any is
+    written: no absolute name, no `..`, no symlink, each destination below site. Then RECORD's
+    hashes must match the written files. Returns the sha256 of the installed RECORD."""
+    import base64
+    import io
+    import zipfile
+    site = Path(os.path.realpath(site))
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        members = archive.infolist()
+    except (zipfile.BadZipFile, ValueError):
+        raise Invalid("wheel-member") from None
+    plan = []
+    for m in members:
+        name = m.filename
+        parts = name.split("/")
+        link = (m.external_attr >> 16) & 0o170000 == 0o120000
+        require(name and not name.startswith("/") and "\\" not in name and "\0" not in name and
+                ".." not in parts and not link, "wheel-member")
+        dest = site.joinpath(*[p for p in parts if p])
+        require(os.path.normpath(dest).startswith(str(site) + os.sep), "wheel-member")
+        try:  # read (and CRC-check) every member before anything is written
+            body = None if m.is_dir() else archive.read(m)
+        except (zipfile.BadZipFile, ValueError, OSError):
+            raise Invalid("wheel-member") from None
+        plan.append((m, dest, body))
+    records = [d for m, d, _ in plan if m.filename.endswith(".dist-info/RECORD") and m.filename.count("/") == 1]
+    require(len(records) == 1, "wheel-record")
+    for m, dest, body in plan:
+        if body is None:
+            dest.mkdir(parents=True, exist_ok=True)
+        else:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with open(dest, "xb") as stream:
+                stream.write(body)
+    record = records[0].read_bytes()
+    for line in record.decode().splitlines():
+        rel, digest, _ = line.rsplit(",", 2)
+        if not digest:  # RECORD lists itself without a hash
+            require(rel.endswith(".dist-info/RECORD"), "wheel-record")
+            continue
+        algo, _, value = digest.partition("=")
+        got = base64.urlsafe_b64encode(bytes.fromhex(sha((site / rel).read_bytes()))).rstrip(b"=").decode()
+        require(algo == "sha256" and got == value, "wheel-record")
+    return sha(record)
+
+
 def sbpl(path):
     # Interpreter prefixes contain "@" (python@3.12): any absolute path without a quote, backslash, LF or NUL.
     require(path.startswith("/") and not any(c in path for c in '"\\\n\0'), "profile-path")
@@ -357,14 +429,19 @@ def profile(root, reads, home):
 class NativeSandbox(Sandbox):
     """Lane YD: the same plan below one new private root, under sandbox-exec, on the hook PATH."""
     SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+    PRIORITY = ("/usr/bin/nice", "-n", "19")  # replay workers only
 
-    def __init__(self, frozen, build, dev, scratch, root, path):
+    def __init__(self, frozen, build, dev, scratch, root, path, wheel):
         # Codex code-mode parsing selects inputs and stays in the container,
         # so YL and YD select identical prefixes. No guard runs there.
         StaticParser.__init__(self, scratch)
         require(sys.platform == "darwin" and platform.machine() == "arm64" and self.arch == "arm64", "platform")
         require(os.environ.get("STAGE7_ROOT") == str(root) and os.environ.get("STAGE7_PATH") == path and
                 os.access(self.SANDBOX_EXEC, os.X_OK), "native-setup")
+        # The lane PATH: the private PyYAML venv first, then the captured hook PATH.
+        self.venv = root / "venv"
+        first, _, self.hook_path = path.partition(":")
+        require(first == str(self.venv / "bin") and self.hook_path, "native-setup")
         self.frozen, self.build, self.root, self.path = frozen, build, root, path
         # A sibling of the root. Inside the sandbox, reading it must answer EPERM.
         self.probe = root.parent / (root.name + ".outside")
@@ -374,26 +451,68 @@ class NativeSandbox(Sandbox):
         # The live hook execs `bash` by PATH search; the record must name that bash.
         self.bash = shutil.which("bash", path=path)
         require(self.bash is not None and self.bash.startswith("/"), "shell")
-        self.userland = userland(self.bash, path)
-        require(self.userland["tools"]["bash"] and self.userland["tools"]["bash"]["path"] == self.bash, "shell")
+        # The venv is made from the hook PATH's python3, and the wheel must be built for it.
+        self.python = shutil.which("python3", path=self.hook_path)
+        require(self.python is not None and self.python.startswith("/"), "pyyaml-python")
+        tag = probe([self.python, "-I", "-c", "import sys; print('cp%d%d' % sys.version_info[:2])"], self.hook_path)
+        require(tag and tag["rc"] == 0, "pyyaml-python")
+        self.wheel_name, self.wheel_data = read_wheel(wheel, tag["first_line"])
         self.baseline = {"head": git("runner-head", "rev-parse", "HEAD"), "dev": dev,
                          "fixture_blob": FIXTURE_BLOB, "fixture_sha256": FIXTURE_SHA256,
                          "binary_sha256": sha(self.binary.read_bytes()), "image": self.image, "arch": self.arch,
-                         "dockerfile_sha256": self.digest, "lane": "YD", "native_root": str(root),
-                         "userland": self.userland}
+                         "dockerfile_sha256": self.digest, "lane": "YD", "native_root": str(root)}
+        # A record taken without the venv would not match: take it in a tree.
+        self.userland = None
+        self.userland = self.measure_userland()
+        self.baseline["userland"] = self.userland
         self.baseline["source_comparison"] = source_comparison(frozen, self.baseline["head"])
+
+    def measure_userland(self):
+        """The userland record, taken in a fresh tree with the venv in place."""
+        with self.tree():
+            land = userland(self.bash, self.path)
+            require(land["tools"]["bash"] and land["tools"]["bash"]["path"] == self.bash and
+                    land["tools"]["python3"] and land["tools"]["python3"]["path"] == str(self.venv / "bin/python3"),
+                    "shell")
+            # yaml as the guard sees it: imported inside the sandbox, by the venv's python3.
+            code = "import yaml, sys; print(yaml.__version__, sys.prefix)"
+            proc = subprocess.run(self.sandboxed([str(self.venv / "bin/python3"), "-I", "-c", code], land),
+                                  capture_output=True, timeout=30, env=self.environment(), cwd=self.root / "work",
+                                  stdin=subprocess.DEVNULL, start_new_session=True)
+            version, _, prefix = proc.stdout.decode("utf-8", "replace").strip().partition(" ")
+            require(proc.returncode == 0 and prefix == str(self.venv), "pyyaml-import")
+            land["pyyaml"] = {"venv": str(self.venv), "wheel": self.wheel_name,
+                              "wheel_sha256": PYYAML_WHEELS[self.wheel_name],
+                              "record_sha256": self.record_sha256, "version_in_sandbox": version}
+        return land
 
     def environment(self):
         work = str(self.root / "work")
         return {"PATH": self.path, "HOME": work, "TMPDIR": work, **LOCALE, "STAGE7_ROOT": str(self.root),
                 "STAGE7_PATH": self.path, "STAGE7_PYTHON": sys.executable, "STAGE7_BASH": self.bash,
-                "STAGE7_PROBE": str(self.probe), "STAGE7_LIVE_HOME": str(self.live_home)}
+                "STAGE7_PROBE": str(self.probe), "STAGE7_LIVE_HOME": str(self.live_home),
+                # capture_tests.sh: the sandboxed part; only the outside phase says "outside".
+                "STAGE7_PART": "inside"}
 
-    def sandboxed(self, argv):
+    def sandboxed(self, argv, land=None):
+        land = land or self.userland
         reads = [*SYSTEM_READ, *(d for d in self.path.split(":") if os.path.isdir(d)),
                  sys.prefix, sys.base_prefix,
-                 *(os.path.dirname(t["realpath"]) for t in self.userland["tools"].values() if t)]
+                 *(os.path.dirname(t["realpath"]) for t in land["tools"].values() if t)]
         return [self.SANDBOX_EXEC, "-p", profile(str(self.root), reads, str(self.live_home)), *argv]
+
+    def make_venv(self):
+        """<root>/venv from the hook PATH's python3, no pip, the pinned wheel extracted into it."""
+        env = {"PATH": self.hook_path, "HOME": "/var/empty", "TMPDIR": str(self.root / "tmp"), **LOCALE}
+        (self.root / "tmp").mkdir(mode=0o700)
+        checked("pyyaml-venv", [self.python, "-I", "-m", "venv", "--without-pip", str(self.venv)], env=env,
+                stdin=subprocess.DEVNULL)
+        site = checked("pyyaml-site", [str(self.venv / "bin/python3"), "-I", "-c",
+                                       "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                       env=env, stdin=subprocess.DEVNULL).decode().strip()
+        require(site.startswith(str(self.venv) + "/") and os.path.isdir(site), "pyyaml-site")
+        self.record_sha256 = install_wheel(self.wheel_data, site)
+        shutil.rmtree(self.root / "tmp")
 
     @contextmanager
     def tree(self, fixture=None):
@@ -405,6 +524,7 @@ class NativeSandbox(Sandbox):
         root.mkdir(mode=0o700)
         try:
             self.probe.write_bytes(b"outside\n")
+            self.make_venv()  # first on the lane PATH, before anything runs from it
             shutil.copytree(self.frozen, root / "repo", symlinks=True)
             shutil.copytree(PROTO / "harness", root / "runner/harness", symlinks=True,
                             ignore=shutil.ignore_patterns("__pycache__"))
@@ -432,7 +552,9 @@ class NativeSandbox(Sandbox):
 
     def worker_launch(self):
         argv = [sys.executable, "-IB", str(self.root / "runner/harness/replay_worker.py")]
-        return self.sandboxed(argv), {"env": self.environment(), "cwd": self.root / "work",
+        # Workers run low; 7a (corpus) does not. Darwin has no ionice. The runbook must not nice
+        # replay.py itself: an unprivileged child cannot undo an inherited niceness.
+        return [*self.PRIORITY, *self.sandboxed(argv)], {"env": self.environment(), "cwd": self.root / "work",
                                       "start_new_session": True}
 
     @contextmanager
@@ -447,7 +569,34 @@ class NativeSandbox(Sandbox):
         data = fixture.read_bytes()
         verify_fixture(data)
         with self.tree(data):
+            self.outside_phase()
             argv = [self.bash, str(self.root / "runner/harness/in_container.sh"), encode(self.baseline).decode()]
             raw = checked("7a-corpus", self.sandboxed(argv), codes=True, env=self.environment(), cwd=self.root / "work",
                           stdin=subprocess.DEVNULL, start_new_session=True)
+            # 13 of 13 by name: each guard test once per side, the outside one included.
+            for side in ("base", "shim"):
+                names = [line.split("\t")[0] for line in self.rc_lines(side)]
+                require(sorted(names) == sorted(GUARD_TESTS), "outside-gate")
         return self.check_corpus(parse(raw))
+
+    def rc_lines(self, side):
+        path = self.root / "work/logs" / side / "rc.tsv"
+        require(path.is_file() and not path.is_symlink(), "outside-gate")
+        return path.read_text().splitlines()
+
+    def outside_phase(self):
+        """Lead decision (iii): the one guard test that runs the setuid process lister, outside
+        sandbox-exec, with the native environment, HOME and TMPDIR below work and the same capture.
+        It must pass, and its capture writers must be done before the sandboxed part starts."""
+        work = self.root / "work"
+        require(not os.path.lexists(work / "logs") and not os.path.lexists(work / "capture"), "outside-stale")
+        for name in ("home", "tmp", "bin", "x"):
+            (work / name).mkdir(mode=0o700)
+        shutil.copyfile(self.root / "build/harness-check", work / "bin/harness-check")
+        os.chmod(work / "bin/harness-check", 0o700)
+        env = {**self.environment(), "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
+               "PYTHONDONTWRITEBYTECODE": "1", "STAGE7_PART": "outside"}
+        checked("7a-outside", [self.bash, str(self.root / "runner/harness/capture_tests.sh")], codes=True,
+                env=env, cwd=work, stdin=subprocess.DEVNULL, start_new_session=True)
+        for side in ("base", "shim"):
+            require(self.rc_lines(side) == [OUTSIDE_TEST + "\t0"], "outside-gate")
