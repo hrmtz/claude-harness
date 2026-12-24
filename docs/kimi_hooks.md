@@ -69,6 +69,13 @@ nonzero shell exit and a local MCP dispatch error both provided a multiline
 [isolated measurements](https://github.com/hrmtz/claude-harness/issues/581#issuecomment-8000447360)
 and the [Kimi hook reference](https://moonshotai.github.io/kimi-code/en/customization/hooks).
 
+The value scrubber preserves two fields that Kimi uses to resume a session
+and track file versions. In a `context.append_loop_event` row with a
+`content.part` event and a `think` part, `event.part.reasoningKey` must equal
+`reasoning_content`. In a `file_history.tracked` row, `entry.key` must match
+`file-history/[0-9a-f]{64}@v[0-9]+` in full. Other assignments in those rows
+still go through the usual checks. Previously masked fields stay masked.
+
 For failures, both scrubbers match the session directory and
 `event.toolCallId` against `session_id` and `tool_call_id`. They update
 `event.result.output` in place and read it back. An incomplete or unrelated

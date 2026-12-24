@@ -741,13 +741,77 @@ def finish_deferred(path, call_id, source, confirmed, env=None):
         subprocess.run(["bash", str(followup)], env=env)
 
 
+def kimi_reference(row):
+    """Return the owner and name of a Kimi wire field only for its protocol value."""
+    if not isinstance(row, dict):
+        return None
+    if row.get("type") == "context.append_loop_event":
+        event = row.get("event")
+        if isinstance(event, dict) and event.get("type") == "content.part":
+            part = event.get("part")
+            if (isinstance(part, dict) and part.get("type") == "think"
+                    and part.get("reasoningKey") == "reasoning_content"):
+                return part, "reasoningKey"
+    if row.get("type") == "file_history.tracked":
+        entry = row.get("entry")
+        if (isinstance(entry, dict) and isinstance(entry.get("key"), str)
+                and re.fullmatch(r"file-history/[0-9a-f]{64}@v[0-9]+", entry["key"])):
+            return entry, "key"
+    return None
+
+
+def kimi_scan_input(value):
+    """Hide only wire references in the scan copy, before jq duplicates multiline output."""
+    if isinstance(value, str) and ("reasoningKey" in value or "file-history/" in value):
+        lines = value.encode("utf-8", "surrogatepass").split(b"\n")
+        return b"\n".join(map(protect_kimi, lines)).decode("utf-8", "surrogatepass")
+    if isinstance(value, dict):
+        if ref := kimi_reference(value):
+            owner, key = ref
+            owner[key] = ""
+        return {k: kimi_scan_input(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [kimi_scan_input(v) for v in value]
+    return value
+
+
+def protect_kimi(row):
+    """Hide just the separator from sed. A raw unit separator cannot occur in JSON."""
+    if b'"reasoningKey"' not in row and b'file-history/' not in row:
+        return row
+    try:
+        record = json.loads(row)
+        if ref := kimi_reference(record):
+            owner, key = ref
+            value = owner[key].encode()
+            owner[key] = None
+            # A sibling can have the very same key and value. Verify the exact location.
+            pattern = rb'"' + key.encode() + rb'"\s*(:)\s*("' + re.escape(value) + rb'")'
+            for match in re.finditer(pattern, row):
+                if json.loads(row[:match.start(2)] + b"null" + row[match.end(2):]) == record:
+                    return row[:match.start(1)] + b"\x1f" + row[match.end(1):]
+    except (ValueError, RecursionError):
+        pass
+    return row
+
+
 def filter_rows(data, program, count):
+    protected = []
+    if b'"reasoningKey"' in data or b'file-history/' in data:
+        lines = data.split(b"\n")
+        for i, line in enumerate(lines):
+            lines[i] = protect_kimi(line)
+            if lines[i] != line:
+                protected.append(i)
+        data = b"\n".join(lines)
     # Always terminate sed input so GNU and BSD agree on an unterminated tail.
     result = subprocess.run(["sed", "-E", program], input=data + b"\n",
                             stdout=subprocess.PIPE, check=True)
     rows = result.stdout.split(b"\n")
     if rows.pop() or len(rows) != count:
         raise ValueError("unexpected row count from scrub filter")
+    for i in protected:
+        rows[i] = rows[i].replace(b"\x1f", b":")
     return rows
 
 
@@ -1231,6 +1295,19 @@ def value_rules(path, fields):
     return output.decode().rstrip("\0").split("\0") if output else []
 
 
+def masked_output(parts):
+    """Look for a marker in this call's output, never in its ID or other metadata."""
+    for part in parts:
+        if isinstance(part, dict) and part.get("type") == "tool.result":
+            part = part.get("result")
+        if isinstance(part, dict):
+            for field in ("output", "content"):
+                if any(isinstance(text, str) and re.search(MARKER, text)
+                       for text in nodes(part.get(field))):
+                    return True
+    return False
+
+
 def recheck_result(path, call, session, source, identity, name):
     """Rebuild the filters from this result alone. Never replay a hook or rotate."""
     info = os.lstat(path)
@@ -1265,7 +1342,10 @@ def recheck_result(path, call, session, source, identity, name):
     else:
         rules = value_rules(path, {"tool_response": parts, "tool_output": text})
         if not rules:
-            return redacted_by_other(path, call, source)
+            # An earlier value pass may have cleaned this row without a hash hit.
+            if not before or not os.path.samestat(info, os.lstat(path)):
+                return False
+            return (not target and masked_output(before)) or redacted_by_other(path, call, source)
         complete = True
 
         def redact(p, tail):
@@ -1447,6 +1527,9 @@ def supervise(shell, hook, transcript):
 
 def main(argv):
     mode = call_id = None
+    if argv[0] == "--kimi-input":
+        print(json.dumps(kimi_scan_input(json.load(sys.stdin))))
+        return 0
     if argv[0] == "--recheck":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         for request in recheck_requests():

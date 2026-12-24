@@ -1014,6 +1014,36 @@ class DeferredScrubTest(unittest.TestCase):
                 self.next_session(name)
                 self.assertNotIn(VALUE, self.incidents(2))
 
+    def test_value_only_recheck_requires_a_mask_in_the_same_result(self):
+        masked = self.kimi_row(TEXT.replace(VALUE, "<REDACTED>"), failed=False)
+        ordinary = self.kimi_row("ordinary", failed=False)
+        metadata = json.loads(ordinary)
+        metadata["event"]["result"]["note"] = "<REDACTED>"
+        target = self.home / "sess/tool-results/full.txt"
+        target.parent.mkdir(parents=True)
+        target.write_text("stored elsewhere")
+        for case, row in (
+                ("masked", masked), ("replaced", masked), ("unmarked", ordinary),
+                ("metadata", json.dumps(metadata) + "\n"),
+                ("other-call", self.kimi_row("<REDACTED>", "other", failed=False)),
+                ("preview", json.dumps(self.saved_result(target, "<REDACTED>")) + "\n")):
+            with self.subTest(case=case):
+                self.forget_incidents()
+                request = self.time_out(BOTH[0])
+                if case == "replaced":
+                    self.path.rename(self.home / "original.jsonl")
+                with self.path.open("a") as out:
+                    out.write(row)
+                before = self.path.read_bytes()
+                self.next_session(BOTH[0])
+                self.assertFalse(request.exists())
+                last = self.incidents(2).splitlines()[-1]
+                expected = "confirmed" if case == "masked" else "FAILED"
+                self.assertIn("one-shot recheck " + expected, last)
+                self.assertEqual(request.with_suffix(".value").read_text(),
+                                 "done" if case == "masked" else "failed")
+                self.assertEqual(self.path.read_bytes(), before)
+
     def test_late_file_rechecked_once_even_with_concurrent_hooks(self):
         from concurrent.futures import ThreadPoolExecutor
 

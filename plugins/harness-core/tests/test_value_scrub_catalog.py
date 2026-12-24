@@ -256,6 +256,58 @@ class CatalogControls(ValueScrubFixture):
                           for key, value in (("CREDENTIAL_PATH", "/home/service/config.json"),
                                              ("TOKEN_URL", "https://service.invalid/catalog"))])
 
+    def test_kimi_wire_assignments(self):
+        reasoning = "reasoning_content"
+        history = "file-history/" + "a1b2" * 16 + "@v12"
+
+        def think(value, **extra):
+            return {"type": "context.append_loop_event", "agentId": "main",
+                    "event": {"type": "content.part", "part": {
+                        "type": "think", "think": "fixture", "reasoningKey": value, **extra}}}
+
+        def tracked(value, **extra):
+            return {"type": "file_history.tracked", "agentId": "main", "path": "note.txt",
+                    "entry": {"key": value, "version": 12, "size": 6, **extra}}
+
+        path = self.home / ".kimi-code/sessions/work/s/agents/main/wire.jsonl"
+        path.parent.mkdir(parents=True)
+        event = {"session_id": "s", "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+        clean = (json.dumps(think(reasoning), separators=(",", ":")) + "\n"
+                 + json.dumps(tracked(history)) + "\n")
+        path.write_text(clean)
+        for output in (clean, think(reasoning), tracked(history)):
+            self.assertFalse(self.run_hook({**event, "tool_output": output}))
+        self.assertEqual(path.read_bytes(), clean.encode())
+
+        # These siblings alone must trigger the scanner, even beside a wire reference.
+        siblings = [
+            (think(reasoning, otherKey=VALUE[:32]), think(reasoning, otherKey=MASK)),
+            (tracked(history, otherKey=VALUE[:32]), tracked(history, otherKey=MASK)),
+        ]
+        controls = [
+            (think(VALUE[:16]), think(MASK)),
+            (think(reasoning + "_extra"), think(MASK)),
+            (think(reasoning, type="text"), think(MASK, type="text")),
+            (tracked(VALUE), tracked(MASK)),
+            (tracked(history + "x"), tracked(MASK)),
+            (tracked(history[:-2]), tracked(MASK)),
+            (tracked(history.replace("a1", "a", 1)), tracked(MASK)),
+            (tracked(history.replace("a", "A")), tracked(MASK)),
+            (think(reasoning, apiKey=reasoning), think(reasoning, apiKey=MASK)),
+            (tracked(history, apiKey=history), tracked(history, apiKey=MASK)),
+            ({"child": {"key": history}, **tracked(history)},
+             {"child": {"key": MASK}, **tracked(history)}),
+            ({"reasoningKey": reasoning}, {"reasoningKey": MASK}),
+            ({"entry": {"key": history}}, {"entry": {"key": MASK}}),
+        ]
+        for pairs in (siblings, controls):
+            mixed = "".join(json.dumps(row) + "\n" for row, _ in pairs)
+            path.write_text(clean + mixed)
+            self.assertIn("sanitized", self.run_hook({**event, "tool_output": mixed}))
+            self.assertTrue(path.read_bytes().startswith(clean.encode()))
+            self.assertEqual([json.loads(row) for row in path.read_text().splitlines()[2:]],
+                             [expected for _, expected in pairs])
+
     def test_references_next_to_assignments(self):
         digest = "ab19" * 10
         references = ("key: " + digest, "const apiKey = process.env.OPENAI_API_KEY;",
