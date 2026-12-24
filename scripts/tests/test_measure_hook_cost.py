@@ -589,10 +589,13 @@ class MeasureHookCostTest(unittest.TestCase):
         self.assertNotIn("wait_all", pre)
 
     def test_leave_one_out_waits_for_a_quiet_host(self) -> None:
-        path = self.settings("q", {"Stop": [hook(": stop")]})
+        # The hook closes its output before it exits, so subprocess has to wait for the exit
+        # (Python before 3.15 polls with time.sleep there). Only the script's own sleep is faked.
+        path = self.settings("q", {"Stop": [hook("exec >&- 2>&-; sleep 0.05")]})
         loads = iter([[1.0], [9.0], [1.0]])  # start, then busy once before the step
         with mock.patch.object(mhc, "load_average", lambda: next(loads, [1.0])), \
-                mock.patch.object(mhc.time, "sleep") as sleep:
+                mock.patch.object(mhc, "time", mock.Mock(wraps=mhc.time)) as clock:
+            sleep = clock.sleep
             done = len(mhc.TRIALS_DONE)
             # the wait comes after the shim trial and before any trial of the step
             sleep.side_effect = lambda _: self.assertEqual(len(mhc.TRIALS_DONE) - done, 1)
@@ -678,7 +681,8 @@ class MeasureHookCostTest(unittest.TestCase):
         for loads, why in (([1.0], "stayed at or above 8.0 for 30 s"), (None, "cannot be read")):
             seq = iter([[1.0]])  # run start reads fine
             with mock.patch.object(mhc, "load_average", lambda: next(seq, [9.0] if loads else None)), \
-                    mock.patch.object(mhc.time, "sleep"):
+                    mock.patch.object(mhc, "time", mock.Mock(wraps=mhc.time)) as clock:
+                clock.sleep.side_effect = lambda _: None  # the script's load wait only
                 self.assertEqual(mhc.main(argv), 3)
             result = json.loads(self.out.read_text())
             self.assertIn(why, result["load_failure"])
