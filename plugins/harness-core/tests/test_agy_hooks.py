@@ -10,6 +10,20 @@ import unittest
 
 CORE = Path(__file__).resolve().parents[1]
 HOOKS = CORE / "hooks"
+# agy 1.6.2's plugin converter, as observed in its output (#495).
+AGY_MATCHERS = {
+    "*": "*",
+    "Bash": "run_command",
+    "Bash|Monitor|monitor": "run_command",
+    "Read": "view_file|read_file",
+    "Read|Grep": "view_file|read_file|grep_search",
+    "Write|Edit|apply_patch": "write_to_file|write_file|replace_file_content|edit_file",
+    "Bash|Monitor|monitor|Grep|Task|Agent|WebFetch|mcp__.*": "run_command|grep_search|invoke_subagent|read_url_content",
+    "Bash|Monitor|monitor|Read|Grep|Edit|Write|Task|Agent|WebFetch|mcp__.*":
+        "run_command|view_file|read_file|grep_search|replace_file_content|edit_file|write_to_file|write_file"
+        "|invoke_subagent|read_url_content",
+}
+AGY_UNMATCHED = ("PowerShell", "mcp__.*__(read_file|read_text_file|get_file)$")  # "no tool matches it"
 
 
 class AntigravityHooks(unittest.TestCase):
@@ -87,6 +101,63 @@ class AntigravityHooks(unittest.TestCase):
                             expected = 2 if command.endswith("hooks/powershell_guard.sh") else 0
                             self.assertEqual(result.returncode, expected, result.stderr)
                             self.assertEqual(result.stdout, "")
+
+    def test_native_manifest_keeps_every_converted_hook(self):
+        # .antigravity-plugin/plugin.json makes `agy plugin install` load the root
+        # hooks.json as is, instead of converting hooks/hooks.json (#495). The root
+        # file must register what the converter would, except that the Bash guard
+        # goes through the agy-only entry. This models agy 1.6.2's converter, as
+        # observed: it keeps the events agy has and every block in order, maps each
+        # matcher to agy tool names (blocks whose matcher names no agy tool are
+        # skipped), flattens matcher-less SessionStart and Stop blocks, and keeps
+        # type, command and timeout. A matcher missing from AGY_MATCHERS fails here:
+        # regenerate the root file with `agy plugin install` into a scratch HOME.
+        guard = 'exec bash "./hooks/bash_command_guard.sh"'
+        entry = "exec bash ./hooks/agy_bash_guard_entry.sh"
+        expected = {}
+        for event in ("PostToolUse", "PreToolUse", "SessionStart", "Stop"):
+            expected[event] = []
+            for block in json.loads((HOOKS / "hooks.json").read_text())["hooks"].get(event, []):
+                hooks = [{"type": h["type"], "command": h["command"].replace("${CLAUDE_PLUGIN_ROOT}", "."),
+                          "timeout": h["timeout"]} for h in block["hooks"]]
+                matcher = block.get("matcher")
+                if matcher is None and event in ("SessionStart", "Stop"):
+                    expected[event] += hooks
+                elif matcher is None:
+                    expected[event].append({"matcher": "", "hooks": hooks})
+                elif matcher not in AGY_UNMATCHED:
+                    self.assertIn(matcher, AGY_MATCHERS, "new matcher: regenerate the root hooks.json")
+                    expected[event].append({"matcher": AGY_MATCHERS[matcher], "hooks": hooks})
+        old = [h for b in expected["PreToolUse"] for h in b["hooks"] if guard in h["command"]]
+        self.assertEqual(len(old), 1)
+        old[0]["command"] = entry
+        manifest = json.loads((CORE / "hooks.json").read_text())
+        self.assertEqual(list(manifest), ["harness-core"])
+        self.assertEqual(manifest["harness-core"], expected)
+        plugin = json.loads((CORE / ".antigravity-plugin/plugin.json").read_text())
+        self.assertEqual(plugin["name"], "harness-core")
+        # Only agy reaches the entry: no other CLI's registration names it.
+        for other in (HOOKS / "hooks.json", CORE.parent / "cross_cli_hooks.json"):
+            self.assertNotIn("agy_bash_guard_entry", other.read_text())
+
+    def test_agy_guard_endings(self):
+        # The agy entry allows only when the guard and lib.sh end with these
+        # lines (#495). If one changes, update ENDINGS in agy_bash_guard_entry.py;
+        # otherwise agy denies every shell command.
+        sys.path.insert(0, str(HOOKS))
+        try:
+            import agy_bash_guard_entry as entry
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(set(entry.ENDINGS), {"bash_command_guard.sh", "lib.sh"})
+        for name, ending in entry.ENDINGS.items():
+            with self.subTest(name):
+                text = (HOOKS / name).read_bytes()
+                self.assertTrue(text.endswith(ending), f"{name} no longer ends with its ENDINGS entry")
+                # Once only, so a copy cut short anywhere cannot end with it.
+                self.assertEqual(text.count(ending), 1, name)
+                self.assertGreaterEqual(ending.count(b"\n"), 3, name)
+                self.assertTrue(entry.whole(name))
 
     def test_large_file_write_and_malformed_input(self):
         self.env["ANTIGRAVITY_CONVERSATION_ID"] = "runtime"

@@ -25,13 +25,19 @@ class AgyPluginDriftTest(unittest.TestCase):
         self.home = self.root / "home"
         self.home.mkdir()
 
-    def install(self, plugin: str) -> Path:
-        """Copy real hooks the way agy does: verbatim, minus hooks/hooks.json."""
+    def install(self, plugin: str, convert: bool = False) -> Path:
+        """Copy real hooks the way agy 1.6.2 does. A native plugin (root
+        hooks.json) keeps both files and reads only the root one; a converted
+        plugin drops hooks/hooks.json and gets a converted root file."""
         hooks = self.home / ".gemini/config/plugins" / plugin / "hooks"
         shutil.copytree(ROOT / "plugins" / plugin / "hooks", hooks,
                         ignore=shutil.ignore_patterns("__pycache__"))
-        (hooks / "hooks.json").unlink()
-        (hooks.parent / "hooks.json").write_text("{}")
+        native = ROOT / "plugins" / plugin / "hooks.json"
+        if native.is_file() and not convert:
+            shutil.copy(native, hooks.parent)
+        else:
+            (hooks / "hooks.json").unlink()
+            (hooks.parent / "hooks.json").write_text("{}")
         (hooks / "__pycache__").mkdir()
         (hooks / "__pycache__/lib.pyc").write_bytes(b"cache")
         return hooks
@@ -65,6 +71,13 @@ class AgyPluginDriftTest(unittest.TestCase):
         self.assertIn("bash_command_guard.sh (missing)", result.stdout)
         self.assertIn("retired.sh (removed from checkout)", result.stdout)
         self.assertIn("agy harness-rails: IN SYNC", result.stdout)
+
+    def test_copy_converted_before_the_native_manifest_is_drift(self) -> None:
+        self.install("harness-core", convert=True)
+        self.install("harness-rails")
+        result = self.check()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("/hooks.json (differs)", result.stdout)
 
     def test_installed_plugin_without_hooks_is_drift(self) -> None:
         shutil.rmtree(self.install("harness-core"))

@@ -1,0 +1,6 @@
+{
+  "name": "harness-core",
+  "version": "0.1.0",
+  "description": "Antigravity CLI hooks for credential scrubbing, shell command safety and file-read checks.",
+  "author": "hrmtz"
+}
