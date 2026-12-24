@@ -2511,29 +2511,38 @@ message_body() {
   printf -v "$dest" %s "$*"
 }
 
-# On host 2 only a direct child belongs to this mailbox. Leave the recipient
-# empty for host 1. Never retry a failed local delivery over SSH.
-remote_local_child() {
+# A remote pane can reach its direct children. A locally registered worker
+# can reach other local workers even if it inherited the remote route (#729).
+remote_local_recipient() {
   local id="$1" dir="$FORMATION_REMOTE_DIR" row pane spawn server
   MAILBOX_RECIPIENT_PANE=""
   row="$(jq -sc --arg id "$id" 'map(select(.id == $id))
-    | if length > 1 then error("ambiguous child registration") else .[] end' "$REGISTRY")" || return 8
+    | if length > 1 then error("ambiguous local registration") else .[] end' "$REGISTRY")" || return 8
   [[ -n "$row" ]] || return 0
 
   mailbox_require_identity || return $?
-  if [[ "$MAILBOX_CALLER_CONTEXT" != pane || -n "${MAILBOX_IDENTITY_NOTE:-}" ]]; then
+  if [[ ( "$MAILBOX_CALLER_CONTEXT" != pane && "$MAILBOX_CALLER_CONTEXT" != worker ) ||
+        -n "${MAILBOX_IDENTITY_NOTE:-}" ]]; then
     _mailbox_refuse_identity "remote sender does not match the caller's locked pane"
     return 8
   fi
   pane="$MAILBOX_CALLER_PANE"
-  MAILBOX_RECIPIENT_PANE="$(jq -r --arg parent "$FORMATION_SELF" --arg pane "$pane" '
-    select(.parent_id == $parent and .parent_pane == $pane)
-    | if .pane_id == "" then error("missing child pane") else .pane_id end' <<<"$row")" || return 8
+  MAILBOX_RECIPIENT_PANE="$(jq -r --arg parent "$FORMATION_SELF" --arg pane "$pane" \
+    --arg context "$MAILBOX_CALLER_CONTEXT" '
+    select($context == "worker" or (.parent_id == $parent and .parent_pane == $pane))
+    | if .pane_id == "" then error("missing recipient pane") else .pane_id end' <<<"$row")" || return 8
   [[ -n "$MAILBOX_RECIPIENT_PANE" ]] || return 0
   mailbox_same_tmux "$row" || return $?
   if [[ "$(mailbox_resolve_locked_pane_identity "$MAILBOX_RECIPIENT_PANE")" != "$id" ]]; then
-    _mailbox_refuse_identity "the local child pane does not confirm $id"
+    _mailbox_refuse_identity "the local recipient pane does not confirm $id"
     return 8
+  fi
+  MAILBOX_RECIPIENT_LABEL="$id"
+  MAILBOX_RECIPIENT_ROW="$row"
+  MAILBOX_RECIPIENT_EXCLUSIVE=0
+  if [[ "$MAILBOX_CALLER_CONTEXT" == worker ]]; then
+    formation_route_ready "$FORMATION_SELF"
+    return $?
   fi
 
   # Pane numbers repeat across servers. Bind the local route to the current
@@ -2547,9 +2556,6 @@ remote_local_child() {
     _mailbox_refuse_identity "cannot prove the remote spawn on this tmux server"
     return 8
   fi
-  MAILBOX_RECIPIENT_LABEL="$id"
-  MAILBOX_RECIPIENT_ROW="$row"
-  MAILBOX_RECIPIENT_EXCLUSIVE=0
 }
 
 cmd_msg() {
@@ -2568,7 +2574,7 @@ cmd_msg() {
       # Keep reap or parent repair from replacing the route before append.
       {
         h_flock -s 202 10 || { echo "formation: cannot lock $REGISTRY" >&2; return 2; }
-        remote_local_child "$worker_id" || return $?
+        remote_local_recipient "$worker_id" || return $?
         if [[ -n "$MAILBOX_RECIPIENT_PANE" ]]; then
           if (set +o pipefail; is_credential_like "$text"); then
             refuse_credential msg "$FORMATION_SELF" "to=$worker_id"

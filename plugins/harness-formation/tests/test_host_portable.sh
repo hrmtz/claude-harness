@@ -81,6 +81,7 @@ case "$3" in
 esac
 [[ -f "$3" && -t 0 && -t 1 ]]
 formation whoami >"$HOME/$FORMATION_SELF.id"
+if [[ "$FORMATION_SELF" == reviewer ]]; then exec sleep 90; fi
 formation report "ready-$FORMATION_SELF"
 if [[ "$FORMATION_SELF" == child ]]; then
   touch "$HOME/reported"
@@ -93,6 +94,17 @@ if [[ "$FORMATION_SELF" == child ]]; then
   FORMATION_SELF=branch FORMATION_PARENT=lead FORMATION_REMOTE_DIR="$HOME/remote" \
     formation msg child impersonated >"$HOME/impersonation" 2>&1 || rc=$?
   [[ "$rc" == 8 ]]
+  # A locally spawned worker can inherit the host-2 orchestrator's route (#729).
+  formation spawn --cli qwen --memory-mib 512 "$3" reviewer >"$HOME/reviewer.spawn"
+  export FORMATION_REMOTE_DIR="$HOME/remote" FORMATION_PARENT=lead \
+    FORMATION_PARENT_PANE=%999 FORMATION_SESSION_ID=inherited
+  formation msg reviewer 'nested followup' >"$HOME/nested-delivery"
+  grep -q 'signal=relay-owned' "$HOME/nested-delivery"
+  formation msg normal 'local peer' >"$HOME/peer-delivery"
+  rc=0
+  formation msg missing rejected >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 8 ]]
+  formation reap reviewer
   touch "$HOME/read"
 fi
 if [[ "$FORMATION_SELF" == heavy ]]; then
@@ -527,7 +539,7 @@ formation reap probe-preflight
 echo 'PASS: 5/5 queue preflight holds, one alert, refused probe, recovery and no replay'
 SH
 
-host=(env -i HOME="$home" SHELL=/bin/bash LANG="$lang" PATH="$home/tools:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
+host=(env -i HOME="$home" HISTFILE=/dev/null SHELL=/bin/bash LANG="$lang" PATH="$home/tools:$bin:/usr/bin:/bin:/usr/sbin:/sbin"
       TMPDIR="$home" TMUX_TMPDIR="$home" FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$home/state"
       FIXTURE_BIN="$bin" FIXTURE_TMUX="$mux" CODEX_HOME="$home/.codex"
       FORMATION_RELAY_LOG_DIR="$home" FORMATION_RSS_INTERVAL_S=90 FORMATION_REMOTE_TMUX="$mux"
@@ -547,6 +559,11 @@ jq -se 'map(select(.from == "branch" or .to == "child")) | length == 1 and
   (.[0] | .from == "branch" and .to == "child" and .body == "local followup")' \
   "$home/state/mailbox/log.jsonl" >/dev/null
 echo 'PASS: host-2 child round trip, remote routing and refusal controls (12/12)'
+jq -se 'map(select(.from == "child")) |
+  map([.to, .body]) == [["branch", "ready-child"], ["reviewer", "nested followup"], ["normal", "local peer"]]
+  and (map(.session_id) | unique | length == 1)' \
+  "$home/state/mailbox/log.jsonl" >/dev/null
+echo 'PASS: nested worker reached its reviewer and a local peer, refused an unknown recipient (3/3)'
 if [[ ! -s "$home/result" || "$(<"$home/result")" != 0 ]]; then
   for pane in $("${host[@]}" list-panes -a -F '#{pane_id}'); do
     "${host[@]}" capture-pane -p -t "$pane"
