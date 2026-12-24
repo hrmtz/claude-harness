@@ -94,7 +94,7 @@ def normalized_command(command: str) -> tuple[str, ...]:
     normalized = []
     for token in tokens:
         if "/plugins/harness-" in token:
-            tail = token.split("/plugins/", 1)[1]
+            tail = token.rsplit("/plugins/", 1)[1]
             token = f"${{HARNESS_ROOT}}/plugins/{tail}"
         normalized.append(token)
     return tuple(normalized)

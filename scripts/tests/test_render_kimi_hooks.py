@@ -40,8 +40,10 @@ def hook(
 
 class RenderKimiHooksTest(unittest.TestCase):
     def setUp(self) -> None:
+        # The checkout itself can live under a directory named plugins.
         self.command = (
-            "export HARNESS_CHASSIS=kimi; /canonical/plugins/harness-core/bin/harness-hook "
+            "export HARNESS_CHASSIS=kimi; "
+            "/canonical/plugins/checkout/plugins/harness-core/bin/harness-hook "
             "harness-core hooks/bash_command_guard.sh"
         )
         self.expected = [hook(self.command)]
@@ -65,7 +67,7 @@ class RenderKimiHooksTest(unittest.TestCase):
 
     def test_migrates_exact_legacy_root_and_preserves_user_entries(self) -> None:
         legacy = self.table(
-            "bash /disposable/plugins/harness-core/hooks/"
+            "bash /disposable/plugins/old/plugins/harness-core/hooks/"
             "bash_command_guard.sh"
         )
         user_before = self.table(
@@ -254,6 +256,7 @@ class RenderKimiHooksTest(unittest.TestCase):
         )
 
     def test_dispatcher_ownership_is_per_target(self) -> None:
+        self.assertEqual(MODULE.owned_path(self.command), "harness-core/hooks/bash_command_guard.sh")
         other = self.command.replace("bash_command_guard", "personal")
         managed = MODULE.render_block(self.expected)
         self.assertEqual(MODULE.verify_config(self.table(other) + managed, self.expected), [])
