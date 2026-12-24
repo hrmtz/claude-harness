@@ -34,7 +34,7 @@ hook が異常終了や時間切れになると、多くの場合 tool はその
 
 ## 導入前に知っておくこと
 
-- どのリポジトリでも `main` での `git commit` を拒否する。コマンドの前に `HARNESS_ACK_MAIN_COMMIT=1` を付ければ通る。
+- どのリポジトリでも `main` での `git commit` を拒否する。コマンドに `HARNESS_ACK_MAIN_COMMIT=1` か `--no-verify` があれば通る。`dev` より進んだ `main` の push には `HARNESS_ACK_MAIN_PUSH=1` が必要。
 - Claude Code の PowerShell tool は拒否する。Windows では WSL2 を使う。
 - 次の 2 つの hook は、有効にするまで動かない。[日本語以外の返答の差し戻し](plugins/harness-core/README.md#opt-in-japanese-reply-gate)と、Codex で `main` に push した後の[自動 tag・release](plugins/harness-rails/README.md#5-other-registered-hooks)。
 

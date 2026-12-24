@@ -384,9 +384,10 @@ fallback that #216 added for wrapper processes that break the root-PID chain
 was removed in #335: such a caller is refused, so keep the process chain
 intact or run the command outside tmux. `TMUX_PANE` and mutable window names
 are never proof;
-stale/inherited sibling ids are ignored. Spawn refuses unless it can prove a
-parent pane with a valid locked/legacy identity on a live tmux server.
-`FORMATION_SELF` alone is not enough.
+stale/inherited sibling ids are ignored. Spawn from a pane without a valid
+locked/legacy identity is refused. A caller outside every pane needs both a
+valid `FORMATION_SELF` and a `TMUX` that names a server: spawn then warns and
+uses that id as a pull-only parent. Without `TMUX` it exits 8.
 `formation status` renders missing/invalid routes as `parent=UNROUTABLE`
 without mutating legacy rows. An operator in the intended parent pane can
 repair exactly one unambiguous legacy row with

@@ -190,9 +190,10 @@ named pane and registry before retrying.
 
 Spawn resolves the parent pane from process ancestry only (the
 controlling-TTY fallback of #216 was removed in #335); it never trusts a
-possibly inherited `TMUX_PANE`. Without a proven pane carrying a
-valid locked/legacy identity it refuses to spawn, even with `FORMATION_SELF`
-set. `formation status` shows legacy missing
+possibly inherited `TMUX_PANE`. A pane without a
+valid locked/legacy identity cannot spawn. A caller outside every pane needs a
+valid `FORMATION_SELF` and a `TMUX` that names a server; that id becomes a
+pull-only parent. Without `TMUX` spawn exits 8. `formation status` shows legacy missing
 routes as `parent=UNROUTABLE`; from the intended parent pane,
 `formation repair-parent <worker_id>` repairs one unambiguous null row
 only when the target child pane is live and still owns that worker identity.

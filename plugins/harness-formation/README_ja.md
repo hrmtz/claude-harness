@@ -343,9 +343,10 @@ parent pane は `TMUX_PANE` を信用せず process ancestry だけで解決す�
 wrapper で root PID chain が切れる場合に controlling TTY の一致を使う
 fallback (#216) は #335 で削除した。その caller は拒否されるので、process chain
 を保つか tmux の外で実行する。stale/inherited な
-sibling id と mutable window name は無視する。稼働中の tmux server 上で valid な
-locked/legacy identity を持つ parent pane を証明できなければ spawn を拒否する。
-`FORMATION_SELF` の指定だけでは起動できない。
+sibling id と mutable window name は無視する。valid な locked/legacy identity の
+ない pane からの spawn は拒否する。どの pane にも属さない呼び出し元には、有効な
+`FORMATION_SELF` と、server を指す `TMUX` の両方が必要。その場合は警告を出し、その ID を
+pull-only の parent として起動する。`TMUX` がなければ exit 8 で拒否する。
 `formation status` は欠落/不正 route を registry を変更せず
 `parent=UNROUTABLE` と表示する。意図した parent pane 内の operator は
 `formation repair-parent <worker_id>` で一つの曖昧でない legacy row だけを

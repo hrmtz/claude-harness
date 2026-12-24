@@ -247,7 +247,7 @@ unverified. The harness does not inspect the outer JavaScript.
 |---|---|---|
 | `credential_file_read_guard.sh` | PreToolUse: Read, Grep, MCP file reads | Denies reading credential files such as `.env`, `.netrc` and private keys |
 | `credential_scrub.sh` | After a tool call | Redacts values whose hashes are in the local manifests. Without manifests it has nothing to match |
-| `branch_policy_guard.sh` | PreToolUse: Bash, Monitor | Denies `git commit` on `main`, and a push of `main` while it is ahead of `dev`. Put `HARNESS_ACK_MAIN_COMMIT=1` or `HARNESS_ACK_MAIN_PUSH=1` before the command to let it through |
+| `branch_policy_guard.sh` | PreToolUse: Bash, Monitor | Denies `git commit` on `main`, and a push of `main` while it is ahead of `dev`. `HARNESS_ACK_MAIN_COMMIT=1`, `--no-verify` or `-n` in the command lets the commit through, `HARNESS_ACK_MAIN_PUSH=1` the push |
 | `pg_rotation_propagation_guard.sh` | PreToolUse: Bash, Monitor | Denies a PostgreSQL password change until `PG_ROTATION_PROPAGATION_ACK=1` confirms that every consumer gets the new value |
 | `sanada_autobackup.sh` | PreToolUse: Bash, Monitor | Copies files to `~/sanada_backup_persistent/` before a destructive file command. Never blocks |
 | `subaruedit_hex_codec_guard.py` | PreToolUse: Bash, Monitor | Denies one obsolete way to build subaruEdit `.hex` files |

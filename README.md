@@ -34,7 +34,7 @@ A hook that crashes or times out usually lets the tool run. Keep the normal perm
 
 ## Before you install
 
-- `git commit` on `main` is refused in every repository, unless `HARNESS_ACK_MAIN_COMMIT=1` precedes the command.
+- `git commit` on `main` is refused in every repository, unless the command contains `HARNESS_ACK_MAIN_COMMIT=1` or `--no-verify`. A push of `main` while it is ahead of `dev` needs `HARNESS_ACK_MAIN_PUSH=1`.
 - Claude Code's PowerShell tool is refused. On Windows use WSL2.
 - Two hooks are off until you enable them: [Japanese-only replies](plugins/harness-core/README.md#opt-in-japanese-reply-gate) and, on Codex, [automatic tags and releases](plugins/harness-rails/README.md#5-other-registered-hooks) after a push to `main`.
 
