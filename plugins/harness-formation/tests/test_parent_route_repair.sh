@@ -32,6 +32,7 @@ TMUX_FAIL_PARENT_SET_AT=0
 TMUX_PARENT_ID_CHANGE_AT=0
 TMUX_CHILD_ID_CHANGE_AT=0
 TMUX_DEAD_PANE=""
+PS_PARENT_PID=$(( $$ + 1 ))
 PS_FAIL_TTY=0
 mkdir -p "$TMUX_OPTION_DIR"
 : >"$TMUX_NEW_WINDOW_LOG"
@@ -44,16 +45,13 @@ mkdir -p "$TMUX_OPTION_DIR"
 # added for wrappers that break the pid chain was removed again in
 # claude-harness#335 (a pane is proven by ancestry or not at all), so a caller
 # that only holds the pane's terminal is now refused; see the block below.
-# CALLER_TTY="?" / "" and PS_FAIL_TTY=1 keep their meaning for the rest of
-# this file: a caller whose process chain cannot be read, i.e. unproven.
+# An unknown TTY omits the parent. A failed listing can still have output.
 ps() {
-  case "$*" in
-    *"-o ppid=,sid="*)
-      [[ "$PS_FAIL_TTY" == "0" && -n "$CALLER_TTY" && "$CALLER_TTY" != "?" ]] || return 1
-      printf '1 %s\n' "$$"
-      ;;
-    *) return 1 ;;
-  esac
+  [[ "$*" == "-eo pid=,ppid=,sid=,comm=" ]] || return 1
+  printf '%s %s %s bash\n' "$$" "$PS_PARENT_PID" "$$"
+  [[ -n "$CALLER_TTY" && "$CALLER_TTY" != "?" ]] || return 0
+  printf '%s 1 %s sh\n' "$PS_PARENT_PID" "$$"
+  [[ "$PS_FAIL_TTY" == "0" ]]
 }
 
 tmux() {
@@ -283,12 +281,17 @@ if mailbox_resolve_caller_pane >/dev/null; then
   echo "FAIL: caller with an unreadable process chain acquired a parent route" >&2
   exit 1
 fi
+[[ "$MAILBOX_CALLER_PROOF_ERROR" == "the process table could not be read for pid $PS_PARENT_PID" ]]
+TMUX="" _MAILBOX_PROOF_PID="" mailbox_prove_caller_pane
+[[ -z "$MAILBOX_CALLER_PANE" && -z "$MAILBOX_CALLER_PROOF_ERROR" ]]
 CALLER_TTY="pts/216"
 PS_FAIL_TTY=1
 if mailbox_resolve_caller_pane >/dev/null; then
   echo "FAIL: failed ps lookup acquired a parent route" >&2
   exit 1
 fi
+[[ "$MAILBOX_CALLER_PROOF_ERROR" == "the process table could not be read for pid $$" ]]
+echo "PASS 3/3 missing ancestor with and without TMUX and failed process listing"
 PS_FAIL_TTY=0
 SAVED_TMUX="$TMUX"
 unset TMUX   # the next section runs outside tmux: the operator route
