@@ -272,16 +272,23 @@ class HeredocGuard(unittest.TestCase):
             "echo $(cat <<DOC\npgrep isn't needed\nDOC",
             "cat <<DOC\npgrep isn't needed\nD\\\nOC\nDOC",
             "cat <<DOC\nDon't run $(systemctl status\nDOC",
-            "unknown-reader <<'DOC'\nDon't mention sops\nDOC",
-            # A subsequent command outside the data allowlist makes the
-            # unbalanced body executable too. Reject it before checking SOPS.
-            "cat <<'DOC'\nDon't mention sops here\nDOC\nsops exec-env missing true",
-            "git commit -F - <<'DOC'\nDon't mention sops\nDOC\nsops exec-env missing true",
             "echo 'unfinished systemctl",
         ]:
             with self.subTest(command=command):
                 result = run_hook(BASH_GUARD, {"tool_input": {"command": command}}, expected_rc=2)
                 self.assertIn("execution-output classification failed", result.stderr)
+
+    def test_literal_apostrophe_still_checks_sops(self):
+        for command in [
+            "unknown-reader <<'DOC'\nDon't mention sops\nDOC",
+            "cat <<'DOC'\nDon't mention sops here\nDOC\nsops exec-env missing true",
+            "git commit -F - <<'DOC'\nDon't mention sops\nDOC\nsops exec-env missing true",
+        ]:
+            with self.subTest(command=command):
+                result = run_hook(BASH_GUARD, {"tool_input": {"command": command}})
+                out = json.loads(result.stdout)["hookSpecificOutput"]
+                self.assertEqual(out["permissionDecision"], "deny")
+                self.assertIn("sops", out["permissionDecisionReason"].lower())
 
     def test_body_content_and_following_paths_still_scanned(self):
         doc = "gh issue create --body-file - <<'DOC'\npgrep isn't needed\n"

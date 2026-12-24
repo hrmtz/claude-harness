@@ -2,6 +2,7 @@ package guard
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -126,8 +127,6 @@ func dataCommand(words []string) bool {
 	switch words[0] {
 	case "cat", "tee", "printf", "echo", "true":
 		return true
-	case "python3":
-		return len(words) >= 3 && words[1] == "-m" && words[2] == "json.tool"
 	}
 	var fileFlag string
 	switch {
@@ -158,6 +157,18 @@ const shellWordPunct = ";&|(){}\n<>"
 
 func shellWords(shell string) ([]string, error) {
 	return shlexSplit(shell, shellWordPunct, " \t\r")
+}
+
+// Keep escapes and paired strings when a line contains a stray quote.
+var bodyQuotes = regexp.MustCompile(`(\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*")|['"]`)
+
+func quotedProgram(body string) string {
+	if strings.ContainsAny(body, "'\"") {
+		if _, err := shellWords(body); err != nil {
+			return bodyQuotes.ReplaceAllString(body, "$1")
+		}
+	}
+	return body
 }
 
 func dataOnly(shell string, depth int) bool {
@@ -248,6 +259,7 @@ func withoutHeredocData(source string, markPrograms bool) heredocSplit {
 	type bodyAt struct {
 		position int
 		body     string
+		quoted   bool
 	}
 	var bodies []bodyAt
 	var pending []pendingDoc
@@ -327,9 +339,11 @@ loop:
 					var end int
 					end, cursor = heredocEnd(rs, cursor, p.word, p.tabs)
 					data = append(data, runeSlice(rs, body, cursor))
-					bodies = append(bodies, bodyAt{p.position, runeSlice(rs, body, end)})
-					if !strings.ContainsRune("'\"\\", []rune(p.word)[0]) {
-						programs = append(programs, commandSubstitutions(runeSlice(rs, body, end), true)...)
+					quoted := strings.ContainsRune("'\"\\", []rune(p.word)[0])
+					text := runeSlice(rs, body, end)
+					bodies = append(bodies, bodyAt{p.position, text, quoted})
+					if !quoted {
+						programs = append(programs, commandSubstitutions(text, true)...)
 					}
 				}
 				pending = nil
@@ -349,6 +363,9 @@ loop:
 		for _, b := range bodies {
 			if markPrograms {
 				result[b.position] = fmt.Sprintf(" \x00stdin%d\x00 ", len(programs))
+			}
+			if b.quoted {
+				b.body = quotedProgram(b.body)
 			}
 			programs = append(programs, b.body)
 		}

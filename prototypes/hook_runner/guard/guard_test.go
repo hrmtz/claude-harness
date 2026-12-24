@@ -152,27 +152,23 @@ func TestCodexShellLaunches(t *testing.T) {
 }
 
 func TestQuotedHeredocs(t *testing.T) {
-	const note = "cat > /tmp/a.md <<'E'\nit is the owner's note\nE"
-	const jsonTool = "\npython3 -m json.tool /tmp/b.json"
-	const script = " <<'E'\necho \"owner's note\"\nsystemctl status fixture\nE"
-	const program = " <<'E'\nimport os\nprint(\"owner's note\")\nos.system(\"systemctl status fixture\")\nE"
-	for cmd, want := range map[string]Kind{
-		note + jsonTool:                 Allow,
-		note:                            Allow,
-		note + "\necho ok":              Allow,
-		note + "\ncat <<'F'\nsecond\nF": Allow,
-		strings.ReplaceAll(note, "owner's", "owner") + jsonTool:                 Allow,
-		"tee notes <<'E'\nowner's note\nsystemctl status fixture\nE" + jsonTool: Allow,
-
-		"bash <<'E'\n# owner's note\nsystemctl status fixture\nE": Refuse,
-		"bash" + script + jsonTool:                                Deny,
-		"sh" + script + jsonTool:                                  Deny,
-		"python3 -" + program + jsonTool:                          Deny,
-		"python3 -m other" + program + jsonTool:                   Deny,
-	} {
-		got := decideCmd(t, cmd, Env{})
-		if got.Kind != want || (want == Deny && !equalStrings(got.IDs, []string{IDExecSystemctl})) {
-			t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
+	data, err := os.ReadFile("../../../plugins/harness-core/tests/quoted_heredocs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string][]string
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []Kind{Allow, Deny} {
+		for _, template := range cases[want.String()] {
+			for _, owner := range []string{"owners", "owner's", "owner\"s"} {
+				cmd := strings.ReplaceAll(template, "owner's", owner)
+				got := decideCmd(t, cmd, Env{})
+				if got.Kind != want || (want == Deny && !equalStrings(got.IDs, []string{IDExecSystemctl})) {
+					t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
+				}
+			}
 		}
 	}
 }

@@ -19,9 +19,6 @@ substitution_open = re.compile(r"\$(?:\\\n)*\(")
 def data_command(words):
     if words[0] in {"cat", "tee", "printf", "echo", "true"}:
         return True
-    # Arguments after -m json.tool belong to the JSON reader (#802).
-    if words[:3] == ["python3", "-m", "json.tool"]:
-        return True
     if (len(words) >= 3 and words[0] == "gh" and words[1] in {"issue", "pr"}
             and words[2] in {"create", "edit", "comment"}):
         file_flag = "--body-file"
@@ -46,6 +43,18 @@ def shell_words(shell):
     lexer.whitespace = " \t\r"
     lexer.commenters = ""
     return lexer
+
+
+def quoted_program(body):
+    """Keep valid programs intact, including multiline shell strings."""
+    if "'" in body or '"' in body:
+        try:
+            list(shell_words(body))
+        except ValueError:
+            # Ignore stray quotes line by line, keeping escapes and paired
+            # strings such as os.system("...") visible to program_inputs.
+            return re.sub(r"""(\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*")|['"]""", r"\1", body)
+    return body
 
 
 def data_only(shell, depth=0):
@@ -139,10 +148,11 @@ def without_heredoc_data(source, *, mark_programs=False):
                     body = cursor
                     end, cursor = heredoc_end(source, cursor, word, tabs)
                     data.append(source[body:cursor])
-                    bodies.append((position, source[body:end]))
+                    quoted = word[0] in "'\"\\"
+                    bodies.append((position, source[body:end], quoted))
                     # The sending shell also expands unquoted input, even when
                     # the receiving shell would treat a substitution as quoted.
-                    if word[0] not in "'\"\\":
+                    if not quoted:
                         programs.extend(command_substitutions(source[body:end], heredoc=True))
                 pending.clear()
                 start = cursor
@@ -157,11 +167,11 @@ def without_heredoc_data(source, *, mark_programs=False):
     if bodies and (
         "\\\n" in shell or process_substitution or not all(map(data_only, (shell, *programs)))
     ):
-        for position, body in bodies:
+        for position, body, quoted in bodies:
             if mark_programs:
                 # Keep the receiving command's environment attached to its input.
                 result[position] = f" \0stdin{len(programs)}\0 "
-            programs.append(body)
+            programs.append(quoted_program(body) if quoted else body)
         if mark_programs:
             shell = "".join(result)
     return shell, tuple(data), tuple(programs)
