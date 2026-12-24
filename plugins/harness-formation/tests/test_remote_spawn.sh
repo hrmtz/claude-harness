@@ -3,10 +3,12 @@
 set +x +a
 set -Eeuo pipefail
 trap 'echo "FAIL: test_remote_spawn line $LINENO" >&2' ERR
-if [[ "$OSTYPE" != linux* ]]; then
+# Decide from the kernel, not from an exported variable such as OSTYPE.
+if [[ "$(uname -s)" != Linux ]]; then
   echo 'SKIP: test_remote_spawn needs Linux procfs for its token-exposure checks; it runs in CI and the Ubuntu container (#571)'
   exit 0
 fi
+[[ -r /proc/self/status ]] || { echo 'FAIL: test_remote_spawn: Linux without a readable /proc' >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=remote_fixture.sh
 source "$(dirname "$0")/remote_fixture.sh"
