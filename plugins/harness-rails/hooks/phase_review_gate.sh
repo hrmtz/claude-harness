@@ -93,23 +93,15 @@ if [ -z "$REVIEW_DIR" ]; then
 
 Phase script "$PHASE" kick detected、しかし 4-layer review artifacts なし。
 
-Required:
-  bash scripts/phase_review_init.sh ${PHASE_ROOT}
-  → docs/reviews/${PHASE_ROOT}/ に 4 file 雛形作成
+次の 4 ファイルを作成し、各レビューの結果を記録してください。完了後の ack は不要です。
+  1. docs/reviews/${PHASE_ROOT}/01_magi_initial.md (Magi v1)
+  2. docs/reviews/${PHASE_ROOT}/02_script_bug_hunt.md (script bug-hunt)
+  3. docs/reviews/${PHASE_ROOT}/03_dryrun_findings.md (bash <script> --dry-run の結果)
+  4. docs/reviews/${PHASE_ROOT}/04_magi_revised.md (Magi v2)
 
-その後 4 layer 順次:
-  1. Layer 1 (Magi v1): 01_magi_initial.md の TODO 埋め
-  2. Layer 2 (script bug-hunt): 02_script_bug_hunt.md
-  3. Layer 3 (dry-run): bash <script> --dry-run、findings を 03_dryrun_findings.md
-  4. Layer 4 (Magi v2): 04_magi_revised.md (post-empirical revised plan)
-
-Kick 承認 (4 layer 完了後):
-  mkdir -p $ACK_DIR
-  touch $ACK_FILE
-
-Validity: 60 min。
-
-Bypass for emergency only: touch $ACK_FILE  (assume responsibility)
+緊急時のみ ack でスキップ可能 (60 分間有効):
+  mkdir -p "$ACK_DIR"
+  touch "$ACK_FILE"
 
 References:
   - feedback_magi_dryrun_smoke_pre_flight

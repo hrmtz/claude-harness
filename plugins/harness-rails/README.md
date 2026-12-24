@@ -134,6 +134,22 @@ Install on `~/.claude/settings.json`:
 }
 ```
 
+### 5. `hooks/phase_review_gate.sh` — phase reviews
+
+For a command such as `bash scripts/phase6_5_load.sh`, record the reviews in
+`docs/reviews/phase6_5/` before running the script. The gate checks
+`01_magi_initial.md`, `02_script_bug_hunt.md`, `03_dryrun_findings.md` and
+`04_magi_revised.md`. Each file may have at most two lines containing
+`<!-- TODO`. A complete review needs no acknowledgement. For emergencies,
+`~/.local/state/phase-review/phase6_5.ack` skips the check for 60 minutes.
+
+### 6. `hooks/ssh_fanout_canonical_check.sh` — SSH fan-out warnings
+
+The hook warns about risky patterns in shell script writes, edits and patches.
+It looks for `harness-core/hooks/lib.sh` in a checkout, then for `lib.sh`
+beside the hook. In a versioned marketplace cache it can use `jq` directly
+to check `Write`, `Edit` and `apply_patch` events. The warning is advisory.
+
 ## Install
 
 Plugin path: `plugins/harness-rails/` (this directory).
