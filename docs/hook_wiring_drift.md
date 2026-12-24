@@ -15,6 +15,9 @@ is independent, cheap, and catches:
 - `UNRESOLVED`: the command may reach a harness hook in a form the checker
   cannot follow, such as a wrapper argument, `~user` or `HOOK=<path> <wrapper>`.
 
+It does not check whether the optional Go guard answers. For that, look for
+`go_guard fallback` lines in `~/.claude/state/hook_logs/hooks.log`.
+
 Any of these exits 1. Input/checker failure exits 2. The cron wrapper logs
 the full safe hook-name report locally and posts only a fixed summary to the
 `claude-harness` Discord channel; it does not send hook commands or settings

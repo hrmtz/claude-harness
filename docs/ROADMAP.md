@@ -74,11 +74,10 @@ The lesson from the 23h HNSW incident ([INCIDENT_23H_HNSW.md](./INCIDENT_23H_HNS
 
 ## 2. Open work
 
-The [issue tracker](https://github.com/hrmtz/claude-harness/issues) is the list. Two things exist in the
-repository but are not in use:
+The [issue tracker](https://github.com/hrmtz/claude-harness/issues) is the list.
 
-- **Go port of the Bash command guard**: `prototypes/hook_runner`, with its test bench. No host uses it; the
-  shell guard is the live one. See the [cutover design](./designs/harness_lightening_stage7b_cutover.md).
+- **Go version of the Bash command guard**: optional, off by default. See the
+  [harness-core README](../plugins/harness-core/README.md#go-version-of-the-guard-optional).
 - **Unregistered hooks**: `admission_reminder.sh`, `long_task_advisor.sh`, `check_early_check_timer.sh`,
   `code_review_suggest.sh` and `formation_suggest.sh`. The scripts remain; no manifest registers them.
 
