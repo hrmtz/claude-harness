@@ -28,8 +28,8 @@ Claude, Codex, Kimi and Grok read `hooks/hooks.json` and never the root file.
 
 agy reads any nonzero exit, timeout or invalid JSON from a hook as allow. The
 entry always exits 0. It allows only when the guard exits 0 with no output
-and, in the same run, turns down a known-bad input (an empty agy command)
-with its own deny; an empty or broken file could also exit 0 silently. It
+and, in the same run, turns down a known-bad input (a credential-file read,
+which it denies only at its last step) with that step's deny; an empty or broken file could also exit 0 silently. It
 forwards a guard deny only after decoding it as one deny object and encoding
 it again. Everything else, including a timeout, a crash, invalid input, a
 missing jq or `lib.sh`, is a fixed deny. A watchdog kills the check's process
