@@ -74,9 +74,20 @@ fi
 mailbox_bind_tmux "$row" || exit $?
 
 # A relay can outlive its server. A new process can reuse both socket and pane.
+SERVER_CHECK_FAILURES=0
 relay_check_server() {
-  local server="${TMUX%,*}"
-  if [[ "$(formation_tmux display-message -p '#{pid}' 2>/dev/null)" != "${server##*,}" ]]; then
+  local server="${TMUX%,*}" pid
+  if ! pid="$(formation_tmux display-message -p '#{pid}' 2>/dev/null)" ||
+     [[ ! "$pid" =~ ^[1-9][0-9]*$ || "$pid" == 1 ]]; then
+    # Allow two transient misses, then warn once per outage while polling continues.
+    SERVER_CHECK_FAILURES=$((SERVER_CHECK_FAILURES + 1))
+    if [[ "$SERVER_CHECK_FAILURES" -eq 3 ]]; then
+      echo "$LOG_PREFIX WARN: tmux server PID probe failed 3 consecutive times, retrying" >&2
+    fi
+    return 1
+  fi
+  SERVER_CHECK_FAILURES=0
+  if [[ "$pid" != "${server##*,}" ]]; then
     echo "$LOG_PREFIX REFUSED: tmux server changed" >&2
     exit 8
   fi
@@ -122,7 +133,7 @@ check_approval() {
       { unset LAST_APPROVAL; return 0; }
   fi
   [[ "$prompt" != "$LAST_APPROVAL" ]] || return 0
-  relay_check_server
+  relay_check_server || return 1
   if [[ -z "$prompt" ]]; then
     formation_tmux set-option -pu -t "$PANE" @formation_approval_notice 2>/dev/null || return 0
     LAST_APPROVAL=""
@@ -152,7 +163,7 @@ check_approval() {
 
 process_new_lines() {
   local current_seq
-  check_approval
+  check_approval || return 1
   current_seq="$(jq -Rsc '[split("\n")[] | fromjson? | .seq? | numbers] | max // 0' "$MAILBOX")"
   [[ "$current_seq" =~ ^[0-9]+$ ]] || current_seq=0
   if [[ "$current_seq" -lt "$LAST_SEQ" ]]; then
@@ -160,7 +171,7 @@ process_new_lines() {
     LAST_SEQ=0
   fi
   if [[ "$current_seq" -le "$LAST_SEQ" ]]; then return 1; fi
-  relay_check_server
+  relay_check_server || return 1
   # Bound the read to this snapshot. A later append is handled by the next
   # event instead of being signaled twice.
   jq -Rrc --argjson after "$LAST_SEQ" --argjson through "$current_seq" \
