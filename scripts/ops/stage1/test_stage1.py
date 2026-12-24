@@ -36,6 +36,13 @@ TARGET = json.dumps(["cluster", 42, "db"])
 TOTALS = {"chichibu": (8, 17, 1, 0, 0), "yoichi": (0,) * 5, "laddie": (0,) * 5}
 
 
+def append_backup_cycle():
+    with schedule.LOG.open("a") as stream:
+        for source in run.SOURCES:
+            print(source, "2026-12-23T20:00:00Z backup: total=1 uploaded=1 skipped=0 failed=0 "
+                  "bytes=16 unmatched=0 excluded=0 symlinks=0", file=stream)
+
+
 def encrypted(path, *fields, recipient=PUBLIC):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("".join(f"{key}: ENC[synthetic]\n" for key in fields)
@@ -576,6 +583,8 @@ class Cases(unittest.TestCase):
                     schedule.main("plan", "backup")
             table = TABLE
             schedule.main("plan", "backup")
+            with self.assertRaisesRegex(SystemExit, "backup-required"):
+                schedule.main("rebase", "backup", "--exclusive")
             with self.assertRaisesRegex(SystemExit, "exclusive-crontab-window"):
                 schedule.main("install", "backup")
             with patch.object(schedule, "installed", side_effect=[TABLE, TABLE + b"# changed\n"]), \
@@ -587,14 +596,12 @@ class Cases(unittest.TestCase):
             self.assertFalse(writes)
             schedule.main("install", "backup", "--exclusive")
             self.assertEqual(table, backup)
+            schedule.main("rebase", "backup", "--exclusive")
             with self.assertRaisesRegex(SystemExit, "backup-required"):
-                schedule.main("rebase", "backup", "--exclusive")
+                schedule.main("plan", "ingest")
             with self.assertRaisesRegex(SystemExit, "scheduled-evidence"):
                 schedule.main("first", "backup")
-            with schedule.LOG.open("a") as stream:
-                for source in run.SOURCES:
-                    print(source, "2026-12-23T20:00:00Z backup: total=1 uploaded=1 skipped=0 failed=0 "
-                          "bytes=16 unmatched=0 excluded=0 symlinks=0", file=stream)
+            append_backup_cycle()
             schedule.main("first", "backup")
             pins.assert_not_called()
             scope.assert_not_called()
@@ -678,6 +685,41 @@ class Cases(unittest.TestCase):
             schedule.main("undo", "backup", "--exclusive")
             self.assertEqual(writes, [backup, both, backup + extra, TABLE + extra])
             self.assertFalse((self.conf / "backup-schedule").exists())
+
+    def test_rebase_before_first_backup_preserves_unmanaged_edit_on_undo(self):
+        (self.conf / "profile.json").write_text('{"host":"chichibu"}')
+        for marker in ("manual-ok", "verified-yoichi", "verified-laddie"):
+            (self.conf / marker).touch()
+        old = b"0 1 * * * dotfiles-a\n0 2 * * * dotfiles-b\n"
+        new = b"0 1 * * * dotfiles\n"
+        table = TABLE + old
+
+        def replace(args, **kw):
+            nonlocal table
+            self.assertEqual(args, ["crontab", "-"])
+            table = kw["input"]
+
+        with patch.multiple(schedule, CRON_LOCK=self.home / "lock", BACKUPS=self.home, CONF=self.conf,
+                            LOG=self.home / "log"), patch.object(sys, "platform", "linux"), \
+                patch.object(schedule, "installed", side_effect=lambda _: table), \
+                patch.object(sp, "run", side_effect=replace) as write, contextlib.redirect_stdout(io.StringIO()):
+            schedule.main("plan", "backup")
+            plan = self.home / (self.conf / "backup-schedule").read_text()
+            schedule.main("install", "backup", "--exclusive")
+            table = table.replace(old, new)
+            append_backup_cycle()
+            with self.assertRaisesRegex(SystemExit, "schedule-verify"):
+                schedule.main("first", "backup")
+            schedule.main("rebase", "backup", "--exclusive")
+            self.assertFalse((plan / "accepted").exists())
+            schedule.main("first", "backup")
+            self.assertTrue((plan / "accepted").is_file())
+            with contextlib.redirect_stdout(io.StringIO()) as report:
+                schedule.main("check", "backup")
+            self.assertEqual(report.getvalue(), "schedule=installed\n")
+            write.assert_called_once()
+            schedule.main("undo", "backup", "--exclusive")
+            self.assertEqual(table, TABLE + new)
 
     def test_rebased_backup_preserves_interleaved_work_and_rejects_a_damaged_inverse(self):
         plan = self.point()
