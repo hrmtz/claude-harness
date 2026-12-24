@@ -47,6 +47,9 @@ under HOME; the runner creates, fills and removes it. `--hook-path-file`
 is the 0600 file a throwaway Claude Code SessionStart hook wrote with the
 PATH live hooks receive. Run YD once per captured PATH (Formation-started
 and login shell). The kit needs `harness-check-darwin-arm64` from `build.sh`.
+Start YD's `replay.py` without `nice`: the runner starts each replay worker
+under `nice -n 19` itself and runs 7a at normal priority, and a niced parent
+would pass its niceness on to 7a.
 
 The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
 Ship that file verbatim as the kit's only runbook. The kit's checksummed

@@ -357,6 +357,7 @@ def profile(root, reads, home):
 class NativeSandbox(Sandbox):
     """Lane YD: the same plan below one new private root, under sandbox-exec, on the hook PATH."""
     SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+    PRIORITY = ("/usr/bin/nice", "-n", "19")  # replay workers only
 
     def __init__(self, frozen, build, dev, scratch, root, path):
         # Codex code-mode parsing selects inputs and stays in the container,
@@ -432,7 +433,9 @@ class NativeSandbox(Sandbox):
 
     def worker_launch(self):
         argv = [sys.executable, "-IB", str(self.root / "runner/harness/replay_worker.py")]
-        return self.sandboxed(argv), {"env": self.environment(), "cwd": self.root / "work",
+        # Workers run low; 7a (corpus) does not. Darwin has no ionice. The runbook must not nice
+        # replay.py itself: an unprivileged child cannot undo an inherited niceness.
+        return [*self.PRIORITY, *self.sandboxed(argv)], {"env": self.environment(), "cwd": self.root / "work",
                                       "start_new_session": True}
 
     @contextmanager

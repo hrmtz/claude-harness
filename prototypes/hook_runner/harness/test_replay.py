@@ -1851,10 +1851,34 @@ class NativeLane(unittest.TestCase):
         box.userland = {"tools": {"bash": {"realpath": str(self.bin / "bash")}, "jq": None}}
         return box
 
+    def test_native_7a_runs_at_normal_priority(self):
+        root = self.private / "root"
+        box = self.native_box(root)
+        box.check_build, box.check_corpus = (lambda: None), (lambda result: result)
+        box.baseline = {}
+        fixture = self.home / "test_scrub_fixtures.py"
+        fixture.write_text("x")
+
+        @contextlib.contextmanager
+        def tree(_):
+            yield
+        box.tree = tree
+        with mock.patch("sandbox.verify_fixture"), mock.patch("sandbox.checked", return_value=b"{}") as run:
+            box.corpus(fixture)
+        argv = run.call_args.args[1]
+        self.assertEqual(run.call_args.args[0], "7a-corpus")
+        self.assertTrue(run.call_args.kwargs["codes"])
+        self.assertEqual(argv[:2], ["/usr/bin/sandbox-exec", "-p"])  # no nice before it
+        self.assertNotIn("/usr/bin/nice", argv)
+        self.assertEqual(argv[3:5], [box.bash, str(root / "runner/harness/in_container.sh")])
+
     def test_worker_launch_is_sandboxed_without_a_terminal(self):
         import replay_worker
         root = self.private / "root"
-        argv, options = self.native_box(root).worker_launch()
+        launch, options = self.native_box(root).worker_launch()
+        # Workers run under nice 19 (outside the profile, so the sandbox is unchanged).
+        self.assertEqual(launch[:3], ["/usr/bin/nice", "-n", "19"])
+        argv = launch[3:]
         self.assertEqual(argv[:2], ["/usr/bin/sandbox-exec", "-p"])
         self.assertEqual(argv[3:5], [sys.executable, "-IB"])
         self.assertTrue(options["start_new_session"])
