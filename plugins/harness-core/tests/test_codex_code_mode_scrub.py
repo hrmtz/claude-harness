@@ -353,9 +353,26 @@ def check_716_structural_containment():
     point("(2)", cases)
 
 
+def check_716_planted_structure():
+    """(4): an "id" inside tool content is no structural value; an envelope id still is."""
+    value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
+    labelled = "API_" + "TOKEN=" + value
+    planted = {"type": "event_msg", "payload": {"type": "mcp_tool_call_end", "call_id": "call_9",
+                                                "result": {"Ok": {"structuredContent": {"id": value}}}}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), planted, output("call_1", labelled)], labelled)
+    cases = [("planted content id: state", state, "done"),
+             ("planted content id: value gone", any(value in json.dumps(r) for r in rows), False)]
+    envelope = {"type": "response_item", "payload": {"type": "message", "id": value, "content": []}}
+    rows, state = deferred_cli([call("call_1"), item("exec-a"), envelope, output("call_1", labelled)], labelled)
+    cases += [("envelope id: state", state, "failed"),
+              ("envelope id: kept", [r["payload"].get("id") for r in rows if r["payload"]["type"] == "message"]
+               == [value], True)]
+    point("(4)", cases)
+
+
 def main():
     checks_716 = [check_716_rewrite_without_span, check_716_unencodable_span,
-                  check_716_structural_containment]
+                  check_716_structural_containment, check_716_planted_structure]
     tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
              check_allowlisted_example_on_another_candidate, *checks_716]
     if sys.argv[1:] == ["--716-only"]:

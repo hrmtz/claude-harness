@@ -603,7 +603,9 @@ def _spans(text, program):
 
 
 def structural_values(path):
-    """String values of structural fields anywhere in the transcript."""
+    """String values of structural fields at envelope positions only: the row, its
+    payload, payload.item and the turn metadata, plus the type of each entry of a payload
+    list. Nested content (a tool's JSON output) cannot plant an exemption (#716 (4))."""
     out = set()
     with regular_file(path) as stream:
         for row in stream:
@@ -611,7 +613,14 @@ def structural_values(path):
                 data = json.loads(row)
             except ValueError:
                 continue
-            for node in nodes(data):
+            payload = data.get("payload") if isinstance(data, dict) else None
+            envelope = [data]
+            if isinstance(payload, dict):
+                envelope += [payload, payload.get("item"),
+                             payload.get("internal_chat_message_metadata_passthrough")]
+                out.update(e["type"] for v in payload.values() if isinstance(v, list)
+                           for e in v if isinstance(e, dict) and isinstance(e.get("type"), str))
+            for node in envelope:
                 if isinstance(node, dict):
                     out.update(v for k, v in node.items() if k in STRUCTURAL and isinstance(v, str))
     return out
