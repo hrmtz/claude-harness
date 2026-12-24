@@ -216,13 +216,14 @@ DISPATCHER_ID = "# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1"
 FALLBACK_EXIT = 97
 # The fallback branch of a dispatcher command, up to the dispatcher call.
 FALLBACK = re.compile(r'(2>/dev/null \|\| ).*?(; (?:exec )?"\$\{HOME\}/\.local/bin/harness-hook" )')
+FAIL_OPEN = r' \|\| (?:exit 0|\[ "\$\?" -ne 2 \] \|\| exit 2)'
 DISPATCHER_SHAPE = re.compile(
     r'(test -z "\$\{ANTIGRAVITY_CONVERSATION_ID:-\}" && )?'
     r'test -x "\$\{HOME\}/\.local/bin/harness-hook" && '
     r"grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
     r'"\$\{HOME\}/\.local/bin/harness-hook" 2>/dev/null \|\| exit 97; '
     r'(exec )?"\$\{HOME\}/\.local/bin/harness-hook" harness-[a-z-]+ hooks/[\w.-]+'
-    r'( --hook)?( 2>/dev/null)?( \|\| exit 0)?')
+    rf'( --hook)?( 2>/dev/null)?({FAIL_OPEN})?')
 DEFAULT_COMMAND = "git status --short"
 ENV_KEEP = ("LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TERM")
 # Common external commands seen in hook bodies. A call through an absolute
@@ -426,14 +427,13 @@ def die(message: str) -> None:
 def guard_command(cmd: str, trust: bool, where: str = "") -> str:
     """Neutralize the dispatcher fallback; refuse any other settings command.
 
-    A trailing `|| exit 0` is dropped: live it hides a failing hook from
-    Claude Code, here it would hide a broken trial."""
+    Drop both fail-open suffixes so a hook error cannot hide a broken trial."""
     cmd = FALLBACK.sub(rf"\g<1>exit {FALLBACK_EXIT}\g<2>", cmd, count=1)
     if not trust and not DISPATCHER_SHAPE.fullmatch(cmd):
         # the command itself is not printed: settings may carry arguments not meant for logs
         die(f"refusing a settings command outside the dispatcher shape ({where or 'unnamed'}; "
             "it could act outside the scratch HOME; --trust-commands overrides)")
-    return re.sub(r" \|\| exit 0$", "", cmd)
+    return re.sub(FAIL_OPEN + r"$", "", cmd)
 
 
 def parse_steps(text: str) -> tuple:

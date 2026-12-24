@@ -273,12 +273,17 @@ def plugin_wiring():
 
 
 def retired_dispatchers():
-    # The exact fallback and dispatcher shipped before #648, without the optional AGY check.
+    # Match the exact previous commands, without the optional AGY check.
     dispatcher = '"${HOME}/.local/bin/harness-hook"'
     for name in RETIRED_CORE_HOOKS:
         yield (f"test -x {dispatcher} && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
                f'{dispatcher} 2>/dev/null || exec bash "{LIVE_HOOKS}/{name}"; '
                f'exec {dispatcher} harness-core hooks/{name}')
+    # Before #708 the three fabricated-turn registrations also swallowed status 2.
+    name = "fabricated_user_turn_guard.py"
+    yield (f"test -x {dispatcher} && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+           f'{dispatcher} 2>/dev/null || {{ python3 "{LIVE_HOOKS}/{name}" 2>/dev/null || exit 0; exit 0; }}; '
+           f'{dispatcher} harness-core hooks/{name} 2>/dev/null || exit 0')
 
 
 def build_settings(live=None):

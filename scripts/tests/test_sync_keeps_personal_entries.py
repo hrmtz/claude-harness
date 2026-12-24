@@ -114,6 +114,30 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.assertEqual(after, {**standard, "PreToolUse": standard["PreToolUse"] + foreign[:2],
                                  "UserPromptSubmit": standard["UserPromptSubmit"] + foreign[2:]})
 
+    def test_replaces_only_the_old_fabricated_turn_dispatcher(self) -> None:
+        name = "fabricated_user_turn_guard.py"
+        events = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+        dispatcher = '"${HOME}/.local/bin/harness-hook"'
+        old = (f"test -x {dispatcher} && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+               f'{dispatcher} 2>/dev/null || {{ python3 "{self.home}/.claude/hooks/{name}" '
+               f'2>/dev/null || exit 0; exit 0; }}; {dispatcher} harness-core hooks/{name} 2>/dev/null || exit 0')
+        agy = 'test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && '
+        personal = {"type": "command", "command": agy + old + " # personal"}
+        hooks = {event: [{"matcher": "*", "hooks": [
+            {"type": "command", "command": ("" if event == "PostToolUseFailure" else agy) + old},
+            personal,
+        ]}] for event in events}
+        after = self.sync(hooks)["hooks"]
+        for event in events:
+            matching = [h for _, h in self.entries(after, event) if name in h["command"]]
+            self.assertEqual(len(matching), 2)
+            self.assertTrue(matching[0]["command"].endswith('|| [ "$?" -ne 2 ] || exit 2'))
+            self.assertEqual(matching[1], personal)
+        first = self.settings.read_bytes()
+        self.run_sync()
+        self.assertEqual(self.settings.read_bytes(), first)
+        print(f"replaced and personal preserved {len(events)}/{len(events)}, byte-identical rerun 1/1")
+
     def test_foreign_blocks_keep_original_json_bytes(self) -> None:
         # Equal JSON values can have different spacing, escaping and line endings.
         compact = '{"matcher":"Read","note":"手元 }{","hooks":[{"type":"command","command":"/opt/tool"}]}'
