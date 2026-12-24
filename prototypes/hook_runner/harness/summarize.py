@@ -250,4 +250,5 @@ if __name__ == "__main__":
         print(encode(summarize(OUT, parse(sys.argv[1]))).decode())
     except Invalid as exc:
         print(str(exc), file=sys.stderr)
+        print(f"stage7-step summarize:{exc}", file=sys.stderr)  # #753
         sys.exit(1)

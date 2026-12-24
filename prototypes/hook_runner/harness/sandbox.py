@@ -30,14 +30,45 @@ def failed(step, program, rc):
     print(f"step={step} argv[0]={program} rc={rc}", file=sys.stderr, flush=True)
 
 
-def checked(step, argv, **kwargs):
+def checked(step, argv, codes=False, **kwargs):
     try:
         return subprocess.run(argv, capture_output=True, check=True, **kwargs).stdout
     except subprocess.CalledProcessError as error:
         failed(step, argv[0], error.returncode)
+        if codes:  # #753: the failing check by its fixed code name; the rest of stderr stays hidden
+            print(f"step={step} check={check_code(error.stderr)}", file=sys.stderr, flush=True)
     except OSError as error:
         failed(step, argv[0], f"unavailable errno={error.errno}")
     raise Invalid("subprocess-failed")
+
+
+# The 7a script's stages and guard tests, as in_container.sh and capture_tests.sh name them.
+STEPS = ("isolation", "setup", "gen_inputs", "run_diff", "capture_tests", "ere_lines", "go_test", "summarize")
+GUARD_TESTS = ("test_audit0803_guard_holes.py", "test_codex_hook_contract_smoke.py", "test_guard_deobf_and_ack.py",
+               "test_guard_scanner_failclosed.py", "test_ps_argv_guard.py", "test_systemctl_status_guard.py",
+               "test_tmux_isolation.py", "test_agy_hooks.py", "test_credential_eradication.py",
+               "test_bcg_template_exempt.sh", "test_credential_guard.sh", "test_lib_agy_compat.sh",
+               "test_lib_grok_compat.sh")
+STEP_LINE = re.compile(rb"^stage7-step (\S{1,80})$", re.M)
+REQUIRE_CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
+
+
+def check_code(stderr):
+    """The allowlisted stage7-step code of the failure, else "unknown". Nothing else is echoed.
+    The script's EXIT trap names the stage last; a detail line (test or require code) from inside
+    that stage comes before it and wins."""
+    found = []
+    for raw in STEP_LINE.findall(stderr or b""):
+        code = raw.decode("ascii", "replace")
+        stage, _, detail = code.partition(":")
+        if (stage in STEPS and not detail) or (stage == "capture_tests" and detail in GUARD_TESTS) or \
+                (stage == "summarize" and REQUIRE_CODE.fullmatch(detail)):
+            found.append(code)
+    if not found:
+        return "unknown"
+    stage = found[-1]
+    detailed = [c for c in found if c.startswith(stage + ":")]
+    return detailed[-1] if detailed else stage
 
 
 def git(step, *args):
@@ -82,8 +113,8 @@ class StaticParser:
             self.base += ["--user", f"{os.getuid()}:{os.getgid()}"]
         self.owner = "" if mac else f",uid={os.getuid()},gid={os.getgid()}"
 
-    def call(self, step, *args, data=None):
-        return checked(step, [*self.docker, *args], input=data, env=self.env)
+    def call(self, step, *args, data=None, codes=False):
+        return checked(step, [*self.docker, *args], codes=codes, input=data, env=self.env)
 
     def tmpfs(self, path, size, mode="noexec"):
         return ["--tmpfs", f"{path}:{mode},nosuid,nodev,mode=0700,size={size}m{self.owner}"]
@@ -186,9 +217,9 @@ class Sandbox(StaticParser):
             cmd = (self.base + self.tmpfs("/work", 1900, "exec") + self.tmpfs("/out", 1000) +
                    self.tmpfs("/tmp", 512, "exec") + mount + self.mounts +
                    bind(self.build / "src", "/build/src") + bind(self.frozen, "/repo") +
-                   [self.image, *self.priority, "bash", "/runner/harness/in_container.sh",
-                    encode(self.baseline).decode()])
-            return self.check_corpus(parse(self.call("7a-corpus", *cmd)))
+                   # 7a runs at normal priority (lead decision); the replay workers keep self.priority.
+                   [self.image, "bash", "/runner/harness/in_container.sh", encode(self.baseline).decode()])
+            return self.check_corpus(parse(self.call("7a-corpus", *cmd, codes=True)))
 
     def check_corpus(self, result):
         require(result["baseline"] == self.baseline and result["totals"]["comparisons"] == 3705 and
@@ -417,6 +448,6 @@ class NativeSandbox(Sandbox):
         verify_fixture(data)
         with self.tree(data):
             argv = [self.bash, str(self.root / "runner/harness/in_container.sh"), encode(self.baseline).decode()]
-            raw = checked("7a-corpus", self.sandboxed(argv), env=self.environment(), cwd=self.root / "work",
+            raw = checked("7a-corpus", self.sandboxed(argv), codes=True, env=self.environment(), cwd=self.root / "work",
                           stdin=subprocess.DEVNULL, start_new_session=True)
         return self.check_corpus(parse(raw))

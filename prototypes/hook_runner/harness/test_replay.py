@@ -826,6 +826,70 @@ class Logs(unittest.TestCase):
                 pass
         self.assertEqual(log.getvalue(), "step=replay-worker argv[0]=docker rc=125\n")
 
+    def test_7a_failure_names_the_check_by_a_fixed_code(self):
+        """#753: the failing stage, guard test or summarize require, by code name only."""
+        code = sandbox.check_code
+        self.assertEqual(code(b"cases=12\nstage7-step gen_inputs\n"), "gen_inputs")
+        self.assertEqual(code(b"test failed x\nstage7-step capture_tests:test_credential_guard.sh\n"
+                              b"stage7-step capture_tests\n"), "capture_tests:test_credential_guard.sh")
+        self.assertEqual(code(b"test-plan\nstage7-step summarize:test-plan\nstage7-step summarize\n"),
+                         "summarize:test-plan")
+        # Anything not on the allowlist is never echoed.
+        for raw in (b"", b"isolation\n", b"stage7-step " + CMD.encode() + b"\n", b"stage7-step bogus\n",
+                    b"stage7-step capture_tests:test_other.py\n", b"stage7-step summarize:Has Space\n",
+                    b"stage7-step summarize:" + b"a" * 41 + b"\n", b"stage7-step go_test:x\n"):
+            self.assertEqual(code(raw), "unknown", raw)
+        # A detail of an earlier stage does not override the stage that failed.
+        self.assertEqual(code(b"stage7-step capture_tests:test_agy_hooks.py\nstage7-step go_test\n"), "go_test")
+        error = subprocess.CalledProcessError(1, ["docker", CMD], output=CMD.encode(),
+                                              stderr=CMD.encode() + b"\nstage7-step run_diff\n")
+        with (contextlib.redirect_stderr(io.StringIO()) as log, mock.patch("sandbox.subprocess.run",
+              side_effect=error), self.assertRaisesRegex(Invalid, "^subprocess-failed$")):
+            sandbox.checked("7a-corpus", ["docker", CMD], codes=True)
+        self.assertEqual(log.getvalue(), "step=7a-corpus argv[0]=docker rc=1\nstep=7a-corpus check=run_diff\n")
+
+    def test_7a_code_names_match_the_scripts(self):
+        here = Path(__file__).parent
+        steps = re.findall(r"^\s*step=([a-z_]+)$", (here / "in_container.sh").read_text(), re.M)
+        self.assertEqual(set(steps), set(sandbox.STEPS))
+        tests = re.search(r'^TESTS="([^"]*)"', (here / "capture_tests.sh").read_text(), re.M).group(1).split()
+        self.assertEqual(tuple(tests), sandbox.GUARD_TESTS)
+        self.assertIn("stage7-step capture_tests:%s", (here / "capture_tests.sh").read_text())
+        self.assertIn('print(f"stage7-step summarize:{exc}"', (here / "summarize.py").read_text())
+
+    def test_7a_script_failure_prints_its_stage(self):
+        # Containers leave STAGE7_ROOT unset; outside one, the first stage fails at once.
+        root = Path(tempfile.mkdtemp(dir=self.home))
+        out = subprocess.run(["bash", str(Path(__file__).with_name("in_container.sh")), "{}"], capture_output=True,
+                             text=True, timeout=60, cwd=root, stdin=subprocess.DEVNULL,
+                             env={"PATH": "/usr/bin:/bin", "HOME": str(root), "STAGE7_ROOT": str(root / "none"),
+                                  "LANG": "C"})
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(out.stderr.splitlines()[-1], "stage7-step isolation")
+        self.assertEqual(sandbox.check_code(out.stderr.encode()), "isolation")
+
+    def test_7a_runs_at_normal_priority_and_workers_stay_low(self):
+        box = Sandbox.__new__(Sandbox)
+        box.priority = ["nice", "-n", "19", "ionice", "-c3"]
+        box.base, box.mounts, box.frozen, box.build, box.image, box.baseline = [], [], self.home, self.home, "img", {}
+        box.check_build = lambda: None
+        box.check_corpus = lambda result: result
+
+        @contextlib.contextmanager
+        def fixture(_):
+            yield []
+        box.fixture, box.tmpfs = fixture, lambda *a, **k: []
+        with mock.patch.object(Sandbox, "call", return_value=b"{}") as call:
+            box.corpus(self.home / "fixture")
+        argv = call.call_args.args
+        self.assertEqual(argv[0], "7a-corpus")
+        self.assertTrue(call.call_args.kwargs["codes"])
+        self.assertNotIn("nice", argv)
+        self.assertNotIn("ionice", argv)
+        self.assertEqual(argv[argv.index("img") + 1:argv.index("img") + 3], ("bash", "/runner/harness/in_container.sh"))
+        source = Path(sandbox.__file__).read_text()
+        self.assertEqual(source.count("*self.priority"), 2)  # the parser and the replay worker
+
     def test_parser_rejects_missing_duplicate_foreign_ids_and_bad_probe(self):
         cells = {"1:call_a": ("a", True, True), "1:call_b": ("b", True, False)}
         checks = [["a\nb", "/dir"], [r"a\nb", ""], None, None, None]
@@ -1911,11 +1975,11 @@ print(" ".join(f"{k}={v}" for k, v in probes.items()))
             self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "ok\n", ""), bash)
             # Red before the fix: bash's PWD, SHLVL and _ reach the check.
             out = run(head.replace(fixed, ""))
-            self.assertEqual((out.returncode, out.stderr), (1, "isolation\n"), bash)
+            self.assertEqual((out.returncode, out.stderr), (1, "stage7-step isolation\n"), bash)
             # Any other extra key still fails: the allowlist stays exact.
             for extra in ({"EXTRA": "1"}, {"PYTHONPATH": str(root)}, {"BASH_ENV": "/dev/null"}):
                 out = run(head, extra)
-                self.assertEqual((out.returncode, out.stderr), (1, "isolation\n"), (bash, extra))
+                self.assertEqual((out.returncode, out.stderr), (1, "stage7-step isolation\n"), (bash, extra))
 
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK) and
                          os.access("/opt/homebrew/bin/git", os.X_OK), "Darwin with Homebrew git only")
