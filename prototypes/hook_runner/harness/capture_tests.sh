@@ -7,6 +7,12 @@
 set -euo pipefail
 r=${STAGE7_ROOT:-}  # the native lane's plan root; empty in containers
 h="$r/runner/harness"
+if [[ -n $r ]]; then
+    # Native lane: git looks for a repository above the cwd, and the sandbox answers EPERM
+    # (not ENOENT) for the root's parent, which aborts git. Stop the search at the root,
+    # as / ends it in a container. The guard tests run git too, so this is exported.
+    export GIT_CEILING_DIRECTORIES="${r%/*}"
+fi
 TESTS="test_audit0803_guard_holes.py test_codex_hook_contract_smoke.py test_guard_deobf_and_ack.py
        test_guard_scanner_failclosed.py test_ps_argv_guard.py test_systemctl_status_guard.py
        test_tmux_isolation.py test_agy_hooks.py test_credential_eradication.py

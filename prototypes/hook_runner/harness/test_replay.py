@@ -1917,6 +1917,39 @@ print(" ".join(f"{k}={v}" for k, v in probes.items()))
                 out = run(head, extra)
                 self.assertEqual((out.returncode, out.stderr), (1, "isolation\n"), (bash, extra))
 
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK) and
+                         os.access("/opt/homebrew/bin/git", os.X_OK), "Darwin with Homebrew git only")
+    def test_7a_git_search_stops_at_the_root_in_the_real_sandbox(self):
+        """capture_tests.sh's own setup, run by bash inside sandbox-exec: git must not look above the root."""
+        script = (Path(__file__).with_name("capture_tests.sh")).read_text()
+        last = "git config --global --add safe.directory '*'\n"
+        head = script[:script.index(last) + len(last)]
+        ceiling = 'export GIT_CEILING_DIRECTORIES="${r%/*}"\n'
+        self.assertEqual(head.count(ceiling), 1)
+        root = self.private / "root"
+        (root / "work").mkdir(parents=True)
+        (self.private / "root.outside").write_text("outside\n")
+        box = self.native_box(root)
+        box.path, box.bash = "/opt/homebrew/bin:/usr/bin:/bin", "/bin/bash"
+        probe = "rc=0; git rev-parse --git-dir || rc=$?; echo rc=$rc\n"
+
+        def run(text):
+            return subprocess.run(box.sandboxed(["/bin/bash", "-c", text + probe]), capture_output=True,
+                                  text=True, timeout=60, cwd=root / "work", env=box.environment(),
+                                  stdin=subprocess.DEVNULL, start_new_session=True)
+
+        out = run(head)
+        # As in a container: setup passes, and a guard's git finds no repository.
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, "rc=128\n")
+        self.assertIn("not a git repository", out.stderr)
+        self.assertEqual((root / "work/.gitconfig").read_text().count("safe"), 1)
+        # Red without the ceiling: the search reaches the root's parent, refused by the sandbox.
+        (root / "work/.gitconfig").unlink()
+        out = run(head.replace(ceiling, ":\n"))
+        self.assertEqual(out.returncode, 128)
+        self.assertIn("error reading", out.stderr)
+
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
     def test_real_profile_denies_network_sibling_home_and_tty(self):
         got = self.real_probes()

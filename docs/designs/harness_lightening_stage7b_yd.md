@@ -156,6 +156,21 @@ drift, `--resume` or `--workers` > 1 with YD. The Codex code-mode parser
 stays in the container so YL and YD select identical prefixes; its failure
 is `Invalid`, with no host-parser fallback.
 
+## 7a under bash (found by the first YD-F run)
+
+The 7a script is bash, and bash exports `PWD`, `SHLVL` and `_` to every
+child, so the exact environment check refused it after a complete replay.
+`in_container.sh` starts the isolation check through
+`env -u PWD -u SHLVL -u _`: those three only, which the launcher's
+environment never holds; any other extra key still fails.
+
+Lane difference: inside the sandbox git's repository search reaches the
+root's parent, which answers EPERM, not ENOENT, and git aborts.
+`capture_tests.sh` exports `GIT_CEILING_DIRECTORIES` set to the root's
+parent in the native lane only, so the search ends at the root as `/` ends
+it in a container. The guard tests and the guard run git too, so they see
+this variable; containers do not set it.
+
 ## Darwin pins (lead decision)
 
 A separate Darwin allowed-differences list, same class (stderr wording),
@@ -183,7 +198,11 @@ capture's root and the worker's cwd check work with `realpath` and
 `resolve` disabled; firmlink-only stderr pairs are recognized; one real
 `sandbox-exec` run of the generated profile denies loopback, the sibling
 read, another HOME child's read, the HOME listing and `/dev/tty`;
-userland drift is `Invalid`.
+userland drift is `Invalid`. In the real sandbox, with `/bin/bash` and
+Homebrew bash, the top of `in_container.sh` passes as written and fails
+without the `env -u` or with any other extra key, and the setup of
+`capture_tests.sh` passes with git finding no repository and fails without
+the ceiling.
 
 ## Cutover memo
 
