@@ -243,6 +243,13 @@ To add/remove a Grok hook: edit the `grok` section of
 `plugins/cross_cli_hooks.json`, re-run the installer. Script *content* changes
 need no re-run — `harness.json` references repo paths directly.
 
+Rerun `install-grok-hooks.sh` and start a new Grok session for #691. The five
+gated Bash registrations call the checkout's absolute
+`plugins/harness-core/bin/harness-hook` path. Above 64 KiB of compact command
+input, the installed command turns the #651 size decision into a top-level
+`{"decision":"deny", ...}`. Other decisions and exit status 2 pass through.
+The backup hook still runs directly.
+
 ### Avoid double-fire
 
 Grok also scans `~/.claude/settings.json` by default (`[compat.claude] hooks =

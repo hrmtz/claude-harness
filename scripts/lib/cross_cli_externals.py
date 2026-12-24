@@ -32,7 +32,7 @@ DISPATCHER = "harness-core/bin/harness-hook"
 # Grok can prompt on the dispatcher's #651 ask. Keep other decisions and exit 2 intact.
 GROK_SIZE_DENY = (
     '"$@" | LC_ALL=C sed '
-    """'/(#651)/s/^{"decision":"ask","reason":/{"decision":"deny","reason":/'"""
+    """'/so no guard checked it (#651)/s/^{"decision":"ask","reason":/{"decision":"deny","reason":/'"""
 )
 
 

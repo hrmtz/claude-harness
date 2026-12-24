@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -116,6 +119,49 @@ class RenderKimiHooksTest(unittest.TestCase):
                 [(event, name) for event in ("PostToolUse", "PostToolUseFailure") for name in names],
             )
 
+    def test_rendered_size_gate_decisions(self) -> None:
+        overlay = ROOT / "plugins/cross_cli_hooks.json"
+        dispatcher = str(ROOT / "plugins/harness-core/bin/harness-hook")
+        for cli, count in (("kimi", 8), ("grok", 5)):
+            hooks = MODULE.plugin_hooks(overlay, cli, ROOT)
+            gated = [h for h in hooks if dispatcher in h["command"]]
+            self.assertEqual(len(gated), count)
+            for h in gated:
+                self.assertEqual(h["event"], "PreToolUse")
+                tool = h["matcher"].split("|")[0]
+                if tool.startswith("mcp__"):
+                    tool = "mcp__fixture__read_file"
+                field = {"Write": "content", "Read": "file_path", "Bash": "command"}.get(tool, "path")
+                args = {field: "x" * (128 * 1024 if tool == "Write" else 64 * 1024)}
+                payload = ({"tool_name": tool, "tool_input": args} if cli == "kimi" else
+                           {"toolName": "run_terminal_command", "toolInput": args})
+                command = MODULE.chassis_stamp.stamp(h["command"], cli)
+                with self.subTest(cli=cli, hook=h["command"], tool=tool), tempfile.TemporaryDirectory() as home:
+                    proc = subprocess.run(
+                        ["sh", "-c", command], input=json.dumps(payload).encode(),
+                        capture_output=True, timeout=h["timeout"], cwd=home,
+                        env={"PATH": os.environ["PATH"], "HOME": home, "TMPDIR": home},
+                    )
+                    self.assertEqual((proc.returncode, proc.stderr), (0, b""))
+                    result = json.loads(proc.stdout)
+                    decision = (result["hookSpecificOutput"]["permissionDecision"]
+                                if cli == "kimi" else result["decision"])
+                    self.assertEqual(decision, "deny")
+                    self.assertIn(b"(#651)", proc.stdout)
+
+    def test_grok_preserves_other_decisions_and_status(self) -> None:
+        hooks = MODULE.plugin_hooks(ROOT / "plugins/cross_cli_hooks.json", "grok", ROOT)
+        command = next(h["command"] for h in hooks if h["command"].endswith("/bash_command_guard.sh"))
+        dispatcher = shlex.quote(str(ROOT / "plugins/harness-core/bin/harness-hook"))
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "test dispatcher"
+            stub.write_text("#!/bin/sh\ncat\nprintf 'blocked' >&2\nexit 2\n")
+            stub.chmod(0o700)
+            reply = b'{"decision":"ask","reason":"review this (#651)"}\n\n'
+            proc = subprocess.run(["sh", "-c", command.replace(dispatcher, shlex.quote(str(stub)))],
+                                  input=reply, capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (2, reply, b"blocked"))
+
     def test_ambiguous_script_requires_an_event(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             overlay = Path(tmp) / "overlay.json"
@@ -144,6 +190,7 @@ class RenderKimiHooksTest(unittest.TestCase):
         widened = [entry for entry in expected if entry["event"] != "PostToolUseFailure"
                    and "Monitor" in str(entry.get("matcher") or "").split("|")]
         self.assertGreaterEqual(len(widened), 8)
+
         def previous_command(entry):
             command = str(entry["command"])
             if "/bin/harness-hook " in command:

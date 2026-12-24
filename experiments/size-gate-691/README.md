@@ -68,3 +68,33 @@ The 8 MiB result includes ten explicit refusals. In particular, agy's codec and 
 - **Registration boundary** — If the shared `hooks/hooks.json` fallback is changed instead, review and re-approve the changed Codex definitions in `/hooks` (#528). Retain #742's `|| [ "$?" -ne 2 ] || exit 2` for dispatcher refusals, keep the dispatcher discoverable in the last shell segment, and teach Claude sync to retire only exact prior commands. Update the strict command check in `scripts/measure_hook_cost.py` if the shape changes. Test a second sync and personal near-matches. Native agy registrations avoid that shared rewrite. Check Codex trust after any plugin content update. Any change to shared dispatcher behavior or the Bash verdict path needs separate coordination.
 
 No guard, installer or registration is changed by this measurement.
+
+## Kimi and Grok verification after the renderer change
+
+Using a private HOME, I compared Kimi TOML and Grok JSON from the baseline above
+with the new output of the same renderers at the same checkout path. I ran the
+actual command strings via `/bin/sh -c` with synthetic stdin and the configured
+timeout. These are functional checks. The timing table above records the baseline.
+
+| Check | Kimi | Grok |
+| --- | ---: | ---: |
+| Same exit code, stdout and stderr on input within the limit | 32/32 | 20/20 |
+| Explicit deny at limit + 1 byte, 1 MiB and 8 MiB | 24/24 | 15/15 |
+| Explicit deny on malformed input over 64 KiB | 8/8 | 5/5 |
+| Unchanged registrations outside the gate, including Kimi TowerExec | 7/7 | 5/5 |
+
+Each of the 13 gated registrations had four byte comparisons. They used a
+1 KiB request, a second small request including guard refusal cases, compact
+arguments exactly at the limit, and small arguments with 160 KiB of unrelated
+envelope data. Three comparisons had nonempty output, including one exit 2.
+The over-limit sizes refer to compact UTF-8 tool arguments. The Write case
+used 128 KiB as its limit and all other cases used 64 KiB. All 52 refusals
+returned status 0, empty stderr and a #651 reason. Kimi received a nested
+`permissionDecision` and Grok a top-level `decision`.
+
+The Kimi merge removed 30/30 old unmarked entries placed on both sides of
+the marker block, preserved the personal entry, passed the full-file drift
+check and produced identical bytes on a second merge. The installer tests
+also cover a previous checkout root and both file-read matchers. No live
+configurations were changed. Existing users need to rerun the applicable
+installer and start a new session. The agy paths remain as measured above.
