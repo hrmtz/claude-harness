@@ -171,6 +171,63 @@ parent in the native lane only, so the search ends at the root as `/` ends
 it in a container. The guard tests and the guard run git too, so they see
 this variable; containers do not set it.
 
+## One guard test outside the sandbox (lead decision (iii))
+
+`test_guard_scanner_failclosed.py` checks for stray processes by running the
+system process lister. It is setuid root, and `sandbox-exec` refuses to run a
+setuid binary, so the test cannot pass inside the sandbox. In the native lane
+only, this one test runs outside `sandbox-exec`. Everything else stays
+sandboxed: run_diff, the ERE lines, `go test` and the other 12 guard tests.
+The test reads the pid, state and command name of every host process (no
+argv) and signals only its own children.
+
+Order inside `NativeSandbox.corpus`, with one root:
+
+1. `tree()` fills the root as before. The host prepares `work/home`,
+   `work/tmp`, `work/bin/harness-check` and `<root>/runner/bash` exactly as
+   `in_container.sh` would.
+2. Outside phase (no sandbox): the recorded bash runs `capture_tests.sh` with
+   `STAGE7_PART=outside` and the native environment, with HOME and TMPDIR
+   below `work`. It runs only the outside test, baseline then shim, in its own
+   copies (`work/base-outside`, `work/repo-outside`). It writes the same
+   capture dirs and the same `logs/{base,shim}/rc.tsv`. It does not wait for
+   the capture writers and does not collect.
+3. Sandboxed phase: `in_container.sh` as today. `capture_tests.sh` with
+   `STAGE7_PART=inside` runs the other 12. It still writes all 13 names to
+   `capture_tests_started.txt`, then waits for every capture writer (the
+   outside ones too), copies and collects.
+4. The gate needs the outside test by name: `summarize.py`'s existing
+   `test-plan` check (13 started == 13 results) fails without it. The host
+   also refuses unless the outside phase exits 0, both rc.tsv files have
+   exactly one line for that test, and no rc.tsv line names it twice.
+
+`STAGE7_PART` is unset in containers; there `capture_tests.sh` runs all 13 as
+now. In the native lane any other value, or none, refuses.
+
+## Private PyYAML (lead decision)
+
+The guard's sops exec-env target check imports `yaml`. Neither hook-PATH
+python3 has it (formation 3.15.3, login 3.9.6), so the macOS shell guard
+denies flat sops mappings that Go allows. With no yaml, 11 cases of
+`test_credential_guard.sh` fail on the shell side (#6 1, #156 10). Go allows
+those 11 and still denies the 29 unsafe shapes. This stays in the record as
+a named difference (shell denies, Go decides). Nothing is installed on the
+live host.
+
+For the lane, the runner builds a venv for each run below the root
+(`<root>/venv`, from the hook-PATH python3 with `--without-pip`). It
+installs one pinned wheel by extracting it into the venv's site-packages
+with `zipfile`; any absolute, `..` or link member refuses. There is no pip,
+no index and no network. It puts `<root>/venv/bin`
+first on the hook PATH for both sides, the shell guard and Go. Wheels are
+pinned by sha256 in the runner: PyYAML 6.0.5 cp315 macOS arm64 for the
+formation PATH, and 6.0.3 cp39 macOS arm64 for the login PATH (6.0.4 and
+later dropped 3.9). The wheel comes from a 0600 file given by
+`--pyyaml-wheel`; a hash or tag mismatch refuses. The userland record adds
+the venv path, the wheel name, its sha256, the installed `RECORD` sha256 and
+`yaml.__version__`, taken inside the sandbox. A record taken before the venv
+existed does not match: each YD run records a fresh baseline.
+
 ## Darwin pins (lead decision)
 
 A separate Darwin allowed-differences list, same class (stderr wording),
