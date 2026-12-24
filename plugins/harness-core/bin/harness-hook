@@ -64,7 +64,7 @@ fi
 plugin_root="$plugins_root/$plugin"
 script="$plugin_root/$relative_script"
 
-[[ -f "$script" ]] || {
+[[ -f "$script" && -r "$script" ]] || {
   echo "harness-hook: script not found: $script" >&2
   exit 127
 }
