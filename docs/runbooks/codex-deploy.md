@@ -540,6 +540,13 @@ startup controls and full roster first.
 
 ### Recover a held switch before the move (#732)
 
+**Trust limit.** The restart count relies on honest records. Formation
+stores the `[HOLD]` row in each parent's mailbox and the confirmed
+`announce` ASK in its request log. Any process running as the same OS
+user can append to or edit both. An agent with that access can forge a
+hold or shrink the roster without detection. This is the same limit
+measured for [ASK approvals in #621](https://github.com/hrmtz/claude-harness/issues/621).
+
 For a switch held during preparation (for example, `version-reuse`), keep
 the original handoffs and record `PREVIOUS_RUN` before preparing the new
 reviewed kit, run ID and window. Repeat inventory, even if it shows zero.
@@ -550,13 +557,20 @@ On the first announcement of the recovery run, use the previous **run ID**.
   --carry "${PREVIOUS_RUN:?held run ID required}"
 ```
 
-The private source record must match this host and checkout and show
-confirmed quiet and a switch hold before the move. A quiet run alone,
-an older record without a hold marker or a run that started moving cannot
-authorize a carry. Keep the host paused if the evidence is missing.
-The recovery roster adds the earlier stops and their homes to the new
-inventory. Name any live exceptions again. Each parent verifies the
-handoffs for `stopped=` entries. Never reap a historical pane ID.
+Freeze `PREVIOUS_RUN`. The first valid carry reserves it for the new run
+ID and prevents the old run from switching. Keep `$PREVIOUS_RUN.carried`
+beside the original JSON. Retry with the same recovery ID.
+
+The host and checkout must match. The deployer checks the full roster
+against each parent's confirmed announce ASK and pre-move hold record.
+A quiet run alone or a run that started moving cannot authorize a carry.
+Keep the host paused if evidence is missing or inconsistent.
+
+The recovery roster includes all previous workers and their homes.
+Name each unchanged live exception again with `--exception` and prove
+it with the new challenge. A departed exception needs a fresh gated
+replacement or a recorded retirement. Each parent verifies the handoffs
+for `stopped=` entries. Never reap a historical pane ID.
 
 If a parent has retired a stopped worker, append
 `--retire "$OLD_THREAD_UUID" no-open-items` to that same announcement,
