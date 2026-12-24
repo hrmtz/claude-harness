@@ -1657,7 +1657,7 @@ class NativeLane(unittest.TestCase):
         self.assertEqual(set(options["env"]), replay_worker.NATIVE_ENV)
         policy = argv[2]
         self.assertIn("(deny default)", policy)
-        self.assertIn("(deny network*)", policy)
+        self.assertIn(sandbox.NETWORK_DENY, policy)
         self.assertIn('(deny file-read* file-write* file-ioctl (literal "/dev/tty"))', policy)
         self.assertNotIn('(subpath "/System")', policy)
         self.assertNotIn('(subpath "/dev")', policy)
@@ -1754,7 +1754,7 @@ class NativeLane(unittest.TestCase):
         self.assertIn(f'(subpath "{sandbox.DATA}")', policy[home_deny])
         self.assertLess(policy.index('(import "bsd.sb")'), home_deny)
         # bsd.sb's Mach services are closed again; only the user/group lookup comes back.
-        mach_deny = policy.index("(deny mach-lookup)")
+        mach_deny = policy.index(sandbox.MACH_DENY)
         self.assertLess(policy.index('(import "bsd.sb")'), mach_deny)
         self.assertEqual([line for line in policy[mach_deny + 1:] if "mach-lookup" in line],
                          ['(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))'])
@@ -1783,9 +1783,9 @@ class NativeLane(unittest.TestCase):
                     self.assertFalse(target.is_relative_to(word), line)
             if line.startswith("(allow file-read-metadata"):
                 self.assertEqual({kind for kind, _ in filters.findall(line)}, {"literal"}, line)
-        self.assertEqual(policy[-2:], ["(deny network*)",
+        self.assertEqual(policy[-2:], [sandbox.NETWORK_DENY,
                                        '(deny file-read* file-write* file-ioctl (literal "/dev/tty"))'])
-        self.assertGreater(last("(deny network*)"), last("(allow"))
+        self.assertGreater(last(sandbox.NETWORK_DENY), last("(allow"))
         self.assertNotIn('(subpath "/System")', "\n".join(policy))
 
     def test_capture_runs_the_recorded_bash_and_ignores_the_writable_tree(self):

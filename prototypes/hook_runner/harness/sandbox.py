@@ -266,6 +266,9 @@ def sbpl(path):
 
 
 DATA = "/System/Volumes/Data"
+MACH_DENY = '(deny mach-lookup (global-name-prefix "") (xpc-service-name-prefix ""))'
+NETWORK_DENY = ('(deny network-outbound network-inbound network-bind (remote ip) (local ip) (remote unix-socket)'
+                ' (literal "/private/var/run/syslog"))')
 
 
 def profile(root, reads, home):
@@ -288,7 +291,9 @@ def profile(root, reads, home):
         '(import "bsd.sb")',
         # bsd.sb grants many Mach services (trustd, XPC prefixes); a daemon could reach the
         # network for the guard. Keep only the user/group lookup.
-        "(deny mach-lookup)",
+        # An unfiltered deny loses to bsd.sb's filtered allows (seen with the syslog socket),
+        # so every deny below names its filter.
+        MACH_DENY,
         "(allow process-fork process-exec)",
         "(allow signal (target same-sandbox))",
         "(allow sysctl-read)",
@@ -309,7 +314,9 @@ def profile(root, reads, home):
         # dyld maps the interpreter's and the tools' libraries and extension modules.
         "(allow file-map-executable " + subpaths(system) + " " + subpaths(inside) + ")",
         "(allow file-write* " + subpaths(writes) + ' (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
-        "(deny network*)",
+        # Named operations with filters: system.sb allows network-outbound to the syslog socket
+        # by path, and neither an unfiltered deny nor the network* wildcard overrides that.
+        NETWORK_DENY,
         # No controlling terminal: a guard child must not reach the operator's tty (TIOCSTI).
         '(deny file-read* file-write* file-ioctl (literal "/dev/tty"))',
         ""])
