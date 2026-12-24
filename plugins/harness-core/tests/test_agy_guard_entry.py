@@ -242,6 +242,19 @@ class AgyRegistration(Harness):
         with self.subTest("a guard that allows everything"):
             self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root: (
                 root / "hooks/bash_command_guard.sh").write_text("exit 0\n")))
+
+        def truncated(root):
+            # Cut right after command parsing: parse failures still refuse.
+            guard = root / "hooks/bash_command_guard.sh"
+            text = guard.read_text()
+            cut = '[ -z "$CMD" ] && exit 0\n'
+            self.assertEqual(text.count(cut), 1)
+            guard.write_text(text[:text.index(cut) + len(cut)] + "exit 0\n")
+        for name, prepare in (("guard truncated after parsing", truncated),
+                              ("credential_patterns.sh exits 0", lambda root: (
+                                  root / "hooks/credential_patterns.sh").write_text("exit 0\n"))):
+            with self.subTest(name):
+                self.assert_agy_deny(self.entry(agy_payload("ls"), prepare))
         with self.subTest("the shipped guard allows"):
             self.assert_allow(self.entry(agy_payload("ls")))
 
