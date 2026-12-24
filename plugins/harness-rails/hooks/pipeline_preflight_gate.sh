@@ -37,7 +37,8 @@ fi
 # ONLY inside quotes (echo/printf/python -c prose, doc strings) and there is no shell
 # interpreter sink, it is inert data — don't gate it. `echo '...loop...' | bash` keeps
 # gating because the sink is present.
-CMD_UNQUOTED=$(printf '%s' "$CMD" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+# A quoted word becomes Q, not nothing, so `>"$log" &` stays `>Q &` and keeps its job & (#800).
+CMD_UNQUOTED=$(printf '%s' "$CMD" | sed -E "s/'[^']*'/Q/g; s/\"[^\"]*\"/Q/g")
 HAS_SHELL_SINK=0
 if echo "$CMD" | grep -qE '\|[[:space:]]*(bash|zsh|dash|ksh|sh)([[:space:]]|$)|(^|[^a-zA-Z_/])(bash|zsh|dash|ksh|sh)[[:space:]]+-c|(^|[^a-zA-Z_])eval[[:space:]]'; then
   HAS_SHELL_SINK=1
@@ -80,11 +81,13 @@ fi
 # Match either:
 #  - for X in 0 1 2 3 ... do ... &
 #  - for X in $(seq ...) do ... &
+# Only a lone & starts a job: &&, |&, &>, >& and <& are not background jobs (#800).
+loop_has_job() { sed -E 's/&&|[<>|]&|&>//g' | grep -qE 'do.*&'; }
 if { echo "$CMD_UNQUOTED" | grep -qE 'for[[:space:]]+[a-zA-Z_]+[[:space:]]+in[[:space:]]+(0[[:space:]]+1[[:space:]]+2[[:space:]]+3|.*\$\(seq)' && \
-     echo "$CMD_UNQUOTED" | grep -qE 'do.*&'; } || \
+     echo "$CMD_UNQUOTED" | loop_has_job; } || \
    { [ "$HAS_SHELL_SINK" -eq 1 ] && \
      echo "$CMD" | grep -qE 'for[[:space:]]+[a-zA-Z_]+[[:space:]]+in[[:space:]]+(0[[:space:]]+1[[:space:]]+2[[:space:]]+3|.*\$\(seq)' && \
-     echo "$CMD" | grep -qE 'do.*&'; }; then
+     echo "$CMD" | loop_has_job; }; then
   trigger="bulk-parallel-loop"
   why="for-loop with N≥4 & jobs amplifies any single-unit bug N times. Run loop with N=1 first to verify the single-unit happy path."
   shuzo="N=1 で happy path 確認 → それから N 倍。1 unit のバグが N 倍に増殖する前に潰せ、いける！"
