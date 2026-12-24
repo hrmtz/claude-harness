@@ -8,7 +8,9 @@ h="$r/runner/harness"
 # The harness interpreter. The guard under test still finds python3 on PATH.
 py=${STAGE7_PYTHON:-python3}
 if [[ -n $r ]]; then  # the native lane proves its sandbox before any guard runs
-    "$py" -IB -c 'import sys; sys.path.insert(0, sys.argv[1]); import replay_worker as w
+    # bash exports PWD, SHLVL and _ to every child; the launcher's env never has them
+    # (NativeSandbox.environment), so drop exactly these three and keep the exact key check.
+    /usr/bin/env -u PWD -u SHLVL -u _ "$py" -IB -c 'import sys; sys.path.insert(0, sys.argv[1]); import replay_worker as w
 sys.exit(0 if w.native_isolated() else 1)' "$h" || { echo isolation >&2; exit 1; }
 fi
 mkdir -p "$r"/work/{home,tmp,bin,x}
