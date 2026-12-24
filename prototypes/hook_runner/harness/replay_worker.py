@@ -1,39 +1,64 @@
 """One call, two guards. Only hashes and enumerated decisions cross back."""
+import errno
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from evidence import (CLIS, DECISIONS, HEX, Invalid, check_explain, check_ids, decision,
-                      encode, parse, read_rules, require, sha)
+from evidence import (CLIS, DECISIONS, HEX, Invalid, at, check_explain, check_ids, decision,
+                      encode, hook_path, parse, read_rules, require, sha)
 from gen_inputs import payload
 from session_logs import EXCLUSIONS, IDENT, absolute, denominator, valid_tool_id
 
-ROOT = Path("/work/replay")
-PLUGIN = "/repo/plugins/harness-core"
-BINARY = "/build/harness-check"
-GUARD = PLUGIN + "/hooks/bash_command_guard.sh"
 MATCHES = ("equal", "cd-error-text", "bash-nul-warning", "unexplained")
 EMPTY = sha(b"")
 PROBES = ("Body", "Symlink", "Sops", "AgyCwd")
-BASE = {"HOME": str(ROOT / "home"), "TMPDIR": str(ROOT / "tmp"),
-        "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PATH": "/usr/bin:/bin"}
+
+
+# Read at call time: the native lane sets STAGE7_ROOT and STAGE7_PATH after import.
+def root():
+    return Path(at("/work/replay"))
+
+
+def plugin():
+    return at("/repo/plugins/harness-core")
+
+
+def binary():
+    return at("/build/harness-check")
+
+
+def base():
+    return {"HOME": str(root() / "home"), "TMPDIR": str(root() / "tmp"),
+            "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "PATH": hook_path("/usr/bin:/bin")}
+
+
+def shell():
+    """The live hook runs `exec bash`. The native lane resolves it on the hook PATH."""
+    path = hook_path(None)
+    if path is None:
+        return "/bin/bash"
+    # The runner recorded this bash. Refuse a PATH that resolves another one.
+    found = shutil.which("bash", path=path)
+    require(found is not None and found == os.environ.get("STAGE7_BASH"), "shell")
+    return found
 
 
 def request(call):
     cli, uid, sid, folder, cmd, turn = call
     require(cli in CLIS and valid_tool_id(cli, uid) and IDENT.fullmatch(sid) and
             folder and folder == absolute(folder) and isinstance(cmd, str) and cmd, "bad-call")
-    cwd = str(ROOT / "cwd") + folder
+    cwd = str(root() / "cwd") + folder
     data, extra = payload(cli, cmd, cwd)
-    env = {**BASE, **extra}
+    env = {**base(), **extra}
     if cli == "agy":
         data["conversationId"] = sid
         data["toolCall"]["id"] = uid
-        env.update(ANTIGRAVITY_CONVERSATION_ID=sid, PLUGIN_ROOT=PLUGIN)
+        env.update(ANTIGRAVITY_CONVERSATION_ID=sid, PLUGIN_ROOT=plugin())
     elif cli == "grok":
         data.update(sessionId=sid, toolCallId=uid)
         env.update(GROK_SESSION_ID=sid, GROK_WORKSPACE_ROOT=cwd, HARNESS_CHASSIS=cli)
@@ -45,12 +70,12 @@ def request(call):
         else:
             data["tool_use_id"] = uid
             if cli == "codex":
-                env["PLUGIN_ROOT"] = PLUGIN
+                env["PLUGIN_ROOT"] = plugin()
                 if turn:
                     data["turn_id"] = turn
             else:
                 data["transcript_path"] = env["HOME"] + "/.claude/projects/replay/" + sid + ".jsonl"
-                env["CLAUDE_PLUGIN_ROOT"] = PLUGIN
+                env["CLAUDE_PLUGIN_ROOT"] = plugin()
     return json.dumps(data, ensure_ascii=False).encode(), env, cwd
 
 
@@ -61,7 +86,8 @@ def expectation(seq, call, data, env, cwd):
 
 def execute(argv, data, env, cwd):
     # Reuse the same absolute paths, with a fresh empty filesystem for each side.
-    ROOT.mkdir(mode=0o700)
+    top = root()
+    top.mkdir(mode=0o700)
     try:
         for path in (env["HOME"], env["TMPDIR"], cwd):
             os.makedirs(path, mode=0o700)
@@ -69,18 +95,18 @@ def execute(argv, data, env, cwd):
                               timeout=10, start_new_session=True)
         return proc.returncode, proc.stdout, proc.stderr
     finally:
-        shutil.rmtree(ROOT)
-        require(not os.path.lexists(ROOT), "cleanup")
+        shutil.rmtree(top)
+        require(not os.path.lexists(top), "cleanup")
 
 
 def run_pair(seq, call, rules, pins, control=None):
     data, env, cwd = request(call)
     identity, binding = expectation(seq, call, data, env, cwd)
-    modes = {"old": ["/bin/bash", GUARD], "new": [BINARY, "bash-guard"]}
+    modes = {"old": [shell(), plugin() + "/hooks/bash_command_guard.sh"], "new": [binary(), "bash-guard"]}
     results = {side: execute(modes[side], data, env, cwd)
                for side in (("old", "new") if seq % 2 == 0 else ("new", "old"))}
     old, new = results["old"], results["new"]
-    rc, explanation, err = execute([BINARY, "explain"], data, env, cwd)
+    rc, explanation, err = execute([binary(), "explain"], data, env, cwd)
     require(rc == 0 and explanation and not err, "explain")
     ids, files = check_explain(explanation, new, decision(call[0], new), rules)
     if control:
@@ -202,18 +228,63 @@ def send(value):
     sys.stdout.buffer.flush()
 
 
+def denied(attempt):
+    """The sandbox answers EPERM. A refused port or a read-only mode answer otherwise."""
+    try:
+        attempt()
+    except OSError as error:
+        return error.errno == errno.EPERM
+    return False
+
+
+NATIVE_ENV = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "STAGE7_ROOT", "STAGE7_PATH", "STAGE7_PYTHON",
+              "STAGE7_BASH", "STAGE7_PROBE", "STAGE7_LIVE_HOME"}
+
+
+def read(path):
+    with open(path, "rb") as stream:
+        return stream.read()
+
+
+def no_tty():
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR))
+    except OSError:
+        return True
+    return False
+
+
+def native_isolated():
+    """sandbox-exec answers EPERM for the network, the read-only tree, a sibling of the
+    root and the live HOME. Run inside the worker and at the start of the 7a script."""
+    env = os.environ
+    if not (NATIVE_ENV <= set(env) <= NATIVE_ENV | {"__CF_USER_TEXT_ENCODING"}):
+        return False
+    root, probe, home = env["STAGE7_ROOT"], env["STAGE7_PROBE"], env["STAGE7_LIVE_HOME"]
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        offline = denied(lambda: sock.connect(("127.0.0.1", 9)))
+    return (offline and os.path.dirname(probe) == os.path.dirname(root) and probe != root and
+            os.path.dirname(root) != home and
+            denied(lambda: read(probe)) and denied(lambda: os.listdir(home)) and
+            denied(lambda: open(at("/repo/.isolation-probe"), "xb").close()) and no_tty() and
+            os.path.samefile(".", at("/work")))
+
+
 def serve():
     os.umask(0o077)
-    require(Path("/.dockerenv").exists() and os.getcwd() == "/work" and
-            os.statvfs("/repo").f_flag & os.ST_RDONLY and
-            os.statvfs("/").f_flag & os.ST_RDONLY and
-            set(os.listdir("/sys/class/net")) == {"lo"}, "isolation")
-    rules = read_rules(subprocess.check_output([BINARY, "rules"]))
-    sources = subprocess.check_output([BINARY, "sources"]).decode().splitlines()
+    if sys.platform == "darwin":
+        require(os.environ.get("STAGE7_ROOT") and native_isolated(), "isolation")
+    else:
+        require(Path("/.dockerenv").exists() and os.getcwd() == "/work" and
+                os.statvfs("/repo").f_flag & os.ST_RDONLY and
+                os.statvfs("/").f_flag & os.ST_RDONLY and
+                set(os.listdir("/sys/class/net")) == {"lo"}, "isolation")
+    rules = read_rules(subprocess.check_output([binary(), "rules"]))
+    sources = subprocess.check_output([binary(), "sources"]).decode().splitlines()
     require(len(sources) == 5 and len(set(sources)) == 5, "source-list")
     for line in sources:
         digest, name = line.split("  ")
-        require(digest == sha((Path(PLUGIN) / "hooks" / name).read_bytes()), "source-drift")
+        require(digest == sha((Path(plugin()) / "hooks" / name).read_bytes()), "source-drift")
     pins = parse(Path(__file__).with_name("allowed_differences.json").read_bytes())
     allowed = {(v["old"][2], v["new"][2]): v["reason"] for v in pins.values()
                if v["reason"] in MATCHES[1:3]}
@@ -237,7 +308,7 @@ def serve():
         send(run_pair(seq, call, rules, allowed))
         previous = seq
         count += 1
-    require(tested and not ROOT.exists() and not sys.stdin.buffer.read(1), "incomplete")
+    require(tested and not root().exists() and not sys.stdin.buffer.read(1), "incomplete")
     send({"completed": count, "tmp_deleted": True})
 
 

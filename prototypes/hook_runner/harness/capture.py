@@ -9,12 +9,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bindings import dump, fault_env, prepare
 from faults import SYSTEM_DIRS
 
+def plan_root(script):
+    """<root>/runner/harness/capture.py, kept logical: the plan never sees a resolved root."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(script)))).rstrip("/")
+
+
+ROOT = plan_root(__file__)
+
+
+def guard_bash(prefix):
+    """/bin/bash in containers. Natively the runner's recorded hook-PATH bash, read from
+    <root>/runner/bash: the host writes it before the sandbox starts, and the sandbox
+    cannot write below runner. Guard tests may clear the environment, so not from there."""
+    if not prefix:
+        return "/bin/bash"
+    bash = Path(prefix + "/runner/bash").read_text()
+    if not (bash.startswith("/") and os.path.isfile(bash) and os.access(bash, os.X_OK)):
+        raise ValueError("capture-bash")
+    return bash
+
 
 def main():
-    root = Path("/work/capture")
+    root = Path(ROOT + "/work/capture")
     d = root / f"{time.time_ns()}-{os.getpid()}"
     d.mkdir()
     test = (root / ".current_test").read_text()
+    bash = guard_bash(ROOT)
     with (root / "started.tsv").open("a") as f:
         f.write(f"{d.name}\t{test}\n")
     env = dict(os.environ)
@@ -30,7 +50,7 @@ def main():
     if not waiter:
         os.setpgid(0, 0)
         real = Path(sys.argv[1]).with_name("bash_command_guard.real.sh")
-        proc = subprocess.run(["/bin/bash", str(real), *sys.argv[2:]], input=data,
+        proc = subprocess.run([bash, str(real), *sys.argv[2:]], input=data,
                               capture_output=True, env=env, process_group=pgid, timeout=30)
         dump(d, "old", proc)
         os._exit(0)
@@ -45,7 +65,7 @@ def main():
 
         def answer(side, environ):
             def run(mode):
-                return subprocess.run(["/work/bin/harness-check", mode], input=data,
+                return subprocess.run([ROOT + "/work/bin/harness-check", mode], input=data,
                                       capture_output=True, env=environ, timeout=30)
             dump(d, side, run("bash-guard"), run("explain"))
 

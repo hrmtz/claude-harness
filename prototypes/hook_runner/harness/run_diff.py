@@ -21,11 +21,11 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from bindings import dump, fault_env, prepare
-from evidence import parse, require
+from evidence import at, hook_path, parse, require
 
-HOME = "/work/home"
+HOME = at("/work/home")
 LOG = f"{HOME}/.claude/state/hook_logs/hooks.log"
-BASE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+BASE_ENV = {"PATH": hook_path("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"),
             "HOME": HOME, "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 
 # Scanner and final-path reasons of today's guard (stdout JSON or stderr line).
@@ -71,7 +71,7 @@ def stub_dir(case):
     """Write the case's stand-in tools; returns the directory or None."""
     if not case.get("stubs"):
         return None
-    d = f"/work/stubs/{case['id']}"
+    d = at(f"/work/stubs/{case['id']}")
     os.makedirs(d, exist_ok=True)
     for name, body in case["stubs"].items():
         with open(os.path.join(d, name), "w") as f:
@@ -179,7 +179,7 @@ def case_context(case, stubs):
     env = dict(BASE_ENV, **case["env"])
     if stubs:
         env["PATH"] = stubs + ":" + BASE_ENV["PATH"]
-    cwd = case["cwd"] if os.path.isdir(case["cwd"]) else "/work"
+    cwd = case["cwd"] if os.path.isdir(case["cwd"]) else at("/work")
     return env, cwd
 
 

@@ -31,6 +31,7 @@ rc=0
 HOME="$base" python3 -IB -u "$here/replay.py" \
     --dev 0000000000000000000000000000000000000000 \
     --build "$base/build" --fixture "$base/fixture" --out "$base/report" \
+    --lane "$(if [ "$(uname -s)" = Darwin ]; then echo YL; else echo CH; fi)" \
     2>"$base/stderr" | tee "$base/progress" >/dev/null || rc=$?
 test "$rc" -eq 2
 test ! -s "$base/progress"

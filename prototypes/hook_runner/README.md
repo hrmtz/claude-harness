@@ -35,8 +35,18 @@ bash "$p/harness/build_image.sh"
 bash "$p/build.sh" "$build"
 python3 -IB "$p/harness/test_static_batches.py" "$build"
 python3 -IB -u "$p/harness/replay.py" --dev "$dev" --build "$build" \
-  --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out" --workers "${WORKERS:-1}"
+  --fixture "${FIXTURE:?set FIXTURE to the pinned synthetic file}" --out "$out" --workers "${WORKERS:-1}" \
+  --lane YL
 ```
+
+Lane YD runs the same command natively with `--lane YD` and two more
+inputs, and with `--workers 1` and no `--resume`
+([design](../../docs/designs/harness_lightening_stage7b_yd.md)).
+`--native-root` names a new directory below a private (0700) directory
+under HOME; the runner creates, fills and removes it. `--hook-path-file`
+is the 0600 file a throwaway Claude Code SessionStart hook wrote with the
+PATH live hooks receive. Run YD once per captured PATH (Formation-started
+and login shell). The kit needs `harness-check-darwin-arm64` from `build.sh`.
 
 The [chichibu procedure](REPLAY_CHICHIBU.md) lists all input paths.
 Ship that file verbatim as the kit's only runbook. The kit's checksummed
@@ -44,7 +54,7 @@ Ship that file verbatim as the kit's only runbook. The kit's checksummed
 both comparison gates, using the same commit for a merged-head run.
 `build.sh` uses a private Go cache and vendors the existing YAML module in the
 build directory. Only build preparation needs network access. Both Linux
-architectures use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
+architectures and Darwin arm64 use `CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=vendor` and
 `go build -trimpath -buildvcs=false -ldflags='-s -w'`.
 
 ## Reconstruction and limits

@@ -9,14 +9,14 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bindings import verify
-from evidence import (KILLED, Invalid, check_explain, check_ids, count, decision, encode,
+from evidence import (KILLED, Invalid, at, check_explain, check_ids, count, decision, encode,
                       parse, read_rules, require, sha)
 from gen_inputs import FIXTURE_BLOB, FIXTURE_SHA256
 from run_diff import case_context, payload_bytes
 
 HERE = Path(__file__).resolve().parent
-HOOKS = Path("/repo/plugins/harness-core/hooks")
-OUT = Path("/out")
+HOOKS = Path(at("/repo/plugins/harness-core/hooks"))
+OUT = Path(at("/out"))
 REASONS = {"no-dependency", "bash-nul-warning", "cd-error-text", "killed-body",
            "agy-timeout-stderr", "killed-by-test"}
 
@@ -60,7 +60,7 @@ def inputs(out):
             {p.name for p in calls.iterdir()} == {c["id"] for c in cases}, "gate-plan")
     for case in cases:
         d = calls / case["id"]
-        stubs = "/work/stubs/" + d.name if case.get("stubs") else None
+        stubs = at("/work/stubs/" + d.name) if case.get("stubs") else None
         env, cwd = case_context(case, stubs)
         data = payload_bytes(case)
         require((data or case["intent"] == "refuse.input.invalid") and read(d / "stdin") == data and
@@ -104,7 +104,7 @@ def inputs(out):
 def check_ere(out, plan):
     ere = parse(read(out / "ere_payloads.json"))
     excludes = read(out / "ere_excluded.tsv")
-    lines = read(Path("/work/ere_lines.txt"))
+    lines = read(Path(at("/work/ere_lines.txt")))
     require(sha(excludes) == ere["excluded_sha256"] and sha(lines) == ere["lines_sha256"], "ere-binding")
     rows = [row.split("\t") for row in excludes.decode().splitlines()]
     valid = {(d.name if cid.startswith("gate/") else "capture-" + d.name): cid
@@ -159,10 +159,10 @@ def summarize(out, baseline):
     require(evidence == baseline and evidence["fixture_blob"] == FIXTURE_BLOB and
             evidence["fixture_sha256"] == FIXTURE_SHA256 and
             all(re.fullmatch("[a-f0-9]{40}", evidence[k]) for k in ("head", "dev")), "baseline")
-    binary = "/work/bin/harness-check"
+    binary = at("/work/bin/harness-check")
     require(sha(read(Path(binary))) == evidence["binary_sha256"], "binary-drift")
     sources = subprocess.check_output([binary, "sources"])
-    catalog = parse(read(Path("/runner/guard/catalog.json")))
+    catalog = parse(read(Path(at("/runner/guard/catalog.json"))))
     expected = {n: sha(read(HOOKS / n)) for n in catalog["sources"]}
     require(len(expected) == 5 and expected == catalog["sources"] and
             sources == "".join(f"{v}  {k}\n" for k, v in sorted(expected.items())).encode(), "drift")
@@ -240,6 +240,7 @@ def summarize(out, baseline):
     return {"baseline": evidence, "per_cli": stats, "old_per_cli": previous,
             "rules": hits, "pins": reasons, "totals": totals, "ere_lines": ere["lines"],
             "parsers": {"shell": jq, "ere": jq, "harness-check": "Go"},
+            "plan_sha256": sha(read(out / "cases.jsonl")),
             "comparison_excluded": 0, "ere_candidates": len(plan), "ere_included": ere["with_command"],
             "ere_excluded": len(plan) - ere["with_command"], "ere_by_reason": ere["exclusions"]}
 
