@@ -41,9 +41,18 @@ def ask(state, phase, *, create=False, retry=False):
     groups = defaultdict(list)
     for row in state["before"]:
         action = "except" if row in state["exceptions"] else "stop"
-        groups[row["fleet"], row["parent"]].append(f"{action}={subject(row)}")
+        if phase == "announce" and row["thread"] in state.get("carried", ()):
+            action = "stopped"
+        reason = state.get("retired", {}).get(row["thread"])
+        item = f"retire={subject(row)} reason={reason}" if reason else f"{action}={subject(row)}"
+        groups[row["fleet"], row["parent"]].append(item)
     sender = "deploy-" + state["id"][:16]
     approvals = state.setdefault("requests", {})
+    instruction = INSTRUCTIONS[phase]
+    if state.get("carry"):
+        if phase == "announce":
+            instruction += " Reap only stop= entries. Verify handoffs for stopped= and retire= entries."
+        instruction += " Confirm each retire= reason and leave those workers stopped."
     confirmed = 0
     for (fleet, parent), subjects in groups.items():
         binding = fingerprint([state["id"], state["commit"], phase, fleet, parent, subjects])
@@ -54,7 +63,7 @@ def ask(state, phase, *, create=False, retry=False):
         msg = "deploy-" + fingerprint([binding, entry["attempt"]])[:24]
         answer = f"{phase}-{msg[7:]}"
         question = (f"#528 {phase} owner={state['owner']} commit={state['commit']} at={state['at']} "
-                    f"{' '.join(subjects)} {INSTRUCTIONS[phase]} "
+                    f"{' '.join(subjects)} {instruction} "
                     f"If agreed, run formation resolve REQUEST_ID {answer}")
         if "request" not in entry:
             require(create, "approval-not-requested")

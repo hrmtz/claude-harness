@@ -108,6 +108,7 @@ class Deploy(unittest.TestCase):
         self.cache = self.profile / "plugins/cache" / MARKET
         self.fleets = [self.home / "east", self.home / "west"]
         self.env = dict(PATH=os.environ["PATH"], HOME=str(self.home), CODEX_HOME=str(self.profile),
+                        HISTFILE="/dev/null",
                         FORMATION_TEST_FIXTURE="1", FORMATION_HOME=str(self.fleets[0]),
                         GIT_CONFIG_NOSYSTEM="1", PYTHONDONTWRITEBYTECODE="1")
         self.git("-c", "init.defaultBranch=dev", "init")
@@ -318,11 +319,15 @@ class Deploy(unittest.TestCase):
         self.assertEqual(self.state()["runtime"]["version"], OTHER_CLI)
         print("stale release kit and old CLI held 2/2, reviewed version change accepted 1/1")
 
-    def test_two_homes(self):
+    def second_home(self):
         second = self.home / "other-profile"
         shutil.copytree(self.profile, second)
         job = self.data["jobs"][1]
         job.update(home=str(second), files=[str(second / "sessions" / Path(job["files"][0]).name)])
+        return second
+
+    def test_two_homes(self):
+        second = self.second_home()
         self.assertIn("homes=2/2", self.phase("inventory"))
         self.quiet()
         self.assertEqual(self.phase("switch").count("published harness-"), 4)
@@ -341,14 +346,92 @@ class Deploy(unittest.TestCase):
         self.git("checkout", "--detach", self.original)
         self.assertIn("wrong-release-kit", self.phase("announce", 3))
         self.assertFalse((self.fleets[0] / "requests").exists())
-        self.git("checkout", "--detach", self.target + "^")
+        self.target = self.git("rev-parse", self.target + "^")
+        self.held_switch()
+        print("unreviewed kit refused before ASK 1/1, reused source version refused before move 1/1")
+
+    def held_switch(self):
+        reviewed = self.target
+        self.git("checkout", "--detach", reviewed)
         write(self.repo / "plugins/harness-core/.codex-plugin/plugin.json", dict(name=NAMES[0], version=OLD))
         self.target = self.commit("changed bytes under existing version")
         self.git("checkout", "--detach", self.original)
         self.quiet()
         self.assertIn("version-reuse", self.phase("switch", 3))
         self.assertEqual(self.git("rev-parse", "HEAD"), self.original)
-        print("unreviewed kit refused before ASK 1/1, reused source version refused before move 1/1")
+        stopped = {row["worker"]: row for row in self.state()["before"]}
+        self.target, self.run_id, self.when = reviewed, "recovery", self.data["now"] + 1
+        self.assertIn("inventory covered=0/0", self.phase("inventory"))
+        return stopped
+
+    def recover(self, *options):
+        self.assertIn("parents=0/2", self.phase("announce", 0, "--carry", "fixture", *options))
+        self.resolve()
+        self.data["now"] += 3
+        self.assertIn("stopped=2/2", self.phase("quiet"))
+        self.phase("switch")
+        self.probe()
+        self.phase("reopen")
+
+    def test_carry(self):
+        second = self.second_home()
+        old = self.held_switch()["worker-0"]
+        self.recover()
+        self.resolve()
+        self.assertIn("respawned=0/2", self.phase("report", 3))
+        self.add_worker(0)
+        self.add_worker(1, profile=second)
+        job = self.data["jobs"][0]
+        fresh = job.copy()
+        job["start"] = old["start"]
+        self.assertIn("missing=1 failed=0 unknown=1 live=1/2", self.phase("report", 3))
+        job.update(fresh)
+        job["files"] = [old["path"]]
+        spawn = json.loads((self.fleets[0] / "formation/registry.jsonl").read_text())["session_id"]
+        self.receipt(0, spawn)
+        self.assertIn("missing=1 failed=0 unknown=1 live=1/2", self.phase("report", 3))
+        job.update(fresh)
+        self.assertIn("respawned=2/2", self.phase("report"))
+        print("carry stopped 2/2 from inventory 0/0, missing, old process and resumed thread held 3/3, "
+              "homes 2/2, fresh 2/2")
+
+    def test_carry_retirement(self):
+        old = self.held_switch()["worker-1"]
+        options = ("--carry", "fixture", "--retire")
+        self.assertIn("unknown-retirement", self.phase("announce", 3, *options, str(uuid.uuid4()), "done"))
+        self.phase("announce", 2, *options, old["thread"], "")
+        self.phase("announce", 2, *options, old["thread"], "done", "--retire", old["thread"], "other")
+        self.recover("--retire", old["thread"], "no-open-items")
+        events = (self.fleets[1] / "requests/events.jsonl").read_text().splitlines()
+        disposition = f"retire=worker-1@{old['pane']}/{old['thread']} reason=no-open-items"
+        self.assertEqual(sum(disposition in row["question"] for row in map(json.loads, events)
+                             if row["event"] == "ask"), 2)
+        self.resolve((0,))
+        self.add_worker(0)
+        self.assertIn("restarts-unconfirmed", self.phase("report", 3))
+        self.resolve((1,))
+        result = self.phase("report")
+        self.assertIn("respawned=1/2", result)
+        self.assertIn("retired=1/2", result)
+        self.assertIn("worker=worker-1 retired_by=parent-1 reason=no-open-items", result)
+        self.assertIn("missing=0 failed=0 unknown=0 live=1/1", result)
+        self.add_worker(1)
+        self.assertIn("unknown=1", self.phase("report", 3))
+        print("carry respawned 1/2, parent-retired 1/2, live 1/1, bound ASKs 2/2, invalid retirements refused 3/3, "
+              "missing parent confirmation and unexpected return held 2/2")
+
+    def test_refuse_carry(self):
+        self.quiet()
+        self.run_id, self.when = "recovery", self.data["now"] + 1
+        self.phase("announce", 2, "--carry", "../fixture")
+        self.assertIn("carry-run-not-found", self.phase("announce", 3, "--carry", "absent"))
+        self.assertIn("carry-run-not-held", self.phase("announce", 3, "--carry", "fixture"))
+        folder = self.store / "codex-deploy"
+        old = json.loads((folder / "fixture.json").read_text())
+        write(folder / "elsewhere.json", dict(old, host="elsewhere", held=True))
+        self.assertIn("carry-host-mismatch", self.phase("announce", 3, "--carry", "elsewhere"))
+        self.assertFalse((folder / "recovery.json").exists())
+        print("invalid ID, missing, quiet-only and other-host carries refused 4/4, new states 0/4")
 
     def test_conflicting_locks(self):
         self.phase("announce")
@@ -571,7 +654,7 @@ class Discovery(unittest.TestCase):
 
     def test_worker_image(self):
         with tempfile.TemporaryDirectory() as tmp:
-            env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation")
+            env = dict(HOME=tmp, HISTFILE="/dev/null", FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation")
             with subprocess.Popen(["/bin/bash", "-c", "echo ready; read -r -t 30"], env=env,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 self.assertEqual(child.stdout.readline(), b"ready\n")
@@ -649,7 +732,7 @@ class Discovery(unittest.TestCase):
         if sys.platform == "linux":
             with tempfile.TemporaryDirectory() as tmp, ExitStack() as cleanup:
                 children = []
-                env = dict(HOME=tmp, FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation",
+                env = dict(HOME=tmp, HISTFILE="/dev/null", FORMATION_TEST_FIXTURE="1", FORMATION_HOME=tmp + "/formation",
                            CODEX_HOME=tmp + "/codex")
                 for name in names[:4]:
                     # A renamed multicall sleep can exit before discovery. Bash waits on our pipe.
@@ -671,7 +754,8 @@ class Discovery(unittest.TestCase):
     def test_private_tmux(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             socket = str(Path(tmp) / "tmux")
-            env = dict(HOME=tmp, PATH=os.environ["PATH"], FORMATION_HOME=tmp, FORMATION_TEST_FIXTURE="1")
+            env = dict(HOME=tmp, PATH=os.environ["PATH"], HISTFILE="/dev/null",
+                       FORMATION_HOME=tmp, FORMATION_TEST_FIXTURE="1")
 
             def mux(*args):
                 return subprocess.check_output(["tmux", "-f", "/dev/null", "-S", socket, *args],

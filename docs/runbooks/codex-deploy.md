@@ -303,7 +303,9 @@ Expect an ASK per parent in each fleet with the time, target, worker,
 pane and thread list. `parents=0/P` is normal on the first call. Have
 each parent pull `formation inbox` in its own store. Check the complete
 list, release ID, time and owner. Each parent closes admission and sends
-a message per named worker. Do not restart Claude.
+a message per live worker. For a [recovery](#recover-a-held-switch-before-the-move-732),
+verify handoffs for `stopped=` and `retire=` entries without contacting or
+reaping their old panes. Do not restart Claude.
 
 ```bash
 formation msg "${WORKER:?owned Codex ID required}" 'Finish this turn. Save a private handoff with job status. Report the path and stop work until released.'
@@ -494,9 +496,10 @@ ASK. As with announce, only `reopen --retry` replaces declined requests.
 "${DEPLOY[@]}" report
 ```
 
-Require `reopen parents=P/P`, `respawned=S/N exceptions=E/E`,
-`missing=0 failed=0 unknown=0 live=N/N` and exit 0. The original
-denominator includes exceptions. A stopped worker must have a new
+Require `reopen parents=P/P`, `respawned=F/N exceptions=E/E retired=R/N`,
+`missing=0 failed=0 unknown=0 live=L/L` and exit 0. The original
+denominator includes exceptions and approved retirements. Require
+`F + E + R = N` and `L = N - R`. Normally `R = 0`. Each replacement needs a new
 process identity, spawn UUID and thread. A departure, an extra arrival,
 a resumed old thread or an unverified survivor holds the host. Retain
 `~/.local/state/harness/codex-deploy/$RUN.json` privately. Share only
@@ -534,6 +537,38 @@ Each actual parent closes its outstanding ASK with
 Account for already stopped workers and their handoffs. Reopen the prior
 guarded environment only after approval, checking its selected versions,
 startup controls and full roster first.
+
+### Recover a held switch before the move (#732)
+
+For a switch held during preparation (for example, `version-reuse`), keep
+the original handoffs and record `PREVIOUS_RUN` before preparing the new
+reviewed kit, run ID and window. Repeat inventory, even if it shows zero.
+On the first announcement of the recovery run, use the previous **run ID**.
+
+```bash
+"${DEPLOY[@]}" announce --at "${SWITCH_UTC:?agreed UTC time required}" --owner "${PROBE_PARENT:-fm-orch}" \
+  --carry "${PREVIOUS_RUN:?held run ID required}"
+```
+
+The private source record must match this host and checkout and show
+confirmed quiet and a switch hold before the move. A quiet run alone,
+an older record without a hold marker or a run that started moving cannot
+authorize a carry. Keep the host paused if the evidence is missing.
+The recovery roster adds the earlier stops and their homes to the new
+inventory. Name any live exceptions again. Each parent verifies the
+handoffs for `stopped=` entries. Never reap a historical pane ID.
+
+If a parent has retired a stopped worker, append
+`--retire "$OLD_THREAD_UUID" no-open-items` to that same announcement,
+once per retirement. Use the old thread UUID and a public reason code
+(1–48 lowercase letters, digits or hyphens, starting with a letter).
+Both ASKs bind the decision and reason to the original parent. Check
+each `retire=` entry before resolving. Leave retired workers stopped.
+Repeat the usual quiet, switch, probe, reopen and report phases. Match
+each `retired_by=` and `reason=` to the handoff. A live retired worker
+holds the host.
+
+### Recover after the move
 
 After the move, **a checkout rollback alone leaves the new cache
 selectable**. Keep all fleets paused. The backup tar preserves source

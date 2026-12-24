@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tarfile
@@ -44,6 +45,9 @@ def arguments(argv):
     parser.add_argument("--at", help="announced UTC switch time, YYYY-MM-DDTHH:MM:SSZ")
     parser.add_argument("--owner", help="local parent of the deploy probe (default fm-orch)")
     parser.add_argument("--exception", action="append", help="thread UUID that must stay alive, repeatable")
+    parser.add_argument("--carry", metavar="RUN", help="announce with the stops from a held switch")
+    parser.add_argument("--retire", nargs=2, action="append", metavar=("THREAD", "REASON"),
+                        help="ask the parent to retire a carried thread with a reason code, repeatable")
     parser.add_argument("--retry", action="store_true", help="ask only parents who declined")
     args = parser.parse_args(argv)
     args.repo = args.repo.resolve()
@@ -51,6 +55,15 @@ def arguments(argv):
         parser.error("provide --run and --commit")
     if args.retry and args.phase not in ("announce", "reopen"):
         parser.error("--retry requires announce or reopen")
+    if args.carry is not None and (args.phase != "announce" or not host.ID.fullmatch(args.carry)
+                                   or args.carry == args.run):
+        parser.error("--carry requires announce and a different local run ID")
+    if args.retire:
+        retired = dict(args.retire)
+        if not args.carry or len(retired) != len(args.retire) or not all(
+                re.fullmatch(r"[a-z][a-z0-9-]{0,47}", reason) for reason in retired.values()):
+            parser.error("--retire requires --carry, distinct threads and short reason codes")
+        args.retire = retired
     return args
 
 
@@ -58,13 +71,27 @@ def identity(row):
     return row["fleet"], row["worker"], row["parent"], row["home"]
 
 
-def announce(args, state, rows, homes):
+def carry(root, args):
+    path = cache.plain(root / (args.carry + ".json"))
+    require(path.is_file(), "carry-run-not-found")
+    previous = json.loads(path.read_bytes())
+    require(previous["host"] == platform.node(), "carry-host-mismatch")
+    require(previous["repo"] == str(args.repo), "carry-repo-mismatch")
+    require(previous.get("quiet") is True and previous.get("held") is True
+            and "moving" not in previous and "published" not in previous, "carry-run-not-held")
+    return [row for row in previous["before"] if row not in previous["exceptions"]]
+
+
+def announce(args, state, rows, homes, carried):
     require(args.at and host.ID.fullmatch(args.owner or "fm-orch"), "time-and-owner-required")
     deadline = datetime.strptime(args.at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     require(deadline.timestamp() >= time.time(), "announce-future-time")
     names = set(args.exception or ())
     exceptions = [r for r in rows if r["thread"] in names]
     require(len(exceptions) == len(names), "unknown-exception")
+    threads = [row["thread"] for row in carried]
+    require(not set(threads).intersection(row["thread"] for row in rows), "carried-thread-live")
+    rows = rows + carried
     stops = [identity(r) for r in rows if r not in exceptions]
     # One fresh worker cannot prove two separate old threads. Consolidate
     # extra threads before announcing, or name the entire process as an exception.
@@ -72,6 +99,9 @@ def announce(args, state, rows, homes):
             "ambiguous-restart")
     head, branch = release.checkout(args.repo, args.commit)
     release.links(args.repo)
+    if args.carry:
+        require(set(args.retire or ()) <= set(threads), "unknown-retirement")
+        state.update(carry=args.carry, carried=threads, retired=args.retire or {})
     state.update(id=uuid.uuid4().hex, host=platform.node(), repo=str(args.repo), commit=args.commit,
                  head=head, branch=branch, before=rows, exceptions=exceptions, owner=args.owner or "fm-orch",
                  at=args.at, deadline=deadline.timestamp(), generations=release.generations(args.repo, homes))
@@ -108,7 +138,14 @@ def check_probe(state, rows):
 def report(state, rows):
     exceptions = state["exceptions"]
     before = state["before"]
-    stops = {identity(row): row for row in before if row not in exceptions}
+    retired = state.get("retired", {})
+    stops = {}
+    for row in before:
+        if row["thread"] in retired:
+            print(f"worker={row['worker']} retired_by={row['parent']} "
+                  f"reason={retired[row['thread']]} prior={row['thread']}")
+        elif row not in exceptions:
+            stops[identity(row)] = row
     original = before + state["probes"]
     fresh = []
     for row in rows:
@@ -126,9 +163,10 @@ def report(state, rows):
     kept = controls.verify(live_exceptions, state["published_at"], digest, state["challenges"])
     unknown = len(rows) - len(fresh) - len(live_exceptions)
     print(f"respawned={passed}/{len(before)} exceptions={kept}/{len(exceptions)} "
+          f"retired={len(retired)}/{len(before)} "
           f"missing={len(stops)} failed={len(fresh)+len(live_exceptions)-passed-kept} "
           f"unknown={unknown} live={passed+kept}/{len(rows)}")
-    return not unknown and passed + kept == len(before) == len(rows)
+    return not stops and not unknown and passed + kept == len(before) - len(retired) == len(rows)
 
 
 def hold_readers(locks, rows, switching):
@@ -144,18 +182,18 @@ def hold_readers(locks, rows, switching):
         shared(Path(fleet) / "formation", os.O_DIRECTORY)
 
 
-def perform(args, state, save, scan, homes, locks):
+def perform(args, state, save, scan, homes, locks, carried):
     phase, repo, commit = args.phase, args.repo, args.commit
     rows = scan()
     if phase == "report":
         require(state.get("reopened_at") and report(state, rows), "unverified-respawns")
     require(not any(row["error"] for row in rows), "inventory-gap")
-    hold_readers(locks, state.get("before", []) + rows, phase == "switch")
+    hold_readers(locks, state.get("before", carried) + rows, phase == "switch")
     require(scan() == rows, "roster-changed")
-    homes = sorted(set(homes) | {row["home"] for row in rows})
+    homes = sorted(set(homes) | {row["home"] for row in rows + carried})
     runtime = release.runtime(repo)
     if not state:
-        announce(args, state, rows, homes)
+        announce(args, state, rows, homes, carried)
         state["runtime"] = runtime
         save()
     require(runtime == state.get("runtime"), "native-binary-changed")
@@ -165,6 +203,8 @@ def perform(args, state, save, scan, homes, locks):
             "run-binding-changed")
     require((args.at is None or args.at == state["at"]) and
             (args.owner is None or args.owner == state["owner"]) and
+            (args.carry is None or args.carry == state.get("carry")) and
+            (args.retire is None or args.retire == state.get("retired")) and
             (args.exception is None or set(args.exception) == {r["thread"] for r in state["exceptions"]}),
             "announcement-changed")
     exceptions = state["exceptions"]
@@ -174,7 +214,14 @@ def perform(args, state, save, scan, homes, locks):
         if phase == "switch":
             require(state.get("quiet") and time.time() >= state["deadline"], "wait-for-quiet-and-window")
             check_quiet(state, rows)
-            release.switch(state, lambda: check_quiet(state, scan()), save)
+            state.pop("held", None)
+            try:
+                release.switch(state, lambda: check_quiet(state, scan()), save)
+            except Hold:
+                if not state.get("moving"):
+                    state["held"] = True
+                    save()
+                raise
             require(scan() == exceptions, "roster-changed-after-publish")
         else:
             require(not state.get("moving"), "resume-switch")
@@ -278,6 +325,7 @@ def execute(args):
         path = cache.plain(root / (args.run + ".json"))
         require(path.exists() or args.phase == "announce", "announcement-required")
         state = json.loads(path.read_bytes()) if path.exists() else {}
+        carried = carry(root, args) if args.carry and not state else []
 
         def save():
             with tempfile.NamedTemporaryFile(dir=root, delete=False, mode="w") as output:
@@ -287,7 +335,7 @@ def execute(args):
             os.replace(output.name, path)
 
         with ExitStack() as locks:
-            perform(args, state, save, scan, homes, locks)
+            perform(args, state, save, scan, homes, locks, carried)
     finally:
         os.close(fd)
 
