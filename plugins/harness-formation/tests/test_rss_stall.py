@@ -14,7 +14,7 @@ files, so a loaded host slows it down but does not change its order:
      normal listing again.
 
 The monitor interval is 0.02 s. Overruns are real allocations (128 MiB against
-a 64 MiB limit), seen by both the listing and libproc.
+a 64 MiB limit), measured by libproc with and without the listing.
 
 Scenarios (each prints k/n workers as expected):
   stall-N    all workers miss listings together; just after the stall one
@@ -75,7 +75,7 @@ subprocess.check_output = check_output
 if blind == "1":
     def broken(*args):
         raise OSError("fixture: libproc unavailable")
-    host.tree_rss_libproc = broken
+    host.libproc_pids = broken
 rc = host.supervise(int(mib), sys.argv[8:])
 note(f"exit {rc}")
 sys.exit(rc)
@@ -174,7 +174,7 @@ def stopped(during):
 
 
 def lower_bound(script):
-    """A partial libproc sum above the limit stops; one below it is no reading."""
+    """Both walks use the readable footprint as a strict lower bound."""
     spec = importlib.util.spec_from_file_location("darwin_process", script)
     host = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
@@ -185,32 +185,35 @@ def lower_bound(script):
         print(f"   {'ok' if ok else 'WRONG'}: {name} {detail}".rstrip())
         cases.append(ok)
 
-    def refused(error, *args):
+    def refused(error, walk, start):
         try:
-            host.tree_rss_libproc(*args)
+            host.tree_footprint(walk(me, worker.pid, start), limit)
         except error:
             return True
         return False
 
-    print("-- libproc lower bound")
+    print("-- footprint lower bound")
     try:
         time.sleep(0.3)
-        me, started, limit = os.getpid(), host.process_start(os.getpid()), 1024
+        me, started, limit = os.getpid(), host.process_start(os.getpid()), 1 << 20
         leaf = host.child_pids(worker.pid)[0]
-        real = host.resident_kib
+        args = me, worker.pid, started
         # Two live snapshots of a running tree can differ slightly.
-        t0, listed = time.time(), host.tree_rss(me, worker.pid)
-        t1, walked = time.time(), host.tree_rss_libproc(me, worker.pid, started, 10 ** 9)
-        case("agrees with the listing", abs(listed - walked) <= max(1024, listed // 50),
-             f"(listing {listed} KiB at {t0:.3f}, libproc {walked} KiB at {t1:.3f})")
-        # Pin the readable leaf: a real sleep's RSS (3168 KiB on CI) is already above this limit.
-        host.resident_kib = lambda pid: None if pid == worker.pid else limit - 1 if pid == leaf else real(pid)
-        case("incomplete below the limit is no reading", refused(OSError, me, worker.pid, started, limit))
-        host.resident_kib = lambda pid: None if pid == worker.pid else limit + 1 if pid == leaf else real(pid)
-        total = host.tree_rss_libproc(me, worker.pid, started, limit)
-        case("partial sum above the limit stops", total > limit, f"({total} KiB, limit {limit})")
-        host.resident_kib = real
-        case("recycled root refused", refused(ValueError, me, worker.pid, started + 1, limit))
+        listed = host.tree_footprint(host.listed_pids(*args), 10 ** 9)
+        walked = host.tree_footprint(host.libproc_pids(*args), 10 ** 9)
+        case("agrees with the listing", min(listed, walked) > 0 and abs(listed - walked) <= max(limit, listed // 50),
+             f"(listing {listed} bytes, libproc {walked} bytes)")
+        for walk in (host.listed_pids, host.libproc_pids):
+            name = walk.__name__
+            sizes = {worker.pid: None, leaf: limit - 1}
+            host.footprint_bytes = sizes.__getitem__
+            case(f"{name} incomplete below the limit is no reading", refused(OSError, walk, started))
+            sizes[leaf] = limit
+            case(f"{name} incomplete at the limit is no reading", refused(OSError, walk, started))
+            sizes[leaf] += 1
+            total = host.tree_footprint(walk(*args), limit)
+            case(f"{name} partial sum one byte over stops", total == limit + 1)
+            case(f"{name} recycled root refused", refused(ValueError, walk, started + 1))
     except (AttributeError, TypeError) as error:
         case("this monitor has the libproc lower-bound path", False, f"({type(error).__name__})")
     finally:
@@ -222,11 +225,11 @@ def lower_bound(script):
 
 def main():
     if sys.platform != "darwin":
-        print("SKIP: the RSS monitor is macOS only")
+        print("SKIP: the footprint monitor is macOS only")
         return 0
     script = sys.argv[1] if len(sys.argv) > 1 else str(
         Path(__file__).resolve().parents[1] / "lib" / "darwin_process.py")
-    fallback = "measuring worker RSS with libproc"
+    fallback = "walking the worker tree with libproc"
     blind = "keeping the worker unmonitored"
     keep = ("survives", survived(fallback))
     checks = [lower_bound(script)]

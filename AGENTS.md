@@ -76,7 +76,8 @@ backup 先: `~/sanada_backup_persistent/<task>_<YYYYMMDD_HHMMSS>/` (persistent�
 - `formation spawn` で起動する CLI・テスト子プロセスのメモリ上限は既定 8192 MiB（#344）。
   Linux は cgroup v2 の user scope で全体に `MemoryMax`、利用できない環境では各プロセスの
   仮想アドレス空間に `RLIMIT_AS` が掛かる。後者では並列数にも注意する。
-  macOS は worker pane と子孫の合計 RSS を既定 1 秒ごとに確認し、上限超過時に停止する。
+  macOS は worker pane と子孫の `ri_phys_footprint`（圧縮メモリを含む）を
+  既定 1 秒ごとに合算し、上限超過時に停止する。
   サンプル間の瞬間的な超過は防げない。既定値は `FORMATION_WORKER_MEMORY_MIB` と
   `FORMATION_RSS_INTERVAL_S` で変更できる。
   大きなテストでは必要量を見積もり、起動時に `--memory-mib <MiB>` で個別指定する。
@@ -142,4 +143,4 @@ canonical: `plugins/harness-formation/agents/pane-messaging-rail.md`
 canonical: `~/.claude/skills/genshijin/SKILL.md`（Claude worker は `/genshijin 通常` を起動、
 Kimi/Codex は本節の rules を直接適用）
 
-<!-- harness-agents-template: rev=2026-12-23.lightening-s4 -->
+<!-- harness-agents-template: rev=2026-12-24.footprint -->

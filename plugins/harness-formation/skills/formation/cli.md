@@ -13,12 +13,13 @@ whole worker process tree. Linux falls back to a per-process virtual
 address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
 allow room for runtimes that reserve large address ranges, such as WebAssembly.
 On macOS, `--memory-mib` overrides `FORMATION_WORKER_MEMORY_MIB` (default
-8192). The supervisor sums RSS in the worker's pane tree every
-`FORMATION_RSS_INTERVAL_S` seconds (default 1), including children in other
-process sessions. The limit is not instantaneous. Excess usage stops that
-tree. A failed or late `ps` does not: the supervisor measures with libproc
-instead, and if that fails too the worker keeps running, unmonitored,
-until a sample succeeds (#722). These limits apply to all CLIs, including
+8192). Every `FORMATION_RSS_INTERVAL_S` seconds (default 1), the supervisor
+sums `ri_phys_footprint` across the worker's pane tree, including compressed
+memory and children in other process sessions (#736). It uses `ps` only for
+parent links. A late or failed sample triggers a libproc-only walk (#722).
+A measured overrun stops the tree. If both walks fail, the worker keeps
+running unmonitored until a retry succeeds. Peaks between samples can go
+undetected. These limits apply to all CLIs, including
 split panes. Existing or manually registered panes keep their original limits.
 
 #### Local Qwen offload

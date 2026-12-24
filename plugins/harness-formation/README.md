@@ -129,25 +129,23 @@ missing `TMUX` inside tmux or an unreadable process chain gives exit 8.
 For a new parent pane, run `formation register --cli claude my-lead` with
 the appropriate CLI and name first.
 
-The macOS limit is sampled, so usage can exceed it between checks. Every
-`FORMATION_RSS_INTERVAL_S` seconds (default 1), Formation sums RSS across
-the worker's pane shell and descendants, excluding the monitor and its
-probe. A child that calls `setsid()` or changes process group still counts.
-Shared pages can count more than once. Processes reparented outside the
-tree before a sample are outside its reach. Set the default in MiB with
-`FORMATION_WORKER_MEMORY_MIB` (8192). A per-spawn `--memory-mib` wins.
+Every `FORMATION_RSS_INTERVAL_S` seconds (default 1), Formation sums the
+physical footprint of the worker's pane shell and descendants. The interval
+setting keeps its original name. The counter is now libproc's
+`proc_pid_rusage` field `ri_phys_footprint`, which includes compressed memory
+(#736). The monitor and its probe are excluded. A child that calls `setsid()`
+or changes process group still counts. The monitor can miss peaks between
+samples and processes reparented outside the tree. Set the default in MiB
+with `FORMATION_WORKER_MEMORY_MIB` (8192). A per-spawn `--memory-mib` wins.
 
-On excess RSS, the supervisor stops the pane tree and exits 137, using
-macOS libproc to enumerate the tree independently of `ps`. A `ps` that
-fails, times out or loses the worker is not a reason to stop it: on a
-stalled host that would stop every worker at once (#722). The supervisor
-then measures the same tree with libproc alone (no subprocess, bounded
-time), so a stalled listing is no way around the limit. Only a reading
-above the limit, from either path, stops the tree. If both paths fail,
-the worker keeps running unmonitored for as long as that lasts and is
-never stopped for it; the next interval retries. Each change between
-listing, libproc and no reading prints one notice. The command never
-starts if the supervisor cannot verify the worker pane.
+`ps` supplies only PIDs and parent PIDs. If the listing is late or the sample
+fails, the supervisor walks the same tree with libproc alone under a one-second
+budget (#722). Both paths use the same footprint counter. As soon as the
+readable bytes exceed the limit, the supervisor stops the tree and exits 137.
+If neither path gives a complete reading or proves an overrun, the worker
+keeps running unmonitored until a retry succeeds. Each change between the
+two walks and no reading prints one notice. The command never starts if the
+supervisor cannot verify the worker pane.
 
 ### Worker approval prompts
 
