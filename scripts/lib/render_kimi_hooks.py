@@ -24,7 +24,7 @@ except ModuleNotFoundError:
     os.execv("/bin/bash", ["bash", str(Path(__file__).with_name("kimi_python.sh")), *sys.argv])
 
 import chassis_stamp
-from cross_cli_externals import plugin_hooks, resolve
+from cross_cli_externals import DISPATCHER, plugin_hooks, resolve
 
 
 MARK_BEGIN = (
@@ -118,10 +118,17 @@ def managed_identity(hook: dict[str, object]) -> tuple[object, ...]:
     )
 
 
+def dispatcher_target(tokens: tuple[str, ...]) -> str | None:
+    if len(tokens) >= 3 and tokens[0] == f"${{HARNESS_ROOT}}/plugins/{DISPATCHER}":
+        return f"{tokens[1]}/{tokens[2]}"
+    return None
+
+
 def owned_path(command: str) -> str | None:
-    for token in normalized_command(command):
+    tokens = normalized_command(command)
+    for index, token in enumerate(tokens):
         if token.startswith("${HARNESS_ROOT}/plugins/"):
-            return token.split("/plugins/", 1)[1]
+            return dispatcher_target(tokens[index:]) or token.split("/plugins/", 1)[1]
     return None
 
 
@@ -202,6 +209,12 @@ def merge_config(
         # Failure hooks shipped after both matcher expansions (#556).
         if hook["event"] == "PostToolUseFailure":
             continue
+        # All pre-#691 registrations of these guards ran bash directly. Earlier
+        # matchers belong only to that form, never to the new dispatcher.
+        tokens = normalized_command(str(hook["command"]))
+        if len(tokens) == 3 and (target := dispatcher_target(tokens)):
+            hook = {**hook, "command": f"bash ${{HARNESS_ROOT}}/plugins/{target}"}
+            owned.add(identity(hook))
         matcher = hook.get("matcher")
         if not isinstance(matcher, str):
             continue

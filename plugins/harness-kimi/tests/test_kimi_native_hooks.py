@@ -145,6 +145,7 @@ class TestInstaller(unittest.TestCase):
             "scripts/lib/render_kimi_hooks.py",
             "scripts/lib/resolve_harness_root.sh",
             "plugins/cross_cli_hooks.json",
+            "plugins/harness-core/bin/harness-hook-gated",
             "plugins/harness-core/hooks/hooks.json",
             "plugins/harness-kimi/tower_exec_guard.sh",
             "plugins/harness-rails/hooks/hooks.json",
@@ -307,6 +308,13 @@ class TestInstaller(unittest.TestCase):
         marker_end = generated.index(self.MARK_END) + len(self.MARK_END)
         block = generated[begin:marker_end]
         inner = block.split("\n", 1)[1].rsplit(self.MARK_END, 1)[0]
+        # Recreate the direct registrations from before #691, including both read matchers.
+        for plugin in ("harness-core", "harness-rails"):
+            inner = inner.replace(
+                f"{self.repo}/plugins/harness-core/bin/harness-hook {plugin} hooks/",
+                f"bash /old/plugins/{plugin}/hooks/",
+            )
+        self.assertEqual(inner.count("bash /old/plugins/"), 8)
         prefix = generated[:begin]
         user_hook = (
             "[[hooks]]\n"

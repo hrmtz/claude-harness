@@ -38,8 +38,8 @@ def hook(
 class RenderKimiHooksTest(unittest.TestCase):
     def setUp(self) -> None:
         self.command = (
-            "export HARNESS_CHASSIS=kimi; bash "
-            "/canonical/plugins/harness-core/hooks/bash_command_guard.sh"
+            "export HARNESS_CHASSIS=kimi; /canonical/plugins/harness-core/bin/harness-hook "
+            "harness-core hooks/bash_command_guard.sh"
         )
         self.expected = [hook(self.command)]
 
@@ -95,7 +95,8 @@ class RenderKimiHooksTest(unittest.TestCase):
             "export HARNESS_CHASSIS=kimi; bash "
             "/canonical/plugins/harness-core/hooks/credential_file_read_guard.sh"
         )
-        expected = [hook(command, matcher="Read|Grep")]
+        expected = [hook(self.command.replace("bash_command", "credential_file_read"),
+                         matcher="Read|Grep")]
         old = self.table(command, matcher="Read")
         new, removed = MODULE.merge_config(old, expected)
         self.assertEqual(removed, 1)
@@ -143,9 +144,16 @@ class RenderKimiHooksTest(unittest.TestCase):
         widened = [entry for entry in expected if entry["event"] != "PostToolUseFailure"
                    and "Monitor" in str(entry.get("matcher") or "").split("|")]
         self.assertGreaterEqual(len(widened), 8)
+        def previous_command(entry):
+            command = str(entry["command"])
+            if "/bin/harness-hook " in command:
+                _, plugin, script = command.rsplit(" ", 2)
+                return f"bash /old/plugins/{plugin}/{script}"
+            return command
+
         old = "".join(
             self.table(
-                str(entry["command"]), event=str(entry["event"]),
+                previous_command(entry), event=str(entry["event"]),
                 matcher="|".join(m for m in str(entry["matcher"]).split("|")
                                  if m not in ("Monitor", "monitor")),
                 timeout=int(entry["timeout"]),
@@ -164,6 +172,7 @@ class RenderKimiHooksTest(unittest.TestCase):
         # The installer never issued a pre-Monitor failure registration (#556).
         personal += self.table(str(value_scrub["command"]), event="PostToolUseFailure",
                                matcher="Bash|Grep|Task|Agent|WebFetch|mcp__.*", timeout=10)
+        personal += self.table(self.command, matcher="Bash")
         user = self.table("printf user", event="Stop", matcher=None)
         managed = MODULE.render_block(expected)
         for label, old_config in (("before markers", user + personal + old + managed),
@@ -189,19 +198,21 @@ class RenderKimiHooksTest(unittest.TestCase):
         )
 
     def test_managed_block_with_foreign_root_is_drift(self) -> None:
-        foreign = [
-            hook(
-                "export HARNESS_CHASSIS=kimi; bash "
-                "/stale-worktree/plugins/harness-core/hooks/"
-                "bash_command_guard.sh"
-            )
-        ]
+        foreign = [hook(self.command.replace("/canonical/", "/stale-worktree/"))]
         problems = MODULE.verify_config(
             MODULE.render_block(foreign), self.expected
         )
         self.assertIn(
             "managed marker hook tuples differ from overlay", problems
         )
+
+    def test_dispatcher_ownership_is_per_target(self) -> None:
+        other = self.command.replace("bash_command_guard", "personal")
+        managed = MODULE.render_block(self.expected)
+        self.assertEqual(MODULE.verify_config(self.table(other) + managed, self.expected), [])
+        for command in (self.command, self.command + " --extra"):
+            problems = MODULE.verify_config(self.table(command) + managed, self.expected)
+            self.assertTrue(any("duplicate_or_unexpected=1" in p for p in problems), problems)
 
     def test_plain_uninstalled_config_is_not_drift(self) -> None:
         plain = 'default_model = "kimi-code/k3"\n'
