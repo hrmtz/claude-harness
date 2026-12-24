@@ -28,7 +28,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 
 ```bash
 # in Claude Code
-/plugin marketplace add github:hrmtz/claude-harness
+/plugin marketplace add hrmtz/claude-harness
 /plugin install harness-core@claude-harness
 /plugin install harness-formation@claude-harness
 ```

@@ -37,7 +37,7 @@ Trigger on **any one** of:
 
 ```bash
 # in Claude Code
-/plugin marketplace add github:hrmtz/claude-harness
+/plugin marketplace add hrmtz/claude-harness
 /plugin install harness-magi@claude-harness
 ```
 
