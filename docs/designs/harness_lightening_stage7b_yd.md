@@ -69,9 +69,25 @@ allows first; then a deny of every HOME path and of `/System/Volumes/Data`;
 then the narrow re-allows (search on the root's ancestors, the root, hook
 PATH directories inside HOME, data-volume spellings of the system reads);
 then the network and `/dev/tty` denies last. Nothing `bsd.sb` allows can
-re-open those. A static test fails if any rule before the HOME deny names
-a HOME path, if any later rule allows another HOME path, or if the network
-and `/dev/tty` denies are not last.
+re-open those. Right after the import `(deny mach-lookup)` closes the
+Mach services `system.sb` grants (trustd, the XPC prefix); only
+`opendirectoryd.libinfo` comes back. The HOME deny also names
+`file-test-existence`, which `system.sb` grants beside `file-read*` on
+`/System`. `file-map-executable` is allowed on the system reads and the
+re-opened directories so dyld can map libraries and extension modules.
+
+A static test fails if any rule before the HOME deny names a HOME path; if
+any later allow names another HOME path, or a subpath containing the live
+HOME (`/System/Volumes/Data`, `/System/Volumes/Data/Users`, HOME itself or
+any ancestor); if an ancestor rule is anything but `literal`; if a later
+rule allows another Mach name; or if the network and `/dev/tty` denies are
+not last. The real `sandbox-exec` test must reach every probe (rc 0) and
+prints each errno: loopback, the syslog socket `system.sb` grants, the
+sibling probe and another HOME child under both spellings, existence of
+that child through the data volume, listings of HOME, its data-volume
+spelling and `/System/Volumes/Data/Users`, a write below `repo` (EPERM), a
+write below `work` (allowed), `/dev/tty`, a `com.apple.trustd` lookup
+(refused) and the libinfo lookup (allowed).
 
 ## Userland
 
@@ -89,9 +105,10 @@ Python version and `yaml` version, `sw_vers`, arch, locale and PATH. The
 two `bash` resolutions must agree. The worker receives that bash as
 `STAGE7_BASH` and refuses to start unless its own resolution matches; the
 shell side's argv is that bash, not `/bin/bash`. The 7a capture shim runs
-the captured guard with the same bash, read from the capture directory
-(`capture_tests.sh` writes `STAGE7_BASH`, or `/bin/bash` in containers),
-because guard tests can clear the environment. The record is taken before
+the captured guard with the same bash. Guard tests can clear the
+environment, so it reads `<root>/runner/bash`, which the host writes before
+the sandbox starts and the sandbox cannot write; containers use
+`/bin/bash`. A file written below `work` has no effect. The record is taken before
 and after the run and must not change.
 
 The probe (lead-approved, done): a throwaway Claude Code session with one

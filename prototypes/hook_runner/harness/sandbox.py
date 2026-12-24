@@ -298,12 +298,16 @@ def profile(root, reads, home):
         ' (regex #"^/dev/fd/[0-9]+$"))',
         '(allow file-ioctl (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
         # Every HOME child and the whole data volume, whatever bsd.sb or the system reads allow.
-        f"(deny file-read* file-write* {subpaths(spellings([home]))} (subpath {sbpl(DATA)}))",
+        # file-test-existence too: system.sb grants it with file-read* on (subpath "/System").
+        f"(deny file-read* file-write* file-test-existence {subpaths(spellings([home]))} (subpath {sbpl(DATA)}))",
         # Then only: search on the ancestors, the root and the hook PATH directories inside HOME,
         # and the data-volume spellings of the system reads.
-        "(allow file-read-metadata " + " ".join(f"(literal {sbpl(q)})" for q in parents) + ")",
-        "(allow file-read* " + subpaths(inside) + " " +
+        "(allow file-read-metadata file-test-existence " +
+        " ".join(f"(literal {sbpl(q)})" for q in parents) + ")",
+        "(allow file-read* file-test-existence " + subpaths(inside) + " " +
         subpaths(p for p in system if p.startswith(DATA + "/")) + ")",
+        # dyld maps the interpreter's and the tools' libraries and extension modules.
+        "(allow file-map-executable " + subpaths(system) + " " + subpaths(inside) + ")",
         "(allow file-write* " + subpaths(writes) + ' (literal "/dev/null") (regex #"^/dev/fd/[0-9]+$"))',
         "(deny network*)",
         # No controlling terminal: a guard child must not reach the operator's tty (TIOCSTI).
@@ -365,6 +369,8 @@ class NativeSandbox(Sandbox):
             shutil.copytree(self.frozen, root / "repo", symlinks=True)
             shutil.copytree(PROTO / "harness", root / "runner/harness", symlinks=True,
                             ignore=shutil.ignore_patterns("__pycache__"))
+            # capture.py reads the recorded bash here; the sandbox cannot write below runner.
+            (root / "runner/bash").write_text(self.bash)
             (root / "runner/guard").mkdir()
             shutil.copyfile(PROTO / "guard/catalog.json", root / "runner/guard/catalog.json")
             (root / "build").mkdir()

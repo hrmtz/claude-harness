@@ -17,10 +17,13 @@ def plan_root(script):
 ROOT = plan_root(__file__)
 
 
-def guard_bash(root):
-    """The bash capture_tests.sh recorded: /bin/bash in containers, the hook-PATH bash natively.
-    Guard tests may clear the environment, so it is read from the capture directory."""
-    bash = (root / ".bash").read_text()
+def guard_bash(prefix):
+    """/bin/bash in containers. Natively the runner's recorded hook-PATH bash, read from
+    <root>/runner/bash: the host writes it before the sandbox starts, and the sandbox
+    cannot write below runner. Guard tests may clear the environment, so not from there."""
+    if not prefix:
+        return "/bin/bash"
+    bash = Path(prefix + "/runner/bash").read_text()
     if not (bash.startswith("/") and os.path.isfile(bash) and os.access(bash, os.X_OK)):
         raise ValueError("capture-bash")
     return bash
@@ -31,7 +34,7 @@ def main():
     d = root / f"{time.time_ns()}-{os.getpid()}"
     d.mkdir()
     test = (root / ".current_test").read_text()
-    bash = guard_bash(root)
+    bash = guard_bash(ROOT)
     with (root / "started.tsv").open("a") as f:
         f.write(f"{d.name}\t{test}\n")
     env = dict(os.environ)

@@ -54,8 +54,6 @@ sys.exit(1 if bad else 0)' "$f") >"$2/$t.log" 2>&1
 # baseline and a shim outcome for each.
 printf '%s\n' $TESTS >"$r/out/capture_tests_started.txt"
 mkdir -p "$r/work/capture" "$r/work/logs/base" "$r/work/logs/shim"
-# capture.py runs the captured guard with the lane's recorded bash.
-printf '%s' "${STAGE7_BASH:-/bin/bash}" >"$r/work/capture/.bash"
 cp -a "$r/repo" "$r/work/base"
 run_tests "$r/work/base" "$r/work/logs/base"
 
@@ -86,5 +84,5 @@ PY
     sleep 0.5
 done
 cp -a "$r/work/capture" "$r/out/capture"
-rm -f "$r/out/capture/.current_test" "$r/out/capture/.bash"
+rm -f "$r/out/capture/.current_test"
 "${STAGE7_PYTHON:-python3}" "$h/collect_capture.py" "$r/work/logs" "$r/out/capture_tests.json"

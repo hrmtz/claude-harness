@@ -7,6 +7,7 @@ import errno
 import io
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -1683,6 +1684,7 @@ class NativeLane(unittest.TestCase):
                 self.assertTrue((root / part).exists(), part)
             self.assertEqual(root.stat().st_mode & 0o777, 0o700)
             self.assertEqual(box.probe.read_text(), "outside\n")
+            self.assertEqual((root / "runner/bash").read_text(), box.bash)
             with self.assertRaises(Invalid):
                 with box.tree():
                     pass
@@ -1767,29 +1769,49 @@ class NativeLane(unittest.TestCase):
                     self.assertTrue(plain in (root, root + "/work", root + "/out", str(self.bin)) or
                                     (line.startswith("(allow file-read-metadata") and
                                      Path(root).is_relative_to(plain)), line)
+        filters = re.compile(r'\((subpath|literal|regex) #?"([^"]*)"\)')
+        home_data = Path(sandbox.DATA + str(self.home))
+        for line in policy[home_deny + 1:]:
+            if not line.startswith("(allow"):
+                continue
+            for kind, word in filters.findall(line):
+                if kind != "subpath":
+                    continue
+                for target in (self.home, home_data):
+                    # A subpath that contains the live HOME (/System/Volumes/Data, .../Users, HOME
+                    # itself, or any ancestor) would re-open every HOME child.
+                    self.assertFalse(target.is_relative_to(word), line)
+            if line.startswith("(allow file-read-metadata"):
+                self.assertEqual({kind for kind, _ in filters.findall(line)}, {"literal"}, line)
         self.assertEqual(policy[-2:], ["(deny network*)",
                                        '(deny file-read* file-write* file-ioctl (literal "/dev/tty"))'])
         self.assertGreater(last("(deny network*)"), last("(allow"))
         self.assertNotIn('(subpath "/System")', "\n".join(policy))
 
-    def test_capture_runs_the_recorded_bash(self):
+    def test_capture_runs_the_recorded_bash_and_ignores_the_writable_tree(self):
         import capture
-        root = self.private / "capture"
-        root.mkdir()
-        (root / ".bash").write_text(str(self.bin / "bash"))
-        self.assertEqual(capture.guard_bash(root), str(self.bin / "bash"))
+        root = self.private / "root"
+        (root / "runner").mkdir(parents=True)
+        (root / "work/capture").mkdir(parents=True)
+        (root / "runner/bash").write_text(str(self.bin / "bash"))
+        self.assertEqual(capture.guard_bash(str(root)), str(self.bin / "bash"))
+        self.assertEqual(capture.guard_bash(""), "/bin/bash")  # containers
+        # A guard or test writing below work cannot change the bash.
+        for name in (".bash", "bash"):
+            (root / "work/capture" / name).write_text("/bin/bash")
+        (root / "work/bash").write_text("/bin/bash")
+        self.assertEqual(capture.guard_bash(str(root)), str(self.bin / "bash"))
         for bad in ("bash", str(self.bin / "missing"), ""):
-            (root / ".bash").write_text(bad)
+            (root / "runner/bash").write_text(bad)
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                capture.guard_bash(root)
-        (root / ".bash").unlink()
+                capture.guard_bash(str(root))
+        (root / "runner/bash").unlink()
         with self.assertRaises(OSError):
-            capture.guard_bash(root)
-        source = (Path(capture.__file__).read_text())
-        self.assertNotIn('"/bin/bash"', source)
-        shim = (Path(capture.__file__).with_name("capture_tests.sh")).read_text()
-        self.assertIn('printf \'%s\' "${STAGE7_BASH:-/bin/bash}" >"$r/work/capture/.bash"', shim)
-        self.assertIn('rm -f "$r/out/capture/.current_test" "$r/out/capture/.bash"', shim)
+            capture.guard_bash(str(root))
+        policy = sandbox.profile(str(root), [], str(self.home))
+        self.assertNotIn(f'(subpath "{root}/runner")', policy.split("(deny file-read* file-write* file-test-existence")[1]
+                         .split("(allow file-write*")[1])
+        self.assertNotIn('"/bin/bash"', Path(capture.__file__).read_text().replace('return "/bin/bash"', ""))
 
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
     def test_real_profile_denies_network_sibling_home_and_tty(self):
@@ -1800,32 +1822,61 @@ class NativeLane(unittest.TestCase):
         sibling.write_text("outside\n")
         child = self.home / "child"  # another existing HOME child: its data stays unreadable
         child.write_text("child\n")
-        script = """import errno, os, socket, sys
+        script = """import ctypes, errno, os, socket, sys
+sibling, home, root, child = sys.argv[1:5]
+data = "/System/Volumes/Data"
 def code(attempt):
     try:
         attempt()
     except OSError as error:
         return error.errno
     return 0
-s = socket.socket()
-print(code(lambda: s.connect(("127.0.0.1", 9))), code(lambda: open(sys.argv[1]).read()),
-      code(lambda: os.listdir(sys.argv[2])), code(lambda: open(sys.argv[3] + "/repo/x", "x")),
-      code(lambda: open(sys.argv[3] + "/work/x", "x").close()), code(lambda: os.open("/dev/tty", os.O_RDWR)),
-      code(lambda: open(sys.argv[4]).read()), code(lambda: os.listdir(sys.argv[5])))
+def mach(name):
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    port, out = ctypes.c_uint.in_dll(lib, "bootstrap_port"), ctypes.c_uint()
+    return lib.bootstrap_look_up(port, name.encode(), ctypes.byref(out))
+def syslog():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+        s.connect("/private/var/run/syslog")
+def loopback():
+    with socket.socket() as s:
+        s.connect(("127.0.0.1", 9))
+probes = {
+    "loopback": code(loopback),
+    "syslog": code(syslog),
+    "sibling": code(lambda: open(sibling).read()),
+    "sibling_data": code(lambda: open(data + sibling).read()),
+    "child": code(lambda: open(child).read()),
+    "child_data": code(lambda: open(data + child).read()),
+    "child_exists_data": int(os.access(data + child, os.F_OK)),
+    "live_home": code(lambda: os.listdir(home)),
+    "home_data": code(lambda: os.listdir(data + home)),
+    "users_data": code(lambda: os.listdir(data + "/Users")),
+    "repo": code(lambda: open(root + "/repo/x", "x")),
+    "work": code(lambda: open(root + "/work/x", "x").close()),
+    "tty": code(lambda: os.open("/dev/tty", os.O_RDWR)),
+    "trustd": mach("com.apple.trustd"),
+    "libinfo": mach("com.apple.system.opendirectoryd.libinfo"),
+}
+print(" ".join(f"{k}={v}" for k, v in probes.items()))
 """
         reads = [*sandbox.SYSTEM_READ, sys.prefix, sys.base_prefix]
         argv = ["/usr/bin/sandbox-exec", "-p", sandbox.profile(str(root), reads, str(self.home)),
-                sys.executable, "-IB", "-c", script, str(sibling), str(Path.home()), str(root), str(child),
-                str(self.home)]
+                sys.executable, "-IB", "-c", script, str(sibling), str(self.home), str(root), str(child)]
         out = subprocess.run(argv, capture_output=True, text=True, timeout=30, cwd=root / "work",
                              stdin=subprocess.DEVNULL, start_new_session=True,
                              env={"PATH": "/usr/bin:/bin", "HOME": str(root / "work"), "LANG": "C.UTF-8"})
-        self.assertEqual(out.returncode, 0, out.stderr)
-        net, read, listing, repo, work, tty, child_read, home_listing = map(int, out.stdout.split())
-        self.assertEqual((net, read, listing, repo, work, child_read, home_listing),
-                         (errno.EPERM, errno.EPERM, errno.EPERM, errno.EPERM, 0, errno.EPERM, errno.EPERM))
-        self.assertNotEqual(tty, 0)
-
+        # It must reach every probe: an abort before print proves no deny.
+        self.assertEqual(out.returncode, 0, (out.returncode, out.stderr))
+        got = dict(item.split("=") for item in out.stdout.split())
+        print("real sandbox probes:", out.stdout.strip(), file=sys.stderr)
+        eperm = str(errno.EPERM)
+        expected = {"loopback": eperm, "syslog": eperm, "sibling": eperm, "sibling_data": eperm, "child": eperm,
+                    "child_data": eperm, "child_exists_data": "0", "live_home": eperm, "home_data": eperm,
+                    "users_data": eperm, "repo": eperm, "work": "0", "libinfo": "0"}
+        self.assertEqual({k: got[k] for k in expected}, expected)
+        self.assertNotEqual(got["tty"], "0")
+        self.assertNotEqual(got["trustd"], "0")
 
 if __name__ == "__main__":
     unittest.main()
