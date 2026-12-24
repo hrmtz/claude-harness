@@ -23,7 +23,7 @@ from evidence import CLIS, ID, Invalid, count, counters, encode, parse, plain_di
 from replay_worker import PROBES, check_run, expectation, request, validate
 from replay_report import report
 from verify_outputs import checksums, verify
-from sandbox import PROTO, REPO, NativeSandbox, Sandbox, StaticParser, git, userland
+from sandbox import PROTO, REPO, NativeSandbox, Sandbox, StaticParser, git
 from session_logs import (ALL_CUT, CLAUDE_CLASSES, CUT_EDGE, DEFINITION, OTHER, SOURCES, SYMLINK_SKIPPED,
                           UNMATCHED, UNOBSERVED, candidates_pass, extract)
 
@@ -336,7 +336,8 @@ def run(args, output, progress):
     with ExitStack() as checkpoints:
         with replay_scratch() as scratch, frozen_tree(scratch, args.dev) as tree:
             if args.lane == "YD":
-                box = NativeSandbox(tree, args.build.resolve(), args.dev, scratch, args.native_root, args.hook_path)
+                box = NativeSandbox(tree, args.build.resolve(), args.dev, scratch, args.native_root, args.hook_path,
+                                    args.pyyaml_wheel)
             else:
                 box = Sandbox(tree, args.build.resolve(), args.dev, scratch)
                 box.baseline["lane"] = args.lane
@@ -355,7 +356,7 @@ def run(args, output, progress):
             print("worker tmp deleted, replay complete", flush=True)
             gate = box.corpus(args.fixture)
             if args.lane == "YD":
-                require(userland(box.bash, box.path) == box.userland, "userland-drift")
+                require(box.measure_userland() == box.userland, "userland-drift")
             require(box.baseline["head"] == git("runner-head", "rev-parse", "HEAD") and
                     not git("runner-status", "status", "--porcelain", "--", PROTO), "runner-changed")
         with tempfile.TemporaryDirectory(dir=output.parent) as staged:
@@ -377,6 +378,7 @@ def main():
     parser.add_argument("--lane", choices=sorted(LANES), help="YL or CH: container; YD: native Darwin")
     parser.add_argument("--native-root", type=Path, help="YD: new root below a private directory under HOME")
     parser.add_argument("--hook-path-file", type=Path, help="YD: the PATH a live hook received (0600 file)")
+    parser.add_argument("--pyyaml-wheel", type=Path, help="YD: the pinned PyYAML wheel for the hook python (0600)")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--resume", type=Path, metavar="SCRATCH", help="reuse verified checkpoints")
     modes.add_argument("--count-only", action="store_true", help="count selected inputs without running guards")
@@ -386,9 +388,10 @@ def main():
     if not args.count_only and not all((args.dev, args.build, args.fixture, args.out, args.lane)):
         parser.error("replay requires --dev, --build, --fixture, --out and --lane")
     native = args.lane == "YD"
-    if (args.native_root is not None or args.hook_path_file is not None) != native or (
-            native and None in (args.native_root, args.hook_path_file)):
-        parser.error("--native-root and --hook-path-file go together, with --lane YD only")
+    yd_inputs = (args.native_root, args.hook_path_file, args.pyyaml_wheel)
+    if any(v is not None for v in yd_inputs) != native or (
+            native and None in yd_inputs):
+        parser.error("--native-root, --hook-path-file and --pyyaml-wheel go together, with --lane YD only")
     if native and (args.resume is not None or args.workers != 1):
         # A journal row is a proof that skips both guards; one root holds one worker.
         parser.error("--lane YD refuses --resume and --workers other than 1")
@@ -401,7 +404,8 @@ def main():
     check_lane(args.lane)
     if native:
         args.native_root = native_root(args.native_root, args.log_root)
-        args.hook_path = hook_path_file(args.hook_path_file)
+        # The lane PATH: the per-run PyYAML venv below the root first, then the captured hook PATH.
+        args.hook_path = f"{args.native_root}/venv/bin:" + hook_path_file(args.hook_path_file)
         # Read by the plan generator, the worker protocol and the expectations here.
         os.environ.update(STAGE7_ROOT=str(args.native_root), STAGE7_PATH=args.hook_path)
     home = Path.home()

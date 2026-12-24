@@ -17,6 +17,23 @@ TESTS="test_audit0803_guard_holes.py test_codex_hook_contract_smoke.py test_guar
        test_guard_scanner_failclosed.py test_ps_argv_guard.py test_systemctl_status_guard.py
        test_tmux_isolation.py test_agy_hooks.py test_credential_eradication.py
        test_bcg_template_exempt.sh test_credential_guard.sh test_lib_agy_compat.sh test_lib_grok_compat.sh"
+ALL_TESTS=$TESTS
+# Native lane (lead decision (iii)): the one test that runs the setuid process lister runs
+# outside sandbox-exec first (STAGE7_PART=outside), the other 12 inside (inside).
+# Containers leave STAGE7_PART unset and run all 13 here.
+OUTSIDE=test_guard_scanner_failclosed.py
+part=${STAGE7_PART:-}
+unset STAGE7_PART  # the guard tests never see it
+copy=
+if [[ -n $r ]]; then
+    case $part in
+        outside) TESTS=$OUTSIDE; copy=-outside ;;
+        inside) TESTS=$(printf '%s\n' $ALL_TESTS | grep -vxF "$OUTSIDE") ;;
+        *) printf 'stage7-step capture_tests\n' >&2; exit 2 ;;
+    esac
+elif [[ -n $part ]]; then
+    printf 'stage7-step capture_tests\n' >&2; exit 2
+fi
 git config --global user.email t@example.test >/dev/null
 git config --global user.name test >/dev/null
 git config --global --add safe.directory '*'
@@ -56,26 +73,8 @@ sys.exit(1 if bad else 0)' "$f") >"$2/$t.log" 2>&1
 }
 
 
-# The started test list, before any test runs: summarize.py requires a
-# baseline and a shim outcome for each.
-printf '%s\n' $TESTS >"$r/out/capture_tests_started.txt"
-mkdir -p "$r/work/capture" "$r/work/logs/base" "$r/work/logs/shim"
-cp -a "$r/repo" "$r/work/base"
-run_tests "$r/work/base" "$r/work/logs/base"
-
-cp -a "$r/repo" "$r/work/repo"
-hooks="$r/work/repo/plugins/harness-core/hooks"
-mv "$hooks/bash_command_guard.sh" "$hooks/bash_command_guard.real.sh"
-# The shim names the runner by absolute path. The prefix is empty in containers.
-py=${STAGE7_PYTHON:-/usr/bin/python3}
-sed -e "s#/runner/harness/#$h/#" -e "s#^exec /usr/bin/python3 #exec $py #" "$h/capture_shim.sh" \
-    >"$hooks/bash_command_guard.sh"
-chmod +x "$hooks/bash_command_guard.sh"
-run_tests "$r/work/repo" "$r/work/logs/shim"
-
-# Detached writers commit their hash after the last byte.
-for _ in $(seq 60); do
-    if "$py" -IB - <<'PY'
+writers_done() {  # Detached writers commit their hash after the last byte.
+    "$py" -IB - <<'PY'
 import os
 from pathlib import Path
 import sys
@@ -86,9 +85,37 @@ for line in (root / "started.tsv").read_text().splitlines():
                ["old", "new"] + (["new_fault"] if (d / "standin").exists() else [])):
         sys.exit(1)
 PY
-    then break; fi
+}
+
+# The started test list, before any test runs: summarize.py requires a
+# baseline and a shim outcome for each. The outside part adds none: the
+# inside part writes all 13.
+if [[ $part != outside ]]; then
+    printf '%s\n' $ALL_TESTS >"$r/out/capture_tests_started.txt"
+fi
+mkdir -p "$r/work/capture" "$r/work/logs/base" "$r/work/logs/shim"
+cp -a "$r/repo" "$r/work/base$copy"
+run_tests "$r/work/base$copy" "$r/work/logs/base"
+
+cp -a "$r/repo" "$r/work/repo$copy"
+hooks="$r/work/repo$copy/plugins/harness-core/hooks"
+mv "$hooks/bash_command_guard.sh" "$hooks/bash_command_guard.real.sh"
+# The shim names the runner by absolute path. The prefix is empty in containers.
+py=${STAGE7_PYTHON:-/usr/bin/python3}
+sed -e "s#/runner/harness/#$h/#" -e "s#^exec /usr/bin/python3 #exec $py #" "$h/capture_shim.sh" \
+    >"$hooks/bash_command_guard.sh"
+chmod +x "$hooks/bash_command_guard.sh"
+run_tests "$r/work/repo$copy" "$r/work/logs/shim"
+
+for _ in $(seq 60); do
+    if writers_done; then break; fi
     sleep 0.5
 done
+if [[ $part == outside ]]; then
+    # capture.py names a call's test by .current_test: no outside writer may outlive this part.
+    writers_done || { printf 'stage7-step capture_tests\n' >&2; exit 1; }
+    exit 0
+fi
 cp -a "$r/work/capture" "$r/out/capture"
 rm -f "$r/out/capture/.current_test"
 "${STAGE7_PYTHON:-python3}" "$h/collect_capture.py" "$r/work/logs" "$r/out/capture_tests.json"

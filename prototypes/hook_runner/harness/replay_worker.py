@@ -250,7 +250,7 @@ def denied(attempt):
 
 
 NATIVE_ENV = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "STAGE7_ROOT", "STAGE7_PATH", "STAGE7_PYTHON",
-              "STAGE7_BASH", "STAGE7_PROBE", "STAGE7_LIVE_HOME"}
+              "STAGE7_BASH", "STAGE7_PROBE", "STAGE7_LIVE_HOME", "STAGE7_PART"}
 
 
 def read(path):
