@@ -1,0 +1,53 @@
+{
+  "harness-rails": {
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/self_check_reminder.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-rails hooks/self_check_reminder.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/vastai_create_followup_check.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-rails hooks/vastai_create_followup_check.sh",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"./hooks/versioning_autorun.py\" || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-rails hooks/versioning_autorun.py || exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ../harness-core/hooks/agy_guard_entry.sh pipeline_preflight_gate.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "bash ../harness-core/hooks/agy_guard_entry.sh phase_review_gate.sh 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "write_to_file|write_file|replace_file_content|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/ssh_fanout_canonical_check.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-rails hooks/ssh_fanout_canonical_check.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -24,6 +24,14 @@ AGY_MATCHERS = {
         "|invoke_subagent|read_url_content",
 }
 AGY_UNMATCHED = ("PowerShell", "mcp__.*__(read_file|read_text_file|get_file)$")  # "no tool matches it"
+AGY_GUARDS = {
+    "harness-core": {
+        "fabricated_user_turn_guard.py", "bash_command_guard.sh", "subaruedit_hex_codec_guard.py",
+        "branch_policy_guard.sh", "pg_rotation_propagation_guard.sh", "credential_file_read_guard.sh",
+        "check_zsh_reserved_vars.sh", "check_psycopg_placeholders.sh",
+    },
+    "harness-rails": {"pipeline_preflight_gate.sh", "phase_review_gate.sh"},
+}
 
 
 class AntigravityHooks(unittest.TestCase):
@@ -103,21 +111,28 @@ class AntigravityHooks(unittest.TestCase):
                             self.assertEqual(result.stdout, "")
 
     def test_native_manifest_keeps_every_converted_hook(self):
+        for name in AGY_GUARDS:
+            with self.subTest(plugin=name):
+                self.check_manifest(CORE.parent / name)
+
+    def check_manifest(self, root):
         # .antigravity-plugin/plugin.json makes `agy plugin install` load the root
         # hooks.json as is, instead of converting hooks/hooks.json (#495). The root
-        # file must register what the converter would, except that the Bash guard
-        # goes through the agy-only entry. This models agy 1.6.2's converter, as
+        # file must register what the converter would, except that the guards
+        # go through the agy-only entry. This models agy 1.6.2's converter, as
         # observed: it keeps the events agy has and every block in order, maps each
         # matcher to agy tool names (blocks whose matcher names no agy tool are
         # skipped), flattens matcher-less SessionStart and Stop blocks, and keeps
         # type, command and timeout. A matcher missing from AGY_MATCHERS fails here:
         # regenerate the root file with `agy plugin install` into a scratch HOME.
-        guard = 'exec bash "./hooks/bash_command_guard.sh"'
-        entry = "exec bash ./hooks/agy_bash_guard_entry.sh"
+        shared = root / "hooks/hooks.json"
+        events = json.loads(shared.read_text())["hooks"]
         expected = {}
         for event in ("PostToolUse", "PreToolUse", "SessionStart", "Stop"):
+            if event not in events:
+                continue
             expected[event] = []
-            for block in json.loads((HOOKS / "hooks.json").read_text())["hooks"].get(event, []):
+            for block in events[event]:
                 hooks = [{"type": h["type"], "command": h["command"].replace("${CLAUDE_PLUGIN_ROOT}", "."),
                           "timeout": h["timeout"]} for h in block["hooks"]]
                 matcher = block.get("matcher")
@@ -128,31 +143,32 @@ class AntigravityHooks(unittest.TestCase):
                 elif matcher not in AGY_UNMATCHED:
                     self.assertIn(matcher, AGY_MATCHERS, "new matcher: regenerate the root hooks.json")
                     expected[event].append({"matcher": AGY_MATCHERS[matcher], "hooks": hooks})
-        old = [h for b in expected["PreToolUse"] for h in b["hooks"] if guard in h["command"]]
-        self.assertEqual(len(old), 1)
-        old[0]["command"] = entry
-        manifest = json.loads((CORE / "hooks.json").read_text())
-        self.assertEqual(list(manifest), ["harness-core"])
-        self.assertEqual(manifest["harness-core"], expected)
-        plugin = json.loads((CORE / ".antigravity-plugin/plugin.json").read_text())
-        self.assertEqual(plugin["name"], "harness-core")
+        base = "." if root == CORE else "../harness-core"
+        for guard in AGY_GUARDS[root.name]:
+            old = [h for b in expected["PreToolUse"] for h in b["hooks"] if f"hooks/{guard}" in h["command"]]
+            self.assertEqual(len(old), 1, guard)
+            old[0]["command"] = (f"bash {base}/hooks/agy_guard_entry.sh {guard}"
+                                 " 2>/dev/null || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Reinstall the agy harness-core plugin.\"}'")
+        manifest = json.loads((root / "hooks.json").read_text())
+        self.assertEqual(manifest, {root.name: expected})
+        plugin = json.loads((root / ".antigravity-plugin/plugin.json").read_text())
+        self.assertEqual(plugin["name"], root.name)
         # Only agy reaches the entry: no other CLI's registration names it.
-        for other in (HOOKS / "hooks.json", CORE.parent / "cross_cli_hooks.json"):
-            self.assertNotIn("agy_bash_guard_entry", other.read_text())
+        for other in (shared, CORE.parent / "cross_cli_hooks.json"):
+            self.assertNotIn("agy_guard_entry", other.read_text())
 
     def test_agy_guard_endings(self):
-        # The agy entry allows only when the guard and lib.sh end with these
-        # lines (#495). If one changes, update ENDINGS in agy_bash_guard_entry.py;
-        # otherwise agy denies every shell command.
+        # The agy entry checks the last lines of the guard and its helpers (#495).
+        # Update ENDINGS in agy_guard_entry.py when those lines change.
         sys.path.insert(0, str(HOOKS))
         try:
-            import agy_bash_guard_entry as entry
+            import agy_guard_entry as entry
         finally:
             sys.path.pop(0)
-        self.assertEqual(set(entry.ENDINGS), {"bash_command_guard.sh", "lib.sh"})
+        self.assertEqual(set(entry.ENDINGS) - entry.HELPERS, set.union(*AGY_GUARDS.values()))
         for name, ending in entry.ENDINGS.items():
             with self.subTest(name):
-                text = (HOOKS / name).read_bytes()
+                text = Path(entry.script(name)).read_bytes()
                 self.assertTrue(text.endswith(ending), f"{name} no longer ends with its ENDINGS entry")
                 # Once only, so a copy cut short anywhere cannot end with it.
                 self.assertEqual(text.count(ending), 1, name)

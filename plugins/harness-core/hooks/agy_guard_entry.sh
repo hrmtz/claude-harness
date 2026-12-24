@@ -1,9 +1,9 @@
 #!/bin/bash
-# agy-only entry for the Bash guard (#495).
+# agy-only entry for the deny-capable guards (#495, #691).
 #
 # agy reads any nonzero exit, timeout or invalid JSON from a PreToolUse hook as
 # allow, so this always exits 0: silent for a clean guard allow, the deny JSON
-# for a guard deny, and a fixed deny for anything else. agy_bash_guard_entry.py
+# for a guard deny, and a fixed deny for anything else. agy_guard_entry.py
 # runs the guard and judges its answer; this wrapper denies when that check is
 # missing, fails, hangs or prints anything but its one-line verdict.
 # Only agy's registration reaches this file: the plugin's root hooks.json,
@@ -31,7 +31,7 @@ exec 4<&0
 exec 3< <(
     exec 2>/dev/null
     set -m
-    "$PY" -IBS "$(dirname "$0")/agy_bash_guard_entry.py" <&4 &
+    "$PY" -IBS "$(dirname "$0")/agy_guard_entry.py" "$@" <&4 &
     check=$!
     echo "$check"
     { sleep 3.6; kill -KILL -- "-$check"; } >/dev/null 2>&1 &
