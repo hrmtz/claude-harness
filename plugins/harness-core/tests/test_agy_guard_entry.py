@@ -21,6 +21,7 @@ import shlex
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
@@ -304,6 +305,85 @@ class AgyRegistration(Harness):
         for body in ("exit 127", "exit 0", "echo allow; echo allow; exit 0"):
             with self.subTest(body=body):
                 self.assert_agy_deny(self.entry(agy_payload("ls"), lambda root: self.use_interpreter(root, body)))
+
+    def run_to_eof(self, root, payload, hold_stdin):
+        """Run the entry with agy's stdout and stderr as pipes. Returns
+        (status, stdout, seconds to EOF on each pipe, pids left in its session)."""
+        e = {k: v for k, v in os.environ.items() if k not in HOST_VARS and not k.startswith("TMUX")}
+        e.update(HOME=str(self.home), HISTFILE="/dev/null", PATH=f"{self.shim}:{e['PATH']}")
+        start = time.monotonic()
+        proc = subprocess.Popen([BASH, "-c", AGY_ENTRY], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=e, cwd=root, start_new_session=True)
+        ends = {}
+
+        def drain(name, pipe):
+            data = pipe.read()
+            ends[name] = (time.monotonic() - start, data)
+        threads = [threading.Thread(target=drain, args=(n, p), daemon=True)
+                   for n, p in (("stdout", proc.stdout), ("stderr", proc.stderr))]
+        for t in threads:
+            t.start()
+        proc.stdin.write(payload.encode())
+        proc.stdin.flush()
+        if not hold_stdin:
+            proc.stdin.close()
+        try:
+            for t in threads:
+                t.join(max(0, 8 - (time.monotonic() - start)))
+            status = proc.wait(max(0.1, 8 - (time.monotonic() - start)))
+            time.sleep(0.3)  # a straggler would still be running now
+            ps = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True, check=True)
+            left = []
+            for pid in map(int, ps.stdout.split()):
+                try:
+                    if os.getsid(pid) == proc.pid:
+                        left.append(pid)
+                except OSError:
+                    pass
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            if not proc.stdin.closed:
+                proc.stdin.close()
+            proc.wait()
+            for t in threads:
+                t.join(1)
+            proc.stdout.close()
+            proc.stderr.close()
+        return status, ends.get("stdout", (None, b""))[1].decode(), \
+            {n: ends.get(n, (None,))[0] for n in ("stdout", "stderr")}, left
+
+    def test_late_start_leaves_nothing_on_agy_pipes(self):
+        # #709 review 3: with a slow interpreter start, stdin held open or a
+        # slow guard, both of agy's pipes reach EOF well before 5 s and no
+        # process of the hook is left.
+        late = 'sleep 2.5; exec /usr/bin/python3 "$@"'
+        slow_guard = lambda root: stub_lib(root, "exec sleep 20")
+        for name, interpreter, guard, hold in (
+                ("late start, stdin held open", late, None, True),
+                ("late start, slow guard", late, slow_guard, False),
+                ("late start, slow guard, stdin held open", late, slow_guard, True),
+                ("stdin held open", None, None, True),
+                ("slow guard", None, slow_guard, False)):
+            with self.subTest(name):
+                root = self.copy_plugin(".gemini/config/plugins/harness-core")
+                try:
+                    if interpreter:
+                        self.use_interpreter(root, interpreter)
+                    if guard:
+                        guard(root)
+                    status, out, ends, left = self.run_to_eof(root, agy_payload("ls"), hold)
+                finally:
+                    shutil.rmtree(self.home)
+                    self.home.mkdir()
+                self.assertEqual(status, 0)
+                self.assertEqual(json.loads(out)["decision"], "deny", out)
+                for pipe, took in ends.items():
+                    self.assertIsNotNone(took, f"{pipe} still open")
+                    self.assertLess(took, DEADLINE, pipe)
+                self.assertEqual(left, [], "processes outlived the hook")
 
     def test_hanging_check_is_killed(self):
         # #709 review 2: a check that never exits is killed before agy's 5 s.

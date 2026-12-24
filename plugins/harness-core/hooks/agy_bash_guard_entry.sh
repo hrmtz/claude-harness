@@ -22,10 +22,14 @@ deny() {
 
 exec 4<&0
 # A pipe, never a file: a failed write must not leave an empty "allow".
-# The check runs as a job in its own process group; its pid comes first, its
-# exit status last. A watchdog kills that group at 3.6 s, so the reply ends
-# and nothing outlives the hook even if the check hangs; agy kills hooks at 5 s.
+# The check runs as a job in its own process group, and the guard stays in
+# that group; the check's pid comes first, its exit status last. A watchdog
+# kills the group 3.6 s after this fork, interpreter start-up included, so the
+# reply ends and nothing outlives the hook even if the check hangs; agy kills
+# hooks at 5 s. Nothing in here holds agy's stdout or stderr: only this wrapper
+# writes to them, so agy sees EOF when it exits.
 exec 3< <(
+    exec 2>/dev/null
     set -m
     "$PY" -IBS "$(dirname "$0")/agy_bash_guard_entry.py" <&4 &
     check=$!

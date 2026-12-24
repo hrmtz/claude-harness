@@ -14,7 +14,6 @@ not a clean guard verdict becomes a deny:
 """
 import json
 import os
-import signal
 import stat
 import subprocess
 import time
@@ -29,8 +28,8 @@ ENDINGS = {
     GUARD: b'    emit_deny "$MSG"\nfi\n\nexit 0\n',
     "lib.sh": b"                  | .event.part.text)' 2>/dev/null \\\n        | head -n \"$n\"\n}\n",
 }
-# Counted from START: the wrapper kills this check at 3.6 s, and the guard, in
-# its own session, must be gone before that. The guard refuses by itself at 3 s.
+# Counted from START, so this check answers just before the wrapper's 3.6 s
+# group kill when start-up was quick. The inner body has no watchdog of its own.
 GUARD_LIMIT = 3.3
 
 
@@ -59,18 +58,17 @@ def deny_reason(out):
 def verdict():
     if not all(whole(name) for name in ENDINGS):
         return "deny", "The Bash guard files are missing or cut short. Reinstall harness-core: agy plugin install."
+    # The guard runs as its own inner body: its outer part would move the body
+    # and its watchdog into process groups of their own (set -m), out of reach
+    # of the wrapper's group kill. Here the guard and everything it starts stay
+    # in this check's group, and the wrapper kills that group when it is done.
     proc = subprocess.Popen(["bash", os.path.join(HOOKS, GUARD)], stdout=subprocess.PIPE,
-                            start_new_session=True)
+                            env=dict(os.environ, BASH_COMMAND_GUARD_INNER=str(os.getpid())))
     try:
         out, _ = proc.communicate(timeout=max(0, START + GUARD_LIMIT - time.monotonic()))
     except subprocess.TimeoutExpired:
+        proc.kill()
         return "deny", "Bash guard timed out."
-    finally:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)  # no guard process outlives the hook
-        except OSError:
-            pass
-        proc.wait()
     if proc.returncode != 0:
         return "deny", f"Bash guard failed (status {proc.returncode})."
     if out:
