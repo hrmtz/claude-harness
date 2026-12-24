@@ -212,7 +212,13 @@ Order inside `NativeSandbox.corpus`, with one root:
    exactly one line for that test, and no rc.tsv line names it twice.
 
 `STAGE7_PART` is unset in containers; there `capture_tests.sh` runs all 13 as
-now. In the native lane any other value, or none, refuses.
+now. In the native lane any other value, or none, refuses. `capture_tests.sh`
+unsets it after reading, so no guard test sees it. It is in the native
+environment allowlist (`NATIVE_ENV`) because the sandboxed part receives it.
+
+Lane differences of (iii): one guard test runs without `sandbox-exec` (it
+reads the host process table: pid, state and command name), and the native
+environment carries `STAGE7_PART`.
 
 ## Private PyYAML (lead decision)
 

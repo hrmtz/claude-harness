@@ -1935,6 +1935,24 @@ class NativeLane(unittest.TestCase):
         self.assertEqual(len(box.record_sha256), 64)
         self.assertFalse(os.path.lexists(root / "tmp"))
 
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
+    def test_venv_yaml_imports_inside_the_real_sandbox(self):
+        root = self.private / "root"
+        (root / "work").mkdir(parents=True)
+        (self.private / "root.outside").write_text("outside\n")
+        box = self.native_box(root)
+        del box.make_venv
+        box.python, box.hook_path = sys.executable, "/usr/bin:/bin"
+        box.path = f"{box.venv}/bin:/usr/bin:/bin"
+        box.wheel_data = self.wheel({"yaml/__init__.py": b"__version__ = '9.9'\n"})
+        sandbox.NativeSandbox.make_venv(box)
+        land = {"tools": {"python3": {"realpath": os.path.realpath(sys.executable)}}}
+        code = "import yaml, sys; print(yaml.__version__, sys.prefix)"
+        out = subprocess.run(box.sandboxed([str(box.venv / "bin/python3"), "-I", "-c", code], land),
+                             capture_output=True, text=True, timeout=60, env=box.environment(), cwd=root / "work",
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        self.assertEqual((out.returncode, out.stdout.split()), (0, ["9.9", str(box.venv)]), out.stderr[-300:])
+
     def outside_box(self):
         root = self.private / "root"
         box = self.native_box(root)
