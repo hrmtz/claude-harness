@@ -190,11 +190,15 @@ and avoid resending.
 
 With the full plugin on host 2, use `formation msg <id> "<text>"` for a
 direct child you started there with `formation spawn`. The local registry
-must name your verified id and pane as the child's parent. Read the child's
-reports with `formation inbox`. This local inbox has its own cursor and
-badge. Keep using `"$FORMATION_REMOTE_CLIENT" inbox` for mail from host 1.
+must name your verified id and pane as the child's parent. A locally
+registered worker can in turn message its own children and other registered
+workers on the same tmux server, even if it inherited `FORMATION_REMOTE_DIR`.
+Read the child's reports with `formation inbox`. This local inbox has its own
+cursor and badge. Keep using `"$FORMATION_REMOTE_CLIENT" inbox` for mail from
+host 1.
 
-The parent id and all other destinations go through the remote client.
+The parent named by `FORMATION_PARENT` and destinations without a matching
+local route still go through the remote client.
 Host 1 verifies both registrations under the same lock and accepts `msg`
 only for active spawned peers on the same host label. To address a peer
 that shares a local child's name, use `"$FORMATION_REMOTE_CLIENT" msg`
