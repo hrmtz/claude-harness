@@ -45,7 +45,7 @@ STAMP_RE = re.compile(r"(?m)^<!-- harness-agents-template: [^>]* -->\s*")
 
 # (project_dir_name, heading) pairs allowed to diverge. Empty by default so
 # reflux pressure stays on; add only for genuinely project-local sections.
-ALLOW_PROJECT_LOCAL: set[tuple[str, str]] = set()
+ALLOW_PROJECT_LOCAL: set[tuple[str, str]] = {("claude-harness", "## Review guidelines")}
 
 
 def normalize(text: str) -> str:

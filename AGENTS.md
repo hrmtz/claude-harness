@@ -143,4 +143,9 @@ canonical: `plugins/harness-formation/agents/pane-messaging-rail.md`
 canonical: `~/.claude/skills/genshijin/SKILL.md`（Claude worker は `/genshijin 通常` を起動、
 Kimi/Codex は本節の rules を直接適用）
 
+## Review guidelines
+
+全 reviewer 共通（GitHub 上の Codex review を含む）: この diff で事実と合わなくなる文書を、
+file と行番号で挙げる。古くなった文書は P1 の指摘とする。
+
 <!-- harness-agents-template: rev=2026-12-24.footprint -->
