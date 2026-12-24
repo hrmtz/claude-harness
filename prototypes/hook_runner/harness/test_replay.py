@@ -1923,13 +1923,16 @@ print(" ".join(f"{k}={v}" for k, v in probes.items()))
         self.assertEqual((leaked["child"], leaked["child_data"], leaked["sibling"]), ("0", "0", "0"))
 
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
-    def test_real_profile_local_name_filter_is_what_refuses_a_local_lookup(self):
-        # Only the local-name class removed: the forced-local lookup must open, the global one must not.
+    def test_real_profile_local_lookup_without_the_local_name_filter(self):
+        # Measured 2026-12-24 at 7a5323b: with only local-name-prefix removed the forced-local
+        # lookup is still refused (1100), so on this host another name class of MACH_DENY covers
+        # it and a run cannot show local-name-prefix necessary. The static test keeps it required.
+        # If this starts to open, local-name-prefix has become what refuses it.
         partial = sandbox.MACH_DENY.replace(' (local-name-prefix "")', "")
         self.assertNotEqual(partial, sandbox.MACH_DENY)
         got = self.real_probes(lambda policy: policy.replace(sandbox.MACH_DENY, partial))
         print("without local-name-prefix:", got["local_cfprefsd"], got["trustd"], file=sys.stderr)
-        self.assertEqual(got["local_cfprefsd"], "0")
+        self.assertNotEqual(got["local_cfprefsd"], "0")
         self.assertNotEqual(got["trustd"], "0")
 
 if __name__ == "__main__":

@@ -86,10 +86,16 @@ opens them on both spellings. The earlier note that a forced-local lookup
 was refused even without `local-name-prefix` came from a probe using flag 4,
 which is `BOOTSTRAP_DENY_JOB_CREATION`, not `BOOTSTRAP_FORCE_LOCAL`
 (`1 << 4`); it showed nothing about local names. The probe now uses
-`1 << 4`, and `test_real_profile_local_name_filter_is_what_refuses_a_local_lookup`
-removes only that filter and expects the local lookup to open. Pending the
-next run; if it does not open, the filter stays required by the static test
-and this section will say a run could not show it necessary. Right after the import `(deny mach-lookup)` closes the
+`1 << 4`. Measured at `7a5323b`: with the whole Mach deny removed the
+forced-local cfprefsd lookup opens (0); with only `local-name-prefix`
+removed it is still refused (1100). So on this host another name class of
+the deny covers local lookups, and **a run cannot show `local-name-prefix`
+necessary**. The prediction that it would open was wrong. The filter stays,
+required by the static test, and
+`test_real_profile_local_lookup_without_the_local_name_filter` records the
+measured refusal; if that lookup ever opens, the filter has become what
+refuses it. The HOME leak control held on both spellings (child and
+child_data open only without the HOME deny). Right after the import `(deny mach-lookup)` closes the
 Mach services `system.sb` grants (trustd, the XPC prefix); only
 `opendirectoryd.libinfo` comes back. The HOME deny also names
 `file-test-existence`, which `system.sb` grants beside `file-read*` on
