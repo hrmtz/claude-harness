@@ -1,0 +1,54 @@
+#!/bin/bash
+# Install the pinned harness-check for this OS and architecture (#788).
+#
+# usage: install-harness-check BUILD_DIR
+#   BUILD_DIR is the output of prototypes/hook_runner/build.sh. The binary for
+#   this host must have the SHA-256 pinned in bin/harness-check.sha256, else
+#   nothing is installed. The Go guard stays off until the owner creates
+#   ~/.config/harness/enable/go_guard; deleting that file turns it off again.
+set -euo pipefail
+umask 077
+
+[[ $# -eq 1 && -d "$1" ]] || {
+  echo "usage: install-harness-check BUILD_DIR" >&2
+  exit 64
+}
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+case "$OSTYPE" in darwin*) os=darwin ;; linux*) os=linux ;; *) os= ;; esac
+case "$HOSTTYPE" in arm64|aarch64) arch=arm64 ;; x86_64|amd64) arch=amd64 ;; *) arch= ;; esac
+[[ -n "$os" && -n "$arch" ]] || {
+  echo "install-harness-check: unsupported platform" >&2
+  exit 1
+}
+# build.sh names the Linux binaries by architecture only.
+if [[ "$os" == darwin ]]; then src="$1/harness-check-darwin-$arch"; else src="$1/harness-check-$arch"; fi
+pin=
+while IFS= read -r line; do
+  [[ "$line" == *"  $os-$arch" ]] && pin="${line%%  *}"
+done <"$here/harness-check.sha256"
+[[ "$pin" =~ ^[0-9a-f]{64}$ ]] || {
+  echo "install-harness-check: no pinned SHA-256 for $os-$arch" >&2
+  exit 1
+}
+sha256() {
+  if [[ -x /usr/bin/sha256sum ]]; then /usr/bin/sha256sum "$1"
+  elif [[ -x /sbin/sha256sum ]]; then /sbin/sha256sum "$1"
+  else /usr/bin/shasum -a 256 "$1"
+  fi | { read -r sum _; printf '%s\n' "$sum"; }
+}
+[[ -f "$src" && "$(sha256 "$src")" == "$pin" ]] || {
+  echo "install-harness-check: $src is missing or not the pinned build" >&2
+  exit 1
+}
+dest_dir="$HOME/.local/libexec/claude-harness"
+mkdir -p "$dest_dir"
+tmp="$dest_dir/.harness-check.$$"
+trap 'rm -f "$tmp"' EXIT
+cp "$src" "$tmp"
+chmod 0755 "$tmp"
+[[ "$(sha256 "$tmp")" == "$pin" ]] || {
+  echo "install-harness-check: copy does not match the pin" >&2
+  exit 1
+}
+mv -f "$tmp" "$dest_dir/harness-check"
+echo "installed harness-check $os-$arch $pin"

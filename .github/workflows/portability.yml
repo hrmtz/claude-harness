@@ -16,6 +16,8 @@ on:
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/codex-cache-safe"
       - "plugins/harness-core/bin/harness-hook"
+      - "plugins/harness-core/bin/harness-check.sha256"
+      - "plugins/harness-core/bin/install-harness-check"
       - "plugins/harness-core/bin/harness_hook_size_gate.py"
       - "plugins/harness-core/bin/harness-cross-cli"
       - "plugins/harness-core/lib/**"
@@ -136,6 +138,7 @@ jobs:
           bash plugins/harness-core/tests/test_portable_userland.sh
           python3 plugins/harness-core/tests/test_credential_scrub_build.py
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
+          bash plugins/harness-core/tests/test_go_guard_switch.sh
           bash plugins/harness-core/tests/test_lib_agy_compat.sh
           bash plugins/harness-core/tests/test_lib_grok_compat.sh
           python3 plugins/harness-core/tests/test_agy_hooks.py

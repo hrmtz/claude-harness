@@ -1,3 +1,5 @@
+> **Replaced (2026-12-24)** by the dispatcher switch in [#788](https://github.com/hrmtz/claude-harness/pull/788) after the chichibu replay of record ([#784](https://github.com/hrmtz/claude-harness/issues/784)). Kept for its evidence and failure analysis; the steps below are not the current procedure.
+
 # Stage 7b cutover of the Bash command guard
 
 **Hold production on shell.** Run the replay of record once the guard
