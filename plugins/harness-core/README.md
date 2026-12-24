@@ -7,11 +7,8 @@ Stop/SubagentStop security-review depth gate (`sr_depth_gate.py`) blocks a
 `/security-review` no-findings verdict when a changed file was never opened
 with Read.
 
-Three registered hooks can surprise a new user:
+Two registered hooks can surprise a new user:
 
-- `japanese_reply_gate.py` (Stop) sends a final reply back once when it is not
-  mainly Japanese. It has no setting to turn it off
-  ([#768](https://github.com/hrmtz/claude-harness/issues/768)).
 - `branch_policy_guard.sh` denies `git commit` on `main` in every repository.
 - `powershell_guard.sh` refuses every call to Claude Code's PowerShell tool.
 

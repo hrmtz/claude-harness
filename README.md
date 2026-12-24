@@ -34,10 +34,9 @@ A hook that crashes or times out usually lets the tool run. Keep the normal perm
 
 ## Before you install
 
-- After installing harness-core, a final reply that is not mainly Japanese is sent back once, with no setting to turn that off ([#768](https://github.com/hrmtz/claude-harness/issues/768)).
 - `git commit` on `main` is refused in every repository, unless `HARNESS_ACK_MAIN_COMMIT=1` precedes the command.
 - Claude Code's PowerShell tool is refused. On Windows use WSL2.
-- On Codex, harness-rails tags and publishes a GitHub release after a push to `main`. `HARNESS_VERSIONING_AUTORUN=0` turns that off.
+- Two hooks are off until you enable them: [Japanese-only replies](plugins/harness-core/README.md#opt-in-japanese-reply-gate) and, on Codex, [automatic tags and releases](plugins/harness-rails/README.md#5-other-registered-hooks) after a push to `main`.
 
 The hooks need `bash` 3.2+, `jq`, `rg` and `python3` 3.10+ **with PyYAML**. macOS ships neither PyYAML nor a new enough `python3`; without PyYAML the guard denies every `sops exec-env`. See [Dependencies](plugins/harness-core/README.md#dependencies).
 
