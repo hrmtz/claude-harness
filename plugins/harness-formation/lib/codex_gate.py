@@ -101,7 +101,8 @@ def proof(rows, thread, nonce):
             if kind in ("function_call", "custom_tool_call"):
                 custom = kind == "custom_tool_call"
                 if custom:
-                    command = next((c for c in expected if p["input"] == code(c)), None)
+                    # Code mode records the copied line with its line break (#528 yoichi probe).
+                    command = next((c for c in expected if isinstance(p["input"], str) and p["input"].removesuffix("\n") == code(c)), None)
                 else:
                     args = json.loads(p["arguments"])
                     if args.get("shell") != "/bin/bash" or args.get("login") is not False:

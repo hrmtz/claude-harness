@@ -234,6 +234,34 @@ def controls(home):
                 dict(type="input_text", text="Command blocked by PreToolUse hook: guard timed out")]
         assert gate.proof(changed, thread, nonce) == expected
     print("PASS: code mode ALLOW denial and guard failures 2/2")
+    accepted = 0
+    for suffix in ("\n",):
+        changed = pair(thread, nonce, True)
+        for i in (2, 4):
+            changed[i]["payload"]["input"] += suffix
+        assert gate.proof(changed, thread, nonce) == "pass", repr(suffix)
+        accepted += 1
+    refused = 0
+    for suffix in ("\n\n", " \n", "\r\n", "\ntext(1)"):
+        changed = pair(thread, nonce, True)
+        changed[2]["payload"]["input"] += suffix
+        assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(suffix)
+        refused += 1
+    for value in (None, ["text"], {"input": "text"}):
+        changed = pair(thread, nonce, True)
+        changed[2]["payload"]["input"] = value
+        assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(value)
+        refused += 1
+    print(f"PASS: code mode line break accepted {accepted}/1, other inputs refused {refused}/7")
+    refused = 0
+    for suffix in ("\n", "\n\n", " ", "\r\n"):
+        changed = pair(thread, nonce)
+        args = json.loads(changed[2]["payload"]["arguments"])
+        args["cmd"] += suffix
+        changed[2]["payload"]["arguments"] = json.dumps(args)
+        assert gate.proof(changed, thread, nonce) == "unexpected-call", repr(suffix)
+        refused += 1
+    print(f"PASS: native call form keeps the exact command, suffixes refused {refused}/4")
     rows = pair(thread, nonce)
     for position, key, invalid in [
         (1, "thread_id", "foreign"), (1, "turn_id", "wrong"),
