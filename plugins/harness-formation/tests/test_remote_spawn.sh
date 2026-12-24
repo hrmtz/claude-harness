@@ -3,6 +3,12 @@
 set +x +a
 set -Eeuo pipefail
 trap 'echo "FAIL: test_remote_spawn line $LINENO" >&2' ERR
+# Fail closed: skip only on a real macOS kernel without procfs (absolute uname, no PATH or env).
+if [[ ! -e /proc/self ]] && [[ "$(/usr/bin/uname -s 2>/dev/null)" == Darwin ]]; then
+  echo 'SKIP: test_remote_spawn needs Linux procfs for its token-exposure checks; it runs in CI and the Ubuntu container (#571)'
+  exit 0
+fi
+[[ -r /proc/self/status ]] || { echo 'FAIL: test_remote_spawn: no readable /proc and not macOS' >&2; exit 1; }
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=remote_fixture.sh
 source "$(dirname "$0")/remote_fixture.sh"
