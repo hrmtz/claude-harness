@@ -1,0 +1,19 @@
+name: docs
+
+# No path filter: renaming any file can break a document. Takes seconds.
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  references:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/tests/test_docs_references.py
+      - run: python3 scripts/tests/test_check_agents_md_drift.py
