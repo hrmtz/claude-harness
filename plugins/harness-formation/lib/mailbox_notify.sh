@@ -43,6 +43,10 @@ mailbox_approval_prompt() (
           mark("class=codex-app action=Review app access")
         else if (line ~ /^would you like to run the following command[?]$/)
           mark("class=codex-command action=Review command approval")
+        # Shown after the content-filter hold notice (#739). The model switch it
+        # offers is an owner decision: report it, never answer it.
+        else if (line ~ /^turn on .+ for this chat[?]$/)
+          mark("class=codex-model-switch action=Content-filter model-switch dialog; choose in the pane (switching models is an owner decision)")
       } else if (cli == "claude" &&
                  line ~ /^(this (command|tool) requires approval[.]?|do you want to (allow .+|proceed|make this edit to .+)[?])$/)
         mark("class=claude-tool action=Review tool approval")

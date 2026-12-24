@@ -516,7 +516,9 @@ jobs:
           bash plugins/harness-formation/tests/test_remote_cli.sh
           bash plugins/harness-formation/tests/test_remote_kimi.sh
       - name: Test worker approval alerts (private tmux)
-        run: bash plugins/harness-formation/tests/test_worker_approval.sh
+        run: |
+          bash plugins/harness-formation/tests/test_worker_approval.sh
+          bash plugins/harness-formation/tests/test_codex_model_switch_dialog.sh
       - name: Test mailbox without registration (real tmux)
         run: bash plugins/harness-formation/tests/test_unregistered_mailbox.sh
       - name: Test hook dispatch chassis (real panes)
