@@ -35,7 +35,8 @@ GUARD_LIMIT = 3.3
 
 def whole(name):
     """Whether hooks/<name> is a regular file with its known ending.
-    O_NONBLOCK: a FIFO in its place fails at once instead of waiting."""
+    O_NONBLOCK: a FIFO in its place fails at once instead of waiting.
+    A symlink to a regular file is followed on purpose: installs may link."""
     try:
         fd = os.open(os.path.join(HOOKS, name), os.O_RDONLY | os.O_NONBLOCK)
         with open(fd, "rb") as f:

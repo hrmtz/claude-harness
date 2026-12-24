@@ -402,13 +402,16 @@ class AgyRegistration(Harness):
         self.assert_gone(pidfile)
 
     def test_fifo_in_place_of_the_guard(self):
-        # #709 review 2: a guard that blocks on a FIFO is killed in time.
+        # #709 review 2: a FIFO in place of the guard (here through a symlink)
+        # is not a regular file, so it is denied at once without blocking.
         def fifo(root):
             guard = root / "hooks/bash_command_guard.sh"
             guard.unlink()
             os.mkfifo(self.tmp / "fifo")
             guard.symlink_to(self.tmp / "fifo")
-        self.assert_agy_deny(self.entry(agy_payload("ls"), fifo))
+        result = self.entry(agy_payload("ls"), fifo)
+        self.assert_agy_deny(result)
+        self.assertLess(result[3], 2)
 
     def test_python3_on_path_does_not_decide(self):
         # #709 review 2: a python3 earlier on PATH is not the check. (The shared
