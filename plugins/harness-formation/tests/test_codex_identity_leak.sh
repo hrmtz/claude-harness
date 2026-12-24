@@ -16,9 +16,8 @@ CLI="$HERE/../bin/formation"
 SEND="$HERE/../bin/mailbox-send"
 HOOK="$HERE/../../harness-core/hooks/codex_tmux_self_name.sh"
 FIXTURE="$(mktemp -d)"
+source "$HERE/shell_fixture.sh" "$FIXTURE"
 export FORMATION_HOME="$FIXTURE/home"
-export SHELL=/bin/bash  # The fixture server's panes start with it; do not take the caller's.
-export TMUX_TMPDIR="$FIXTURE"  # A shell without TMUX must never reach the host default server.
 SOCK="$FORMATION_HOME/tmux/sock"
 cleanup() {
   [[ -z "${owner_relay:-}" ]] || kill "$owner_relay" 2>/dev/null || true
@@ -39,7 +38,7 @@ export FORMATION_MAILBOX="$FORMATION_HOME/mailbox/log.jsonl"
 export FORMATION_REQUEST_DIR="$FORMATION_HOME/requests"
 export FORMATION_REQUEST_LOG="$FORMATION_REQUEST_DIR/events.jsonl"
 unset FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE FORMATION_SESSION_ID \
-  FORMATION_REGISTRY FORMATION_TEST_OPERATOR CODEX_THREAD_ID CODEX_SESSION_ID TMUX TMUX_PANE \
+  FORMATION_REGISTRY FORMATION_TEST_OPERATOR CODEX_THREAD_ID CODEX_SESSION_ID \
   MAILBOX_IDENTITY_NOTE _MAILBOX_GATE_PASSED
 REGISTRY="$FORMATION_HOME/formation/registry.jsonl"
 mkdir -p "$(dirname "$REGISTRY")" "$(dirname "$FORMATION_MAILBOX")" "$(dirname "$SOCK")"

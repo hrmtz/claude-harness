@@ -3,6 +3,7 @@ export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only;
 # Exercise pane_option_snapshot against tmux's real value quoting.
 
 set -euo pipefail
+unset TMUX TMUX_PANE
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="$HERE/../bin/formation"

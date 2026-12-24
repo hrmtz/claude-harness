@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A worker pane exports its own identity and routing; none of it may reach this test (#395).
-unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
+unset "${!FORMATION_@}" "${!MAILBOX_@}"
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # Real-pane acceptance for `formation register` (#235).
 
@@ -10,6 +10,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 BIN="$(realpath "$HERE/../bin/formation")"
 REAL_TMUX="$(command -v tmux)"
 FIXTURE="$(mktemp -d)"
+source "$HERE/shell_fixture.sh" "$FIXTURE"
 SOCKET="formation-register-$$"
 
 cleanup() {
