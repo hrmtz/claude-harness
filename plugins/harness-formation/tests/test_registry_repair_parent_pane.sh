@@ -240,8 +240,30 @@ cp "$fixture/local.base" "$registry"; cp "$fixture/remote.base" "$remote"
 [[ "$(sha "$registry")" == "$before_local" && "$(sha "$remote")" == "$before_remote" ]]
 echo "recheck: changed verdict refused with nothing written 1/1; unchanged held control applied 1/1"
 
+# Edge shape for the apply: the last row (orch-e) has no trailing LF, the file is 0600.
+python3 -I -c 'import sys; p = sys.argv[1]; d = open(p, "rb").read(); open(p, "wb").write(d.rstrip(b"\n"))' "$remote"
+chmod 600 "$remote"
+before_remote="$(sha "$remote")"
+cp "$remote" "$fixture/remote.before"
+mode() { python3 -I -c 'import os, sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$1"; }
+
+# Reread after the write: a write that differs from the plan is named and exits 7.
+# Negative control: a replace that drops the last byte, on the registry only.
+mkdir -p "$fixture/home3"
+expect 7 env HOME="$fixture/home3" python3 -IB -c '
+import sys; from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import registry_repair_parent_pane as m
+real = m.replace
+m.replace = lambda p, d: real(p, d[:-1] if p.parent == Path(sys.argv[2]) and p.name.startswith("remote") else d)
+sys.exit(m.main(Path(sys.argv[2]), sys.argv[3:]))' "${repair%/*}" "$dir" --apply "${workers[@]}"
+grep -q '^registry_repair_parent_pane: written file differs from the plan at remote_registry.jsonl:8; restore from the backup$' "$err" ||
+  fail "verify: $(<"$err")"
+cp "$fixture/remote.before" "$remote"; chmod 600 "$remote"
+echo "reread after write: corrupted write named and exit 7 1/1"
+
 # Apply: backup of both files first, then only the five latest rows change.
-expect 0 run_repair --apply "${workers[@]}"
+expect 0 bash -c 'umask 022; exec "$@"' _ python3 -IB "$repair" "$dir" --apply "${workers[@]}"
 grep -q '^applied planned=5/5 current=0 refused=0$' "$out"
 backup="$(sed -n 's/^backup=//p' "$out")"
 [[ "$backup" == "$HOME/sanada_backup_persistent/formation_parent_pane_repair_"* ]]
@@ -251,13 +273,17 @@ cmp "$backup/remote_registry.jsonl" "$fixture/remote.before"
 cmp <(head -3 "$remote") <(head -3 "$fixture/remote.before")
 python3 -I - "$fixture/remote.before" "$remote" "$lead" <<'EOF'
 import json, sys
-before = [json.loads(l) for l in open(sys.argv[1])][3:]
-after = [json.loads(l) for l in open(sys.argv[2])][3:]
-assert len(before) == len(after) == 5
+raw = [open(p, "rb").read().splitlines(keepends=True) for p in sys.argv[1:3]]
+assert len(raw[0]) == len(raw[1]) == 8 and not raw[1][-1].endswith(b"\n")
+for b, a in zip(*raw):
+    assert b[len(b.rstrip(b"\r\n")):] == a[len(a.rstrip(b"\r\n")):], "terminator changed"
+before, after = ([json.loads(l) for l in r][3:] for r in raw)
 for old, new in zip(before, after):
     assert new == dict(old, parent_pane=sys.argv[3]) and old["parent_pane"] != sys.argv[3], old["id"]
 EOF
-echo "apply: backup 2/2, local unchanged 1/1, history lines unchanged 3/3, rows changed only in parent_pane 5/5"
+[[ "$(mode "$remote")" == 0o600 ]] || fail "mode $(mode "$remote")"
+echo "apply: backup 2/2, local unchanged 1/1, history lines unchanged 3/3, rows changed only in parent_pane 5/5," \
+  "terminators kept 8/8 (no trailing LF), mode 0600 under umask 022 1/1"
 
 # After: a report is still delivered; backfill now binds all five; then it is signaled.
 expect 4 report orch-a 'after repair' fixed-message-02

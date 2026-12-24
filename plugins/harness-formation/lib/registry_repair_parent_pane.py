@@ -4,6 +4,8 @@ A lead handed over by reusing its id on a new pane leaves remote rows that
 still name the old pane, and registry-backfill refuses them (pane-mismatch).
 Rewrite parent_pane of exactly the named rows, in place, and nothing else.
 Run from a checkout: python3 -IB lib/registry_repair_parent_pane.py DIR [--apply] ID...
+The parent is checked live, then written after a final recheck; a parent that exits in
+between is not caught (registry.lock cannot hold a pane). Run it from the parent's own pane.
 """
 import argparse
 from contextlib import ExitStack
@@ -74,7 +76,9 @@ def plan(data, names, extra, directory):
         updated = dict(row, parent_pane=pane)
         require({k for k in row.keys() | updated.keys() if row.get(k) != updated.get(k)} == {"parent_pane"},
                 "only parent_pane may change")
-        lines[latest[name]] = encoded(updated)
+        old = lines[latest[name]]
+        # Keep the line's own terminator, including none on a last line.
+        lines[latest[name]] = encoded(updated)[:-1] + old[len(old.rstrip(b"\r\n")):]
         changed += 1
         report.append(f"plan id={name} parent={row['parent_id']} pane={previous}->{pane}")
     counts = f"planned={changed}/{len(names)} current={len(names) - changed - len(refused)} refused={len(refused)}"
@@ -97,7 +101,16 @@ def apply(paths, before, first, names, extra, directory):
         changed = sorted({line.split()[1] for line in set(first[1]) ^ set(second[1])})
         raise Refused(f"verdict changed before commit for {' '.join(changed) or 'the plan'}: nothing written")
     replace(paths[1], first[0][1])
-    require(read(paths[1]) == first[0][1], "registry verification failed", 7)
+    verify(paths, [before[0], first[0][1]])
+
+
+def verify(paths, expected):
+    """Reread both files; name every line that is not what the plan wrote."""
+    bad = []
+    for path, data in zip(paths, expected):
+        got, want = read(path).splitlines(keepends=True), data.splitlines(keepends=True)
+        bad += [f"{path.name}:{i + 1}" for i in range(max(len(got), len(want))) if got[i:i + 1] != want[i:i + 1]]
+    require(not bad, f"written file differs from the plan at {' '.join(bad)}; restore from the backup", 7)
 
 
 def main(directory, args):
