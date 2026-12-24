@@ -682,6 +682,39 @@ class MeasureHookCostTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             mhc.main([*argv[:-2], "--max-load", "-1"])
 
+    def test_synthetic_mailbox_gives_each_trial_a_private_formation_home(self) -> None:
+        path = self.tmp / "log.jsonl"
+        mhc.synthetic_mailbox(path, 2800)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([r["seq"] for r in rows], list(range(1, 2801)))
+        self.assertTrue(1_300_000 < path.stat().st_size < 1_700_000)  # the live log: ~2,800 rows, 1.5 MB
+        self.assertEqual(sum(r.get("kind") == "done" for r in rows), 466)
+        self.assertEqual([r["to"] for r in rows[-3:]], ["peer-b", mhc.MAILBOX_SELF, mhc.MAILBOX_SELF])
+        # each trial HOME holds its own copy and the repo's CLI; the environment pins the CLI to it
+        probe = self.settings("mb", {"Stop": [hook(
+            'test "$FORMATION_HOME" = "$HOME/.formation" && test "$FORMATION_TEST_FIXTURE" = 1 && '
+            'test "$FORMATION_SELF" = measure-self && test "$(wc -l < "$FORMATION_HOME/mailbox/log.jsonl")" -eq 50 && '
+            f'test "$(readlink "$(command -v formation)")" = "{ROOT}/plugins/harness-formation/bin/formation"')]})
+        result = self.run_script("--a", f"{ROOT}={probe}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "50")
+        self.assertEqual(result["loo"]["Stop"]["invalid"], 0)
+        self.assertEqual(result["mailbox"]["rows"], 50)
+        self.assertIn("mailbox=synthetic rows=50", self.stdout)
+        # without the option the scratch HOME holds no formation and no Formation home
+        bare = self.settings("nb", {"Stop": [hook(
+            'test -e "$HOME/.local/bin/formation" && exit 9; test -e "$HOME/.formation" && exit 9; '
+            'test -z "$FORMATION_HOME$FORMATION_TEST_FIXTURE$FORMATION_SELF" || exit 9')]})
+        self.run_script("--a", f"{ROOT}={bare}", "--pairs", "1", "--warmup", "0", "--steps", "Stop")
+
+    def test_a_hook_that_leaves_background_work_is_named(self) -> None:
+        # the background child stays in the hook's process group past the hook's answer
+        path = self.settings("bg", {"Stop": [hook("sleep 2 </dev/null >/dev/null 2>&1 & exit 0"), hook(": quick")]})
+        result = self.run_script("--a", f"{ROOT}={path}", "--loo", "--aa", "2", "--pairs", "1", "--warmup", "0",
+                                 "--loo-extend", "0", "--steps", "Stop", code=4)
+        left = {h["hook"]: h["left_group"] for h in result["loo"]["Stop"]["hooks"]}
+        self.assertEqual(left, {"Stop:sleep": 4, "Stop::": 0})
+        self.assertIn("left a running group in 4", self.stdout)
+
     def test_bad_wiring_exits_2(self) -> None:
         done = subprocess.run([sys.executable, str(SCRIPT), "--a", str(self.tmp)],
                               capture_output=True, text=True)

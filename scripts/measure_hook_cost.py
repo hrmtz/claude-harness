@@ -652,7 +652,32 @@ def scratch_home(root: Path, repo: Path, transcript: Path | None) -> Path:
         shutil.copyfile(transcript, home / "transcript.jsonl")
     else:
         (home / "transcript.jsonl").touch()
+    if MAILBOX[0]:  # a private Formation home: the repo's CLI and a synthetic mailbox
+        (home / ".formation/mailbox").mkdir(parents=True)
+        shutil.copyfile(MAILBOX[0], home / ".formation/mailbox/log.jsonl")
+        (home / ".local/bin/formation").symlink_to(repo / "plugins/harness-formation/bin/formation")
     return home
+
+
+MAILBOX: list = [None]  # template of the synthetic mailbox log, when --mailbox-rows is given
+MAILBOX_SELF = "measure-self"
+
+
+def synthetic_mailbox(path: Path, rows: int, unread: int = 2) -> None:
+    """Write `rows` made-up Formation mailbox rows in the live shape (about 84%
+    plain reports, 16% DONE rows with a row_id; about 545 bytes a row). The
+    last `unread` rows go to MAILBOX_SELF, so `formation inbox --count` finds
+    unread mail and the advisor takes its full path."""
+    peers = [f"peer-{c}" for c in "abcdefgh"]
+    body = ("progress: step {i} done, tests green, next step queued; counts only, no paths. " * 5)[:400]
+    with path.open("w", encoding="utf-8") as out:
+        for i in range(1, rows + 1):
+            row = {"seq": i, "ts": f"2026-12-24T00:{i // 60 % 60:02d}:{i % 60:02d}Z",
+                   "from": peers[i % 8], "to": MAILBOX_SELF if i > rows - unread else peers[(i + 3) % 8],
+                   "session_id": f"{i % 40:08d}-0000-4000-8000-000000000000", "body": body.format(i=i)}
+            if i % 6 == 0:
+                row.update(kind="done", row_id=f"row-{i:06d}")
+            out.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
 def clean_path(home: Path) -> str:
@@ -735,7 +760,9 @@ def run_event(entries, event, tool, command, home, base_env, tool_use_id, trace:
         finally:
             forget(proc)
         results[index] = {"hook": hook_label(cmd), "ms": (time.perf_counter() - start) * 1000,
-                          "exit": code, "stdout_bytes": len(out)}
+                          "exit": code, "stdout_bytes": len(out),
+                          # a member left running in its group after the hook answered (background work)
+                          "left_group": group_alive(proc.pid)}
         reason = denial(code, out)
         if reason:
             results[index]["failure"] = reason
@@ -772,6 +799,10 @@ def trial(wiring: dict, tool: str, command: str, root: Path, transcript, shim: b
                     SHELL="/bin/bash", PYTHONDONTWRITEBYTECODE="1", HISTFILE="/dev/null",
                     TMUX_TMPDIR=str(home / "tmp"),  # a tmux call finds no server, never the user's
                     PATH=clean_path(home), CLAUDE_PROJECT_DIR=str(home / "work"))
+    if MAILBOX[0]:
+        # FORMATION_TEST_FIXTURE keeps the CLI on this FORMATION_HOME, never the canonical one
+        base_env.update(FORMATION_HOME=str(home / ".formation"), FORMATION_TEST_FIXTURE="1",
+                        FORMATION_SELF=MAILBOX_SELF)
     log = home / "shim.log"
     if shim:
         make_shims(home / "shims", log, base_env["PATH"])
@@ -835,6 +866,8 @@ def one_trial(spec: str, args, root: Path, shim: bool) -> dict:
     if args.pid_namespace:
         cmd = [*args.pid_namespace, sys.executable, os.path.abspath(__file__), "--inner",
                spec, "--command", args.command, "--root", str(root), "--steps", args.steps_text]
+        if MAILBOX[0]:
+            cmd += ["--mailbox-template", str(MAILBOX[0])]
         if args.trust_commands:
             cmd.append("--trust-commands")
         if args.transcript:
@@ -937,7 +970,12 @@ def loo_step(wiring: dict, step: tuple, args, root: Path) -> dict:
         pairs(wiring, rest, args.pairs, [], diffs)
         if diffs and abs(statistics.median(diffs)) <= 2 * noise and args.loo_extend > len(diffs):
             pairs(wiring, rest, args.loo_extend - len(diffs), [], diffs)
-        row = {"hook": name, "own_ms": summary["per_hook_ms"].get(name), "pairs": len(diffs)}
+        row = {"hook": name, "own_ms": summary["per_hook_ms"].get(name), "pairs": len(diffs),
+               # A/A trials where the hook printed something: proof it took its output path
+               "emitted": sum(1 for r in aa_rows if not r["failures"] for h in r["per_hook"]
+                              if f'{h["event"]}:{h["hook"]}' == name and h.get("stdout_bytes")),
+               "left_group": sum(1 for r in aa_rows if not r["failures"] for h in r["per_hook"]
+                                 if f'{h["event"]}:{h["hook"]}' == name and h.get("left_group"))}
         if diffs:
             row["diff"] = spread(diffs)
             row["within_noise"] = abs(row["diff"]["median"]) <= noise
@@ -962,6 +1000,8 @@ def report(result: dict) -> None:
           f'pid_count={"namespace" if result["pid_namespace"] else "strace in the shim trial, if installed"}')
     if "transcript" in result:
         print(f'transcript={result["transcript"]["kind"]} bytes={result["transcript"]["bytes"]}')
+    if "mailbox" in result:
+        print(f'mailbox=synthetic rows={result["mailbox"]["rows"]} bytes={result["mailbox"]["bytes"]}')
     if "load_failure" in result:
         print(f'INVALID: stopped before {result["load_failure"]}')
     if "loo" in result:
@@ -988,7 +1028,9 @@ def report(result: dict) -> None:
                 calls = shim.get("shim_by_hook", {}).get(h["hook"], {})
                 print(f'  adds {d["median"]:+7.1f} ms (IQR {d["p25"]:+.1f}..{d["p75"]:+.1f}, {h["pairs"]} pairs)'
                       f'{"  within A/A" if h["within_noise"] else ""}  own median {own["median"]:.1f} '
-                      f'p90 {own["p90"]:.1f}  shims {sum(calls.values())}  {h["hook"]}')
+                      f'p90 {own["p90"]:.1f}  shims {sum(calls.values())}  output in {h.get("emitted", 0)} A/A trials'
+                      f'  left a running group in {h.get("left_group", 0)}'
+                      f'  {h["hook"]}')
     for name in ("a", "b"):
         if name not in result:
             continue
@@ -1050,11 +1092,16 @@ def main(argv: list[str] | None = None) -> int:
                     help="--max-load: seconds to wait per step before the run fails with exit 3 (default 1800)")
     ap.add_argument("--transcript-bytes", type=positive,
                     help="generate a synthetic transcript of about this size instead of --transcript")
+    ap.add_argument("--mailbox-rows", type=positive,
+                    help="give each scratch HOME the repo's formation CLI and a synthetic mailbox of this many rows "
+                         "(run outside any tmux ancestry, or formation refuses the caller and hooks exit early)")
+    ap.add_argument("--mailbox-template", help=argparse.SUPPRESS)
     ap.add_argument("--inner", help=argparse.SUPPRESS)
     ap.add_argument("--root", help=argparse.SUPPRESS)
     ap.add_argument("--shim", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     args.steps_text, args.steps = args.steps, parse_steps(args.steps)
+    MAILBOX[0] = None  # set below for --mailbox-rows; main may run more than once in a process
     if args.max_load < 0:
         die("--max-load must be 0 (off) or positive")
     if args.transcript_bytes and args.transcript:
@@ -1063,6 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, on_signal)
     if args.inner:  # one trial inside the PID namespace; JSON to stdout
+        MAILBOX[0] = Path(args.mailbox_template) if args.mailbox_template else None
         row = trial(load_wiring(args.inner, args.trust_commands, args.steps), TOOL, args.command,
                     Path(args.root), args.transcript, args.shim, args.steps)
         print(json.dumps(row))
@@ -1090,6 +1138,10 @@ def main(argv: list[str] | None = None) -> int:
             synthetic = Path(tempfile.mkdtemp(prefix="measure_hook_transcript.")) / "transcript.jsonl"
             args.transcript = str(synthetic)  # set first: the finally below removes it
             synthetic_transcript(synthetic, args.transcript_bytes)
+        if args.mailbox_rows:
+            MAILBOX[0] = Path(tempfile.mkdtemp(prefix="measure_hook_mailbox.")) / "log.jsonl"
+            synthetic_mailbox(MAILBOX[0], args.mailbox_rows)
+            result["mailbox"] = {"rows": args.mailbox_rows, "bytes": MAILBOX[0].stat().st_size}
         result["transcript"] = (
             {"kind": "synthetic" if args.transcript_bytes else "file",
              "bytes": os.path.getsize(args.transcript)} if args.transcript else {"kind": "empty", "bytes": 0})
@@ -1136,6 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
         stop_all()  # nothing this runner started may write into root while it is removed
         if args.transcript_bytes and args.transcript:
             shutil.rmtree(Path(args.transcript).parent, ignore_errors=True)
+        if MAILBOX[0]:
+            shutil.rmtree(MAILBOX[0].parent, ignore_errors=True)
         why = remove_root(root, completed)
         if why:
             print(f"measure_hook_cost: {root} not removed: {why}; nothing was killed. "
