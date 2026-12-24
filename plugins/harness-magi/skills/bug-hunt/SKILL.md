@@ -55,8 +55,8 @@ Trigger on:
 - Non-trivial diff just landed (> 50 changed lines or > 3 files)
 - Production deploy completed → before next deploy
 - User says "bug-hunt" / "adversarial" / "find what I missed"
-- Magi pre-flight verdict was PROCEED-WITH-CAUTION → confirm assumptions
-  on the actual implementation
+- Magi pre-flight returned PROCEED with open questions → confirm them on the
+  actual implementation
 - Post-refactor verification (refactors silently change behavior in
   surprising ways)
 

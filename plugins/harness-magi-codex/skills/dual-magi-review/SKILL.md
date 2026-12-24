@@ -135,8 +135,8 @@ Arming is mandatory for this skill. On its intact path, the plugin Stop hook ref
 the next-turn continuation automatically. It ends only on an exact-revision plateau marker, fixed
 fuse exhaustion, an explicit terminal command, or two continued turns with no durable progress.
 Never replace this with a user acknowledgement prompt.
-Hook-internal parse or I/O failure is deliberately fail-open to avoid an unrecoverable Stop loop;
-the separate campaign guard remains fail-closed for provider spend.
+Hook-internal parse or I/O failure returns a visible `decision: block` and marks the campaign
+blocked when it can; the separate campaign guard bounds provider spend.
 
 ## Finding verification
 

@@ -158,10 +158,12 @@ as next-step scope; do not fix it opportunistically while the current job runs.
                After each completed phase, run:
                  python3 scripts/magi_convergence_gate.py evaluate <implementation-manifest.json>
                Follow CONTINUE. On FINAL_REVIEW_REQUIRED / next_mode=final-full, run:
-                 # Full fanout only: first synthesize every round-N persona artifact into the
-                 # schema-valid round_N_codex.json prior required by round N+1.
+                 # Full fanout only: first write the prior required by round N+1 with
+                 #   python3 scripts/magi_synthesize.py <manifest> <N> <state-dir> \
+                 #     <state-dir>/round_<N>_bug-hunt_synthesis.json --persona-set bug-hunt
+                 # Incremental: the fan-out already wrote round_N_codex.json; use that.
                  scripts/magi_xfamily.sh --reviewer claude <manifest> <next-round> \
-                   <state-dir/round_N_codex.json> <state-dir/round_N+1_xfamily>
+                   <prior.json> <state-dir/round_N+1_xfamily>
                Then evaluate again. A clean final cycle returns BLOCKED with reason
                REPORT_ONLY_READY_FOR_EXISTING_PLATEAU_GATE: this is an evaluator-terminal
                handoff to magi_plateau_gate.sh, not permission to ship and not a hard blocker.
@@ -235,8 +237,8 @@ orchestrator must not stop merely because the user is away. It must inspect the 
 and autonomously perform one material recovery action: split the slice into independently gated
 sub-slices, narrow the review contract and acceptance conditions to the failing concern, replace
 an invalid primitive, or record a limitation that removes the blocked claim from scope. Then start
-round 1 of a new, explicitly named campaign with a fresh bounded allowance. Preserve the exhausted
-campaign, findings, and linkage; changing only wording, revision hash, state directory, or reviewer
+round 1 on a separate document for the narrowed slice; the same document keeps its spent global
+allowance. Preserve the exhausted campaign, findings, and linkage; changing only wording, revision hash, state directory, or reviewer
 prompt is not a valid reset. Never reroll an unchanged claim until a model happens to say GO.
 
 The parent irreversible boundary stays blocked until every required recovered sub-slice and their
