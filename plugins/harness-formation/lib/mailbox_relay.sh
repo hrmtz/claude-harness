@@ -74,11 +74,41 @@ fi
 mailbox_bind_tmux "$row" || exit $?
 
 # A relay can outlive its server. A new process can reuse both socket and pane.
+SERVER_PID="${TMUX%,*}"
+SERVER_PID="${SERVER_PID##*,}"
+relay_server_start() {
+  if [[ "$OSTYPE" == darwin* ]]; then
+    python3 -I "$SCRIPT_DIR/darwin_process.py" start "$SERVER_PID"
+    return
+  fi
+  # Linux stat fields after the final ')' start at 3 (state). Field 22 is starttime.
+  local stat fields
+  stat="$(<"/proc/$SERVER_PID/stat")" || return 1
+  read -ra fields <<<"${stat##*) }"
+  if [[ "${fields[0]:-}" == Z ]]; then
+    echo zombie
+  else
+    echo "${fields[19]:-}"
+  fi
+}
+SERVER_START="$(relay_server_start 2>/dev/null)" || SERVER_START=""
 SERVER_CHECK_FAILURES=0
+NEXT_IDLE_CHECK=0
 relay_check_server() {
-  local server="${TMUX%,*}" pid
+  local pid started
+  NEXT_IDLE_CHECK=$((SECONDS + 3))
   if ! pid="$(formation_tmux display-message -p '#{pid}' 2>/dev/null)" ||
      [[ ! "$pid" =~ ^[1-9][0-9]*$ || "$pid" == 1 ]]; then
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      echo "$LOG_PREFIX REFUSED: tmux server exited" >&2
+      exit 8
+    fi
+    # An unreadable start time is not evidence of PID reuse.
+    if started="$(relay_server_start 2>/dev/null)" &&
+       [[ "$started" == zombie || ( -n "$SERVER_START" && -n "$started" && "$started" != "$SERVER_START" ) ]]; then
+      echo "$LOG_PREFIX REFUSED: tmux server exited or PID reused" >&2
+      exit 8
+    fi
     # Allow two transient misses, then warn once per outage while polling continues.
     SERVER_CHECK_FAILURES=$((SERVER_CHECK_FAILURES + 1))
     if [[ "$SERVER_CHECK_FAILURES" -eq 3 ]]; then
@@ -87,7 +117,7 @@ relay_check_server() {
     return 1
   fi
   SERVER_CHECK_FAILURES=0
-  if [[ "$pid" != "${server##*,}" ]]; then
+  if [[ "$pid" != "$SERVER_PID" ]]; then
     echo "$LOG_PREFIX REFUSED: tmux server changed" >&2
     exit 8
   fi
@@ -170,7 +200,11 @@ process_new_lines() {
     echo "$LOG_PREFIX sequence generation moved backwards; re-anchor seq=$LAST_SEQ -> 0"
     LAST_SEQ=0
   fi
-  if [[ "$current_seq" -le "$LAST_SEQ" ]]; then return 1; fi
+  if [[ "$current_seq" -le "$LAST_SEQ" ]]; then
+    # Detect orphaned relays even on a quiet mailbox, at the approval check cadence.
+    [[ "$SECONDS" -lt "$NEXT_IDLE_CHECK" ]] || relay_check_server
+    return 1
+  fi
   relay_check_server || return 1
   # Bound the read to this snapshot. A later append is handled by the next
   # event instead of being signaled twice.

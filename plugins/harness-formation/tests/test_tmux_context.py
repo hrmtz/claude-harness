@@ -47,6 +47,11 @@ if [[ "$*" == 'display-message -p #{pid}' && -f "$HOME/fail-pid" ]]; then
   remaining="$(<"$HOME/fail-pid")"
   if (( remaining > 0 )); then
     echo "$((remaining - 1))" >"$HOME/fail-pid"
+    case "$remaining" in
+      2) exit 0 ;;                  # Empty reply.
+      3) echo invalid; exit 0 ;;
+      4) echo "$$" ;;               # A failed client can still print a PID.
+    esac
     exit 1
   fi
   rm "$HOME/fail-pid"  # The relay retried after the last failed probe.
@@ -102,7 +107,7 @@ class ServerContext(unittest.TestCase):
         self.writes.touch()
         for sock in (self.default, self.owner):
             self.mux(sock, "-f", "/dev/null", "new-session", "-ds", "fixture", "exec cat")
-            self.addCleanup(self.mux, sock, "kill-server")
+            self.addCleanup(lambda sock=sock: sock.exists() and self.mux(sock, "kill-server"))
             self.assertEqual(self.mux(sock, "display-message", "-p", "#{socket_path}"), str(sock))
             for pane in ("%1", "%2"):
                 self.assertEqual(self.mux(sock, "new-window", "-dP", "-F", "#{pane_id}", "exec cat"), pane)
@@ -165,6 +170,29 @@ class ServerContext(unittest.TestCase):
         self.assertEqual(self.relay(replace_server=True), ("8 True", []))
         print("relay refused reused socket and matching pane lock 1/1")
 
+    def test_relay_server_loss(self):
+        self.register_relay()
+        ready = self.root / "ready"
+        public = self.root / "relay.pid"
+        env = dict(self.env, FORMATION_RELAY_CLI="codex", FORMATION_RELAY_READY_FILE=str(ready),
+                   FORMATION_RELAY_PID_FILE=str(public))
+        with subprocess.Popen([RELAY, "worker", "%1"], env=env, start_new_session=True,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as relay:
+            try:
+                wait_for(lambda: relay.poll() is not None or public.exists())
+                self.assertIsNone(relay.poll())
+                self.assertTrue(ready.exists())
+                # A quiet mailbox must not keep a detached relay alive after its server exits.
+                self.mux(self.owner, "kill-server")
+                self.addCleanup(self.owner.unlink, missing_ok=True)  # tmux can leave a stale socket.
+                self.assertEqual(relay.wait(timeout=5), 8)
+                self.assertIn(b"tmux server", relay.stderr.read())
+            finally:
+                if relay.poll() is None:
+                    relay.terminate()
+        self.assertFalse(ready.exists() or public.exists() or self.writes.stat().st_size)
+        print("idle relay exited 8 within 5s of server loss 1/1, stale markers or writes 0/1")
+
     def test_relay_pid_probe_failure(self):
         self.register_relay()
         ready = self.root / "ready"
@@ -182,7 +210,9 @@ class ServerContext(unittest.TestCase):
                 # A successful probe resets the streak. Only the third miss should warn.
                 for seq, misses, warnings in ((35, 1, 0), (36, 2, 0), (37, 3, 1), (38, 5, 2)):
                     self.writes.write_text("")
-                    fault.write_text(str(misses))
+                    pending = fault.with_suffix(".tmp")
+                    pending.write_text(str(misses))
+                    pending.replace(fault)
                     with self.mail.open("a") as stream:
                         print(json.dumps({"seq": seq, "to": "worker", "from": "fixture"}), file=stream)
                     until(lambda: "display-message" in self.writes.read_text())
