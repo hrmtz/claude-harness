@@ -401,7 +401,9 @@ def check_716_trailing_punctuation():
     """(5): a span ending in punctuation also yields its trimmed form."""
     cases = []
     value = "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3"
-    for name, end, want in (("period-terminated", ".", "done"), ("no punctuation", "", "done")):
+    for name, end, want in (("period-terminated", ".", "done"), ("ends in !", "!", "done"),
+                            ("ends in ?", "?", "done"), ("ends in :", ":", "done"),
+                            ("no punctuation", "", "done")):
         labelled = "API_" + "TOKEN=" + value + end
         rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled),
                                     echo_row("saw " + value + " here")], labelled)

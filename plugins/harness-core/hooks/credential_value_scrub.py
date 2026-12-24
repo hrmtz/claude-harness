@@ -508,7 +508,7 @@ MIN_LITERAL = len("<REDACTED>")
 MIN_DISTINCT = 3
 SECRET_MARK = "\ue000"  # private use: cannot be part of a scanned value
 OTHER_MARK = "\ue001"
-TRAILING = ".,);'\""
+TRAILING = ".,;:!?)]}'\""  # sentence punctuation a value class may admit
 
 
 MARKER = r"<REDACTED(?:_[A-Z]+)?>"  # every redaction marker the rules write
