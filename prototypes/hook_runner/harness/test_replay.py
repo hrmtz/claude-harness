@@ -8,6 +8,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1878,6 +1879,76 @@ print(" ".join(f"{k}={v}" for k, v in probes.items()))
         # It must reach every probe: an abort before print proves no deny.
         self.assertEqual(out.returncode, 0, (out.returncode, out.stderr))
         return dict(item.split("=") for item in out.stdout.split())
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
+    def test_7a_isolation_check_passes_under_bash_in_the_real_sandbox(self):
+        """The exact check at the top of in_container.sh, run by bash inside sandbox-exec."""
+        import replay_worker
+        script = (Path(__file__).with_name("in_container.sh")).read_text()
+        head = script[:script.index("\nfi\n") + 4]
+        fixed = "/usr/bin/env -u PWD -u SHLVL -u _ "
+        self.assertEqual(head.count(fixed), 1)
+        root = self.private / "root"
+        for part in ("work", "repo", "runner/harness"):
+            (root / part).mkdir(parents=True)
+        for source in Path(__file__).parent.glob("*.py"):
+            shutil.copy(source, root / "runner/harness" / source.name)
+        (self.private / "root.outside").write_text("outside\n")
+        shells = [b for b in ("/bin/bash", "/opt/homebrew/bin/bash") if os.access(b, os.X_OK)]
+        for bash in shells:
+            box = self.native_box(root)
+            box.path, box.bash = "/usr/bin:/bin", bash
+            env = box.environment()
+            # The launcher never passes what bash adds: env -u drops only bash's own three.
+            self.assertEqual(set(env), replay_worker.NATIVE_ENV)
+
+            def run(text, extra={}):
+                return subprocess.run(box.sandboxed([bash, "-c", text + "echo ok\n"]), capture_output=True,
+                                      text=True, timeout=60, cwd=root / "work", env={**env, **extra},
+                                      stdin=subprocess.DEVNULL, start_new_session=True)
+
+            out = run(head)
+            self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "ok\n", ""), bash)
+            # Red before the fix: bash's PWD, SHLVL and _ reach the check.
+            out = run(head.replace(fixed, ""))
+            self.assertEqual((out.returncode, out.stderr), (1, "isolation\n"), bash)
+            # Any other extra key still fails: the allowlist stays exact.
+            for extra in ({"EXTRA": "1"}, {"PYTHONPATH": str(root)}, {"BASH_ENV": "/dev/null"}):
+                out = run(head, extra)
+                self.assertEqual((out.returncode, out.stderr), (1, "isolation\n"), (bash, extra))
+
+    @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK) and
+                         os.access("/opt/homebrew/bin/git", os.X_OK), "Darwin with Homebrew git only")
+    def test_7a_git_search_stops_at_the_root_in_the_real_sandbox(self):
+        """capture_tests.sh's own setup, run by bash inside sandbox-exec: git must not look above the root."""
+        script = (Path(__file__).with_name("capture_tests.sh")).read_text()
+        last = "git config --global --add safe.directory '*'\n"
+        head = script[:script.index(last) + len(last)]
+        ceiling = 'export GIT_CEILING_DIRECTORIES="${r%/*}"\n'
+        self.assertEqual(head.count(ceiling), 1)
+        root = self.private / "root"
+        (root / "work").mkdir(parents=True)
+        (self.private / "root.outside").write_text("outside\n")
+        box = self.native_box(root)
+        box.path, box.bash = "/opt/homebrew/bin:/usr/bin:/bin", "/bin/bash"
+        probe = "rc=0; git rev-parse --git-dir || rc=$?; echo rc=$rc\n"
+
+        def run(text):
+            return subprocess.run(box.sandboxed(["/bin/bash", "-c", text + probe]), capture_output=True,
+                                  text=True, timeout=60, cwd=root / "work", env=box.environment(),
+                                  stdin=subprocess.DEVNULL, start_new_session=True)
+
+        out = run(head)
+        # As in a container: setup passes, and a guard's git finds no repository.
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout, "rc=128\n")
+        self.assertIn("not a git repository", out.stderr)
+        self.assertEqual((root / "work/.gitconfig").read_text().count("safe"), 1)
+        # Red without the ceiling: the search reaches the root's parent, refused by the sandbox.
+        (root / "work/.gitconfig").unlink()
+        out = run(head.replace(ceiling, ":\n"))
+        self.assertEqual(out.returncode, 128)
+        self.assertIn("error reading", out.stderr)
 
     @unittest.skipUnless(sys.platform == "darwin" and os.access("/usr/bin/sandbox-exec", os.X_OK), "Darwin only")
     def test_real_profile_denies_network_sibling_home_and_tty(self):
