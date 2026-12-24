@@ -376,6 +376,12 @@ def check_716_planted_structure():
     rows, state = deferred_cli([call("call_1"), item("exec-a"), planted, output("call_1", labelled)], labelled)
     cases = [("planted content id: state", state, "done"),
              ("planted content id: value gone", any(value in json.dumps(r) for r in rows), False)]
+    for key in ("arguments", "input", "content_items", "tools", "_meta"):
+        row = {"type": "response_item", "payload": {"type": "function_call", "call_id": "call_8",
+                                                    key: [{"id": value, "name": value, "type": value}]}}
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), row, output("call_1", labelled)], labelled)
+        cases += [(f"planted under {key}: state", state, "done"),
+                  (f"planted under {key}: value gone", any(value in json.dumps(r) for r in rows), False)]
     envelope = {"type": "response_item", "payload": {"type": "message", "id": value, "content": []}}
     rows, state = deferred_cli([call("call_1"), item("exec-a"), envelope, output("call_1", labelled)], labelled)
     cases += [("envelope id: state", state, "failed"),

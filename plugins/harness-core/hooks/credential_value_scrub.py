@@ -621,7 +621,8 @@ def structural_values(path):
     return out
 
 
-TOOL_CONTENT = {"result", "structuredContent", "structured_content", "arguments"}  # tool-provided JSON
+TOOL_CONTENT = {"result", "structuredContent", "structured_content", "arguments", "input",
+                "content_items", "tools", "_meta"}  # tool-provided JSON or definitions
 
 
 def transcript_structure(value):
