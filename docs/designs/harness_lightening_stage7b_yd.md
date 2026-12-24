@@ -179,24 +179,34 @@ setuid binary, so the test cannot pass inside the sandbox. In the native lane
 only, this one test runs outside `sandbox-exec`. Everything else stays
 sandboxed: run_diff, the ERE lines, `go test` and the other 12 guard tests.
 The test reads the pid, state and command name of every host process (no
-argv) and signals only its own children.
+argv) and signals only its own children. Its commands, `pgrep -f worker_a`
+among them, go to the guard as text: the guard classifies them (`pgrep` is
+a name in its killer table) and never runs them, so no host command line is
+read.
 
 Order inside `NativeSandbox.corpus`, with one root:
 
-1. `tree()` fills the root as before. The host prepares `work/home`,
-   `work/tmp`, `work/bin/harness-check` and `<root>/runner/bash` exactly as
-   `in_container.sh` would.
-2. Outside phase (no sandbox): the recorded bash runs `capture_tests.sh` with
+1. `tree()` fills the root as before.
+2. The host builds the private PyYAML venv below the root (next section) and
+   puts `<root>/venv/bin` first on the hook PATH. From here on both phases,
+   the outside bash included, and the userland record use that PATH: the
+   scanner test's positive control needs the guard's yaml import to work.
+3. The host prepares `work/home`, `work/tmp`, `work/bin/harness-check` and
+   `<root>/runner/bash` exactly as `in_container.sh` would.
+4. Outside phase (no sandbox): the recorded bash runs `capture_tests.sh` with
    `STAGE7_PART=outside` and the native environment, with HOME and TMPDIR
    below `work`. It runs only the outside test, baseline then shim, in its own
    copies (`work/base-outside`, `work/repo-outside`). It writes the same
-   capture dirs and the same `logs/{base,shim}/rc.tsv`. It does not wait for
-   the capture writers and does not collect.
-3. Sandboxed phase: `in_container.sh` as today. `capture_tests.sh` with
+   capture dirs and the same `logs/{base,shim}/rc.tsv`. Before it exits it
+   waits for its own detached capture writers, with the same wait loop as
+   today: `capture.py` names a call's test by reading `.current_test`, so no
+   writer may outlive this phase. A writer still running when the wait times
+   out refuses the phase. It does not copy or collect.
+5. Sandboxed phase: `in_container.sh` as today. `capture_tests.sh` with
    `STAGE7_PART=inside` runs the other 12. It still writes all 13 names to
-   `capture_tests_started.txt`, then waits for every capture writer (the
-   outside ones too), copies and collects.
-4. The gate needs the outside test by name: `summarize.py`'s existing
+   `capture_tests_started.txt`, then waits for every capture writer, copies
+   and collects.
+6. The gate needs the outside test by name: `summarize.py`'s existing
    `test-plan` check (13 started == 13 results) fails without it. The host
    also refuses unless the outside phase exits 0, both rc.tsv files have
    exactly one line for that test, and no rc.tsv line names it twice.
@@ -210,19 +220,24 @@ The guard's sops exec-env target check imports `yaml`. Neither hook-PATH
 python3 has it (formation 3.15.3, login 3.9.6), so the macOS shell guard
 denies flat sops mappings that Go allows. With no yaml, 11 cases of
 `test_credential_guard.sh` fail on the shell side (#6 1, #156 10). Go allows
-those 11 and still denies the 29 unsafe shapes. This stays in the record as
-a named difference (shell denies, Go decides). Nothing is installed on the
-live host.
+those 11 and still denies the 29 unsafe shapes. This is recorded as today's
+defect of the live macOS hosts (shell denies, Go decides). It is not a lane
+split: with the wheel below, both sides see yaml. Nothing is installed on
+the live host.
 
 For the lane, the runner builds a venv for each run below the root
 (`<root>/venv`, from the hook-PATH python3 with `--without-pip`). It
 installs one pinned wheel by extracting it into the venv's site-packages
-with `zipfile`; any absolute, `..` or link member refuses. There is no pip,
-no index and no network. It puts `<root>/venv/bin`
-first on the hook PATH for both sides, the shell guard and Go. Wheels are
-pinned by sha256 in the runner: PyYAML 6.0.5 cp315 macOS arm64 for the
-formation PATH, and 6.0.3 cp39 macOS arm64 for the login PATH (6.0.4 and
-later dropped 3.9). The wheel comes from a 0600 file given by
+with `zipfile`. Every member is checked before any is written: an absolute
+name, any `..` part, or a symlink member (zip external attributes) refuses,
+and each destination must resolve below that site-packages. There is no pip,
+no index and no network. It puts `<root>/venv/bin` first on the hook PATH
+before the outside phase, for both sides, the shell guard and Go, in both
+phases. Wheels are pinned by sha256 in the runner: PyYAML 6.0.5 cp315 macOS
+arm64 for the formation PATH, and 6.0.3 cp39 macOS arm64 for the login PATH
+(6.0.4 and later dropped 3.9). That per-PATH PyYAML version is the lane
+split to record. Container lanes skip all of this: their PATH is not
+prepended and they keep the image's python3-yaml. The wheel comes from a 0600 file given by
 `--pyyaml-wheel`; a hash or tag mismatch refuses. The userland record adds
 the venv path, the wheel name, its sha256, the installed `RECORD` sha256 and
 `yaml.__version__`, taken inside the sandbox. A record taken before the venv
