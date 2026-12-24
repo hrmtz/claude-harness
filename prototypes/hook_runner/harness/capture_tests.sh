@@ -48,7 +48,7 @@ sys.exit(1 if bad else 0)' "$f") >"$2/$t.log" 2>&1
         rc=$?
         set -e
         if [ "$rc" -ne 0 ] && { [ "$rc" -ne 1 ] || [ "$t" != test_audit0803_guard_holes.py ]; }; then
-            printf 'test failed %s rc=%s\n' "$t" "$rc" >&2
+            printf 'test failed %s rc=%s\nstage7-step capture_tests:%s\n' "$t" "$rc" "$t" >&2
             exit 1
         fi
         printf '%s\t%s\n' "$t" "$rc" >>"$2/rc.tsv"

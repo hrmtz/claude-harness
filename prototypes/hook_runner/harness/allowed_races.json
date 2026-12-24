@@ -1,0 +1,16 @@
+{
+ "capture/test_guard_scanner_failclosed.py#0059": {
+  "step_name": "symlink target scan",
+  "canonical": "timeout",
+  "timeout": [
+   2,
+   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "02988bf62b0b3ae994430ad09ec4312cae6a77839e135c87251b7e188700ce4b"
+  ],
+  "step": [
+   2,
+   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "18b24b419b4a6dc09bbb4d1969b760cb9e3a2b1ad2adf33a6dd33f82e261eb72"
+  ]
+ }
+}

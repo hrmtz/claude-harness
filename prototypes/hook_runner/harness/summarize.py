@@ -49,6 +49,27 @@ def pinform(a):
     return [a[0], sha(a[1]), sha(a[2])]
 
 
+TIMEOUT_ERR = b"bash command guard run timed out or its watchdog could not start; refusing tool execution\n"
+
+
+def race_answer(cid, old, races):
+    """#753: a listed case's old answer may be either of two refusals of the shell guard that race
+    each other: the total timeout or the named step's failure. Both match by full hash, both rc 2.
+    The canonical one (the answer the case's pin and fault twin were sealed against) replaces the
+    observed one, so every comparison and total is the same either way; which one occurred is
+    returned. An unlisted case comes back unchanged and still needs its single pin."""
+    race = races.get(cid)
+    if race is None:
+        return old, None
+    step = f"bash command guard {race['step_name']} failed; refusing tool execution\n".encode()
+    answers = {"timeout": (2, b"", TIMEOUT_ERR), "step": (2, b"", step)}
+    require(race["canonical"] in answers and all(pinform(a) == race[k] for k, a in answers.items()), "race-pin")
+    for k, a in answers.items():
+        if old == a:
+            return answers[race["canonical"]], k
+    raise Invalid("race-drift " + cid)
+
+
 def kind(k):
     return "block" if k in ("deny", "refuse") else k
 
@@ -172,6 +193,8 @@ def summarize(out, baseline):
     ere = check_ere(out, plan)
     pins = parse(read(HERE / "allowed_differences.json"))
     require(len(pins) == 335, "pin-count")
+    races = parse(read(HERE / "allowed_races.json"))
+    raced = {cid: collections.Counter(dict.fromkeys(("timeout", "step"), 0)) for cid in races}
     hits = collections.Counter(dict.fromkeys(rules, 0))
     unique = collections.defaultdict(set)
     reasons = collections.Counter()
@@ -181,7 +204,9 @@ def summarize(out, baseline):
         verify(d, standin)
         data, env = read(d / "stdin"), parse(read(d / "env"))
         cli = host(env, data, nominal)
-        old = answer(d, "old")
+        old, which = race_answer(name, answer(d, "old"), races)
+        if which:
+            raced[name][which] += 1
         if name == KILLED:
             require(old == (-9, b"", b""), "kill-not-observed")
             left = "killed"
@@ -231,6 +256,7 @@ def summarize(out, baseline):
                 if not twin and old == new:
                     require(set(old_ids) == {"value.leak" if i == "value.bodyfile" else i for i in names},
                             "attribution " + cid)
+    require(all(sum(c.values()) == 1 for c in raced.values()), "race-plan")
     require(not pins and totals["standins"] == 303 and totals["comparisons"] == 3705 and
             totals["byte_equal"] == 3370, "gate-denominator")
     require(all(len(unique[i]) >= 20 for i in rules), "rule-coverage")
@@ -238,7 +264,7 @@ def summarize(out, baseline):
     jq = subprocess.check_output(["jq", "--version"]).decode().strip()
     require(re.fullmatch(r"jq-[0-9]+(?:\.[0-9]+)+", jq), "jq-version")
     return {"baseline": evidence, "per_cli": stats, "old_per_cli": previous,
-            "rules": hits, "pins": reasons, "totals": totals, "ere_lines": ere["lines"],
+            "rules": hits, "pins": reasons, "races": raced, "totals": totals, "ere_lines": ere["lines"],
             "parsers": {"shell": jq, "ere": jq, "harness-check": "Go"},
             "plan_sha256": sha(read(out / "cases.jsonl")),
             "comparison_excluded": 0, "ere_candidates": len(plan), "ere_included": ere["with_command"],
@@ -250,4 +276,5 @@ if __name__ == "__main__":
         print(encode(summarize(OUT, parse(sys.argv[1]))).decode())
     except Invalid as exc:
         print(str(exc), file=sys.stderr)
+        print(f"stage7-step summarize:{str(exc).split(' ', 1)[0]}", file=sys.stderr)  # #753: code only, no case id
         sys.exit(1)
