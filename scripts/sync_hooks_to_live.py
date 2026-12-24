@@ -6,8 +6,8 @@ plugin (SoT) -> live ~/.claude/:
   2. syntax-gate every plugin hook (bash -n / py_compile)
   3. copy all plugin hook files and the core portable helper -> ~/.claude/hooks/
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
-     $HOME/.claude/hooks/), preserving every live entry not identical to one
-     written here (#496), live-only events (e.g. SessionEnd) and all non-hooks keys.
+     $HOME/.claude/hooks/), replacing managed registrations under any matcher,
+     removing the #648 hooks and preserving foreign entries and non-hooks keys.
 
 Idempotent. --dry-run prints the plan without writing. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
@@ -18,6 +18,8 @@ from functools import cache
 HOME = os.path.expanduser("~")
 LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
 LIVE_HOOKS = f"{HOME}/.claude/hooks"
+RETIRED_CORE_HOOKS = {"check_early_check_timer.sh", "long_task_advisor.sh", "admission_reminder.sh"}
+AGY_CHECK = 'test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && '
 
 
 def resolve_canonical_repo(invoked_repo):
@@ -191,7 +193,7 @@ def hook_argument(word, hook_names, plugins_root):
 
 
 def script_target(command, hook_names=None, plugins_root=None):
-    """Parse only [NAME=value ...] [bash|sh] script [args ...]."""
+    """Parse only [NAME=value ...] [bash|sh|python3] script [args ...]."""
     if any(mark in command for mark in ("\n", "\r", "`", "$(")):
         return None
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
@@ -207,9 +209,12 @@ def script_target(command, hook_names=None, plugins_root=None):
             if not re.match(r"[A-Za-z_][A-Za-z0-9_]*=", target):
                 break
             assignments.append(target)
-        if target in ("bash", "sh"):
+        if target in ("bash", "sh", "python3"):
+            interpreter = target
             start = lexer.instream.tell()
             target = lexer.get_token()
+            if interpreter == "python3" and not (target and "/" in target and target.endswith(".py")):
+                return None
         elif "/" not in target or os.path.basename(target) in ("bash", "sh", "timeout", "env", "command", "exec"):
             return None
         args = list(lexer)
@@ -235,7 +240,8 @@ def script_target(command, hook_names=None, plugins_root=None):
             target = os.path.join(HOME, relative)
     if args or assignments:
         if hook_names is None:
-            _, _, hook_names = plugin_wiring()
+            _, _, scripts = plugin_wiring()
+            hook_names = {os.path.basename(entry) for _, entry in scripts}
         root = plugins_root or plugin_layout()[0]
         # An assignment matters only when it hands a hook to some other program.
         words = args if managed_path(target, root) else args + assignments
@@ -247,45 +253,127 @@ def script_target(command, hook_names=None, plugins_root=None):
 def plugin_wiring():
     root, plugins = plugin_layout()
     merged = {}
-    plugin_commands = {}
-    hook_names = set()
+    commands = set()
+    scripts = {("harness-core", f"hooks/{name}") for name in RETIRED_CORE_HOOKS}
     for p in plugins:
         hj = f"{root}/{p}/hooks/hooks.json"
         if not os.path.exists(hj): continue
         for event, blocks in json.load(open(hj)).get("hooks", {}).items():
-            commands = plugin_commands.setdefault(event, {})
             for blk in blocks:
                 nb = dict(blk, hooks=[])
                 for h in blk.get("hooks", []):
-                    name = hook_name(h["command"])
-                    if name:
-                        hook_names.add(name)
+                    entry = PLUGIN_ENTRY_RE.search(h["command"])
+                    if entry:
+                        scripts.add((p, entry[0].removeprefix("${CLAUDE_PLUGIN_ROOT}/")))
                     command = expand_command(h["command"], f"{root}/{p}")
-                    commands[command] = name
+                    commands.add(command.removeprefix(AGY_CHECK))
                     nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
-    return merged, plugin_commands, hook_names
+    return merged, commands, scripts
 
 
-def build_settings():
-    merged, _, _ = plugin_wiring()
-    live = json.load(open(LIVE_SETTINGS))
-    final = dict(live.get("hooks", {}))
-    for event, blocks in merged.items():
-        # A live entry is ours only when it and its block's attributes (matcher key present
-        # or absent, as written) are identical to what this sync writes; else kept (#496).
-        # Canonical JSON, because Python equality conflates true/1 and false/0.
-        def identity(block, hook):
-            return json.dumps([{k: v for k, v in block.items() if k != "hooks"}, hook], sort_keys=True)
-        written = {identity(b, h) for b in blocks for h in b.get("hooks", [])}
+def retired_dispatchers():
+    # The exact fallback and dispatcher shipped before #648, without the optional AGY check.
+    dispatcher = '"${HOME}/.local/bin/harness-hook"'
+    for name in RETIRED_CORE_HOOKS:
+        yield (f"test -x {dispatcher} && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' "
+               f'{dispatcher} 2>/dev/null || exec bash "{LIVE_HOOKS}/{name}"; '
+               f'exec {dispatcher} harness-core hooks/{name}')
+
+
+def build_settings(live=None):
+    root, _ = plugin_layout()
+    merged, commands, scripts = plugin_wiring()
+    commands.update(retired_dispatchers())
+    # A managed directory alone does not make a personal script ours (#496).
+    bases = {os.path.realpath(root), os.path.realpath(f"{INVOKED_REPO}/plugins")}
+    paths = {f"{base}/{plugin}/{entry}" for base in bases for plugin, entry in scripts}
+    hooks_dir = os.path.realpath(LIVE_HOOKS)
+    paths.update(f"{hooks_dir}/{os.path.basename(entry)}" for _, entry in scripts if entry.startswith("hooks/"))
+    names = {os.path.basename(entry) for _, entry in scripts}
+
+    def owned(hook):
+        if not isinstance(hook, dict) or hook.get("type", "command") != "command":
+            return False
+        command = hook.get("command")
+        if not isinstance(command, str):
+            return False
+        if command.removeprefix(AGY_CHECK) in commands:
+            return True
+        direct = re.fullmatch(r'(?:exec )?("[^"]+/harness-hook"|\S+/harness-hook) (\S+) (\S+)', command)
+        if direct and (direct[2], direct[3]) in scripts:
+            return script_target(direct[1], names, root) == f"{HOME}/.local/bin/harness-hook"
+        target = script_target(command, names, root)
+        if not target or not managed_path(target, root):
+            return False
+        # Resolve directory aliases even for a retired symlink pointing elsewhere.
+        path = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
+        return path in paths or os.path.realpath(target) in paths
+
+    if live is None:
+        with open(LIVE_SETTINGS, encoding="utf-8") as source:
+            live = json.load(source)
+    final = {}
+    for event, blocks in live.get("hooks", {}).items():
         external = []
-        for block in final.get(event, []):
-            kept = [h for h in block.get("hooks", []) if identity(block, h) not in written]
-            if kept:
+        for block in blocks:
+            hooks = block.get("hooks", [])
+            kept = [h for h in hooks if not owned(h)]
+            if len(kept) == len(hooks):
+                external.append(block)
+            elif kept:
                 external.append(dict(block, hooks=kept))
-        final[event] = blocks + external
+        if external or not blocks or event in merged:
+            final[event] = merged.get(event, []) + external
+    for event, blocks in merged.items():
+        final.setdefault(event, blocks)
     new = dict(live); new["hooks"] = final
-    return new, sorted(set(live.get("hooks", {})) - set(merged))
+    return new, sorted(set(final) - set(merged))
+
+
+def block_spans(text, settings):
+    """Locate hook blocks in already validated JSON, skipping strings and nested values intact."""
+    decode = json.JSONDecoder().raw_decode
+    separators = re.compile(r"[\s,:]*")
+
+    def members(start):
+        mapping = text[start] == "{"
+        pos = start + 1
+        while True:
+            pos = separators.match(text, pos).end()
+            if text[pos] in "]}":
+                return
+            key = None
+            if mapping:
+                key, pos = decode(text, pos)
+                pos = separators.match(text, pos).end()
+            _, end = decode(text, pos)
+            yield key, (pos, end)
+            pos = end
+
+    if "hooks" in settings:
+        root = dict(members(separators.match(text).end()))
+        events = dict(members(root["hooks"][0]))
+        for event, blocks in settings["hooks"].items():
+            for block, (_, (start, end)) in zip(blocks, members(events[event][0])):
+                yield id(block), start, end
+
+
+def render_settings(source, live, new):
+    # Only untouched blocks retain object identity, even if two blocks compare equal.
+    original = {key: source[i:j] for key, i, j in block_spans(source, live)}
+    rendered = json.dumps(new, indent=2)
+    parts = []
+    last = 0
+    for key, start, end in block_spans(rendered, new):
+        if key in original:
+            parts.extend((rendered[last:start], original[key]))
+            last = end
+    parts.append(rendered[last:])
+    result = "".join(parts)
+    if json.dumps(json.loads(result), indent=2) != rendered:
+        raise ValueError("refusing to write settings after a hook block changed during formatting")
+    return result
 
 
 def main():
@@ -322,9 +410,14 @@ def main():
             shutil.copy2(f, dst)
     print(f"{'would copy' if dry else 'copied'} {len(hook_files)} hook files -> {LIVE_HOOKS}")
 
-    new, preserved = build_settings()
+    with open(LIVE_SETTINGS, encoding="utf-8", newline="") as handle:
+        source = handle.read()
+    live = json.loads(source)
+    new, preserved = build_settings(live)
     if not dry:
-        json.dump(new, open(LIVE_SETTINGS, "w"), indent=2)
+        result = render_settings(source, live, new)
+        with open(LIVE_SETTINGS, "w", encoding="utf-8", newline="") as handle:
+            handle.write(result)
     print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")
     print("done." + ("  run check_hook_wiring_drift.py to confirm." if not dry else ""))
 

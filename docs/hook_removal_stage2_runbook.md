@@ -15,8 +15,9 @@ in three steps:
 
 Merging step 1 did not change any live config:
 
-- `scripts/sync_hooks_to_live.py` never removes an entry a manifest dropped
-  ([#496](https://github.com/hrmtz/claude-harness/issues/496)).
+- `scripts/sync_hooks_to_live.py` keeps these two undeclared hooks. Its
+  [retirement list](hook_wiring_drift.md#removing-a-hook-from-the-live-settings)
+  covers the three other hooks from #648.
 - `install-kimi-hooks.sh` would remove the Kimi entry, but it also normalises
   commands and removes matching registrations outside its generated block,
   such as a hand-written entry for another clone's `branch_policy_guard.sh`.

@@ -269,8 +269,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             run("python3", sync, cwd=linked, env=env)
             first = settings.read_bytes()
             hooks = json.loads(first)["hooks"]
-            # Only an entry identical to one sync writes is sync's own; the rest stay (#496).
-            self.assertEqual(hooks["UserPromptSubmit"][-3:], [{"hooks": [stale]}, *external])
+            self.assertEqual(hooks["UserPromptSubmit"][-2:], external)
+            self.assertNotIn({"hooks": [stale]}, hooks["UserPromptSubmit"])
             self.assertIn({"matcher": "Bash", "hooks": [watcher, old_bin, prompt]}, hooks["PreToolUse"])
             self.assertNotIn(b"${CLAUDE_PLUGIN_ROOT}", first)
             self.assertIn(f"{live}/hooks/sync_fixture.sh".encode(), first)
@@ -285,7 +285,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
             self.assertIn("UNCHECKED", checked.stdout)
             self.assertIn("[UserPromptSubmit] 2", checked.stdout)
             self.assertIn("[PreToolUse] 1", checked.stdout)
-            self.assertIn("DUPLICATE", checked.stdout)
+            self.assertNotIn("DUPLICATE", checked.stdout)
+            self.assertIn("[PreToolUse] old", checked.stdout)
             self.assertNotIn("--hook", checked.stdout)
             self.assertNotIn("--format", checked.stdout)
 
@@ -329,12 +330,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 h["command"] for b in canonical["UserPromptSubmit"] for h in b["hooks"]
                 if "sync_fixture.sh" in h["command"]
             ]
-            self.assertEqual(fixture_commands, [
-                dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live)),
-                stale(linked_script)["hooks"][0]["command"],
-            ])
-            self.assertEqual(canonical["UserPromptSubmit"][-1], stale(linked_script))
-            canonical["UserPromptSubmit"].pop()
+            self.assertEqual(fixture_commands, [dispatcher.replace("${CLAUDE_PLUGIN_ROOT}", str(live))])
 
             removed = {"hooks": [{
                 "type": "command", "command": dispatcher.replace("sync_fixture.sh", "removed_hook.sh"),
@@ -366,12 +362,7 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertNotIn("ORPHAN", checked.stdout)
                     self.assertNotIn("credential_file_read_guard.sh", checked.stdout)
                     self.assertNotIn("IN SYNC", checked.stdout)
-
-            with self.subTest(path="relative"):
-                relative = {"type": "command", "command": "bash .claude/hooks/sync_fixture.sh --stale"}
-                kept = {"hooks": [relative]}
-                self.assertEqual(sync_prompts(kept),
-                                 {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [kept]})
+                    self.assertEqual(sync_prompts(*prompts), canonical)
 
             home_paths = [
                 "bash ~/.claude/hooks/sync_fixture.sh --stale",
@@ -380,9 +371,8 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                 'bash "${HOME}"/.claude/hooks/sync_fixture.sh --stale',
                 'MODE="two words" sh ${HOME}/.claude/hooks/sync_fixture.sh --stale',
             ]
-            kept = {"hooks": [{"type": "command", "command": c} for c in home_paths]}
-            self.assertEqual(sync_prompts(kept),
-                             {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [kept]})
+            self.assertEqual(sync_prompts({"hooks": [{"type": "command", "command": c} for c in home_paths]}),
+                             canonical)
 
             for command in (
                 "bash ../../.claude/hooks/sync_fixture.sh --stale",
@@ -619,10 +609,9 @@ class CrossCliCanonicalRootTest(unittest.TestCase):
                     self.assertEqual(checked.returncode, 1, checked.stdout + checked.stderr)
                     self.assertIn("UNRESOLVED (unparsed command):\n  [UserPromptSubmit] 1", checked.stdout)
 
-            # A hand-written form of a declared hook is not what sync writes, so it stays.
+            # Assignments do not change which managed script runs.
             own = entry("LIB=$HOME/.claude/hooks/lib.sh bash $HOME/.claude/hooks/sync_fixture.sh")
-            self.assertEqual(deploy({"UserPromptSubmit": [own]}),
-                             {**canonical, "UserPromptSubmit": canonical["UserPromptSubmit"] + [own]})
+            self.assertEqual(deploy({"UserPromptSubmit": [own]}), canonical)
 
     def test_non_git_installers_fail_before_live_write(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
