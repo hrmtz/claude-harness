@@ -203,7 +203,8 @@ def lower_bound(script):
         t1, walked = time.time(), host.tree_rss_libproc(me, worker.pid, started, 10 ** 9)
         case("agrees with the listing", abs(listed - walked) <= max(1024, listed // 50),
              f"(listing {listed} KiB at {t0:.3f}, libproc {walked} KiB at {t1:.3f})")
-        host.resident_kib = lambda pid: None if pid == worker.pid else real(pid)
+        # Pin the readable leaf: a real sleep's RSS (3168 KiB on CI) is already above this limit.
+        host.resident_kib = lambda pid: None if pid == worker.pid else limit - 1 if pid == leaf else real(pid)
         case("incomplete below the limit is no reading", refused(OSError, me, worker.pid, started, limit))
         host.resident_kib = lambda pid: None if pid == worker.pid else limit + 1 if pid == leaf else real(pid)
         total = host.tree_rss_libproc(me, worker.pid, started, limit)
