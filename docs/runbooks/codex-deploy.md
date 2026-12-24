@@ -7,7 +7,8 @@ thread ID and proof in that same thread.
 
 Use an operator shell outside Codex. Keep ordinary work and admission
 closed across **all** fleets from the pause through the final decision.
-Only the planned probe and gated replacements may start during recovery.
+Only Codex probes, gated replacements and Claude control sessions may
+start during recovery.
 If a parent is itself a Codex worker, arrange a surviving parent and verify
 the new routes before inventory. The deployer never types into panes,
 reaps children or approves hooks. Each parent owns those decisions.
@@ -353,7 +354,8 @@ Ask the owner to keep ordinary Codex TUIs closed from `quiet` until
 fm-orch releases the host. Until [#719](https://github.com/hrmtz/claude-harness/issues/719)
 lands, the launcher does not enforce this pause. One interactive start
 can restart the managed app-server and make `switch` return
-`HOLD inventory-gap`. Allow only the printed probes and gated replacements.
+`HOLD inventory-gap`. For Codex, allow only the printed probes and gated
+replacements.
 
 ```bash
 "${DEPLOY[@]}" quiet
@@ -422,6 +424,99 @@ exception must run the same executable bytes as the recorded native CLI.
 An unknown or different process digest holds the deployment even if the
 turn passed both controls. The owner then retires just these no-work
 probes, one `formation reap "$PROBE"` per ID. Do not restart workers yet.
+
+### Sync Claude hooks on each host
+
+`switch` updates the dispatcher checkout but leaves Claude's settings and
+fallback scripts untouched. Leave Claude workers running with work paused.
+Compare the pre-switch commit with the release on this host.
+
+```bash
+BEFORE="$(jq -er '.head' "$HOME/.local/state/harness/codex-deploy/$RUN.json")"
+git --no-replace-objects -C "$REPO" diff "${BEFORE:?}" "$RELEASE" -- 'plugins/*/hooks/hooks.json'
+printf '%s\n' "$HOME"/.claude*/
+```
+
+Resolve both paths for each Claude config directory. If one settings
+file serves two hook trees, have the owner reconcile the links first.
+Skip a linked account only if both targets have already been synced together.
+
+```bash
+CFG="$HOME/.claude"  # set this for each account
+SETTINGS="$(resolve_path "$CFG/settings.json")"
+HOOKS="$(resolve_path "$CFG/hooks")"
+printf '%s\n' "$SETTINGS" "$HOOKS"
+```
+
+Use the primary checkout at `$RELEASE`. [Sync](../../scripts/sync_hooks_to_live.py)
+targets `~/.claude` even with `CLAUDE_CONFIG_DIR` set. Its dry run prints
+totals. This helper targets the same pair for sync and the
+[wiring check](../../scripts/check_hook_wiring_drift.py) and adds a diff
+by event to the dry run.
+
+```bash
+claude_tool() {
+  python3 -IB - "$REPO/scripts" "${SETTINGS:?}" "${HOOKS:?}" "$@" <<'PY'
+import difflib, json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import sync_hooks_to_live as sync
+sync.LIVE_SETTINGS, sync.LIVE_HOOKS = sys.argv[2:4]
+sys.argv = sys.argv[4:]
+if sys.argv == ["check_hook_wiring_drift.py"]:
+    import check_hook_wiring_drift as check
+    sys.exit(check.main(["--live", sync.LIVE_SETTINGS]))
+if sys.argv[0] != "sync_hooks_to_live.py":
+    sys.exit("unknown tool")
+sync.main()
+if "--dry-run" in sys.argv:
+    old = json.loads(Path(sync.LIVE_SETTINGS).read_bytes())
+    new, _ = sync.build_settings(old)
+    def lines(doc):
+        return [json.dumps([event, block], sort_keys=True)
+                for event, blocks in sorted(doc.get("hooks", {}).items()) for block in blocks]
+    print(*difflib.unified_diff(lines(old), lines(new), n=0, lineterm=""), sep="\n")
+PY
+}
+claude_tool check_hook_wiring_drift.py
+```
+
+Require exit 0 throughout. Allow exit 1 only for reported drift in this
+first check. Exit 2 means the check failed.
+
+```bash
+BACKUP="$(mktemp -d "$HOME/sanada_backup_persistent/claude-$RUN.XXXXXXXX")" &&
+claude_tool sync_hooks_to_live.py --dry-run > "${BACKUP:?}/plan"
+```
+
+Review `$BACKUP/plan` privately. Match every changed line to the manifest
+diff, allowing for expanded paths. Check scripts and `portable.sh` for
+local edits. Stop on unexplained changes or any loss of local settings,
+matchers or hooks. Record the Sanada backup path for each pair. Sync
+also prints its own `backup ->` path on apply.
+
+```bash
+cp -p "$SETTINGS" "$BACKUP/settings.json" &&
+cp -a "$HOOKS" "$BACKUP/hooks" &&
+claude_tool sync_hooks_to_live.py &&
+claude_tool check_hook_wiring_drift.py
+```
+
+**Gate on the second wiring check.** Require exit 0, `IN SYNC` and no
+`DORMANT` entries for each pair. In a fresh Claude session for that pair,
+request both printed commands as separate Bash calls. Require the
+PreToolUse denial citing `pgrep -f` (1/1), then exit 0 with the exact
+nonce (1/1). A shell error fails the denial control.
+
+```bash
+(cd "$KIT/plugins/harness-formation/lib" &&
+  python3 -B -c 'import codex_gate, uuid; print(*codex_gate.commands(str(uuid.uuid4())), sep="\n")')
+CLAUDE_CONFIG_DIR="$CFG" claude
+```
+
+Close the control session. Hold `reopen` on any failure. To undo, move the
+changed hook tree aside and copy the saved `hooks/` and `settings.json`
+back to their resolved paths. Restore pairs in reverse order.
 
 ### Only named exceptions
 
@@ -582,9 +677,9 @@ once per retirement. Use the old thread UUID and a public reason code
 (1–48 lowercase letters, digits or hyphens, starting with a letter).
 Both ASKs bind the decision and reason to the original parent. Check
 each `retire=` entry before resolving. Leave retired workers stopped.
-Repeat the usual quiet, switch, probe, reopen and report phases. Match
-each `retired_by=` and `reason=` to the handoff. A live retired worker
-holds the host.
+Repeat quiet, switch and probe. [Sync and verify Claude hooks](#sync-claude-hooks-on-each-host)
+before reopen and report. Match each `retired_by=` and `reason=` to the
+handoff. A live retired worker holds the host.
 
 ### Recover after the move
 
