@@ -338,8 +338,24 @@ def check_716_unencodable_span():
     point("(1)", cases)
 
 
+def check_716_structural_containment():
+    """(2): a value inside (or around) a structural value is never replaced."""
+    row_type = "custom_tool_call_output"
+    cases = []
+    for name, value, want in (("inside the row type", row_type[1:17], "failed"),
+                              ("around the row type", "Zq8" + row_type + "x", "failed"),
+                              ("unrelated value", "Qw7Er9Ty" + "2Ui4Op6As8Df1Gh3", "done")):
+        labelled = "API_" + "TOKEN=" + value
+        rows, state = deferred_cli([call("call_1"), item("exec-a"), output("call_1", labelled)], labelled)
+        types = [r["payload"]["type"] for r in rows]
+        cases += [(f"{name}: row types intact", types, ["custom_tool_call", "item_completed", row_type]),
+                  (f"{name}: state", state, want)]
+    point("(2)", cases)
+
+
 def main():
-    checks_716 = [check_716_rewrite_without_span, check_716_unencodable_span]
+    checks_716 = [check_716_rewrite_without_span, check_716_unencodable_span,
+                  check_716_structural_containment]
     tests = [check_resolution, check_plain_path_unchanged, check_deferred_redaction,
              check_allowlisted_example_on_another_candidate, *checks_716]
     if sys.argv[1:] == ["--716-only"]:

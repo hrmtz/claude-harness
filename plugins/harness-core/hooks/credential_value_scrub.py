@@ -636,8 +636,10 @@ def redact_outer_rows(path, inner_id, outer, redact, row_redact, identity, own=N
     if item is not None:
         matched_values(path, [item], None, found)
     structure = structural_values(path)
-    literals = {v for v in found.values if v not in structure}
-    blocked = found.values - literals  # equal to a structural value: checked, never replaced
+    # Inside a structural value (a replacement would corrupt it) or around one: checked,
+    # never replaced (#716 (2)). An empty field contains nothing.
+    blocked = {v for v in found.values if any(v in s or s in v for s in structure if s)}
+    literals = found.values - blocked
     changed = redact(path, "wait", keep=tuple(outer))
     changed += sum(row_redact(path, call, identity) for call in outer)
     if literals:
