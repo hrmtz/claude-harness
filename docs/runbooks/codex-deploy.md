@@ -255,8 +255,13 @@ rehearsal.
    missing bundles to the destinations verified by [`check_destination()`](../../plugins/harness-core/lib/codex_cache_safe.py)
    inside the private copy. Require exit 0.
 2. In a fresh process, stage the previous release against that copy.
-   Require a hold for a version conflict or `target-not-selectable`.
-   An unrelated error fails this negative control.
+   Match the expected refusal for that release. A successful stage or
+   any unrelated error fails this negative control.
+
+   * `stage()` raises `Hold` with `version-reuse` or `target-not-selectable`.
+   * `check_destination()` prints `existing generation has different bytes`
+     or `recorded version has different bytes` to stderr and raises
+     `SystemExit(70)`.
 
 **Count approvals.** Use the candidate cache and a private copy of the
 live hook trust state. Request `hooks/list` with `cwds: [probe_cwd]`
