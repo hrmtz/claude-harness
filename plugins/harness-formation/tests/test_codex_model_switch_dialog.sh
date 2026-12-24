@@ -77,6 +77,9 @@ dialog
 [[ "$(mailbox_approval_prompt "$pane" worker-codex codex)" == class=codex-model-switch* ]]
 ordinary
 [[ -z "$(mailbox_approval_prompt "$pane" worker-codex codex)" ]]
+# The question quoted as the last visible output, with no footer: no option line, no match.
+render '• Codex asks: "Turn on logging for this chat?"' 'Turn on logging for this chat?'
+[[ -z "$(mailbox_approval_prompt "$pane" worker-codex codex)" ]]
 
 idle_prompt
 start_mailbox_relay worker-codex "$pane" fixture codex >/dev/null
