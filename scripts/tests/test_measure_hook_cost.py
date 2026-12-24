@@ -706,6 +706,25 @@ class MeasureHookCostTest(unittest.TestCase):
             'test -z "$FORMATION_HOME$FORMATION_TEST_FIXTURE$FORMATION_SELF" || exit 9')]})
         self.run_script("--a", f"{ROOT}={bare}", "--pairs", "1", "--warmup", "0", "--steps", "Stop")
 
+    def test_mailbox_cases_and_the_probe_count(self) -> None:
+        state = f'$HOME/tmp/claude-mailbox-advisor/{SID}'
+        # throttled: the advisor's state says a probe ran just now; the stand-in CLI run creates the registry
+        probe = self.settings("pc", {"Stop": [hook(
+            f'read -r a b c < "{state}" && test "$a $b" = "0 0" && test $(( $(date +%s) - c )) -lt 30 || exit 9; '
+            'mkdir -p "$FORMATION_HOME/formation" && : > "$FORMATION_HOME/formation/registry.jsonl"')]})
+        result = self.run_script("--a", f"{ROOT}={probe}", "--loo", "--aa", "2", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "throttled")
+        self.assertEqual(result["loo"]["Stop"]["formation_ran"], [4, 4])
+        self.assertEqual(result["mailbox"]["case"], "throttled")
+        self.assertIn("formation CLI ran in 4 of 4 A/A trials", self.stdout)
+        # empty: no row to this worker; unread: the last two
+        quiet = self.settings("pe", {"Stop": [hook(
+            f'grep -q \'"to":"{mhc.MAILBOX_SELF}"\' "$FORMATION_HOME/mailbox/log.jsonl" && exit 9; '
+            f'test -e "{state}" && exit 9; exit 0')]})
+        result = self.run_script("--a", f"{ROOT}={quiet}", "--loo", "--aa", "1", "--pairs", "1", "--warmup", "0",
+                                 "--steps", "Stop", "--mailbox-rows", "20", "--mailbox-case", "empty")
+        self.assertEqual(result["loo"]["Stop"]["formation_ran"], [0, 2])
+
     def test_a_hook_that_leaves_background_work_is_named(self) -> None:
         # the background child stays in the hook's process group past the hook's answer
         path = self.settings("bg", {"Stop": [hook("sleep 2 </dev/null >/dev/null 2>&1 & exit 0"), hook(": quick")]})
