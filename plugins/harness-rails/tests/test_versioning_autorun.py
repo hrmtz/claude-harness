@@ -351,5 +351,72 @@ class TestVersioningAutorun(unittest.TestCase):
                 self.assertEqual(result.stderr, "")
 
 
+
+class TestOptInSwitch(TestVersioningAutorun):
+    """#773: the hook acts only on HARNESS_VERSIONING_AUTORUN=1 or the HOME marker file."""
+
+    def run_switch(self, value: str | None, marker: str | None):
+        repo = self.make_repo("feat: add release automation")
+        home = self.tmp / "home"
+        enable = home / ".config" / "harness" / "enable"
+        enable.mkdir(parents=True)
+        path = enable / "versioning_autorun"
+        if marker == "file":
+            path.write_text("")
+        elif marker == "dir":
+            path.mkdir()
+        elif marker == "dangling":
+            path.symlink_to(enable / "missing")
+        elif marker == "unreadable":
+            path.write_text("")
+            path.chmod(0)
+        payload = {"tool_name": "Bash", "tool_input": {"command": "git push origin main"},
+                   "tool_response": {"stderr": self.push_output}, "cwd": str(repo)}
+        env = dict(os.environ, HOME=str(home), HARNESS_CHASSIS="codex", HARNESS_VERSIONING_DRYRUN="1")
+        env.pop("PLUGIN_ROOT", None)
+        env.pop("HARNESS_VERSIONING_AUTORUN", None)
+        if value is not None:
+            env["HARNESS_VERSIONING_AUTORUN"] = value
+        return subprocess.run([sys.executable, str(HOOK)], cwd=repo, input=json.dumps(payload),
+                              text=True, capture_output=True, check=True, env=env)
+
+    def assert_on(self, value, marker):
+        result = self.run_switch(value, marker)
+        self.assertIn("v1.1.0", result.stdout)
+
+    def assert_off(self, value, marker):
+        result = self.run_switch(value, marker)
+        self.assertEqual((result.stdout, result.stderr), ("", ""))
+
+    def test_off_by_default(self):
+        self.assert_off(None, None)
+
+    def test_on_by_variable(self):
+        self.assert_on("1", None)
+
+    def test_on_by_file(self):
+        self.assert_on(None, "file")
+
+    def test_zero_forces_off_over_file(self):
+        self.assert_off("0", "file")
+
+    def test_other_value_counts_as_unset(self):
+        self.assert_off("yes", None)
+        shutil.rmtree(self.tmp / "repo")
+        shutil.rmtree(self.tmp / "origin.git")
+        shutil.rmtree(self.tmp / "home")
+        self.assert_on("yes", "file")
+
+    def test_directory_marker_is_off(self):
+        self.assert_off(None, "dir")
+
+    def test_dangling_symlink_marker_is_off(self):
+        self.assert_off(None, "dangling")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads any file")
+    def test_unreadable_marker_is_off(self):
+        self.assert_off(None, "unreadable")
+
+
 if __name__ == "__main__":
     unittest.main()
