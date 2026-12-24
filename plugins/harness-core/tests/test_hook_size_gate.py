@@ -375,6 +375,32 @@ def test_fabricated_turn_registrations_keep_fail_open(env, tmp_path):
     print(f"non-refusal errors {len(commands)}/{len(commands)}")
 
 
+@pytest.mark.parametrize("guard, expected", [
+    ("fabricated_user_turn_guard.py", 0), ("bash_command_guard.sh", 127),
+])
+def test_registration_treats_unreadable_guard_as_missing(env, tmp_path, guard, expected):
+    core = tmp_path / "harness-core"
+    (core / "bin").mkdir(parents=True)
+    (core / "hooks").mkdir()
+    link = tmp_path / ".local/bin/harness-hook"
+    link.parent.mkdir(parents=True)
+    link.symlink_to(shutil.copy2(DISPATCHER, core / "bin"))
+    script = core / "hooks" / guard
+    (command,) = (cmd for event, target, cmd in gated_commands()
+                  if event == "PreToolUse" and target.endswith("/" + guard))
+
+    def run():
+        result = subprocess.run(["sh", "-c", command], input=b"{}", env=env, capture_output=True, timeout=10)
+        return result.returncode, result.stdout, result.stderr
+
+    missing = run()
+    assert missing[:2] == (expected, b"") and b"script not found" in missing[2]
+    script.touch(mode=0)
+    if os.access(script, os.R_OK):
+        pytest.skip("this user can read mode 000 files")
+    assert run() == missing
+
+
 def test_an_unreadable_input_is_an_explicit_decision(env, tmp_path):
     for host, want in FAILURE_HOSTS:
         stdin = os.open(tmp_path, os.O_RDONLY)  # reading a directory fails
