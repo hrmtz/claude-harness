@@ -5,10 +5,15 @@ Counts letters outside code (fenced blocks, inline code, URLs, paths) and blocks
 when kana/kanji make up less than THRESHOLD of them. One retry only: when the
 hook already blocked this stop (stop_hook_active), it lets the reply through.
 Run with --self-test to check the scoring.
+
+Opt-in (#768): acts only when HARNESS_JAPANESE_REPLY_GATE=1, or the variable is
+unset and ~/.config/harness/enable/japanese_reply_gate is a readable regular file.
+HARNESS_JAPANESE_REPLY_GATE=0 forces it off.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 
@@ -23,6 +28,15 @@ ASCII_RUN = re.compile(r"[!-~]+")
 CODE_CHARS = set("/\\_:#=<>(){}[]@$%&*+|~^`'\"")
 JA = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uff66-\uff9f]")
 LATIN = re.compile(r"[A-Za-z]")
+
+
+def enabled() -> bool:
+    """Opt-in (#768/#773): VAR=1 on, VAR=0 off; otherwise on only if the marker file exists."""
+    flag = os.environ.get("HARNESS_JAPANESE_REPLY_GATE")
+    if flag in ("0", "1"):
+        return flag == "1"
+    marker = os.path.join(os.path.expanduser("~"), ".config", "harness", "enable", "japanese_reply_gate")
+    return os.path.isfile(marker) and os.access(marker, os.R_OK)
 
 
 def strip_code(text: str) -> str:
@@ -88,6 +102,8 @@ def last_assistant_text(path: str) -> str | None:
 
 
 def main() -> int:
+    if not enabled():
+        return 0
     try:
         payload = normalize(json.load(sys.stdin))
     except ValueError:

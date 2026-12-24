@@ -243,6 +243,27 @@ Stage 2 removed `admission_reminder.sh`, `long_task_advisor.sh` and
 for older configurations and direct tests. `negative_claim_advisor.sh` and
 the harness-rails `self_check_reminder.sh` remain registered.
 
+### Opt-in: Japanese reply gate
+
+`japanese_reply_gate.py` is registered as a Stop hook but is off by default
+([#768](https://github.com/hrmtz/claude-harness/issues/768)). When on, it sends
+back a final reply whose prose is less than 30% Japanese, once per stop. It acts
+only when one of these holds:
+
+- `HARNESS_JAPANESE_REPLY_GATE=1`;
+- or the variable is unset and `~/.config/harness/enable/japanese_reply_gate`
+  is a readable regular file (its content is ignored).
+
+`HARNESS_JAPANESE_REPLY_GATE=0` forces it off even when the file exists. Any
+other value counts as unset. A directory, a dangling symlink or an unreadable
+file counts as no file. The file reaches every launcher (Claude, Codex,
+Formation panes, remote spawn, cron), which a shell-rc variable does not. To
+turn it on for a host:
+
+```sh
+mkdir -p ~/.config/harness/enable && touch ~/.config/harness/enable/japanese_reply_gate
+```
+
 ## Manual config (without plugin install)
 
 If you don't want to use the plugin marketplace, add to `~/.claude/settings.json`:
