@@ -28,20 +28,23 @@ check() { [ "$2" = "$3" ] && ok "$1" || bad "$1" "expected '$2', got '$3'"; }
 # A suite that skips is indistinguishable from a suite that passes, and this one
 # exists precisely because a gate that never runs looks green. CI sets
 # HARNESS_TEST_REQUIRE_TMUX=1 so an environment without tmux is a failure there,
-# while a developer without a server still gets a skip rather than a wall.
-if ! command -v tmux >/dev/null 2>&1 || ! tmux display-message -p '#{pid}' >/dev/null 2>&1; then
+# while a developer without tmux installed still gets a skip.
+if ! command -v tmux >/dev/null 2>&1; then
     if [ "${HARNESS_TEST_REQUIRE_TMUX:-0}" = "1" ]; then
         echo "test_hook_dispatch_chassis: tmux is required here and is unavailable." >&2
         echo "  This suite drives real panes; skipping it would hide the very class of" >&2
-        echo "  defect it was written for (#177). Install tmux and start a server." >&2
+        echo "  defect it was written for (#177). Install tmux." >&2
         exit 1
     fi
-    echo "test_hook_dispatch_chassis: no tmux server; skipping (this suite is about real panes)"
+    echo "test_hook_dispatch_chassis: tmux unavailable; skipping (this suite is about real panes)"
     echo "  set HARNESS_TEST_REQUIRE_TMUX=1 to make that a failure instead"
     exit 0
 fi
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d)" || exit 1
+source "$ROOT/plugins/harness-formation/tests/shell_fixture.sh" "$WORK" || exit 1
+unset FORMATION_SELF HARNESS_CHASSIS PLUGIN_ROOT GROK_HOOK_EVENT GROK_SESSION_ID
+tmux() { command tmux -S "$WORK/socket" "$@"; }
 SESSION="hookchassis-$$"
 cleanup() { tmux kill-session -t "$SESSION" 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT
@@ -54,9 +57,9 @@ mkdir -p "$HARNESS_IDENTITY_SENTINEL_DIR"
 new_pane() {
     local name="$1"
     if tmux has-session -t "$SESSION" 2>/dev/null; then
-        tmux new-window -d -t "$SESSION" -n "$name" >/dev/null
+        tmux new-window -d -t "$SESSION" -n "$name" bash --noprofile --norc >/dev/null
     else
-        tmux new-session -d -s "$SESSION" -n "$name" -x 120 -y 30 >/dev/null
+        tmux -f /dev/null new-session -d -s "$SESSION" -n "$name" -x 120 -y 30 bash --noprofile --norc >/dev/null
     fi
     tmux list-panes -t "$SESSION:$name" -F '#{pane_id}' | head -1
 }

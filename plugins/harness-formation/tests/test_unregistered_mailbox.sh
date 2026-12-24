@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # A worker pane exports its own identity and routing; none of it may reach this test (#395).
-unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
+unset "${!FORMATION_@}" "${!MAILBOX_@}"
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # An ordinary named CLI pane can receive mail without a Formation registry row.
 set -euo pipefail
 trap 'echo "FAIL: test_unregistered_mailbox line $LINENO" >&2' ERR
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FIXTURE="$(mktemp -d)"
+source "$HERE/shell_fixture.sh" "$FIXTURE"
 SOCKET="formation-unregistered-$$"
 cleanup() {
   tmux -L "$SOCKET" kill-server >/dev/null 2>&1 || true

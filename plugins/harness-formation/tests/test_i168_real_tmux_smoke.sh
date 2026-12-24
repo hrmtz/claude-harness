@@ -10,6 +10,7 @@ command -v tmux >/dev/null 2>&1 || {
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FIXTURE="$(mktemp -d)"
+source "$HERE/shell_fixture.sh" "$FIXTURE"
 SOCKET="formation-i168-smoke-$$"
 cleanup() {
   tmux -L "$SOCKET" kill-server >/dev/null 2>&1 || true
@@ -17,7 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tmux -L "$SOCKET" new-session -d -s i168 -n parent \
+tmux -L "$SOCKET" -f /dev/null new-session -d -s i168 -n parent \
   "bash -c 'stty -echo; sleep 120'"
 tmux -L "$SOCKET" new-window -d -t i168 -n child \
   "bash -c 'stty -echo; sleep 120'"
