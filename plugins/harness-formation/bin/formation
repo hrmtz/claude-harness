@@ -742,6 +742,14 @@ Parent (lead) commands:
                                           closed child pane or remote heartbeat alert.
                                           Arm a Claude Monitor UNFILTERED. No bodies
                                           or changes to the cursor or badge.
+  formation wait [--silent-after 60m]     Block, then print one line and exit when unread
+                                          mail arrives (a body that starts with
+                                          "[REVIEW-COPY " or "[REVIEW-COPY]", or the
+                                          same for VERDICT-COPY, does not count; a
+                                          marker later in the body still does) or an
+                                          active direct child has sent nothing
+                                          for that long (counted from the wait's start if its
+                                          last row is older). Run it as a background task.
   formation ack <request_id> [summary]     Acknowledge an ASK; worker resumes RUNNING
   formation resolve <request_id> <summary>
                                           Resolve an ASK into its declared next state
@@ -3592,6 +3600,104 @@ cmd_inbox() {
   fi
 }
 
+# Block until there is something for an idle lead to do, then print one line
+# and exit, so a background task notification restarts the lead (#833). It
+# reads stored state on every poll (the read cursor, the registries and the
+# log), so mail that landed between two waits still ends the next one. It never
+# moves the cursor, clears a badge or types into a pane (#282).
+cmd_wait() {
+  mailbox_require_identity || return $?
+  local limit=3600 unit
+  case "$#:${1:-}" in
+    0:) ;;
+    2:--silent-after)
+      [[ "$2" =~ ^([1-9][0-9]{0,6})([smh]?)$ ]] || {
+        echo "formation wait: --silent-after takes a duration such as 90s, 60m or 2h" >&2; return 2; }
+      case "${BASH_REMATCH[2]}" in s) unit=1 ;; h) unit=3600 ;; *) unit=60 ;; esac
+      limit=$((BASH_REMATCH[1] * unit)) ;;
+    *) echo "usage: formation wait [--silent-after <duration>]" >&2; return 2 ;;
+  esac
+  local self pane_id pane_alias="" interval start now kids line probe="" probe_pid=""
+  self="$(self_id)" || return 1
+  pane_id="$(mailbox_resolve_caller_pane || true)"
+  [[ -n "$pane_id" ]] && pane_alias="pane-${pane_id#%}"
+  interval="${FORMATION_WAIT_INTERVAL:-30}"
+  [[ "$interval" =~ ^[1-9][0-9]*$ ]] || interval=30
+  start="$(date +%s)"
+
+  # A worker whose parent is on another host reads that parent's mail through
+  # the remote client. Its follow mode starts at the stored cursor and never
+  # moves it, so it also reports mail that is already waiting.
+  if [[ -n "${FORMATION_REMOTE_DIR:-}" ]]; then
+    probe="$(mktemp "${TMPDIR:-/tmp}/formation-wait.XXXXXXXX")" || return 1
+    "$SCRIPT_DIR/formation-remote.sh" inbox --follow >"$probe" 2>/dev/null &
+    probe_pid=$!
+    # shellcheck disable=SC2064 # Bind this probe now.
+    trap "kill $probe_pid 2>/dev/null; rm -f '$probe'" EXIT
+  fi
+
+  # Copies of reviews between two other workers are for the record only.
+  # Match the marker at byte 0 of the body. jq 1.7 `test("^...")` is
+  # start-of-string, but `test("(?m)^...")` matches every line, so a quoted
+  # marker could hide real mail. startswith does not. A forged marker at
+  # byte 0 is still dropped, the same limit as the doorbell kind hint (#390).
+  while true; do
+    line="$(mailbox_read "$self" "$pane_alias" | jq -rs '
+      def ch: tostring | gsub("[^A-Za-z0-9._:-]"; "?") | .[0:64];
+      def copy_row:
+        (.body // "" | tostring
+         | startswith("[REVIEW-COPY ") or startswith("[REVIEW-COPY]")
+           or startswith("[VERDICT-COPY ") or startswith("[VERDICT-COPY]"));
+      map(select(copy_row | not))
+      | select(length > 0)
+      | "wait: mail unread=\(length) through_seq=\(map(.seq) | max) from=\(map(.from | ch) | unique | .[0:8] | join(","))"
+    ')" || line=""
+    if [[ -z "$line" && -n "$probe" ]]; then
+      line="$(grep -Ev 'kind=(REVIEW|VERDICT)-COPY ' "$probe" | head -n 1 || true)"
+      [[ -z "$line" ]] || line="wait: remote mail ${line%% bytes=*}"
+      if [[ -z "$line" ]] && ! kill -0 "$probe_pid" 2>/dev/null; then
+        echo "wait: remote inbox probe stopped; run the remote client inbox to see why"
+        return 1
+      fi
+    fi
+    if [[ -z "$line" ]]; then
+      # Direct children: the latest local row (reap deletes it) and the latest
+      # remote row while it is still active.
+      kids="$(
+        { jq -sc --arg self "$self" 'group_by(.id)[] | last | select(.parent_id == $self) | .id' "$REGISTRY"
+          [[ ! -s "$REMOTE_REGISTRY" ]] ||
+            jq -Rnc --arg self "$self" "$FORMATION_REMOTE_ROWS_JQ"'
+              | group_by(.id)[] | last
+              | select(.parent_id == $self and .state == "active") | .id' "$REMOTE_REGISTRY"
+        } | jq -sc 'unique'
+      )" || kids='[]'
+      now="$(date +%s)"
+      # A child whose last row is its DONE has finished, not gone quiet.
+      line="$(jq -nr --rawfile log "$MAILBOX_LOG" --argjson kids "$kids" \
+          --argjson start "$start" --argjson now "$now" --argjson limit "$limit" \
+          "$MAILBOX_ROWS_JQ"'
+        def ch: tostring | gsub("[^A-Za-z0-9._-]"; "?") | .[0:64];
+        def epoch: try (.ts | fromdateiso8601) catch 0;
+        [mailbox_rows | select(.from as $f | $kids | index($f))] | group_by(.from)
+        | map({key: .[0].from, value: (max_by(.seq))}) | from_entries as $last
+        | [$kids[] | . as $id | $last[$id] as $row
+           | select($row == null or (($row.kind? == "done" or ($row.body // "" | tostring | startswith("[DONE]"))) | not))
+           | ([($row | if . == null then 0 else epoch end), $start] | max) as $since
+           | select($now - $since >= $limit)
+           | {id: ($id | ch), silent: ($now - $since),
+              ts: ($row.ts // "none" | tostring | gsub("[^A-Za-z0-9:.-]"; "?") | .[0:32])}]
+        | select(length > 0) | max_by(.silent)
+        | "wait: silent child=\(.id) for=\(.silent / 60 | floor)m last_mail=\(.ts)"
+      ')" || line=""
+    fi
+    if [[ -n "$line" ]]; then
+      printf '%s\n' "$line"
+      return 0
+    fi
+    sleep "$interval"
+  done
+}
+
 cmd_reap() {
   mailbox_require_identity || return $?
   local force=0
@@ -3922,6 +4028,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     rebind-remote) cmd_rebind_remote "$@" ;;
     reparent) cmd_reparent "$@" ;;
     inbox)  cmd_inbox  "$@" ;;
+    wait)   cmd_wait   "$@" ;;
     remote-check) cmd_remote_check "$@" ;;
     reap)   cmd_reap   "$@" ;;
     whoami) cmd_whoami "$@" ;;
