@@ -181,14 +181,21 @@ formation reviews --stale-minutes <N>
 formation reap <id>       # stop relay daemon, close pane, drop registry row
 ```
 
-`formation wake <id>` is parent-only, for a local child or an active child
-started with `formation spawn --host`. It types the fixed text
+`formation wake <id>` is parent-only, for a local child, an active child
+started with `formation spawn --host`, or a manual `remote-register` row
+whose live pane still matches that row. It types the fixed text
 `read formation inbox` and never a message body. It waits out a running turn,
 types nothing into a dialog, and reports whether the nudge landed. A stale
 tmux server is refused. `formation peek <id> [lines]` is a read-only capture
 of that child's pane, framed as untrusted data. `lines` is 1–200; the default
 is the visible screen. Both check the pane, the tmux server and the session
-id on the child's host. Another parent's child is refused.
+id on the child's host. A manual row uses the same proof as
+`remote-close --kill`: the pane id, `remote_server_pid` and
+`remote_session_id` must match the live pane. A mismatch is refused and
+nothing is typed. A legacy manual row that never recorded those two fields
+cannot be woken. Peek of that row is allowed only when the remote tmux
+server was already running at `registered`, the same clock rule as `--kill`.
+Another parent's child is refused.
 
 For `report`, `done`, `ask`, `msg`, `ack`, `resolve`, `review-request` and
 `verdict`, use `-h` or `--help` to print usage without sending (exit 0).

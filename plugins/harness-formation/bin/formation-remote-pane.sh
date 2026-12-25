@@ -155,15 +155,70 @@ probe_manual() {
     "$pid" "${session#\$}" "$got" "$start"
 }
 
-# Kill this pane id only while the server pid and session id still match.
-# Never selects a pane or a session by name.
-kill_manual() {
+# Return 2 when tmux answers and this pane id is not alive on this server
+# with this pid and session. Return 1 when the arguments or the answer are
+# unusable. Never selects a pane or a session by name.
+manual_pane_matches() {
   local pane="$1" want_pid="$2" want_session="$3" live pid got session dead
   [[ "$pane" =~ ^%[0-9]+$ && "$want_pid" =~ ^[1-9][0-9]*$ && "$want_session" =~ ^[0-9]+$ ]] || return 1
   live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{session_id} #{pane_dead}')" || return 2
   read -r pid got session dead <<<"$live" || return 2
   [[ "$pid" == "$want_pid" && "$got" == "$pane" && "$session" == "\$$want_session" && "$dead" == 0 ]] || return 2
-  mux_call kill-pane -t "$pane" || return 2
+}
+
+# Kill this pane id only while the server pid and session id still match.
+kill_manual() {
+  manual_pane_matches "$1" "$2" "$3" || return
+  mux_call kill-pane -t "$1" || return 2
+}
+
+# No spawn claim. The same tuple as kill_manual must match before any keystroke.
+manual_wake_pane() {
+  local pane="$1" want_pid="$2" want_session="$3" from="$4" cli="$5" word rc=0
+  [[ "$from" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
+     "$cli" =~ ^(claude|codex|kimi|grok|agy|qwen)$ ]] || refuse arguments
+  manual_pane_matches "$pane" "$want_pid" "$want_session" || {
+    [[ $? == 2 ]] && refuse mismatch
+    refuse unknown
+  }
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/wake.sh
+  source "${helper%/*}/../lib/wake.sh" || refuse io
+  # shellcheck disable=SC2317,SC2329 # Called by wake.sh after this override.
+  formation_tmux() {
+    mux_in=/dev/null
+    [[ "$1" != load-buffer ]] || mux_in=/dev/stdin
+    mux_call "$@"
+  }
+  if [[ "$cli" == claude || "$cli" == codex ]]; then
+    FORMATION_NUDGE_CLI="$cli"
+  else
+    FORMATION_NUDGE_CLI=""
+  fi
+  export FORMATION_NUDGE_CLI
+  word="$(formation_wake_nudge "$pane" "$from")" || rc=$?
+  [[ "$rc" == 0 && "$word" =~ ^(landed|busy|not_landed|unconfirmed)$ ]] || refuse io
+  printf 'ok verb=manual_wake result=%s pane=%s\n' "$word" "$pane"
+}
+
+manual_peek_pane() {
+  local pane="$1" want_pid="$2" want_session="$3" lines="${4:-}"
+  if [[ -n "$lines" ]]; then
+    [[ "$lines" =~ ^[1-9][0-9]{0,2}$ && "$lines" -le 200 ]] || refuse arguments
+  fi
+  manual_pane_matches "$pane" "$want_pid" "$want_session" || {
+    [[ $? == 2 ]] && refuse mismatch
+    refuse unknown
+  }
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/wake.sh
+  source "${helper%/*}/../lib/wake.sh" || refuse io
+  if [[ -n "$lines" ]]; then
+    mux_call capture-pane -p -J -t "$pane" -S "-$lines" | formation_frame_capture || refuse io
+  else
+    mux_call capture-pane -p -J -t "$pane" | formation_frame_capture || refuse io
+  fi
+  printf 'ok verb=manual_peek\n'
 }
 
 rollback_pending() {
@@ -498,6 +553,8 @@ fi
 case "$verb" in
   probe) [[ $# == 2 ]] || refuse arguments ;;
   kill) [[ $# == 4 ]] || refuse arguments ;;
+  manual_wake) [[ $# == 6 ]] || refuse arguments ;;
+  manual_peek) [[ $# == 4 || $# == 5 ]] || refuse arguments ;;
   open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
   run|run-check|launch|seed|close|gate|deliver|wake|peek)
     case "$verb:$#" in
@@ -542,6 +599,8 @@ else
     kill)
       kill_manual "$2" "$3" "$4" || { [[ $? == 2 ]] && refuse mismatch; refuse io; }
       echo 'ok verb=kill' ;;
+    manual_wake) manual_wake_pane "$2" "$3" "$4" "$5" "$6" ;;
+    manual_peek) manual_peek_pane "$2" "$3" "$4" "${5:-}" ;;
     wake) wake_child "$4" "$5" "$6" ;;
     peek) peek_child "$4" "${5:-}" ;;
     *) refuse arguments ;;

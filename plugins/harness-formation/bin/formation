@@ -1125,8 +1125,8 @@ remote_host_call() {
   fi
   if [[ "$verb" == deliver ]]; then budget=$((budget + 110)); fi
   # Idle wait, land window and one retry, or a bounded capture.
-  if [[ "$verb" == wake ]]; then budget=$((budget + 30)); fi
-  if [[ "$verb" == peek ]]; then budget=$((budget + 10)); fi
+  if [[ "$verb" == wake || "$verb" == manual_wake ]]; then budget=$((budget + 30)); fi
+  if [[ "$verb" == peek || "$verb" == manual_peek ]]; then budget=$((budget + 10)); fi
   deadline=(timeout -k 2 "$budget")
   if [[ "$OSTYPE" == darwin* ]]; then deadline=(h_timeout "$budget"); fi
   for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
@@ -3833,12 +3833,19 @@ child_prepare() {
     echo "formation: REFUSED (exit 8): $id belongs to another parent" >&2
     return 8
   fi
-  if ! jq -e '.state == "active" and .origin == "spawn"' <<<"$remote" >/dev/null; then
-    echo "formation: REFUSED (exit 8): $id is not an active spawned child" >&2
-    return 8
+  if jq -e '.state == "active" and .origin == "spawn"' <<<"$remote" >/dev/null; then
+    CHILD_KIND=remote
+    CHILD_ROW="$remote"
+    return 0
   fi
-  CHILD_KIND=remote
-  CHILD_ROW="$remote"
+  # Hand registration stores no origin. Same active-row gate as remote-close.
+  if jq -e '.state == "active" and ((.origin // "") != "spawn")' <<<"$remote" >/dev/null; then
+    CHILD_KIND=remote_manual
+    CHILD_ROW="$remote"
+    return 0
+  fi
+  echo "formation: REFUSED (exit 8): $id is not an active spawned child" >&2
+  return 8
 }
 
 # Refuse a missing socket before tmux_server.py, which would start a server.
@@ -3992,6 +3999,108 @@ child_remote_peek() {
   return 2
 }
 
+# A manual row has no spawn claim. Reuse the remote-close --kill proof:
+# probe, then manual_identity_matches. Typing needs the recorded pid and
+# session. Peek of a legacy row may use that function's clock rule.
+child_manual_fields() {
+  child_remote_ids || return 1
+  CHILD_RPID="$(jq -r 'if .remote_server_pid == null then "" else (.remote_server_pid | tostring) end' <<<"$CHILD_ROW")" || return 2
+  CHILD_RSID="$(jq -r '.remote_session_id // ""' <<<"$CHILD_ROW")" || return 2
+  CHILD_REGISTERED="$(jq -r '.registered // ""' <<<"$CHILD_ROW")" || return 2
+  [[ -z "$CHILD_RPID" || "$CHILD_RPID" =~ ^[1-9][0-9]*$ ]] || return 2
+  [[ -z "$CHILD_RSID" || "$CHILD_RSID" =~ ^\$[0-9]+$ ]] || return 2
+}
+
+child_manual_reach() {
+  local mode="$1" id="$2" lines="${3:-}"
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply remote_output
+  local remote_server_pid='' remote_session_id='' remote_probe_pane='' remote_server_start=''
+  local pane rpid rsid registered word got session_n
+  if [[ "$mode" == peek ]]; then
+    child_peek_lines "$lines" || { echo "usage: formation peek <id> [lines]" >&2; return 2; }
+  fi
+  if ! child_manual_fields; then
+    if [[ "$mode" == peek ]]; then
+      echo "usage: formation peek <id> [lines]" >&2
+    else
+      echo "usage: formation wake <id>" >&2
+    fi
+    return 2
+  fi
+  pane="$CHILD_PANE"
+  rpid="$CHILD_RPID"
+  rsid="$CHILD_RSID"
+  registered="$CHILD_REGISTERED"
+  if [[ "$mode" == wake && ( -z "$rpid" || -z "$rsid" ) ]]; then
+    echo "formation: REFUSED (exit 8): wake needs the recorded server and session" >&2
+    return 8
+  fi
+  remote_load_host "$CHILD_HOST" || return
+  remote_output=""
+  remote_reply=""
+  if ! remote_host_pipe probe "$pane"; then
+    echo "formation: cannot tell whether the remote pane is still running" >&2
+    return 2
+  fi
+  if [[ "$remote_reply" == "refused=2 verb=probe reason=absent" ]]; then
+    echo "formation: REFUSED (exit 8): pane, server and session do not match the row" >&2
+    return 8
+  fi
+  if ! remote_take_probe || [[ "$remote_probe_pane" != "$pane" ]]; then
+    echo "formation: cannot tell whether the remote pane is still running" >&2
+    return 2
+  fi
+  if ! manual_identity_matches; then
+    echo "formation: REFUSED (exit 8): pane, server and session do not match the row" >&2
+    return 8
+  fi
+  session_n="${remote_session_id#\$}"
+  remote_output=""
+  remote_reply=""
+  if [[ "$mode" == wake ]]; then
+    remote_host_call manual_wake "$pane" "$remote_server_pid" "$session_n" "$parent_id" "$CHILD_CLI" </dev/null || true
+    if [[ "$remote_reply" =~ ^ok\ verb=manual_wake\ result=(landed|busy|not_landed|unconfirmed)\ pane=(%[0-9]+)$ ]]; then
+      word="${BASH_REMATCH[1]}"
+      got="${BASH_REMATCH[2]}"
+      [[ "$got" == "$pane" ]] || {
+        echo "formation: REFUSED (exit 8): remote pane does not match" >&2
+        return 8
+      }
+      child_wake_status "$id" "$word"
+      return
+    fi
+    if [[ "$remote_reply" == "refused=2 verb=manual_wake reason=mismatch" ]]; then
+      echo "formation: REFUSED (exit 8): pane, server and session do not match the row" >&2
+      return 8
+    fi
+    if [[ "$remote_reply" =~ ^refused=2\ verb=manual_wake\ reason=([a-z_]{1,32})$ ]]; then
+      echo "remote wake ${BASH_REMATCH[1]}" >&2
+      return 8
+    fi
+    echo "formation: remote wake failed" >&2
+    return 2
+  fi
+  if [[ -n "$lines" ]]; then
+    remote_host_call manual_peek "$pane" "$remote_server_pid" "$session_n" "$lines" </dev/null || true
+  else
+    remote_host_call manual_peek "$pane" "$remote_server_pid" "$session_n" </dev/null || true
+  fi
+  if [[ "$remote_reply" == "ok verb=manual_peek" ]]; then
+    printf '%s\n' "$remote_output" | sed '$ { /^ok verb=manual_peek$/d; }'
+    return 0
+  fi
+  if [[ "$remote_reply" == "refused=2 verb=manual_peek reason=mismatch" ]]; then
+    echo "formation: REFUSED (exit 8): pane, server and session do not match the row" >&2
+    return 8
+  fi
+  if [[ "$remote_reply" =~ ^refused=2\ verb=manual_peek\ reason=([a-z_]{1,32})$ ]]; then
+    echo "remote peek ${BASH_REMATCH[1]}" >&2
+    return 8
+  fi
+  echo "formation: remote peek failed" >&2
+  return 2
+}
+
 cmd_wake() {
   local id="${1:-}"
   if [[ "$id" == -h || "$id" == --help ]]; then
@@ -4003,6 +4112,7 @@ cmd_wake() {
   case "$CHILD_KIND" in
     local) child_local_wake "$id" ;;
     remote) child_remote_wake "$id" ;;
+    remote_manual) child_manual_reach wake "$id" ;;
     *) echo "formation: remote wake failed" >&2; return 2 ;;
   esac
 }
@@ -4018,6 +4128,7 @@ cmd_peek() {
   case "$CHILD_KIND" in
     local) child_local_peek "$lines" ;;
     remote) child_remote_peek "$id" "$lines" ;;
+    remote_manual) child_manual_reach peek "$id" "$lines" ;;
     *) echo "formation: remote peek failed" >&2; return 2 ;;
   esac
 }
