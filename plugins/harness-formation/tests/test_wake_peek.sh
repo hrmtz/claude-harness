@@ -343,10 +343,10 @@ jq -cn --arg pane "$MANUAL_PANE" --arg sid "$(uuid)" --arg parent lead \
 jq -c '.remote_session_id = "$999"' <(manual_row) \
   >>"$FORMATION_HOME/formation/remote_registry.jsonl"
 mark="$(call_lines)"
-run 8 "\"\$BIN\" wake remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
 grep -Fq 'do not match' "$FIXTURE/lead.err"
 [[ "$(calls_since "$mark")" == probe ]]
-run 8 "\"\$BIN\" peek remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
 grep -Fq 'do not match' "$FIXTURE/lead.err"
 [[ ! -s "$FIXTURE/manual.log" ]]
 echo '12 PASS reused session id: wake and peek refused, nothing typed'
@@ -358,11 +358,11 @@ jq -c --argjson pid "$SEC_PID" --arg session "$MANUAL_SESS" \
   '.remote_server_pid = $pid | .remote_session_id = $session' \
   <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
 mark="$(call_lines)"
-run 8 "\"\$BIN\" wake remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
 grep -Fq 'do not match' "$FIXTURE/lead.err"
 [[ "$(calls_since "$mark")" == probe ]]
 [[ "$("$MUX" -S "$SEC_SOCK" display-message -p -t "$SEC_PANE" '#{pane_dead}')" == 0 ]]
-run 8 "\"\$BIN\" peek remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
 grep -Fq 'do not match' "$FIXTURE/lead.err"
 [[ ! -s "$FIXTURE/manual.log" ]]
 echo '13 PASS other server pid: wake and peek refused, nothing typed'
@@ -371,7 +371,7 @@ jq -c --argjson pid "$MANUAL_PID" --arg session "$MANUAL_SESS" \
   '.remote_server_pid = $pid | .remote_session_id = $session' \
   <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
 mark="$(call_lines)"
-run 0 "\"\$BIN\" wake remote-manual"
+run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
 grep -Fq 'wake remote-manual result=landed' "$FIXTURE/lead.out"
 grep -Fq 'read formation inbox' "$FIXTURE/manual.log"
 grep -Fq 'submitted' "$FIXTURE/manual.log"
@@ -381,7 +381,7 @@ if grep -Fq 'read formation inbox' "$FIXTURE/calls"; then
   exit 1
 fi
 mark="$(call_lines)"
-run 0 "\"\$BIN\" peek remote-manual"
+run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
 grep -Fq 'UNTRUSTED PANE CAPTURE' "$FIXTURE/lead.out"
 grep -Fq '  | fake claude' "$FIXTURE/lead.out"
 [[ "$(calls_since "$mark")" == $'probe\nmanual_peek' ]]
@@ -394,12 +394,12 @@ now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 jq -c --arg now "$now" 'del(.remote_server_pid, .remote_session_id) | .registered = $now' \
   <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
 mark="$(call_lines)"
-run 8 "\"\$BIN\" wake remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
 grep -Fq 'recorded server and session' "$FIXTURE/lead.err"
 [[ -z "$(calls_since "$mark")" ]]
 [[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
 mark="$(call_lines)"
-run 0 "\"\$BIN\" peek remote-manual"
+run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
 grep -Fq 'UNTRUSTED PANE CAPTURE' "$FIXTURE/lead.out"
 [[ "$(calls_since "$mark")" == $'probe\nmanual_peek' ]]
 [[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
@@ -408,10 +408,10 @@ echo '15 PASS legacy row: wake refused, peek allowed while the server predates r
 jq -c 'del(.remote_server_pid, .remote_session_id) | .registered = "2000-01-01T00:00:00Z"' \
   <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
 mark="$(call_lines)"
-run 8 "\"\$BIN\" peek remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
 grep -Fq 'do not match' "$FIXTURE/lead.err"
 [[ "$(calls_since "$mark")" == probe ]]
-run 8 "\"\$BIN\" wake remote-manual"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
 grep -Fq 'recorded server and session' "$FIXTURE/lead.err"
 [[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
 echo '16 PASS legacy row: server that started later is refused for peek and wake'
