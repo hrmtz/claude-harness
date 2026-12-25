@@ -275,7 +275,7 @@
  "sources": {
   "bash_command_guard.sh": "b198cdc51a93aefbfeacb0af97e6151159117e05cdd0b8b60338b9c16585e405",
   "lib.sh": "bae2c397c17f7cf1a22dc47440917161bb7176884eafd5b24fec6cd915c417cc",
-  "guard_heredocs.py": "8a8e36b3a107594bde449deb18d28469d77ddd3edc085ab286bd0e9495cc8014",
+  "guard_heredocs.py": "b0f3867af36aa3e8a3121678fbd5954f61e7162fae544c32d96e4cf4f853acfd",
   "credential_patterns.sh": "bc3757852a474ff4b76abfdc51c54d3111c74221d1168a3a0b8691b9dc119037",
   "credential_file_read_guard.sh": "534e4f95e42005f6bf5dde88ed4aa77b3806ead4448ee40bac3bef71126143c0"
  }

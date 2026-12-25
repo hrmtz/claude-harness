@@ -248,6 +248,10 @@ def program_inputs(programs):
     """A non-shell program may also pass a quoted command to a shell."""
     for program in programs:
         yield program
+        # Shell quotes in interpreter source can pair across lines and hide
+        # the code between them. Scan a copy without them too (#807).
+        if "'" in program or '"' in program:
+            yield re.sub("['\"]", "", program)
         shell, _, _ = without_heredoc_data(program)
         for word in shell_words(shell):
             if any(c.isspace() for c in word) and any(

@@ -489,6 +489,11 @@ func programInputs(programs []string, f func(string) bool) bool {
 		if f(program) {
 			return true
 		}
+		// Shell quotes in interpreter source can pair across lines and hide
+		// the code between them. Scan a copy without them too (#807).
+		if strings.ContainsAny(program, "'\"") && f(strings.NewReplacer("'", "", "\"", "").Replace(program)) {
+			return true
+		}
 		shell := withoutHeredocData(program, false).shell
 		tokens, err := shellWords(shell)
 		for _, word := range tokens {
