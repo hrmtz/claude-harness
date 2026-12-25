@@ -27,7 +27,10 @@
     "echo \"$(echo ')'; cat 'DIR/my notes.txt')\"",
     "echo \"\\`x\" \"`cat 'DIR/my notes.txt'`\"",
     "echo \"`cat \\\"DIR/my notes.txt\\\"`\"",
-    "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\""
+    "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\"",
+    "echo \"`echo \\`echo \\\\\\`cat 'DIR/my notes.txt'\\\\\\`\\``\"",
+    "echo \"$(case x in *) cat 'DIR/my notes.txt' ;; esac)\"",
+    "echo \"${ echo ${ cat 'DIR/my notes.txt'; }; }\""
   ],
   "allow": [
     "git commit -m \"fix: handle \\$x in text\"",
@@ -37,6 +40,7 @@
     "git commit -m \"docs: \\$(cat .env) is denied\"",
     "echo \"$(cat PLAIN)\"",
     "git commit -m \"fix: read ${HOME}/.env only through the loader\"",
-    "gh pr create --title t --body-file - <<'EOF'\nRun $(pwd) before the loader.\nEOF"
+    "gh pr create --title t --body-file - <<'EOF'\nRun $(pwd) before the loader.\nEOF",
+    "echo \"`echo \\`echo \\\\\\`cat 'PLAIN'\\\\\\`\\``\""
   ]
 }

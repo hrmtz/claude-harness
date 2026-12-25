@@ -36,8 +36,9 @@ class TmuxIsolation(unittest.TestCase):
             with self.subTest(agy=agy):
                 reason = self.decision(INCIDENT, agy=agy)
                 self.assertIsNotNone(reason)
-                for text in ("$TMUX", "TMUX_TMPDIR", "env -u TMUX", "tmux -S"):
+                for text in ("$TMUX", "TMUX_TMPDIR", "private-socket", "tmux -S"):
                     self.assertIn(text, reason)
+                self.assertNotIn("env -u TMUX", reason)
 
     def test_mutations_require_isolation_on_the_same_invocation(self):
         for verb in ("respawn-pane", "respawn-window", "kill-pane", "kill-window",
@@ -273,8 +274,9 @@ class TmuxIsolation(unittest.TestCase):
         ):
             with self.subTest(statement=statement):
                 reason = self.decision(f"{statement}\nTMUX_TMPDIR=/a tmux kill-pane")
-                self.assertIn("env -u TMUX", reason or "")
+                self.assertIn("private-socket", reason or "")
                 self.assertIn("tmux -S", reason)
+                self.assertNotIn("env -u TMUX", reason or "")
         for command in (
             'unset TMUX TMUX_PANE\n' + INCIDENT,
             'unset TMUX; export TMUX_TMPDIR=/a; tmux kill-pane',
@@ -299,7 +301,6 @@ class TmuxIsolation(unittest.TestCase):
             'export TMUX=; TMUX_TMPDIR=/a tmux -S "$sock" kill-pane',
             'env -i bash <<EOF\nTMUX_TMPDIR=/a tmux kill-pane\nEOF',
             r'TMUX_TMPDIR=/a tmux -S "$sock" list-panes \; kill-server',
-            'env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server',
             'TMUX_TMPDIR=/a env -u TMUX tmux kill-pane',
             'env -i HOME="$WORK/a" TMUX_TMPDIR=/a tmux kill-session',
             'TMUX= TMUX_TMPDIR=/a tmux respawn-window -k',
@@ -323,6 +324,43 @@ class TmuxIsolation(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))
+
+    def test_kill_server_needs_a_private_socket(self):
+        for command in (
+            'env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server',
+            'env -u TMUX TMUX_TMPDIR=/a tmux kill-server',
+            'TMUX_TMPDIR=/a tmux -L private kill-server',
+            'TMUX_TMPDIR=/a tmux -Lprivate kill-server',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decision(command))
+        for command in (
+            'TMUX_TMPDIR=/a tmux -S "$sock" kill-server',
+            'TMUX_TMPDIR=/a tmux -S"$sock" kill-server',
+            'env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux ls',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
+    def test_quoted_cat_and_grep_text_is_not_a_command(self):
+        for command in (
+            "cat > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+            'cat > out.md <<"E"\nTMUX_TMPDIR=/a tmux kill-server\nE',
+            "echo \"$(git grep -n TMUX_TMPDIR -- '*.sh')\"",
+            'echo "$(grep -n TMUX_TMPDIR guard.sh)"',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+        for command in (
+            "cat > out.md <<E\nTMUX_TMPDIR=/a tmux kill-server\nE",
+            "cat > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE\nbash out.md",
+            "python3 - <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+            "tee > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+            'echo "$(grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server)"',
+            'grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decision(command))
 
     def test_operator_use_without_tmpdir(self):
         for command in (

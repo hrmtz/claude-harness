@@ -162,13 +162,36 @@ SCRUBBED="$CMD"
 if command -v perl >/dev/null 2>&1; then
     SCRUBBED=$(perl -0777 -pe '
         sub runs { my ($t) = @_; $t =~ s/\\.//g; $t =~ /\$\(|`|\$\{[ \t\n|]/ }
-        s/(--?(?:m|message|b|body|title))\s+("(?:[^"\\]|\\.)*")/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
-        s/(--?(?:m|message|b|body|title))\s+('\''(?:[^'\''\\]|\\.)*'\'')/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
+        # #819: a quoted -m " is not a message flag. Scrubbing it hides the command after it.
+        # chr(39) keeps this program inside the shell single quotes.
+        sub inside_quotes {
+            my ($s, $pos) = @_;
+            my $sq = chr(39);
+            my $q = "";
+            my $i = 0;
+            while ($i < $pos) {
+                my $c = substr($s, $i, 1);
+                if ($q ne $sq && $c eq "\\") { $i += 2; next; }
+                if (($c eq $sq || $c eq "\"") && ($q eq "" || $q eq $c)) {
+                    $q = ($q eq $c) ? "" : $c;
+                }
+                $i++;
+            }
+            return $q ne "";
+        }
+        sub scrub_one {
+            my ($whole, $flag, $body, $pos) = @_;
+            return $whole if inside_quotes($_, $pos) || runs($body);
+            return "$flag _MSG_REDACTED_";
+        }
+        s/(--?(?:m|message|b|body|title))\s+("(?:[^"\\]|\\.)*")/scrub_one($&, $1, $2, $-[0])/ge;
+        s/(--?(?:m|message|b|body|title))\s+('\''(?:[^'\''\\]|\\.)*'\'')/scrub_one($&, $1, $2, $-[0])/ge;
     ' <<< "$CMD") || guard_scan_failed "message scrub"
 else
-    # sed cannot decide per body: scrub nothing when any substitution may be present
+    # sed cannot decide per body: scrub nothing when any substitution may be present.
+    # #819: a single quote can hide -m " around a later command, so do not scrub blindly then either.
     case "$CMD" in
-        *'$('*|*'`'*|*'${'*) ;;
+        *'$('*|*'`'*|*'${'*|*"'"*) ;;
         *) SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub" ;;
     esac
 fi
@@ -238,7 +261,8 @@ import sys
 
 sys.path.insert(0, sys.argv[2])
 from guard_heredocs import (MAX_DEPTH, command_substitutions, program_inputs,
-                            substitution_spans, without_heredoc_data)
+                            quoted_cat_redirect, substitution_spans,
+                            without_heredoc_data)
 
 command = sys.argv[1]
 shells = {"bash", "sh", "dash", "zsh", "ksh"}
@@ -692,6 +716,93 @@ def tmux_mutates_default(args):
                for i in range(cursor, len(args)))
 
 
+def _tmux_cluster(word):
+    # (has -S, next argv is the option value). None: not a tmux option word.
+    # -L takes a socket name. Only -S names a socket path.
+    if not word.startswith("-") or word.startswith("--") or word == "-":
+        return None
+    body = word[1:]
+    for i, ch in enumerate(body):
+        if ch in "2CDlNuvV":
+            continue
+        if ch in "cfTLS":
+            return ch == "S", i == len(body) - 1
+        return None
+    return False, False
+
+
+def tmux_kill_server_without_socket_path(args):
+    # kill-server with no global -S. A later -S is too late to select the server.
+    seen_s = False
+    cursor = 0
+    while cursor < len(args):
+        word = args[cursor]
+        if word == "--":
+            cursor += 1
+            break
+        if not word.startswith("-"):
+            break
+        parsed = _tmux_cluster(word)
+        if parsed is None:
+            cursor += 1
+            continue
+        has_s, takes_next = parsed
+        seen_s = seen_s or has_s
+        cursor += 2 if takes_next else 1
+    if seen_s:
+        return False
+    return any(args[i] == "kill-server" and (i == cursor or args[i - 1] == "\0;")
+               for i in range(cursor, len(args)))
+
+
+def tmux_text_command(words):
+    # Index of grep, including `git grep`. Words strictly after it are search
+    # text. A flag that can execute or write is not text. Option arguments are
+    # not skipped, so `git -C dir grep` is not text.
+    dangerous = ("--output", "--ext-diff", "--textconv", "--open-files-in-pager", "-O")
+    i = 0
+    while i < len(words) and assign.match(words[i]):
+        i += 1
+    if i >= len(words):
+        return None
+    if words[i] == "grep":
+        if any(word.startswith(dangerous) for word in words[i + 1:]):
+            return None
+        return i
+    if words[i] != "git":
+        return None
+    j = i + 1
+    while j < len(words) and words[j].startswith("-"):
+        j += 1
+    if j >= len(words) or words[j] != "grep":
+        return None
+    if any(word.startswith(dangerous) for word in words[i + 1:]):
+        return None
+    return j
+
+
+def tmux_grep_text_only(tokens):
+    # Every segment is grep or git-grep search text. Used only to extend the
+    # depth-0 inert allow into a command substitution. A mixed command stays armed.
+    saw = False
+    start = 0
+    while start < len(tokens):
+        end = segment_end(tokens, start)
+        words = []
+        for token in tokens[start:end]:
+            if re.fullmatch(r"\0stdin\d+\0", token):
+                return False
+            words.append(token)
+        while words and words[0] in reserved_prefixes:
+            words.pop(0)
+        if words:
+            if tmux_text_command(words) is None:
+                return False
+            saw = True
+        start = end + 1
+    return saw
+
+
 def _stdout_dup_only(words):
     # Bash removes every redirection before argv. One trailing stdout dup
     # is the only shape that cannot name a file: tokens 2, >&, 1.
@@ -871,6 +982,9 @@ def tmux_cleared(words, cleared):
 def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
     if depth > MAX_DEPTH:
         raise ValueError("shell nesting exceeds classifier depth")
+    # A quoted heredoc consumed only by `cat >file` is text, at any depth.
+    if quoted_cat_redirect(source):
+        return False
     shell, data, programs = without_heredoc_data(source, mark_programs=True)
     executable = shell.replace("\\\n", "")
     # Leave each substitution in its original shell scope and assignment.
@@ -887,9 +1001,12 @@ def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
     tokens = tokenize(token_source)
     # Only inert readers may treat stdin as data. Unbound programs expand in the sender.
     marked = executable.count("\0stdin")
-    if (not depth and not bodies and marked == len(programs)
+    # Depth 0 keeps the existing inert allow. Inside $(...) only a grep or
+    # git-grep whose syntax is already unambiguous is search text.
+    if (not bodies and marked == len(programs)
             and token_source == shell and tmux_simple_syntax.fullmatch(shell)
-            and tmux_inert(tokens, bool(data))):
+            and tmux_inert(tokens, bool(data))
+            and (not depth or tmux_grep_text_only(tokens))):
         return False
     stack = []
     stdin_env = {}
@@ -953,6 +1070,11 @@ def inspect_tmux(source, depth=0, active=False, cleared=False, eval_state=None):
                     continue
                 safe = tmux_cleared(words[:index], cleared)
                 args = words[index + 1:]
+                # kill-server reaches the live server unless -S names a socket.
+                # -L and env -u TMUX do not. Checked even when TMUX is cleared.
+                if (base in {"tmux", "$MUX", "$mux", "$TMUX_BIN"} and active
+                        and tmux_kill_server_without_socket_path(args)):
+                    return True
                 if base in shells:
                     for key in inputs:
                         stdin_env[key] = active, safe
@@ -1102,7 +1224,7 @@ if [ "$SCAN_RC" -eq 14 ]; then
     is_agy_hook && emit_deny 'The shell guards do not check manage_task input. Pass a command with -c or run a script file.'
     emit_deny 'Codex does not run PreToolUse on write_stdin. Pass a command with -c or run a script file.'
 elif [ "$SCAN_RC" -eq 13 ]; then
-    emit_deny '$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …'
+    emit_deny '$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use tmux -S <private-socket> …'
 elif [ "$SCAN_RC" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
 elif [ "$SCAN_RC" -eq 10 ]; then
@@ -1911,6 +2033,14 @@ def subst_bodies(source):
     if "`" in source:
         out += source.replace("\\`", "`").split("`")
         out += re.sub(r'\\([\\"$`])', r"\1", source).split("`")  # as inside "...": \" -> "
+        # #823: each nested backtick level adds another round of those escapes.
+        cur = source
+        for _ in range(8):
+            nxt = re.sub(r'\\([\\"$`])', r"\1", cur)
+            if nxt == cur:
+                break
+            cur = nxt
+            out += cur.split("`")
     return out
 def body_words(body):
     # the words before a lexing error, then the plain split as well

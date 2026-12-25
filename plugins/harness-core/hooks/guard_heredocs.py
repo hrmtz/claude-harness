@@ -181,6 +181,71 @@ def without_heredoc_data(source, *, mark_programs=False):
     return shell, tuple(data), tuple(programs)
 
 
+def every_heredoc_quoted(source):
+    """True when every heredoc delimiter is quoted and at least one exists."""
+    found = False
+    quote = None
+    cursor = 0
+    while cursor < len(source):
+        char = source[cursor]
+        if char == "\\" and quote != "'":
+            cursor += 2
+            continue
+        if char in {"'", '"'} and (not quote or quote == char):
+            quote = None if quote else char
+            cursor += 1
+            continue
+        if quote is None and source.startswith("<<<", cursor):
+            cursor += 3
+            continue
+        if quote is None and source.startswith("<<", cursor):
+            tabs = source.startswith("<<-", cursor)
+            word = heredoc_word.match(source, cursor + (3 if tabs else 2))
+            if not word or not word[1]:
+                return False
+            found = True
+            if word[1][0] not in "'\"\\":
+                return False
+            cursor = word.end()
+            continue
+        cursor += 1
+    return found
+
+
+# A pipeline, list, or substitution can run the file cat just wrote.
+_CAT_SPLIT = {"|", "|&", ";", "&&", "||", "&", "(", ")", "{", "}", "\n"}
+
+
+def quoted_cat_redirect(source):
+    """A quoted heredoc whose only consumer is cat with a redirect.
+
+    The body is file text. An interpreter heredoc, an unquoted delimiter,
+    or any later command stays executable and is not exempt.
+    """
+    if "<<" not in source:
+        return False
+    try:
+        shell, data, programs = without_heredoc_data(source)
+    except ValueError:
+        return False
+    if programs or not data or not every_heredoc_quoted(source):
+        return False
+    try:
+        words = list(shell_words(shell))
+    except ValueError:
+        return False
+    # The newline that introduces a heredoc body stays in the shell text.
+    while words and words[-1] == "\n":
+        words.pop()
+    saw_redirect = False
+    for word in words:
+        if word in _CAT_SPLIT:
+            return False
+        if "<" in word or ">" in word:
+            saw_redirect = True
+    return bool(words) and words[0] == "cat" and saw_redirect
+
+
 def command_substitutions(source, heredoc=False):
     for _, _, body in substitution_spans(source, heredoc):
         yield body
@@ -267,9 +332,19 @@ def program_inputs(programs):
                     yield word
                     # `args=<command>` reads as an assignment prefix in a shell (#811),
                     # and `"args":"<command>"` puts a key before the command (#816).
+                    # #828: JSON inside a quoted string keeps the quotes on that suffix.
+                    # #829: with no space, "," and "[" stay in the same shell word.
                     for i, c in enumerate(word):
                         if c in "=:":
                             yield word[i + 1:]
+                            bare = word[i + 1:].replace("'", "").replace('"', "")
+                            if bare != word[i + 1:]:
+                                yield bare
+                        elif c in ",[":
+                            yield word[i + 1:]
+                            bare = word[i + 1:].replace("'", "").replace('"', "")
+                            if bare != word[i + 1:]:
+                                yield bare
 
 
 def shell_sources(source, depth=0):

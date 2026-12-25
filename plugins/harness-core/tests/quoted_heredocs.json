@@ -17,7 +17,8 @@
     "cat > a.md <<'E'\nowner's note\nsee https://example.com/a:b c\nE",
     "python3 - <<'E'\n# owner's note\nprint(\"time: 12:00\")\nE",
     "python3 - <<'E'\n# owner's note\nd = {\"a\": \"b c\", 'x':'y z'}\nprint(d)\nE",
-    "python3 - <<'E'\n# owner's note\nprint(\"note: see the systemctl docs\")\nE"
+    "python3 - <<'E'\n# owner's note\nprint(\"note: see the systemctl docs\")\nE",
+    "python3 - <<'E'\n# owner's note\nprint(\"note, see the systemctl docs\")\nE"
   ],
   "deny": [
     "bash <<'E'\n# owner's note\nsystemctl status fixture\nE",
@@ -51,7 +52,11 @@
     "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {'cmd':'systemctl status fixture'}\nsubprocess.run(d['cmd'], shell=True)\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(**{\"args\":\"systemctl status fixture\",\"shell\":True})\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\": \"systemctl status fixture\"}\nsubprocess.run(**d, shell=True)\nE",
-    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\" : \"systemctl status fixture\", \"shell\" : True}\nsubprocess.run(**d)\nE"
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\" : \"systemctl status fixture\", \"shell\" : True}\nsubprocess.run(**d)\nE",
+    "python3 - <<'E'\n# owner's note\nimport json, os\nc = json.loads('{\"cmd\":\"systemctl status fixture\"}')\nos.system(c[\"cmd\"])\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run([\"bash\",\"-c\",\"systemctl status fixture\"])\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run([\"systemctl status fixture\"], shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(x,\"systemctl status fixture\", shell=True)\nE"
   ],
   "deny_credential": [
     "bash <<'E'\ncat ~/.aws/credentials\nE",

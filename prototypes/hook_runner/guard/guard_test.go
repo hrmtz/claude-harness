@@ -176,6 +176,18 @@ func TestQuotedHeredocs(t *testing.T) {
 	}
 }
 
+// #819: a quoted -m " is not a message flag (test_audit0803 QuoteAwareMessageScrub).
+func TestQuoteAwareMessageScrub(t *testing.T) {
+	deny := `echo '-m "'; cat .env; echo '"'`
+	if got := decideCmd(t, deny, Env{}); got.Kind != Deny {
+		t.Fatalf("%q: got %v %v, want deny", deny, got.Kind, got.IDs)
+	}
+	allow := `git commit -m "fix: the .env loader skips blank lines"`
+	if got := decideCmd(t, allow, Env{}); got.Kind != Allow {
+		t.Fatalf("%q: got %v %v, want allow", allow, got.Kind, got.IDs)
+	}
+}
+
 // #490: the shell runs $( and backticks inside -m/--body text (shared with
 // test_audit0803_guard_holes.py SubstitutionInBody).
 func TestSubstitutionInBody(t *testing.T) {
@@ -291,5 +303,43 @@ func TestScannerCrashRefuses(t *testing.T) {
 	r := decideCmd(t, "gh pr create --body-file x <<EOF\nno end", Env{})
 	if r.Kind == Allow {
 		t.Fatalf("unterminated heredoc allowed: %+v", r)
+	}
+}
+
+func TestTmuxCorners(t *testing.T) {
+	deny := []string{
+		`env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server`,
+		`env -u TMUX TMUX_TMPDIR=/a tmux kill-server`,
+		`TMUX_TMPDIR=/a tmux -L private kill-server`,
+		`TMUX_TMPDIR=/a tmux -Lprivate kill-server`,
+		"cat > out.md <<E\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		"cat > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE\nbash out.md",
+		"python3 - <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		"tee > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		`echo "$(grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server)"`,
+		`grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server`,
+	}
+	allow := []string{
+		`TMUX_TMPDIR=/a tmux -S "$sock" kill-server`,
+		`TMUX_TMPDIR=/a tmux -S"$sock" kill-server`,
+		`TMUX_TMPDIR=/a tmux -S "$sock" list-panes \; kill-server`,
+		`env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux ls`,
+		`TMUX_TMPDIR=/a tmux -L private kill-window`,
+		"cat > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		"cat > out.md <<\"E\"\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		`echo "$(git grep -n TMUX_TMPDIR -- '*.sh')"`,
+		`echo "$(grep -n TMUX_TMPDIR guard.sh)"`,
+		`tmux ls`,
+	}
+	for _, cmd := range deny {
+		got := decideCmd(t, cmd, Env{})
+		if got.Kind != Deny || !strings.Contains(got.Reason, "private-socket") || strings.Contains(got.Reason, "env -u TMUX") {
+			t.Errorf("deny %q: kind=%v reason=%q ids=%v", cmd, got.Kind, got.Reason, got.IDs)
+		}
+	}
+	for _, cmd := range allow {
+		if got := decideCmd(t, cmd, Env{}); got.Kind != Allow {
+			t.Errorf("allow %q: kind=%v ids=%v reason=%q", cmd, got.Kind, got.IDs, got.Reason)
+		}
 	}
 }
