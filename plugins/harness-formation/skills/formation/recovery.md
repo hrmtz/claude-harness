@@ -240,7 +240,9 @@ spawned workers whose latest registry row **and** live pane both carry the
 `--exclusive-input` contract. After the configured stale and snapshot-idle
 periods it calls the shared `mailbox_inject_nudge` / `tmux_send_submit` path
 once for that sequence and reports `receipt unconfirmed`; it never injects the
-mailbox body or retries the child prompt. Only a badge clear/advance or a later
+mailbox body. The shared nudge itself pastes a second time only when the first
+neither shows on screen nor starts a turn; a pane still running a turn is
+skipped (`result=deferred-busy`) and retried on a later sweep (#809). Only a badge clear/advance or a later
 durable row from the canonical worker counts as effect; a pane repaint does
 not. If neither is observable after the verification interval, it appends one
 fixed-metadata alert to the recorded parent and uses the existing zero-keystroke signal path.

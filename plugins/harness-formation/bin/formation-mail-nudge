@@ -312,12 +312,23 @@ def recheck(row: dict[str, str], registry: Path) -> str:
     return ""
 
 
+def turn_running(script_dir: Path, pane: str) -> bool:
+    """The shared wake.sh busy test: a running turn would fold the nudge (#809)."""
+    library = script_dir.parent / "lib" / "wake.sh"
+    return subprocess.run(
+        ["bash", "-c", 'source "$1"; _pane_turn_running "$2"', "_", str(library), pane],
+        check=False,
+    ).returncode == 0
+
+
 def inject(script_dir: Path, pane: str, seq: int) -> int:
     library = script_dir.parent / "lib" / "mailbox_delivery.sh"
     command = 'source "$1"; mailbox_inject_nudge "$2" "$3" mail-nudge 1'
+    # A sweep never waits for a busy pane; the next sweep retries it.
     return subprocess.run(
         ["bash", "-c", command, "_", str(library), pane, str(seq)],
         check=False,
+        env={**os.environ, "FORMATION_INJECT_IDLE_WAIT_S": "0"},
     ).returncode
 
 
@@ -688,6 +699,11 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
                 f"{row['pane']} worker={row['worker']} seq={row['seq']} "
                 f"age={age}s result=refused reason={refusal}"
             )
+            continue
+
+        if turn_running(script_dir, row["pane"]):
+            if not args.quiet:
+                print(f"{row['pane']} worker={row['worker']} seq={row['seq']} result=deferred-busy")
             continue
 
         # Persist the attempt before crossing the prompt-writing boundary.

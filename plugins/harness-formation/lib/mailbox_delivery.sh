@@ -724,6 +724,10 @@ mailbox_inject_nudge() {
   fi
   if [[ "$submit_rc" -eq "${TMUX_SUBMIT_PASTED_UNCONFIRMED:-11}" ]]; then
     echo "WARN (exit 4): inject=pasted pane=$pane but submit is unconfirmed; DO NOT RETRY automatically (row remains durable)." >&2
+  elif [[ "$submit_rc" -eq "${TMUX_SUBMIT_BUSY:-13}" ]]; then
+    echo "WARN (exit 4): inject=skipped-busy pane=$pane: a turn was still running, so nothing was pasted (the row is durable and badged; mail-nudge nudges once the pane is idle)." >&2
+  elif [[ "$submit_rc" -eq "${TMUX_SUBMIT_NOT_LANDED:-14}" ]]; then
+    echo "WARN (exit 4): inject=not-landed pane=$pane: the nudge was pasted twice and neither showed on screen or started a turn (row remains durable; inspect the pane)." >&2
   else
     echo "WARN (exit 4): row is durable and its signal path was accepted, but prompt nudge was not pasted." >&2
   fi
@@ -769,6 +773,10 @@ mailbox_inject_waiting_request_nudge() {
   fi
   if [[ "$submit_rc" -eq "${TMUX_SUBMIT_PASTED_UNCONFIRMED:-11}" ]]; then
     echo "WARN (exit 4): ASK reply nudge was pasted to pane=$pane but submit is unconfirmed; DO NOT RETRY automatically (row remains durable)." >&2
+  elif [[ "$submit_rc" -eq "${TMUX_SUBMIT_BUSY:-13}" ]]; then
+    echo "WARN (exit 4): ASK reply nudge skipped: pane=$pane was still running a turn, so nothing was pasted (row remains durable)." >&2
+  elif [[ "$submit_rc" -eq "${TMUX_SUBMIT_NOT_LANDED:-14}" ]]; then
+    echo "WARN (exit 4): ASK reply nudge was pasted twice to pane=$pane and neither landed (row remains durable; inspect the pane)." >&2
   else
     echo "WARN (exit 4): ASK reply row is durable, but its pull nudge was not pasted to pane=$pane." >&2
   fi

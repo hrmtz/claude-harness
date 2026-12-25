@@ -199,6 +199,9 @@ prompt への注入は、pane が暇に見えても行わない。人が入力�
 `formation spawn --exclusive-input ...` で起動する。その worker にだけ
 `formation msg --inject <worker> ...` または `mailbox-send ... --inject` で短い pull 指示を送れる。
 本文は常に mailbox に残り、出力は `receipt unconfirmed` のまま。
+Claude Code と Codex の pane では、turn の実行中は最大 5 秒ほど待ち、終わらなければ
+何も貼らない (`inject=skipped-busy`。pane が空いた後に mail-nudge が促す)。
+貼った nudge が約 3 秒のうちに画面にも出ず turn も始めない時だけ、もう 1 度貼る (#809)。
 
 ### 承認待ちの検知
 
