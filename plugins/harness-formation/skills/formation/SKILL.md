@@ -96,7 +96,7 @@ Template: `templates/briefing.md`, resolved relative to this `SKILL.md`.
 ### 2. Spawn
 
 ```bash
-formation spawn [--bypass-sandbox|--sandbox] [--cli claude|codex|kimi|grok|agy|qwen] \
+formation spawn [--bypass-sandbox|--sandbox] [--trust-cwd] [--cli claude|codex|kimi|grok|agy|qwen] \
   [--model <model>] [--effort <level>] [--orchestrator] [--account <label>] \
   [--exclusive-input] [--task <label>] [--new-window|--split] \
   [--memory-mib <MiB>] [--compact-window <tokens>] <path/to/briefing.md> [worker_name]
@@ -114,6 +114,7 @@ directory when its case applies:
   `GROK_AUTO_COMPACT_THRESHOLD_PERCENT`, `AGY_CLI_AUTO_COMPACT_OVERRIDE`;
   400000 lean / 1000000 standard), `--account`, `formation claude-account`,
   choosing the CLI, `formation pick-reviewer`, `--sandbox`, `--bypass-sandbox`,
+  `--trust-cwd` (local Kimi project trust only),
   `--model`, `--effort`, `--orchestrator`.
 - [remote.md](remote.md): host 2 workers with `formation spawn --host`,
   `formation remote-register`, `formation remote-ingest`, `formation remote-close`,

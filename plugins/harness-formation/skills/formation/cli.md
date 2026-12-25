@@ -243,6 +243,12 @@ when the preferred provider drops below its floor.
   harness-kimi bash guard, so a kimi worker's shell is intercepted regardless of
   flag. The seed briefing is injected into the TUI (Kimi has no positional
   prompt arg). Coordinate via `formation msg`/tmux (Kimi has no `/remote-control`).
+  On a new working directory Kimi 2.10+ stops at `Trust this project?` before
+  the input box exists. Spawn then exits 10 with `kimi trust dialog for <dir>`,
+  keeps the pane, and does not paste the seed. `--trust-cwd` answers that one
+  dialog with a single Enter on the selected `Trust and continue` row, for
+  that directory only, then seeds once. Without the flag, spawn never types
+  into the dialog. Other CLIs and `spawn --host` refuse `--trust-cwd`.
   The offload target from `capacity-oracle substitute` (`k3`) lands here.
 - **Grok (`--cli grok`)** launches the interactive TUI with
   `--no-leader --always-approve --sandbox disabled`. Each worker keeps tool

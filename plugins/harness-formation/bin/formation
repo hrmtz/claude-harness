@@ -633,7 +633,7 @@ Parent (lead) commands:
                                           Use --json for stable machine-readable output.
   formation spawn [--cli claude|codex|kimi|grok|agy|qwen] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator]
                   [--account <label>] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>]
-                  [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]
+                  [--new-window|--split] [--bypass-sandbox|--sandbox] [--trust-cwd] <briefing.md> [name]
                                           Create new window (default; isolates worker SessionStart
                                           rename-window from parent pane) or split current window (--split)
                                           Local Codex withholds the briefing until a paired
@@ -665,6 +665,10 @@ Parent (lead) commands:
                                           (tailnet or loopback only). Use a dedicated worktree
                                           for workspace edits and offline tests.
                                           --sandbox selects Claude normal approval or Kimi -y.
+                                          --trust-cwd is local Kimi only. It sends one Enter
+                                          on the selected Trust and continue row of
+                                          Trust this project?. Without the flag that dialog
+                                          exits 10, keeps the pane, and does not send the seed.
                                           Codex refuses --sandbox (exit 2) because workspace-write
                                           blocks tmux identity checks needed by formation report.
                                           Grok also refuses --sandbox (exit 2). Its workspace profile
@@ -1934,7 +1938,7 @@ PY
 }
 
 spawn_usage() {
-  echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy|qwen] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>] [--new-window|--split] [--bypass-sandbox|--sandbox] <briefing.md> [name]"
+  echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy|qwen] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>] [--new-window|--split] [--bypass-sandbox|--sandbox] [--trust-cwd] <briefing.md> [name]"
   echo "usage: formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--sandbox|--bypass-sandbox] <briefing.md> <id>"
 }
 
@@ -1944,7 +1948,7 @@ cmd_spawn() {
   # window 名を巻き込み identity drift。 別 window 化で隔離。 --split で旧挙動)
   # Track --sandbox separately so a later override cannot silently promote a
   # sandboxed request to a full-authority launch (#370, #378).
-  local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0
+  local cli="claude" model="" effort="" placement="new-window" bypass="" task="" orchestrator="" exclusive_input=0 trust_cwd=0
   local memory_mib=8192 sandbox_requested=0 model_family=""
   local memory_mib_given=0 host='' host_given=0 task_given=0 split_given=0
   local account="" claude_dir="" claude_env="" compact_window_arg=""
@@ -1983,6 +1987,7 @@ cmd_spawn() {
       --sandbox)        bypass=0; sandbox_requested=1; shift ;;
       --orchestrator)   orchestrator=1; shift ;;
       --exclusive-input) exclusive_input=1; shift ;;
+      --trust-cwd)      trust_cwd=1; shift ;;
       --*)              spawn_usage >&2; return 2 ;;
       *) break ;;
     esac
@@ -2040,6 +2045,10 @@ cmd_spawn() {
   fi
   if [[ "$cli" == "agy" && "$sandbox_requested" == 1 ]]; then
     echo "formation: --sandbox is unsupported for --cli agy. Access to the tmux socket and ~/.formation for formation report and done is unverified in this mode. No worker started." >&2
+    return 2
+  fi
+  if [[ "$trust_cwd" == 1 && ( "$cli" != kimi || "$host_given" == 1 ) ]]; then
+    echo "formation: --trust-cwd is only for a local --cli kimi worker. No worker started." >&2
     return 2
   fi
   if [[ "$host_given" == 1 ]]; then
@@ -2435,13 +2444,33 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       echo "formation: spawning kimi worker '$name' with -y (auto-approve tool calls, agent may still ask). harness-kimi guard active." >&2
     fi
     formation_tmux send-keys -t "$pane_id" "$guard_command $launch_command" Enter
-    local kimi_seed_rc=0
-    if tmux_wait_prompt "$pane_id" kimi; then
+    local kimi_seed_rc=0 workdir
+    workdir="$(pwd -P 2>/dev/null || printf '%s' "$PWD")"
+    # KIMI_CODE_TRUST_WORKSPACE=1 marks every directory this process opens
+    # and does not write Kimi's per-cwd trust record. One Enter on the
+    # selected "Trust and continue" row is Kimi's own trustWorkspace(cwd).
+    KIMI_TRUST_DIALOG=0
+    if ! tmux_wait_prompt "$pane_id" kimi; then
+      if [[ "$KIMI_TRUST_DIALOG" == 1 && "$trust_cwd" == 1 ]]; then
+        if answer_kimi_trust_dialog "$pane_id"; then
+          tmux_wait_prompt "$pane_id" kimi || kimi_seed_rc=$TMUX_SUBMIT_NOT_PASTED
+        else
+          kimi_seed_rc=$TMUX_SUBMIT_NOT_PASTED
+        fi
+      else
+        kimi_seed_rc=$TMUX_SUBMIT_NOT_PASTED
+      fi
+    fi
+    if [[ "$kimi_seed_rc" == 0 ]]; then
       tmux_send_kimi_bootstrap "$pane_id" "$seed" || kimi_seed_rc=$?
-    else
-      kimi_seed_rc=$TMUX_SUBMIT_NOT_PASTED
     fi
     if [[ "$kimi_seed_rc" != 0 ]]; then
+      # The seed is not pasted while the trust dialog is up, so keeping
+      # this pane cannot deliver the briefing twice on a later spawn.
+      if [[ "$KIMI_TRUST_DIALOG" == 1 && "$kimi_seed_rc" == "$TMUX_SUBMIT_NOT_PASTED" ]]; then
+        echo "formation: kimi trust dialog for $workdir. Pane $pane_id is kept and is not registered. The seed was not sent, so a later spawn does not submit it twice. Answer Trust and continue in that pane, or rerun with --trust-cwd." >&2
+        return "$kimi_seed_rc"
+      fi
       echo "formation: kimi worker '$name' did not confirm seed submission (rc=$kimi_seed_rc). Review any startup dialog in kimi before retrying." >&2
       formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
       return "$kimi_seed_rc"

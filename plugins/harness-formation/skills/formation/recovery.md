@@ -287,7 +287,18 @@ It does not touch the mailbox, whose retention is separate.
   channel tripped it.
 - **Claude or Kimi seed submission failed**. Local spawn closes the new pane
   if a startup dialog blocks the editor or no supported prompt appears within
-  30 seconds. Run the CLI interactively in the worker directory with the same
+  30 seconds. Kimi's project trust dialog is the exception. That screen is
+  titled `Trust this project?` and offers `Trust and continue`. Spawn exits 10
+  and prints `kimi trust dialog for <dir>`. The pane stays open, it is not
+  registered, and the seed is not pasted, so a later spawn does not deliver
+  the briefing twice. Answer `Trust and continue` in that pane, or rerun
+  `formation spawn --cli kimi --trust-cwd` to send one Enter on that selected
+  row for the working directory only. Without `--trust-cwd`, spawn never
+  answers the dialog. The flag is local Kimi only; `--host` and other CLIs
+  refuse it before a pane exists. `KIMI_CODE_TRUST_WORKSPACE=1` is not used:
+  it marks every directory that process opens and does not write Kimi's
+  per-directory trust record.
+  Run the CLI interactively in the worker directory with the same
   account. Review any folder trust, login or approval request yourself, then
   retry `formation spawn`. For Claude, you can also spawn from a trusted
   directory and give the worker absolute paths. Claude workers disable prompt
