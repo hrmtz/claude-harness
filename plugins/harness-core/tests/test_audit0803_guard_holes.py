@@ -272,18 +272,28 @@ class HeredocGuard(unittest.TestCase):
                 self.assertEqual(bash(command), "deny")
 
     def test_incomplete_input_fails_closed(self):
-        for command in [
-            "cat <<DOC\nplain text",
-            "cat <<DOC\npgrep is prose",
-            "cat <<DOC\nsystemctl is prose\n'DOC'",
-            "cat <<DOC\npgrep is prose\nDOC ; echo done",
-            "cat <<-DOC\npgrep is prose\n DOC",
+        named = {
+            "cat <<DOC\nplain text": "unterminated heredoc",
+            "cat <<DOC\npgrep is prose": "unterminated heredoc",
+            "cat <<DOC\nsystemctl is prose\n'DOC'": "unterminated heredoc",
+            "cat <<DOC\npgrep is prose\nDOC ; echo done": "unterminated heredoc",
+            "cat <<-DOC\npgrep is prose\n DOC": "unterminated heredoc",
+            "echo $(cat <<DOC\npgrep isn't needed\nDOC": "unterminated heredoc or subshell",
+            "cat <<DOC\npgrep isn't needed\nD\\\nOC\nDOC": "ambiguous heredoc continuation",
+            "cat <<DOC\nDon't run $(systemctl status\nDOC": "unterminated heredoc substitution",
+        }
+        # A quote error is still a refusal, but the shell and Go shlex sentences
+        # differ, so the cause stays unnamed.
+        unnamed = [
             "cat <<DOC\npgrep isn't needed\nDOC\necho '",
-            "echo $(cat <<DOC\npgrep isn't needed\nDOC",
-            "cat <<DOC\npgrep isn't needed\nD\\\nOC\nDOC",
-            "cat <<DOC\nDon't run $(systemctl status\nDOC",
             "echo 'unfinished systemctl",
-        ]:
+        ]
+        for command, cause in named.items():
+            with self.subTest(command=command):
+                result = run_hook(BASH_GUARD, {"tool_input": {"command": command}}, expected_rc=2)
+                self.assertIn(f"heredoc could not be parsed ({cause});", result.stderr)
+                self.assertNotIn(command, result.stderr)
+        for command in unnamed:
             with self.subTest(command=command):
                 result = run_hook(BASH_GUARD, {"tool_input": {"command": command}}, expected_rc=2)
                 self.assertIn("execution-output classification failed", result.stderr)

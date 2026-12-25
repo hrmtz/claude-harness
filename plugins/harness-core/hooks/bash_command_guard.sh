@@ -1219,7 +1219,20 @@ try:
     if sys.argv[3] == "true" and starts_stdin_shell(original):
         sys.exit(14)
     matched = inspect(command)
-except (ValueError, IndexError):
+except (ValueError, IndexError) as exc:
+    # Only a fixed scanner sentence may be named. Anything else, including a
+    # message that might carry command text, stays an unnamed refusal.
+    reason = str(exc).split("\n", 1)[0]
+    if reason in {
+        "ambiguous heredoc continuation",
+        "missing heredoc body",
+        "unsupported heredoc delimiter",
+        "unterminated heredoc",
+        "unterminated heredoc backtick",
+        "unterminated heredoc or subshell",
+        "unterminated heredoc substitution",
+    }:
+        print(reason)
     sys.exit(11)
 print("__bash_command_guard_scan_ok__")
 sys.exit(10 if matched else 0)
@@ -1236,6 +1249,15 @@ elif [ "$SCAN_RC" -eq 12 ]; then
     emit_deny "- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。"
 elif [ "$SCAN_RC" -eq 10 ]; then
     emit_deny "- pkill/pgrep -f の literal pattern が同じ実行 command に再出現する。myscrip[t].py の bracket 形か PID file を使おう。\n次これで行こう。"
+elif [ "$SCAN_RC" -eq 11 ]; then
+    case "$SCAN_OUT" in
+        "ambiguous heredoc continuation"|"missing heredoc body"|"unsupported heredoc delimiter"|"unterminated heredoc"|"unterminated heredoc backtick"|"unterminated heredoc or subshell"|"unterminated heredoc substitution")
+            refuse_tool "heredoc could not be parsed (${SCAN_OUT}); refused, write the text with a file tool or use a different delimiter"
+            ;;
+        *)
+            refuse_tool "bash command guard execution-output classification failed; refusing tool execution"
+            ;;
+    esac
 elif [ "$SCAN_RC" -ne 0 ]; then
     refuse_tool "bash command guard execution-output classification failed; refusing tool execution"
 fi

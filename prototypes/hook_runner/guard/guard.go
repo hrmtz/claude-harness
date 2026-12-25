@@ -151,6 +151,23 @@ const (
 	msgClose      = "\n次これで行こう。"
 )
 
+// heredocParseRefusal names a fixed heredoc-scanner sentence. Unknown text,
+// including a shlex error that the shell and Go word differently, stays unnamed.
+func heredocParseRefusal(cause string) (string, bool) {
+	switch cause {
+	case "ambiguous heredoc continuation",
+		"missing heredoc body",
+		"unsupported heredoc delimiter",
+		"unterminated heredoc",
+		"unterminated heredoc backtick",
+		"unterminated heredoc or subshell",
+		"unterminated heredoc substitution":
+		return "heredoc could not be parsed (" + cause + "); refused, write the text with a file tool or use a different delimiter", true
+	default:
+		return "", false
+	}
+}
+
 var (
 	scrubDouble = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+"(?:[^"\\]|\\.)*"`)
 	scrubSingle = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+'(?:[^'\\]|\\.)*'`)
@@ -269,7 +286,7 @@ func Decide(raw []byte, env Env) (res Result) {
 	call, _ := obj["toolCall"].(map[string]any)
 	checkStdin := (codex || call["name"] == "run_command") && (strings.Contains(deobf, "sh") ||
 		strings.Contains(cmd, "SHELL") || strings.Contains(cmd, "$0") || strings.Contains(cmd, "${0}"))
-	switch risk := execRisk(shellCmd, cmd, deobf, checkStdin, at); risk {
+	switch risk, cause := execRisk(shellCmd, cmd, deobf, checkStdin, at); risk {
 	case 0:
 	case 14:
 		if agy {
@@ -283,6 +300,9 @@ func Decide(raw []byte, env Env) (res Result) {
 	case 10:
 		return deny(msgPkill, IDExecPkill)
 	default:
+		if msg, ok := heredocParseRefusal(cause); ok {
+			return refuse(msg, IDExecFail)
+		}
 		return refuse("bash command guard execution-output classification failed; refusing tool execution", IDExecFail)
 	}
 

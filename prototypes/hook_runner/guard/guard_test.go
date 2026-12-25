@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -384,4 +385,96 @@ func TestIssue860(t *testing.T) {
 			t.Errorf("allow %q: kind=%v ids=%v reason=%q", cmd, got.Kind, got.IDs, got.Reason)
 		}
 	}
+}
+
+// Issue #862: a heredoc the scanner cannot parse stays a refusal, and the
+// refusal names the scanner's own sentence. The command text is not included.
+// Shell and Go must print the same line. Nothing here is executed.
+func TestIssue862HeredocRefusalReason(t *testing.T) {
+	data, err := os.ReadFile("../../../plugins/harness-core/tests/issue_860_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	var ansi []string
+	for _, row := range rows {
+		if strings.Contains(row.Command, "<<'E' $'\\''") {
+			ansi = append(ansi, row.Command)
+		}
+	}
+	if len(ansi) != 2 {
+		t.Fatalf("ANSI-C opener rows: got %d", len(ansi))
+	}
+	cases := []struct{ name, cmd, cause string }{
+		{"ansi-0", ansi[0], "unterminated heredoc or subshell"},
+		{"ansi-1", ansi[1], "unterminated heredoc or subshell"},
+		{"py-source", "python3 - <<'PY'\nprint(<<'E' $'\\'')\nPY\n", "missing heredoc body"},
+		{"py-early-e", "python3 - <<'E'\ncode = \"\"\"\nE\nstill\nx = <<'NOEND'\n\"\"\"\nE\n", "unterminated heredoc"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			want, ok := heredocParseRefusal(c.cause)
+			if !ok {
+				t.Fatalf("cause %q not named", c.cause)
+			}
+			got := decideCmd(t, c.cmd, Env{})
+			if got.Kind != Refuse || got.Exit != 2 || got.Reason != want || !equalStrings(got.IDs, []string{IDExecFail}) {
+				t.Fatalf("go: kind=%v exit=%d ids=%v reason=%q", got.Kind, got.Exit, got.IDs, got.Reason)
+			}
+			if strings.Contains(got.Reason, c.cmd) || strings.Contains(got.Reason, "\n") {
+				t.Fatalf("reason contains the command: %q", got.Reason)
+			}
+			rc, stderr := runShellGuard(t, c.cmd)
+			if rc != 2 || stderr != want+"\n" {
+				t.Fatalf("shell rc=%d stderr=%q want=%q", rc, stderr, want)
+			}
+		})
+	}
+}
+
+func runShellGuard(t *testing.T, cmd string) (int, string) {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{
+		"tool_name":       "Bash",
+		"hook_event_name": "PreToolUse",
+		"tool_input":      map[string]string{"command": cmd},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	c := exec.Command("bash", "../../../plugins/harness-core/hooks/bash_command_guard.sh")
+	c.Stdin = bytes.NewReader(raw)
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	c.Env = shellGuardEnv(home)
+	err = c.Run()
+	if err == nil {
+		t.Fatalf("shell allowed, stderr=%q", stderr.String())
+	}
+	exit, ok := err.(*exec.ExitError)
+	if !ok {
+		t.Fatal(err)
+	}
+	return exit.ExitCode(), stderr.String()
+}
+
+func shellGuardEnv(home string) []string {
+	env := []string{"HOME=" + home, "HISTFILE=/dev/null", "LC_ALL=C"}
+	for _, e := range os.Environ() {
+		key, _, _ := strings.Cut(e, "=")
+		switch {
+		case key == "HOME" || key == "HISTFILE" || key == "LC_ALL":
+		case strings.HasPrefix(key, "GROK_"), strings.HasPrefix(key, "ANTIGRAVITY_"):
+		case key == "TMUX" || key == "TMUX_PANE" || key == "TMUX_TMPDIR":
+		default:
+			env = append(env, e)
+		}
+	}
+	return env
 }

@@ -35,6 +35,7 @@ REASON_IDS = [
     ("$TMUX overrides TMUX_TMPDIR", "exec.tmux"),
     ("稼働確認は systemctl is-active", "exec.systemctl"),
     ("pkill/pgrep -f の literal pattern", "exec.pkill"),
+    ("heredoc could not be parsed", "exec.fail"),
     ("execution-output classification failed", "exec.fail"),
     ("nested/complex value を含む SOPS file", "sops.nested"),
     ("sops exec-env の対象 file を安全に検査できない", "sops.uninspectable"),
@@ -82,7 +83,8 @@ def stub_dir(case):
 
 def refusal_line(stderr):
     """The last refusal line of a stderr stream (bytes), or None."""
-    lines = [l for l in stderr.splitlines() if b"refusing tool execution" in l]
+    lines = [l for l in stderr.splitlines()
+             if b"refusing tool execution" in l or b"heredoc could not be parsed" in l]
     return lines[-1] if lines else None
 
 

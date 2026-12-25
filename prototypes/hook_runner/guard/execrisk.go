@@ -1350,20 +1350,23 @@ func inspectPkill(source string, depth int, inherited []string) bool {
 }
 
 // execRisk is the scanner's exit status for SHELL_CMD (argv) and CMD (fd 3).
-func execRisk(shellCmd, cmd, deobf string, checkStdin bool, at func(string)) (code int) {
+// On code 11, cause is the scanner's own ValueError/IndexError text when it
+// is a fixed sentence. Callers must not put the command into the refusal.
+func execRisk(shellCmd, cmd, deobf string, checkStdin bool, at func(string)) (code int, cause string) {
 	if !(checkStdin || strings.Contains(deobf, "pkill") || strings.Contains(deobf, "pgrep") ||
 		strings.Contains(deobf, "systemctl") || strings.Contains(cmd, "TMUX_TMPDIR") ||
 		strings.Contains(cmd, "<<")) {
-		return 0
+		return 0, ""
 	}
 	if !pythonArgsFit(shellCmd) {
-		return 126 // execve E2BIG
+		return 126, "" // execve E2BIG
 	}
 	at("execution-output classification") // a failure is recovered below as an unexpected exit
 	defer func() {
 		if p := recover(); p != nil {
-			if _, ok := p.(pyError); ok {
+			if e, ok := p.(pyError); ok {
 				code = 11
+				cause = e.msg
 				return
 			}
 			code = 1 // an uncaught exception: python3 exits 1
@@ -1371,16 +1374,16 @@ func execRisk(shellCmd, cmd, deobf string, checkStdin bool, at func(string)) (co
 	}()
 	literal := strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(shellCmd)
 	if strings.Contains(literal, "systemctl") && inspectSystemctl(shellCmd, 0) {
-		return 12
+		return 12, ""
 	}
 	if strings.Contains(cmd, "TMUX_TMPDIR") && inspectTmux(cmd, 0, false, false, nil) {
-		return 13
+		return 13, ""
 	}
 	if checkStdin && startsStdinShell(cmd, 0) {
-		return 14
+		return 14, ""
 	}
 	if inspectPkill(shellCmd, 0, nil) {
-		return 10
+		return 10, ""
 	}
-	return 0
+	return 0, ""
 }
