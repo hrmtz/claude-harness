@@ -564,6 +564,7 @@ def live(args, home, repo, sha, deadline):
         run_id = host_short() + "-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         if not OWNER_ID.fullmatch(run_id):
             return emit(home, ["run-id"], backup)
+        print("run=" + run_id)
         script = kit / "scripts/codex_deploy.py"
         for phase in ("inventory", "announce", "quiet"):
             rc = run_phase(script, repo, run_id, sha, phase, args.at, args.owner)
@@ -582,7 +583,10 @@ def live(args, home, repo, sha, deadline):
         reasons = []
         post_switch(repo, sha, home, args.build_dir, reasons)
         rc = run_phase(script, repo, run_id, sha, "probe", args.at, args.owner)
-        if rc != 0:
+        # Exit 3 is the owner's probe still outstanding. The switch itself stands.
+        if rc == 3:
+            print("probe: HOLD")
+        elif rc != 0:
             reasons.append("probe-exit-" + str(rc))
         return emit(home, reasons, backup, "PASS")
     finally:

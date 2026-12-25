@@ -42,6 +42,9 @@ path = os.environ.get("RELEASE_SWITCH_LOG")
 if path:
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(" ".join(sys.argv[1:]) + "\\n")
+phase = sys.argv[-1]
+if phase == "probe" and os.environ.get("RELEASE_SWITCH_PROBE_RC"):
+    raise SystemExit(int(os.environ["RELEASE_SWITCH_PROBE_RC"]))
 raise SystemExit(0)
 """
 
@@ -202,6 +205,16 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertNotIn("switch: start", proc.stdout)
             self.assertEqual(self._phases(home), ["inventory", "announce", "quiet"])
 
+    def test_probe_hold_does_not_fail_the_switch(self):
+        with tempfile.TemporaryDirectory(prefix="rs835-probe-") as tmp:
+            home, repo, sha, build = self._fixture(Path(tmp), pin_matches=True, guard=True)
+            proc = self._run(home, repo, sha, build, PAST, extra_env={"RELEASE_SWITCH_PROBE_RC": "3"})
+            self.assertIn("probe: HOLD", proc.stdout)
+            self.assertNotIn("probe-exit-3", proc.stdout)
+            self.assertIn("run=", proc.stdout)
+            self.assertIn("switch: start", proc.stdout)
+            self.assertIn("probe", self._phases(home))
+
     def test_wait_switches_only_after_the_window(self):
         with tempfile.TemporaryDirectory(prefix="rs835-wait-") as tmp:
             home, repo, sha, build = self._fixture(Path(tmp), pin_matches=True, guard=True)
@@ -262,7 +275,7 @@ class ReleaseSwitchTest(unittest.TestCase):
         for name in BINARIES.values():
             (build / name).write_bytes(payload)
 
-    def _run(self, home, repo, sha, build, at, *extra, timeout=15):
+    def _run(self, home, repo, sha, build, at, *extra, timeout=15, extra_env=None):
         script = repo / "scripts/release_switch.py"
         self.assertTrue(str(script).startswith(str(home.parent)))
         env = os.environ.copy()
@@ -270,6 +283,8 @@ class ReleaseSwitchTest(unittest.TestCase):
         env["RELEASE_SWITCH_LOG"] = str(home / "deploy.log")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONPYCACHEPREFIX"] = str(home / "pyc")
+        if extra_env:
+            env.update(extra_env)
         for key in list(env):
             if key == "TMUX" or key.startswith("FORMATION_"):
                 env.pop(key)

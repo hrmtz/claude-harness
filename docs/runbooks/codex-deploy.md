@@ -100,7 +100,10 @@ release. A missing check file is a failure. It is never reported as allow.
 
 Codex `inventory`, `announce`, `quiet`, `switch` and `probe` are
 `scripts/codex_deploy.py` from a git archive of that commit. This script
-does not carry a second deployer. Immediately after a successful `switch`
+does not carry a second deployer. The run id is printed as `run=`. A
+`probe: HOLD` line means the owner's probe has not finished; that does not
+by itself fail the switch. Finish `probe` later with that same run id.
+Immediately after a successful `switch`
 it runs `plugins/harness-core/bin/install-harness-check` on `--build-dir`.
 It then predicts Claude settings from a `git clone --local` of the release
 ([#836](https://github.com/hrmtz/claude-harness/issues/836)), syncs hooks,
