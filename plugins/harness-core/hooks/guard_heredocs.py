@@ -181,69 +181,76 @@ def without_heredoc_data(source, *, mark_programs=False):
     return shell, tuple(data), tuple(programs)
 
 
-def every_heredoc_quoted(source):
-    """True when every heredoc delimiter is quoted and at least one exists."""
-    found = False
-    quote = None
-    cursor = 0
-    while cursor < len(source):
-        char = source[cursor]
-        if char == "\\" and quote != "'":
-            cursor += 2
-            continue
-        if char in {"'", '"'} and (not quote or quote == char):
-            quote = None if quote else char
-            cursor += 1
-            continue
-        if quote is None and source.startswith("<<<", cursor):
-            cursor += 3
-            continue
-        if quote is None and source.startswith("<<", cursor):
-            tabs = source.startswith("<<-", cursor)
-            word = heredoc_word.match(source, cursor + (3 if tabs else 2))
-            if not word or not word[1]:
-                return False
-            found = True
-            if word[1][0] not in "'\"\\":
-                return False
-            cursor = word.end()
-            continue
-        cursor += 1
-    return found
+# #860: the exemption is one anchored form, not a scan of shell_words.
+# A quote in a comment or a substitution in the redirect target must not hide
+# a later command. Anything else goes through the normal checks.
+_PLAIN_PATH = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_./~-")
+_PLAIN_DELIM = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_")
 
 
-# A pipeline, list, or substitution can run the file cat just wrote.
-_CAT_SPLIT = {"|", "|&", ";", "&&", "||", "&", "(", ")", "{", "}", "\n"}
+def _skip_hws(source, index):
+    while index < len(source) and source[index] in " \t":
+        index += 1
+    return index
+
+
+def _terminator_then_ws(body, delim):
+    lines = body.split("\n")
+    for index, line in enumerate(lines):
+        if line == delim:
+            tail = "\n".join(lines[index + 1:])
+            return tail.strip(" \t\n") == ""
+    return False
 
 
 def quoted_cat_redirect(source):
-    """A quoted heredoc whose only consumer is cat with a redirect.
+    """True only for one anchored cat command.
 
-    The body is file text. An interpreter heredoc, an unquoted delimiter,
-    or any later command stays executable and is not exempt.
+    The whole text is `cat`, one `>` or `>>` of a plain path, and one heredoc
+    with a quoted plain delimiter, in either order. Then the body, the
+    terminator, and nothing but whitespace. shell_words is not used.
     """
-    if "<<" not in source:
+    if len(source) < 4 or not source.startswith("cat") or source[3] not in " \t":
         return False
-    try:
-        shell, data, programs = without_heredoc_data(source)
-    except ValueError:
+    index = _skip_hws(source, 3)
+    saw_path = False
+    delim = None
+    while index < len(source) and source[index] != "\n":
+        if source[index] in " \t":
+            index += 1
+            continue
+        if source[index] == ">":
+            if saw_path:
+                return False
+            index += 2 if source.startswith(">>", index) else 1
+            index = _skip_hws(source, index)
+            start = index
+            while index < len(source) and source[index] in _PLAIN_PATH:
+                index += 1
+            if index == start:
+                return False
+            saw_path = True
+            continue
+        if source.startswith("<<", index) and not source.startswith("<<<", index):
+            if delim is not None:
+                return False
+            index = _skip_hws(source, index + 2)
+            if index >= len(source) or source[index] not in "'\"":
+                return False
+            quote = source[index]
+            index += 1
+            start = index
+            while index < len(source) and source[index] in _PLAIN_DELIM:
+                index += 1
+            if index == start or index >= len(source) or source[index] != quote:
+                return False
+            delim = source[start:index]
+            index += 1
+            continue
         return False
-    if programs or not data or not every_heredoc_quoted(source):
+    if not saw_path or delim is None or index >= len(source) or source[index] != "\n":
         return False
-    try:
-        words = list(shell_words(shell))
-    except ValueError:
-        return False
-    # The newline that introduces a heredoc body stays in the shell text.
-    while words and words[-1] == "\n":
-        words.pop()
-    saw_redirect = False
-    for word in words:
-        if word in _CAT_SPLIT:
-            return False
-        if "<" in word or ">" in word:
-            saw_redirect = True
-    return bool(words) and words[0] == "cat" and saw_redirect
+    return _terminator_then_ws(source[index + 1:], delim)
 
 
 def command_substitutions(source, heredoc=False):

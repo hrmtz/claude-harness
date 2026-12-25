@@ -580,13 +580,19 @@ func tmuxDefaultCommand(args []string) (int, bool) {
 	return cursor, true
 }
 
+// isKillServer is an unambiguous tmux prefix of kill-server.
+// kill-ser is the shortest string that is not also a prefix of kill-session.
+func isKillServer(word string) bool {
+	return len(word) >= len("kill-ser") && strings.HasPrefix("kill-server", word)
+}
+
 func tmuxMutatesDefault(args []string) bool {
 	cursor, ok := tmuxDefaultCommand(args)
 	if !ok {
 		return false
 	}
 	for i := cursor; i < len(args); i++ {
-		if tmuxMutations[args[i]] && (i == cursor || args[i-1] == "\x00;") {
+		if (tmuxMutations[args[i]] || isKillServer(args[i])) && (i == cursor || args[i-1] == "\x00;") {
 			return true
 		}
 	}
@@ -643,7 +649,7 @@ func tmuxKillServerWithoutSocket(args []string) bool {
 		return false
 	}
 	for i := cursor; i < len(args); i++ {
-		if args[i] == "kill-server" && (i == cursor || args[i-1] == "\x00;") {
+		if isKillServer(args[i]) && (i == cursor || args[i-1] == "\x00;") {
 			return true
 		}
 	}

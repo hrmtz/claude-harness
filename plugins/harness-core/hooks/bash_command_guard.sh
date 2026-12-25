@@ -708,11 +708,18 @@ def tmux_default_command(args):
     return cursor
 
 
+def is_kill_server(word):
+    # tmux accepts an unambiguous prefix. kill-ser is the shortest string
+    # that names kill-server and not kill-session.
+    return len(word) >= len("kill-ser") and "kill-server".startswith(word)
+
+
 def tmux_mutates_default(args):
     cursor = tmux_default_command(args)
     if cursor is None:
         return False
-    return any(args[i] in tmux_mutations and (i == cursor or args[i - 1] == "\0;")
+    return any((args[i] in tmux_mutations or is_kill_server(args[i]))
+               and (i == cursor or args[i - 1] == "\0;")
                for i in range(cursor, len(args)))
 
 
@@ -751,7 +758,7 @@ def tmux_kill_server_without_socket_path(args):
         cursor += 2 if takes_next else 1
     if seen_s:
         return False
-    return any(args[i] == "kill-server" and (i == cursor or args[i - 1] == "\0;")
+    return any(is_kill_server(args[i]) and (i == cursor or args[i - 1] == "\0;")
                for i in range(cursor, len(args)))
 
 
