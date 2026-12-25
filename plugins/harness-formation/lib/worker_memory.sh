@@ -21,10 +21,20 @@ if [[ "$1" == --scoped ]]; then
   fi
 elif [[ -r /sys/fs/cgroup/cgroup.controllers ]] && command -v systemd-run >/dev/null; then
   scope=(systemd-run --user --scope --quiet --expand-environment=no -p "MemoryMax=${mib}M" --)
-  # Probe with a no-op. Retrying a worker after a nonzero exit would run it twice.
-  if timeout -k 1s 3s "${scope[@]}" /bin/true >/dev/null 2>&1; then
-    exec "${scope[@]}" /bin/bash "$0" "$mib" --scoped "$@"
-  fi
+  # Probe with a no-op. A timeout (124/137) is retried once. Any other failure
+  # is a refusal: retrying the worker after a nonzero exit would run it twice.
+  memory_probe_timeouts=0
+  while [[ "$memory_probe_timeouts" -lt 2 ]]; do
+    probe_rc=0
+    timeout -k 1s 3s "${scope[@]}" /bin/true >/dev/null 2>&1 || probe_rc=$?
+    if [[ "$probe_rc" -eq 0 ]]; then
+      exec "${scope[@]}" /bin/bash "$0" "$mib" --scoped "$@"
+    fi
+    if [[ "$probe_rc" -ne 124 && "$probe_rc" -ne 137 ]]; then
+      break
+    fi
+    memory_probe_timeouts=$((memory_probe_timeouts + 1))
+  done
 fi
 
 # Per-process fallback. Never relax an inherited soft or hard limit.
@@ -36,5 +46,9 @@ ulimit -v "$kib"
   echo "formation: could not enforce worker address space limit" >&2
   exit 70
 }
-echo "formation: using per-process RLIMIT_AS=$kib KiB (no usable user memory scope)" >&2
+if [[ "${memory_probe_timeouts:-0}" -eq 2 ]]; then
+  echo "formation: the tree memory limit was not applied because the systemd-run probe timed out twice, the per-process limit is used (RLIMIT_AS=$kib KiB)" >&2
+else
+  echo "formation: using per-process RLIMIT_AS=$kib KiB (no usable user memory scope)" >&2
+fi
 exec "$@"

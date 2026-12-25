@@ -75,7 +75,10 @@ backup 先: `~/sanada_backup_persistent/<task>_<YYYYMMDD_HHMMSS>/` (persistent�
 
 - `formation spawn` で起動する CLI・テスト子プロセスのメモリ上限は既定 8192 MiB（#344）。
   Linux は cgroup v2 の user scope で全体に `MemoryMax`、利用できない環境では各プロセスの
-  仮想アドレス空間に `RLIMIT_AS` が掛かる。後者では並列数にも注意する。
+  仮想アドレス空間に `RLIMIT_AS` が掛かる。`systemd-run` probe が timeout（exit 124/137）
+  したら 1 回だけ再試行する。2 回とも timeout なら tree の `MemoryMax` は掛からず、理由を
+  stderr に出して `RLIMIT_AS` に落ちる。拒否は再試行せず、従来のメッセージのまま落ちる。
+  `RLIMIT_AS` では並列数にも注意する。
   macOS は worker pane と子孫の `ri_phys_footprint`（圧縮メモリを含む）を
   既定 1 秒ごとに合算し、上限超過時に停止する。
   サンプル間の瞬間的な超過は防げない。既定値は `FORMATION_WORKER_MEMORY_MIB` と

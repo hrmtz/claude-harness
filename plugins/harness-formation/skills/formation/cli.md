@@ -9,9 +9,12 @@ the CLI and reviewer, and each CLI's permission and launch behaviour.
 Each new worker CLI and its test processes get an 8192 MiB limit by default.
 For a larger build, use `formation spawn --memory-mib 12288 brief.md builder`.
 On Linux with a usable systemd user scope, cgroup v2 `MemoryMax` covers the
-whole worker process tree. Linux falls back to a per-process virtual
-address space limit (`RLIMIT_AS`). In that mode, limit test concurrency and
-allow room for runtimes that reserve large address ranges, such as WebAssembly.
+whole worker process tree. A `systemd-run` probe that exits 124 or 137 is
+retried once. A second timeout does not apply the tree limit; the per-process
+`RLIMIT_AS` fallback says the probe timed out. Any other probe failure is a
+refusal and uses that fallback immediately, with no retry. In that mode,
+limit test concurrency and allow room for runtimes that reserve large address
+ranges, such as WebAssembly.
 On macOS, `--memory-mib` overrides `FORMATION_WORKER_MEMORY_MIB` (default
 8192). Every `FORMATION_RSS_INTERVAL_S` seconds (default 1), the supervisor
 sums `ri_phys_footprint` across the worker's pane tree, including compressed
