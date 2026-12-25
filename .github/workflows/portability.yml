@@ -68,7 +68,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    # macOS job wall on 40 passing runs (2026-12-25) was 6m54s-9m20s. Run 51756557146 attempt 1 hit this 10m cap with every step green (runner finished at 8m30s; server cancelled at 10m25s). 15 leaves 5m40s over the slowest pass.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
