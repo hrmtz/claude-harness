@@ -593,6 +593,129 @@ func tmuxMutatesDefault(args []string) bool {
 	return false
 }
 
+// tmuxCluster reports whether word is a tmux global option, whether it is -S,
+// and whether the next argv is that option's value. -L takes a socket name.
+func tmuxCluster(word string) (hasS, takesNext, ok bool) {
+	if !strings.HasPrefix(word, "-") || strings.HasPrefix(word, "--") || word == "-" {
+		return false, false, false
+	}
+	body := word[1:]
+	for i := 0; i < len(body); i++ {
+		switch body[i] {
+		case '2', 'C', 'D', 'l', 'N', 'u', 'v', 'V':
+			continue
+		case 'c', 'f', 'T', 'L', 'S':
+			return body[i] == 'S', i == len(body)-1, true
+		default:
+			return false, false, false
+		}
+	}
+	return false, false, true
+}
+
+// tmuxKillServerWithoutSocket is true when this invocation runs kill-server
+// and no global -S names a socket path. A later -S does not select the server.
+func tmuxKillServerWithoutSocket(args []string) bool {
+	seenS := false
+	cursor := 0
+	for cursor < len(args) {
+		word := args[cursor]
+		if word == "--" {
+			cursor++
+			break
+		}
+		if !strings.HasPrefix(word, "-") {
+			break
+		}
+		hasS, takesNext, ok := tmuxCluster(word)
+		if !ok {
+			cursor++
+			continue
+		}
+		seenS = seenS || hasS
+		if takesNext {
+			cursor += 2
+		} else {
+			cursor++
+		}
+	}
+	if seenS {
+		return false
+	}
+	for i := cursor; i < len(args); i++ {
+		if args[i] == "kill-server" && (i == cursor || args[i-1] == "\x00;") {
+			return true
+		}
+	}
+	return false
+}
+
+func tmuxDangerousText(word string) bool {
+	return hasAnyPrefix(word, "--output", "--ext-diff", "--textconv", "--open-files-in-pager", "-O")
+}
+
+// tmuxTextCommand is the index of grep, including `git grep`. Words strictly
+// after it are search text. A flag that can execute or write is not text.
+// Option arguments are not skipped, so `git -C dir grep` is not text.
+func tmuxTextCommand(words []string) (int, bool) {
+	i := 0
+	for i < len(words) && isAssign(words[i]) {
+		i++
+	}
+	if i >= len(words) {
+		return 0, false
+	}
+	if words[i] == "grep" {
+		for _, w := range words[i+1:] {
+			if tmuxDangerousText(w) {
+				return 0, false
+			}
+		}
+		return i, true
+	}
+	if words[i] != "git" {
+		return 0, false
+	}
+	j := i + 1
+	for j < len(words) && strings.HasPrefix(words[j], "-") {
+		j++
+	}
+	if j >= len(words) || words[j] != "grep" {
+		return 0, false
+	}
+	for _, w := range words[i+1:] {
+		if tmuxDangerousText(w) {
+			return 0, false
+		}
+	}
+	return j, true
+}
+
+func tmuxGrepTextOnly(tokens []string) bool {
+	saw := false
+	for start := 0; start < len(tokens); {
+		end := segmentEnd(tokens, start)
+		var words []string
+		for _, token := range tokens[start:end] {
+			if stdinMarkRe.MatchString(token) {
+				return false
+			}
+			words = append(words, token)
+		}
+		for len(words) > 0 && reservedPrefixes[words[0]] {
+			words = words[1:]
+		}
+		if len(words) > 0 {
+			if _, ok := tmuxTextCommand(words); !ok {
+				return false
+			}
+			saw = true
+		}
+		start = end + 1
+	}
+	return saw
+}
+
 func stdoutDupOnly(words []string) bool {
 	var angled []int
 	for i, w := range words {
@@ -922,6 +1045,9 @@ func inspectTmux(source string, depth int, active, cleared bool, evalState **tmu
 	if depth > maxDepth {
 		raiseValue("shell nesting exceeds classifier depth")
 	}
+	if quotedCatRedirect(source) {
+		return false
+	}
 	split := withoutHeredocData(source, true)
 	shell, data, programs := split.shell, split.data, split.programs
 	executable := strings.ReplaceAll(shell, "\\\n", "")
@@ -938,8 +1064,9 @@ func inspectTmux(source string, depth int, active, cleared bool, evalState **tmu
 	tokenSource := replaceTmuxSemicolons(executable)
 	tokens := tokenizeExec(tokenSource)
 	marked := strings.Count(executable, "\x00stdin")
-	if depth == 0 && len(bodies) == 0 && marked == len(programs) && tokenSource == shell &&
-		tmuxSimpleSyntax(shell) && tmuxInert(tokens, len(data) > 0) {
+	if len(bodies) == 0 && marked == len(programs) && tokenSource == shell &&
+		tmuxSimpleSyntax(shell) && tmuxInert(tokens, len(data) > 0) &&
+		(depth == 0 || tmuxGrepTextOnly(tokens)) {
 		return false
 	}
 	type scope struct {
@@ -1037,6 +1164,10 @@ func inspectTmux(source string, depth int, active, cleared bool, evalState **tmu
 				}
 				safe := tmuxCleared(words[:index], cleared)
 				args := words[index+1:]
+				if contains([]string{"tmux", "$MUX", "$mux", "$TMUX_BIN"}, base) && active &&
+					tmuxKillServerWithoutSocket(args) {
+					return true
+				}
 				switch {
 				case execShells[base]:
 					for _, key := range inputs {

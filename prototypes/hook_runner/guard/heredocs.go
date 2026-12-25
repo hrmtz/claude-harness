@@ -160,6 +160,81 @@ func shellWords(shell string) ([]string, error) {
 	return shlexSplit(shell, shellWordPunct, " \t\r")
 }
 
+func everyHeredocQuoted(source string) bool {
+	rs := []rune(source)
+	found := false
+	var quote rune
+	for i := 0; i < len(rs); {
+		c := rs[i]
+		if c == '\\' && quote != '\'' {
+			i += 2
+			continue
+		}
+		if (c == '\'' || c == '"') && (quote == 0 || quote == c) {
+			if quote == c {
+				quote = 0
+			} else {
+				quote = c
+			}
+			i++
+			continue
+		}
+		if quote == 0 && i+2 < len(rs) && rs[i] == '<' && rs[i+1] == '<' && rs[i+2] == '<' {
+			i += 3
+			continue
+		}
+		if quote == 0 && i+1 < len(rs) && rs[i] == '<' && rs[i+1] == '<' {
+			tabs := i+2 < len(rs) && rs[i+2] == '-'
+			off := i + 2
+			if tabs {
+				off = i + 3
+			}
+			word, end, ok := heredocWord(rs, off)
+			if !ok || word == "" {
+				return false
+			}
+			found = true
+			if word[0] != '\'' && word[0] != '"' && word[0] != '\\' {
+				return false
+			}
+			i = end
+			continue
+		}
+		i++
+	}
+	return found
+}
+
+func quotedCatRedirect(source string) bool {
+	if !strings.Contains(source, "<<") {
+		return false
+	}
+	var split heredocSplit
+	if catchPy(func() { split = withoutHeredocData(source, false) }) != nil {
+		return false
+	}
+	if len(split.programs) > 0 || len(split.data) == 0 || !everyHeredocQuoted(source) {
+		return false
+	}
+	words, err := shellWords(split.shell)
+	if err != nil {
+		return false
+	}
+	for len(words) > 0 && words[len(words)-1] == "\n" {
+		words = words[:len(words)-1]
+	}
+	saw := false
+	for _, word := range words {
+		if contains([]string{"|", "|&", ";", "&&", "||", "&", "(", ")", "{", "}", "\n"}, word) {
+			return false
+		}
+		if strings.ContainsAny(word, "<>") {
+			saw = true
+		}
+	}
+	return len(words) > 0 && words[0] == "cat" && saw
+}
+
 // Paired strings within one line, escapes, and any other quote character.
 var bodyQuotes = regexp.MustCompile(`(\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*")|['"]`)
 

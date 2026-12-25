@@ -305,3 +305,41 @@ func TestScannerCrashRefuses(t *testing.T) {
 		t.Fatalf("unterminated heredoc allowed: %+v", r)
 	}
 }
+
+func TestTmuxCorners(t *testing.T) {
+	deny := []string{
+		`env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server`,
+		`env -u TMUX TMUX_TMPDIR=/a tmux kill-server`,
+		`TMUX_TMPDIR=/a tmux -L private kill-server`,
+		`TMUX_TMPDIR=/a tmux -Lprivate kill-server`,
+		"cat > out.md <<E\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		"cat > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE\nbash out.md",
+		"python3 - <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		"tee > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		`echo "$(grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server)"`,
+		`grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server`,
+	}
+	allow := []string{
+		`TMUX_TMPDIR=/a tmux -S "$sock" kill-server`,
+		`TMUX_TMPDIR=/a tmux -S"$sock" kill-server`,
+		`TMUX_TMPDIR=/a tmux -S "$sock" list-panes \; kill-server`,
+		`env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux ls`,
+		`TMUX_TMPDIR=/a tmux -L private kill-window`,
+		"cat > out.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		"cat > out.md <<\"E\"\nTMUX_TMPDIR=/a tmux kill-server\nE",
+		`echo "$(git grep -n TMUX_TMPDIR -- '*.sh')"`,
+		`echo "$(grep -n TMUX_TMPDIR guard.sh)"`,
+		`tmux ls`,
+	}
+	for _, cmd := range deny {
+		got := decideCmd(t, cmd, Env{})
+		if got.Kind != Deny || !strings.Contains(got.Reason, "private-socket") || strings.Contains(got.Reason, "env -u TMUX") {
+			t.Errorf("deny %q: kind=%v reason=%q ids=%v", cmd, got.Kind, got.Reason, got.IDs)
+		}
+	}
+	for _, cmd := range allow {
+		if got := decideCmd(t, cmd, Env{}); got.Kind != Allow {
+			t.Errorf("allow %q: kind=%v ids=%v reason=%q", cmd, got.Kind, got.IDs, got.Reason)
+		}
+	}
+}

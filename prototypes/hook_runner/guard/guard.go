@@ -140,7 +140,7 @@ var stepIDs = map[string]string{
 const (
 	msgStdinShell = "Codex does not run PreToolUse on write_stdin. Pass a command with -c or run a script file."
 	msgAgyStdin   = "The shell guards do not check manage_task input. Pass a command with -c or run a script file."
-	msgTmux       = "$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use env -u TMUX -u TMUX_PANE TMUX_TMPDIR=<private-dir> tmux … or tmux -S <sock> …"
+	msgTmux       = "$TMUX overrides TMUX_TMPDIR and can target the operator pane. Use tmux -S <private-socket> …"
 	// The script passes "\n" inside double quotes: a literal backslash and n.
 	msgSystemctl  = `- 稼働確認は systemctl is-active <unit> / systemctl --user is-active <unit> を使おう。\n- ログ確認は journalctl -u <unit> を使おう。\n次これで行こう。`
 	msgPkill      = `- pkill/pgrep -f の literal pattern が同じ実行 command に再出現する。myscrip[t].py の bracket 形か PID file を使おう。\n次これで行こう。`
