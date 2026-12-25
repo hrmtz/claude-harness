@@ -505,12 +505,13 @@ class SubstitutionInBody(unittest.TestCase):
             env.write_text("")
             alias = d / "notes.txt"
             alias.symlink_to(env)
+            (d / "my notes.txt").symlink_to(env)
             plain = d / "readme.txt"
             plain.write_text("")
             for want in ("deny", "allow"):
                 for template in cases[want]:
                     command = (template.replace("ALIAS", str(alias)).replace("ENV", str(env))
-                               .replace("PLAIN", str(plain)))
+                               .replace("PLAIN", str(plain)).replace("DIR", tmp))
                     with self.subTest(command=command):
                         self.assertEqual(bash(command), want)
 

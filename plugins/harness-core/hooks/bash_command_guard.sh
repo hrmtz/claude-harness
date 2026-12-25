@@ -1892,22 +1892,25 @@ if "<<" in sys.argv[1]:
     sources = path_sources(sys.argv[1])
 RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")
 BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
-toks, blind = [], []
-for source in sources:
-    if not source:
-        continue
+RUNS_STRIP = re.compile(r"\$\(|\$\{[ \t\n|]|[`)]")
+def lex_words(source):
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
     lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
     lex.whitespace_split = True
     lex.commenters = ""   # `a#; cat <link` must not hide the read
     try:
-        toks.extend(list(lex))
+        return list(lex)
     except ValueError:
-        toks.extend(re.split(r"[\s;&|<>()]+", source))
+        return re.split(r"[\s;&|<>()]+", source)
+toks, blind = [], []
+for source in sources:
+    if not source:
+        continue
+    toks.extend(lex_words(source))
     toks.append("\n")
     # #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer keeps
-    # one token (or splits it at an inner quote). Check every word of such a source,
-    # split ignoring quotes; extra words only cost an lexists.
+    # one token (or splits it at an inner quote). Each such token is lexed again below;
+    # here every word of the source, split ignoring quotes, is checked as well.
     if RUNS.search(source):
         blind.extend(w for w in BLIND_SPLIT.split(source) if w)
 def candidates(tok):
@@ -1930,6 +1933,8 @@ for i, tok in enumerate(toks):
         continue
     if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
         seg_head = tok.rsplit("/", 1)[-1]
+    if RUNS.search(tok):  # also in git/gh message text: "$(cat 'link')", "$(cat li''nk)"
+        words += [c for w in lex_words(RUNS_STRIP.sub(" ", tok)) if w for c in candidates(w)]
     if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS:
         continue  # git/gh message text, not a path
     words += candidates(tok)

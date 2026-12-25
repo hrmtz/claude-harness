@@ -194,10 +194,12 @@ func TestSubstitutionInBody(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Symlink(env, alias); err != nil {
-		t.Fatal(err)
+	for _, link := range []string{alias, dir + "/my notes.txt"} {
+		if err := os.Symlink(env, link); err != nil {
+			t.Fatal(err)
+		}
 	}
-	r := strings.NewReplacer("ALIAS", alias, "ENV", env, "PLAIN", plain)
+	r := strings.NewReplacer("ALIAS", alias, "ENV", env, "PLAIN", plain, "DIR", dir)
 	for key, want := range map[string]Kind{"deny": Deny, "allow": Allow} {
 		list, _ := cases[key].([]any)
 		if len(list) == 0 {

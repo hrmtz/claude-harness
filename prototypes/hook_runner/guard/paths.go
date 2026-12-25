@@ -250,6 +250,7 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 // keeps one token (or splits it at an inner quote).
 var (
 	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
+	substStrip = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[`)]")
 	substBlind = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
 )
 
@@ -264,18 +265,22 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 			panic(p)
 		}
 	}()
+	lexWords := func(source string) []string {
+		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
+		if lexErr != nil {
+			t = pyReSplitSpaceOps(source)
+		}
+		return t
+	}
 	var toks, blind []string
 	for _, source := range pathSourcesFor(cmd) {
 		if source == "" {
 			continue
 		}
-		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
-		if lexErr != nil {
-			t = pyReSplitSpaceOps(source)
-		}
-		toks = append(toks, t...)
+		toks = append(toks, lexWords(source)...)
 		toks = append(toks, "\n")
-		// check every word of such a source, split ignoring quotes
+		// each such token is lexed again below; here every word of the source,
+		// split ignoring quotes, is checked as well
 		if substRuns.MatchString(source) {
 			for _, w := range substBlind.Split(source, -1) {
 				if w != "" {
@@ -295,6 +300,13 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		}
 		if !haveHead && !leadAssignRe.MatchString(tok) {
 			segHead, haveHead = basename(tok), true
+		}
+		if substRuns.MatchString(tok) { // also in git/gh message text
+			for _, w := range lexWords(substStrip.ReplaceAllString(tok, " ")) {
+				if w != "" {
+					words = append(words, symlinkCandidates(w)...)
+				}
+			}
 		}
 		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] {
 			continue
