@@ -16,7 +16,8 @@ review_init() {
 
 _review_snapshot_unlocked() {
   review_init
-  jq -Rrcs '
+  # jq -R can split a multibyte subject across its read buffer (#873).
+  jq -nc --rawfile log "$FORMATION_REVIEW_LOG" '
     def valid_review_event:
       ((.request_id? | type) == "string")
       and ((.event? | type) == "string")
@@ -28,10 +29,10 @@ _review_snapshot_unlocked() {
       and ((.subject? | type) == "string")
       and ((.created_at? | type) == "string")
       and ((.updated_at? | type) == "string");
-    reduce (split("\n")[] | fromjson? | select(valid_review_event)) as $event
+    reduce ($log | split("\n")[] | fromjson? | select(valid_review_event)) as $event
       ({}; .[$event.request_id] = $event)
     | [.[]] | sort_by(.created_at // .updated_at // "")
-  ' "$FORMATION_REVIEW_LOG"
+  '
 }
 
 review_snapshot() {
