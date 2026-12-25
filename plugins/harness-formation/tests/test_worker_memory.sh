@@ -87,7 +87,7 @@ resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 codex_start_gate() { [[ -s "$work/launch" ]]; }
-start_mailbox_relay() { :; }
+start_mailbox_relay() { echo "$1 $2" >"$work/relay"; }
 tmux_send_submit() {
   [[ "$1" == %99 && "$2" == "Formation bootstrap."*"Briefing: $briefing"* && -s "$work/launch" ]] || return 1
   [[ -z "${failed_submit:-}" ]] || return "$failed_submit"
@@ -491,19 +491,25 @@ unset failed_launch
 rm "$work/preflight"
 echo 'PASS: 10/10 launch failures closed the original pane and preserved any replacement row'
 for submit_rc in "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
-  rm "$work/killed"
+  rm -f "$work/killed" "$work/relay"
   rc=0
   (failed_submit="$submit_rc" cmd_spawn --cli claude "$work/brief.md" fixture) 2>"$work/err" || rc=$?
-  [[ "$rc" == "$submit_rc" && "$(<"$work/killed")" == %99 && ! -s "$REGISTRY" ]]
+  [[ "$rc" == "$submit_rc" ]]
   grep -Fq "seed submission failed (rc=$submit_rc)" "$work/err"
   if [[ "$rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
-    grep -Fq 'may already have been delivered' "$work/err"
+    # The seed may be running in the pane: keep and register it, never close it (#818).
+    [[ ! -e "$work/killed" && "$(<"$work/relay")" == "fixture %99" ]]
+    registry_get fixture | jq -e '.pane_id == "%99"' >/dev/null
+    grep -Fq 'seed unconfirmed: check pane %99' "$work/err"
+    registry_remove fixture
   else
+    [[ "$(<"$work/killed")" == %99 && ! -e "$work/relay" && ! -s "$REGISTRY" ]]
     grep -Fq 'review any folder trust' "$work/err"
   fi
+  [[ ! -s "$REGISTRY" ]]
   rm "$work/launch"
 done
-echo 'PASS: 2/2 Claude seed failures preserved the submit status and removed the failed worker'
+echo 'PASS: 2/2 Claude seed failures kept the submit status; only an unpasted seed closed the worker'
 rc=0
 (cmd_spawn --cli agy --effort bogus "$work/brief.md" fixture) 2>"$work/err" || rc=$?
 [[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]

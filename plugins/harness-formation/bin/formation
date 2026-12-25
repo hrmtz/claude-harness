@@ -2456,10 +2456,13 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       if [[ "$launch_rc" != 0 ]]; then
         echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc)." >&2
         if [[ "$launch_rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
-          echo "formation: the seed may already have been delivered. Check for worker activity before retrying." >&2
-        else
-          echo "formation: run claude in the worker directory with the same account, review any folder trust, login or approval dialog, then retry." >&2
+          # The seed is in the pane, as a draft or a running turn. Closing the
+          # pane would lose that worker, and a respawn would seed it twice (#818).
+          echo "formation: seed unconfirmed: check pane $pane_id. The worker is kept and registered. If the seed is still a draft there, a human submits it in the pane; if the worker is running, leave it. Do not respawn '$name'; reap it first if you want a fresh one." >&2
+          start_mailbox_relay "$name" "$pane_id" "$session_name" "$cli"
+          return "$launch_rc"
         fi
+        echo "formation: run claude in the worker directory with the same account, review any folder trust, login or approval dialog, then retry." >&2
       fi
     fi
   elif [[ "$cli" == qwen ]]; then

@@ -27,6 +27,8 @@ on:
       - "plugins/harness-formation/tests/test_footprint.py"
       - "plugins/harness-formation/tests/test_registry_backfill.py"
       - "plugins/harness-formation/tests/test_rss_stall.py"
+      - "plugins/harness-formation/tests/test_seed_slow_tui.sh"
+      - "plugins/harness-formation/tests/fake_slow_paste_tui.py"
       - "plugins/harness-rails/hooks/**"
       - "plugins/harness-core/tests/test_portable_helpers.sh"
       - "plugins/harness-core/tests/test_agy_hooks.py"
@@ -104,6 +106,7 @@ jobs:
         run: |
           /bin/bash plugins/harness-formation/tests/test_wake_submit.sh
           /bin/bash plugins/harness-formation/tests/test_kimi_seed_submit.sh
+          /bin/bash plugins/harness-formation/tests/test_seed_slow_tui.sh
           python3 -IB plugins/harness-formation/tests/test_tmux_context.py
           python3 -IB plugins/harness-formation/tests/test_registry_backfill.py
           /bin/bash plugins/harness-formation/tests/test_host_portable.sh

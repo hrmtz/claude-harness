@@ -62,11 +62,24 @@ _tmux_bootstrap_ready() {
 _submit_enter_twice() {
   local pane_id="$1" cli="${2:-}"
   sleep "${FORMATION_SUBMIT_SETTLE_S:-0.4}" || return
-  _tmux_bootstrap_ready "$pane_id" "$cli" enter || return
+  _bootstrap_ready_wait "$pane_id" "$cli" || return
   formation_tmux send-keys -t "$pane_id" Enter || return
   sleep "${FORMATION_SUBMIT_RETRY_S:-0.5}" || return
-  _tmux_bootstrap_ready "$pane_id" "$cli" enter || return
+  _bootstrap_ready_wait "$pane_id" "$cli" || return
   formation_tmux send-keys -t "$pane_id" Enter || return
+}
+
+# A busy or loaded TUI can take a while to draw a paste or a submitted turn, so
+# one capture may show neither the editor nor a dialog (#818). Look again for a
+# bounded time; a dialog still stops at once. Nothing is pasted again here.
+_bootstrap_ready_wait() {
+  local pane_id="$1" cli="$2" rc end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-10}))
+  while :; do
+    rc=0
+    _tmux_bootstrap_ready "$pane_id" "$cli" enter || rc=$?
+    [[ "$rc" == 1 ]] && (( SECONDS < end )) || return "$rc"
+    sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || return
+  done
 }
 
 # Send text to a pane and force-submit, robustly.
