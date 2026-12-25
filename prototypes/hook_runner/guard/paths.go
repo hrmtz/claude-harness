@@ -246,7 +246,11 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 	}
 }
 
-var substSplit = regexp.MustCompile("\\$\\(|[`() \t\n\r\f\v;&|<>]+")
+// $(, backtick, bash 5.3 ${ cmd;} / ${| cmd;}: the shell runs these inside quotes too.
+var (
+	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
+	substStrip = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[`)]")
+)
 
 // symlinkTargets returns the credential-named targets of symlinked tokens.
 func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
@@ -259,16 +263,19 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 			panic(p)
 		}
 	}()
+	words := func(source string) []string {
+		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
+		if lexErr != nil {
+			t = pyReSplitSpaceOps(source)
+		}
+		return t
+	}
 	var toks []string
 	for _, source := range pathSourcesFor(cmd) {
 		if source == "" {
 			continue
 		}
-		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
-		if lexErr != nil {
-			t = pyReSplitSpaceOps(source)
-		}
-		toks = append(toks, t...)
+		toks = append(toks, words(source)...)
 		toks = append(toks, "\n")
 	}
 	msgOpts := setOf("-m", "--message", "-t", "--title", "-b", "--body")
@@ -282,14 +289,14 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		if !haveHead && !leadAssignRe.MatchString(tok) {
 			segHead, haveHead = basename(tok), true
 		}
-		subst := strings.Contains(tok, "$(") || strings.Contains(tok, "`")
+		subst := substRuns.MatchString(tok)
 		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] && !subst {
 			continue
 		}
-		// #490: a quoted "$(cat link)" is one token; check the words inside it too
+		// #490: a quoted "$(cat 'link')" is one token; lex the words inside it too
 		parts := []string{tok}
 		if subst {
-			for _, p := range substSplit.Split(tok, -1) {
+			for _, p := range words(substStrip.ReplaceAllString(tok, " ")) {
 				if p != "" {
 					parts = append(parts, p)
 				}

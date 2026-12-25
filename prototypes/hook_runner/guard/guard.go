@@ -152,9 +152,11 @@ const (
 )
 
 var (
-	// #490: a body holding $( or a backtick is not scrubbed (the shell runs it).
-	scrubDouble = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+"(?:[^"\\$` + "`" + `]|\\.|\$+(?:[^"\\$` + "`" + `(]|\\.))*\$*"`)
-	scrubSingle = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+'(?:[^'\\$` + "`" + `]|\\.|\$+(?:[^'\\$` + "`" + `(]|\\.))*\$*'`)
+	scrubDouble = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+"(?:[^"\\]|\\.)*"`)
+	scrubSingle = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+'(?:[^'\\]|\\.)*'`)
+	// #490: a body the shell would run something in ($(, backtick, ${ cmd;}) is kept.
+	scrubRuns   = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
+	scrubEscape = regexp.MustCompile(`\\.`)
 
 	deobfCmds = []sedCmd{
 		{ereRegex(`\$\{IFS\}`), " "},
@@ -251,8 +253,7 @@ func Decide(raw []byte, env Env) (res Result) {
 	}
 
 	at("message scrub")
-	scrubbed := strings.TrimRight(scrubSingle.ReplaceAllString(
-		scrubDouble.ReplaceAllString(cmd+"\n", "${1} _MSG_REDACTED_"), "${1} _MSG_REDACTED_"), "\n")
+	scrubbed := strings.TrimRight(scrubBodies(scrubSingle, scrubBodies(scrubDouble, cmd+"\n")), "\n")
 	at("de-obfuscation pass")
 	deobf := sedRun(scrubbed, deobfCmds)
 	shellCmd := scrubbed
@@ -506,4 +507,14 @@ func percentB(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// scrubBodies is the guard's perl `s/(opt)\s+(body)/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge`.
+func scrubBodies(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		if scrubRuns.MatchString(scrubEscape.ReplaceAllString(m, "")) {
+			return m
+		}
+		return re.ReplaceAllString(m, "${1} _MSG_REDACTED_")
+	})
 }

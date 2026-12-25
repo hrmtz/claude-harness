@@ -153,17 +153,24 @@ fi
 # Issue #1: commit messages / issue bodies that DESCRIBE patterns by name should
 # not trip the guard. `bash -c '<inner>'` and `sh -c '<inner>'` are NOT stripped
 # because those inner strings are real command invocations.
-# #490: a body holding $( or a backtick is kept: the shell runs it (a single-quoted
-# body too, since it may sit inside an outer double-quoted string).
+# #490: a body holding an unescaped $(, backtick or ${<blank or |> (bash 5.3 ${ cmd;})
+# is kept: the shell runs it. A single-quoted body too, since it may sit inside an
+# outer double-quoted string. The body is matched whole first, so the scan always
+# resumes after its closing quote and cannot pair a quote inside it with a later one.
 # ----------------------------------------
 SCRUBBED="$CMD"
 if command -v perl >/dev/null 2>&1; then
     SCRUBBED=$(perl -0777 -pe '
-        s/(--?(?:m|message|b|body|title))\s+"(?:[^"\\\$`]|\\.|\$+(?:[^"\\\$`(]|\\.))*\$*"/${1} _MSG_REDACTED_/g;
-        s/(--?(?:m|message|b|body|title))\s+'\''(?:[^'\''\\\$`]|\\.|\$+(?:[^'\''\\\$`(]|\\.))*\$*'\''/${1} _MSG_REDACTED_/g;
+        sub runs { my ($t) = @_; $t =~ s/\\.//g; $t =~ /\$\(|`|\$\{[ \t\n|]/ }
+        s/(--?(?:m|message|b|body|title))\s+("(?:[^"\\]|\\.)*")/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
+        s/(--?(?:m|message|b|body|title))\s+('\''(?:[^'\''\\]|\\.)*'\'')/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
     ' <<< "$CMD") || guard_scan_failed "message scrub"
 else
-    SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"$`]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\''$`]*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub"
+    # sed cannot decide per body: scrub nothing when any substitution may be present
+    case "$CMD" in
+        *'$('*|*'`'*|*'${'*) ;;
+        *) SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub" ;;
+    esac
 fi
 
 # ----------------------------------------
@@ -1883,18 +1890,20 @@ if "<<" in sys.argv[1]:
     sys.path.insert(0, sys.argv[2])
     from guard_heredocs import path_sources
     sources = path_sources(sys.argv[1])
-toks = []
-for source in sources:
-    if not source:
-        continue
+def words(source):
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
     lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
     lex.whitespace_split = True
     lex.commenters = ""   # `a#; cat <link` must not hide the read
     try:
-        toks.extend(list(lex))
+        return list(lex)
     except ValueError:
-        toks.extend(re.split(r"[\s;&|<>()]+", source))
+        return re.split(r"[\s;&|<>()]+", source)
+toks = []
+for source in sources:
+    if not source:
+        continue
+    toks.extend(words(source))
     toks.append("\n")
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
@@ -1906,7 +1915,8 @@ MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
 # Message text of git/gh only, decided per command segment; every other
 # command's tokens are all checked.
 SEG_BREAK = set(";&|()\n")
-SUBST_SPLIT = re.compile(r"\$\(|[`() \t\n\r\f\v;&|<>]+")
+RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")    # $(, backtick, bash 5.3 ${ cmd;} / ${| cmd;}
+RUNS_STRIP = re.compile(r"\$\(|\$\{[ \t\n|]|[`)]")
 seg_head = None
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
@@ -1916,11 +1926,11 @@ for i, tok in enumerate(toks):
         continue
     if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
         seg_head = tok.rsplit("/", 1)[-1]
-    subst = "$(" in tok or "`" in tok
+    subst = RUNS.search(tok) is not None
     if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS and not subst:
         continue  # git/gh message text, not a path
-    # #490: a quoted "$(cat link)" is one token; check the words inside it too
-    parts = [tok] + [p for p in SUBST_SPLIT.split(tok) if p] if subst else [tok]
+    # #490: a quoted "$(cat 'link')" is one token; lex the words inside it too
+    parts = [tok] + [p for p in words(RUNS_STRIP.sub(" ", tok)) if p] if subst else [tok]
     for t in (c for part in parts for c in candidates(part)):
         # Any existing path whose resolved form differs: the token itself or
         # one of its parent directories is a symlink.

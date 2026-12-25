@@ -8,7 +8,12 @@
     "git commit -m \"x `cat ALIAS`\"",
     "gh pr create --title t --body \"$(cat ENV)\"",
     "echo \"$(<ALIAS)\"",
-    "bash -c \"git commit -m '$(cat ENV)'\""
+    "bash -c \"git commit -m '$(cat ENV)'\"",
+    "echo \"$(cat 'ALIAS')\"",
+    "git commit -m \"$(cat 'ALIAS')\"",
+    "echo -m \"${ cat ENV; }\"",
+    "echo -m \"${| cat ENV; }\"",
+    "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\""
   ],
   "allow": [
     "git commit -m \"fix: handle \\$x in text\"",
@@ -17,6 +22,7 @@
     "git commit -m 'docs: run $(pwd) first'",
     "git commit -m \"docs: \\$(cat .env) is denied\"",
     "echo \"$(cat PLAIN)\"",
+    "git commit -m \"fix: read ${HOME}/.env only through the loader\"",
     "gh pr create --title t --body-file - <<'EOF'\nRun $(pwd) before the loader.\nEOF"
   ]
 }
