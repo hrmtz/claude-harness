@@ -3903,6 +3903,11 @@ child_local_check() {
     child_local_refuse "pane absent"
     return
   }
+  # tmux 3.8 exits 0 and prints an empty pane id when the pane does not exist.
+  if [[ -z "${live%%" "*}" ]]; then
+    child_local_refuse "pane absent"
+    return
+  fi
   if [[ "$live" != "$pane $pid 0" ]]; then
     child_local_refuse "pane binding does not match"
     return

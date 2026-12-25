@@ -428,10 +428,10 @@ Both are parent-only. An active child started with `formation spawn`
 session id are checked on the child's host. A local row from `formation
 register` with no session id is accepted when the caller is its parent and
 the row's socket, server pid and pane match the live server. Wake still
-types only the fixed nudge. A missing socket or pane, a different server
-pid, or a malformed session id is refused with its own message (`socket absent`,
-`pane absent`, `server pid differs`, `row has no session id`) and nothing
-is typed. A remote child uses the same SSH route as `spawn --host`. A dead server, a
+types only the fixed nudge. A missing socket or pane, a malformed or
+different server pid, or a malformed session id is refused with its own
+message (`socket absent`, `pane absent`, `server pid is malformed`,
+`server pid differs`, `row has no session id`) and nothing is typed. A remote child uses the same SSH route as `spawn --host`. A dead server, a
 pane whose session id does not match, or another parent's child is refused
 and nothing is typed.
 

@@ -192,9 +192,10 @@ is the visible screen. Both check the pane, the tmux server and the session
 id on the child's host. A local row from `formation register` with no session
 id is accepted when the caller is its parent and the row's socket, server pid
 and pane match the live server. Wake still types only the fixed nudge. A
-missing socket or pane, a different server pid, or a malformed session id
-is refused with its own message (`socket absent`, `pane absent`, `server pid
-differs`, `row has no session id`) and nothing is typed. A spawned local row
+missing socket or pane, a malformed or different server pid, or a malformed
+session id is refused with its own message (`socket absent`, `pane absent`,
+`server pid is malformed`, `server pid differs`, `row has no session id`)
+and nothing is typed. A spawned local row
 still requires its session id on the pane. A remote manual row uses the same proof as
 `remote-close --kill`: the pane id, `remote_server_pid` and
 `remote_session_id` must match the live pane. A mismatch is refused and
