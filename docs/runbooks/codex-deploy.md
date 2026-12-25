@@ -106,7 +106,10 @@ RUN="$(hostname -s)-$(date -u +%Y%m%dT%H%M%SZ)"
 DEPLOY=(python3 -IB "$KIT/scripts/codex_deploy.py" --repo "$REPO" --run "$RUN" --commit "$RELEASE")
 ```
 
-Require exit 0 from each command. For a remote rollout verify the reviewed
+Require exit 0 from each command. If the `codex` check fails after a Codex
+update, the update has reset `~/.local/bin/codex`. The next Codex session start
+repairs a link to the standalone binary. For anything else, rerun
+`install-cache-safe-entrypoints --replace`. For a remote rollout verify the reviewed
 #611 fix on sender and receiver, with `REMOTE_GATE_FIX` set to its full
 merged commit ID.
 

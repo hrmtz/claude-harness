@@ -76,4 +76,84 @@ HOME="$CUSTOM_HOME" CODEX_HOME="$CUSTOM_STATE" \
 [[ -f "$CUSTOM_STATE/plugins/harness-local-inventory.json" ]]
 [[ ! -e "$CUSTOM_HOME/.codex/plugins/harness-local-inventory.json" ]]
 
+# A plain codex link reset by an upstream update is repaired at SessionStart (#749).
+safe_real="$(readlink -f "$CORE_ROOT/bin/codex-cache-safe")"
+link_home() {
+  local home="$FIXTURE/link-$1"
+  mkdir -p "$home/.local/bin" "$home/.codex/packages/standalone/current/bin"
+  cp "$FAKE_BIN/codex" "$home/.codex/packages/standalone/current/bin/codex"
+  printf '%s\n' "$home"
+}
+run_start() {
+  HOME="$1" PATH="$1/.local/bin:$1/.codex/packages/standalone/current/bin:/usr/bin:/bin" \
+    TEST_CORE_SOURCE="$CORE_ROOT" CODEX_THREAD_ID=test "$INSTALLER" 2>"$1/stderr"
+}
+
+home="$(link_home standalone)"
+ln -s "$home/.codex/packages/standalone/current/bin/codex" "$home/.local/bin/codex"
+run_start "$home"
+[[ "$(readlink -f "$home/.local/bin/codex")" == "$safe_real" ]]
+backup=("$home"/sanada_backup_persistent/codex_link_*)
+[[ ${#backup[@]} == 1 && -L "${backup[0]}/codex.previous" ]]
+[[ "$(cat "${backup[0]}/codex.previous.target")" == \
+   "$home/.codex/packages/standalone/current/bin/codex" ]]
+grep -q 'repaired' "$home/stderr"
+run_start "$home"
+[[ ! -s "$home/stderr" ]]
+echo "standalone link repaired 1/1 with backup 1/1"
+
+# Without a writable backup the link stays and SessionStart still exits 0.
+home="$(link_home nobackupdir)"
+ln -s "$home/.codex/packages/standalone/current/bin/codex" "$home/.local/bin/codex"
+printf 'not a directory\n' >"$home/sanada_backup_persistent"
+run_start "$home"
+[[ "$(readlink "$home/.local/bin/codex")" == "$home/.codex/packages/standalone/current/bin/codex" ]]
+[[ -f "$home/sanada_backup_persistent" ]]
+grep -q 'could not back up' "$home/stderr"
+
+home="$(link_home readonly)"
+ln -s "$home/.codex/packages/standalone/current/bin/codex" "$home/.local/bin/codex"
+mkdir -p "$home/sanada_backup_persistent"
+chmod 555 "$home/sanada_backup_persistent"
+if [[ -w "$home/sanada_backup_persistent" ]]; then
+  echo "read-only backup parent skipped (running as root)"
+else
+  run_start "$home"
+  [[ "$(readlink "$home/.local/bin/codex")" == "$home/.codex/packages/standalone/current/bin/codex" ]]
+  [[ -z "$(ls -A "$home/sanada_backup_persistent")" ]]
+  grep -q 'could not back up' "$home/stderr"
+fi
+chmod 755 "$home/sanada_backup_persistent"
+echo "unwritable backup left the link 2/2, exit 0"
+
+home="$(link_home control)"
+ln -s "$CORE_ROOT/bin/codex-cache-safe" "$home/.local/bin/codex"
+mkdir -p "$home/.local/libexec"
+ln -s "$home/.codex/packages/standalone/current/bin/codex" \
+  "$home/.local/libexec/claude-harness-codex-real"
+run_start "$home"
+[[ "$(readlink "$home/.local/bin/codex")" == "$CORE_ROOT/bin/codex-cache-safe" ]]
+[[ ! -s "$home/stderr" && ! -e "$home/sanada_backup_persistent" ]]
+
+home="$(link_home regular)"
+cp "$FAKE_BIN/codex" "$home/.local/bin/codex"
+run_start "$home"
+[[ ! -L "$home/.local/bin/codex" ]] && cmp -s "$FAKE_BIN/codex" "$home/.local/bin/codex"
+grep -q 'left as is' "$home/stderr"
+
+home="$(link_home dangling)"
+ln -s "$home/missing/codex" "$home/.local/bin/codex"
+run_start "$home"
+[[ "$(readlink "$home/.local/bin/codex")" == "$home/missing/codex" ]]
+grep -q 'left as is' "$home/stderr"
+
+home="$(link_home other)"
+cp "$FAKE_BIN/codex" "$home/my-codex"
+ln -s "$home/my-codex" "$home/.local/bin/codex"
+run_start "$home"
+[[ "$(readlink "$home/.local/bin/codex")" == "$home/my-codex" ]]
+grep -q 'left as is' "$home/stderr"
+[[ ! -e "$home/sanada_backup_persistent" ]]
+echo "control kept 1/1, user binary, dangling and other links reported 3/3"
+
 printf 'test_cache_safe_entrypoints: PASS\n'

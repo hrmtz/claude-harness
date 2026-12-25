@@ -30,7 +30,11 @@ The cache-safe entrypoint installer takes a persistent Sanada backup before
 replacing a conflicting user-level command. The core plugin also runs a
 non-replacing bootstrap as its first Codex `SessionStart` hook, but the explicit
 install step above ensures the dispatcher and direct-launch guard exist before
-the first plugin-backed session starts.
+the first plugin-backed session starts. Each upstream Codex update resets
+`~/.local/bin/codex` to the standalone binary. The bootstrap re-points that one
+link to `codex-cache-safe`, after a backup in
+`~/sanada_backup_persistent/codex_link_<time>/`. It reports any other file or
+link there and leaves it in place unless you pass `--replace`.
 
 The installer needs `jq`. The launcher needs Python 3 and `timeout` (or
 `gtimeout`). Publishing also needs Git and an atomic no-replace rename.
