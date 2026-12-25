@@ -2399,7 +2399,8 @@ cmd_spawn() {
   memory_command="/bin/bash $(printf '%q' "$LIB_DIR/worker_memory.sh") $memory_mib"
   if [[ "$OSTYPE" == darwin* ]]; then
     # A new pane inherits the tmux server's environment, not this invocation's.
-    memory_command="env FORMATION_RSS_INTERVAL_S=$rss_interval $memory_command --pane $guard_pane"
+    # Notices append next to the registry. The relay log is not O_APPEND (#840).
+    memory_command="env FORMATION_RSS_INTERVAL_S=$rss_interval FORMATION_FOOTPRINT_LOG=$(printf '%q' "$FORMATION_DIR/$name.footprint.log") $memory_command --pane $guard_pane"
   fi
   guard_command="$memory_command $guard_command --"
 

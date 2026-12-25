@@ -67,22 +67,27 @@ def run(host, home, fallback, mib):
         return real(args, **kwargs)
 
     notices = io.StringIO()
-    os.environ.update(HOME=str(home), HISTFILE="/dev/null", FORMATION_RSS_INTERVAL_S="0.05")
+    notice_path = home / "notices.log"
+    os.environ.update(HOME=str(home), HISTFILE="/dev/null", FORMATION_RSS_INTERVAL_S="0.05",
+                      FORMATION_FOOTPRINT_LOG=str(notice_path))
     with patch.object(subprocess, "check_output", listing), contextlib.redirect_stderr(notices):
         rc = host.supervise(LIMIT_MIB, [sys.executable, "-IB", "-c", CHILD, str(mib)])
     ps, rss, footprint, out, pages = map(int, (home / "sample").read_text().split())
     limit = LIMIT_MIB << 20
     over = mib > LIMIT_MIB
     path = "libproc" if fallback else "ps"
-    log = notices.getvalue()
+    err = notices.getvalue()
+    log = notice_path.read_text() if notice_path.exists() else ""
     ok = (max(ps * 1024, rss) < limit and footprint >= mib << 20 and (footprint > limit) == over
-          and "unmonitored" not in log and ("with libproc" in log) == fallback
-          and ("exceeded limit" in log) == over
+          and "unmonitored" not in log and "unmonitored" not in err
+          and ("with libproc" in log) == fallback and "with libproc" not in err
+          and ("exceeded limit" in err) == over and "exceeded limit" not in log
           and (rc == 137 and calls == 1 if over else rc == 0 and calls >= 3))
     print(f"{path} {mib} MiB: ps RSS={ps} KiB, libproc RSS={rss // 1024} KiB, "
           f"footprint={footprint // 1024} KiB, paged out={out}/{pages}, "
           f"limit={LIMIT_MIB} MiB, rc={rc} -> {'ok' if ok else 'WRONG'}")
     if not ok:
+        print(err.strip())
         print(log.strip())
     return ok
 

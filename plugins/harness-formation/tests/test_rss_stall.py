@@ -22,7 +22,8 @@ Scenarios (each prints k/n workers as expected):
   escape     a worker allocates during the stall: libproc stops it while the
              stall lasts (the stall waits up to 10 s for that).
   blind-N    libproc fails too: nobody is stopped during the stall (one notice
-             each); the overrun is stopped on the first listing after it.
+             each, in the footprint log); the overrun is stopped on the first
+             listing after it.
 
 Usage: test_rss_stall.py [darwin_process.py]  (defaults to this checkout's lib)
 """
@@ -104,13 +105,16 @@ def run(script, home, stall_s, workers, blind=False):
     env = {k: v for k, v in os.environ.items() if not k.startswith("TMUX")}
     env.update(HOME=str(home), HISTFILE="/dev/null", FORMATION_RSS_INTERVAL_S=str(SCALE))
     logs = [work / f"events.{i}" for i in range(len(workers))]
+    notices = [work / f"footprint.{i}.log" for i in range(len(workers))]
     allocs = [work / f"alloc.{i}" if when else None for i, when in enumerate(workers)]
     procs = []
     for i, alloc in enumerate(allocs):
         child = [sys.executable, "-I", "-c", CHILD, str(alloc or ""), str(end), str(ALLOC_MIB)]
         argv = [sys.executable, "-I", "-c", MONITOR, script, str(slow), str(logs[i]), str(stall),
                 "1" if blind else "0", str(SCALE), str(LIMIT_MIB), *child]
-        procs.append(subprocess.Popen(argv, env=env, stderr=subprocess.PIPE, text=True))
+        penv = dict(env)
+        penv["FORMATION_FOOTPRINT_LOG"] = str(notices[i])
+        procs.append(subprocess.Popen(argv, env=penv, stderr=subprocess.PIPE, text=True))
 
     def seen(i, kind, after=0.0):
         return any(r["event"] == kind and r["t"] >= after for r in events(logs[i]))
@@ -142,7 +146,8 @@ def run(script, home, stall_s, workers, blind=False):
         rows = events(logs[i])
         late = sum(r["event"] == "late" for r in rows)
         at = (rows[-1]["t"] if rows else time.time()) - stall_from
-        results.append({"rc": proc.returncode, "late": late, "at": at, "err": err})
+        log = notices[i].read_text() if notices[i].exists() else ""
+        results.append({"rc": proc.returncode, "late": late, "at": at, "err": err, "log": log})
     return stall_until - stall_from, results
 
 
@@ -155,6 +160,7 @@ def report(name, span, results, expect):
               f" -> {'ok' if ok else 'WRONG'} ({want})")
         if not ok:
             print("      stderr:", r["err"].strip().splitlines()[-2:])
+            print("      log:", r["log"].strip().splitlines()[-4:])
         passed += ok
     print(f"   {passed}/{len(results)} as expected")
     return passed == len(results)
@@ -163,13 +169,16 @@ def report(name, span, results, expect):
 def survived(notice):
     def check(r, span):
         return (r["rc"] == 0 and r["late"] >= 1 and r["at"] > span
-                and r["err"].count(notice) == 1 and r["err"].count("recovered after") == 1)
+                and r["log"].count(notice) == 1 and r["log"].count("recovered after") == 1
+                and notice not in r["err"] and "recovered after" not in r["err"])
     return check
 
 
 def stopped(during):
     def check(r, span):
-        return r["rc"] == 137 and r["late"] >= 1 and ((r["at"] < span) if during else (r["at"] >= span))
+        return (r["rc"] == 137 and r["late"] >= 1
+                and ((r["at"] < span) if during else (r["at"] >= span))
+                and "exceeded limit" in r["err"] and "exceeded limit" not in r["log"])
     return check
 
 
