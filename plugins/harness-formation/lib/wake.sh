@@ -28,14 +28,53 @@ _exit_copy_mode() {
   fi
 }
 
+# Kimi 2.10+ shows this before the input box exists. The selected row is
+# "❯ Trust and continue" (selectedIndex starts at 0; the other row is Exit).
+# A screen that only mentions the words is not the dialog.
+kimi_trust_dialog_screen() {
+  local screen="$1" line trimmed
+  [[ "$screen" == *'Trust and continue'* ]] || return 1
+  [[ "$screen" == *'Trust this project?'* ]] && return 0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    trimmed="${line#"${line%%[![:blank:]]*}"}"
+    [[ "$trimmed" == '❯ Trust and continue'* || "$trimmed" == '❯Trust and continue'* ]] && return 0
+  done <<<"$screen"
+  return 1
+}
+
+# True only when that choice is the selected row, so Enter cannot pick Exit.
+kimi_trust_choice_selected() {
+  local line trimmed
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    trimmed="${line#"${line%%[![:blank:]]*}"}"
+    [[ "$trimmed" == '❯ Trust and continue'* || "$trimmed" == '❯Trust and continue'* ]] && return 0
+  done <<<"$1"
+  return 1
+}
+
+# One Enter. The caller decides whether the parent opted in. This sends
+# nothing unless Trust and continue is selected on the current screen.
+answer_kimi_trust_dialog() {
+  local pane_id="$1" screen
+  screen="$(formation_tmux capture-pane -p -t "$pane_id")" || return 1
+  screen="${screen//$'\302\240'/ }"
+  kimi_trust_choice_selected "$screen" || return 1
+  formation_tmux send-keys -t "$pane_id" Enter
+}
+
 # Only initial bootstraps supply a CLI. A stale editor can sit behind a dialog,
 # and a standalone ❯ can also be a shell prompt after Claude exits.
+# KIMI_TRUST_DIALOG=1 when the visible screen is Kimi's project trust dialog.
 _tmux_bootstrap_ready() {
   local pane_id="$1" cli="$2" action="${3:-paste}" screen
+  KIMI_TRUST_DIALOG=0
   [[ -n "$cli" ]] || return 0
   screen="$(formation_tmux capture-pane -p -t "$pane_id")" || return 1
   # Claude Code uses a non-breaking space after ❯.
   screen="${screen//$'\302\240'/ }"
+  if [[ "$cli" == kimi ]] && kimi_trust_dialog_screen "$screen"; then
+    KIMI_TRUST_DIALOG=1
+  fi
   case "$screen" in
     *'No, exit'*|*'Yes, I trust'*|*'Do you trust'*|*'Quick safety check'*|*'Trust and continue'*|\
     *'requires approval'*|*'Approval request'*|*'Approval required'*|*'Do you want to '*|\

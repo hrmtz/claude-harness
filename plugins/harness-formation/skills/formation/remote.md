@@ -105,8 +105,8 @@ launcher. Only Kimi receives prompt keystrokes. All CLIs default to permission
 bypass. Claude accepts `--sandbox` for normal approvals. Codex runs with
 `--no-daemon` and refuses `--sandbox`. Use `--model` for either and `--effort`
 for Codex. Remote workers have no memory limit. `--memory-mib`,
-`--compact-window`, `--split`, `--orchestrator`, `--exclusive-input` and
-`--task` are refused.
+`--compact-window`, `--split`, `--orchestrator`, `--exclusive-input`,
+`--trust-cwd` and `--task` are refused.
 
 Kimi, Grok and agy use the same flags as [local workers](cli.md). Their
 executables must be on host 2's login PATH. `--sandbox` gives Kimi `-y` and is
