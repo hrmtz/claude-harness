@@ -472,6 +472,22 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual(snapshot(repo), before_repo)
             self.assertEqual(snapshot(home), before_home)
 
+    def test_formation_must_resolve_into_the_hook_checkout(self):
+        """#861: PATH formation and harness-hook must name the same checkout."""
+        with tempfile.TemporaryDirectory(prefix="rs861-form-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            good = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("check formation-path=ok", good.stdout)
+            self.assertIn("verdict DRY-RUN", good.stdout)
+            bad = self._run(home, repo, sha, build, PAST, "--dry-run", formation_outside=True)
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("check formation-path=no", bad.stdout)
+            self.assertIn("verdict FAIL formation-path", bad.stdout)
+            self.assertNotIn("switch: start", bad.stdout)
+            self.assertFalse((home / "sanada_backup_persistent").exists())
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
@@ -489,10 +505,12 @@ class ReleaseSwitchTest(unittest.TestCase):
         (home / "sentinel").write_text("keep\n", encoding="utf-8")
         repo = self._repo(tmp, pin_matches, guard)
         self._copy_script(repo)
+        self._plant_checkout_bins(repo)
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "script")
         git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
         sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+        self._link_hook(home, repo)
         build = home / "build"
         self._write_build(build, PAYLOAD)
         return home, repo, sha, build
@@ -539,12 +557,28 @@ class ReleaseSwitchTest(unittest.TestCase):
         shutil.copy2(SCRIPT, dest)
         dest.chmod(0o755)
 
+    def _plant_checkout_bins(self, repo):
+        hook = repo / "plugins/harness-core/bin/harness-hook"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text(GUARD, encoding="utf-8")
+        hook.chmod(0o755)
+        formation = repo / "plugins/harness-formation/bin/formation"
+        formation.parent.mkdir(parents=True, exist_ok=True)
+        formation.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        formation.chmod(0o755)
+
+    def _link_hook(self, home, repo):
+        link = home / ".local/bin/harness-hook"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists():
+            link.symlink_to(repo / "plugins/harness-core/bin/harness-hook")
+
     def _write_build(self, build, payload):
         build.mkdir()
         for name in BINARIES.values():
             (build / name).write_bytes(payload)
 
-    def _run(self, home, repo, sha, build, at, *extra, timeout=15, extra_env=None):
+    def _run(self, home, repo, sha, build, at, *extra, timeout=15, extra_env=None, formation_outside=False):
         script = repo / "scripts/release_switch.py"
         self.assertTrue(str(script).startswith(str(home.parent)))
         env = os.environ.copy()
@@ -554,6 +588,14 @@ class ReleaseSwitchTest(unittest.TestCase):
         agy = bindir / "agy"
         agy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         agy.chmod(0o755)
+        formation = bindir / "formation"
+        if formation.exists() or formation.is_symlink():
+            formation.unlink()
+        if formation_outside:
+            formation.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            formation.chmod(0o755)
+        else:
+            formation.symlink_to(repo / "plugins/harness-formation/bin/formation")
         env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
         env["RELEASE_SWITCH_LOG"] = str(home / "deploy.log")
         env["PYTHONDONTWRITEBYTECODE"] = "1"

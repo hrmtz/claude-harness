@@ -162,6 +162,28 @@ def dirty_reason(repo):
     return None
 
 
+def formation_reason(repo):
+    """formation on PATH must be this checkout's binary, the checkout harness-hook names."""
+    hook = Path.home() / ".local/bin/harness-hook"
+    checkout = Path(repo).resolve()
+    try:
+        hook_repo = hook.resolve().parents[3]
+    except (OSError, IndexError, RuntimeError):
+        print("check formation-path=no")
+        return "formation-path"
+    found = shutil.which("formation")
+    expected = checkout / "plugins/harness-formation/bin/formation"
+    try:
+        resolved = Path(found).resolve() if found else None
+    except OSError:
+        resolved = None
+    if hook_repo != checkout or resolved != expected:
+        print("check formation-path=no")
+        return "formation-path"
+    print("check formation-path=ok")
+    return None
+
+
 def platform_key():
     if sys.platform.startswith("darwin"):
         os_name = "darwin"
@@ -774,6 +796,9 @@ def run(argv):
     dirty = dirty_reason(repo)
     if dirty:
         return emit(home, [dirty])
+    formation = formation_reason(repo)
+    if formation:
+        return emit(home, [formation])
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))
