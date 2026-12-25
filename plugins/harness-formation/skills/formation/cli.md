@@ -38,7 +38,7 @@ Qwen defaults to supernova:8084 over the tailnet (`100.69.47.90:8084`), separate
 Set `FORMATION_QWEN_ENDPOINT` to override it with a literal `100.64.0.0/10`,
 `127.0.0.0/8` or `[::1]` address and a port from 1 to 65535.
 
-Choose a dedicated worktree without secrets. The adapter handles reports,
+Spawn it from a staging directory outside the live tool repositories (claude-harness, dgx-spark, hippocampus-mcp, dotfiles and any worktree inside them), for example a fresh directory under /private/tmp; copy the inputs in and the results back. The macOS adapter refuses those checkouts because the host runs them. The adapter handles reports,
 completion and follow-ups. Use `formation msg helper "…"`, read
 `formation inbox` and finish with `formation reap helper`. Check the files
 and rerun acceptance tests before committing. The worker uses its own model
