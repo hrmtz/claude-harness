@@ -1895,7 +1895,8 @@ BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
 def subst_bodies(source):
     # Where the shell may run something, guessed fail-closed: for every $( the text up to
     # its paren-counted ) and up to the end; for every ${<blank or |> the text up to the
-    # end; with any backtick, every segment between backticks (\` unescaped first).
+    # end; with any backtick, every segment between backticks (\` unescaped first, and
+    # again with \\ \" \$ \` unescaped as bash does inside double quotes).
     out = []
     for m in RUNS.finditer(source):
         if m.group() == "`":
@@ -1909,6 +1910,7 @@ def subst_bodies(source):
             out.append(source[m.end():j - 1 if depth == 0 else j])
     if "`" in source:
         out += source.replace("\\`", "`").split("`")
+        out += re.sub(r'\\([\\"$`])', r"\1", source).split("`")  # as inside "...": \" -> "
     return out
 def body_words(body):
     # the words before a lexing error, then the plain split as well

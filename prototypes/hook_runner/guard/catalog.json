@@ -273,7 +273,7 @@
  ],
  "allowlist": "<REDACTED|placeholder|example|changeme|<your-key>|test-token|dummy|YOUR_|\\[\\^|\\[:space:\\]|://user:pass(word)?@",
  "sources": {
-  "bash_command_guard.sh": "ceee45b093d254f8d27393c2e08acfa4ed23965016aab0bf7e3ebba54ef089a1",
+  "bash_command_guard.sh": "e1da380ddfeac206021595d6e3af27dbf4b838a54866fc3bc39183b4f0b48ce3",
   "lib.sh": "bae2c397c17f7cf1a22dc47440917161bb7176884eafd5b24fec6cd915c417cc",
   "guard_heredocs.py": "5b3a44388a08bf998f2f021763df7bc15ae19978038e112d99bcb9a6cff6b25a",
   "credential_patterns.sh": "bc3757852a474ff4b76abfdc51c54d3111c74221d1168a3a0b8691b9dc119037",

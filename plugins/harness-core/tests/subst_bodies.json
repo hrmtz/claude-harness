@@ -26,6 +26,7 @@
     "echo -m \"${ cat DIR/no''tes.txt; }\"",
     "echo \"$(echo ')'; cat 'DIR/my notes.txt')\"",
     "echo \"\\`x\" \"`cat 'DIR/my notes.txt'`\"",
+    "echo \"`cat \\\"DIR/my notes.txt\\\"`\"",
     "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\""
   ],
   "allow": [

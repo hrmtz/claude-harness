@@ -249,14 +249,16 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 // #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer
 // keeps one token (or splits it at an inner quote).
 var (
-	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
-	substBlind = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
+	substRuns     = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
+	substDQEscape = regexp.MustCompile(`\\([\\"$` + "`" + `])`)
+	substBlind    = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
 )
 
 // substBodies is where the shell may run something, guessed fail-closed: for
 // every $( the text up to its paren-counted ) and up to the end; for every
 // ${<blank or |> the text up to the end; with any backtick, every segment
-// between backticks (\` unescaped first).
+// between backticks (\` unescaped first, and again with \\ \" \$ \` unescaped
+// as bash does inside double quotes).
 func substBodies(source string) []string {
 	var out []string
 	for _, m := range substRuns.FindAllStringIndex(source, -1) {
@@ -285,6 +287,7 @@ func substBodies(source string) []string {
 	}
 	if strings.Contains(source, "`") {
 		out = append(out, strings.Split(strings.ReplaceAll(source, "\\`", "`"), "`")...)
+		out = append(out, strings.Split(substDQEscape.ReplaceAllString(source, "$1"), "`")...)
 	}
 	return out
 }
