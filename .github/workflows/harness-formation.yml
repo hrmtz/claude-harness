@@ -122,6 +122,7 @@ on:
       - "scripts/tests/test_codex_deploy.py"
       - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_fallback_no_bytecode.py"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
       - "plugins/harness-core/tests/codex_shell_launches.json"
@@ -290,6 +291,7 @@ on:
       - "scripts/tests/test_codex_deploy.py"
       - "docs/runbooks/codex-deploy.md"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
+      - "plugins/harness-core/tests/test_fallback_no_bytecode.py"
       - "plugins/harness-core/tests/test_codex_hook_contract_smoke.py"
       - "plugins/harness-core/tests/test_codex_shell_guard.py"
       - "plugins/harness-core/tests/codex_shell_launches.json"
@@ -424,6 +426,7 @@ jobs:
       - name: Test bounded Codex preflight and mailbox delivery with local fixtures
         run: |
           bash plugins/harness-core/tests/test_codex_cache_safe.sh
+          python3 plugins/harness-core/tests/test_fallback_no_bytecode.py
           bash plugins/harness-core/tests/test_cache_safe_entrypoints.sh
           bash plugins/harness-core/tests/test_harness_hook_resolution.sh
           python3 -m pytest -q plugins/harness-core/tests/test_hook_size_gate.py
