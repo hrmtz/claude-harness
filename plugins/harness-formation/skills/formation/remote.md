@@ -442,6 +442,18 @@ worker IDs and checks the local parent's pane lock and server for the
 latest active registration. See the [upgrade steps](../../README.md#registering-an-existing-pane).
 Pull with `formation inbox` if signaling fails.
 
+After a tmux server restart on host 1 (a reboot or a WSL restart), the remote
+rows still name the parent's old pane, socket and server PID, and reports
+return exit 4. Register the parent again on its new pane, then run
+`formation rebind-remote` from that pane. It lists the parent's active
+remote children; check the plan, then repeat with `--apply`. Each row gets the
+new pane, socket and server PID after a backup to
+`~/sanada_backup_persistent/remote_registry_<time>/`. It rebinds a row only
+when the recorded server is provably gone: the socket is missing or refuses
+connections, or another server PID answers on it. A row bound to a live
+server is refused with `already-bound`, and one refusal writes nothing.
+Rows of other parents are not changed. A second run reports the rebound rows as `current`.
+
 - Exit 0 or 4 means the row is in the mailbox. Exit 4 means signaling failed.
   `signal=unavailable` leaves delivery to `formation inbox`. Do not resend.
 - A first-attempt refusal returns 2 for invalid input or a message conflict,

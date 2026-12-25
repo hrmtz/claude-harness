@@ -19,8 +19,10 @@ export HOME="$fixture/home" FORMATION_HOME="$fixture/data" TMUX_TMPDIR="$fixture
   FORMATION_TEST_FIXTURE=1 TMPDIR="$fixture/tmp" HISTFILE=/dev/null LC_ALL=C
 mkdir -p "$HOME" "$TMPDIR"
 socket="$fixture/tmux-$UID/default"
+other="$fixture/other.sock"  # a second live server: a binding to it is not provably dead (#821)
 cleanup() {
   tmux -S "$socket" kill-server >/dev/null 2>&1 || :
+  tmux -S "$other" kill-server >/dev/null 2>&1 || :
   rm -rf -- "$fixture"
 }
 trap cleanup EXIT
@@ -31,6 +33,8 @@ env -i PATH="$PATH" HOME="$HOME" SHELL=/bin/bash TMUX_TMPDIR="$TMUX_TMPDIR" \
   FORMATION_TEST_FIXTURE=1 FORMATION_HOME="$FORMATION_HOME" \
   tmux -S "$socket" -f /dev/null new-session -d -s fixture 'sleep 300'
 [[ "$(tmux display-message -p '#{socket_path}')" == "$socket" ]]
+tmux -S "$other" -f /dev/null new-session -d -s other 'sleep 300'
+other_pid="$(tmux -S "$other" display-message -p '#{pid}')"
 lead="$(tmux display-message -p '#{pane_id}')"
 old="$(tmux new-window -dP -F '#{pane_id}' 'sleep 300')"  # an earlier lead pane, now someone else
 tmux set-option -p -t "$lead" @formation_identity_locked lead
@@ -153,14 +157,14 @@ for label in "${cases[@]}"; do
     parent-row-mismatch) row="$(jq -c --arg p "$twin_a" '.parent_id = "lead2" | .parent_pane = $p' <<<"$base_row")"
       tmux set-option -p -t "$twin_a" @formation_identity_locked lead2
       lrow="{\"id\":\"lead2\",\"pane_id\":\"$old\"}" ;;
-    already-bound) row="$(jq -c --arg s "$socket" '.tmux_socket = $s | .tmux_server_pid = 2' <<<"$base_row")" ;;
+    already-bound) row="$(jq -c --arg s "$other" --argjson p "$other_pid" '.tmux_socket = $s | .tmux_server_pid = $p' <<<"$base_row")" ;;
     codex-gate-pending) touch "$dir/remote-codex-$(jq -r .session_id <<<"$base_row")" ;;
     backfill-stale-or-incomplete-binding)
       jq -c --arg s "$socket" 'if .id == "lead" then .tmux_socket = $s | .tmux_server_pid = 2 else . end' \
         "$fixture/local.base" >"$registry" ;;
     # A row already on the right pane is checked as fully as the others (review #752 B1).
     current-stale-binding) reason=backfill-stale-or-incomplete-binding
-      row="$(jq -c --arg p "$lead" --arg s "$socket" '.parent_pane = $p | .tmux_socket = $s | .tmux_server_pid = 2' <<<"$base_row")" ;;
+      row="$(jq -c --arg p "$lead" --arg s "$other" --argjson o "$other_pid" '.parent_pane = $p | .tmux_socket = $s | .tmux_server_pid = $o' <<<"$base_row")" ;;
     current-gate-*) reason=codex-gate-pending
       row="$(jq -c --arg p "$lead" '.parent_pane = $p' <<<"$base_row")"
       gate="$dir/remote-codex-$(jq -r .session_id <<<"$base_row")"
