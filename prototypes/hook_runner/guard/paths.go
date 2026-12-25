@@ -250,9 +250,40 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 // keeps one token (or splits it at an inner quote).
 var (
 	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
-	substStrip = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[`)]")
+	substTicks = regexp.MustCompile("`([^`]*)`")
 	substBlind = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
 )
+
+// substBodies is the raw text of every $(...) (parens counted, quotes ignored)
+// and `...` in source, nested ones too.
+func substBodies(source string) []string {
+	var out []string
+	for i := 0; i+1 < len(source); i++ {
+		if source[i] != '$' || source[i+1] != '(' {
+			continue
+		}
+		start, depth, j := i+2, 1, i+2
+		for j < len(source) && depth > 0 {
+			switch source[j] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+			j++
+		}
+		end := j
+		if depth == 0 {
+			end = j - 1
+		}
+		out = append(out, source[start:end])
+		i++ // re.finditer resumes after the match
+	}
+	for _, m := range substTicks.FindAllStringSubmatch(source, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
 
 // symlinkTargets returns the credential-named targets of symlinked tokens.
 func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
@@ -279,14 +310,13 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		}
 		toks = append(toks, lexWords(source)...)
 		toks = append(toks, "\n")
-		// each such token is lexed again below; here every word of the source,
-		// split ignoring quotes, is checked as well
+		// lex each substitution body on its own, and also check every word of the
+		// source split ignoring quotes
 		if substRuns.MatchString(source) {
-			for _, w := range substBlind.Split(source, -1) {
-				if w != "" {
-					blind = append(blind, w)
-				}
+			for _, body := range substBodies(source) {
+				blind = append(blind, lexWords(body)...)
 			}
+			blind = append(blind, substBlind.Split(source, -1)...)
 		}
 	}
 	msgOpts := setOf("-m", "--message", "-t", "--title", "-b", "--body")
@@ -301,20 +331,15 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		if !haveHead && !leadAssignRe.MatchString(tok) {
 			segHead, haveHead = basename(tok), true
 		}
-		if substRuns.MatchString(tok) { // also in git/gh message text
-			for _, w := range lexWords(substStrip.ReplaceAllString(tok, " ")) {
-				if w != "" {
-					words = append(words, symlinkCandidates(w)...)
-				}
-			}
-		}
 		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] {
 			continue
 		}
 		words = append(words, symlinkCandidates(tok)...)
 	}
 	for _, w := range blind {
-		words = append(words, symlinkCandidates(w)...)
+		if w != "" {
+			words = append(words, symlinkCandidates(w)...)
+		}
 	}
 	for _, t := range words {
 		*probed = true

@@ -1892,7 +1892,16 @@ if "<<" in sys.argv[1]:
     sources = path_sources(sys.argv[1])
 RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")
 BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
-RUNS_STRIP = re.compile(r"\$\(|\$\{[ \t\n|]|[`)]")
+def subst_bodies(source):
+    # raw text of every $(...) (parens counted, quotes ignored) and `...`; nested ones too
+    out = []
+    for m in re.finditer(r"\$\(", source):
+        depth, j = 1, m.end()
+        while j < len(source) and depth:
+            depth += {"(": 1, ")": -1}.get(source[j], 0)
+            j += 1
+        out.append(source[m.end():j - 1 if depth == 0 else j])
+    return out + re.findall(r"`([^`]*)`", source)
 def lex_words(source):
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
     lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
@@ -1909,10 +1918,12 @@ for source in sources:
     toks.extend(lex_words(source))
     toks.append("\n")
     # #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer keeps
-    # one token (or splits it at an inner quote). Each such token is lexed again below;
-    # here every word of the source, split ignoring quotes, is checked as well.
+    # one token (or splits it at an inner quote). Lex each body on its own, and also
+    # check every word of the source split ignoring quotes; extra words cost an lexists.
     if RUNS.search(source):
-        blind.extend(w for w in BLIND_SPLIT.split(source) if w)
+        for body in subst_bodies(source):
+            blind.extend(lex_words(body))
+        blind.extend(BLIND_SPLIT.split(source))
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
     out = [tok]
@@ -1933,12 +1944,10 @@ for i, tok in enumerate(toks):
         continue
     if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
         seg_head = tok.rsplit("/", 1)[-1]
-    if RUNS.search(tok):  # also in git/gh message text: "$(cat 'link')", "$(cat li''nk)"
-        words += [c for w in lex_words(RUNS_STRIP.sub(" ", tok)) if w for c in candidates(w)]
     if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS:
         continue  # git/gh message text, not a path
     words += candidates(tok)
-for t in words + [c for w in blind for c in candidates(w)]:
+for t in words + [c for w in blind if w for c in candidates(w)]:
     # Any existing path whose resolved form differs: the token itself or
     # one of its parent directories is a symlink.
     if os.path.lexists(t):
