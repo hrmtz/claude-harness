@@ -18,7 +18,7 @@ proof() {
 }
 still() {
   local id="$1" pane="$2"
-  [[ "$(<"$out")" == "closed=$id pane=still-running host=fixture pane_id=$pane" ]]
+  [[ "$(<"$out")" == "kept=$id pane=still-running host=fixture pane_id=$pane" ]]
   alive "$pane"
   latest "$id" | jq -e '.state == "active"' >/dev/null
   [[ -f "$FORMATION_HOME/remote-tokens/$id.token" ]]
@@ -90,3 +90,43 @@ expect 0 "$cli" remote-close sess
 latest sess | jq -e '.state == "closed"' >/dev/null
 [[ ! -e "$FORMATION_HOME/remote-tokens/sess.token" ]]
 echo '7 PASS a manual pane that is already gone closes without --kill'
+
+unchanged() {
+  local id="$1" pane="$2"
+  [[ ! -s "$out" && "$(<"$a/calls")" == probe ]]
+  grep -Fq 'cannot tell whether the remote pane is still running' "$err"
+  alive "$pane"
+  latest "$id" | jq -e '.state == "active"' >/dev/null
+  [[ -f "$FORMATION_HOME/remote-tokens/$id.token" ]]
+}
+
+touch "$b/fail-list-panes"
+expect 2 "$cli" remote-close old
+unchanged old "$old_pane"
+rm -f "$b/fail-list-panes"
+echo '8 PASS a failing tmux keeps the row and the token'
+
+touch "$b/hang-list-panes"
+expect 2 "$cli" remote-close srv
+unchanged srv "$server_pane"
+rm -f "$b/hang-list-panes"
+echo '9 PASS a timed-out tmux keeps the row and the token'
+
+touch "$b/noserver-list-panes"
+expect 0 "$cli" remote-close srv
+[[ "$(<"$out")" == "closed=srv" && "$(<"$a/calls")" == probe ]]
+latest srv | jq -e '.state == "closed"' >/dev/null
+[[ ! -e "$FORMATION_HOME/remote-tokens/srv.token" ]]
+alive "$server_pane"
+rm -f "$b/noserver-list-panes"
+echo '10 PASS no running server closes the row and kills nothing'
+
+jq 'del(.fixture)' "$hosts" >"$a/hosts-unchecked.json"
+mv "$a/hosts-unchecked.json" "$hosts"
+expect 0 "$cli" remote-close old
+grep -Fq 'pane was not checked' "$err"
+[[ "$(<"$out")" == "closed=old" && ! -s "$a/calls" ]]
+latest old | jq -e '.state == "closed"' >/dev/null
+[[ ! -e "$FORMATION_HOME/remote-tokens/old.token" ]]
+alive "$old_pane"
+echo '11 PASS a missing host entry closes the row without checking the pane'

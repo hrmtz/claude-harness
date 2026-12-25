@@ -1272,18 +1272,32 @@ cmd_remote_close() {
       echo "formation: no active remote registration for this parent" >&2
       exit 8
     fi
-    # No host entry: the pane cannot be checked. Keep the previous close.
-    if [[ ! -f "$FORMATION_DIR/remote_hosts.json" ]]; then
+    # A missing file keeps the old close. A missing key cannot be probed either.
+    # Unreadable JSON stays open: closing it would drop a live registration.
+    listed=missing
+    if [[ -f "$FORMATION_DIR/remote_hosts.json" ]]; then
+      listed="$(jq -r --arg host "$host" 'if has($host) then "yes" else "no" end' \
+        "$FORMATION_DIR/remote_hosts.json" 2>/dev/null)" || listed=bad
+    fi
+    if [[ "$listed" == bad ]]; then
+      echo "formation: cannot read remote host configuration" >&2
+      exit 2
+    fi
+    if [[ "$listed" != yes ]]; then
       remote_append_closed "$row" || exit 2
       remote_prune_heartbeats
       rm -f -- "$FORMATION_HOME/remote-tokens/$id.token" || exit 2
-      printf 'legacy\n'
+      if [[ "$listed" == missing ]]; then printf 'legacy\n'; else printf 'unchecked\n'; fi
       exit 0
     fi
     printf 'manual|%s|%s|%s|%s|%s|%s\n' "$host" "$sid" "$pane" "$registered" "$rpid" "$rsid"
   )" || return $?
   case "$result" in
     legacy)
+      printf 'closed=%s\n' "$id"
+      return 0 ;;
+    unchecked)
+      echo "formation: pane was not checked" >&2
       printf 'closed=%s\n' "$id"
       return 0 ;;
     spawn\|*)
@@ -1320,14 +1334,14 @@ cmd_remote_close() {
     else
       echo "formation: pane still running; rerun with --kill" >&2
     fi
-    printf 'closed=%s pane=still-running host=%s pane_id=%s\n' "$id" "$host" "$pane"
+    printf 'kept=%s pane=still-running host=%s pane_id=%s\n' "$id" "$host" "$pane"
     return 2
   fi
   session_n="${remote_session_id#\$}"
   if ! remote_host_pipe kill "$pane" "$remote_server_pid" "$session_n" ||
      [[ "$remote_reply" != "ok verb=kill" ]]; then
     echo "formation: refusing to kill; pane, server and session do not match the row" >&2
-    printf 'closed=%s pane=still-running host=%s pane_id=%s\n' "$id" "$host" "$pane"
+    printf 'kept=%s pane=still-running host=%s pane_id=%s\n' "$id" "$host" "$pane"
     return 2
   fi
   manual_commit_close "$id" "$sid" "$parent_id" || return $?
