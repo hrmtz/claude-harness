@@ -509,12 +509,46 @@ func percentB(s string) string {
 	return b.String()
 }
 
+// matchInsideQuotes reports whether byte pos is inside a single or double quote.
+// #819: a -m that itself sits in quotes is not a message flag.
+func matchInsideQuotes(s string, pos int) bool {
+	quote := byte(0)
+	for i := 0; i < pos && i < len(s); {
+		c := s[i]
+		if quote != '\'' && c == '\\' {
+			i += 2
+			continue
+		}
+		if (c == '\'' || c == '"') && (quote == 0 || quote == c) {
+			if quote == c {
+				quote = 0
+			} else {
+				quote = c
+			}
+		}
+		i++
+	}
+	return quote != 0
+}
+
 // scrubBodies is the guard's perl `s/(opt)\s+(body)/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge`.
 func scrubBodies(re *regexp.Regexp, s string) string {
-	return re.ReplaceAllStringFunc(s, func(m string) string {
-		if scrubRuns.MatchString(scrubEscape.ReplaceAllString(m, "")) {
-			return m
+	spans := re.FindAllStringIndex(s, -1)
+	if len(spans) == 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for _, sp := range spans {
+		b.WriteString(s[last:sp[0]])
+		m := s[sp[0]:sp[1]]
+		if matchInsideQuotes(s, sp[0]) || scrubRuns.MatchString(scrubEscape.ReplaceAllString(m, "")) {
+			b.WriteString(m)
+		} else {
+			b.WriteString(re.ReplaceAllString(m, "${1} _MSG_REDACTED_"))
 		}
-		return re.ReplaceAllString(m, "${1} _MSG_REDACTED_")
-	})
+		last = sp[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
 }

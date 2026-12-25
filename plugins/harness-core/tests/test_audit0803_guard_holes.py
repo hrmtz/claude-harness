@@ -54,6 +54,16 @@ def bash(command):
     return decide(BASH_GUARD, {"tool_name": "Bash", "tool_input": {"command": command}})
 
 
+class QuoteAwareMessageScrub(unittest.TestCase):
+    """#819: a quoted -m " is not a message flag and must not hide the next command."""
+
+    def test_quoted_flag_does_not_hide_a_read(self):
+        self.assertEqual(bash("echo '-m \"'; cat .env; echo '\"'"), "deny")
+
+    def test_real_message_flag_still_scrubs(self):
+        self.assertEqual(bash('git commit -m "fix: the .env loader skips blank lines"'), "allow")
+
+
 class BodyValueScan(unittest.TestCase):
     def test_same_body_file_before_and_after_content_change(self):
         # A broken path scanner silently allowed both commands on macOS Bash 3.2.

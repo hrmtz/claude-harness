@@ -162,13 +162,36 @@ SCRUBBED="$CMD"
 if command -v perl >/dev/null 2>&1; then
     SCRUBBED=$(perl -0777 -pe '
         sub runs { my ($t) = @_; $t =~ s/\\.//g; $t =~ /\$\(|`|\$\{[ \t\n|]/ }
-        s/(--?(?:m|message|b|body|title))\s+("(?:[^"\\]|\\.)*")/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
-        s/(--?(?:m|message|b|body|title))\s+('\''(?:[^'\''\\]|\\.)*'\'')/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
+        # #819: a quoted -m " is not a message flag. Scrubbing it hides the command after it.
+        # chr(39) keeps this program inside the shell single quotes.
+        sub inside_quotes {
+            my ($s, $pos) = @_;
+            my $sq = chr(39);
+            my $q = "";
+            my $i = 0;
+            while ($i < $pos) {
+                my $c = substr($s, $i, 1);
+                if ($q ne $sq && $c eq "\\") { $i += 2; next; }
+                if (($c eq $sq || $c eq "\"") && ($q eq "" || $q eq $c)) {
+                    $q = ($q eq $c) ? "" : $c;
+                }
+                $i++;
+            }
+            return $q ne "";
+        }
+        sub scrub_one {
+            my ($whole, $flag, $body, $pos) = @_;
+            return $whole if inside_quotes($_, $pos) || runs($body);
+            return "$flag _MSG_REDACTED_";
+        }
+        s/(--?(?:m|message|b|body|title))\s+("(?:[^"\\]|\\.)*")/scrub_one($&, $1, $2, $-[0])/ge;
+        s/(--?(?:m|message|b|body|title))\s+('\''(?:[^'\''\\]|\\.)*'\'')/scrub_one($&, $1, $2, $-[0])/ge;
     ' <<< "$CMD") || guard_scan_failed "message scrub"
 else
-    # sed cannot decide per body: scrub nothing when any substitution may be present
+    # sed cannot decide per body: scrub nothing when any substitution may be present.
+    # #819: a single quote can hide -m " around a later command, so do not scrub blindly then either.
     case "$CMD" in
-        *'$('*|*'`'*|*'${'*) ;;
+        *'$('*|*'`'*|*'${'*|*"'"*) ;;
         *) SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub" ;;
     esac
 fi

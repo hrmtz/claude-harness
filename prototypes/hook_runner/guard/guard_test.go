@@ -176,6 +176,18 @@ func TestQuotedHeredocs(t *testing.T) {
 	}
 }
 
+// #819: a quoted -m " is not a message flag (test_audit0803 QuoteAwareMessageScrub).
+func TestQuoteAwareMessageScrub(t *testing.T) {
+	deny := `echo '-m "'; cat .env; echo '"'`
+	if got := decideCmd(t, deny, Env{}); got.Kind != Deny {
+		t.Fatalf("%q: got %v %v, want deny", deny, got.Kind, got.IDs)
+	}
+	allow := `git commit -m "fix: the .env loader skips blank lines"`
+	if got := decideCmd(t, allow, Env{}); got.Kind != Allow {
+		t.Fatalf("%q: got %v %v, want allow", allow, got.Kind, got.IDs)
+	}
+}
+
 // #490: the shell runs $( and backticks inside -m/--body text (shared with
 // test_audit0803_guard_holes.py SubstitutionInBody).
 func TestSubstitutionInBody(t *testing.T) {
