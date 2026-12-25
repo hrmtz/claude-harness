@@ -520,6 +520,12 @@ func programWords(program string, f func(string) bool) bool {
 					if f(word) {
 						return true
 					}
+					// `args=<command>` reads as an assignment prefix in a shell (#811).
+					for i, c := range word {
+						if c == '=' && f(word[i+1:]) {
+							return true
+						}
+					}
 					break
 				}
 			}

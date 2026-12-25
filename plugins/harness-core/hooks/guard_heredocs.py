@@ -265,6 +265,10 @@ def program_inputs(programs):
                     name in word for name in ("systemctl", "pkill", "pgrep", "sops", "exec-env")
                 ):
                     yield word
+                    # `args=<command>` reads as an assignment prefix in a shell (#811).
+                    for i, c in enumerate(word):
+                        if c == "=":
+                            yield word[i + 1:]
 
 
 def shell_sources(source, depth=0):

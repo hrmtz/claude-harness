@@ -10,7 +10,9 @@
     "tee notes <<\\E\nowner's note\nE\ngh issue view 803",
     "cat > json.py <<'E'\n# owner's note\nprint(42)\nE\npython3 -m json.tool b.json",
     "cat > a.md <<'E'\nowner's note\nthe \"systemctl status fixture\" one\nowner's note\nE\necho ok",
-    "gh issue comment 1 --body-file - <<'E'\nowner's note 'systemctl status fixture' owner's note\nE"
+    "gh issue comment 1 --body-file - <<'E'\nowner's note 'systemctl status fixture' owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nx = \"a=b c\"\nprint(x)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nprint(\"note=see the systemctl docs\")\nE"
   ],
   "deny": [
     "bash <<'E'\n# owner's note\nsystemctl status fixture\nE",
@@ -31,7 +33,15 @@
     "python3 - <<'E'\n# owner's note\nx = \"#\"; import os; os.system(\"systemctl status fixture\")\n# owner's note\nE",
     "python3 - <<'E'\n# owner's note\nimport os\ncmd = \"systemctl status fixture\"; os.system(cmd)\n# owner's note\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run([\"bash\", \"-c\", \"systemctl status fixture\"])\n# owner's note\nE",
-    "python3 - <<'E'\n# owner's note\nimport os\nos.system('''systemctl status fixture''')\n# owner's note\nE"
+    "python3 - <<'E'\n# owner's note\nimport os\nos.system('''systemctl status fixture''')\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(args=\"systemctl status fixture\", shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(args='systemctl status fixture', shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\ncmd=\"systemctl status fixture\"\nos.system(cmd)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(args = \"systemctl status fixture\", shell = True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(shell=True,args=\"systemctl status fixture\")\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(x,args=\"systemctl status fixture\")\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nself.cmd=\"systemctl status fixture\"\nsubprocess.run(self.cmd, shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\ncmd+=\"systemctl status fixture\"\nsubprocess.run(cmd, shell=True)\nE"
   ],
   "deny_credential": [
     "bash <<'E'\ncat ~/.aws/credentials\nE",
