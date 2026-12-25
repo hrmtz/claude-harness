@@ -131,9 +131,14 @@ def oauth_account_present(path):
 
 def has_login(path):
     marker = path / ".credentials.json"
-    if not marker.is_symlink() and marker.is_file():
-        return True
-    return oauth_account_present(path / ".claude.json")
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return oauth_account_present(path / ".claude.json")
+    except OSError:
+        return False
+    # A symlink, directory or other node is present, so it is not a Keychain-only login.
+    return stat.S_ISREG(info.st_mode)
 
 
 def resolve(role, explicit):

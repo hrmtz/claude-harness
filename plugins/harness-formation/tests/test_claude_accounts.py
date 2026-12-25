@@ -282,6 +282,19 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
         self.assertEqual(out, f"acct-b:{self.second}\n")
         self.assertNotIn(secret, out)
 
+        # A credentials node that exists is not "absent", even if it is not a regular file.
+        cred_target = self.home / "cred-target"
+        cred_target.write_text(secret)
+        credentials.symlink_to(cred_target)
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        self.assertIn("every launch through the harness will be refused on this host", err)
+        credentials.unlink()
+        credentials.symlink_to(self.home / "missing-cred")
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        credentials.unlink()
+
         for payload in (
             {},
             {"oauthAccount": None},
