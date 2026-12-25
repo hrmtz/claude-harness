@@ -28,7 +28,10 @@
     "python3 - <<E\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\n# owner's note\nE",
     "cat > t.py <<'E'\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\n# owner's note\nE\npython3 t.py",
     "node <<'E'\n// owner's note\nrequire(\"child_process\").execSync(\"systemctl status fixture\")\n// owner's note\nE",
-    "python3 - <<'E'\n# owner's note\nx = \"#\"; import os; os.system(\"systemctl status fixture\")\n# owner's note\nE"
+    "python3 - <<'E'\n# owner's note\nx = \"#\"; import os; os.system(\"systemctl status fixture\")\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\ncmd = \"systemctl status fixture\"; os.system(cmd)\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run([\"bash\", \"-c\", \"systemctl status fixture\"])\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\nos.system('''systemctl status fixture''')\n# owner's note\nE"
   ],
   "deny_credential": [
     "bash <<'E'\ncat ~/.aws/credentials\nE",

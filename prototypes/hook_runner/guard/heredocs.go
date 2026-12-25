@@ -3,6 +3,7 @@ package guard
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -159,7 +160,7 @@ func shellWords(shell string) ([]string, error) {
 	return shlexSplit(shell, shellWordPunct, " \t\r")
 }
 
-// Keep escapes and paired strings when a line contains a stray quote.
+// Paired strings within one line, escapes, and any other quote character.
 var bodyQuotes = regexp.MustCompile(`(\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*")|['"]`)
 
 func quotedProgram(body string) string {
@@ -485,32 +486,47 @@ func substitutionSpans(source string, heredoc bool) []span {
 // programInputs is the lazy generator program_inputs: f returns true to stop
 // (Python's any() short-circuit), and an exception surfaces only when reached.
 func programInputs(programs []string, f func(string) bool) bool {
-	for _, program := range programs {
-		if f(program) {
-			return true
+	for _, source := range programs {
+		texts := []string{source}
+		if strings.ContainsAny(source, "'\"") {
+			// Shell quotes in interpreter source can pair across lines and hide
+			// the code between them (#807). Also scan it without any quotes, and
+			// with only the strings that open and close on one line.
+			texts = append(texts, strings.NewReplacer("'", "", "\"", "").Replace(source),
+				bodyQuotes.ReplaceAllString(source, "$1"))
 		}
-		// Shell quotes in interpreter source can pair across lines and hide
-		// the code between them. Scan a copy without them too (#807).
-		if strings.ContainsAny(program, "'\"") && f(strings.NewReplacer("'", "", "\"", "").Replace(program)) {
-			return true
+		for i, program := range texts {
+			if slices.Contains(texts[:i], program) {
+				continue
+			}
+			if programWords(program, f) {
+				return true
+			}
 		}
-		shell := withoutHeredocData(program, false).shell
-		tokens, err := shellWords(shell)
-		for _, word := range tokens {
-			if strings.IndexFunc(word, pyIsSpace) >= 0 {
-				for _, name := range []string{"systemctl", "pkill", "pgrep", "sops", "exec-env"} {
-					if strings.Contains(word, name) {
-						if f(word) {
-							return true
-						}
-						break
+	}
+	return false
+}
+
+func programWords(program string, f func(string) bool) bool {
+	if f(program) {
+		return true
+	}
+	shell := withoutHeredocData(program, false).shell
+	tokens, err := shellWords(shell)
+	for _, word := range tokens {
+		if strings.IndexFunc(word, pyIsSpace) >= 0 {
+			for _, name := range []string{"systemctl", "pkill", "pgrep", "sops", "exec-env"} {
+				if strings.Contains(word, name) {
+					if f(word) {
+						return true
 					}
+					break
 				}
 			}
 		}
-		if err != nil {
-			raiseValue(err.Error())
-		}
+	}
+	if err != nil {
+		raiseValue(err.Error())
 	}
 	return false
 }
