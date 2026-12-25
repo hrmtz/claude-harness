@@ -246,6 +246,8 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 	}
 }
 
+var substSplit = regexp.MustCompile("\\$\\(|[`() \t\n\r\f\v;&|<>]+")
+
 // symlinkTargets returns the credential-named targets of symlinked tokens.
 func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 	defer func() {
@@ -280,15 +282,27 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		if !haveHead && !leadAssignRe.MatchString(tok) {
 			segHead, haveHead = basename(tok), true
 		}
-		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] {
+		subst := strings.Contains(tok, "$(") || strings.Contains(tok, "`")
+		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] && !subst {
 			continue
 		}
-		for _, t := range symlinkCandidates(tok) {
-			*probed = true
-			if _, err := os.Lstat(t); err == nil {
-				r := pyRealpath(t)
-				if r != pyAbspath(t) && credentialName.MatchString(r) {
-					seen[r] = true
+		// #490: a quoted "$(cat link)" is one token; check the words inside it too
+		parts := []string{tok}
+		if subst {
+			for _, p := range substSplit.Split(tok, -1) {
+				if p != "" {
+					parts = append(parts, p)
+				}
+			}
+		}
+		for _, part := range parts {
+			for _, t := range symlinkCandidates(part) {
+				*probed = true
+				if _, err := os.Lstat(t); err == nil {
+					r := pyRealpath(t)
+					if r != pyAbspath(t) && credentialName.MatchString(r) {
+						seen[r] = true
+					}
 				}
 			}
 		}

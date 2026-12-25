@@ -152,8 +152,9 @@ const (
 )
 
 var (
-	scrubDouble = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+"(?:[^"\\]|\\.)*"`)
-	scrubSingle = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+'(?:[^'\\]|\\.)*'`)
+	// #490: a body holding $( or a backtick is not scrubbed (the shell runs it).
+	scrubDouble = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+"(?:[^"\\$` + "`" + `]|\\.|\$+(?:[^"\\$` + "`" + `(]|\\.))*\$*"`)
+	scrubSingle = regexp.MustCompile(`(--?(?:m|message|b|body|title))[\t\n\v\f\r ]+'(?:[^'\\$` + "`" + `]|\\.|\$+(?:[^'\\$` + "`" + `(]|\\.))*\$*'`)
 
 	deobfCmds = []sedCmd{
 		{ereRegex(`\$\{IFS\}`), " "},

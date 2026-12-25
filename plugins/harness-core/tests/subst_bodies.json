@@ -1,0 +1,22 @@
+{
+  "_doc": "#490: a command substitution inside an -m/--body/--title argument still runs. ENV is a synthetic dotenv-named file, ALIAS a symlink to it, PLAIN an ordinary file; tests replace them with absolute temp paths.",
+  "deny": [
+    "echo -m \"$(cat ENV)\"",
+    "echo -m \"$(cat ALIAS)\"",
+    "echo \"$(cat ALIAS)\"",
+    "git commit -m \"$(cat ALIAS)\"",
+    "git commit -m \"x `cat ALIAS`\"",
+    "gh pr create --title t --body \"$(cat ENV)\"",
+    "echo \"$(<ALIAS)\"",
+    "bash -c \"git commit -m '$(cat ENV)'\""
+  ],
+  "allow": [
+    "git commit -m \"fix: handle \\$x in text\"",
+    "git commit -m \"fix: the .env loader skips blank lines\"",
+    "git commit -m \"fix: it's the .env loader\"",
+    "git commit -m 'docs: run $(pwd) first'",
+    "git commit -m \"docs: \\$(cat .env) is denied\"",
+    "echo \"$(cat PLAIN)\"",
+    "gh pr create --title t --body-file - <<'EOF'\nRun $(pwd) before the loader.\nEOF"
+  ]
+}

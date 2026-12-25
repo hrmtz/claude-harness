@@ -176,6 +176,42 @@ func TestQuotedHeredocs(t *testing.T) {
 	}
 }
 
+// #490: the shell runs $( and backticks inside -m/--body text (shared with
+// test_audit0803_guard_holes.py SubstitutionInBody).
+func TestSubstitutionInBody(t *testing.T) {
+	data, err := os.ReadFile("../../../plugins/harness-core/tests/subst_bodies.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string]any
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	env, alias, plain := dir+"/."+"env.local", dir+"/notes.txt", dir+"/readme.txt"
+	for _, f := range []string{env, plain} {
+		if err := os.WriteFile(f, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(env, alias); err != nil {
+		t.Fatal(err)
+	}
+	r := strings.NewReplacer("ALIAS", alias, "ENV", env, "PLAIN", plain)
+	for key, want := range map[string]Kind{"deny": Deny, "allow": Allow} {
+		list, _ := cases[key].([]any)
+		if len(list) == 0 {
+			t.Fatalf("no %s cases", key)
+		}
+		for _, template := range list {
+			cmd := r.Replace(template.(string))
+			if got := decideCmd(t, cmd, Env{}); got.Kind != want {
+				t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
+			}
+		}
+	}
+}
+
 func TestDecideBasics(t *testing.T) {
 	for cmd, want := range map[string]Kind{
 		"git status":                  Allow,

@@ -153,15 +153,17 @@ fi
 # Issue #1: commit messages / issue bodies that DESCRIBE patterns by name should
 # not trip the guard. `bash -c '<inner>'` and `sh -c '<inner>'` are NOT stripped
 # because those inner strings are real command invocations.
+# #490: a body holding $( or a backtick is kept: the shell runs it (a single-quoted
+# body too, since it may sit inside an outer double-quoted string).
 # ----------------------------------------
 SCRUBBED="$CMD"
 if command -v perl >/dev/null 2>&1; then
     SCRUBBED=$(perl -0777 -pe '
-        s/(--?(?:m|message|b|body|title))\s+"(?:[^"\\]|\\.)*"/${1} _MSG_REDACTED_/g;
-        s/(--?(?:m|message|b|body|title))\s+'\''(?:[^'\''\\]|\\.)*'\''/${1} _MSG_REDACTED_/g;
+        s/(--?(?:m|message|b|body|title))\s+"(?:[^"\\\$`]|\\.|\$+(?:[^"\\\$`(]|\\.))*\$*"/${1} _MSG_REDACTED_/g;
+        s/(--?(?:m|message|b|body|title))\s+'\''(?:[^'\''\\\$`]|\\.|\$+(?:[^'\''\\\$`(]|\\.))*\$*'\''/${1} _MSG_REDACTED_/g;
     ' <<< "$CMD") || guard_scan_failed "message scrub"
 else
-    SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub"
+    SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"$`]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\''$`]*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub"
 fi
 
 # ----------------------------------------
@@ -1904,6 +1906,7 @@ MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
 # Message text of git/gh only, decided per command segment; every other
 # command's tokens are all checked.
 SEG_BREAK = set(";&|()\n")
+SUBST_SPLIT = re.compile(r"\$\(|[`() \t\n\r\f\v;&|<>]+")
 seg_head = None
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
@@ -1913,9 +1916,12 @@ for i, tok in enumerate(toks):
         continue
     if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
         seg_head = tok.rsplit("/", 1)[-1]
-    if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS:
+    subst = "$(" in tok or "`" in tok
+    if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS and not subst:
         continue  # git/gh message text, not a path
-    for t in candidates(tok):
+    # #490: a quoted "$(cat link)" is one token; check the words inside it too
+    parts = [tok] + [p for p in SUBST_SPLIT.split(tok) if p] if subst else [tok]
+    for t in (c for part in parts for c in candidates(part)):
         # Any existing path whose resolved form differs: the token itself or
         # one of its parent directories is a symlink.
         if os.path.lexists(t):
