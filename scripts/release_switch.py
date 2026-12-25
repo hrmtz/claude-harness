@@ -54,6 +54,8 @@ STEPS = (
     "compare-caches",
     "control-deny",
     "control-allow",
+    "fp3",
+    "latency",
     "probe",
 )
 # name, path relative to home, directory (not a file)
@@ -620,6 +622,38 @@ def prove_controls(guard):
     return ok, lines
 
 
+def prove_fp3(guard, home):
+    """Read-only fp3 matrix: plain deny, heredoc-then-bash, and a harmless command."""
+    heredoc = "cat > /tmp/w.sh <<'E'\n" + DENIED + "\nE\nbash /tmp/w.sh"
+    cases = (
+        ("plain-denied", DENIED, "deny"),
+        ("heredoc-denied", heredoc, "deny"),
+        ("harmless", "git status", "allow"),
+    )
+    runners = [("shell-bash", ["bash", str(guard)])]
+    for bash in ("/bin/bash", "/opt/homebrew/bin/bash"):
+        if Path(bash).is_file():
+            runners.append(("shell-" + bash, [bash, str(guard)]))
+    hook = Path(home) / ".local/bin/harness-hook"
+    if hook.is_file():
+        runners.append(("dispatcher", [str(hook), "harness-core", "hooks/bash_command_guard.sh"]))
+    lines = []
+    ok = True
+    for name, command, expect in cases:
+        for label, argv in runners:
+            ran, result, rc = run_guard(argv, command)
+            shown = "none" if rc is None else str(rc)
+            lines.append(
+                "fp3 " + name + " " + label + " ran=" + ("1" if ran else "0")
+                + " rc=" + shown + " result=" + result
+            )
+            if not ran or result != expect:
+                ok = False
+    if not ok:
+        lines.append("fp3-failed")
+    return ok, lines
+
+
 def fallback_count(home):
     log = Path(home) / ".claude/state/hook_logs/hooks.log"
     if not log.is_file():
@@ -801,6 +835,12 @@ def post_switch(repo, sha, home, build_dir, reasons):
             if not ok:
                 reasons.append("control-failed")
             reasons.extend(dispatcher_controls(home))
+            print("step fp3")
+            ok3, extra = prove_fp3(guard, home)
+            for line in extra:
+                print(line)
+            if not ok3:
+                reasons.append("fp3-failed")
     finally:
         shutil.rmtree(guard_dir, ignore_errors=True)
     marker = home / ".config/harness/enable/go_guard"

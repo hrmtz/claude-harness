@@ -554,6 +554,33 @@ class ReleaseSwitchTest(unittest.TestCase):
                 r"state HEAD=" + short + r" dirty=1 time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",
             )
 
+    def test_fp3_matrix_covers_heredoc_and_bash_versions(self):
+        """#861: read-only guard proof splits bash version and the heredoc-then-bash case."""
+        with tempfile.TemporaryDirectory(prefix="rs861-fp3-") as tmp:
+            root = Path(tmp)
+            guard = root / "bash_command_guard.sh"
+            guard.write_text(GUARD, encoding="utf-8")
+            guard.chmod(0o700)
+            home = root / "home"
+            home.mkdir()
+            ok, lines = self.mod.prove_fp3(guard, home)
+            text = "\n".join(lines)
+            self.assertTrue(ok, text)
+            for name in ("plain-denied", "heredoc-denied", "harmless"):
+                self.assertIn("fp3 " + name, text)
+            self.assertIn("shell-bash", text)
+            self.assertIn("result=deny", text)
+            self.assertIn("result=allow", text)
+            if Path("/bin/bash").is_file():
+                self.assertIn("shell-/bin/bash", text)
+            if Path("/opt/homebrew/bin/bash").is_file():
+                self.assertIn("shell-/opt/homebrew/bin/bash", text)
+            self.assertNotIn("fp3-failed", text)
+            guard.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+            bad_ok, bad_lines = self.mod.prove_fp3(guard, home)
+            self.assertFalse(bad_ok)
+            self.assertIn("fp3-failed", "\n".join(bad_lines))
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
