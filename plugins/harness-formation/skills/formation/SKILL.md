@@ -162,6 +162,7 @@ formation integration-audit --repo OWNER/REPO  # read-only reconciliation of wor
 formation registry-check  # read-only: each registry row vs live panes (ok | stale_dead_pane | stale_pane_reused)
 formation registry-backfill [--socket PATH]... [--apply]  # preview legacy tmux bindings before rollout
 formation registry-prune --stale [--apply]   # remove only stale rows; dry run without --apply
+formation rebind-remote [--apply]  # after a tmux restart: move your remote children to this pane and server
 formation inbox           # reports addressed to you
 formation inbox --history # last 50 addressed rows; does not move the unread cursor
 formation msg <id> "<x>"  # send instruction to worker

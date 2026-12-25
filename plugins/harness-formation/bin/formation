@@ -725,6 +725,10 @@ Parent (lead) commands:
                                           (falls back to last pane line if no report yet)
   formation repair-parent <worker_id>     Repair one legacy null parent route from the
                                           verified current caller pane's locked identity
+  formation rebind-remote [--apply]       After a tmux server restart, point the caller's
+                                          remote children at its pane and server. Refuses
+                                          rows whose recorded server is alive. Dry run
+                                          without --apply; --apply backs up first.
   formation reparent [--approve] <old> <new> <worker_id>...
                                           Move direct children, open ASKs and unread mail.
                                           The old parent can approve for later application.
@@ -3072,6 +3076,29 @@ cmd_registry_backfill() {
   python3 -IB "$LIB_DIR/registry_backfill.py" "$FORMATION_DIR" "$@"
 }
 
+# After a tmux server restart, point this parent's remote children at its new
+# pane and server (#821). Rows whose recorded server is still alive are refused.
+cmd_rebind_remote() {
+  mailbox_require_identity || return $?
+  [[ $# -eq 0 || ( $# -eq 1 && "$1" == --apply ) ]] || {
+    echo "usage: formation rebind-remote [--apply]" >&2
+    return 2
+  }
+  local parent_pane parent_id
+  parent_pane="$(mailbox_resolve_caller_pane || true)"
+  [[ "$parent_pane" =~ ^%[0-9]+$ ]] || {
+    echo "formation: refusing rebind without a verified current caller pane" >&2
+    return 2
+  }
+  parent_id="$(mailbox_resolve_locked_pane_identity "$parent_pane" || true)"
+  [[ -n "$parent_id" ]] || {
+    echo "formation: refusing rebind: verified pane $parent_pane has no valid locked identity" >&2
+    return 2
+  }
+  python3 -IB "$LIB_DIR/registry_repair_parent_pane.py" "$FORMATION_DIR" \
+    --parent "$parent_id" --pane "$parent_pane" "$@"
+}
+
 # Remove ONLY rows classified stale. Never touches a pane (formation reap
 # would close the pane a row names, which for a reused pane id is someone
 # else's pane) and never removes a row whose pane carries the row's id.
@@ -3865,7 +3892,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   # must stay on the same side of a handoff. Never pin a lock in a follower.
   case "$cmd:${1:-}" in
     inbox:--follow) ;;
-    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|registry-prune:*)
+    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*)
       formation_route_lock || exit $?
       if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
         actor="$(mailbox_require_identity && self_id)" || exit 8
@@ -3889,6 +3916,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     registry-backfill) cmd_registry_backfill "$@" ;;
     registry-prune) cmd_registry_prune "$@" ;;
     repair-parent) cmd_repair_parent "$@" ;;
+    rebind-remote) cmd_rebind_remote "$@" ;;
     reparent) cmd_reparent "$@" ;;
     inbox)  cmd_inbox  "$@" ;;
     remote-check) cmd_remote_check "$@" ;;
