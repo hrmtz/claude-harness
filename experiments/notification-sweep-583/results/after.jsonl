@@ -1,0 +1,15 @@
+{"case": "killed_same", "load1": 8.98, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "fresh_s": 2.94, "hooks": ["SessionEnd", "SessionStart", "Stop"], "final": 0, "redacted_markers": 6, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_same", "load1": 9.06, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "fresh_s": 2.78, "hooks": ["SessionEnd", "SessionStart", "Stop"], "final": 0, "redacted_markers": 6, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_same", "load1": 8.98, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "fresh_s": 2.55, "hooks": ["SessionEnd", "SessionStart", "Stop"], "final": 0, "redacted_markers": 6, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_other", "load1": 8.42, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "fresh_s": 1.51, "hooks": ["SessionEnd", "SessionStart", "Stop"], "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_other", "load1": 8.31, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "fresh_s": 1.56, "hooks": ["SessionEnd", "SessionStart", "Stop"], "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_other", "load1": 7.97, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "fresh_s": 1.53, "hooks": ["SessionEnd", "SessionStart", "Stop"], "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed", "load1": 7.57, "before_kill": 6, "after_kill": 6, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed", "load1": 7.57, "before_kill": 6, "after_kill": 6, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed", "load1": 7.57, "before_kill": 6, "after_kill": 6, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "normal", "load1": 7.28, "rc": 0, "plaintext_s": 1.728, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "normal", "load1": 7.1, "rc": 0, "plaintext_s": 1.781, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "normal", "load1": 7.1, "rc": 0, "plaintext_s": 1.726, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "clean", "load1": 7.09, "rc": 0, "plaintext_s": null, "final": 0, "redacted_markers": 0, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "clean", "load1": 7.09, "rc": 0, "plaintext_s": null, "final": 0, "redacted_markers": 0, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "clean", "load1": 6.84, "rc": 0, "plaintext_s": null, "final": 0, "redacted_markers": 0, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}

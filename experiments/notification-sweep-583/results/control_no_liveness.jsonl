@@ -1,0 +1,3 @@
+{"case": "live_same", "load1": 3.79, "before_second": 6, "fresh_rc": 0, "fresh_s": 2.49, "after_second": 0, "rc": 0, "final": 0, "redacted_markers": 6, "rows": 38, "valid_rows": 38, "model_calls": 3, "canary_delivered": true}
+{"case": "live_same", "load1": 3.56, "before_second": 6, "fresh_rc": 0, "fresh_s": 2.64, "after_second": 0, "rc": 0, "final": 0, "redacted_markers": 6, "rows": 38, "valid_rows": 38, "model_calls": 3, "canary_delivered": true}
+{"case": "live_same", "load1": 3.62, "before_second": 6, "fresh_rc": 0, "fresh_s": 2.65, "after_second": 0, "rc": 0, "final": 0, "redacted_markers": 6, "rows": 38, "valid_rows": 38, "model_calls": 3, "canary_delivered": true}

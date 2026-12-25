@@ -1,0 +1,18 @@
+{"case": "normal", "load1": 9.35, "rc": 0, "plaintext_s": 2.044, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "normal", "load1": 9.24, "rc": 0, "plaintext_s": 2.014, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "normal", "load1": 9.24, "rc": 0, "plaintext_s": 1.861, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "killed", "load1": 8.74, "before_kill": 6, "after_kill": 6, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed", "load1": 8.74, "before_kill": 6, "after_kill": 6, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed", "load1": 8.28, "before_kill": 6, "after_kill": 6, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_same", "load1": 8.28, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_same", "load1": 7.76, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_same", "load1": 7.36, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_other", "load1": 6.47, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_other", "load1": 6.59, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "killed_other", "load1": 6.15, "before_kill": 6, "after_kill": 6, "fresh_rc": 0, "final": 6, "redacted_markers": 0, "rows": 33, "valid_rows": 33, "model_calls": 3, "canary_delivered": true}
+{"case": "long", "load1": 5.97, "rc": 0, "plaintext_s": 9.825, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "long", "load1": 6.11, "rc": 0, "plaintext_s": 9.779, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "long", "load1": 5.8, "rc": 0, "plaintext_s": 10.044, "final": 0, "redacted_markers": 6, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "clean", "load1": 5.38, "rc": 0, "plaintext_s": null, "final": 0, "redacted_markers": 0, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "clean", "load1": 5.38, "rc": 0, "plaintext_s": null, "final": 0, "redacted_markers": 0, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
+{"case": "clean", "load1": 5.51, "rc": 0, "plaintext_s": null, "final": 0, "redacted_markers": 0, "rows": 40, "valid_rows": 40, "model_calls": 3, "canary_delivered": true}
