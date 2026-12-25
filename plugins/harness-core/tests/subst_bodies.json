@@ -22,6 +22,10 @@
     "echo it\\'s \"`cat \"DIR/my notes.txt\"`\"",
     "echo -m \"${ cat ENV; }\"",
     "echo -m \"${| cat ENV; }\"",
+    "echo -m \"${ cat 'DIR/my notes.txt'; }\"",
+    "echo -m \"${ cat DIR/no''tes.txt; }\"",
+    "echo \"$(echo ')'; cat 'DIR/my notes.txt')\"",
+    "echo \"\\`x\" \"`cat 'DIR/my notes.txt'`\"",
     "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\""
   ],
   "allow": [

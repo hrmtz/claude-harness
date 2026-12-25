@@ -250,39 +250,52 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 // keeps one token (or splits it at an inner quote).
 var (
 	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
-	substTicks = regexp.MustCompile("`([^`]*)`")
 	substBlind = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
 )
 
-// substBodies is the raw text of every $(...) (parens counted, quotes ignored)
-// and `...` in source, nested ones too.
+// substBodies is where the shell may run something, guessed fail-closed: for
+// every $( the text up to its paren-counted ) and up to the end; for every
+// ${<blank or |> the text up to the end; with any backtick, every segment
+// between backticks (\` unescaped first).
 func substBodies(source string) []string {
 	var out []string
-	for i := 0; i+1 < len(source); i++ {
-		if source[i] != '$' || source[i+1] != '(' {
+	for _, m := range substRuns.FindAllStringIndex(source, -1) {
+		op := source[m[0]:m[1]]
+		if op == "`" {
 			continue
 		}
-		start, depth, j := i+2, 1, i+2
-		for j < len(source) && depth > 0 {
-			switch source[j] {
-			case '(':
-				depth++
-			case ')':
-				depth--
+		out = append(out, source[m[1]:])
+		if op == "$(" {
+			depth, j := 1, m[1]
+			for j < len(source) && depth > 0 {
+				switch source[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+				j++
 			}
-			j++
+			end := j
+			if depth == 0 {
+				end = j - 1
+			}
+			out = append(out, source[m[1]:end])
 		}
-		end := j
-		if depth == 0 {
-			end = j - 1
-		}
-		out = append(out, source[start:end])
-		i++ // re.finditer resumes after the match
 	}
-	for _, m := range substTicks.FindAllStringSubmatch(source, -1) {
-		out = append(out, m[1])
+	if strings.Contains(source, "`") {
+		out = append(out, strings.Split(strings.ReplaceAll(source, "\\`", "`"), "`")...)
 	}
 	return out
+}
+
+// bodyWords is the words before a lexing error, then the plain split as well.
+func bodyWords(body string) []string {
+	t, err := shlexSplit(body, ";&|<>()\n", " \t\r\n")
+	if err != nil {
+		t = append(t, pyReSplitSpaceOps(body)...)
+	}
+	return t
 }
 
 // symlinkTargets returns the credential-named targets of symlinked tokens.
@@ -314,7 +327,7 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		// source split ignoring quotes
 		if substRuns.MatchString(source) {
 			for _, body := range substBodies(source) {
-				blind = append(blind, lexWords(body)...)
+				blind = append(blind, bodyWords(body)...)
 			}
 			blind = append(blind, substBlind.Split(source, -1)...)
 		}

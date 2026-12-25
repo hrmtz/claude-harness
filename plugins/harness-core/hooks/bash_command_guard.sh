@@ -1893,15 +1893,35 @@ if "<<" in sys.argv[1]:
 RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")
 BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
 def subst_bodies(source):
-    # raw text of every $(...) (parens counted, quotes ignored) and `...`; nested ones too
+    # Where the shell may run something, guessed fail-closed: for every $( the text up to
+    # its paren-counted ) and up to the end; for every ${<blank or |> the text up to the
+    # end; with any backtick, every segment between backticks (\` unescaped first).
     out = []
-    for m in re.finditer(r"\$\(", source):
-        depth, j = 1, m.end()
-        while j < len(source) and depth:
-            depth += {"(": 1, ")": -1}.get(source[j], 0)
-            j += 1
-        out.append(source[m.end():j - 1 if depth == 0 else j])
-    return out + re.findall(r"`([^`]*)`", source)
+    for m in RUNS.finditer(source):
+        if m.group() == "`":
+            continue
+        out.append(source[m.end():])
+        if m.group() == "$(":
+            depth, j = 1, m.end()
+            while j < len(source) and depth:
+                depth += {"(": 1, ")": -1}.get(source[j], 0)
+                j += 1
+            out.append(source[m.end():j - 1 if depth == 0 else j])
+    if "`" in source:
+        out += source.replace("\\`", "`").split("`")
+    return out
+def body_words(body):
+    # the words before a lexing error, then the plain split as well
+    lex = shlex.shlex(body, posix=True, punctuation_chars=";&|<>()\n")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out = []
+    try:
+        for t in lex:
+            out.append(t)
+    except ValueError:
+        out += re.split(r"[\s;&|<>()]+", body)
+    return out
 def lex_words(source):
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
     lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
@@ -1922,7 +1942,7 @@ for source in sources:
     # check every word of the source split ignoring quotes; extra words cost an lexists.
     if RUNS.search(source):
         for body in subst_bodies(source):
-            blind.extend(lex_words(body))
+            blind.extend(body_words(body))
         blind.extend(BLIND_SPLIT.split(source))
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
