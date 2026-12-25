@@ -151,6 +151,28 @@ func TestCodexShellLaunches(t *testing.T) {
 	t.Log("unrelated clients and tools unchanged: 2/2")
 }
 
+func TestQuotedHeredocs(t *testing.T) {
+	data, err := os.ReadFile("../../../plugins/harness-core/tests/quoted_heredocs.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases map[string][]string
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []Kind{Allow, Deny} {
+		for _, template := range cases[want.String()] {
+			for _, owner := range []string{"owners", "owner's", "owner\"s"} {
+				cmd := strings.ReplaceAll(template, "owner's", owner)
+				got := decideCmd(t, cmd, Env{})
+				if got.Kind != want || (want == Deny && !equalStrings(got.IDs, []string{IDExecSystemctl})) {
+					t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
+				}
+			}
+		}
+	}
+}
+
 func TestDecideBasics(t *testing.T) {
 	for cmd, want := range map[string]Kind{
 		"git status":                  Allow,

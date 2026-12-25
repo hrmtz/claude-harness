@@ -190,6 +190,22 @@ def test_bash_command_guard_monitor_parity(tmp_path):
     assert parity(hook, "tail -f app.log | grep --line-buffered ERROR", tmp_path) == "allow"
 
 
+def test_quoted_heredoc_parity(tmp_path):
+    """#802, #803: a stray quote must neither block prose nor hide a denial."""
+    hook = CORE / "bash_command_guard.sh"
+    cases = json.loads(Path(__file__).with_name("quoted_heredocs.json").read_text())
+    for want in ("allow", "deny"):
+        for template in cases[want]:
+            for owner in ("owners", "owner's", 'owner"s'):
+                command = template.replace("owner's", owner)
+                for payload in payloads(command, tmp_path):
+                    proc = run(hook, payload, tmp_path, tmp_path)
+                    assert proc.returncode == 0, (command, proc.stderr)
+                    assert decision(proc) == want, command
+                    if want == "deny":
+                        assert "systemctl" in proc.stdout, command
+
+
 def test_bash_command_guard_monitor_shapes(tmp_path):
     hook = CORE / "bash_command_guard.sh"
     base = {"session_id": "s525", "hook_event_name": "PreToolUse", "tool_name": "Monitor",

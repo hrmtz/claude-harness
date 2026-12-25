@@ -7,6 +7,7 @@ on:
       - "plugins/harness-core/hooks/**"
       - "plugins/harness-core/bin/harness-hook"
       - "plugins/harness-core/tests/test_go_guard_switch.sh"
+      - "plugins/harness-core/tests/quoted_heredocs.json"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
       - ".github/workflows/hook-runner.yml"
   push:

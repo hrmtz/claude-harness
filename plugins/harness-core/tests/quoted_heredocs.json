@@ -1,0 +1,22 @@
+{
+  "allow": [
+    "cat > /tmp/a.md <<'E'\nit is the owner's note\nE\npython3 -m json.tool /tmp/b.json",
+    "cat > /tmp/a.md <<'E'\nit is the owner's note\nE",
+    "cat > /tmp/a.md <<'E'\nit is the owner's note\nE\necho ok",
+    "cat > /tmp/a.md <<'E'\nit is the owner's note\nE\ncat <<'F'\nsecond\nF",
+    "cat > /tmp/a.md <<'E'\nit is the owner's note\nE\npython3 /tmp/x.py",
+    "cat > t.py <<'E'\n# owner's note\nprint(42)\nE\npython3 t.py",
+    "cat <<\"E\" | grep -F note\nowner's note\nE",
+    "tee notes <<\\E\nowner's note\nE\ngh issue view 803",
+    "cat > json.py <<'E'\n# owner's note\nprint(42)\nE\npython3 -m json.tool b.json"
+  ],
+  "deny": [
+    "bash <<'E'\n# owner's note\nsystemctl status fixture\nE",
+    "sh <<-'E'\n\t# owner's note\n\tsystemctl status fixture\n\tE",
+    "python3 - <<'E'\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\nE",
+    "cat > t.py <<'E'\n# owner's note\nimport os\nos.system('systemctl status fixture')\nE\npython3 t.py",
+    "cat > json.py <<'E'\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\nE\npython3 -m json.tool b.json",
+    "tee notes <<'E'\nowner's note\nsystemctl status fixture\nE\npython3 -m json.tool /tmp/b.json",
+    "cat <<'E'\nowner's note\nE\nsystemctl status fixture"
+  ]
+}
