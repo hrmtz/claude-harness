@@ -147,11 +147,13 @@ Before `switch`, the backup stores Claude `settings.json` and `hooks`,
 `~/.gemini/config/plugins` (`agy_plugins`). The printed `undo:` command
 restores each one. A path the backup does not contain prints
 `backup missing <name>` and the command continues.
-The guard proof also runs the fp3 matrix (plain deny, a denied command
-inside a heredoc then named as a bash script, and one harmless command)
-through `bash`, `/bin/bash`, Homebrew bash when that binary exists, and the
-dispatcher. It then times 20 allow calls through the dispatcher and prints
-the median, the max and the `go_guard fallback` delta. It then prints one
+After the checkout has moved, the guard proof also runs the fp3 matrix
+(plain deny, a denied command inside a heredoc then named as a bash script,
+and one harmless command) through `bash`, `/bin/bash`, Homebrew bash when
+that binary exists, and the dispatcher. It then times 20 allow calls
+through the dispatcher and prints the median, the max and the
+`go_guard fallback` delta. `--dry-run` prints those step names and does not
+call the guard. It then prints one
 `undo:` command and one `verdict` line, in that order, and one `state` line
 (`HEAD` short sha, porcelain count, UTC time). It does not create
 `~/.config/harness/enable/go_guard`.
