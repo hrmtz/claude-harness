@@ -6,9 +6,66 @@
 # known answer forms pass through. Runs under macOS /bin/bash 3.2 and Linux.
 # With HC_REAL_BIN pointing at a built harness-check, the real binary must
 # answer byte for byte like the real shell guard for each CLI shape, Monitor
-# included (#525).
+# included (#525). If the shell run dies with bash's setpgid EPERM (#858),
+# that is an execution error, not a decision: retry the shell once, and if it
+# still errors compare rc and allow/deny and print both texts.
 set -euo pipefail
 export LC_ALL=C
+
+# Sourced by test_go_guard_switch_setpgid.sh (HC_GO_GUARD_COMPARE_LIB=1).
+fail=0
+check() {
+  if [[ "$2" == "$3" ]]; then printf 'ok   %s\n' "$1"; else
+    printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fail=1; fi
+}
+# Bash itself failed to run the guard (macOS runner setpgid EPERM). A guard
+# decision never carries this diagnostic.
+shell_execution_error() {
+  case "$1" in
+    *"child setpgid"*"Operation not permitted"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# rc 0 is allow, rc 2 is deny. The message text is not part of the decision.
+guard_decision() {
+  local rc
+  rc=${1%%|*}
+  case "$rc" in
+    0) printf '%s' '0|allow' ;;
+    2) printf '%s' '2|deny' ;;
+    *) printf '%s' "${rc}|other" ;;
+  esac
+}
+# capture_shell sets SHELL_RESULT. An execution error retries that once.
+# capture_go then sets GO_RESULT, so a following log check sees the Go run.
+compare_real() {
+  local name="$1" shell go ds dg
+  capture_shell
+  shell=$SHELL_RESULT
+  if shell_execution_error "$shell"; then
+    capture_shell
+    shell=$SHELL_RESULT
+  fi
+  capture_go
+  go=$GO_RESULT
+  if shell_execution_error "$shell"; then
+    ds=$(guard_decision "$shell")
+    dg=$(guard_decision "$go")
+    if [[ "$ds" == "$dg" ]]; then
+      printf 'ok   %s\n  shell execution error; decisions match (%s)\n  shell: %q\n  go:    %q\n' \
+        "$name" "$ds" "$shell" "$go"
+    else
+      printf 'FAIL %s\n  decisions: shell %s go %s\n  shell: %q\n  go:    %q\n' \
+        "$name" "$ds" "$dg" "$shell" "$go"
+      fail=1
+    fi
+  else
+    check "$name" "$shell" "$go"
+  fi
+}
+if [[ "${HC_GO_GUARD_COMPARE_LIB:-}" == 1 ]]; then
+  return 0
+fi
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SOURCE_HOOK="$HERE/../bin/harness-hook"
@@ -62,11 +119,6 @@ run() {  # sets RC OUT ERR MS; the payload is the dispatcher's stdin
 }
 log_reasons() { if [[ -f "$LOG" ]]; then sed -n 's/.*\] go_guard fallback //p' "$LOG" | tr '\n' ' '; fi; }
 
-fail=0
-check() {
-  if [[ "$2" == "$3" ]]; then printf 'ok   %s\n' "$1"; else
-    printf 'FAIL %s\n  expected: %q\n  actual:   %q\n' "$1" "$2" "$3"; fail=1; fi
-}
 shell_ran() {  # name reason: the shell guard answered on the whole input, one log line
   check "$1: shell answer" "2|shell read $INPUT_BYTES" "$RC|${ERR%$'\n'}"
   check "$1: stdout empty" "" "$OUT"
@@ -152,6 +204,19 @@ if [[ -n "${HC_REAL_BIN:-}" ]]; then
   cp "$SOURCE_HOOK" "$CORE/bin/harness-hook"
   cp "$HC_REAL_BIN" "$BIN"; chmod 755 "$BIN"; pin
   deny_cmd="cat ."'env'
+  # Shell attempts finish before Go, so log_reasons still belongs to Go.
+  capture_shell() {
+    rm -f "$SWITCH"
+    run "$p" "${envs[@]+"${envs[@]}"}"
+    SHELL_RESULT="$RC|$OUT|"
+    [[ "$RC" != 2 ]] || SHELL_RESULT="${SHELL_RESULT}${ERR}"
+  }
+  capture_go() {
+    touch "$SWITCH"
+    run "$p" "${envs[@]+"${envs[@]}"}"
+    GO_RESULT="$RC|$OUT|"
+    [[ "$RC" != 2 ]] || GO_RESULT="${GO_RESULT}${ERR}"
+  }
   for tool in Bash Monitor; do
     for cmd in 'ls -la' "$deny_cmd" 'pkill -f "open'; do
       for cli in claude codex grok kimi; do
@@ -165,11 +230,7 @@ if [[ -n "${HC_REAL_BIN:-}" ]]; then
         # an allow, shell under GNU grep >= 3.8 may add "stray \ before n"
         # warnings for the P19 pattern (#741); Go prints none, and the
         # dispatcher passes a Go allow only with empty stderr.
-        rm -f "$SWITCH"; run "$p" "${envs[@]+"${envs[@]}"}"
-        shell="$RC|$OUT|"; [[ "$RC" != 2 ]] || shell="$shell$ERR"
-        touch "$SWITCH"; run "$p" "${envs[@]+"${envs[@]}"}"
-        go="$RC|$OUT|"; [[ "$RC" != 2 ]] || go="$go$ERR"
-        check "real Go = shell: $tool $cli $(printf '%s' "$cmd" | cut -c1-4)" "$shell" "$go"
+        compare_real "real Go = shell: $tool $cli $(printf '%s' "$cmd" | cut -c1-4)"
         check "real Go answered: $tool $cli" "" "$(log_reasons)"
       done
     done
