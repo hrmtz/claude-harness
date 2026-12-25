@@ -191,18 +191,19 @@ def test_bash_command_guard_monitor_parity(tmp_path):
 
 
 def test_quoted_heredoc_parity(tmp_path):
-    """#802, #803: a stray quote must neither block prose nor hide a denial."""
+    """#802, #803, #807: a stray or paired quote must neither block prose nor hide a denial."""
     hook = CORE / "bash_command_guard.sh"
     cases = json.loads(Path(__file__).with_name("quoted_heredocs.json").read_text())
-    for want in ("allow", "deny"):
-        for template in cases[want]:
+    for key, templates in cases.items():
+        want = key.split("_")[0]  # deny_credential is a deny with another reason
+        for template in templates:
             for owner in ("owners", "owner's", 'owner"s'):
                 command = template.replace("owner's", owner)
                 for payload in payloads(command, tmp_path):
                     proc = run(hook, payload, tmp_path, tmp_path)
                     assert proc.returncode == 0, (command, proc.stderr)
                     assert decision(proc) == want, command
-                    if want == "deny":
+                    if key == "deny":
                         assert "systemctl" in proc.stdout, command
 
 

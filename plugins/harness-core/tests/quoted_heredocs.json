@@ -8,7 +8,9 @@
     "cat > t.py <<'E'\n# owner's note\nprint(42)\nE\npython3 t.py",
     "cat <<\"E\" | grep -F note\nowner's note\nE",
     "tee notes <<\\E\nowner's note\nE\ngh issue view 803",
-    "cat > json.py <<'E'\n# owner's note\nprint(42)\nE\npython3 -m json.tool b.json"
+    "cat > json.py <<'E'\n# owner's note\nprint(42)\nE\npython3 -m json.tool b.json",
+    "cat > a.md <<'E'\nowner's note\nthe \"systemctl status fixture\" one\nowner's note\nE\necho ok",
+    "gh issue comment 1 --body-file - <<'E'\nowner's note 'systemctl status fixture' owner's note\nE"
   ],
   "deny": [
     "bash <<'E'\n# owner's note\nsystemctl status fixture\nE",
@@ -17,6 +19,30 @@
     "cat > t.py <<'E'\n# owner's note\nimport os\nos.system('systemctl status fixture')\nE\npython3 t.py",
     "cat > json.py <<'E'\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\nE\npython3 -m json.tool b.json",
     "tee notes <<'E'\nowner's note\nsystemctl status fixture\nE\npython3 -m json.tool /tmp/b.json",
-    "cat <<'E'\nowner's note\nE\nsystemctl status fixture"
+    "cat <<'E'\nowner's note\nE\nsystemctl status fixture",
+    "bash <<'E'\nsystemctl status fixture\nE",
+    "bash <<'E'\necho owner's note\nsystemctl status fixture\necho owner's note\nE",
+    "bash <<'E'\necho 'a'; systemctl status fixture; echo 'b'\nE",
+    "bash <<'E'\necho \"one\ntwo\"\nsystemctl status fixture\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\n# owner's note\nE",
+    "python3 - <<E\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\n# owner's note\nE",
+    "cat > t.py <<'E'\n# owner's note\nimport os\nos.system(\"systemctl status fixture\")\n# owner's note\nE\npython3 t.py",
+    "node <<'E'\n// owner's note\nrequire(\"child_process\").execSync(\"systemctl status fixture\")\n// owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nx = \"#\"; import os; os.system(\"systemctl status fixture\")\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\ncmd = \"systemctl status fixture\"; os.system(cmd)\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run([\"bash\", \"-c\", \"systemctl status fixture\"])\n# owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\nos.system('''systemctl status fixture''')\n# owner's note\nE"
+  ],
+  "deny_credential": [
+    "bash <<'E'\ncat ~/.aws/credentials\nE",
+    "bash <<'E'\n# owner's note\ncat ~/.aws/credentials\nE",
+    "bash <<'E'\necho owner's note\ncat ~/.aws/credentials\necho owner's note\nE",
+    "bash <<'E'\necho 'a'; cat ~/.aws/credentials; echo 'b'\nE",
+    "bash <<'E'\necho \"one\ntwo\"\ncat ~/.aws/credentials\nE",
+    "python3 - <<'E'\n# owner's note\nimport os\nos.system(\"cat ~/.aws/credentials\")\n# owner's note\nE",
+    "python3 - <<E\n# owner's note\nimport os\nos.system(\"cat ~/.aws/credentials\")\n# owner's note\nE",
+    "cat > t.py <<'E'\n# owner's note\nimport os\nos.system(\"cat ~/.aws/credentials\")\n# owner's note\nE\npython3 t.py",
+    "node <<'E'\n// owner's note\nrequire(\"child_process\").execSync(\"cat ~/.aws/credentials\")\n// owner's note\nE",
+    "python3 - <<'E'\n# owner's note\nx = \"#\"; import os; os.system(\"cat ~/.aws/credentials\")\n# owner's note\nE"
   ]
 }

@@ -45,6 +45,10 @@ def shell_words(shell):
     return lexer
 
 
+# Paired strings within one line, escapes, and any other quote character.
+line_strings = re.compile(r"""(\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*")|['"]""")
+
+
 def quoted_program(body):
     """Keep valid programs intact, including multiline shell strings."""
     if "'" in body or '"' in body:
@@ -53,7 +57,7 @@ def quoted_program(body):
         except ValueError:
             # Ignore stray quotes line by line, keeping escapes and paired
             # strings such as os.system("...") visible to program_inputs.
-            return re.sub(r"""(\\.|'[^'\n]*'|"(?:\\.|[^"\\\n])*")|['"]""", r"\1", body)
+            return line_strings.sub(r"\1", body)
     return body
 
 
@@ -246,14 +250,21 @@ def substitution_spans(source, heredoc=False):
 
 def program_inputs(programs):
     """A non-shell program may also pass a quoted command to a shell."""
-    for program in programs:
-        yield program
-        shell, _, _ = without_heredoc_data(program)
-        for word in shell_words(shell):
-            if any(c.isspace() for c in word) and any(
-                name in word for name in ("systemctl", "pkill", "pgrep", "sops", "exec-env")
-            ):
-                yield word
+    for source in programs:
+        texts = [source]
+        if "'" in source or '"' in source:
+            # Shell quotes in interpreter source can pair across lines and hide
+            # the code between them (#807). Also scan it without any quotes, and
+            # with only the strings that open and close on one line.
+            texts += [re.sub("['\"]", "", source), line_strings.sub(r"\1", source)]
+        for program in dict.fromkeys(texts):
+            yield program
+            shell, _, _ = without_heredoc_data(program)
+            for word in shell_words(shell):
+                if any(c.isspace() for c in word) and any(
+                    name in word for name in ("systemctl", "pkill", "pgrep", "sops", "exec-env")
+                ):
+                    yield word
 
 
 def shell_sources(source, depth=0):

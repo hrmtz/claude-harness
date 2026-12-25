@@ -160,12 +160,15 @@ func TestQuotedHeredocs(t *testing.T) {
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []Kind{Allow, Deny} {
-		for _, template := range cases[want.String()] {
+	for key, want := range map[string]Kind{"allow": Allow, "deny": Deny, "deny_credential": Deny} {
+		if len(cases[key]) == 0 {
+			t.Fatalf("no %s cases", key)
+		}
+		for _, template := range cases[key] {
 			for _, owner := range []string{"owners", "owner's", "owner\"s"} {
 				cmd := strings.ReplaceAll(template, "owner's", owner)
 				got := decideCmd(t, cmd, Env{})
-				if got.Kind != want || (want == Deny && !equalStrings(got.IDs, []string{IDExecSystemctl})) {
+				if got.Kind != want || (key == "deny" && !equalStrings(got.IDs, []string{IDExecSystemctl})) {
 					t.Errorf("%q: got %v (%v), want %v", cmd, got.Kind, got.IDs, want)
 				}
 			}
