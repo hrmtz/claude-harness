@@ -2,16 +2,19 @@
 """Deploy the claude-harness plugin hooks as the canonical live artifact (gh #30).
 
 plugin (SoT) -> live ~/.claude/:
-  1. backup live settings.json + ~/.claude/hooks/ to ~/sanada_backup_persistent/
+  1. backup live settings.json + ~/.claude/hooks/ to ~/sanada_backup_persistent/,
+     and copy the deployed-command record when it is a regular file.
   2. syntax-gate every plugin hook (bash -n / py_compile)
   3. copy all plugin hook files and the core portable helper -> ~/.claude/hooks/
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
      $HOME/.claude/hooks/), replacing managed registrations under any matcher,
      removing the #648 hooks and preserving foreign entries and non-hooks keys.
-     Record the command texts this sync deploys under harnessSyncDeployed.
+     Record the command texts this sync deploys in
+     ~/.claude/state/harness-sync-deployed.json, not in settings.json.
      The next run drops those exact texts, so a newer form written by a later
-     sync is replaced instead of appended (#848). A command that is not in
-     that list and is not a managed script stays.
+     sync is replaced instead of appended (#848). A missing or unreadable
+     record drops nothing. A command that is not in that file and is not a
+     managed script stays.
 
 Idempotent. --dry-run prints the plan without writing and names the
 checkout path and commit it read. --source TREE with --dry-run reads
@@ -27,7 +30,10 @@ LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
 LIVE_HOOKS = f"{HOME}/.claude/hooks"
 RETIRED_CORE_HOOKS = {"check_early_check_timer.sh", "long_task_advisor.sh", "admission_reminder.sh"}
 AGY_CHECK = 'test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && '
-# Exact command texts the last sync that understands this key deployed (#848).
+# Outside settings.json: Claude rejects or drops unknown keys, and other
+# tools rewrite that file. This directory already holds harness state (#848).
+DEPLOYED_PATH = f"{HOME}/.claude/state/harness-sync-deployed.json"
+# Draft of #848 wrote this key. Remove it so a later sync does not leave it.
 DEPLOYED_KEY = "harnessSyncDeployed"
 # The plugin fallback runs without writing bytecode into the plugin root (#615).
 NO_BYTECODE = "env PYTHONDONTWRITEBYTECODE=1 "
@@ -380,19 +386,46 @@ def retired_dispatchers():
            f'{dispatcher} harness-core hooks/{name} 2>/dev/null || exit 0')
 
 
-def deployed_texts(live):
-    """Texts a previous sync recorded. Anything else is not ours (#848).
+def deployed_texts(path=None):
+    """Texts a previous sync recorded. A bad file is an empty record (#848).
 
     A parser that pulls the dispatcher invocation out of an unknown future
     form also matches a user's hook that embeds that invocation and then
     adds its own suffix. Only an exact recorded text is dropped.
     """
-    if not isinstance(live, dict):
+    try:
+        with open(path or DEPLOYED_PATH, encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeError):
         return set()
-    raw = live.get(DEPLOYED_KEY)
-    if not isinstance(raw, list):
+    if not isinstance(raw, list) or any(not isinstance(item, str) or item == "" for item in raw):
         return set()
-    return {item for item in raw if isinstance(item, str) and item}
+    return set(raw)
+
+
+def write_deployed(texts, path=None):
+    """Replace the record atomically. A crash keeps the previous file."""
+    path = path or DEPLOYED_PATH
+    directory = os.path.dirname(path)
+    created = not os.path.isdir(directory)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    if created:
+        os.chmod(directory, 0o700)
+    payload = json.dumps(sorted(texts), indent=2) + "\n"
+    fd, tmp = tempfile.mkstemp(prefix=".harness-sync-deployed.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        os.chmod(path, 0o600)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def build_settings(live=None):
@@ -429,7 +462,7 @@ def build_settings(live=None):
     if live is None:
         with open(LIVE_SETTINGS, encoding="utf-8") as source:
             live = json.load(source)
-    remembered.update(deployed_texts(live))
+    remembered.update(deployed_texts())
     final = {}
     for event, blocks in live.get("hooks", {}).items():
         external = []
@@ -452,12 +485,12 @@ def build_settings(live=None):
         if isinstance(hook, dict) and isinstance(hook.get("command"), str)
     }
     new = dict(live)
+    new.pop(DEPLOYED_KEY, None)
     new["hooks"] = final
     # Exact texts written into hook entries. Variants and retired strings stay
     # in `commands` for this run, but recording them would keep a removed
-    # script's name in settings after the registration is gone.
-    new[DEPLOYED_KEY] = sorted(written)
-    return new, sorted(set(final) - set(merged))
+    # script's name in the sidecar after the registration is gone.
+    return new, sorted(set(final) - set(merged)), sorted(written)
 
 
 def block_spans(text, settings):
@@ -551,6 +584,8 @@ def main():
             bk = tempfile.mkdtemp(prefix=os.path.basename(bk) + "_", dir=os.path.dirname(bk))
         shutil.copy2(LIVE_SETTINGS, f"{bk}/settings.json")
         shutil.copytree(LIVE_HOOKS, f"{bk}/hooks", symlinks=True)
+        if os.path.isfile(DEPLOYED_PATH) and not os.path.islink(DEPLOYED_PATH):
+            shutil.copy2(DEPLOYED_PATH, f"{bk}/harness-sync-deployed.json")
     print(f"backup -> {bk}{' (dry-run, skipped)' if dry else ''}")
 
     for f in hook_files:
@@ -569,7 +604,7 @@ def main():
     with open(LIVE_SETTINGS, encoding="utf-8", newline="") as handle:
         source = handle.read()
     live = json.loads(source)
-    new, preserved = build_settings(live)
+    new, preserved, deployed = build_settings(live)
     if dry:
         # Manifest commands only. Foreign live commands stay out of stdout.
         print_planned(plugin_wiring()[0])
@@ -577,6 +612,11 @@ def main():
         result = render_settings(source, live, new)
         with open(LIVE_SETTINGS, "w", encoding="utf-8", newline="") as handle:
             handle.write(result)
+        try:
+            write_deployed(deployed)
+        except OSError as exc:
+            print(f"error: cannot record deployed commands: {exc}", file=sys.stderr)
+            sys.exit(1)
     print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")
     print("done." + ("  run check_hook_wiring_drift.py to confirm." if not dry else ""))
 

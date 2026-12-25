@@ -287,11 +287,10 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         user_prefix = {"type": "command", "command": "eval :; bash /opt/personal/my_other.sh"}
         hooks["PreToolUse"][0]["hooks"].append(user_named)
         hooks["UserPromptSubmit"].append({"hooks": [user_prefix]})
-        self.settings.write_text(json.dumps({
-            "model": "keep",
-            "hooks": hooks,
-            "harnessSyncDeployed": recorded,
-        }))
+        record = self.home / ".claude/state/harness-sync-deployed.json"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        record.write_text(json.dumps(recorded))
+        self.settings.write_text(json.dumps({"model": "keep", "hooks": hooks}))
         self.run_sync()
         after = json.loads(self.settings.read_text())["hooks"]
 
@@ -308,24 +307,35 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
             checked += 1
         payload = json.loads(self.settings.read_text())
         self.assertEqual(payload["model"], "keep")
+        self.assertNotIn("harnessSyncDeployed", payload)
         self.assertIn(user_named, [h for _, h in self.entries(after, "PreToolUse")])
         self.assertIn(user_prefix, [h for _, h in self.entries(after, "UserPromptSubmit")])
-        self.assertNotIn("eval :; ", json.dumps(payload["harnessSyncDeployed"]))
+        saved = json.loads(record.read_text())
+        self.assertIsInstance(saved, list)
+        self.assertNotIn("eval :; ", json.dumps(saved))
         first = self.settings.read_bytes()
+        record_bytes = record.read_bytes()
         self.run_sync()
         self.assertEqual(self.settings.read_bytes(), first)
+        self.assertEqual(record.read_bytes(), record_bytes)
         print(f"future forms replaced {checked}/{checked}, user hooks kept 2/2, byte-identical rerun 1/1")
 
     def test_bad_deployed_record_does_not_drop_user_hook(self) -> None:
         foreign = {"hooks": [{"type": "command", "command": "bash /opt/personal/my_hook.sh"}]}
+        record = self.home / ".claude/state/harness-sync-deployed.json"
+        record.parent.mkdir(parents=True)
+        record.write_text("{")
         self.settings.write_text(json.dumps({
             "hooks": {"Notification": [foreign]},
-            "harnessSyncDeployed": "not-a-list",
+            "harnessSyncDeployed": ["bash /opt/personal/my_hook.sh"],
         }))
         self.run_sync()
         after = json.loads(self.settings.read_text())
         self.assertIn(foreign, after["hooks"]["Notification"])
-        self.assertIsInstance(after["harnessSyncDeployed"], list)
+        self.assertNotIn("harnessSyncDeployed", after)
+        saved = json.loads(record.read_text())
+        self.assertIsInstance(saved, list)
+        self.assertNotIn("bash /opt/personal/my_hook.sh", saved)
 
 
 if __name__ == "__main__":

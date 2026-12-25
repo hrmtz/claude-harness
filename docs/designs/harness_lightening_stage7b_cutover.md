@@ -75,7 +75,7 @@ the direct paths below.
 
 | CLI | Current source of this slot and check at install |
 |---|---|
-| Claude Code | The plugin union goes to `~/.claude/settings.json`. Sync expands the fallback to `~/.claude/hooks/` and copies the helpers. Verify the live command and fallback. `scripts/sync_hooks_to_live.py:25-27`, `scripts/sync_hooks_to_live.py:226-229`, `scripts/sync_hooks_to_live.py:342-366`, `scripts/sync_hooks_to_live.py:398-460` |
+| Claude Code | The plugin union goes to `~/.claude/settings.json`. Sync expands the fallback to `~/.claude/hooks/` and copies the helpers. Verify the live command and fallback. `scripts/sync_hooks_to_live.py:28-30`, `scripts/sync_hooks_to_live.py:232-234`, `scripts/sync_hooks_to_live.py:348-372`, `scripts/sync_hooks_to_live.py:431-493` |
 | Codex | Native core `hooks/hooks.json` from the selected plugin generation. Shell and unified exec match Bash. Check the feature, actual source, cache, enabled position and trust. `docs/codex_plugins.md:23-31`, `docs/codex_plugins.md:56-68`, `docs/codex_hooks.md:68-71`, `docs/hook_removal_stage2_runbook.md:706-712` |
 | Grok | Native `~/.grok/hooks/harness.json`. Overlay selects the script after Sanada. Installer groups by event and matcher, stamps Grok and runs Bash on the repo path. Check `run_terminal_command` and `monitor` in the real client and disable duplicate Claude compatibility wiring. `plugins/cross_cli_hooks.json:6-13`, `install-grok-hooks.sh:12-20`, `install-grok-hooks.sh:80-100`, `install-grok-hooks.sh:123-128`, `scripts/lib/cross_cli_externals.py:74-96` |
 | Kimi | Managed `[[hooks]]` block in `$KIMI_CODE_HOME/config.toml` (default `~/.kimi-code`). The renderer stamps Kimi and calls Bash directly. Check the effective profile and any legacy interception. `plugins/cross_cli_hooks.json:30-36`, `install-kimi-hooks.sh:31-34`, `install-kimi-hooks.sh:65-85`, `install-kimi-hooks.sh:109-121`, `scripts/lib/render_kimi_hooks.py:51-72`, `scripts/lib/cross_cli_externals.py:74-96` |
@@ -723,8 +723,9 @@ content, as a deploy. The Stage 2 freeze and file-only preflight apply
 5. Compare full registrations before and after including matcher, position,
    arguments, timeout, personal entries and converted commands. Claude
    sync replaces a live command when it equals a current manifest command,
-   parses as a managed script, or is an exact text in `harnessSyncDeployed`.
-   Every other entry stays (`scripts/sync_hooks_to_live.py:398-460`).
+   parses as a managed script, or is an exact text in
+   `~/.claude/state/harness-sync-deployed.json`. Every other entry stays
+   (`scripts/sync_hooks_to_live.py:431-493`).
    Match the exact owned old entry, then require **zero old and exactly one
    new**. Test a deliberately retained duplicate and require a stop before
    activation. Abort on ambiguity, drift or duplicate invocation. Check
