@@ -533,6 +533,27 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertNotIn("step install-harness-check", proc.stdout)
             self.assertEqual(git(repo, "rev-parse", "HEAD").stdout.strip(), parent)
 
+    def test_state_line_reports_head_dirty_and_utc(self):
+        """#861: the run ends with one line of HEAD, dirty count and UTC time."""
+        with tempfile.TemporaryDirectory(prefix="rs861-state-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            short = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+            good = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertRegex(
+                good.stdout.splitlines()[-1],
+                r"state HEAD=" + short + r" dirty=0 time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",
+            )
+            self.assertEqual(sum(line.startswith("state ") for line in good.stdout.splitlines()), 1)
+            (repo / "dirty.txt").write_text("x\n", encoding="utf-8")
+            bad = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertIn("verdict FAIL dirty-checkout", bad.stdout)
+            self.assertRegex(
+                bad.stdout.splitlines()[-1],
+                r"state HEAD=" + short + r" dirty=1 time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",
+            )
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))

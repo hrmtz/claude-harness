@@ -154,17 +154,38 @@ def downgrade_reason(repo, sha):
     return "downgrade"
 
 
-def dirty_reason(repo):
-    """Refuse when git status --porcelain is not empty. Fail closed if status itself fails."""
+def porcelain_count(repo):
     proc = git_cmd(repo, "status", "--porcelain")
     if proc.returncode != 0:
+        return None
+    return len([line for line in proc.stdout.decode().splitlines() if line.strip()])
+
+
+def dirty_reason(repo):
+    """Refuse when git status --porcelain is not empty. Fail closed if status itself fails."""
+    count = porcelain_count(repo)
+    if count is None:
         print("check dirty=unknown")
         return "dirty-checkout"
-    lines = [line for line in proc.stdout.decode().splitlines() if line.strip()]
-    print("check dirty=" + str(len(lines)))
-    if lines:
+    print("check dirty=" + str(count))
+    if count:
         return "dirty-checkout"
     return None
+
+
+def print_state(repo):
+    """One trailing line: short HEAD, dirty file count, UTC time."""
+    proc = git_cmd(repo, "rev-parse", "--short", "HEAD")
+    head = proc.stdout.decode().strip() if proc.returncode == 0 else "unknown"
+    count = porcelain_count(repo)
+    dirty = "unknown" if count is None else str(count)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print("state HEAD=" + head + " dirty=" + dirty + " time=" + stamp)
+
+
+def finish(repo, code):
+    print_state(repo)
+    return code
 
 
 def formation_reason(repo):
@@ -862,22 +883,22 @@ def run(argv):
         return emit(home, ["cannot-derive-repo"])
     sha = resolve_sha(repo, args.release)
     if sha is None:
-        return emit(home, ["release-sha"])
+        return finish(repo, emit(home, ["release-sha"]))
     origin_reason = origin_dev_reason(repo, sha)
     if origin_reason:
-        return emit(home, [origin_reason])
+        return finish(repo, emit(home, [origin_reason]))
     downgrade = downgrade_reason(repo, sha)
     if downgrade:
-        return emit(home, [downgrade])
+        return finish(repo, emit(home, [downgrade]))
     dirty = dirty_reason(repo)
     if dirty:
-        return emit(home, [dirty])
+        return finish(repo, emit(home, [dirty]))
     formation = formation_reason(repo)
     if formation:
-        return emit(home, [formation])
+        return finish(repo, emit(home, [formation]))
     kit, kit_reason = make_kit(repo, sha, home)
     if kit_reason:
-        return emit(home, [kit_reason])
+        return finish(repo, emit(home, [kit_reason]))
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))
@@ -887,15 +908,15 @@ def run(argv):
         current = head.stdout.decode().strip() if head.returncode == 0 else ""
         print("check switch-head=" + ("already" if current == sha else "pending"))
         _drop_kit(kit)
-        return dry_run(args, home, sha, deadline, pin_reason, guard_missing)
+        return finish(repo, dry_run(args, home, sha, deadline, pin_reason, guard_missing))
     if pin_reason:
         _drop_kit(kit)
-        return emit(home, [pin_reason])
+        return finish(repo, emit(home, [pin_reason]))
     if guard_missing:
         _drop_kit(kit)
         print_unproven()
-        return emit(home, ["missing-check-file"])
-    return live(args, home, repo, sha, deadline, kit)
+        return finish(repo, emit(home, ["missing-check-file"]))
+    return finish(repo, live(args, home, repo, sha, deadline, kit))
 
 
 def main(argv=None):
