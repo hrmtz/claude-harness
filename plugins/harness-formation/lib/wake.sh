@@ -162,11 +162,18 @@ tmux_send_kimi_bootstrap() {
 }
 
 # Only the Claude Code and Codex screens are known. Other CLIs keep the old
-# behavior: never busy, and a nudge always counts as landed.
+# behavior: never busy, and a nudge always counts as landed. Sets NUDGE_CLI.
 _nudge_screen_known() {
-  local cli
-  cli="$(formation_tmux show-options -p -v -t "$1" @formation_cli 2>/dev/null)" || return 1
-  [[ "$cli" == claude || "$cli" == codex ]]
+  NUDGE_CLI="$(formation_tmux show-options -p -v -t "$1" @formation_cli 2>/dev/null)" || return 1
+  [[ "$NUDGE_CLI" == claude || "$NUDGE_CLI" == codex ]]
+}
+
+# An approval or selection dialog: an Enter would answer it, so it is never
+# ready for a nudge. Same patterns as the bootstrap check.
+_pane_dialog_open() {
+  local rc=0
+  _tmux_bootstrap_ready "$1" "$2" || rc=$?
+  [[ "$rc" == 2 ]]
 }
 
 # Busy: the footer shows a running turn or a queued input.
@@ -176,9 +183,11 @@ _screen_turn_running() {
   [[ "$bottom" == *'esc to interrupt'* || "$bottom" == *'to edit queued messages'* ]]
 }
 
+# Not ready for a nudge: a running turn, a queued input or an open dialog.
 _pane_turn_running() {
   local screen
   _nudge_screen_known "$1" || return 1
+  _pane_dialog_open "$1" "$NUDGE_CLI" && return 0
   screen="$(formation_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
   _screen_turn_running "$screen"
 }
@@ -215,6 +224,8 @@ _nudge_landed() {
   while :; do
     screen="$(formation_tmux capture-pane -p -J -t "$pane_id" 2>/dev/null)" || return 0
     [[ "$screen" == *"$marker"* || "$screen" == *'[Pasted text'* ]] && return 0
+    # Never send another Enter into a dialog.
+    _pane_dialog_open "$pane_id" "$NUDGE_CLI" && return 0
     _screen_turn_running "$screen" && return 0
     (( SECONDS < end )) || return 1
     sleep "${FORMATION_INJECT_IDLE_POLL_S:-0.5}" || return 0

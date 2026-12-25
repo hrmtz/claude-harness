@@ -188,7 +188,8 @@ busy_for=3 nudge_case 'claude nudge waits out a running turn' 0 1
 busy_for=99 nudge_case 'pane busy past the wait' "$TMUX_SUBMIT_BUSY" 0
 grep -q '^load-buffer$' "$LOG" && { echo 'FAIL: busy pane got a buffer' >&2; exit 1; }
 busy_for=99 FORMATION_INJECT_IDLE_WAIT_S=0 nudge_case 'busy pane with no wait' "$TMUX_SUBMIT_BUSY" 0
-[[ "$(grep -c '^capture-pane$' "$LOG")" == 1 ]] || { echo 'FAIL: a sweep waited on a busy pane' >&2; exit 1; }
+# One poll reads the pane twice (dialog check, footer check); no second poll.
+[[ "$(grep -c '^capture-pane$' "$LOG")" -le 2 ]] || { echo 'FAIL: a sweep waited on a busy pane' >&2; exit 1; }
 busy="$queued_screen" busy_for=99 nudge_case 'queued-message banner is busy' "$TMUX_SUBMIT_BUSY" 0
 fake_cli=codex busy=$'› \n  esc to interrupt' busy_for=99 nudge_case 'busy codex pane' "$TMUX_SUBMIT_BUSY" 0
 fake_cli=kimi busy="$busy_screen" busy_for=99 landed="$idle_screen" nudge_case 'kimi keeps the old behavior' 0 1
@@ -205,4 +206,9 @@ landed="$idle_screen" second="$busy_screen" nudge_case 'vanished once, second la
 landed="$idle_screen" second="" nudge_case 'vanished twice' "$TMUX_SUBMIT_NOT_LANDED" 2
 landed="$other_draft" second="" nudge_case 'another seq on screen is not this nudge' "$TMUX_SUBMIT_NOT_LANDED" 2
 fake_cli=kimi landed="$idle_screen" nudge_case 'unknown screen counts as landed' 0 1
-echo 'PASS: 17/17 busy, idle, slow and landed panes (#809)'
+# An Enter would answer an approval dialog: never paste or resend into one.
+approval=$'Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel'
+fake_cli=claude busy="$approval" busy_for=99 nudge_case 'dialog before the paste' "$TMUX_SUBMIT_BUSY" 0
+fake_cli=codex busy="$approval" busy_for=99 nudge_case 'codex dialog before the paste' "$TMUX_SUBMIT_BUSY" 0
+fake_cli=claude busy_for=0 landed="$approval" second="" nudge_case 'dialog after the paste is not resent' 0 1
+echo 'PASS: 20/20 busy, idle, slow, dialog and landed panes (#809)'
