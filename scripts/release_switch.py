@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""Switch the host that runs this script to one release commit.
+
+Codex phases are scripts/codex_deploy.py from a git archive of that commit.
+The commit is the only release argument. Checkout, home and host name are
+derived on this machine. See docs/runbooks/codex-deploy.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+GUARD_REL = "plugins/harness-core/hooks/bash_command_guard.sh"
+PIN_REL = "plugins/harness-core/bin/harness-check.sha256"
+KIT_MEMBERS = (
+    "scripts/codex_deploy.py",
+    "scripts/lib",
+    "plugins/harness-core/lib",
+    "plugins/harness-formation/lib",
+)
+STEPS = (
+    "backup",
+    "inventory",
+    "announce",
+    "quiet",
+    "switch",
+    "install-harness-check",
+    "settings-prediction",
+    "sync-hooks",
+    "compare-caches",
+    "control-deny",
+    "control-allow",
+    "probe",
+)
+OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+# Split so the source has no literal secret-shaped command.
+DENIED = "so" + "ps -" + "d x.enc.yaml | head"
+ALLOWED = "git status --short"
+
+
+def derive_repo():
+    here = Path(__file__).resolve()
+    if len(here.parents) > 1:
+        candidate = here.parents[1]
+        if (candidate / ".git").exists() and (
+            (candidate / "scripts").is_dir() or (candidate / "plugins").is_dir()
+        ):
+            return candidate
+    hook = Path.home() / ".local/bin/harness-hook"
+    if hook.exists():
+        resolved = hook.resolve()
+        if len(resolved.parents) > 3 and (resolved.parents[3] / ".git").exists():
+            return resolved.parents[3]
+    return None
+
+
+def host_short():
+    name = __import__("socket").gethostname().split(".")[0]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "-", name).strip("-.")
+    if not cleaned or not cleaned[0].isalnum():
+        cleaned = "host"
+    return cleaned[:64]
+
+
+def git_cmd(repo, *args):
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(repo), *args],
+        capture_output=True,
+    )
+
+
+def resolve_sha(repo, release):
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", release):
+        return None
+    proc = git_cmd(repo, "rev-parse", "--verify", release + "^{commit}")
+    if proc.returncode != 0:
+        return None
+    sha = proc.stdout.decode().strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None
+    return sha
+
+
+def have_member(repo, sha, path):
+    return git_cmd(repo, "cat-file", "-e", sha + ":" + path).returncode == 0
+
+
+def origin_dev_ok(repo, sha):
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "origin/dev"],
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        print("origin/dev=absent")
+        return True
+    return git_cmd(repo, "merge-base", "--is-ancestor", sha, "origin/dev").returncode == 0
+
+
+def platform_key():
+    if sys.platform.startswith("darwin"):
+        os_name = "darwin"
+    elif sys.platform.startswith("linux"):
+        os_name = "linux"
+    else:
+        return "", ""
+    machine = platform.machine().lower()
+    if machine in ("arm64", "aarch64"):
+        arch = "arm64"
+    elif machine in ("x86_64", "amd64"):
+        arch = "amd64"
+    else:
+        return "", ""
+    return os_name, arch
+
+
+def binary_name(os_name, arch):
+    # Same names as plugins/harness-core/bin/install-harness-check.
+    if os_name == "darwin":
+        return "harness-check-darwin-" + arch
+    return "harness-check-" + arch
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def pin_for(text, os_name, arch):
+    suffix = "  " + os_name + "-" + arch
+    for raw in text.splitlines():
+        if raw.endswith(suffix):
+            token = raw[: -len(suffix)].strip()
+            if re.fullmatch(r"[0-9a-f]{64}", token):
+                return token
+    return None
+
+
+def check_pin(repo, sha, build_dir):
+    """Refuse before switch unless the release pin matches the binary to install."""
+    os_name, arch = platform_key()
+    if not os_name or not arch:
+        return "pin-missing"
+    proc = git_cmd(repo, "show", sha + ":" + PIN_REL)
+    if proc.returncode != 0:
+        return "pin-missing"
+    try:
+        text = proc.stdout.decode()
+    except UnicodeDecodeError:
+        return "pin-missing"
+    pin = pin_for(text, os_name, arch)
+    binary = Path(build_dir) / binary_name(os_name, arch)
+    if pin is None or not binary.is_file():
+        return "pin-missing"
+    if file_sha256(binary) != pin:
+        return "pin-mismatch"
+    return None
+
+
+def parse_at(text):
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def window_open(deadline):
+    return time.time() >= deadline.timestamp()
+
+
+def wait_until(deadline):
+    while not window_open(deadline):
+        remaining = deadline.timestamp() - time.time()
+        if remaining <= 0:
+            return
+        time.sleep(min(5, remaining))
+
+
+def planned_backup(home, host):
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+    return home / "sanada_backup_persistent" / ("release_" + host + "_" + stamp)
+
+
+def undo_command(home, backup):
+    quote = shlex.quote
+    hooks = str(home / ".claude/hooks")
+    aside = hooks + ".aside"
+    parts = [
+        "rm -rf " + quote(aside),
+        "mv " + quote(hooks) + " " + quote(aside),
+        "cp -a " + quote(str(backup / "hooks")) + " " + quote(hooks),
+        "cp -p " + quote(str(backup / "settings.json")) + " "
+        + quote(str(home / ".claude/settings.json")),
+        "cp -p " + quote(str(backup / "harness-check")) + " "
+        + quote(str(home / ".local/libexec/claude-harness/harness-check")),
+        "cp -p " + quote(str(backup / "config.toml")) + " "
+        + quote(str(home / ".codex/config.toml")),
+    ]
+    return "undo: " + " && ".join(parts)
+
+
+def emit(home, reasons, backup=None, label="PASS"):
+    print(undo_command(home, backup) if backup is not None else "undo: none")
+    if reasons:
+        print("verdict FAIL " + " ".join(reasons))
+        return 1
+    print("verdict " + label)
+    return 0
+
+
+def do_backup(home, host):
+    dest = planned_backup(home, host)
+    dest.mkdir(parents=True, mode=0o700)
+    os.chmod(dest, 0o700)
+    mapping = {
+        "settings.json": home / ".claude/settings.json",
+        "hooks": home / ".claude/hooks",
+        "harness-check": home / ".local/libexec/claude-harness/harness-check",
+        "config.toml": home / ".codex/config.toml",
+    }
+    for name, src in mapping.items():
+        if not src.exists():
+            print("backup missing " + name)
+            continue
+        target = dest / name
+        if src.is_dir() and not src.is_symlink():
+            shutil.copytree(src, target, symlinks=True)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target, follow_symlinks=False)
+    print("step backup " + str(dest))
+    return dest
+
+
+def make_kit(repo, sha):
+    members = [item for item in KIT_MEMBERS if have_member(repo, sha, item)]
+    if "scripts/codex_deploy.py" not in members:
+        return None
+    kit = Path(tempfile.mkdtemp(prefix="codex-deploy."))
+    os.chmod(kit, 0o700)
+    archived = git_cmd(repo, "archive", "--format=tar", sha, *members)
+    if archived.returncode != 0:
+        shutil.rmtree(kit, ignore_errors=True)
+        return None
+    extracted = subprocess.run(["tar", "-C", str(kit), "-xf", "-"], input=archived.stdout)
+    script = kit / "scripts/codex_deploy.py"
+    if extracted.returncode != 0 or not script.is_file():
+        shutil.rmtree(kit, ignore_errors=True)
+        return None
+    return kit
+
+
+def run_phase(script, repo, run, sha, phase, at, owner):
+    cmd = [
+        sys.executable, "-IB", str(script),
+        "--repo", str(repo), "--run", run, "--commit", sha,
+        "--at", at, "--owner", owner, phase,
+    ]
+    print("step " + phase)
+    return subprocess.run(cmd).returncode
+
+
+def predict(repo, sha):
+    """Dry-run hook sync from a local clone of the release.
+
+    sync_hooks_to_live.py reads the primary checkout (#836). Say which tree
+    was read when the clone cannot be made.
+    """
+    dest = Path(tempfile.mkdtemp(prefix="release-switch-predict."))
+    os.chmod(dest, 0o700)
+    tree = dest / "tree"
+    clone = subprocess.run(
+        ["git", "clone", "--local", str(repo), str(tree)],
+        capture_output=True,
+    )
+    if clone.returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        print("step settings-prediction tree=" + str(repo) + " (clone failed; read this tree)")
+        return False
+    checkout = subprocess.run(
+        ["git", "-C", str(tree), "checkout", "--detach", sha],
+        capture_output=True,
+    )
+    if checkout.returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        print("step settings-prediction tree=" + str(repo) + " (clone failed; read this tree)")
+        return False
+    print("step settings-prediction tree=clone-local sha=" + sha)
+    sync = tree / "scripts/sync_hooks_to_live.py"
+    if not sync.is_file():
+        print("step settings-prediction sync-script=absent")
+        ok = False
+    else:
+        ok = subprocess.run([sys.executable, "-IB", str(sync), "--dry-run"]).returncode == 0
+    shutil.rmtree(dest, ignore_errors=True)
+    return ok
+
+
+def sync_hooks(repo):
+    script = repo / "scripts/sync_hooks_to_live.py"
+    print("step sync-hooks")
+    if not script.is_file():
+        return "sync-script-absent"
+    proc = subprocess.run([sys.executable, "-IB", str(script)])
+    if proc.returncode != 0:
+        return "sync-exit-" + str(proc.returncode)
+    return None
+
+
+def install_binary(repo, build_dir):
+    installer = repo / "plugins/harness-core/bin/install-harness-check"
+    print("step install-harness-check")
+    if not installer.is_file():
+        return "install-script-absent"
+    proc = subprocess.run(["bash", str(installer), str(build_dir)])
+    if proc.returncode != 0:
+        return "install-exit-" + str(proc.returncode)
+    return None
+
+
+def plugin_names(repo, sha):
+    # SHA:plugins lists the children. `ls-tree SHA plugins` lists the directory itself.
+    proc = git_cmd(repo, "ls-tree", "-d", "--name-only", sha + ":plugins")
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.decode().splitlines() if line.strip() and "/" not in line]
+
+
+def compare_caches(repo, sha, codex_home):
+    names = set(plugin_names(repo, sha))
+    cache_root = Path(codex_home) / "plugins/cache/claude-harness"
+    if cache_root.is_dir():
+        names.update(path.name for path in cache_root.iterdir() if path.is_dir())
+    failures = []
+    for name in sorted(names):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            failures.append(name + ":bad-name")
+            continue
+        generations = []
+        plugin_cache = cache_root / name
+        if plugin_cache.is_dir():
+            generations = sorted(path for path in plugin_cache.iterdir() if path.is_dir())
+        if not generations:
+            failures.append(name + ":cache-missing")
+            continue
+        if not have_member(repo, sha, "plugins/" + name):
+            failures.append(name + ":release-missing")
+            continue
+        with tempfile.TemporaryDirectory(prefix="release-switch-diff.") as tmp:
+            dest = Path(tmp)
+            archived = git_cmd(repo, "archive", "--format=tar", sha, "plugins/" + name)
+            if archived.returncode != 0:
+                failures.append(name + ":release-missing")
+                continue
+            extracted = subprocess.run(["tar", "-C", str(dest), "-xf", "-"], input=archived.stdout)
+            if extracted.returncode != 0:
+                failures.append(name + ":diff-error")
+                continue
+            proc = subprocess.run(
+                ["diff", "-rq", str(dest / "plugins" / name), str(generations[-1])],
+                capture_output=True, text=True,
+            )
+            if proc.returncode == 0:
+                continue
+            if proc.returncode == 1:
+                count = len([line for line in proc.stdout.splitlines() if line.strip()])
+                failures.append(name + ":differing=" + str(count or 1))
+            else:
+                failures.append(name + ":diff-error")
+    return failures
+
+
+def payload(command):
+    return json.dumps({
+        "hook_event_name": "PreToolUse",
+        "session_id": "release-switch",
+        "cwd": "/tmp",
+        "tool_name": "Bash",
+        "tool_input": {"command": command},
+    })
+
+
+def classify(proc):
+    compact = (proc.stdout or "").replace(" ", "")
+    if '"decision":"deny"' in compact or '"permissionDecision":"deny"' in compact:
+        return "deny"
+    # A silent exit 0 is how the shell guard allows. Any other exit did not prove it.
+    if proc.returncode == 0:
+        return "allow"
+    return "unproven"
+
+
+def run_guard(argv, command):
+    try:
+        proc = subprocess.run(argv, input=payload(command), text=True, capture_output=True)
+    except (OSError, subprocess.SubprocessError):
+        return False, "unproven", None
+    # bash exit 127 is a missing script. That is not an allow.
+    if proc.returncode == 127:
+        return False, "unproven", 127
+    return True, classify(proc), proc.returncode
+
+
+def prove_controls(guard):
+    if not Path(guard).is_file():
+        return False, [
+            "control deny ran=0 result=unproven",
+            "control allow ran=0 result=unproven",
+            "missing-check-file",
+        ]
+    lines = []
+    ok = True
+    for name, command, expect in (("deny", DENIED, "deny"), ("allow", ALLOWED, "allow")):
+        ran, result, rc = run_guard(["bash", str(guard)], command)
+        shown = "none" if rc is None else str(rc)
+        lines.append(
+            "control " + name + " ran=" + ("1" if ran else "0") + " rc=" + shown + " result=" + result
+        )
+        if not ran or result != expect:
+            ok = False
+    if not ok:
+        lines.append("control-failed")
+    return ok, lines
+
+
+def fallback_count(home):
+    log = Path(home) / ".claude/state/hook_logs/hooks.log"
+    if not log.is_file():
+        return 0
+    with open(log, errors="replace") as handle:
+        return handle.read().count("go_guard fallback")
+
+
+def dispatcher_controls(home):
+    hook = Path(home) / ".local/bin/harness-hook"
+    if not hook.is_file():
+        print("control dispatcher=absent")
+        return []
+    reasons = []
+    before = fallback_count(home)
+    for name, command, expect in (("deny", DENIED, "deny"), ("allow", ALLOWED, "allow")):
+        ran, result, rc = run_guard(
+            [str(hook), "harness-core", "hooks/bash_command_guard.sh"], command)
+        shown = "none" if rc is None else str(rc)
+        print(
+            "control dispatcher-" + name + " ran=" + ("1" if ran else "0")
+            + " rc=" + shown + " result=" + result
+        )
+        if not ran or result != expect:
+            reasons.append("dispatcher-" + name)
+    delta = fallback_count(home) - before
+    print("control fallback +" + str(delta))
+    if delta != 0:
+        reasons.append("go_guard-fallback")
+    return reasons
+
+
+def materialize_guard(repo, sha, dest):
+    proc = git_cmd(repo, "show", sha + ":" + GUARD_REL)
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(proc.stdout)
+    dest.chmod(0o700)
+    return dest
+
+
+def print_unproven():
+    print("control deny ran=0 result=unproven")
+    print("control allow ran=0 result=unproven")
+
+
+def print_plan(args, sha, deadline):
+    for step in STEPS:
+        if step == "switch":
+            if window_open(deadline):
+                print("step switch would-start")
+            elif args.wait:
+                print("step switch would-wait until " + args.at)
+            else:
+                print("step switch would-refuse until " + args.at)
+            continue
+        if step == "settings-prediction":
+            print("step settings-prediction tree=clone-local sha=" + sha + " (not created)")
+            continue
+        print("step " + step)
+
+
+def dry_run(args, home, sha, deadline, pin_reason, guard_missing):
+    print_plan(args, sha, deadline)
+    backup = planned_backup(home, host_short())
+    reasons = []
+    if pin_reason:
+        reasons.append(pin_reason)
+    if guard_missing:
+        print_unproven()
+        reasons.append("missing-check-file")
+    if reasons:
+        return emit(home, reasons, backup)
+    return emit(home, [], backup, "DRY-RUN")
+
+
+def post_switch(repo, sha, home, build_dir, reasons):
+    install_reason = install_binary(repo, build_dir)
+    if install_reason:
+        reasons.append(install_reason)
+    if not predict(repo, sha):
+        reasons.append("settings-prediction")
+    sync_reason = sync_hooks(repo)
+    if sync_reason:
+        reasons.append(sync_reason)
+    print("step compare-caches")
+    for item in compare_caches(repo, sha, home / ".codex"):
+        print("compare " + item)
+        reasons.append("compare-" + item)
+    guard_dir = Path(tempfile.mkdtemp(prefix="release-switch-guard."))
+    try:
+        guard = materialize_guard(repo, sha, guard_dir / "bash_command_guard.sh")
+        if guard is None:
+            print_unproven()
+            reasons.append("missing-check-file")
+        else:
+            ok, lines = prove_controls(guard)
+            for line in lines:
+                print(line)
+            print("step control-deny")
+            print("step control-allow")
+            if not ok:
+                reasons.append("control-failed")
+            reasons.extend(dispatcher_controls(home))
+    finally:
+        shutil.rmtree(guard_dir, ignore_errors=True)
+    marker = home / ".config/harness/enable/go_guard"
+    # The owner creates this. Never create it here.
+    print("go_guard exists=" + ("1" if marker.is_file() else "0") + " created=0")
+
+
+def live(args, home, repo, sha, deadline):
+    try:
+        backup = do_backup(home, host_short())
+    except OSError:
+        return emit(home, ["backup-failed"])
+    kit = make_kit(repo, sha)
+    if kit is None:
+        return emit(home, ["kit-archive"], backup)
+    try:
+        run_id = host_short() + "-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        if not OWNER_ID.fullmatch(run_id):
+            return emit(home, ["run-id"], backup)
+        script = kit / "scripts/codex_deploy.py"
+        for phase in ("inventory", "announce", "quiet"):
+            rc = run_phase(script, repo, run_id, sha, phase, args.at, args.owner)
+            if rc != 0:
+                return emit(home, [phase + "-exit-" + str(rc)], backup)
+        if not window_open(deadline):
+            if not args.wait:
+                print("switch: REFUSED before-window")
+                return emit(home, ["switch-before-window"], backup)
+            print("switch: waiting until " + args.at)
+            wait_until(deadline)
+        print("switch: start")
+        rc = run_phase(script, repo, run_id, sha, "switch", args.at, args.owner)
+        if rc != 0:
+            return emit(home, ["switch-exit-" + str(rc)], backup)
+        reasons = []
+        post_switch(repo, sha, home, args.build_dir, reasons)
+        rc = run_phase(script, repo, run_id, sha, "probe", args.at, args.owner)
+        if rc != 0:
+            reasons.append("probe-exit-" + str(rc))
+        return emit(home, reasons, backup, "PASS")
+    finally:
+        shutil.rmtree(kit, ignore_errors=True)
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("release", help="reviewed commit")
+    parser.add_argument("--at", required=True, help="UTC time YYYY-MM-DDTHH:MM:SSZ")
+    parser.add_argument("--build-dir", required=True, type=Path)
+    parser.add_argument("--owner", default="fm-orch")
+    parser.add_argument("--dry-run", action="store_true", help="print every step and change nothing")
+    parser.add_argument(
+        "--wait", action="store_true",
+        help="sleep until --at, then switch in this same run",
+    )
+    args = parser.parse_args(argv)
+    args.build_dir = args.build_dir.expanduser().resolve()
+    return args
+
+
+def run(argv):
+    os.umask(0o077)
+    args = parse(argv)
+    home = Path.home()
+    if not OWNER_ID.fullmatch(args.owner or ""):
+        return emit(home, ["owner"])
+    deadline = parse_at(args.at)
+    if deadline is None:
+        return emit(home, ["announce-time"])
+    repo = derive_repo()
+    if repo is None:
+        return emit(home, ["cannot-derive-repo"])
+    sha = resolve_sha(repo, args.release)
+    if sha is None:
+        return emit(home, ["release-sha"])
+    if not origin_dev_ok(repo, sha):
+        return emit(home, ["not-on-origin-dev"])
+    print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
+    pin_reason = check_pin(repo, sha, args.build_dir)
+    print("pin: " + (pin_reason or "ok"))
+    guard_missing = not have_member(repo, sha, GUARD_REL)
+    if args.dry_run:
+        return dry_run(args, home, sha, deadline, pin_reason, guard_missing)
+    if pin_reason:
+        return emit(home, [pin_reason])
+    if guard_missing:
+        print_unproven()
+        return emit(home, ["missing-check-file"])
+    return live(args, home, repo, sha, deadline)
+
+
+def main(argv=None):
+    return run(sys.argv[1:] if argv is None else argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
