@@ -380,7 +380,9 @@ follower forgets past alerts and checks the current receipts again.
 
 `FORMATION_REMOTE_SPAWN_TIMEOUT_S` sets the SSH timeout on host 1 (1–300
 seconds, default 20). Launch gets 15 additional seconds and the Kimi paste gets 60.
-Wake gets 30 additional seconds and peek gets 10.
+Wake gets 30 additional seconds and peek gets 10. A manual row probes
+first on the base timeout, then uses those same extra seconds for the
+wake or peek call.
 The Codex check gets 60 additional seconds. A retry allows another 60 for
 thread discovery and 110 for the queue preflight. The delivery call gets
 110 additional seconds. Host 2 rejects proofs aged 60 seconds or more at
@@ -421,12 +423,24 @@ open dialog gets no input. The command reports `result=landed`, `busy`,
 `peek` prints a read-only capture. Every line is untrusted data. `lines` is
 optional, from 1 to 200; the default is the visible screen.
 
-Both are parent-only and only for an active child started with
-`formation spawn` (local or `--host`). The pane, tmux server and session id
-are checked on the child's host. A remote child uses the same SSH route as
-`spawn --host`. A dead server, a pane whose session id does not match, or
-another parent's child is refused and nothing is typed. A manual
-`remote-register` row is not wakeable.
+Both are parent-only. A local child and an active child started with
+`formation spawn` (including `--host`) keep the spawn checks. The pane, tmux
+server and session id are checked on the child's host. A remote child uses
+the same SSH route as `spawn --host`. A dead server, a pane whose session id
+does not match, or another parent's child is refused and nothing is typed.
+
+A manual `remote-register` row has no spawn claim. Wake and peek accept it
+only when the same proof as `remote-close --kill` holds on that host: the
+live pane id, the tmux server pid and the tmux session id match
+`remote_server_pid` and `remote_session_id`. The proof is the probe used by
+`--kill`, not a second check. A reused pane id is refused and nothing is
+typed. The follow-up call checks that same tuple again before a keystroke
+or a capture. A legacy row without the recorded server pid and session id
+is refused for wake, because typing needs that pair. Peek of a legacy row
+is allowed only when the configured tmux server was already running at
+`registered`, the same clock rule as `--kill`. A server that started later
+is refused. Host 2's clock running behind host 1 can hide a restart, as
+with `--kill`.
 
 ### Manual registration and reporting from host 2
 

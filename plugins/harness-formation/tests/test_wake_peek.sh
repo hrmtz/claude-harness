@@ -26,11 +26,13 @@ SOCK="$FIXTURE/sock"
 B="$FIXTURE/b"
 DATA="$B/.formation-remote"
 cleanup() {
+  [[ -n "${FIXTURE:-}" && -n "${MUX:-}" && -n "${SOCK:-}" && -n "${B:-}" ]] || return 0
   "$MUX" -S "$SOCK" kill-server 2>/dev/null || true
+  "$MUX" -S "$FIXTURE/sec.sock" kill-server 2>/dev/null || true
   # Name the socket. With TMUX_TMPDIR on a missing directory tmux falls back to
   # /tmp and this would stop the live server; cleanup runs twice after a failure.
   "$MUX" -S "$B/tmux-$(id -u)/default" kill-server 2>/dev/null || true
-  rm -rf "$FIXTURE"
+  rm -rf -- "${FIXTURE:?}"
 }
 on_err() {
   echo "FAIL: test_wake_peek line $1" >&2
@@ -312,5 +314,106 @@ fi
 run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-child"
 grep -Fq 'UNTRUSTED PANE CAPTURE' "$FIXTURE/lead.out"
 grep -Fq 'peek' "$FIXTURE/calls"
+
+# #841. A hand-registered row has no spawn claim. Wake and peek accept it only
+# when the live pane, server pid and session id match the row (#834 / --kill).
+call_lines() { wc -l <"$FIXTURE/calls" | tr -d ' '; }
+calls_since() { tail -n +"$(( $1 + 1 ))" "$FIXTURE/calls"; }
+manual_row() {
+  jq -sc 'map(select(.id == "remote-manual")) | last' \
+    "$FORMATION_HOME/formation/remote_registry.jsonl"
+}
+
+MANUAL_PANE="$(remote_mux new-window -d -t remote -P -F '#{pane_id}' \
+  "python3 -I '$FIXTURE/tui.py' '$FIXTURE/manual.log' idle")"
+read -r MANUAL_PID MANUAL_SESS < <(remote_mux display-message -p -t "$MANUAL_PANE" '#{pid} #{session_id}')
+for _ in {1..50}; do
+  remote_mux capture-pane -p -t "$MANUAL_PANE" | grep -F -q 'fake claude' && break
+  sleep 0.05
+done
+remote_mux capture-pane -p -t "$MANUAL_PANE" | grep -F -q 'fake claude'
+# No @formation_spawn_id and no ~/.formation-remote claim. Spawn wake cannot bind this pane.
+jq -cn --arg pane "$MANUAL_PANE" --arg sid "$(uuid)" --arg parent lead \
+  --arg route "$LEAD" --arg session "$MANUAL_SESS" --argjson pid "$MANUAL_PID" \
+  '{id:"remote-manual",host:"fixture",pane_id:$pane,parent_id:$parent,
+    parent_pane:$route,session_id:$sid,cli:"claude",state:"active",
+    remote_server_pid:$pid,remote_session_id:$session}' \
+  >>"$FORMATION_HOME/formation/remote_registry.jsonl"
+
+jq -c '.remote_session_id = "$999"' <(manual_row) \
+  >>"$FORMATION_HOME/formation/remote_registry.jsonl"
+mark="$(call_lines)"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
+grep -Fq 'do not match' "$FIXTURE/lead.err"
+[[ "$(calls_since "$mark")" == probe ]]
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
+grep -Fq 'do not match' "$FIXTURE/lead.err"
+[[ ! -s "$FIXTURE/manual.log" ]]
+echo '12 PASS reused session id: wake and peek refused, nothing typed'
+
+SEC_SOCK="$FIXTURE/sec.sock"
+SEC_PANE="$("$MUX" -S "$SEC_SOCK" -f /dev/null new-session -d -s other -P -F '#{pane_id}' 'sleep 900')"
+SEC_PID="$("$MUX" -S "$SEC_SOCK" display-message -p '#{pid}')"
+jq -c --argjson pid "$SEC_PID" --arg session "$MANUAL_SESS" \
+  '.remote_server_pid = $pid | .remote_session_id = $session' \
+  <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
+mark="$(call_lines)"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
+grep -Fq 'do not match' "$FIXTURE/lead.err"
+[[ "$(calls_since "$mark")" == probe ]]
+[[ "$("$MUX" -S "$SEC_SOCK" display-message -p -t "$SEC_PANE" '#{pane_dead}')" == 0 ]]
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
+grep -Fq 'do not match' "$FIXTURE/lead.err"
+[[ ! -s "$FIXTURE/manual.log" ]]
+echo '13 PASS other server pid: wake and peek refused, nothing typed'
+
+jq -c --argjson pid "$MANUAL_PID" --arg session "$MANUAL_SESS" \
+  '.remote_server_pid = $pid | .remote_session_id = $session' \
+  <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
+mark="$(call_lines)"
+run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
+grep -Fq 'wake remote-manual result=landed' "$FIXTURE/lead.out"
+grep -Fq 'read formation inbox' "$FIXTURE/manual.log"
+grep -Fq 'submitted' "$FIXTURE/manual.log"
+[[ "$(calls_since "$mark")" == $'probe\nmanual_wake' ]]
+if grep -Fq 'read formation inbox' "$FIXTURE/calls"; then
+  echo 'FAIL: wake put the nudge text on the ssh command line' >&2
+  exit 1
+fi
+mark="$(call_lines)"
+run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
+grep -Fq 'UNTRUSTED PANE CAPTURE' "$FIXTURE/lead.out"
+grep -Fq '  | fake claude' "$FIXTURE/lead.out"
+[[ "$(calls_since "$mark")" == $'probe\nmanual_peek' ]]
+[[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
+echo '14 PASS matching manual pane: wake lands, peek reads'
+
+# Legacy row: no recorded server or session. Wake stays refused. Peek follows
+# the --kill clock rule (server already running at registered).
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+jq -c --arg now "$now" 'del(.remote_server_pid, .remote_session_id) | .registered = $now' \
+  <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
+mark="$(call_lines)"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
+grep -Fq 'recorded server and session' "$FIXTURE/lead.err"
+[[ -z "$(calls_since "$mark")" ]]
+[[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
+mark="$(call_lines)"
+run 0 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
+grep -Fq 'UNTRUSTED PANE CAPTURE' "$FIXTURE/lead.out"
+[[ "$(calls_since "$mark")" == $'probe\nmanual_peek' ]]
+[[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
+echo '15 PASS legacy row: wake refused, peek allowed while the server predates registered'
+
+jq -c 'del(.remote_server_pid, .remote_session_id) | .registered = "2000-01-01T00:00:00Z"' \
+  <(manual_row) >>"$FORMATION_HOME/formation/remote_registry.jsonl"
+mark="$(call_lines)"
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" peek remote-manual"
+grep -Fq 'do not match' "$FIXTURE/lead.err"
+[[ "$(calls_since "$mark")" == probe ]]
+run 8 "FORMATION_REMOTE_SSH='$FIXTURE/ssh' \"\$BIN\" wake remote-manual"
+grep -Fq 'recorded server and session' "$FIXTURE/lead.err"
+[[ "$(grep -c '^submitted$' "$FIXTURE/manual.log")" == 1 ]]
+echo '16 PASS legacy row: server that started later is refused for peek and wake'
 
 echo 'test_wake_peek: passed'
