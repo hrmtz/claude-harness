@@ -494,6 +494,28 @@ class SymlinkAlias(unittest.TestCase):
         self.assertEqual(bash("ls -l /bin/bash /bin/cat /bin/ls"), "allow")
 
 
+class SubstitutionInBody(unittest.TestCase):
+    """#490: the shell runs $( and backticks inside -m/--body text; the Go guard reads the same file."""
+
+    def test_shared_cases(self):
+        cases = json.loads((Path(__file__).with_name("subst_bodies.json")).read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            env = d / (CRED_NAME + ".local")
+            env.write_text("")
+            alias = d / "notes.txt"
+            alias.symlink_to(env)
+            (d / "my notes.txt").symlink_to(env)
+            plain = d / "readme.txt"
+            plain.write_text("")
+            for want in ("deny", "allow"):
+                for template in cases[want]:
+                    command = (template.replace("ALIAS", str(alias)).replace("ENV", str(env))
+                               .replace("PLAIN", str(plain)).replace("DIR", tmp))
+                    with self.subTest(command=command):
+                        self.assertEqual(bash(command), want)
+
+
 class GrepCoverage(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

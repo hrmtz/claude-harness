@@ -1,0 +1,42 @@
+{
+  "_doc": "#490: a command substitution inside an -m/--body/--title argument still runs. ENV is a synthetic dotenv-named file in the temp dir DIR, ALIAS (DIR/notes.txt) and \"DIR/my notes.txt\" symlinks to it, PLAIN an ordinary file; tests replace them with absolute temp paths.",
+  "deny": [
+    "echo -m \"$(cat ENV)\"",
+    "echo -m \"$(cat ALIAS)\"",
+    "echo \"$(cat ALIAS)\"",
+    "git commit -m \"$(cat ALIAS)\"",
+    "git commit -m \"x `cat ALIAS`\"",
+    "gh pr create --title t --body \"$(cat ENV)\"",
+    "echo \"$(<ALIAS)\"",
+    "bash -c \"git commit -m '$(cat ENV)'\"",
+    "echo \"$(cat 'ALIAS')\"",
+    "git commit -m \"$(cat 'ALIAS')\"",
+    "echo \"$(echo \"a b\"; cat ALIAS)\"",
+    "git commit -m \"$(echo \"a b\"; cat ALIAS)\"",
+    "echo \"$(cat DIR/no''tes.txt)\"",
+    "git commit -m \"$(cat DIR/no\\tes.txt)\"",
+    "echo \"$(cat 'DIR/my notes.txt')\"",
+    "echo \"$(cat \"DIR/my notes.txt\")\"",
+    "git commit -m \"$(cat \"DIR/my notes.txt\")\"",
+    "git commit -m \"it's $(cat 'DIR/my notes.txt')\"",
+    "echo it\\'s \"`cat \"DIR/my notes.txt\"`\"",
+    "echo -m \"${ cat ENV; }\"",
+    "echo -m \"${| cat ENV; }\"",
+    "echo -m \"${ cat 'DIR/my notes.txt'; }\"",
+    "echo -m \"${ cat DIR/no''tes.txt; }\"",
+    "echo \"$(echo ')'; cat 'DIR/my notes.txt')\"",
+    "echo \"\\`x\" \"`cat 'DIR/my notes.txt'`\"",
+    "echo \"`cat \\\"DIR/my notes.txt\\\"`\"",
+    "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\""
+  ],
+  "allow": [
+    "git commit -m \"fix: handle \\$x in text\"",
+    "git commit -m \"fix: the .env loader skips blank lines\"",
+    "git commit -m \"fix: it's the .env loader\"",
+    "git commit -m 'docs: run $(pwd) first'",
+    "git commit -m \"docs: \\$(cat .env) is denied\"",
+    "echo \"$(cat PLAIN)\"",
+    "git commit -m \"fix: read ${HOME}/.env only through the loader\"",
+    "gh pr create --title t --body-file - <<'EOF'\nRun $(pwd) before the loader.\nEOF"
+  ]
+}

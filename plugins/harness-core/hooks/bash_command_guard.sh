@@ -153,15 +153,24 @@ fi
 # Issue #1: commit messages / issue bodies that DESCRIBE patterns by name should
 # not trip the guard. `bash -c '<inner>'` and `sh -c '<inner>'` are NOT stripped
 # because those inner strings are real command invocations.
+# #490: a body holding an unescaped $(, backtick or ${<blank or |> (bash 5.3 ${ cmd;})
+# is kept: the shell runs it. A single-quoted body too, since it may sit inside an
+# outer double-quoted string. The body is matched whole first, so the scan always
+# resumes after its closing quote and cannot pair a quote inside it with a later one.
 # ----------------------------------------
 SCRUBBED="$CMD"
 if command -v perl >/dev/null 2>&1; then
     SCRUBBED=$(perl -0777 -pe '
-        s/(--?(?:m|message|b|body|title))\s+"(?:[^"\\]|\\.)*"/${1} _MSG_REDACTED_/g;
-        s/(--?(?:m|message|b|body|title))\s+'\''(?:[^'\''\\]|\\.)*'\''/${1} _MSG_REDACTED_/g;
+        sub runs { my ($t) = @_; $t =~ s/\\.//g; $t =~ /\$\(|`|\$\{[ \t\n|]/ }
+        s/(--?(?:m|message|b|body|title))\s+("(?:[^"\\]|\\.)*")/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
+        s/(--?(?:m|message|b|body|title))\s+('\''(?:[^'\''\\]|\\.)*'\'')/runs($2) ? $& : "$1 _MSG_REDACTED_"/ge;
     ' <<< "$CMD") || guard_scan_failed "message scrub"
 else
-    SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub"
+    # sed cannot decide per body: scrub nothing when any substitution may be present
+    case "$CMD" in
+        *'$('*|*'`'*|*'${'*) ;;
+        *) SCRUBBED=$(echo "$CMD" | sed -E 's/(-{1,2}(m|message|b|body|title))[[:space:]]+"[^"]*"/\1 _MSG_REDACTED_/g; s/(-{1,2}(m|message|b|body|title))[[:space:]]+'\''[^'\'']*'\''/\1 _MSG_REDACTED_/g') || guard_scan_failed "message scrub" ;;
+    esac
 fi
 
 # ----------------------------------------
@@ -1881,19 +1890,62 @@ if "<<" in sys.argv[1]:
     sys.path.insert(0, sys.argv[2])
     from guard_heredocs import path_sources
     sources = path_sources(sys.argv[1])
-toks = []
-for source in sources:
-    if not source:
-        continue
+RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")
+BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
+def subst_bodies(source):
+    # Where the shell may run something, guessed fail-closed: for every $( the text up to
+    # its paren-counted ) and up to the end; for every ${<blank or |> the text up to the
+    # end; with any backtick, every segment between backticks (\` unescaped first, and
+    # again with \\ \" \$ \` unescaped as bash does inside double quotes).
+    out = []
+    for m in RUNS.finditer(source):
+        if m.group() == "`":
+            continue
+        out.append(source[m.end():])
+        if m.group() == "$(":
+            depth, j = 1, m.end()
+            while j < len(source) and depth:
+                depth += {"(": 1, ")": -1}.get(source[j], 0)
+                j += 1
+            out.append(source[m.end():j - 1 if depth == 0 else j])
+    if "`" in source:
+        out += source.replace("\\`", "`").split("`")
+        out += re.sub(r'\\([\\"$`])', r"\1", source).split("`")  # as inside "...": \" -> "
+    return out
+def body_words(body):
+    # the words before a lexing error, then the plain split as well
+    lex = shlex.shlex(body, posix=True, punctuation_chars=";&|<>()\n")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    out = []
+    try:
+        for t in lex:
+            out.append(t)
+    except ValueError:
+        out += re.split(r"[\s;&|<>()]+", body)
+    return out
+def lex_words(source):
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
     lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
     lex.whitespace_split = True
     lex.commenters = ""   # `a#; cat <link` must not hide the read
     try:
-        toks.extend(list(lex))
+        return list(lex)
     except ValueError:
-        toks.extend(re.split(r"[\s;&|<>()]+", source))
+        return re.split(r"[\s;&|<>()]+", source)
+toks, blind = [], []
+for source in sources:
+    if not source:
+        continue
+    toks.extend(lex_words(source))
     toks.append("\n")
+    # #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer keeps
+    # one token (or splits it at an inner quote). Lex each body on its own, and also
+    # check every word of the source split ignoring quotes; extra words cost an lexists.
+    if RUNS.search(source):
+        for body in subst_bodies(source):
+            blind.extend(body_words(body))
+        blind.extend(BLIND_SPLIT.split(source))
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
     out = [tok]
@@ -1905,6 +1957,7 @@ MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
 # command's tokens are all checked.
 SEG_BREAK = set(";&|()\n")
 seg_head = None
+words = []
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
     # operator-only token holding a control char (`;`, `;<`, `)>`) ends a segment
@@ -1915,15 +1968,16 @@ for i, tok in enumerate(toks):
         seg_head = tok.rsplit("/", 1)[-1]
     if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS:
         continue  # git/gh message text, not a path
-    for t in candidates(tok):
-        # Any existing path whose resolved form differs: the token itself or
-        # one of its parent directories is a symlink.
-        if os.path.lexists(t):
-            r = os.path.realpath(t)
-            # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do
-            # not spawn the classifier per token; mirrors classify_credential_path.
-            if r != os.path.abspath(t) and NAME.search(r):
-                seen.add(r)
+    words += candidates(tok)
+for t in words + [c for w in blind if w for c in candidates(w)]:
+    # Any existing path whose resolved form differs: the token itself or
+    # one of its parent directories is a symlink.
+    if os.path.lexists(t):
+        r = os.path.realpath(t)
+        # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do
+        # not spawn the classifier per token; mirrors classify_credential_path.
+        if r != os.path.abspath(t) and NAME.search(r):
+            seen.add(r)
 for r in sorted(seen):
     print(r)
 print("__bash_command_guard_scan_ok__")

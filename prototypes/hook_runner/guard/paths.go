@@ -246,6 +246,61 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 	}
 }
 
+// #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer
+// keeps one token (or splits it at an inner quote).
+var (
+	substRuns     = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
+	substDQEscape = regexp.MustCompile(`\\([\\"$` + "`" + `])`)
+	substBlind    = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
+)
+
+// substBodies is where the shell may run something, guessed fail-closed: for
+// every $( the text up to its paren-counted ) and up to the end; for every
+// ${<blank or |> the text up to the end; with any backtick, every segment
+// between backticks (\` unescaped first, and again with \\ \" \$ \` unescaped
+// as bash does inside double quotes).
+func substBodies(source string) []string {
+	var out []string
+	for _, m := range substRuns.FindAllStringIndex(source, -1) {
+		op := source[m[0]:m[1]]
+		if op == "`" {
+			continue
+		}
+		out = append(out, source[m[1]:])
+		if op == "$(" {
+			depth, j := 1, m[1]
+			for j < len(source) && depth > 0 {
+				switch source[j] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+				j++
+			}
+			end := j
+			if depth == 0 {
+				end = j - 1
+			}
+			out = append(out, source[m[1]:end])
+		}
+	}
+	if strings.Contains(source, "`") {
+		out = append(out, strings.Split(strings.ReplaceAll(source, "\\`", "`"), "`")...)
+		out = append(out, strings.Split(substDQEscape.ReplaceAllString(source, "$1"), "`")...)
+	}
+	return out
+}
+
+// bodyWords is the words before a lexing error, then the plain split as well.
+func bodyWords(body string) []string {
+	t, err := shlexSplit(body, ";&|<>()\n", " \t\r\n")
+	if err != nil {
+		t = append(t, pyReSplitSpaceOps(body)...)
+	}
+	return t
+}
+
 // symlinkTargets returns the credential-named targets of symlinked tokens.
 func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 	defer func() {
@@ -257,21 +312,33 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 			panic(p)
 		}
 	}()
-	var toks []string
-	for _, source := range pathSourcesFor(cmd) {
-		if source == "" {
-			continue
-		}
+	lexWords := func(source string) []string {
 		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
 		if lexErr != nil {
 			t = pyReSplitSpaceOps(source)
 		}
-		toks = append(toks, t...)
+		return t
+	}
+	var toks, blind []string
+	for _, source := range pathSourcesFor(cmd) {
+		if source == "" {
+			continue
+		}
+		toks = append(toks, lexWords(source)...)
 		toks = append(toks, "\n")
+		// lex each substitution body on its own, and also check every word of the
+		// source split ignoring quotes
+		if substRuns.MatchString(source) {
+			for _, body := range substBodies(source) {
+				blind = append(blind, bodyWords(body)...)
+			}
+			blind = append(blind, substBlind.Split(source, -1)...)
+		}
 	}
 	msgOpts := setOf("-m", "--message", "-t", "--title", "-b", "--body")
 	seen := map[string]bool{}
 	segHead, haveHead := "", false
+	var words []string
 	for i, tok := range toks {
 		if onlyChars(tok, ";&|()<>\n") && strings.ContainsAny(tok, ";&|()\n") {
 			haveHead = false
@@ -283,13 +350,19 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] {
 			continue
 		}
-		for _, t := range symlinkCandidates(tok) {
-			*probed = true
-			if _, err := os.Lstat(t); err == nil {
-				r := pyRealpath(t)
-				if r != pyAbspath(t) && credentialName.MatchString(r) {
-					seen[r] = true
-				}
+		words = append(words, symlinkCandidates(tok)...)
+	}
+	for _, w := range blind {
+		if w != "" {
+			words = append(words, symlinkCandidates(w)...)
+		}
+	}
+	for _, t := range words {
+		*probed = true
+		if _, err := os.Lstat(t); err == nil {
+			r := pyRealpath(t)
+			if r != pyAbspath(t) && credentialName.MatchString(r) {
+				seen[r] = true
 			}
 		}
 	}
