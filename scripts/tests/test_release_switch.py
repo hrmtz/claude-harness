@@ -398,6 +398,37 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual(text.count("agy plugin install"), 2, text)
             self.assertNotIn(str(Path.home()), text)
 
+    def test_fetch_origin_dev_and_refuse_when_missing(self):
+        """#861: fetch origin dev first; a missing ref is a refusal."""
+        with tempfile.TemporaryDirectory(prefix="rs861-origin-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+            fetched = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(fetched.returncode, 0, fetched.stdout + fetched.stderr)
+            self.assertIn("verdict DRY-RUN", fetched.stdout)
+            self.assertNotIn("origin-dev-missing", fetched.stdout)
+            self.assertEqual(git(repo, "rev-parse", "origin/dev").stdout.strip(), sha)
+            before_repo = snapshot(repo)
+            before_home = snapshot(home)
+            git(repo, "remote", "remove", "origin")
+            git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+            missing = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+            self.assertIn("origin/dev=absent", missing.stdout)
+            self.assertIn("verdict FAIL origin-dev-missing", missing.stdout)
+            self.assertNotIn("verdict DRY-RUN", missing.stdout)
+            self.assertNotIn("switch: start", missing.stdout)
+            self.assertEqual(snapshot(repo), before_repo)
+            self.assertEqual(snapshot(home), before_home)
+            git(repo, "remote", "add", "origin", str(root / "origin.git"))
+            git(repo, "fetch", "--no-tags", "origin", "dev")
+            git(repo, "remote", "set-url", "origin", str(root / "no-such-origin.git"))
+            stale = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
+            self.assertIn("verdict FAIL origin-fetch-failed", stale.stdout)
+            self.assertNotIn("verdict DRY-RUN", stale.stdout)
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
@@ -448,7 +479,14 @@ class ReleaseSwitchTest(unittest.TestCase):
             path.write_text(GUARD, encoding="utf-8")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "fixture")
+        self._publish_origin(tmp, repo)
         return repo
+
+    def _publish_origin(self, tmp, repo):
+        bare = tmp / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+        git(repo, "remote", "add", "origin", str(bare))
+        git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
 
     def _copy_script(self, repo):
         dest = repo / "scripts/release_switch.py"

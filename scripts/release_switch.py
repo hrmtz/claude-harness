@@ -114,15 +114,30 @@ def have_member(repo, sha, path):
     return git_cmd(repo, "cat-file", "-e", sha + ":" + path).returncode == 0
 
 
-def origin_dev_ok(repo, sha):
+def fetch_origin_dev(repo):
+    """Match the kit: git fetch --no-tags origin dev, before any ancestor check."""
+    return subprocess.run(
+        ["git", "-C", str(repo), "fetch", "--no-tags", "origin", "dev"],
+        capture_output=True,
+    ).returncode == 0
+
+
+def origin_dev_reason(repo, sha):
+    """None when sha is on origin/dev after a fetch. Never treat a missing ref as success."""
+    fetched = fetch_origin_dev(repo)
     proc = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "origin/dev"],
         capture_output=True,
     )
     if proc.returncode != 0:
         print("origin/dev=absent")
-        return True
-    return git_cmd(repo, "merge-base", "--is-ancestor", sha, "origin/dev").returncode == 0
+        return "origin-dev-missing"
+    if not fetched:
+        print("origin-fetch-failed")
+        return "origin-fetch-failed"
+    if git_cmd(repo, "merge-base", "--is-ancestor", sha, "origin/dev").returncode != 0:
+        return "not-on-origin-dev"
+    return None
 
 
 def platform_key():
@@ -728,8 +743,9 @@ def run(argv):
     sha = resolve_sha(repo, args.release)
     if sha is None:
         return emit(home, ["release-sha"])
-    if not origin_dev_ok(repo, sha):
-        return emit(home, ["not-on-origin-dev"])
+    origin_reason = origin_dev_reason(repo, sha)
+    if origin_reason:
+        return emit(home, [origin_reason])
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))
