@@ -1934,6 +1934,14 @@ def subst_bodies(source):
     if "`" in source:
         out += source.replace("\\`", "`").split("`")
         out += re.sub(r'\\([\\"$`])', r"\1", source).split("`")  # as inside "...": \" -> "
+        # #823: each nested backtick level adds another round of those escapes.
+        cur = source
+        for _ in range(8):
+            nxt = re.sub(r'\\([\\"$`])', r"\1", cur)
+            if nxt == cur:
+                break
+            cur = nxt
+            out += cur.split("`")
     return out
 def body_words(body):
     # the words before a lexing error, then the plain split as well

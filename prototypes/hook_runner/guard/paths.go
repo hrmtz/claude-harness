@@ -288,6 +288,16 @@ func substBodies(source string) []string {
 	if strings.Contains(source, "`") {
 		out = append(out, strings.Split(strings.ReplaceAll(source, "\\`", "`"), "`")...)
 		out = append(out, strings.Split(substDQEscape.ReplaceAllString(source, "$1"), "`")...)
+		// #823: each nested backtick level adds another round of those escapes.
+		cur := source
+		for i := 0; i < 8; i++ {
+			nxt := substDQEscape.ReplaceAllString(cur, "$1")
+			if nxt == cur {
+				break
+			}
+			cur = nxt
+			out = append(out, strings.Split(cur, "`")...)
+		}
 	}
 	return out
 }
