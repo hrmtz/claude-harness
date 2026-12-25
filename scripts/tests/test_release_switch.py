@@ -514,6 +514,25 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertNotIn("verdict DRY-RUN", bad.stdout)
             self.assertNotIn("switch: start", bad.stdout)
 
+    def test_switch_that_leaves_head_refuses(self):
+        """#861: after switch, HEAD must be the release or later phases do not run."""
+        with tempfile.TemporaryDirectory(prefix="rs861-move-") as tmp:
+            root = Path(tmp)
+            home, repo, parent, build = self._fixture(root, pin_matches=True, guard=True)
+            (repo / "later").write_text("n\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "later")
+            child = git(repo, "rev-parse", "HEAD").stdout.strip()
+            git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
+            git(repo, "reset", "-q", "--hard", parent)
+            proc = self._run(home, repo, child, build, PAST)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("switch: start", proc.stdout)
+            self.assertIn("switch-did-not-move", proc.stdout)
+            self.assertIn("verdict FAIL switch-did-not-move", proc.stdout)
+            self.assertNotIn("step install-harness-check", proc.stdout)
+            self.assertEqual(git(repo, "rev-parse", "HEAD").stdout.strip(), parent)
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))

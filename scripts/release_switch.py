@@ -814,6 +814,11 @@ def live(args, home, repo, sha, deadline, kit):
         rc = run_phase(script, repo, run_id, sha, "switch", args.at, args.owner)
         if rc != 0:
             return emit(home, ["switch-exit-" + str(rc)], backup)
+        head = git_cmd(repo, "rev-parse", "HEAD")
+        moved = head.returncode == 0 and head.stdout.decode().strip() == sha
+        if not moved:
+            print("switch-did-not-move")
+            return emit(home, ["switch-did-not-move"], backup)
         reasons = []
         post_switch(repo, sha, home, args.build_dir, reasons)
         rc = run_phase(script, repo, run_id, sha, "probe", args.at, args.owner)
@@ -878,6 +883,9 @@ def run(argv):
     print("pin: " + (pin_reason or "ok"))
     guard_missing = not have_member(repo, sha, GUARD_REL)
     if args.dry_run:
+        head = git_cmd(repo, "rev-parse", "HEAD")
+        current = head.stdout.decode().strip() if head.returncode == 0 else ""
+        print("check switch-head=" + ("already" if current == sha else "pending"))
         _drop_kit(kit)
         return dry_run(args, home, sha, deadline, pin_reason, guard_missing)
     if pin_reason:
