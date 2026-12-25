@@ -552,7 +552,7 @@ no_worker replaced "$sid"
 close_worker replaced
 echo race >"$a/mode"
 spawn 2 race
-[[ ! -e "$b/race.args" && "$(<"$a/calls")" == $'open\nclose' ]]
+[[ ! -e "$b/race.args" && "$(<"$a/calls")" == $'open\nprobe\nclose' ]]
 no_worker race "$(opened_id)"
 jq -se 'map(select(.id=="race")) | length == 1 and (.[0] | has("origin") | not)' "$registry" >/dev/null
 close_worker race

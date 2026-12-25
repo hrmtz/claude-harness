@@ -107,6 +107,30 @@ close_pane() {
   rm -f "$claim" || return 1
 }
 
+# The configured tmux only. Another socket never answers, so a recycled pane id
+# there cannot match. Session text is the number; the caller stores "$<n>".
+probe_manual() {
+  local pane="$1" live pid got session dead start
+  [[ "$pane" =~ ^%[0-9]+$ ]] || return 1
+  live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{session_id} #{pane_dead} #{start_time}')" || return 1
+  read -r pid got session dead start <<<"$live" || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$got" == "$pane" && "$session" =~ ^\$[0-9]+$ &&
+     "$dead" == 0 && "$start" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf 'ok verb=probe server=%s session=%s pane=%s start=%s\n' \
+    "$pid" "${session#\$}" "$got" "$start"
+}
+
+# Kill this pane id only while the server pid and session id still match.
+# Never selects a pane or a session by name.
+kill_manual() {
+  local pane="$1" want_pid="$2" want_session="$3" live pid got session dead
+  [[ "$pane" =~ ^%[0-9]+$ && "$want_pid" =~ ^[1-9][0-9]*$ && "$want_session" =~ ^[0-9]+$ ]] || return 1
+  live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{session_id} #{pane_dead}')" || return 2
+  read -r pid got session dead <<<"$live" || return 2
+  [[ "$pid" == "$want_pid" && "$got" == "$pane" && "$session" == "\$$want_session" && "$dead" == 0 ]] || return 2
+  mux_call kill-pane -t "$pane" || return 2
+}
+
 rollback_pending() {
   printf 'refused=2 verb=open reason=rollback_pending spawn=%s\n' "$spawn"
   exit 2
@@ -366,6 +390,8 @@ if [[ "$verb" != run ]]; then
   exec 2>/dev/null
 fi
 case "$verb" in
+  probe) [[ $# == 2 ]] || refuse arguments ;;
+  kill) [[ $# == 4 ]] || refuse arguments ;;
   open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
   run|run-check|launch|seed|close|gate|deliver)
     case "$verb:$#" in
@@ -405,6 +431,11 @@ else
     close)
       close_pane || { [[ $? == 2 ]] && refuse busy; refuse io; }
       echo 'ok verb=close' ;;
+    probe)
+      probe_manual "$2" || refuse absent ;;
+    kill)
+      kill_manual "$2" "$3" "$4" || { [[ $? == 2 ]] && refuse mismatch; refuse io; }
+      echo 'ok verb=kill' ;;
     *) refuse arguments ;;
   esac
 fi
