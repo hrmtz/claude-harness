@@ -404,6 +404,7 @@ jobs:
           bash plugins/harness-formation/tests/test_mailbox_unread_advisor.sh
           bash plugins/harness-formation/tests/test_mailbox_unread_stop_gate.sh
           bash plugins/harness-formation/tests/test_inbox_follow.sh
+          bash plugins/harness-formation/tests/test_formation_wait.sh
           bash plugins/harness-formation/tests/test_requests.sh
           bash plugins/harness-formation/tests/test_done_ack.sh
           bash plugins/harness-formation/tests/test_lease_state_runbook.sh

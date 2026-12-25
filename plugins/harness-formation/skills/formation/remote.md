@@ -170,6 +170,17 @@ It drains pending pages, then polls every 15 seconds. It keeps its position
 in memory and never changes the cursor. The kind is a routing hint.
 On notification, run plain `inbox` outside Monitor to read the bodies.
 
+A host 2 worker that leads its own children can instead run
+`formation wait` as a background task (see SKILL.md). With
+`FORMATION_REMOTE_DIR` set it also runs `inbox --follow` in the background and
+ends on the first metadata line whose kind is not `REVIEW-COPY` or
+`VERDICT-COPY` (`wait: remote mail seq=123 from=lead kind=MSG`). That kind is
+the leading marker only, so a copy marker quoted later in the body still
+wakes it, matching the local rule in SKILL.md. Both its own children and
+its remote parent can wake it. If that watcher stops (for example exit 8, no
+proof of the pane), the wait ends with
+`wait: remote inbox probe stopped; ...` and exit 1 rather than waiting blind.
+
 To recover a clipped notification or revisit mail, run
 `"$FORMATION_REMOTE_CLIENT" inbox --from 123` outside Monitor. This prints
 one page starting at sequence 123 or the next retained row for this spawn.

@@ -287,6 +287,32 @@ Its start line also carries `unacked DONE=N`, so a restarted stream still shows
 completions that were read but not acknowledged. While tmux is reachable it prints one line when a child's pane
 closes without a reap, within about 30 seconds.
 
+#### One-shot wait: `formation wait` (#833)
+
+`--follow` never notices a child that simply stops sending. For that, run
+`formation wait [--silent-after 60m]` as a background task (Claude Code
+`run_in_background`). It blocks, then prints one line and exits when:
+
+- unread mail for the caller exists, including mail that arrived before the
+  wait started (`wait: mail unread=N through_seq=S from=...`). A review or
+  verdict copy does not count when the body starts with `[REVIEW-COPY ` or
+  `[REVIEW-COPY]`, or the same for `VERDICT-COPY`. A marker quoted later in
+  the body still counts. A forged marker at the start is still ignored, the
+  same limit as the doorbell kind hint (#390);
+- an active direct child, local or remote, has sent no row for the given time
+  (default 60m; `90s`, `2h` also work; a bare number means minutes)
+  (`wait: silent child=<id> for=<min>m last_mail=<ts|none>`). Silence counts
+  from the start of the wait when the child's last row is older. Reaped local
+  children, closed remote children, children now under another parent, and
+  children whose last row is their DONE are not reported.
+
+Its exit is the task notification that wakes an idle lead. It reads stored
+state on every poll, never moves the cursor or clears a badge, and types into
+no pane. Pull with `formation inbox` (or check the child), then start the next
+wait. The poll interval is `FORMATION_WAIT_INTERVAL` seconds (default 30).
+A caller whose parent is on another host (`FORMATION_REMOTE_DIR` set) also
+ends the wait on the parent's mail; see [remote.md](remote.md).
+
 ### 4. Worker-side (what the worker pane should do)
 
 Drop these patterns into the briefing so the worker knows its own protocol:
