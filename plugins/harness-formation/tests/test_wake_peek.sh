@@ -27,7 +27,9 @@ B="$FIXTURE/b"
 DATA="$B/.formation-remote"
 cleanup() {
   "$MUX" -S "$SOCK" kill-server 2>/dev/null || true
-  env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$B" "$MUX" kill-server 2>/dev/null || true
+  # Name the socket. With TMUX_TMPDIR on a missing directory tmux falls back to
+  # /tmp and this would stop the live server; cleanup runs twice after a failure.
+  "$MUX" -S "$B/tmux-$(id -u)/default" kill-server 2>/dev/null || true
   rm -rf "$FIXTURE"
 }
 on_err() {
@@ -266,7 +268,7 @@ export FORMATION_REMOTE_SSH="$FIXTURE/ssh"
 
 # The driver exports TMUX for the lead server. A bare TMUX_TMPDIR does not
 # select a second server while that variable is set.
-remote_mux() { env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$B" "$MUX" "$@"; }
+remote_mux() { [[ -d "$B" ]] || return 1; env -u TMUX -u TMUX_PANE TMUX_TMPDIR="$B" "$MUX" "$@"; }
 remote_mux -f /dev/null new-session -d -s remote -x 100 -y 30 \
   "python3 -I '$FIXTURE/tui.py' '$FIXTURE/remote.log' idle"
 REMOTE_PID="$(remote_mux display-message -p '#{pid}')"
