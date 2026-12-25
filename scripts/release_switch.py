@@ -654,6 +654,33 @@ def prove_fp3(guard, home):
     return ok, lines
 
 
+def prove_latency(home):
+    """Read-only allow samples through the dispatcher. Prints median, max and fallbacks."""
+    hook = Path(home) / ".local/bin/harness-hook"
+    if not hook.is_file():
+        print("latency dispatcher=absent")
+        return []
+    before = fallback_count(home)
+    samples = []
+    reasons = []
+    argv = [str(hook), "harness-core", "hooks/bash_command_guard.sh"]
+    for _ in range(20):
+        started = time.perf_counter()
+        ran, result, _rc = run_guard(argv, ALLOWED)
+        samples.append((time.perf_counter() - started) * 1000)
+        if not ran or result != "allow":
+            reasons.append("latency-allow")
+            break
+    ordered = sorted(samples)
+    median = ordered[len(ordered) // 2] if ordered else 0
+    peak = ordered[-1] if ordered else 0
+    delta = fallback_count(home) - before
+    print("latency allow median %.0f ms max %.0f fallback +%d" % (median, peak, delta))
+    if delta:
+        reasons.append("latency-fallback")
+    return reasons
+
+
 def fallback_count(home):
     log = Path(home) / ".claude/state/hook_logs/hooks.log"
     if not log.is_file():
@@ -843,6 +870,8 @@ def post_switch(repo, sha, home, build_dir, reasons):
                 reasons.append("fp3-failed")
     finally:
         shutil.rmtree(guard_dir, ignore_errors=True)
+    print("step latency")
+    reasons.extend(prove_latency(home))
     marker = home / ".config/harness/enable/go_guard"
     # The owner creates this. Never create it here.
     print("go_guard exists=" + ("1" if marker.is_file() else "0") + " created=0")

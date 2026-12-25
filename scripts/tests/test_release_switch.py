@@ -581,6 +581,27 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertFalse(bad_ok)
             self.assertIn("fp3-failed", "\n".join(bad_lines))
 
+    def test_latency_reports_allow_median_and_fallbacks(self):
+        """#861: dispatcher allow timing and the go_guard fallback delta. Read-only."""
+        with tempfile.TemporaryDirectory(prefix="rs861-lat-") as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                missing = self.mod.prove_latency(home)
+            self.assertEqual(missing, [])
+            self.assertIn("latency dispatcher=absent", buf.getvalue())
+            hook = home / ".local/bin/harness-hook"
+            hook.parent.mkdir(parents=True)
+            hook.write_text(GUARD, encoding="utf-8")
+            hook.chmod(0o755)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                reasons = self.mod.prove_latency(home)
+            text = buf.getvalue()
+            self.assertEqual(reasons, [], text)
+            self.assertRegex(text, r"latency allow median \d+ ms max \d+ fallback \+0")
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
