@@ -267,9 +267,13 @@ def program_inputs(programs):
                     yield word
                     # `args=<command>` reads as an assignment prefix in a shell (#811),
                     # and `"args":"<command>"` puts a key before the command (#816).
+                    # #828: JSON inside a quoted string keeps the quotes on that suffix.
                     for i, c in enumerate(word):
                         if c in "=:":
                             yield word[i + 1:]
+                            bare = word[i + 1:].replace("'", "").replace('"', "")
+                            if bare != word[i + 1:]:
+                                yield bare
 
 
 def shell_sources(source, depth=0):

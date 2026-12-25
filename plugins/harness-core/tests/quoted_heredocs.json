@@ -51,7 +51,8 @@
     "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {'cmd':'systemctl status fixture'}\nsubprocess.run(d['cmd'], shell=True)\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(**{\"args\":\"systemctl status fixture\",\"shell\":True})\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\": \"systemctl status fixture\"}\nsubprocess.run(**d, shell=True)\nE",
-    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\" : \"systemctl status fixture\", \"shell\" : True}\nsubprocess.run(**d)\nE"
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\" : \"systemctl status fixture\", \"shell\" : True}\nsubprocess.run(**d)\nE",
+    "python3 - <<'E'\n# owner's note\nimport json, os\nc = json.loads('{\"cmd\":\"systemctl status fixture\"}')\nos.system(c[\"cmd\"])\nE"
   ],
   "deny_credential": [
     "bash <<'E'\ncat ~/.aws/credentials\nE",
