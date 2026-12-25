@@ -438,7 +438,11 @@ worker id and a lowercase label of 1–63 letters, digits or hyphens starting
 with a letter or digit. Local ids, live pane identities, `pane-N`, `unknown`,
 `formation-relay` and `mail-nudge` are reserved.
 Registration prints the id and a path under `$FORMATION_HOME/remote-tokens/`.
-The file has mode 0600. The remote registry stores only the token hash.
+The file has mode 0600. The remote registry stores the token hash, not the token.
+When `remote_hosts.json` has this host, registration asks host 2 whether that
+pane id is alive. A live pane also records `remote_server_pid` (the tmux
+server pid) and `remote_session_id` (tmux `#{session_id}`, for example `$0`).
+A failed or skipped probe still registers the row, without those two fields.
 
 Transfer the bearer token privately to the worker's environment as
 `FORMATION_REMOTE_TOKEN`. Remove the staging file after transfer. Keep the
@@ -503,9 +507,37 @@ Rows of other parents are not changed. A second run reports the rebound rows as 
   `from` and the reported `msg_id` in `$FORMATION_HOME/mailbox/log.jsonl`.
   Retention keeps these rows for at least 24 hours.
 
-Only the registered parent can run `formation remote-close <id>` on host 1.
-The id stays reserved. Frames already admitted can still finish. Manually
-registered workers can send reports and completion messages only.
+Only the registered parent can run `formation remote-close [--kill] <id>` on
+host 1. The id stays reserved. Frames already admitted can still finish.
+Manually registered workers can send reports and completion messages only.
+
+A manual row is not closed while its pane id is still alive on that host's
+configured tmux. The command prints
+`kept=<id> pane=still-running host=<host> pane_id=<pane>` and exits 2.
+`--kill` kills that pane only when the live pane id, the tmux server pid and
+the tmux session id match `remote_server_pid` and `remote_session_id` stored
+at registration. It never kills by session name. A different server or session
+is refused and nothing is killed. The row's `session_id` is the Formation
+registration uuid, not a tmux session id. `tmux_socket` and `tmux_server_pid`
+name the parent on host 1, so they are not the proof for this pane.
+Rows registered before those two fields existed can be killed only when the
+configured tmux server was already running at `registered`. Pane ids are not
+reused inside one server lifetime, and a server that started later is refused.
+That comparison uses host 2's server start time against host 1's `registered`
+clock. A host 2 clock that is behind can hide a restart. The row is closed
+without `--kill` only when tmux proves the pane is not in its list, the pane
+is dead, or no server is running (the socket is missing, the connection is
+refused, or tmux reports that no server is running). Any other probe result,
+including a tmux command that fails or times out, prints that the command
+cannot tell whether the pane is still running, exits 2, and keeps the row
+and the token. If another live pane is still using that id, the row stays
+until that pane is gone; `--kill` will not take it. Spawned rows keep the
+existing close and ignore `--kill`. If `remote_hosts.json` is absent, the
+row is closed without a probe. That path cannot see host 2. If the file
+exists but no longer lists this host, the row is closed the same way,
+nothing is killed, and the command says the pane was not checked. An
+unreadable hosts file, or a listed host that cannot be loaded, exits 2
+and leaves the row.
 
 ### Codex remote control and prompt injection
 

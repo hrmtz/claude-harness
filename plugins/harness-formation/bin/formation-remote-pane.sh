@@ -107,6 +107,65 @@ close_pane() {
   rm -f "$claim" || return 1
 }
 
+# The configured tmux only. Another socket never answers, so a recycled pane id
+# there cannot match. Session text is the number; the caller stores "$<n>".
+# Return 0 and print the receipt when the pane is alive. Return 2 only when
+# tmux proves it is gone: not in the list, dead, or no server. Return 1 when
+# the answer is missing. display-message -t of a missing pane can exit 0.
+probe_manual() {
+  local pane="$1" outf errf rc=0 line id flag found='' errtext=''
+  local live pid got session dead start
+  [[ "$pane" =~ ^%[0-9]+$ ]] || return 1
+  outf="$(mktemp "$D/mux.XXXXXXXX")" || return 1
+  errf="$(mktemp "$D/mux.XXXXXXXX")" || { rm -f "$outf"; return 1; }
+  LC_ALL=C mux_call list-panes -a -F '#{pane_id} #{pane_dead}' >"$outf" 2>"$errf" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    if [[ "$rc" == 1 ]]; then
+      IFS= read -r -d '' errtext <"$errf" || true
+      # A stopped macOS server keeps the socket and says "no server running".
+      case "$errtext" in
+        *"No such file or directory"*|*"Connection refused"*|*"no server running"*)
+          rm -f "$outf" "$errf"
+          return 2 ;;
+      esac
+    fi
+    rm -f "$outf" "$errf"
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    id="${line%% *}"
+    flag="${line#* }"
+    [[ "$id" == "$pane" ]] || continue
+    if [[ "$flag" == 1 ]]; then
+      rm -f "$outf" "$errf"
+      return 2
+    fi
+    [[ "$flag" == 0 ]] || { rm -f "$outf" "$errf"; return 1; }
+    found=1
+    break
+  done <"$outf"
+  rm -f "$outf" "$errf"
+  [[ "$found" == 1 ]] || return 2
+  live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{session_id} #{pane_dead} #{start_time}')" || return 1
+  read -r pid got session dead start <<<"$live" || return 1
+  [[ "$pid" =~ ^[1-9][0-9]*$ && "$got" == "$pane" && "$session" =~ ^\$[0-9]+$ &&
+     "$dead" == 0 && "$start" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf 'ok verb=probe server=%s session=%s pane=%s start=%s\n' \
+    "$pid" "${session#\$}" "$got" "$start"
+}
+
+# Kill this pane id only while the server pid and session id still match.
+# Never selects a pane or a session by name.
+kill_manual() {
+  local pane="$1" want_pid="$2" want_session="$3" live pid got session dead
+  [[ "$pane" =~ ^%[0-9]+$ && "$want_pid" =~ ^[1-9][0-9]*$ && "$want_session" =~ ^[0-9]+$ ]] || return 1
+  live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{session_id} #{pane_dead}')" || return 2
+  read -r pid got session dead <<<"$live" || return 2
+  [[ "$pid" == "$want_pid" && "$got" == "$pane" && "$session" == "\$$want_session" && "$dead" == 0 ]] || return 2
+  mux_call kill-pane -t "$pane" || return 2
+}
+
 rollback_pending() {
   printf 'refused=2 verb=open reason=rollback_pending spawn=%s\n' "$spawn"
   exit 2
@@ -437,6 +496,8 @@ if [[ "$verb" != run ]]; then
   exec 2>/dev/null
 fi
 case "$verb" in
+  probe) [[ $# == 2 ]] || refuse arguments ;;
+  kill) [[ $# == 4 ]] || refuse arguments ;;
   open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
   run|run-check|launch|seed|close|gate|deliver|wake|peek)
     case "$verb:$#" in
@@ -476,6 +537,11 @@ else
     close)
       close_pane || { [[ $? == 2 ]] && refuse busy; refuse io; }
       echo 'ok verb=close' ;;
+    probe)
+      probe_manual "$2" || { [[ $? == 2 ]] && refuse absent; refuse unknown; } ;;
+    kill)
+      kill_manual "$2" "$3" "$4" || { [[ $? == 2 ]] && refuse mismatch; refuse io; }
+      echo 'ok verb=kill' ;;
     wake) wake_child "$4" "$5" "$6" ;;
     peek) peek_child "$4" "${5:-}" ;;
     *) refuse arguments ;;

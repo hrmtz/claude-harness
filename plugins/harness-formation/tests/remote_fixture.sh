@@ -113,6 +113,8 @@ if [[ -f "$HOME/hang-$1" ]]; then exec sleep 60; fi
 if [[ -f "$HOME/noise" ]]; then echo 'fixture tmux diagnostic' >&2; fi
 if [[ -f "$HOME/fail-option" && "$1" == set-option && "$*" == *'@formation_spawn_id '* ]]; then exit 1; fi
 if [[ -f "$HOME/fail-kill" && "$1" == kill-pane ]]; then exit 1; fi
+if [[ -f "$HOME/fail-$1" ]]; then exit 1; fi
+if [[ -f "$HOME/noserver-$1" ]]; then echo 'no server running on /fixture' >&2; exit 1; fi
 exec "$(<"$HOME/real-mux")" "$@"
 SH
 cat >"$b/bad/ps" <<'SH'

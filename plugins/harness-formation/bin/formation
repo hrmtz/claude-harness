@@ -781,8 +781,13 @@ Parent (lead) commands:
   formation remote-check                  Detect the installed Codex remote-control capability
   formation remote-register <id> --host <label> --pane %N --cli <cli>
                                           Bind a remote worker to this parent pane.
-  formation remote-close <id>             Close this parent's remote registration.
+  formation remote-close [--kill] <id>    Close this parent's remote registration.
                                           Also deletes heartbeat files of inactive spawns.
+                                          A live manual pane stays registered and the
+                                          command exits non-zero. --kill removes that
+                                          pane only when its id, tmux server and
+                                          session still match the row. Spawn rows
+                                          keep the existing close.
   formation remote-ingest                 Receive one report/done/inbox/ask frame on stdin.
                                           Refusals: 2 input, 3 credential, 8 identity,
                                           75 busy (registry.lock held past a heartbeat's 1 s wait).
@@ -974,10 +979,12 @@ remote_active_row() {
     --arg parent "$parent_id" --arg route "$parent_pane" --arg sid "$sid" \
     --arg cli "$cli" --arg hash "${digest%% *}" --arg origin "${1:-}" --argjson floor "${2:-0}" \
     --argjson interval "${3:-0}" --arg account "${4:-}" --arg family "${model_family:-}" \
+    --arg rpid "${remote_server_pid:-}" --arg rsid "${remote_session_id:-}" \
     --arg mux "${TMUX:-}" "$FORMATION_TMUX_JQ"'
     {id:$id, host:$host, pane_id:$pane, parent_id:$parent, parent_pane:$route,
      session_id:$sid, cli:$cli, token_sha256:$hash, state:"active", registered:(now|todate)} + tmux_binding
     + (if $origin == "spawn" then {origin:$origin,mail_floor:$floor,heartbeat_interval_s:$interval} else {} end)
+    + (if $rpid != "" and $rsid != "" then {remote_server_pid: ($rpid|tonumber), remote_session_id: $rsid} else {} end)
     + (if $family == "" then {} else {model_family:$family} end)
     + (if $account == "" then {} else {account:$account} end)'
 }
@@ -1017,6 +1024,8 @@ remote_append_closed() {
 cmd_remote_register() {
   local parent_id parent_pane id="${1:-}" host="" pane="" cli="" LC_ALL=C
   local lock_remaining=30000000
+  local remote_server_pid='' remote_session_id='' remote_probe_pane='' remote_server_start=''
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply
   local usage="usage: formation remote-register <id> --host <label> --pane %N --cli <cli>"
   remote_require_parent register || return $?
   [[ $# == 7 ]] || { echo "$usage" >&2; return 2; }
@@ -1035,6 +1044,17 @@ cmd_remote_register() {
         ! "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]]; then
     echo "$usage" >&2
     return 2
+  fi
+  # Best-effort host-2 proof. A miss still registers; --kill then has no pid or session to match.
+  # The registry lock is not held across this SSH.
+  if [[ -f "$FORMATION_DIR/remote_hosts.json" ]] && remote_load_host "$host" 2>/dev/null; then
+    if remote_host_pipe probe "$pane" && remote_take_probe &&
+       [[ "$remote_probe_pane" == "$pane" ]]; then
+      :
+    else
+      remote_server_pid=''
+      remote_session_id=''
+    fi
   fi
   (
     set +x +a
@@ -1143,9 +1163,64 @@ remote_host_call() {
   fi
 }
 
+# The test ssh stub requires a pipe on stdin. A pipeline would subshell this
+# call and drop remote_reply.
+remote_host_pipe() {
+  remote_host_call "$@" < <(printf '')
+}
+
 remote_cleanup() {
   remote_host_call close "$1" "$2" </dev/null
   [[ "$remote_reply" == 'ok verb=close' ]]
+}
+
+# probe receipt: "ok verb=probe server=<pid> session=<n> pane=<%id> start=<epoch>"
+# session <n> is tmux "#{session_id}" without the leading $.
+remote_take_probe() {
+  remote_server_pid=''
+  remote_session_id=''
+  remote_probe_pane=''
+  remote_server_start=''
+  [[ "${remote_reply:-}" =~ ^ok\ verb=probe\ server=([1-9][0-9]*)\ session=([0-9]+)\ pane=(%[0-9]+)\ start=([1-9][0-9]*)$ ]] || return 1
+  remote_server_pid="${BASH_REMATCH[1]}"
+  remote_session_id="\$${BASH_REMATCH[2]}"
+  remote_probe_pane="${BASH_REMATCH[3]}"
+  remote_server_start="${BASH_REMATCH[4]}"
+}
+
+# Parent tmux_socket is host 1 (#827). The manual pane lives on host 2, so the
+# match is the probe above, not registry_repair_parent_pane.dead.
+manual_identity_matches() {
+  [[ "$remote_server_pid" =~ ^[1-9][0-9]*$ && "$remote_session_id" =~ ^\$[0-9]+$ &&
+     "$remote_probe_pane" == "$pane" ]] || return 1
+  if [[ -n "$rpid" || -n "$rsid" ]]; then
+    [[ "$rpid" == "$remote_server_pid" && "$rsid" == "$remote_session_id" ]]
+    return
+  fi
+  # shortcut: host-2 clock behind host 1 can hide a restart. Register stores pid and session when the probe works.
+  [[ "$registered" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || return 1
+  local epoch
+  epoch="$(jq -nr --arg t "$registered" '$t | fromdateiso8601')" || return 1
+  [[ "$epoch" =~ ^[0-9]+$ && "$remote_server_start" -le "$epoch" ]]
+}
+
+manual_commit_close() {
+  local id="$1" sid="$2" parent="$3" row
+  (
+    exec 202>>"$REGISTRY_LOCK" || exit 2
+    h_flock -x 202 10 || exit 2
+    formation_route_ready "$id" || exit $?
+    row="$(remote_latest "$id")" || exit 2
+    jq -e --arg parent "$parent" --arg sid "$sid" \
+      'select(.parent_id == $parent and .state == "active" and .session_id == $sid and ((.origin // "") != "spawn"))' \
+      <<<"$row" >/dev/null || {
+      echo "formation: remote registration changed before close" >&2
+      exit 2
+    }
+    remote_append_closed "$row" || exit 2
+    remote_prune_heartbeats
+    rm -f -- "$FORMATION_HOME/remote-tokens/$id.token" || exit 2
+  )
 }
 
 # Call under the exclusive registry.lock. Keep heartbeat files of active
@@ -1163,45 +1238,129 @@ remote_prune_heartbeats() {
 }
 
 cmd_remote_close() {
-  local parent_id parent_pane row result host sid origin LC_ALL=C
+  local parent_id parent_pane row fields state result host sid origin pane registered rpid rsid LC_ALL=C
+  local kill_flag=0 id='' session_n
   local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply
+  local remote_server_pid='' remote_session_id='' remote_probe_pane='' remote_server_start=''
   remote_require_parent || return $?
-  [[ $# == 1 && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] ||
-    { echo "usage: formation remote-close <id>" >&2; return 2; }
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --kill) kill_flag=1 ;;
+      *)
+        [[ -z "$id" && "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || {
+          echo "usage: formation remote-close [--kill] <id>" >&2
+          return 2
+        }
+        id="$1" ;;
+    esac
+    shift
+  done
+  [[ -n "$id" ]] || { echo "usage: formation remote-close [--kill] <id>" >&2; return 2; }
   result="$(
     exec 202>>"$REGISTRY_LOCK" || exit 2
     h_flock -x 202 10 || exit 2
-    formation_route_ready "$1" || exit $?
-    if [[ -f "$REMOTE_REGISTRY" ]] && ! row="$(remote_latest "$1")"; then
+    formation_route_ready "$id" || exit $?
+    if [[ -f "$REMOTE_REGISTRY" ]] && ! row="$(remote_latest "$id")"; then
       exit 2
     fi
     if [[ ! -f "$REMOTE_REGISTRY" ]] ||
-       ! result="$(jq -er --arg parent "$parent_id" '
+       ! fields="$(jq -er --arg parent "$parent_id" '
           select(.parent_id == $parent and
             (.state == "active" or (.state == "closed" and .origin == "spawn")))
-          | [.state, .host, .session_id, (.origin // "")] | join("|")' <<<"$row")"; then
+          | [.state, .host, .session_id, (.origin // ""), (.pane_id // ""),
+             (.registered // ""),
+             (.remote_server_pid // "" | tostring),
+             (.remote_session_id // "")] | join("|")' <<<"$row")"; then
       echo "formation: no active remote registration for this parent" >&2
       exit 8
     fi
-    if [[ "${result%%|*}" == active ]]; then
+    IFS='|' read -r state host sid origin pane registered rpid rsid <<<"$fields"
+    if [[ "$origin" == spawn ]]; then
+      if [[ "$state" == active ]]; then
+        remote_append_closed "$row" || exit 2
+      fi
+      remote_prune_heartbeats
+      printf 'spawn|%s|%s\n' "$host" "$sid"
+      exit 0
+    fi
+    if [[ "$state" != active ]]; then
+      echo "formation: no active remote registration for this parent" >&2
+      exit 8
+    fi
+    # A missing file keeps the old close. A missing key cannot be probed either.
+    # Unreadable JSON stays open: closing it would drop a live registration.
+    listed=missing
+    if [[ -f "$FORMATION_DIR/remote_hosts.json" ]]; then
+      listed="$(jq -r --arg host "$host" 'if has($host) then "yes" else "no" end' \
+        "$FORMATION_DIR/remote_hosts.json" 2>/dev/null)" || listed=bad
+    fi
+    if [[ "$listed" == bad ]]; then
+      echo "formation: cannot read remote host configuration" >&2
+      exit 2
+    fi
+    if [[ "$listed" != yes ]]; then
       remote_append_closed "$row" || exit 2
+      remote_prune_heartbeats
+      rm -f -- "$FORMATION_HOME/remote-tokens/$id.token" || exit 2
+      if [[ "$listed" == missing ]]; then printf 'legacy\n'; else printf 'unchecked\n'; fi
+      exit 0
     fi
-    remote_prune_heartbeats
-    if [[ "${result##*|}" != spawn ]]; then
-      rm -f -- "$FORMATION_HOME/remote-tokens/$1.token" || exit 2
-    fi
-    printf '%s\n' "${result#*|}"
+    printf 'manual|%s|%s|%s|%s|%s|%s\n' "$host" "$sid" "$pane" "$registered" "$rpid" "$rsid"
   )" || return $?
-  IFS='|' read -r host sid origin <<<"$result"
-  if [[ "$origin" == spawn ]]; then
-    if [[ "$sid" =~ ^[a-f0-9-]{36}$ ]]; then
-      rm -f -- "$FORMATION_DIR/remote-codex-$sid" "$FORMATION_DIR/remote-codex-$sid.sending"
-    fi
-    if ! remote_load_host "$host" || ! remote_cleanup "$1" "$sid"; then
-      printf 'host_cleanup=pending spawn=%s\n' "$sid" >&2
-    fi
+  case "$result" in
+    legacy)
+      printf 'closed=%s\n' "$id"
+      return 0 ;;
+    unchecked)
+      echo "formation: pane was not checked" >&2
+      printf 'closed=%s\n' "$id"
+      return 0 ;;
+    spawn\|*)
+      IFS='|' read -r _ host sid <<<"$result"
+      if [[ "$sid" =~ ^[a-f0-9-]{36}$ ]]; then
+        rm -f -- "$FORMATION_DIR/remote-codex-$sid" "$FORMATION_DIR/remote-codex-$sid.sending"
+      fi
+      if ! remote_load_host "$host" || ! remote_cleanup "$id" "$sid"; then
+        printf 'host_cleanup=pending spawn=%s\n' "$sid" >&2
+      fi
+      printf 'closed=%s\n' "$id"
+      return 0 ;;
+    manual\|*) ;;
+    *) echo "formation: remote-close failed" >&2; return 2 ;;
+  esac
+  IFS='|' read -r _ host sid pane registered rpid rsid <<<"$result"
+  # The lock scope ended above. Load the host, then SSH.
+  if ! remote_load_host "$host" || ! remote_host_pipe probe "$pane"; then
+    echo "formation: cannot tell whether the remote pane is still running" >&2
+    return 2
   fi
-  printf 'closed=%s\n' "$1"
+  if [[ "$remote_reply" == "refused=2 verb=probe reason=absent" ]]; then
+    manual_commit_close "$id" "$sid" "$parent_id" || return $?
+    printf 'closed=%s\n' "$id"
+    return 0
+  fi
+  if ! remote_take_probe || [[ "$remote_probe_pane" != "$pane" ]]; then
+    echo "formation: cannot tell whether the remote pane is still running" >&2
+    return 2
+  fi
+  if [[ "$kill_flag" != 1 ]] || ! manual_identity_matches; then
+    if [[ "$kill_flag" == 1 ]]; then
+      echo "formation: refusing to kill; pane, server and session do not match the row" >&2
+    else
+      echo "formation: pane still running; rerun with --kill" >&2
+    fi
+    printf 'kept=%s pane=still-running host=%s pane_id=%s\n' "$id" "$host" "$pane"
+    return 2
+  fi
+  session_n="${remote_session_id#\$}"
+  if ! remote_host_pipe kill "$pane" "$remote_server_pid" "$session_n" ||
+     [[ "$remote_reply" != "ok verb=kill" ]]; then
+    echo "formation: refusing to kill; pane, server and session do not match the row" >&2
+    printf 'kept=%s pane=still-running host=%s pane_id=%s\n' "$id" "$host" "$pane"
+    return 2
+  fi
+  manual_commit_close "$id" "$sid" "$parent_id" || return $?
+  printf 'closed=%s\n' "$id"
 }
 
 # Each lock scope ends before the next SSH call, including rollback.
