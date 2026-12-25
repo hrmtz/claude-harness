@@ -292,8 +292,12 @@ It does not touch the mailbox, whose retention is separate.
   retry `formation spawn`. For Claude, you can also spawn from a trusted
   directory and give the worker absolute paths. Claude workers disable prompt
   suggestions for that session so the launcher can recognize the empty editor.
-  If the error reports `rc=11`, the seed may already have reached the worker.
-  Check for work in progress before retrying.
+  If the error reports `rc=11` (`seed unconfirmed: check pane <id>`), the seed
+  was pasted but the launcher could not see it submitted: the screen stayed
+  unrecognized for about 10 seconds, or a dialog opened. Spawn then keeps the
+  pane and its registry row and exits 11. Look at the pane: if the seed is
+  still a draft, a human submits it there; if the worker is running, leave it. Do not respawn the same name, which would seed a second
+  worker; `formation reap` it first if you want a fresh one.
 - **Parent `formation inbox` empty but worker claims it reported**: run
   `formation inbox --history` in the parent pane; the row may already be read.
   If the worker's command exited 8, nothing was sent. If `formation status`
