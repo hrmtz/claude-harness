@@ -33,8 +33,14 @@ The owner then runs these steps.
    after changing user-scope servers. A missing `mcpServers` key syncs as an
    empty object; a key that is not an object is refused. It requires an
    existing destination file.
-4. Check `formation claude-account list`. The login column indicates only that
-   `.credentials.json` exists. Formation never reads it or verifies a subscription.
+4. Check `formation claude-account list`. The login column is `yes` when
+   `.credentials.json` is a regular file and not a symlink. When that file is
+   absent, it is also `yes` when `.claude.json` is a regular file, not a
+   symlink, and its `oauthAccount` value is a non-empty object. Formation does
+   not read `.credentials.json`, does not print tokens, and does not verify a
+   subscription. Malformed JSON counts as not logged in. When roles are set
+   and no assigned account is logged in, `list` prints one line on stderr:
+   every launch through the harness will be refused on this host.
 
 `init` links entries from `~/.claude`, including `projects/`, `settings.json`,
 `plugins/`, `hooks/`, `CLAUDE.md` and skills. Login files, policy and remote
@@ -74,8 +80,8 @@ An admission refusal never reroutes the launch.
 Formation sets `CLAUDE_CONFIG_DIR` in the pane command for an alternate directory
 and clears it for the default directory or an unassigned role. With no config
 file and no explicit account, the launch is unchanged. A bad configuration,
-unknown label, missing directory, missing login marker or `--account` on
-another CLI exits 2. Named accounts appear in the registry's `account` field
+unknown label, missing directory, account that is not logged in, or
+`--account` on another CLI exits 2. Named accounts appear in the registry's `account` field
 and in `formation status` as `[claude@acct-a]`.
 
 For local workers, `[claude@acct-b?]` means the running Claude process uses a
@@ -113,7 +119,7 @@ host 1 sends the label to host 2. The remote helper runs Python 3 and
 `../lib/claude_accounts.py` from its installation to check the account on
 host 2 before opening the pane. The launcher sets `CLAUDE_CONFIG_DIR` after
 login startup, or clears it for the default directory. An unknown label or
-missing login marker on host 2 exits 2. Only the label appears in the registry
+an account that is not logged in on host 2 exits 2. Only the label appears in the registry
 and `formation status`.
 
 Without `--account`, remote launches keep the login shell's environment.
@@ -130,17 +136,22 @@ workers.
 ### Copying a login to another host
 
 `formation claude-account init` never logs in. Formation never reads
-`.credentials.json`: `list` and launches check only that it is a regular file
-and not a symlink, and a launch also refuses a `.claude.json` symlink.
+`.credentials.json`. `list` and launches treat an account as logged in when
+that file is a regular file and not a symlink, or when it is absent and
+`.claude.json` is a regular file, not a symlink, whose `oauthAccount` value
+is a non-empty object. A malformed `.claude.json` counts as not logged in.
+A launch refuses a `.claude.json` symlink before that check.
 `sync-mcp` reads both `.claude.json` files and rewrites the target, changing only its `mcpServers` object.
 The owner either signs in with `/login` on each host or, if they allow it,
 copies the login.
 
-The following was observed with Claude Code 2.1 on hosts where the login is
-stored in `.credentials.json`, and is not checked by Formation. On macOS,
-Claude Code can keep the login in the Keychain instead. Formation then sees no
-`.credentials.json`: `list` shows `no` and a launch with that label exits 2, so
-a labelled account needs a login stored in the file.
+The following was observed with Claude Code 2.1. Formation does not call
+`claude` or the Keychain to check it. On Linux, and on macOS over SSH,
+Claude Code stores the login in `.credentials.json`. On a Mac with a GUI
+session it keeps the login in the Keychain and records `oauthAccount` in
+`.claude.json` without writing `.credentials.json`. Formation accepts that
+object, so `list` shows `yes` and a launch can proceed. An account with
+neither marker is not logged in.
 
 - Copying an account's `.credentials.json` and the `oauthAccount` object of
   the matching `.claude.json` from a host where that login works was enough
