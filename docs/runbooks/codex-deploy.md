@@ -111,10 +111,24 @@ An older release's own sync script has no `--source`, and a copy of this
 script outside the checkout cannot resolve the primary. To read a chosen
 tree and print primary-checkout paths, use
 `sync_hooks_to_live.py --dry-run --source <tree>` from this repo. It then
-syncs hooks,
-diffs every plugin cache against the release tree, and runs the guard deny
-and allow controls. The last lines are one `verdict` and one `undo:`
-command. It does not create `~/.config/harness/enable/go_guard`.
+syncs hooks.
+It runs the same follow-up checks as the v2.0.2 kit: `scripts/check_hook_wiring_drift.py`,
+`agy plugin install` of `plugins/harness-core` and `plugins/harness-rails`,
+`scripts/check_agy_plugin_drift.py`, and `scripts/check_cross_cli_hooks.sh --live`.
+It diffs only the release plugins that contain `.codex-plugin/plugin.json`
+against their Codex cache. Other cache directories are reported as
+`compare <name>:cache-extra` and do not fail the verdict. The guard deny
+and allow controls run `bash_command_guard.sh` from an extracted
+`plugins/harness-core` tree of that release, not from a single copied file.
+Before `switch`, the backup stores Claude `settings.json` and `hooks`,
+`harness-check`, Codex `config.toml` (`config.toml`), Kimi
+`~/.kimi-code/config.toml` (`kimi-config.toml`), Grok
+`~/.grok/hooks/harness.json` (`grok-harness.json`) and agy
+`~/.gemini/config/plugins` (`agy_plugins`). The printed `undo:` command
+restores each one. A path the backup does not contain prints
+`backup missing <name>` and the command continues. It then prints one
+`undo:` command and one `verdict` line, in that order. It does not create
+`~/.config/harness/enable/go_guard`.
 
 ### Obtain the tool without moving the checkout
 
