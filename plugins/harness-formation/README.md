@@ -174,8 +174,11 @@ budget (#722). Both paths use the same footprint counter. As soon as the
 readable bytes exceed the limit, the supervisor stops the tree and exits 137.
 If neither path gives a complete reading or proves an overrun, the worker
 keeps running unmonitored until a retry succeeds. Each change between the
-two walks and no reading prints one notice. The command never starts if the
-supervisor cannot verify the worker pane.
+two walks and no reading appends one line to
+`$FORMATION_HOME/formation/<worker>.footprint.log`. The startup line goes to
+that file too. Neither is written to the worker pane. Stderr keeps the limit
+stop (`worker tree footprint exceeded limit`). The command never starts if
+the supervisor cannot verify the worker pane.
 
 ### Worker approval prompts
 

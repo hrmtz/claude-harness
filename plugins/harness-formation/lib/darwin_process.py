@@ -235,6 +235,40 @@ def stop_tree(root, started):
                 pass
 
 
+def footprint_log_path():
+    # Spawn points this at $FORMATION_HOME/formation/<worker>.footprint.log.
+    # The relay log is opened without O_APPEND, so notices do not share it (#840).
+    explicit = os.environ.get("FORMATION_FOOTPRINT_LOG", "")
+    if explicit.startswith("/") and "\n" not in explicit:
+        return explicit
+    worker = os.environ.get("FORMATION_SELF", "")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", worker) is None:
+        worker = "footprint"
+    return os.path.join(os.path.expanduser("~"), ".formation", "formation",
+                        f"{worker}.footprint.log")
+
+
+def write_footprint_notice(notice):
+    """Append one supervisor notice. A failed write must not stop the worker."""
+    path = footprint_log_path()
+    try:
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+        flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+        if hasattr(os, "O_CLOEXEC"):
+            flags |= os.O_CLOEXEC
+        fd = os.open(path, flags, 0o600)
+        try:
+            # str(OSError) can carry surrogate-escaped paths. Strict UTF-8
+            # would raise ValueError, and supervise treats that as a stop.
+            os.write(fd, f"formation: {notice}\n".encode("utf-8", "backslashreplace"))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+
+
 def supervise(mib, command):
     limit = mib << 20
     interval = float(os.environ.get("FORMATION_RSS_INTERVAL_S", "1"))
@@ -249,7 +283,9 @@ def supervise(mib, command):
     started = process_start(root)
     if started is None:
         sys.exit("formation: cannot identify memory monitor root")
-    print(f"formation: monitoring worker tree footprint, {mib} MiB every {interval:g}s", file=sys.stderr)
+    # The pane stderr stays free for the limit stop (#840).
+    write_footprint_notice(
+        f"monitoring worker tree footprint, {mib} MiB every {interval:g}s")
 
     def interrupt(signum, frame):
         sys.exit(128 + signum)
@@ -283,9 +319,9 @@ def supervise(mib, command):
                     notice = f"cannot measure worker footprint, keeping the worker unmonitored and retrying: {reason}"
                 else:
                     notice = f"worker footprint measurement recovered after {missed} samples"
-                # A closed stderr must not turn a notice into a stop.
-                with contextlib.suppress(OSError):
-                    print(f"formation: {notice}", file=sys.stderr)
+                # The worker pane is this process's stderr. A notice there is
+                # drawn over the TUI (#840). A failed log write is not a stop.
+                write_footprint_notice(notice)
                 state = now
             missed = 0 if now == "ps" else missed + 1
             if total is not None and total > limit:

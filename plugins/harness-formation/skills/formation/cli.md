@@ -17,9 +17,11 @@ On macOS, `--memory-mib` overrides `FORMATION_WORKER_MEMORY_MIB` (default
 sums `ri_phys_footprint` across the worker's pane tree, including compressed
 memory and children in other process sessions (#736). It uses `ps` only for
 parent links. A late or failed sample triggers a libproc-only walk (#722).
-A measured overrun stops the tree. If both walks fail, the worker keeps
-running unmonitored until a retry succeeds. Peaks between samples can go
-undetected. These limits apply to all CLIs, including
+A measured overrun stops the tree and prints that reason on stderr. If both
+walks fail, the worker keeps running unmonitored until a retry succeeds.
+State changes and the startup line go to
+`$FORMATION_HOME/formation/<worker>.footprint.log`, not the worker pane.
+Peaks between samples can go undetected. These limits apply to all CLIs, including
 split panes. Existing or manually registered panes keep their original limits.
 
 #### Local Qwen offload
