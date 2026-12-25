@@ -39,6 +39,8 @@ on:
       - "plugins/harness-rails/.antigravity-plugin/**"
       - "scripts/check_agy_plugin_drift.py"
       - "scripts/tests/test_check_agy_plugin_drift.py"
+      - "scripts/release_switch.py"
+      - "scripts/tests/test_release_switch.py"
       - "plugins/harness-core/tests/test_portable_userland.sh"
       - "plugins/harness-core/tests/test_credential_scrub_build.py"
       - "plugins/harness-core/tests/test_codex_cache_safe.sh"
@@ -147,6 +149,7 @@ jobs:
           python3 plugins/harness-core/tests/test_agy_hooks.py
           python3 plugins/harness-core/tests/test_agy_guard_entry.py
           python3 scripts/tests/test_check_agy_plugin_drift.py
+          python3 -IB scripts/tests/test_release_switch.py
           python3 plugins/harness-core/tests/test_sanada_autobackup.py
           python3 plugins/harness-core/tests/test_temporal_anchor.py
           python3 plugins/harness-core/tests/test_stall_autocontinue_codex.py
