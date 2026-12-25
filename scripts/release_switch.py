@@ -140,6 +140,15 @@ def origin_dev_reason(repo, sha):
     return None
 
 
+def downgrade_reason(repo, sha):
+    """Refuse unless HEAD can fast-forward to the release. Same commit is allowed."""
+    if git_cmd(repo, "merge-base", "--is-ancestor", "HEAD", sha).returncode == 0:
+        print("check downgrade=ok")
+        return None
+    print("check downgrade=no")
+    return "downgrade"
+
+
 def platform_key():
     if sys.platform.startswith("darwin"):
         os_name = "darwin"
@@ -746,6 +755,9 @@ def run(argv):
     origin_reason = origin_dev_reason(repo, sha)
     if origin_reason:
         return emit(home, [origin_reason])
+    downgrade = downgrade_reason(repo, sha)
+    if downgrade:
+        return emit(home, [downgrade])
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))

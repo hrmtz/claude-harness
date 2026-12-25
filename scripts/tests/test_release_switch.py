@@ -429,6 +429,30 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertIn("verdict FAIL origin-fetch-failed", stale.stdout)
             self.assertNotIn("verdict DRY-RUN", stale.stdout)
 
+    def test_downgrade_refuses_unless_head_is_ancestor(self):
+        """#861: HEAD must be an ancestor of the release. Moving forward still passes."""
+        with tempfile.TemporaryDirectory(prefix="rs861-down-") as tmp:
+            root = Path(tmp)
+            home, repo, parent, build = self._fixture(root, pin_matches=True, guard=True)
+            (repo / "later").write_text("later\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "later")
+            child = git(repo, "rev-parse", "HEAD").stdout.strip()
+            git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
+            git(repo, "reset", "-q", "--hard", parent)
+            forward = self._run(home, repo, child, build, PAST, "--dry-run")
+            self.assertEqual(forward.returncode, 0, forward.stdout + forward.stderr)
+            self.assertIn("check downgrade=ok", forward.stdout)
+            self.assertIn("verdict DRY-RUN", forward.stdout)
+            git(repo, "reset", "-q", "--hard", child)
+            back = self._run(home, repo, parent, build, PAST, "--dry-run")
+            self.assertEqual(back.returncode, 1, back.stdout + back.stderr)
+            self.assertIn("check downgrade=no", back.stdout)
+            self.assertIn("verdict FAIL downgrade", back.stdout)
+            self.assertNotIn("verdict DRY-RUN", back.stdout)
+            self.assertNotIn("switch: start", back.stdout)
+            self.assertEqual(git(repo, "rev-parse", "HEAD").stdout.strip(), child)
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
@@ -446,6 +470,9 @@ class ReleaseSwitchTest(unittest.TestCase):
         (home / "sentinel").write_text("keep\n", encoding="utf-8")
         repo = self._repo(tmp, pin_matches, guard)
         self._copy_script(repo)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "script")
+        git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
         sha = git(repo, "rev-parse", "HEAD").stdout.strip()
         build = home / "build"
         self._write_build(build, PAYLOAD)
