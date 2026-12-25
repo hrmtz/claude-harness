@@ -20,6 +20,13 @@ from unittest import mock
 SCANNER = Path(__file__).resolve().parents[1] / "bin/scan_session_creds.py"
 
 
+def load_scanner():
+    spec = importlib.util.spec_from_file_location("scanner_under_test", SCANNER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class BackstopTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -46,11 +53,11 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
     def write(self, path, *indices):
         path.write_text(json.dumps([self.values[i] for i in indices]) + "\n")
 
-    def invoke(self, *args, status=1):
+    def invoke(self, *args, status=1, timeout=30):
         self.calls.write_text("")
         result = subprocess.run(
             [sys.executable, SCANNER, "--root", self.root, "--state", self.state, *args],
-            capture_output=True, text=True, timeout=10, env=self.env,
+            capture_output=True, text=True, timeout=timeout, env=self.env,
         )
         calls = self.calls.read_text()
         state = self.state.read_text() if self.state.exists() else ""
@@ -273,12 +280,13 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertNotIn(old, self.state.read_text())
         self.assertNotIn("CALL gh", self.invoke(*args)[2])
 
-    def test_unreadable_pem_continuation_stays_visible(self):
+    def test_long_blank_pem_continuation_stays_visible(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
         self.file.write_text(header + "\n" + (" " * 8_000_001))
         out, err, _ = self.invoke()
         self.assertIn("line=1 private_key", out)
-        self.assertIn("scan incomplete", err)
+        self.assertNotIn("scan incomplete", err)
+        self.assertNotIn("oversized", err)
 
     def digests(self, out):
         matches = re.findall(r"\back=([0-9a-f]{64})\b", out)
@@ -370,7 +378,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertIn("Acknowledged hits suppressed: 0", out)
         self.assertIn("CALL gh", calls)
 
-    def test_no_ack_applies_in_a_file_read_only_in_part(self):
+    def test_readable_long_line_does_not_void_acks(self):
         second = self.root / "two.jsonl"
         self.write(second, 1)
         self.ack.write_text("".join(d + "\n" for d in self.digests(self.invoke()[0])))
@@ -378,17 +386,17 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertIn("Acknowledged hits suppressed: 2", self.invoke(*args, status=0)[0])
         with self.file.open("a") as f:
             f.write(" " * 8_000_001 + "\n")
-        out, err, calls = self.invoke(*args)
-        # The fully read file keeps its ack; the cut file reports, including with --all-hits.
-        self.assertIn("Acknowledged hits suppressed: 1", out)
-        self.assertIn(self.shas[0], out)
+        out, err, calls = self.invoke(*args, status=0)
+        # A line that was actually read stays covered by its acknowledgement.
+        self.assertIn("Acknowledged hits suppressed: 2", out)
+        self.assertNotIn(self.shas[0], out)
         self.assertNotIn(self.shas[1], out)
-        self.assertEqual(calls.count("CALL gh"), 1)
-        self.assertIn("oversized line=1", err)
-        self.assertIn(self.shas[0], self.invoke("--all-hits", "--ack-file", str(self.ack))[0])
+        self.assertEqual(calls, "")
+        self.assertNotIn("scan incomplete", err)
+        self.assertNotIn("oversized", err)
 
     def test_acks_made_on_cut_pem_records_never_hide_them(self):
-        # Reviewer repros of rounds 1-3; the base commit reports each one.
+        # A complete read of the same bytes stays acknowledged. Appending a body must not.
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
         footer = header.replace("BEGIN", "END")
         body = "QUJD" * 8 + "\n" + footer + "\n"
@@ -405,13 +413,19 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
                 self.state.unlink(missing_ok=True)
                 self.file.write_text(acked)
                 self.ack.write_text("".join(d + "\n" for d in self.digests(self.invoke(status=None)[0])))
-                # Every text here holds an oversized line, so its file is read only in part.
-                for text in (acked, later)[len(acked) < 8_000_000:]:
-                    self.file.write_text(text)
-                    out, err, calls = self.invoke(*args)
-                    self.assertIn("Acknowledged hits suppressed: 0", out)
-                    self.assertEqual(out.count("private_key"), 1)
-                    self.assertIn("scan incomplete", err)
+                # The same bytes are a complete scan now, so the ack holds.
+                out, err, calls = self.invoke(*args, status=0)
+                self.assertIn("Acknowledged hits suppressed: 1", out)
+                self.assertNotIn("private_key", out)
+                self.assertNotIn("scan incomplete", err)
+                self.assertEqual(calls, "")
+                # Appending a body changes the record. The old ack must not hide it.
+                self.file.write_text(later)
+                out, err, calls = self.invoke(*args)
+                self.assertIn("Acknowledged hits suppressed: 0", out)
+                self.assertEqual(out.count("private_key"), 1)
+                self.assertNotIn("scan incomplete", err)
+                self.assertIn("CALL gh", calls)
 
     def test_full_scan_ack_never_covers_a_body_appended_after_a_short_separator(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
@@ -442,26 +456,36 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
             [header + "\n", "QUJD" * 8 + "\n", " " * 8_000_001 + "\n"],
         )
 
-        class Failing(io.StringIO):
-            def __init__(self, lines):
-                super().__init__()
-                self.lines = iter(lines)
+        class Failing:
+            """Return every byte, then raise. The scan has the whole file and still errors."""
 
-            def __next__(self):
-                line = next(self.lines, None)
-                if line is None:
+            def __init__(self, data):
+                self.data = data
+                self.pos = 0
+
+            def read(self, n):
+                if self.pos >= len(self.data):
                     raise OSError(errno.EIO, "synthetic read failure")
-                return line
+                chunk = self.data[self.pos:self.pos + n]
+                self.pos += len(chunk)
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
 
         real_open = open
         for n, lines in enumerate(cases, 1):
-            self.file.write_text("".join(lines))
+            data = "".join(lines)
+            self.file.write_text(data)
             digests = self.digests(self.invoke(status=None)[0])
             self.ack.write_text("".join(d + "\n" for d in digests))
             for mode in (("--ack-file", str(self.ack)), ("--all-hits",)):
                 with self.subTest(case=f"{n}/{len(cases)}", mode=mode[0]):
-                    fake = lambda path, *a, **k: (Failing(lines) if str(path) == str(self.file)
-                                                  else real_open(path, *a, **k))
+                    fake = lambda path, *a, data=data, **k: (
+                        Failing(data) if str(path) == str(self.file) else real_open(path, *a, **k))
                     argv = ["scan", "--root", str(self.root), "--state", str(self.state),
                             "--no-gh", "--no-discord", *mode]
                     out, err = io.StringIO(), io.StringIO()
@@ -509,6 +533,210 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         for changed in (block.replace("REVG", "QUJD"), block.replace("\n\n", "\n")):
             self.file.write_text(changed)
             self.assertNotIn(digest, self.invoke(*args)[0])
+
+    def test_window_overlap_exceeds_fixed_patterns(self):
+        scanner = load_scanner()
+        fixed = (
+            len("-----BEGIN OPENSSH PRIVATE KEY-----"),
+            len("AIza") + 35,
+            len("AKIA") + 16,
+        )
+        self.assertEqual(scanner.WINDOW_OVERLAP, max(fixed) + 1)
+        self.assertGreater(scanner.WINDOW_OVERLAP, scanner.BENIGN_LEFT)
+        jwt = " eyJ" + "a" * 80 + ".eyJ" + "b" * 80 + "." + "c" * 80
+        matched = re.compile(scanner.PATS["jwt"]).search(jwt)
+        self.assertEqual(matched.end() - matched.start(), len(jwt.strip()))
+
+    def test_each_pattern_hits_a_short_line(self):
+        samples = [
+            "sk-" + "ant-api03-" + "a" * 80,
+            "sk-" + "b" * 40,
+            "sk_" + "live_" + "c" * 24,
+            "aws_secret_access_key=" + "d" * 40,
+            "ghp_" + "e" * 36,
+            "AIza" + "f" * 35,
+            "xoxb-" + "1" * 10 + "-" + "a" * 20,
+            "eyJ" + "g" * 20 + ".eyJ" + "h" * 30 + "." + "i" * 20,
+        ]
+        self.values.extend(samples)
+        self.file.write_text("".join(json.dumps(sample) + "\n" for sample in samples))
+        out, _, _ = self.invoke()
+        for name in ("anthropic_key", "openai_key", "stripe_live", "aws_secret",
+                     "gh_token", "google_api", "slack_token", "jwt"):
+            self.assertIn(f" {name} ", out)
+        # sk-ant-api03-... is also an openai-shaped token. Both must be reported.
+        self.assertGreaterEqual(out.count(" openai_key "), 2)
+        self.assertEqual(out.count(" anthropic_key "), 1)
+
+    def test_hit_inside_a_nine_megabyte_line_and_on_the_window_edge(self):
+        scanner = load_scanner()
+        jwt = "eyJ" + "g" * 20 + ".eyJ" + "h" * 30 + "." + "i" * 20
+        self.values.append(jwt)
+        start = scanner.WINDOW_CHARS - (len(jwt) - 8)
+        self.assertGreater(start + len(jwt), scanner.WINDOW_CHARS)
+        self.assertGreater(scanner.WINDOW_CHARS - start, scanner.BENIGN_LEFT)
+        buf = bytearray(b" " * 9_000_000)
+        buf[start:start + len(jwt)] = jwt.encode()
+        key = self.values[0].encode()
+        buf[1_000_000:1_000_000 + len(key)] = key
+        self.file.write_bytes(buf + b"\n")
+        out, err, _ = self.invoke(timeout=60)
+        self.assertIn(f" {self.shas[0]} ", out.replace("sha256=", ""))
+        self.assertEqual(out.count(" aws_akia "), 1)
+        self.assertEqual(out.count(" jwt "), 1)
+        self.assertNotIn("scan incomplete", err)
+        self.assertNotIn("oversized", err)
+
+    def test_pem_block_across_the_window_and_read_edges(self):
+        scanner = load_scanner()
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        body = "QUJD" * 8
+        self.values.append(body)
+        block = header + "\\n" + body + "\\n" + header.replace("BEGIN", "END")
+        spots = (scanner.WINDOW_CHARS - 10, scanner.READ_CHUNK * 8 - 20)
+        buf = bytearray(b" " * (spots[1] + len(block) + 50))
+        for at in spots:
+            buf[at:at + len(block)] = block.encode()
+        self.file.write_bytes(buf + b"\n")
+        out, err, _ = self.invoke(timeout=60)
+        self.assertEqual(out.count(" private_key "), 2)
+        self.assertNotIn("scan incomplete", err)
+
+    def test_acked_hit_in_a_long_line_stays_acked(self):
+        scanner = load_scanner()
+        key = self.values[0]
+        text = (" " * 100) + key + (" " * (scanner.MAX_BYTES + 50)) + "\n"
+        self.file.write_text(text)
+        out, _, _ = self.invoke(timeout=60)
+        digest, = self.digests(out)
+        file_id = hashlib.sha256(os.fsencode(os.path.abspath(self.file))).hexdigest()[:16]
+        line_hash = hashlib.sha256(text.encode()).digest()
+        self.assertEqual(digest, scanner.ack_digest(file_id, 1, 100, "aws_akia", line_hash))
+        self.ack.write_text(digest + "\n")
+        args = ("--ack-file", str(self.ack))
+        out, err, _ = self.invoke(*args, status=0, timeout=60)
+        self.assertIn("Acknowledged hits suppressed: 1", out)
+        self.assertNotIn(self.shas[0], out)
+        self.assertNotIn("scan incomplete", err)
+        shifted = (" " * 101) + key + (" " * (scanner.MAX_BYTES + 50)) + "\n"
+        self.file.write_text(shifted)
+        self.assertNotIn(digest, self.invoke(*args, timeout=60)[0])
+
+    def test_unreadable_long_line_stays_an_error(self):
+        scanner = load_scanner()
+        prefix = json.dumps([self.values[0]]) + "\n"
+        secret = self.values[1]
+        long_line = ("x" * 100) + secret + ("y" * (scanner.MAX_BYTES + scanner.READ_CHUNK))
+        data = prefix + long_line
+        fail_after = len(prefix) + scanner.MAX_BYTES + 100
+        self.assertGreater(fail_after, len(prefix) + 100 + len(secret))
+        self.assertLess(fail_after, len(data))
+        other_key = "AK" + "IA" + "M" * 16
+        self.values.append(other_key)
+        other_sha = hashlib.sha256(other_key.encode()).hexdigest()[:8]
+        second = self.root / "two.jsonl"
+        second.write_text(json.dumps([other_key]) + "\n")
+        self.file.write_text(prefix)
+        acks = self.digests(self.invoke()[0])
+        self.ack.write_text("".join(item + "\n" for item in acks))
+        self.state.unlink(missing_ok=True)
+
+        class Failing:
+            def __init__(self, payload, stop):
+                self.payload = payload
+                self.stop = stop
+                self.pos = 0
+
+            def read(self, n):
+                if self.pos >= self.stop:
+                    raise OSError(errno.EIO, "synthetic read failure")
+                n = min(n, self.stop - self.pos)
+                chunk = self.payload[self.pos:self.pos + n]
+                self.pos += len(chunk)
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        real_open = open
+
+        def fake(path, *args, **kwargs):
+            if str(path) == str(self.file):
+                return Failing(data, fail_after)
+            return real_open(path, *args, **kwargs)
+
+        argv = ["scan", "--root", str(self.root), "--state", str(self.state),
+                "--ack-file", str(self.ack), "--no-gh", "--no-discord"]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(scanner, "open", fake, create=True), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            status = scanner.main()
+        text = out.getvalue()
+        self.assertEqual(status, 1, err.getvalue())
+        self.assertIn("OSError=1", err.getvalue())
+        self.assertIn(self.shas[0], text)
+        self.assertNotIn(self.shas[1], text)
+        self.assertNotIn(other_sha, text)
+        self.assertIn("Acknowledged hits suppressed: 1", text)
+        for value in self.values:
+            self.assertNotIn(value, text + err.getvalue())
+
+    def test_two_roots(self):
+        other = self.home / "more-sessions"
+        other.mkdir()
+        second = other / "two.jsonl"
+        self.write(second, 1)
+        out, _, _ = self.invoke("--root", str(other))
+        self.assertIn(self.shas[0], out)
+        self.assertIn(self.shas[1], out)
+        self.assertEqual(out.count(" sha256="), 2)
+
+    def test_omitted_root_defaults_to_claude_projects(self):
+        scanner = load_scanner()
+        seen = []
+
+        def collect(root, files, visited, errors):
+            seen.append(root)
+
+        argv = ["scan", "--all-hits", "--quiet", "--no-gh", "--no-discord",
+                "--state", str(self.state)]
+        with mock.patch.object(scanner, "_collect_root", collect), \
+                mock.patch.dict(os.environ, {"HOME": str(self.home)}), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            status = scanner.main()
+        self.assertEqual(status, 0)
+        self.assertEqual(seen, [str(self.home / ".claude" / "projects")])
+
+    def test_prefilter_keeps_the_same_hits(self):
+        scanner = load_scanner()
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        samples = [
+            "nothing to see here\n",
+            " " + self.values[0] + "\n",
+            header + "\n" + (" " * 40) + "\n",
+            "z" * 30 + "\n",
+        ]
+        path = self.root / "filtered.jsonl"
+        path.write_text("".join(samples))
+        file_id = "fedcba9876543210"
+
+        def collect():
+            return [(h.line, h.pattern, h.sha, h.size, h.ack) for h in scanner.scan_file(path, file_id, [])]
+
+        scanner.PREFILTER_ENABLED = True
+        on = collect()
+        scanner.PREFILTER_ENABLED = False
+        off = collect()
+        self.assertEqual(on, off)
+        self.assertTrue(any(item[1] == "aws_akia" for item in on))
+        self.assertTrue(any(item[1] == "private_key" for item in on))
 
 
 if __name__ == "__main__":
