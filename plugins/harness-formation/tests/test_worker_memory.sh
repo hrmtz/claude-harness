@@ -587,4 +587,68 @@ rc=0
   exit 17
 ' || rc=$?
 [[ "$rc" == 17 && "$(wc -l <"$HOME/runs")" == 1 ]]
+
+# A refused systemd-run probe is not retried. A timeout (124 or 137) is
+# retried once. Two timeouts fall back with their own line (#724).
+[[ -r /sys/fs/cgroup/cgroup.controllers ]] || {
+  echo "linux cgroup controllers missing; probe cases not exercised" >&2
+  exit 1
+}
+cat >"$work/timeout" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >>"$HOME/timeout.calls"
+n=$(grep -c . "$HOME/timeout.calls")
+mode=$(sed -n "${n}p" "$HOME/timeout.mode")
+case "$mode" in
+  124|137) exit "$mode" ;;
+esac
+[[ "$1" == -k && "$2" == 1s && "$3" == 3s ]] || exit 97
+shift 3
+exec "$@"
+SH
+cat >"$work/systemd-run" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" | tr '\n' ' ' >>"$HOME/systemd-run.calls"
+printf '\n' >>"$HOME/systemd-run.calls"
+[[ "${SYSTEMD_RUN_MODE:-exec}" != refuse ]] || exit 1
+while [[ $# -gt 0 && "$1" != -- ]]; do shift; done
+[[ "$1" == -- ]] || exit 98
+shift
+exec "$@"
+SH
+chmod +x "$work/timeout" "$work/systemd-run"
+linux_probe() {
+  local modes="$1" systemd_mode="$2" check_ulimit="$3" rc
+  rm -f "$HOME/timeout.calls" "$HOME/systemd-run.calls" "$HOME/probe.runs" \
+    "$HOME/probe.err" "$HOME/probe.out"
+  printf '%s\n' "$modes" >"$HOME/timeout.mode"
+  rc=0
+  SYSTEMD_RUN_MODE="$systemd_mode" /bin/bash "$LIB_DIR/worker_memory.sh" 128 \
+    /bin/bash -c '
+      if [[ "$1" == check ]]; then [[ "$(ulimit -Hv)" == 131072 ]] || exit 3; fi
+      echo ran >>"$HOME/probe.runs"
+      exit 17
+    ' _ "$check_ulimit" >"$HOME/probe.out" 2>"$HOME/probe.err" || rc=$?
+  [[ "$rc" == 17 && "$(grep -c . "$HOME/probe.runs")" == 1 ]]
+}
+linux_probe run refuse check
+[[ "$(grep -c . "$HOME/timeout.calls")" == 1 ]]
+[[ "$(grep -c . "$HOME/systemd-run.calls")" == 1 ]]
+grep -F 'using per-process RLIMIT_AS=131072 KiB (no usable user memory scope)' \
+  "$HOME/probe.err"
+[[ "$(grep -c 'timed out twice' "$HOME/probe.err" || true)" == 0 ]]
+linux_probe $'137\nrun' exec nocheck
+[[ "$(grep -c . "$HOME/timeout.calls")" == 2 ]]
+[[ "$(grep -c . "$HOME/systemd-run.calls")" == 2 ]]
+grep -F '/bin/true' "$HOME/systemd-run.calls"
+grep -F -- '--scoped' "$HOME/systemd-run.calls"
+grep -F 'MemoryMax=128M' "$HOME/systemd-run.calls"
+[[ "$(grep -c 'timed out twice' "$HOME/probe.err" || true)" == 0 ]]
+linux_probe $'124\n137' exec check
+[[ "$(grep -c . "$HOME/timeout.calls")" == 2 ]]
+[[ ! -e "$HOME/systemd-run.calls" ]]
+grep -F 'the tree memory limit was not applied because the systemd-run probe timed out twice, the per-process limit is used' \
+  "$HOME/probe.err"
+[[ "$(grep -c 'no usable user memory scope' "$HOME/probe.err" || true)" == 0 ]]
+echo 'PASS: systemd-run refusal is not retried; a timeout is retried once (#724)'
 printf 'test_worker_memory: PASS\n'
