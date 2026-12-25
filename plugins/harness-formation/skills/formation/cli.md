@@ -249,6 +249,9 @@ when the preferred provider drops below its floor.
   dialog with a single Enter on the selected `Trust and continue` row, for
   that directory only, then seeds once. Without the flag, spawn never types
   into the dialog. Other CLIs and `spawn --host` refuse `--trust-cwd`.
+  Use `--trust-cwd` only for worktrees of our own repositories, never for
+  downloaded or third-party code, because trusting a folder lets its project
+  config run.
   The offload target from `capacity-oracle substitute` (`k3`) lands here.
 - **Grok (`--cli grok`)** launches the interactive TUI with
   `--no-leader --always-approve --sandbox disabled`. Each worker keeps tool
