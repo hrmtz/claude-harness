@@ -222,9 +222,66 @@ grep -Fq 'REFUSED' "$FIXTURE/lead.err"
 [[ ! -s "$FIXTURE/other.log" ]]
 
 run 8 "\"\$BIN\" wake stale"
-grep -Fq 'stale' "$FIXTURE/lead.err"
+grep -Fq 'socket absent' "$FIXTURE/lead.err"
 [[ ! -e "$FIXTURE/dead.sock" ]]
 [[ "$(grep -c '^submitted$' "$FIXTURE/idle.log")" == 1 ]]
+
+# #867. formation register stores session_id null. Wake and peek accept that
+# row when the socket, server pid and pane match and the caller is the parent.
+# No spawn option is set. A wrong pid or another parent types nothing.
+HAND_PANE="$("$MUX" new-window -d -P -F '#{pane_id}' \
+  "python3 -I '$FIXTURE/tui.py' '$FIXTURE/hand.log' idle")"
+"$MUX" set-option -p -t "$HAND_PANE" @formation_cli claude
+: >"$FIXTURE/hand.log"
+wait_screen "$HAND_PANE" "fake claude"
+hand_row() { # <id> <parent> [pid] [session-id-json]
+  jq -cn --arg id "$1" --arg pane "$HAND_PANE" --arg parent "$2" \
+    --arg route "$LEAD" --arg socket "$SOCKET" --argjson pid "${3:-$SERVER_PID}" \
+    --arg sid "${4:-}" \
+    '{id:$id,pane_id:$pane,session_name:$id,cli:"claude",
+      parent_id:$parent,parent_pane:$route,tmux_socket:$socket,tmux_server_pid:$pid}
+     + (if $sid == "" then {session_id:null} else {session_id:$sid} end)'
+}
+hand_row hand lead >>"$FORMATION_HOME/formation/registry.jsonl"
+run 0 "\"\$BIN\" wake hand"
+grep -Fq 'wake hand result=landed' "$FIXTURE/lead.out"
+grep -Fq 'read formation inbox' "$FIXTURE/hand.log"
+grep -Fq 'submitted' "$FIXTURE/hand.log"
+[[ "$(grep -c '^submitted$' "$FIXTURE/hand.log")" == 1 ]]
+run 0 "\"\$BIN\" peek hand"
+grep -Fq 'UNTRUSTED PANE CAPTURE' "$FIXTURE/lead.out"
+grep -Fq '  | fake claude' "$FIXTURE/lead.out"
+echo '7 PASS hand-registered local child: wake lands, peek reads'
+
+hand_row hand lead 99999 >>"$FORMATION_HOME/formation/registry.jsonl"
+run 8 "\"\$BIN\" wake hand"
+grep -Fq 'server pid differs' "$FIXTURE/lead.err"
+run 8 "\"\$BIN\" peek hand"
+grep -Fq 'server pid differs' "$FIXTURE/lead.err"
+[[ "$(grep -c '^submitted$' "$FIXTURE/hand.log")" == 1 ]]
+echo '8 PASS wrong server pid: wake and peek refused, nothing typed'
+
+hand_row hand-other someone-else >>"$FORMATION_HOME/formation/registry.jsonl"
+run 8 "\"\$BIN\" wake hand-other"
+grep -Fq 'another parent' "$FIXTURE/lead.err"
+run 8 "\"\$BIN\" peek hand-other"
+grep -Fq 'another parent' "$FIXTURE/lead.err"
+[[ "$(grep -c '^submitted$' "$FIXTURE/hand.log")" == 1 ]]
+echo '9 PASS caller is not the parent: refused, nothing typed'
+
+hand_row hand-bad lead "$SERVER_PID" 'not-a-uuid' >>"$FORMATION_HOME/formation/registry.jsonl"
+run 8 "\"\$BIN\" wake hand-bad"
+grep -Fq 'row has no session id' "$FIXTURE/lead.err"
+run 8 "\"\$BIN\" peek hand-bad"
+grep -Fq 'row has no session id' "$FIXTURE/lead.err"
+[[ "$(grep -c '^submitted$' "$FIXTURE/hand.log")" == 1 ]]
+echo '10 PASS malformed session id refused, nothing typed'
+
+jq -c '.pane_id = "%99"' <<<"$(hand_row ghost lead)" >>"$FORMATION_HOME/formation/registry.jsonl"
+run 8 "\"\$BIN\" wake ghost"
+grep -Fq 'pane absent' "$FIXTURE/lead.err"
+[[ "$(grep -c '^submitted$' "$FIXTURE/hand.log")" == 1 ]]
+echo '11 PASS missing pane refused, nothing typed'
 
 run 2 "\"\$BIN\" wake"
 run 0 "\"\$BIN\" peek idle 5"

@@ -724,6 +724,9 @@ Parent (lead) commands:
                                           running turn. Types nothing into a dialog.
                                           Local or remote. Another parent's child is
                                           refused. A stale tmux server is refused.
+                                          A local register row with no session id
+                                          is accepted when its socket, server pid
+                                          and pane match. A bad field names itself.
   formation peek <id> [lines]             Read-only pane capture, framed as untrusted
                                           data. lines is 1-200; default is the
                                           visible screen. Parent only.
@@ -3849,38 +3852,72 @@ child_prepare() {
   return 8
 }
 
-# Refuse a missing socket before tmux_server.py, which would start a server.
+# Refuse a missing socket before any tmux call, which would start a server.
+# child_local_check runs under `||`, so set -e does not stop it. Return after
+# every refusal. A hand-registered row stores session_id null (#867). Socket,
+# server pid and pane are the proof; the caller is already the parent.
+# A spawn row still requires its session id on the pane.
+child_local_refuse() {
+  echo "formation: REFUSED (exit 8): $1" >&2
+  return 8
+}
+
 child_local_check() {
-  local pane socket pid sid spawn released gate live
+  local pane socket pid sid spawn released gate live live_pid
   pane="$(jq -r '.pane_id // empty' <<<"$CHILD_ROW")" || return 2
   socket="$(jq -r '.tmux_socket // empty' <<<"$CHILD_ROW")" || return 2
-  pid="$(jq -r '.tmux_server_pid // empty' <<<"$CHILD_ROW")" || return 2
+  pid="$(jq -r 'if .tmux_server_pid == null then "" else (.tmux_server_pid | tostring) end' <<<"$CHILD_ROW")" || return 2
   sid="$(jq -r '.session_id // empty' <<<"$CHILD_ROW")" || return 2
-  [[ "$pane" =~ ^%[0-9]+$ && "$socket" == /* && "$pid" =~ ^[1-9][0-9]*$ &&
-     "$sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
-    echo "formation: REFUSED (exit 8): stale tmux server binding" >&2
-    return 8
-  }
+  if [[ ! "$pane" =~ ^%[0-9]+$ ]]; then
+    child_local_refuse "pane absent"
+    return
+  fi
+  if [[ "$socket" != /* || "$socket" == *$'\n'* || "$socket" == *$'\r'* ]]; then
+    child_local_refuse "socket absent"
+    return
+  fi
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    child_local_refuse "server pid is malformed"
+    return
+  fi
+  if [[ -n "$sid" && ! "$sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+    child_local_refuse "row has no session id"
+    return
+  fi
   if [[ ! -S "$socket" ]]; then
-    echo "formation: REFUSED (exit 8): stale tmux server binding" >&2
-    return 8
+    child_local_refuse "socket absent"
+    return
+  fi
+  # Name a pid mismatch here. mailbox_bind_tmux reports every bind failure
+  # as one stale-binding line, and a mismatch must not reach the nudge.
+  live_pid="$(env -u TMUX tmux -S "$socket" display-message -p '#{pid}' 2>/dev/null)" || {
+    child_local_refuse "socket absent"
+    return
+  }
+  if [[ "$live_pid" != "$pid" ]]; then
+    child_local_refuse "server pid differs"
+    return
   fi
   mailbox_bind_tmux "$CHILD_ROW" || return $?
   live="$(formation_tmux display-message -p -t "$pane" '#{pane_id} #{pid} #{pane_dead}')" || {
-    echo "formation: REFUSED (exit 8): stale tmux server binding" >&2
-    return 8
+    child_local_refuse "pane absent"
+    return
   }
-  [[ "$live" == "$pane $pid 0" ]] || {
-    echo "formation: REFUSED (exit 8): pane binding does not match" >&2
-    return 8
-  }
+  if [[ "$live" != "$pane $pid 0" ]]; then
+    child_local_refuse "pane binding does not match"
+    return
+  fi
+  if [[ -z "$sid" ]]; then
+    CHILD_PANE="$pane"
+    return 0
+  fi
   spawn="$(formation_tmux show-options -p -q -v -t "$pane" @formation_spawn_id 2>/dev/null || true)"
   released="$(formation_tmux show-options -p -q -v -t "$pane" @formation_released_session 2>/dev/null || true)"
   gate="$(formation_tmux show-options -p -q -v -t "$pane" @formation_gate 2>/dev/null || true)"
-  [[ "$spawn" == "$sid" || "$released" == "$sid" || "$gate" == "$sid" ]] || {
-    echo "formation: REFUSED (exit 8): session id is not on the pane" >&2
-    return 8
-  }
+  if [[ "$spawn" != "$sid" && "$released" != "$sid" && "$gate" != "$sid" ]]; then
+    child_local_refuse "session id is not on the pane"
+    return
+  fi
   CHILD_PANE="$pane"
 }
 
