@@ -105,8 +105,12 @@ For local launches with `~/.config/harness/claude_accounts.json`, Claude uses `-
 first, then the `orchestrator` role for `--orchestrator` or `worker` otherwise.
 An unassigned role uses the default `~/.claude`. A missing file preserves
 the usual single-account launch. Quota never switches a pane's account.
-An unknown label, missing directory, missing login marker or `--account`
-on another CLI exits 2 before launch. `formation status` shows the selected
+An unknown label, missing directory, account that is not logged in, or
+`--account` on another CLI exits 2 before launch. A login is a regular
+`.credentials.json` that is not a symlink, or, when that file is absent, a
+regular `.claude.json` that is not a symlink and whose `oauthAccount` is a
+non-empty object. Formation does not read `.credentials.json` or print
+tokens. `formation status` shows the selected
 label as `[claude@acct-b]`. A local `[claude@acct-b?]` means the running
 Claude process uses a different config directory. An unavailable process
 or environment leaves the label unmarked. With [`--host`](remote.md), the remote host

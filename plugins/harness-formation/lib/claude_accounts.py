@@ -112,9 +112,33 @@ def selected(accounts, label):
     return path
 
 
+def oauth_account_present(path):
+    # Presence only. A decode error can quote the file, so never print it.
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return False
+            data = json.load(stream)
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    account = data.get("oauthAccount")
+    return isinstance(account, dict) and len(account) > 0
+
+
 def has_login(path):
     marker = path / ".credentials.json"
-    return not marker.is_symlink() and marker.is_file()
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return oauth_account_present(path / ".claude.json")
+    except OSError:
+        return False
+    # A symlink, directory or other node is present, so it is not a Keychain-only login.
+    return stat.S_ISREG(info.st_mode)
 
 
 def resolve(role, explicit):
@@ -126,7 +150,8 @@ def resolve(role, explicit):
     if label:
         path = selected(accounts, label)
         if not has_login(path):
-            refuse(f"{label} requires its own .credentials.json (run /login first)")
+            quoted = shlex.quote(str(path))
+            refuse(f"{label} is not logged in (run /login with CLAUDE_CONFIG_DIR={quoted})")
         if path.resolve() == PRIMARY.resolve():
             path = ""
     # Only the label is split off. Paths may contain spaces and colons.
@@ -237,10 +262,18 @@ def main():
     if args.action == "sync-mcp":
         return sync_mcp(accounts, args.label)
     print("label\tconfig_dir\tlogged-in\trole")
+    roles_map = data.get("roles", {}) if isinstance(data, dict) else {}
+    logged = {}
     for label, path in accounts.items():
-        roles = [key for key, value in data.get("roles", {}).items() if value == label]
-        logged_in = "yes" if has_login(path) else "no"
-        print(f"{label}\t{path}\t{logged_in}\t{','.join(roles) or '-'}")
+        logged[label] = has_login(path)
+        roles = [key for key, value in roles_map.items() if value == label]
+        print(f"{label}\t{path}\t{'yes' if logged[label] else 'no'}\t{','.join(roles) or '-'}")
+    assigned = [label for label in roles_map.values() if label in logged]
+    if assigned and not any(logged[label] for label in assigned):
+        print(
+            "every launch through the harness will be refused on this host",
+            file=sys.stderr,
+        )
 
 
 if __name__ == "__main__":

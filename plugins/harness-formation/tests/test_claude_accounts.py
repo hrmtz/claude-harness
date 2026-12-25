@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shlex
 import stat
 import subprocess
 import sys
@@ -247,6 +248,89 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
             refused()
             self.cli("claude-account", "init", "acct-b", self.second, rc=2)
             self.assertFalse(self.second.exists())
+
+    def test_login_file_or_oauth_account(self):
+        # Synthetic marker only. The CLI must not echo file contents.
+        secret = "synthetic-oauth-marker"
+        self.setup_account("--role", "worker")
+        marker = self.second / ".claude.json"
+        credentials = self.second / ".credentials.json"
+
+        def listed():
+            out, err = self.cli("claude-account", "list")
+            self.assertNotIn(secret, out + err)
+            return out, err
+
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        self.assertIn("every launch through the harness will be refused on this host", err)
+        self.assertEqual(err.count("refused on this host"), 1)
+
+        credentials.write_text(secret)
+        marker.write_text("{" + secret)
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tyes\tworker", out)
+        self.assertNotIn("refused on this host", err)
+
+        credentials.unlink()
+        marker.write_text(json.dumps({"oauthAccount": {"emailAddress": secret}, "other": 1}))
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tyes\tworker", out)
+        self.assertNotIn("refused on this host", err)
+        out, err = self.cli("claude-account", "--resolve", "worker", "")
+        self.assertEqual(err, "")
+        self.assertEqual(out, f"acct-b:{self.second}\n")
+        self.assertNotIn(secret, out)
+
+        # A credentials node that exists is not "absent", even if it is not a regular file.
+        cred_target = self.home / "cred-target"
+        cred_target.write_text(secret)
+        credentials.symlink_to(cred_target)
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        self.assertIn("every launch through the harness will be refused on this host", err)
+        credentials.unlink()
+        credentials.symlink_to(self.home / "missing-cred")
+        out, err = listed()
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        credentials.unlink()
+
+        for payload in (
+            {},
+            {"oauthAccount": None},
+            {"oauthAccount": {}},
+            {"oauthAccount": ""},
+            {"oauthAccount": []},
+            "not-json " + secret,
+            "",
+        ):
+            with self.subTest(payload=payload):
+                marker.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+                out, err = listed()
+                self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+                self.assertIn("every launch through the harness will be refused on this host", err)
+                self.assertEqual(err.count("refused on this host"), 1)
+
+        marker.write_text("{")
+        _, err = self.cli("spawn", "brief.md", "builder", rc=2)
+        quoted = shlex.quote(str(self.second))
+        self.assertIn(
+            f"acct-b is not logged in (run /login with CLAUDE_CONFIG_DIR={quoted})",
+            err,
+        )
+        self.assertNotIn(".credentials.json", err)
+        self.assertNotIn(secret, err)
+        self.assertFalse((self.home / "attempted").exists())
+        self.assertFalse((self.home / ".formation/formation/registry.jsonl").exists())
+
+        marker.unlink()
+        target = self.home / "linked.json"
+        target.write_text(json.dumps({"oauthAccount": {"emailAddress": secret}}))
+        marker.symlink_to(target)
+        out, err = listed()
+        self.assertTrue(marker.is_symlink())
+        self.assertIn(f"acct-b\t{self.second}\tno\tworker", out)
+        self.assertIn("every launch through the harness will be refused on this host", err)
 
 
 if __name__ == "__main__":
