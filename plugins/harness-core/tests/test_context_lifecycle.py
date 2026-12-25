@@ -195,3 +195,67 @@ def test_stale_handoff_is_never_presented_as_current_authority(runtime):
     assert "not task completion or permission" in context
     assert "mtime=1.0" in context and "historical snapshot" in context
     assert read_state(checkpoint)["generation"] == 1
+
+
+# The CLI (2.1.352) writes this row at the end of a refused turn that it retried
+# on the fallback model. No real one was recorded on this host, so the shape is
+# taken from the CLI binary's schema strings: a system row with that subtype.
+def switch_row(uuid="sw-1"):
+    return {"type": "system", "subtype": "model_refusal_fallback", "uuid": uuid,
+            "timestamp": "2026-12-25T09:00:00.000Z", "content": "BODY_NOT_TO_PERSIST"}
+
+
+def mark(tmp_path, *hooks, session="opaque/session:id"):
+    folder = tmp_path / ".claude" / "state" / "hippocampus_inject"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / hashlib.sha256(session.encode()).hexdigest()).write_text(
+        "".join(f"{h}\n" for h in hooks))
+
+
+def test_no_switch_row_no_notice(runtime):
+    _, _, run, append = runtime
+    append(response(0), {"type": "system", "subtype": "turn_duration"})
+    assert run("Stop") == {} and run("PostToolUse") == {}
+
+
+def test_switch_with_marker_names_the_hooks_once(runtime, tmp_path):
+    _, checkpoint, run, append = runtime
+    mark(tmp_path, "ghost", "recent_topics", "ghost")
+    append(response(0), switch_row())
+    output = run("Stop")
+    # Exactly the field Claude Code shows the user; nothing that blocks or rewrites.
+    assert output == {"systemMessage": (
+        "The model was switched by the safeguards (model_refusal_fallback). "
+        "hippocampus memory injected at the start of this session: yes (ghost, recent topics)")}
+    assert run("Stop") == {} and run("PostToolUse") == {}
+    append(response(1))
+    assert run("Stop") == {}
+    assert "BODY_NOT_TO_PERSIST" not in (checkpoint / "state.json").read_text()
+
+
+def test_switch_without_marker_says_no(runtime):
+    _, _, run, append = runtime
+    append(switch_row())
+    assert run("PostToolUse") == {"systemMessage": (
+        "The model was switched by the safeguards (model_refusal_fallback). "
+        "hippocampus memory injected at the start of this session: no")}
+
+
+def test_each_switch_once_even_after_transcript_replaced(runtime):
+    transcript, _, run, append = runtime
+    append(switch_row("sw-1"))
+    assert "switched" in run("Stop")["systemMessage"]
+    rows = transcript.read_text()
+    transcript.unlink()
+    transcript.write_text(rows)  # new inode: the scan starts over
+    assert run("Stop") == {}
+    append(switch_row("sw-2"))
+    assert "switched" in run("Stop")["systemMessage"]
+
+
+def test_notice_joins_the_checkpoint_reminder(runtime):
+    _, _, run, append = runtime
+    append(*(response(i) for i in range(50)), switch_row())
+    output = run("PostToolUse")
+    assert "50 API responses" in output["hookSpecificOutput"]["additionalContext"]
+    assert output["systemMessage"].endswith("this session: no")

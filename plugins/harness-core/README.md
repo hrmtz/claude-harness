@@ -299,6 +299,30 @@ unverified. The harness does not inspect the outer JavaScript.
 | `temporal_anchor.sh`, `tmux_self_name.sh` | SessionStart | Add the date and recent repository activity; name the tmux window |
 | `ghost_inject.sh`, `recent_topics_inject.sh`, `codex_hippocampus_session_start.sh` | SessionStart | Add context from the optional hippocampus-mcp companion. Without it they do nothing |
 
+### Starting without hippocampus memory
+
+`HARNESS_HIPPOCAMPUS_INJECT_DISABLE=1` turns off both `ghost_inject.sh` and
+`recent_topics_inject.sh`. To set it for one start only, add this alias to your
+shell profile and type `claude-nomem` instead of `claude`:
+
+```sh
+alias claude-nomem='HARNESS_HIPPOCAMPUS_INJECT_DISABLE=1 claude'
+```
+
+The variable reaches only that `claude` process and its hooks. Plain `claude`
+still receives memory. The conversation is still stored.
+
+### Notice after a model switch
+
+When the CLI switches the model because of the safeguards, it writes a system
+row of subtype `model_refusal_fallback` to the transcript at the end of the
+turn. `context_lifecycle.py` sees the row on the next Stop or PostToolUse and
+shows one line saying whether hippocampus memory was injected at the start of
+the session, and by which hook. It reads small per-session marker files that
+the two injection hooks write to `~/.claude/state/hippocampus_inject/` when they
+inject. The markers name the hook only, never content. The notice only informs:
+it does not block, edit or resend anything, and it appears once per switch.
+
 ### Unregistered advisory hooks
 
 Stage 2 removed `admission_reminder.sh`, `long_task_advisor.sh` and
