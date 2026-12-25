@@ -507,8 +507,6 @@ func programInputs(programs []string, f func(string) bool) bool {
 	return false
 }
 
-var assignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-
 func programWords(program string, f func(string) bool) bool {
 	if f(program) {
 		return true
@@ -523,8 +521,10 @@ func programWords(program string, f func(string) bool) bool {
 						return true
 					}
 					// `args=<command>` reads as an assignment prefix in a shell (#811).
-					if assignmentWord.MatchString(word) && f(strings.SplitN(word, "=", 2)[1]) {
-						return true
+					for i, c := range word {
+						if c == '=' && f(word[i+1:]) {
+							return true
+						}
 					}
 					break
 				}

@@ -248,9 +248,6 @@ def substitution_spans(source, heredoc=False):
         cursor += 1
 
 
-assignment_word = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-
-
 def program_inputs(programs):
     """A non-shell program may also pass a quoted command to a shell."""
     for source in programs:
@@ -269,8 +266,9 @@ def program_inputs(programs):
                 ):
                     yield word
                     # `args=<command>` reads as an assignment prefix in a shell (#811).
-                    if assignment_word.match(word):
-                        yield word.split("=", 1)[1]
+                    for i, c in enumerate(word):
+                        if c == "=":
+                            yield word[i + 1:]
 
 
 def shell_sources(source, depth=0):
