@@ -1,0 +1,310 @@
+[
+ {
+  "want": "allow",
+  "command": "cat > o.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE"
+ },
+ {
+  "want": "allow",
+  "command": "cat > o.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE\n"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\n\nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\n\nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n \nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n \nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n;TMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n;TMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n# c\nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n# c\nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n&&TMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n&&TMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n(TMUX_TMPDIR=/a tmux kill-server)"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n(TMUX_TMPDIR=/a tmux kill-pane)"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\n(TMUX_TMPDIR=/a tmux kill-server)"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\n(TMUX_TMPDIR=/a tmux kill-pane)"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n((TMUX_TMPDIR=/a tmux kill-server))"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n((TMUX_TMPDIR=/a tmux kill-pane))"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n{ TMUX_TMPDIR=/a tmux kill-server; }"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n{ TMUX_TMPDIR=/a tmux kill-pane; }"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n! TMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n! TMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\tTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\tTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\\\nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n\\\nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' && TMUX_TMPDIR=/a tmux kill-pane\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' ;; TMUX_TMPDIR=/a tmux kill-pane\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' ;& TMUX_TMPDIR=/a tmux kill-pane\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' |& TMUX_TMPDIR=/a tmux kill-pane\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' & TMUX_TMPDIR=/a tmux kill-pane\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' ;(TMUX_TMPDIR=/a tmux kill-pane)\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' &&(TMUX_TMPDIR=/a tmux kill-pane)\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E';TMUX_TMPDIR=/a tmux kill-pane\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE\n\nbash o.md"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE\n\n. ./o.md"
+ },
+ {
+  "want": "deny",
+  "command": "cat > >(bash) <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > \"$(TMUX_TMPDIR=/a tmux kill-pane)\" <<'E'\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > \"`TMUX_TMPDIR=/a tmux kill-pane`\" <<'E'\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > \"${ TMUX_TMPDIR=/a tmux kill-pane; }\" <<'E'\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > $(( $(TMUX_TMPDIR=/a tmux kill-pane) )) <<'E'\ntext\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > ${a[$(TMUX_TMPDIR=/a tmux kill-pane)]} <<'E'\ntext\nE"
+ },
+ {
+  "want": "allow",
+  "command": "cat > o.md <<'E'\nTMUX_TMPDIR=/a tmux kill-server\nE"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' # it's\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server # '"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' # it's\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server\n# it's"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' # \"\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server # \""
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n# it's\nTMUX_TMPDIR=/a tmux kill-server\n# it's"
+ },
+ {
+  "want": "deny",
+  "command": "cat > $'o\\'.md' <<'E'\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server # '"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' $'\\''\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server # '"
+ },
+ {
+  "want": "deny",
+  "command": "cat > 'o\n' <<'E'\ntext\nE\nTMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' # it's\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane # '"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' # it's\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane\n# it's"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' # \"\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane # \""
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E'\ntext\nE\n# it's\nTMUX_TMPDIR=/a tmux kill-pane\n# it's"
+ },
+ {
+  "want": "deny",
+  "command": "cat > $'o\\'.md' <<'E'\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane # '"
+ },
+ {
+  "want": "deny",
+  "command": "cat > o.md <<'E' $'\\''\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane # '"
+ },
+ {
+  "want": "deny",
+  "command": "cat > 'o\n' <<'E'\ntext\nE\nTMUX_TMPDIR=/a tmux kill-pane"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux kill-serve"
+ },
+ {
+  "want": "deny",
+  "command": "env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-serve"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux -L private kill-serve"
+ },
+ {
+  "want": "allow",
+  "command": "TMUX_TMPDIR=/a tmux -S \"$sock\" kill-serve"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux kill-serv"
+ },
+ {
+  "want": "deny",
+  "command": "env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-serv"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux -L private kill-serv"
+ },
+ {
+  "want": "allow",
+  "command": "TMUX_TMPDIR=/a tmux -S \"$sock\" kill-serv"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux kill-ser"
+ },
+ {
+  "want": "deny",
+  "command": "env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-ser"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux -L private kill-ser"
+ },
+ {
+  "want": "allow",
+  "command": "TMUX_TMPDIR=/a tmux -S \"$sock\" kill-ser"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server"
+ },
+ {
+  "want": "deny",
+  "command": "TMUX_TMPDIR=/a tmux -L private kill-server"
+ },
+ {
+  "want": "allow",
+  "command": "TMUX_TMPDIR=/a tmux -S \"$sock\" kill-server"
+ }
+]

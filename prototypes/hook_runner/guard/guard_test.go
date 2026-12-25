@@ -343,3 +343,45 @@ func TestTmuxCorners(t *testing.T) {
 		}
 	}
 }
+
+// The 77 strings from probe_cat_heredoc.py and cases3.py (#860). Nothing is executed.
+func TestIssue860(t *testing.T) {
+	data, err := os.ReadFile("../../../plugins/harness-core/tests/issue_860_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Want    string `json:"want"`
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) != 77 {
+		t.Fatalf("got %d cases, want 77", len(cases))
+	}
+	for _, c := range cases {
+		got := decideCmd(t, c.Command, Env{})
+		if c.Want == "allow" {
+			if got.Kind != Allow {
+				t.Errorf("allow %q: kind=%v ids=%v reason=%q", c.Command, got.Kind, got.IDs, got.Reason)
+			}
+			continue
+		}
+		if got.Kind == Allow {
+			t.Errorf("deny %q: allowed", c.Command)
+		}
+	}
+	body := "TMUX_TMPDIR=/a tmux kill-server"
+	for _, cmd := range []string{
+		"cat >> o.md <<'E'\n" + body + "\nE",
+		"cat <<'E' > o.md\n" + body + "\nE",
+		"cat > out.md <<\"EOF\"\n" + body + "\nEOF\n",
+		`env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-se`,
+		`TMUX_TMPDIR=/a tmux -L private kill-se`,
+	} {
+		if got := decideCmd(t, cmd, Env{}); got.Kind != Allow {
+			t.Errorf("allow %q: kind=%v ids=%v reason=%q", cmd, got.Kind, got.IDs, got.Reason)
+		}
+	}
+}

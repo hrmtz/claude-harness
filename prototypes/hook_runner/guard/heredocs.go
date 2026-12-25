@@ -160,79 +160,95 @@ func shellWords(shell string) ([]string, error) {
 	return shlexSplit(shell, shellWordPunct, " \t\r")
 }
 
-func everyHeredocQuoted(source string) bool {
-	rs := []rune(source)
-	found := false
-	var quote rune
-	for i := 0; i < len(rs); {
-		c := rs[i]
-		if c == '\\' && quote != '\'' {
-			i += 2
-			continue
-		}
-		if (c == '\'' || c == '"') && (quote == 0 || quote == c) {
-			if quote == c {
-				quote = 0
-			} else {
-				quote = c
-			}
-			i++
-			continue
-		}
-		if quote == 0 && i+2 < len(rs) && rs[i] == '<' && rs[i+1] == '<' && rs[i+2] == '<' {
-			i += 3
-			continue
-		}
-		if quote == 0 && i+1 < len(rs) && rs[i] == '<' && rs[i+1] == '<' {
-			tabs := i+2 < len(rs) && rs[i+2] == '-'
-			off := i + 2
-			if tabs {
-				off = i + 3
-			}
-			word, end, ok := heredocWord(rs, off)
-			if !ok || word == "" {
-				return false
-			}
-			found = true
-			if word[0] != '\'' && word[0] != '"' && word[0] != '\\' {
-				return false
-			}
-			i = end
-			continue
-		}
-		i++
+// #860: the exemption is one anchored form. shellWords is not used.
+func skipHWS(rs []rune, index int) int {
+	for index < len(rs) && (rs[index] == ' ' || rs[index] == '\t') {
+		index++
 	}
-	return found
+	return index
+}
+
+func plainPathRune(c rune) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '_' || c == '.' || c == '/' || c == '~' || c == '-'
+}
+
+func plainDelimRune(c rune) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+func terminatorThenWS(body, delim string) bool {
+	lines := strings.Split(body, "\n")
+	for index, line := range lines {
+		if line == delim {
+			tail := strings.Join(lines[index+1:], "\n")
+			return strings.Trim(tail, " \t\n") == ""
+		}
+	}
+	return false
 }
 
 func quotedCatRedirect(source string) bool {
-	if !strings.Contains(source, "<<") {
+	rs := []rune(source)
+	if len(rs) < 4 || string(rs[:3]) != "cat" || (rs[3] != ' ' && rs[3] != '\t') {
 		return false
 	}
-	var split heredocSplit
-	if catchPy(func() { split = withoutHeredocData(source, false) }) != nil {
-		return false
-	}
-	if len(split.programs) > 0 || len(split.data) == 0 || !everyHeredocQuoted(source) {
-		return false
-	}
-	words, err := shellWords(split.shell)
-	if err != nil {
-		return false
-	}
-	for len(words) > 0 && words[len(words)-1] == "\n" {
-		words = words[:len(words)-1]
-	}
-	saw := false
-	for _, word := range words {
-		if contains([]string{"|", "|&", ";", "&&", "||", "&", "(", ")", "{", "}", "\n"}, word) {
-			return false
+	index := skipHWS(rs, 3)
+	sawPath := false
+	delim := ""
+	for index < len(rs) && rs[index] != '\n' {
+		if rs[index] == ' ' || rs[index] == '\t' {
+			index++
+			continue
 		}
-		if strings.ContainsAny(word, "<>") {
-			saw = true
+		if rs[index] == '>' {
+			if sawPath {
+				return false
+			}
+			if index+1 < len(rs) && rs[index+1] == '>' {
+				index += 2
+			} else {
+				index++
+			}
+			index = skipHWS(rs, index)
+			start := index
+			for index < len(rs) && plainPathRune(rs[index]) {
+				index++
+			}
+			if index == start {
+				return false
+			}
+			sawPath = true
+			continue
 		}
+		if index+1 < len(rs) && rs[index] == '<' && rs[index+1] == '<' &&
+			(index+2 >= len(rs) || rs[index+2] != '<') {
+			if delim != "" {
+				return false
+			}
+			index = skipHWS(rs, index+2)
+			if index >= len(rs) || (rs[index] != '\'' && rs[index] != '"') {
+				return false
+			}
+			quote := rs[index]
+			index++
+			start := index
+			for index < len(rs) && plainDelimRune(rs[index]) {
+				index++
+			}
+			if index == start || index >= len(rs) || rs[index] != quote {
+				return false
+			}
+			delim = string(rs[start:index])
+			index++
+			continue
+		}
+		return false
 	}
-	return len(words) > 0 && words[0] == "cat" && saw
+	if !sawPath || delim == "" || index >= len(rs) || rs[index] != '\n' {
+		return false
+	}
+	return terminatorThenWS(string(rs[index+1:]), delim)
 }
 
 // Paired strings within one line, escapes, and any other quote character.

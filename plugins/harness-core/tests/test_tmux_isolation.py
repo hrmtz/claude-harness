@@ -386,6 +386,41 @@ class TmuxIsolation(unittest.TestCase):
                if "TMUX_TMPDIR=" in line and "kill-server" in line and " -S " not in line]
         self.assertEqual(bad, [])
 
+    def verdict(self, command):
+        # Exit 2 is the fail-closed classification refusal. The #860 probe counts it as deny.
+        payload = {"tool_input": {"command": command}}
+        with tempfile.TemporaryDirectory() as home:
+            result = subprocess.run(
+                ["bash", str(GUARD)], input=json.dumps(payload), text=True,
+                capture_output=True, timeout=8, env={"PATH": os.environ["PATH"], "HOME": home},
+            )
+        if result.returncode == 2:
+            return "deny"
+        self.assertEqual(result.returncode, 0, result.stderr)
+        if not result.stdout.strip():
+            return "allow"
+        output = json.loads(result.stdout)
+        self.assertEqual(output["hookSpecificOutput"]["permissionDecision"], "deny")
+        return "deny"
+
+    def test_issue_860_cat_form_and_kill_server_prefixes(self):
+        # The 77 strings from probe_cat_heredoc.py and cases3.py. Nothing is executed.
+        cases = json.loads((Path(__file__).with_name("issue_860_cases.json")).read_text())
+        self.assertEqual(len(cases), 77)
+        for case in cases:
+            with self.subTest(command=case["command"]):
+                self.assertEqual(self.verdict(case["command"]), case["want"])
+        body = "TMUX_TMPDIR=/a tmux kill-server"
+        for command in (
+            f"cat >> o.md <<'E'\n{body}\nE",
+            f"cat <<'E' > o.md\n{body}\nE",
+            f'cat > out.md <<"EOF"\n{body}\nEOF\n',
+            'env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-se',
+            'TMUX_TMPDIR=/a tmux -L private kill-se',
+        ):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decision(command))
+
 
 if __name__ == "__main__":
     unittest.main()
