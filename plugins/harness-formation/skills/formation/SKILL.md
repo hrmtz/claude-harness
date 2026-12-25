@@ -117,7 +117,7 @@ directory when its case applies:
   `--model`, `--effort`, `--orchestrator`.
 - [remote.md](remote.md): host 2 workers with `formation spawn --host`,
   `formation remote-register`, `formation remote-ingest`, `formation remote-close`,
-  `formation remote-check`, and [handing local or remote workers to another
+  `formation remote-check`, `formation wake`, `formation peek`, and [handing local or remote workers to another
   lead](remote.md#hand-off-a-lead-with-remote-children-538) with `formation reparent`.
 - [recovery.md](recovery.md): `formation register`, the identity gate behind
   `formation whoami` and exit 8, `formation repair-parent`, relay, mail nudge,
@@ -167,6 +167,8 @@ formation inbox           # reports addressed to you
 formation inbox --history # last 50 addressed rows; does not move the unread cursor
 formation msg <id> "<x>"  # send instruction to worker
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
+formation wake <id>       # parent only; fixed nudge, never a message body
+formation peek <id> [lines]  # read-only capture, framed as untrusted data
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
 formation ack-done <done-id>  # after acting on a DONE; reading the inbox does not close it
@@ -177,6 +179,15 @@ formation verdict <review-id> <PASS|BLOCK> "<summary>"
 formation reviews --stale-minutes <N>
 formation reap <id>       # stop relay daemon, close pane, drop registry row
 ```
+
+`formation wake <id>` is parent-only, for a local child or an active child
+started with `formation spawn --host`. It types the fixed text
+`read formation inbox` and never a message body. It waits out a running turn,
+types nothing into a dialog, and reports whether the nudge landed. A stale
+tmux server is refused. `formation peek <id> [lines]` is a read-only capture
+of that child's pane, framed as untrusted data. `lines` is 1–200; the default
+is the visible screen. Both check the pane, the tmux server and the session
+id on the child's host. Another parent's child is refused.
 
 For `report`, `done`, `ask`, `msg`, `ack`, `resolve`, `review-request` and
 `verdict`, use `-h` or `--help` to print usage without sending (exit 0).

@@ -29,7 +29,11 @@ The mailbox-first contract is:
    `report`/`done` on that code; the retry would append a duplicate row. An
    absent or unverified route is pull-only exit `0` and says
    `signal=unavailable`.
-2. Never paste a body into a normal pane to wake it. An idle agent is not proof
+2. Never paste a body into a normal pane to wake it. `formation wake <id>` is
+   the parent's fixed-nudge exception: it types only `read formation inbox`,
+   never a message body, and only into that parent's own child after the pane
+   and server check. `formation peek <id>` reads the pane and frames the
+   capture as untrusted data. An idle agent is not proof
    that its prompt is empty, and paste alone can merge with a human draft.
    `tmux capture-pane` is rendered pixels, not an editor-buffer API. Visible
    prompt text may be an editable draft, a last-input ghost, or a

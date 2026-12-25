@@ -354,6 +354,77 @@ seed_pane() {
   echo 'ok verb=seed'
 }
 
+# The parent's tmux_binding is not this host. Probe the default socket and
+# refuse before tmux can create a server on a missing path.
+bind_child() {
+  local expect="$1" mode="$2" stored pane pid live tag sock
+  if [[ "$mode" == wake ]]; then
+    [[ -e "$state/started" && ! -e "$state/exited" ]] || refuse owner
+  else
+    [[ ! -e "$state/exited" ]] || refuse owner
+  fi
+  owns_claim || refuse owner
+  [[ -f "$state/pane" ]] || refuse io
+  stored="$(<"$state/pane")" || refuse io
+  [[ "$stored" =~ $pane_re ]] || refuse pane
+  pid="${BASH_REMATCH[1]}"
+  pane="${BASH_REMATCH[2]}"
+  [[ "$pane" == "$expect" ]] || refuse pane
+  sock="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/default"
+  if [[ ! -S "$sock" && -n "${TMPDIR:-}" && -S "$TMPDIR/tmux-$(id -u)/default" ]]; then
+    sock="$TMPDIR/tmux-$(id -u)/default"
+  fi
+  [[ -S "$sock" ]] || refuse stale
+  live="$(mux_call display-message -p -t "$pane" '#{pid} #{pane_id} #{pane_dead}')" || refuse stale
+  [[ "$live" == "$pid $pane 0" ]] || refuse pane
+  tag="$(mux_call show-options -p -q -v -t "$pane" @formation_spawn_id)" || refuse session
+  [[ "$tag" == "$spawn" ]] || refuse session
+}
+
+wake_child() {
+  local pane="$1" from="$2" cli="$3" word rc=0
+  [[ "$pane" =~ ^%[0-9]+$ && "$from" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
+     "$cli" =~ ^(claude|codex|kimi|grok|agy|qwen)$ ]] || refuse arguments
+  bind_child "$pane" wake
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/wake.sh
+  source "${helper%/*}/../lib/wake.sh" || refuse io
+  # shellcheck disable=SC2317,SC2329 # Called by wake.sh after this override.
+  formation_tmux() {
+    [[ -e "$state/started" && ! -e "$state/exited" ]] || return 1
+    mux_in=/dev/null
+    [[ "$1" != load-buffer ]] || mux_in=/dev/stdin
+    mux_call "$@"
+  }
+  if [[ "$cli" == claude || "$cli" == codex ]]; then
+    FORMATION_NUDGE_CLI="$cli"
+  else
+    FORMATION_NUDGE_CLI=""
+  fi
+  export FORMATION_NUDGE_CLI
+  word="$(formation_wake_nudge "$pane" "$from")" || rc=$?
+  [[ "$rc" == 0 && "$word" =~ ^(landed|busy|not_landed|unconfirmed)$ ]] || refuse io
+  printf 'ok verb=wake result=%s pane=%s\n' "$word" "$pane"
+}
+
+peek_child() {
+  local pane="$1" lines="${2:-}"
+  [[ "$pane" =~ ^%[0-9]+$ ]] || refuse arguments
+  if [[ -n "$lines" ]]; then
+    [[ "$lines" =~ ^[1-9][0-9]{0,2}$ && "$lines" -le 200 ]] || refuse arguments
+  fi
+  bind_child "$pane" peek
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/wake.sh
+  source "${helper%/*}/../lib/wake.sh" || refuse io
+  if [[ -n "$lines" ]]; then
+    mux_call capture-pane -p -J -t "$pane" -S "-$lines" | formation_frame_capture || refuse io
+  else
+    mux_call capture-pane -p -J -t "$pane" | formation_frame_capture || refuse io
+  fi
+  printf 'ok verb=peek\n'
+}
+
 shift || exit 2
 lock_wait=20
 if [[ "${1:-}" =~ ^[0-9]+$ ]]; then lock_wait="$1"; shift; fi
@@ -367,9 +438,9 @@ if [[ "$verb" != run ]]; then
 fi
 case "$verb" in
   open) [[ $# == 1 || ( $# == 2 && "$2" =~ ^[a-z0-9-]{1,32}$ ) ]] || refuse arguments ;;
-  run|run-check|launch|seed|close|gate|deliver)
+  run|run-check|launch|seed|close|gate|deliver|wake|peek)
     case "$verb:$#" in
-      gate:7|deliver:8|run:3|run-check:3|launch:3|seed:3|close:3) ;;
+      gate:7|deliver:8|run:3|run-check:3|launch:3|seed:3|close:3|wake:6|peek:4|peek:5) ;;
       *) refuse arguments ;;
     esac
     id="$2" spawn="$3"
@@ -405,6 +476,8 @@ else
     close)
       close_pane || { [[ $? == 2 ]] && refuse busy; refuse io; }
       echo 'ok verb=close' ;;
+    wake) wake_child "$4" "$5" "$6" ;;
+    peek) peek_child "$4" "${5:-}" ;;
     *) refuse arguments ;;
   esac
 fi
