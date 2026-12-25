@@ -46,7 +46,12 @@ The mailbox-first contract is:
    `formation spawn --exclusive-input`, which records
    `@formation_exclusive_input=1`; apparent idleness is not enough. Output remains
    `receipt unconfirmed`; the body stays in the mailbox and only a short pull
-   nudge is injected.
+   nudge is injected. On a Claude Code or Codex pane the nudge waits up to
+   ~5 s while a turn is running and pastes nothing if it still is
+   (`inject=skipped-busy`): input pasted during a turn is folded into that
+   turn instead of starting one (#809). After the submit it watches the pane
+   for ~3 s and pastes once more only when the nudge neither shows on screen
+   nor starts a turn (`inject=not-landed` if that also fails).
 4. If that exclusive direct injection is genuinely unavoidable, use the
    shared `tmux_send_submit` helper:
    - cancel copy-mode first (`send-keys -X cancel` when `#{pane_in_mode}` is 1);

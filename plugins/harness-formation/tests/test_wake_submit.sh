@@ -28,7 +28,8 @@ assert_submit_contract() {
   local label="$1"
   local expected actual
   expected=$'sleep 0.4\ntmux send-keys -t %42 Enter\nsleep 0.5\ntmux send-keys -t %42 Enter'
-  actual="$(tail -n 4 "$LOG")"
+  # The nudge reads pane state around the submit (#809); only keystrokes count.
+  actual="$(grep -v -e " show-options " -e " capture-pane " "$LOG" | tail -n 4)"
   if [[ "$actual" != "$expected" ]]; then
     echo "FAIL: $label did not end with delayed double-submit" >&2
     printf 'actual:\n%s\n' "$actual" >&2
@@ -142,3 +143,72 @@ for block_at in 1 2 3; do
   }
 done
 echo 'PASS: 3/3 dialogs opening just before paste or Enter stopped input'
+
+# #809 (A): a nudge pasted while a Claude Code turn runs is folded into that
+# turn as a queued message and never starts its own turn. (B): on chichibu a
+# paste into an idle pane once vanished. Synthetic pane captures.
+idle_screen=$'● done\n\n────────\n❯\302\240\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+busy_screen=$'✻ Working… (12s)\n────────\n❯\302\240\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt'
+queued_screen=$'────────\n❯\302\240Press up to edit queued messages\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+draft_screen=$'────────\n❯\302\240[FORMATION-NUDGE from=parent-a seq=17] pull\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+other_draft=$'────────\n❯\302\240[FORMATION-NUDGE from=parent-a seq=16] pull\n────────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)'
+# Quoted transcript text far above the footer is not a running turn.
+old_text=$'the footer said esc to interrupt\n1\n2\n3\n4\n5\n6\n7\n8\n'"$idle_screen"
+sleep() { SECONDS=$((SECONDS + 1)); }
+formation_tmux() {
+  echo "$1" >>"$LOG"
+  case "$1" in
+    load-buffer) cat >/dev/null ;;
+    show-options) printf '%s\n' "$fake_cli" ;;
+    capture-pane)
+      local pastes captures
+      pastes="$(grep -c '^paste-buffer$' "$LOG")"
+      captures="$(grep -c '^capture-pane$' "$LOG")"
+      local since; since="$(sed -n '/^paste-buffer$/,$p' "$LOG" | grep -c '^capture-pane$')"
+      if (( pastes >= 2 )); then printf '%s\n' "${second:-$landed}"
+      elif (( pastes == 1 && since <= ${slow:-0} )); then printf '%s\n' "$idle_screen"
+      elif (( pastes == 1 )); then printf '%s\n' "$landed"
+      elif (( captures <= busy_for )); then printf '%s\n' "$busy"
+      else printf '%s\n' "$idle_screen"; fi ;;
+  esac
+}
+nudge_case() {  # <label> <want-rc> <want-pastes>
+  : >"$LOG"
+  local rc=0
+  tmux_send_nudge %42 parent-a 17 "pull" || rc=$?
+  [[ "$rc" == "$2" && "$(grep -c '^paste-buffer$' "$LOG")" == "$3" ]] || {
+    echo "FAIL: $1 (rc=$rc pastes=$(grep -c '^paste-buffer$' "$LOG"))" >&2
+    exit 1
+  }
+}
+fake_cli=claude busy="$busy_screen" landed="$busy_screen" second=""
+busy_for=3 nudge_case 'claude nudge waits out a running turn' 0 1
+[[ "$(grep -n '^paste-buffer$' "$LOG" | cut -d: -f1)" -gt "$(grep -n '^capture-pane$' "$LOG" | sed -n 5p | cut -d: -f1)" ]] || {
+  echo 'FAIL: pasted before two idle captures' >&2; exit 1; }
+busy_for=99 nudge_case 'pane busy past the wait' "$TMUX_SUBMIT_BUSY" 0
+grep -q '^load-buffer$' "$LOG" && { echo 'FAIL: busy pane got a buffer' >&2; exit 1; }
+busy_for=99 FORMATION_INJECT_IDLE_WAIT_S=0 nudge_case 'busy pane with no wait' "$TMUX_SUBMIT_BUSY" 0
+# One poll reads the pane twice (dialog check, footer check); no second poll.
+[[ "$(grep -c '^capture-pane$' "$LOG")" -le 2 ]] || { echo 'FAIL: a sweep waited on a busy pane' >&2; exit 1; }
+busy="$queued_screen" busy_for=99 nudge_case 'queued-message banner is busy' "$TMUX_SUBMIT_BUSY" 0
+fake_cli=codex busy=$'› \n  esc to interrupt' busy_for=99 nudge_case 'busy codex pane' "$TMUX_SUBMIT_BUSY" 0
+fake_cli=kimi busy="$busy_screen" busy_for=99 landed="$idle_screen" nudge_case 'kimi keeps the old behavior' 0 1
+fake_cli=claude busy="$old_text" busy_for=99 nudge_case 'old text above the footer' 0 1
+fake_cli=claude busy_for=0
+# Landed: a turn started, or the text shows (draft or submitted). Never resend.
+landed="$busy_screen" nudge_case 'turn started' 0 1
+landed="$draft_screen" nudge_case 'text left as a draft' 0 1
+landed=$'❯ [FORMATION-NUDGE from=parent-a seq=17] pull\n\n● Reading the inbox\n'"$idle_screen" nudge_case 'submitted text above the prompt' 0 1
+landed=$'────────\n❯\302\240[Pasted text #1 +3 lines]\n────────' nudge_case 'collapsed paste' 0 1
+# A loaded host can take seconds to draw the paste: wait, do not resend.
+slow=3 landed="$busy_screen" nudge_case 'slow pane draws the turn late' 0 1
+landed="$idle_screen" second="$busy_screen" nudge_case 'vanished once, second landed' 0 2
+landed="$idle_screen" second="" nudge_case 'vanished twice' "$TMUX_SUBMIT_NOT_LANDED" 2
+landed="$other_draft" second="" nudge_case 'another seq on screen is not this nudge' "$TMUX_SUBMIT_NOT_LANDED" 2
+fake_cli=kimi landed="$idle_screen" nudge_case 'unknown screen counts as landed' 0 1
+# An Enter would answer an approval dialog: never paste or resend into one.
+approval=$'Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel'
+fake_cli=claude busy="$approval" busy_for=99 nudge_case 'dialog before the paste' "$TMUX_SUBMIT_BUSY" 0
+fake_cli=codex busy="$approval" busy_for=99 nudge_case 'codex dialog before the paste' "$TMUX_SUBMIT_BUSY" 0
+fake_cli=claude busy_for=0 landed="$approval" second="" nudge_case 'dialog after the paste is not resent' 0 1
+echo 'PASS: 20/20 busy, idle, slow, dialog and landed panes (#809)'

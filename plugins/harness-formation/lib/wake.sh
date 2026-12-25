@@ -91,6 +91,8 @@ _submit_enter_twice() {
 TMUX_SUBMIT_NOT_PASTED=10
 TMUX_SUBMIT_PASTED_UNCONFIRMED=11
 TMUX_SUBMIT_KIMI_UNCONFIRMED=12
+TMUX_SUBMIT_BUSY=13
+TMUX_SUBMIT_NOT_LANDED=14
 
 tmux_send_submit() {
   local pane_id="$1" text="$2" cli="${3:-}"
@@ -159,6 +161,77 @@ tmux_send_kimi_bootstrap() {
   return "$TMUX_SUBMIT_KIMI_UNCONFIRMED"
 }
 
+# Only the Claude Code and Codex screens are known. Other CLIs keep the old
+# behavior: never busy, and a nudge always counts as landed. Sets NUDGE_CLI.
+_nudge_screen_known() {
+  NUDGE_CLI="$(formation_tmux show-options -p -v -t "$1" @formation_cli 2>/dev/null)" || return 1
+  [[ "$NUDGE_CLI" == claude || "$NUDGE_CLI" == codex ]]
+}
+
+# An approval or selection dialog: an Enter would answer it, so it is never
+# ready for a nudge. Same patterns as the bootstrap check.
+_pane_dialog_open() {
+  local rc=0
+  _tmux_bootstrap_ready "$1" "$2" || rc=$?
+  [[ "$rc" == 2 ]]
+}
+
+# Busy: the footer shows a running turn or a queued input.
+_screen_turn_running() {
+  local bottom
+  bottom="$(printf '%s\n' "$1" | grep -v '^[[:space:]]*$' | tail -n 8)" || true
+  [[ "$bottom" == *'esc to interrupt'* || "$bottom" == *'to edit queued messages'* ]]
+}
+
+# Not ready for a nudge: a running turn, a queued input or an open dialog.
+_pane_turn_running() {
+  local screen
+  _nudge_screen_known "$1" || return 1
+  _pane_dialog_open "$1" "$NUDGE_CLI" && return 0
+  screen="$(formation_tmux capture-pane -p -t "$1" 2>/dev/null)" || return 1
+  _screen_turn_running "$screen"
+}
+
+# Wait until the pane shows no running turn on two captures in a row. Claude
+# Code folds input pasted during a turn into that turn's next tool result as a
+# queued message, so the nudge never starts a turn of its own and a worker
+# that is wrapping up can end without pulling (#809). The wait is short: the
+# row is durable and badged, and mail-nudge nudges the pane once it is idle.
+# With a wait of 0 a busy pane fails at once, so a sweep never blocks on it.
+_wait_pane_idle() {
+  local pane_id="$1" end=$((SECONDS + ${FORMATION_INJECT_IDLE_WAIT_S:-5})) idle=0
+  while (( idle < 2 )); do
+    if _pane_turn_running "$pane_id"; then
+      idle=0
+      (( SECONDS < end )) || return 1
+    else
+      idle=$((idle + 1))
+    fi
+    (( idle < 2 )) || break
+    sleep "${FORMATION_INJECT_IDLE_POLL_S:-0.5}" || return 1
+  done
+}
+
+# Did a submitted nudge land? Landed: a turn is running, or the nudge text is
+# on screen (submitted or still a draft). Anything unknown also counts as
+# landed, so a nudge that arrived is never sent twice. Not landed: for the
+# whole window every capture shows an idle pane without the text. On chichibu
+# a paste into an idle Claude pane once vanished this way, with no trace in the
+# transcript (#809).
+_nudge_landed() {
+  local pane_id="$1" marker="$2" screen end=$((SECONDS + ${FORMATION_NUDGE_LAND_S:-3}))
+  _nudge_screen_known "$pane_id" || return 0
+  while :; do
+    screen="$(formation_tmux capture-pane -p -J -t "$pane_id" 2>/dev/null)" || return 0
+    [[ "$screen" == *"$marker"* || "$screen" == *'[Pasted text'* ]] && return 0
+    # Never send another Enter into a dialog.
+    _pane_dialog_open "$pane_id" "$NUDGE_CLI" && return 0
+    _screen_turn_running "$screen" && return 0
+    (( SECONDS < end )) || return 1
+    sleep "${FORMATION_INJECT_IDLE_POLL_S:-0.5}" || return 0
+  done
+}
+
 # Send a machine-attributed pull nudge through the shared submit rail.
 #
 # Keep attribution outside tmux_send_submit itself: that lower-level primitive
@@ -166,13 +239,21 @@ tmux_send_kimi_bootstrap() {
 # prompt wakes after bootstrap must use this wrapper so a worker can never
 # mistake parent/Formation control traffic for a user-authored turn.
 #
+# A busy pane is left alone (TMUX_SUBMIT_BUSY, nothing pasted). A nudge that
+# shows no sign of landing is pasted once more; if that one does not land
+# either, the caller is told so (TMUX_SUBMIT_NOT_LANDED) instead of "attempted".
+#
 # Args: <pane> <from> <mailbox-seq> <short-pull-instruction>
 tmux_send_nudge() {
   local pane_id="$1" from="$2" seq="$3" text="$4"
-  local safe_from
+  local safe_from marker
   safe_from="$(printf '%s' "$from" | tr -cd 'A-Za-z0-9._-')"
   [[ -n "$safe_from" ]] || safe_from="unknown"
   [[ "$seq" =~ ^[0-9]+$ ]] || seq="0"
-  tmux_send_submit "$pane_id" \
-    "[FORMATION-NUDGE from=${safe_from} seq=${seq}] ${text}"
+  marker="[FORMATION-NUDGE from=${safe_from} seq=${seq}]"
+  _wait_pane_idle "$pane_id" || return "$TMUX_SUBMIT_BUSY"
+  tmux_send_submit "$pane_id" "$marker $text" || return
+  _nudge_landed "$pane_id" "$marker" && return 0
+  tmux_send_submit "$pane_id" "$marker $text" || return "$TMUX_SUBMIT_NOT_LANDED"
+  _nudge_landed "$pane_id" "$marker" || return "$TMUX_SUBMIT_NOT_LANDED"
 }

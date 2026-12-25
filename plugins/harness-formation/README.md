@@ -134,7 +134,10 @@ registry and `@formation_exclusive_input`. Only then may
 `formation msg --inject <worker> ...` or `mailbox-send ... --inject` send a
 short pull nudge. The durable body always remains in the mailbox.
 Every injection remains `receipt unconfirmed` and uses the shared delayed-submit
-primitive.
+primitive. On a Claude Code or Codex pane it waits up to about 5 s for a running
+turn to end and otherwise pastes nothing (`inject=skipped-busy`; mail-nudge
+nudges the pane once it is idle), and it pastes once more only when the first
+nudge neither shows on screen nor starts a turn within about 3 s (#809).
 Normal zero-keystroke signals now report
 `receipt=unconfirmed recipient_activity=unknown`: a durable row and pane badge
 do not prove that the recipient read its inbox. Do not resend the body. For an

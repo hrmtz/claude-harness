@@ -27,6 +27,8 @@ elif cmd == "capture-pane":
 elif cmd == "show-options":
     if "@formation_exclusive_input" in args:
         print(cfg["pane"].get("exclusive", "0"))
+    elif "@formation_cli" in args:
+        print(cfg["pane"].get("cli", ""))
     else:
         print("")
 elif cmd == "display-message":
@@ -264,6 +266,35 @@ home="$TMP/lead"
 write_fixture "$home" 1 1 lead
 FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >/dev/null
 [[ ! -e "$home/state/mail-nudge/pane-42.json" ]]
+
+# A stable Claude screen whose footer still shows a running turn is skipped
+# without an attempt, then nudged once the turn has ended (#809).
+home="$TMP/busy-turn"
+write_fixture "$home" 1 1
+change_pane '.pane.cli="claude" | .pane.snapshot="❯ \n  ⏵⏵ bypass permissions on · esc to interrupt"'
+FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >/dev/null
+age_state "$home/state/mail-nudge/pane-42.json"
+FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >"$TMP/busy-turn.out"
+grep -Fq 'result=deferred-busy' "$TMP/busy-turn.out"
+jq -e '.attempted == false' "$home/state/mail-nudge/pane-42.json" >/dev/null
+! grep -Eq 'load-buffer|paste-buffer|send-keys' "$MUT"
+change_pane '.pane.snapshot="❯ [FORMATION-NUDGE from=mail-nudge seq=9] pull\n  ⏵⏵ bypass permissions on"'
+age_state "$home/state/mail-nudge/pane-42.json"
+FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >/dev/null
+age_state "$home/state/mail-nudge/pane-42.json"
+FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >"$TMP/busy-turn-after.out"
+grep -Fq 'result=attempted-unconfirmed' "$TMP/busy-turn-after.out"
+[[ "$(grep -c '^paste-buffer ' "$MUT")" -eq 1 ]]
+
+# An approval dialog is never nudged: an Enter would answer it (#809).
+home="$TMP/dialog"
+write_fixture "$home" 1 1
+change_pane '.pane.cli="claude" | .pane.snapshot="Do you want to proceed?\n❯ 1. Yes\n  2. No"'
+FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >/dev/null
+age_state "$home/state/mail-nudge/pane-42.json"
+FORMATION_HOME="$home" "$HELPER" --stale 1 --idle 1 --verify 1 >"$TMP/dialog.out"
+grep -Fq 'result=deferred-busy' "$TMP/dialog.out"
+! grep -Eq 'load-buffer|paste-buffer|send-keys' "$MUT"
 
 # First observation, snapshot change, and young idle state do not write keys.
 home="$TMP/eligible"
