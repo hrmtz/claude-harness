@@ -71,6 +71,8 @@ jobs:
       - name: Go guard switch with the real binary (#788)
         run: |
           # The dispatcher's Go answer must equal the shell guard's, per CLI shape.
+          # A shell setpgid EPERM is an execution error: retry once, then
+          # compare rc and allow/deny (#858).
           bin="$RUNNER_TEMP/harness-check"
           (cd prototypes/hook_runner && CGO_ENABLED=0 go build -trimpath -o "$bin" ./cmd/harness-check)
           HC_REAL_BIN="$bin" bash plugins/harness-core/tests/test_go_guard_switch.sh
