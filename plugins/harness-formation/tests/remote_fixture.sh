@@ -58,7 +58,8 @@ wait_file() {
   done
 }
 uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || python3 -I -c 'import uuid; print(uuid.uuid4())'; }
-other_mux() { TMUX_TMPDIR="$b" PATH="$b/bin" "$mux" "$@"; }
+# tmux falls back to the live server in /tmp when TMUX_TMPDIR does not exist.
+other_mux() { [[ -d "$b" ]] || return 1; TMUX_TMPDIR="$b" PATH="$b/bin" "$mux" "$@"; }
 latest() { jq -sce --arg id "$1" 'map(select(.id == $id)) | last' "$registry"; }
 no_worker() {
   [[ ! -e "$data/w/$1" && ! -e "$data/s/$2" && ! -e "$data/b/$2.md" ]] || fail "state left for $1"

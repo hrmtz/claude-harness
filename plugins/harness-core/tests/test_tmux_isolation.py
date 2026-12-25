@@ -337,6 +337,17 @@ class TmuxIsolation(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decision(command))
 
+    def test_fixtures_name_the_socket_they_kill(self):
+        # tmux ignores a TMUX_TMPDIR that does not exist and uses /tmp, so a
+        # kill-server that relies on it can stop the operator's server.
+        root = Path(__file__).resolve().parents[2]
+        scripts = sorted(root.glob("*/tests/*.sh"))
+        self.assertTrue(scripts)
+        bad = [f"{path.name}:{number}" for path in scripts
+               for number, line in enumerate(path.read_text().splitlines(), 1)
+               if "TMUX_TMPDIR=" in line and "kill-server" in line and " -S " not in line]
+        self.assertEqual(bad, [])
+
 
 if __name__ == "__main__":
     unittest.main()
