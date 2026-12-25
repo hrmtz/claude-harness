@@ -149,6 +149,19 @@ def downgrade_reason(repo, sha):
     return "downgrade"
 
 
+def dirty_reason(repo):
+    """Refuse when git status --porcelain is not empty. Fail closed if status itself fails."""
+    proc = git_cmd(repo, "status", "--porcelain")
+    if proc.returncode != 0:
+        print("check dirty=unknown")
+        return "dirty-checkout"
+    lines = [line for line in proc.stdout.decode().splitlines() if line.strip()]
+    print("check dirty=" + str(len(lines)))
+    if lines:
+        return "dirty-checkout"
+    return None
+
+
 def platform_key():
     if sys.platform.startswith("darwin"):
         os_name = "darwin"
@@ -758,6 +771,9 @@ def run(argv):
     downgrade = downgrade_reason(repo, sha)
     if downgrade:
         return emit(home, [downgrade])
+    dirty = dirty_reason(repo)
+    if dirty:
+        return emit(home, [dirty])
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))

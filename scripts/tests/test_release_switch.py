@@ -453,6 +453,25 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertNotIn("switch: start", back.stdout)
             self.assertEqual(git(repo, "rev-parse", "HEAD").stdout.strip(), child)
 
+    def test_dirty_checkout_refuses_before_switch(self):
+        """#861: a non-empty git status --porcelain stops the switch and changes nothing."""
+        with tempfile.TemporaryDirectory(prefix="rs861-dirty-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            (repo / "dirty.txt").write_text("x\n", encoding="utf-8")
+            before_repo = snapshot(repo)
+            before_home = snapshot(home)
+            proc = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("check dirty=1", proc.stdout)
+            self.assertIn("verdict FAIL dirty-checkout", proc.stdout)
+            self.assertNotIn("verdict DRY-RUN", proc.stdout)
+            self.assertNotIn("switch: start", proc.stdout)
+            self.assertFalse((home / "sanada_backup_persistent").exists())
+            self.assertEqual((repo / "dirty.txt").read_text(encoding="utf-8"), "x\n")
+            self.assertEqual(snapshot(repo), before_repo)
+            self.assertEqual(snapshot(home), before_home)
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
