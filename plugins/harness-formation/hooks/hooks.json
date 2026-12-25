@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_advisor.sh",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_advisor.sh",
             "timeout": 5
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_advisor.sh",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_advisor.sh",
             "timeout": 5
           }
         ]
@@ -28,7 +28,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pr_receipt.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/pr_receipt.sh",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pr_receipt.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/pr_receipt.sh",
             "timeout": 10
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_advisor.sh",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_advisor.sh",
             "timeout": 5
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_stop_gate.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_stop_gate.sh",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/mailbox_unread_stop_gate.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/mailbox_unread_stop_gate.sh",
             "timeout": 10
           }
         ]
@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pr_receipt.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/pr_receipt.sh",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/pr_receipt.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-formation hooks/pr_receipt.sh",
             "timeout": 10
           }
         ]

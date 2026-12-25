@@ -146,7 +146,7 @@ class AntigravityHooks(unittest.TestCase):
                     expected[event].append({"matcher": AGY_MATCHERS[matcher], "hooks": hooks})
         if root == CORE:
             bash, = (h for b in expected["PreToolUse"] for h in b["hooks"]
-                     if 'exec bash "./hooks/bash_command_guard.sh"' in h["command"])
+                     if ' bash "./hooks/bash_command_guard.sh"' in h["command"])
             bash["command"] = (
                 'entry=./hooks/agy_bash_guard_entry.sh; [ -f "$entry" ] && [ ! -L "$entry" ] && '
                 'tail -n 1 "$entry" 2>/dev/null | '

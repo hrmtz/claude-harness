@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"./hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
             "timeout": 10
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"./hooks/fabricated_user_turn_guard.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fabricated_user_turn_guard.py || [ \"$?\" -ne 2 ] || exit 2",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/fabricated_user_turn_guard.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fabricated_user_turn_guard.py || [ \"$?\" -ne 2 ] || exit 2",
             "timeout": 5
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/credential_value_scrub.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_value_scrub.sh",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/credential_value_scrub.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_value_scrub.sh",
             "timeout": 10
           }
         ]
@@ -36,7 +36,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/credential_scrub.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_scrub.sh",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/credential_scrub.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_scrub.sh",
             "timeout": 30
           }
         ]
@@ -46,7 +46,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"./hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
             "timeout": 5
           }
         ]
@@ -88,7 +88,7 @@
           },
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/sanada_autobackup.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/sanada_autobackup.sh",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/sanada_autobackup.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/sanada_autobackup.sh",
             "timeout": 12
           }
         ]
@@ -98,7 +98,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/fat_output_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fat_output_advisor.sh",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/fat_output_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fat_output_advisor.sh",
             "timeout": 5
           }
         ]
@@ -128,7 +128,7 @@
           },
           {
             "type": "command",
-            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/negative_claim_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/negative_claim_advisor.sh",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/negative_claim_advisor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/negative_claim_advisor.sh",
             "timeout": 8
           }
         ]
@@ -142,69 +142,69 @@
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/temporal_anchor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/temporal_anchor.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/temporal_anchor.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/temporal_anchor.sh",
         "timeout": 5
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/tmux_hyperlink_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/tmux_hyperlink_guard.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/tmux_hyperlink_guard.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/tmux_hyperlink_guard.sh",
         "timeout": 5
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/tmux_self_name.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/tmux_self_name.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/tmux_self_name.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/tmux_self_name.sh",
         "timeout": 10
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/ghost_inject.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/ghost_inject.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/ghost_inject.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/ghost_inject.sh",
         "timeout": 5
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/recent_topics_inject.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/recent_topics_inject.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/recent_topics_inject.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/recent_topics_inject.sh",
         "timeout": 5
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/codex_hippocampus_session_start.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/codex_hippocampus_session_start.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/codex_hippocampus_session_start.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/codex_hippocampus_session_start.sh",
         "timeout": 20
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"./hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
         "timeout": 5
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"./hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/credential_notification_scrub.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/credential_notification_scrub.py",
         "timeout": 40
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec bash \"./hooks/stall_autocontinue.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/stall_autocontinue.sh",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 bash \"./hooks/stall_autocontinue.sh\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/stall_autocontinue.sh",
         "timeout": 10
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"./hooks/sr_depth_gate.py\" --hook 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/sr_depth_gate.py --hook 2>/dev/null || exit 0",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/sr_depth_gate.py\" --hook 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/sr_depth_gate.py --hook 2>/dev/null || exit 0",
         "timeout": 15
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"./hooks/fabricated_user_turn_advisor.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fabricated_user_turn_advisor.py 2>/dev/null || exit 0",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/fabricated_user_turn_advisor.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/fabricated_user_turn_advisor.py 2>/dev/null || exit 0",
         "timeout": 15
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { python3 \"./hooks/japanese_reply_gate.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/japanese_reply_gate.py 2>/dev/null || exit 0",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || { env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/japanese_reply_gate.py\" 2>/dev/null || exit 0; exit 0; }; \"${HOME}/.local/bin/harness-hook\" harness-core hooks/japanese_reply_gate.py 2>/dev/null || exit 0",
         "timeout": 10
       },
       {
         "type": "command",
-        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec python3 \"./hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
+        "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"./hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
         "timeout": 5
       }
     ]

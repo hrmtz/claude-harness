@@ -20,6 +20,8 @@ LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
 LIVE_HOOKS = f"{HOME}/.claude/hooks"
 RETIRED_CORE_HOOKS = {"check_early_check_timer.sh", "long_task_advisor.sh", "admission_reminder.sh"}
 AGY_CHECK = 'test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && '
+# The plugin fallback runs without writing bytecode into the plugin root (#615).
+NO_BYTECODE = "env PYTHONDONTWRITEBYTECODE=1 "
 
 
 def resolve_canonical_repo(invoked_repo):
@@ -267,6 +269,8 @@ def plugin_wiring():
                         scripts.add((p, entry[0].removeprefix("${CLAUDE_PLUGIN_ROOT}/")))
                     command = expand_command(h["command"], f"{root}/{p}")
                     commands.add(command.removeprefix(AGY_CHECK))
+                    # Settings synced before #615 hold the fallback without the bytecode switch.
+                    commands.add(command.replace(NO_BYTECODE, "").removeprefix(AGY_CHECK))
                     nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
     return merged, commands, scripts
