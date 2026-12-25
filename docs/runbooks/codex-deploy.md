@@ -68,7 +68,54 @@ On yoichi, `harness-rails` differed from the checkout and
 Never reuse a plugin version across commits with different bundle bytes,
 even if neither commit was published.
 
+## Switch a host with one script (#835)
+
+Do not copy a private per-version kit. On the host, from its registered
+checkout, with the Go build directory from
+[Guard source changed](#guard-source-changed-new-go-binaries-first):
+
+```bash
+python3 -IB scripts/release_switch.py \
+  --at "${SWITCH_UTC:?agreed UTC time required}" \
+  --build-dir "${GO_GUARD_DIR:?fresh build directory required}" \
+  --owner "${PROBE_PARENT:-fm-orch}" \
+  --wait \
+  "$RELEASE"
+```
+
+The commit is the only release argument. The script derives this machine's
+checkout, home and short host name. `--wait` sleeps until `--at` and then
+switches in that same run. Without `--wait`, backup, inventory, announce and
+quiet still run, and a time that is still in the future is refused before
+`switch` starts.
+
+`--dry-run` prints every step and changes nothing. Rehearse that way, with
+a temporary `HOME`, before the first live switch. The lead runs the live one.
+
+A live run refuses before backup or any Codex phase when the release file
+`plugins/harness-core/bin/harness-check.sha256` does not match the binary
+in `--build-dir` for this OS and architecture, and when
+`plugins/harness-core/hooks/bash_command_guard.sh` is missing from the
+release. A missing check file is a failure. It is never reported as allow.
+
+Codex `inventory`, `announce`, `quiet`, `switch` and `probe` are
+`scripts/codex_deploy.py` from a git archive of that commit. This script
+does not carry a second deployer. The run id is printed as `run=`. A
+`probe: HOLD` line means the owner's probe has not finished; that does not
+by itself fail the switch. Finish `probe` later with that same run id.
+Immediately after a successful `switch`
+it runs `plugins/harness-core/bin/install-harness-check` on `--build-dir`.
+It then predicts Claude settings from a `git clone --local` of the release
+([#836](https://github.com/hrmtz/claude-harness/issues/836)), syncs hooks,
+diffs every plugin cache against the release tree, and runs the guard deny
+and allow controls. The last lines are one `verdict` and one `undo:`
+command. It does not create `~/.config/harness/enable/go_guard`.
+
 ### Obtain the tool without moving the checkout
+
+A host switch is [one script](#switch-a-host-with-one-script-835). The steps
+in this section are what that script archives from the release. Do not keep
+a private per-version copy of them.
 
 Close admission, including direct starts, timers and unattended publishers.
 Arrange a pull window with every parent. In a fresh Bash shell set
@@ -298,7 +345,7 @@ The Go guard verifies the digests of its shell sources. When a release changes a
 2. Put them, with a `SHA256SUMS` file, in `~/go-guard-<version>` on the build host.
 3. Write the new hashes into `plugins/harness-core/bin/harness-check.sha256` in the release PR. The `binary-pins` job in `hook-runner.yml` builds from the PR head and fails if any hash differs from its pin.
 4. Have a second host build the same commit and compare the hashes.
-5. On every host, run `bash <checkout>/plugins/harness-core/bin/install-harness-check <dir>` **before** you judge the switch. Then confirm that the switch file `~/.config/harness/enable/go_guard` exists (the owner sets it; never create it yourself), and check that the `go_guard fallback` count in `~/.claude/state/hook_logs/hooks.log` rises by 0 over a few Bash calls.
+5. On every host, run [`scripts/release_switch.py`](#switch-a-host-with-one-script-835). It refuses `switch` when `plugins/harness-core/bin/harness-check.sha256` does not match the binary in `--build-dir`. Immediately after `switch`, and before the verdict, it runs `bash <checkout>/plugins/harness-core/bin/install-harness-check <dir>` in that same run. The script prints `go_guard exists=` and does not create `~/.config/harness/enable/go_guard` (the owner sets it). When `~/.local/bin/harness-hook` is installed, the same run also sends the deny and allow controls through it and fails the verdict if `go_guard fallback` in `~/.claude/state/hook_logs/hooks.log` rises.
 
 ## Announce the window and checkpoint
 
@@ -464,6 +511,10 @@ python3 -IB "$REPO/scripts/check_hook_wiring_drift.py" | tee "${BACKUP:?}/before
 ```
 
 Use this host's pre-switch commit and the primary checkout at `$RELEASE`.
+`scripts/release_switch.py` runs the dry-run below from a `git clone --local`
+of the release commit. `sync_hooks_to_live.py` otherwise reads the primary
+checkout ([#836](https://github.com/hrmtz/claude-harness/issues/836)). If the
+clone fails, the script prints which tree it read.
 
 ```bash
 BEFORE="$(jq -er '.head' "$HOME/.local/state/harness/codex-deploy/$RUN.json")"

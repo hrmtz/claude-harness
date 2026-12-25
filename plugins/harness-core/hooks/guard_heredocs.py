@@ -265,9 +265,10 @@ def program_inputs(programs):
                     name in word for name in ("systemctl", "pkill", "pgrep", "sops", "exec-env")
                 ):
                     yield word
-                    # `args=<command>` reads as an assignment prefix in a shell (#811).
+                    # `args=<command>` reads as an assignment prefix in a shell (#811),
+                    # and `"args":"<command>"` puts a key before the command (#816).
                     for i, c in enumerate(word):
-                        if c == "=":
+                        if c in "=:":
                             yield word[i + 1:]
 
 
