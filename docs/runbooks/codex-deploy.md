@@ -287,6 +287,16 @@ in code mode on yoichi.
   before and after each run. Stop on any byte change or unexpected result.
   Close the test TUIs and repeat inventory before `announce`.
 
+### Guard source changed: new Go binaries first
+
+The Go guard verifies the digests of its shell sources. When a release changes a frozen guard source (`plugins/harness-core/hooks/bash_command_guard.sh`, `credential_file_read_guard.sh`, `credential_patterns.sh`, `guard_heredocs.py`, `lib.sh`) or the Go code under `prototypes/hook_runner/`, binaries that are still pinned to the old release make every host fall back to the shell guard as stale. Nothing shows an error, and the hooks are about 300 ms slower again. The v2.0.1 cut nearly shipped this way.
+
+1. Build the three binaries from the release commit with `bash prototypes/hook_runner/build.sh <new-dir>`, using Go 1.27.5 (the version in `.github/workflows/hook-runner.yml`).
+2. Put them, with a `SHA256SUMS` file, in `~/go-guard-<version>` on the build host.
+3. Write the new hashes into `plugins/harness-core/bin/harness-check.sha256` in the release PR. The `binary-pins` job in `hook-runner.yml` builds from the PR head and fails if any hash differs from its pin.
+4. Have a second host build the same commit and compare the hashes.
+5. On every host, run `bash <checkout>/plugins/harness-core/bin/install-harness-check <dir>` **before** you judge the switch. Then confirm that the switch file `~/.config/harness/enable/go_guard` exists (the owner sets it; never create it yourself), and check that the `go_guard fallback` count in `~/.claude/state/hook_logs/hooks.log` rises by 0 over a few Bash calls.
+
 ## Announce the window and checkpoint
 
 Set `SWITCH_UTC` to the agreed future time in `YYYY-MM-DDTHH:MM:SSZ`.

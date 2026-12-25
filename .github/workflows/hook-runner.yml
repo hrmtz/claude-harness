@@ -10,6 +10,7 @@ on:
       - "plugins/harness-core/tests/quoted_heredocs.json"
       - "plugins/harness-core/tests/fp_corpus/corpus.jsonl"
       - ".github/workflows/hook-runner.yml"
+      - "plugins/harness-core/bin/harness-check.sha256"
   push:
     branches: [main, dev]
     paths: *hook_runner_paths
@@ -18,6 +19,28 @@ permissions:
   contents: read
 
 jobs:
+  binary-pins:
+    # A guard source change needs new binaries and new pins; without them every
+    # host falls back to the shell guard as stale, silently (v2.0.1).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          # The toolchain the pinned binaries were built with; bump both together.
+          go-version: "1.27.5"
+      - name: Built binaries match harness-check.sha256
+        run: |
+          out="$RUNNER_TEMP/build"
+          bash prototypes/hook_runner/build.sh "$out" >/dev/null
+          for arch in linux-amd64 linux-arm64 darwin-arm64; do
+            file=harness-check-${arch#linux-}
+            want=$(awk -v a="$arch" '$2 == a {print $1}' plugins/harness-core/bin/harness-check.sha256)
+            got=$(sha256sum "$out/$file" | cut -d' ' -f1)
+            echo "$arch pinned=$want built=$got"
+            [ -n "$want" ] && [ "$want" = "$got" ] || { echo "::error::$arch binary differs from its pin"; exit 1; }
+          done
   go-test:
     strategy:
       fail-fast: false
