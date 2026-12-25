@@ -81,3 +81,21 @@ def test_hooks_emit_nothing_and_mark_nothing_under_the_variable(home):
     for hook in HOOKS:
         assert run_hook(hook, env | {"HARNESS_HIPPOCAMPUS_INJECT_DISABLE": "1"}) == ""
     assert not marker(tmp_path).exists()
+
+
+@pytest.mark.parametrize("locked", ["state", "hippocampus_inject"])
+def test_marker_failure_never_changes_exit_or_injection(home, locked):
+    tmp_path, env = home
+    expected = {hook: run_hook(hook, env) for hook in HOOKS}
+    marker(tmp_path).unlink()
+    state = tmp_path / ".claude" / "state"
+    if locked == "state":
+        (state / "hippocampus_inject").rmdir()  # mkdir must now fail
+    target = state if locked == "state" else state / "hippocampus_inject"
+    target.chmod(0o500)  # read-only: the marker cannot be written
+    try:
+        for hook in HOOKS:
+            assert run_hook(hook, env) == expected[hook]  # run_hook asserts exit 0
+    finally:
+        target.chmod(0o700)
+    assert not marker(tmp_path).exists()

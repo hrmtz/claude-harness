@@ -48,6 +48,6 @@ if [ -n "$ctx" ]; then
     if [ -n "$sid" ]; then
         mark="$HOME/.claude/state/hippocampus_inject"
         mkdir -p "$mark" 2>/dev/null && printf 'ghost\n' \
-            >>"$mark/$(printf '%s' "$sid" | h_sha256 -)" 2>/dev/null
+            >>"$mark/$(printf '%s' "$sid" | h_sha256 - 2>/dev/null)" 2>/dev/null || :  # best-effort
     fi
 fi
