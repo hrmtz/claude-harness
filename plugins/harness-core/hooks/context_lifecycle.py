@@ -39,7 +39,9 @@ def scan(path, state):
         stat = os.fstat(stream.fileno())
         identity = [stat.st_dev, stat.st_ino]
         if state.get("identity") != identity or stat.st_size < state.get("offset", 0):
+            seen = state.get("fallback_seen", [])  # a rescan must not repeat a notice
             state.clear()
+            state["fallback_seen"] = seen
             state["identity"] = identity
         stream.seek(state.get("offset", 0))
         for line in stream:
@@ -51,6 +53,11 @@ def scan(path, state):
                 if row.get("type") == "system" and row.get("subtype") == "compact_boundary":
                     state.update(responses={}, reminded=False, context_tokens=0)
                     state["generation"] = state.get("generation", 0) + 1
+                if row.get("type") == "system" and row.get("subtype") == "model_refusal_fallback":
+                    key = row.get("uuid") or row.get("timestamp") or state["offset"]
+                    if key not in state.setdefault("fallback_seen", []):
+                        state["fallback_seen"].append(key)
+                        state["fallback_pending"] = True
                 if row.get("type") != "assistant":
                     continue
                 message = row.get("message") or {}
@@ -140,15 +147,32 @@ def main():
                 f"Required keys: {', '.join(FIELDS)}. Keep it <=8192 bytes; preserve remaining work, "
                 "jobs, ASK IDs and exact verification receipts. Native compact manages the context window."
             )
+        notice = None
+        if event in ("PostToolUse", "Stop") and state.pop("fallback_pending", False):
+            # Informs only: names the hooks from the content-free markers, no network call.
+            marker = (Path.home() / ".claude" / "state" / "hippocampus_inject"
+                      / hashlib.sha256(session.encode()).hexdigest())
+            try:
+                hooks = sorted(set(marker.read_text().split()))
+            except OSError:
+                hooks = []
+            notice = ("The model was switched by the safeguards (model_refusal_fallback). "
+                      "hippocampus memory injected at the start of this session: "
+                      + (f"yes ({', '.join(h.replace('_', ' ') for h in hooks)})" if hooks else "no"))
         state["response_count"] = count
         state["configured_window_env"] = os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
         atomic(state_path, state)
+        output = {}
         if message:
             if event == "Stop":
-                print(json.dumps({"systemMessage": message}))
+                output["systemMessage"] = message
             else:
-                print(json.dumps({"hookSpecificOutput": {
-                    "hookEventName": event, "additionalContext": message}}))
+                output["hookSpecificOutput"] = {
+                    "hookEventName": event, "additionalContext": message}
+        if notice:
+            output["systemMessage"] = "\n".join(filter(None, (output.get("systemMessage"), notice)))
+        if output:
+            print(json.dumps(output))
 
 
 if __name__ == "__main__":

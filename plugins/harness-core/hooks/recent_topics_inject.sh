@@ -47,4 +47,11 @@ ctx=$(echo -n "$HOOK_INPUT" | h_timeout 5s \
 
 if [ -n "$ctx" ]; then
     emit_context "SessionStart" "$ctx"
+    # Content-free marker: the model-switch notice in context_lifecycle.py reads it.
+    sid=$(printf '%s' "$HOOK_INPUT" | jq -r '.session_id // empty' 2>/dev/null)
+    if [ -n "$sid" ]; then
+        mark="$HOME/.claude/state/hippocampus_inject"
+        mkdir -p "$mark" 2>/dev/null && printf 'recent_topics\n' \
+            >>"$mark/$(printf '%s' "$sid" | h_sha256 - 2>/dev/null)" 2>/dev/null || :  # best-effort
+    fi
 fi
