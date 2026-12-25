@@ -132,12 +132,18 @@ else
     :
   elif [[ -L "$plain" && -x "$plain" && -x "$standalone_current" &&
           "$plain_real" == "$(readlink -f "$standalone_current")" ]]; then
-    replace=1
+    # Best-effort: a failed backup or re-link must not fail SessionStart.
     backup_root="$HOME/sanada_backup_persistent/codex_link_$(date +%Y%m%d_%H%M%S)"
-    mkdir -p "$backup_root"
-    readlink "$plain" >"$backup_root/codex.previous.target"
-    stable_link "$core_source/bin/codex-cache-safe" "$plain" codex.previous
-    echo "cache-safe bootstrap: repaired $plain (was the standalone Codex; backup in $backup_root)" >&2
+    if ! { mkdir -p "$backup_root" &&
+           readlink "$plain" >"$backup_root/codex.previous.target" &&
+           mv "$plain" "$backup_root/codex.previous"; } 2>/dev/null; then
+      echo "cache-safe bootstrap: could not back up $plain; left as is" >&2
+    elif ln -s "$core_source/bin/codex-cache-safe" "$plain" 2>/dev/null; then
+      echo "cache-safe bootstrap: repaired $plain (was the standalone Codex; backup in $backup_root)" >&2
+    else
+      mv "$backup_root/codex.previous" "$plain" 2>/dev/null || true
+      echo "cache-safe bootstrap: could not re-link $plain; left as is" >&2
+    fi
   else
     echo "cache-safe bootstrap: $plain does not start codex-cache-safe; left as is (rerun with --replace to replace it)" >&2
   fi

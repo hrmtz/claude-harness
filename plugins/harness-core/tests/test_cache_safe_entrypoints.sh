@@ -102,6 +102,30 @@ run_start "$home"
 [[ ! -s "$home/stderr" ]]
 echo "standalone link repaired 1/1 with backup 1/1"
 
+# Without a writable backup the link stays and SessionStart still exits 0.
+home="$(link_home nobackupdir)"
+ln -s "$home/.codex/packages/standalone/current/bin/codex" "$home/.local/bin/codex"
+printf 'not a directory\n' >"$home/sanada_backup_persistent"
+run_start "$home"
+[[ "$(readlink "$home/.local/bin/codex")" == "$home/.codex/packages/standalone/current/bin/codex" ]]
+[[ -f "$home/sanada_backup_persistent" ]]
+grep -q 'could not back up' "$home/stderr"
+
+home="$(link_home readonly)"
+ln -s "$home/.codex/packages/standalone/current/bin/codex" "$home/.local/bin/codex"
+mkdir -p "$home/sanada_backup_persistent"
+chmod 555 "$home/sanada_backup_persistent"
+if [[ -w "$home/sanada_backup_persistent" ]]; then
+  echo "read-only backup parent skipped (running as root)"
+else
+  run_start "$home"
+  [[ "$(readlink "$home/.local/bin/codex")" == "$home/.codex/packages/standalone/current/bin/codex" ]]
+  [[ -z "$(ls -A "$home/sanada_backup_persistent")" ]]
+  grep -q 'could not back up' "$home/stderr"
+fi
+chmod 755 "$home/sanada_backup_persistent"
+echo "unwritable backup left the link 2/2, exit 0"
+
 home="$(link_home control)"
 ln -s "$CORE_ROOT/bin/codex-cache-safe" "$home/.local/bin/codex"
 mkdir -p "$home/.local/libexec"
