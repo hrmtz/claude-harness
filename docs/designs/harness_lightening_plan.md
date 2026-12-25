@@ -255,15 +255,23 @@ dry-run: that gate compiles Python to a temporary file and does not write
 Below the status paragraph is the original design, kept for reference; it was
 not implemented. The checks that follow it do not apply.
 
-`build_settings` in `scripts/sync_hooks_to_live.py` (lines 377–424) treats a
-live command as the harness's own only if it equals a current manifest command
-or is a plain `[bash] script` path. The commands it wrote earlier are compound
+Before #848, `build_settings` in `scripts/sync_hooks_to_live.py` (then lines
+377–424) treated a live command as the harness's own only if it equalled a
+current manifest command or was a plain `[bash] script` path. The commands
+it wrote earlier were compound
 (`test … || { … }; exec … harness-hook …`), so once their manifest entry
-changes or disappears they are kept as external hooks. The reviewer showed the
-effect: after deleting 13 registrations the live file still had 51 commands and
-19 on a Bash call, the drift check could not parse 13, and removing the prefix
-in a simulation left 26 commands, 13 of them duplicates, as did revert
-followed by sync.
+changed or disappeared they were kept as external hooks. The reviewer showed
+the effect: after deleting 13 registrations the live file still had 51
+commands and 19 on a Bash call, the drift check could not parse 13, and
+removing the prefix in a simulation left 26 commands, 13 of them duplicates,
+as did revert followed by sync.
+
+[#848](https://github.com/hrmtz/claude-harness/issues/848) records the exact
+command texts a sync writes (`harnessSyncDeployed` in `settings.json`,
+`scripts/sync_hooks_to_live.py` `build_settings`). The next sync that
+understands the key drops those texts, so re-running that older sync
+replaces the newer commands. Re-running a sync that predates the key still
+duplicates. Undo remains restoring the settings backup, not an older sync.
 
 - Change: migrate a live registration only when it can be proven to come from
   an earlier manifest. A registration is the triple of event, matcher and

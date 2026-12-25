@@ -49,7 +49,17 @@ manifest entries, including all declared matchers. **A custom matcher, timeout
 or status message on a managed script will be lost.** This changes the
 ownership rule from [#496](https://github.com/hrmtz/claude-harness/issues/496).
 Personal scripts, commands from separate clones and unrecognized wrappers
-stay in their original blocks.
+stay in their original blocks. Sync also records the exact command text of
+each hook it writes, in the top-level `harnessSyncDeployed` list. The next
+sync drops a live command whose text is in that list, so a rerun after a
+newer sync changed the command form replaces that row instead of appending
+a second one
+([#848](https://github.com/hrmtz/claude-harness/issues/848)). A user's hook
+is removed only when its command text is exactly a recorded text or is
+otherwise a managed script. A suffix such as ` # personal` keeps it. Do not
+undo a hook change by running an older sync that does not understand the
+list: that rerun appends, and the hook runs twice. Restore the settings
+backup instead.
 
 Sync also removes registrations of the three harness-core scripts retired in
 [#648](https://github.com/hrmtz/claude-harness/pull/648) under any event.

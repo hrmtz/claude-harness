@@ -611,7 +611,15 @@ CLAUDE_CONFIG_DIR="$HOME/.claude" claude
 
 Close the control session. Hold `reopen` on any failure. To undo, move the
 changed hook tree aside and copy the saved `hooks/` and `settings.json`
-back to their resolved paths.
+back to their resolved paths. That file copy is the undo. Do not undo a
+hook sync by running `sync_hooks_to_live.py` from an older tree. A sync
+that does not recognise the current command text keeps those rows and
+appends its own, so each hook runs twice
+([#848](https://github.com/hrmtz/claude-harness/issues/848)). Sync records
+the exact command texts it writes in `harnessSyncDeployed` inside
+`settings.json`. A later sync that understands the key replaces those
+texts. A sync that predates the key still appends. Restoring the saved
+`settings.json` restores the recorded texts together with the hooks.
 
 ### Only named exceptions
 

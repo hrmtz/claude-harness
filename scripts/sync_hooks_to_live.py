@@ -8,6 +8,10 @@ plugin (SoT) -> live ~/.claude/:
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
      $HOME/.claude/hooks/), replacing managed registrations under any matcher,
      removing the #648 hooks and preserving foreign entries and non-hooks keys.
+     Record the command texts this sync deploys under harnessSyncDeployed.
+     The next run drops those exact texts, so a newer form written by a later
+     sync is replaced instead of appended (#848). A command that is not in
+     that list and is not a managed script stays.
 
 Idempotent. --dry-run prints the plan without writing and names the
 checkout path and commit it read. --source TREE with --dry-run reads
@@ -23,6 +27,8 @@ LIVE_SETTINGS = f"{HOME}/.claude/settings.json"
 LIVE_HOOKS = f"{HOME}/.claude/hooks"
 RETIRED_CORE_HOOKS = {"check_early_check_timer.sh", "long_task_advisor.sh", "admission_reminder.sh"}
 AGY_CHECK = 'test -z "${ANTIGRAVITY_CONVERSATION_ID:-}" && '
+# Exact command texts the last sync that understands this key deployed (#848).
+DEPLOYED_KEY = "harnessSyncDeployed"
 # The plugin fallback runs without writing bytecode into the plugin root (#615).
 NO_BYTECODE = "env PYTHONDONTWRITEBYTECODE=1 "
 
@@ -374,6 +380,21 @@ def retired_dispatchers():
            f'{dispatcher} harness-core hooks/{name} 2>/dev/null || exit 0')
 
 
+def deployed_texts(live):
+    """Texts a previous sync recorded. Anything else is not ours (#848).
+
+    A parser that pulls the dispatcher invocation out of an unknown future
+    form also matches a user's hook that embeds that invocation and then
+    adds its own suffix. Only an exact recorded text is dropped.
+    """
+    if not isinstance(live, dict):
+        return set()
+    raw = live.get(DEPLOYED_KEY)
+    if not isinstance(raw, list):
+        return set()
+    return {item for item in raw if isinstance(item, str) and item}
+
+
 def build_settings(live=None):
     root = canonical_plugins_root()
     merged, commands, scripts = plugin_wiring()
@@ -384,6 +405,7 @@ def build_settings(live=None):
     hooks_dir = os.path.realpath(LIVE_HOOKS)
     paths.update(f"{hooks_dir}/{os.path.basename(entry)}" for _, entry in scripts if entry.startswith("hooks/"))
     names = {os.path.basename(entry) for _, entry in scripts}
+    remembered = set()
 
     def owned(hook):
         if not isinstance(hook, dict) or hook.get("type", "command") != "command":
@@ -391,7 +413,8 @@ def build_settings(live=None):
         command = hook.get("command")
         if not isinstance(command, str):
             return False
-        if command.removeprefix(AGY_CHECK) in commands:
+        bare = command.removeprefix(AGY_CHECK)
+        if bare in commands or command in remembered or bare in remembered:
             return True
         direct = re.fullmatch(r'(?:exec )?("[^"]+/harness-hook"|\S+/harness-hook) (\S+) (\S+)', command)
         if direct and (direct[2], direct[3]) in scripts:
@@ -406,6 +429,7 @@ def build_settings(live=None):
     if live is None:
         with open(LIVE_SETTINGS, encoding="utf-8") as source:
             live = json.load(source)
+    remembered.update(deployed_texts(live))
     final = {}
     for event, blocks in live.get("hooks", {}).items():
         external = []
@@ -420,7 +444,19 @@ def build_settings(live=None):
             final[event] = merged.get(event, []) + external
     for event, blocks in merged.items():
         final.setdefault(event, blocks)
-    new = dict(live); new["hooks"] = final
+    written = {
+        hook.get("command")
+        for blocks in merged.values()
+        for block in blocks
+        for hook in block.get("hooks", [])
+        if isinstance(hook, dict) and isinstance(hook.get("command"), str)
+    }
+    new = dict(live)
+    new["hooks"] = final
+    # Exact texts written into hook entries. Variants and retired strings stay
+    # in `commands` for this run, but recording them would keep a removed
+    # script's name in settings after the registration is gone.
+    new[DEPLOYED_KEY] = sorted(written)
     return new, sorted(set(final) - set(merged))
 
 

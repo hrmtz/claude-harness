@@ -269,5 +269,64 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
                 self.assertEqual(self.settings.read_bytes(), first)
 
 
+    def test_recorded_future_command_form_is_replaced_once(self) -> None:
+        # A newer sync changed the compound command text. This tree does not
+        # parse that form. It drops the texts the newer sync recorded and
+        # writes one current entry. An unrecorded user hook stays (#848).
+        standard = self.sync({})["hooks"]
+        hooks = json.loads(json.dumps(standard))
+        recorded = []
+        for blocks in hooks.values():
+            for block in blocks:
+                for hook in block.get("hooks", []):
+                    command = hook.get("command")
+                    if isinstance(command, str):
+                        hook["command"] = "eval :; " + command
+                        recorded.append(hook["command"])
+        user_named = {"type": "command", "command": "bash /opt/personal/branch_policy_guard.sh"}
+        user_prefix = {"type": "command", "command": "eval :; bash /opt/personal/my_other.sh"}
+        hooks["PreToolUse"][0]["hooks"].append(user_named)
+        hooks["UserPromptSubmit"].append({"hooks": [user_prefix]})
+        self.settings.write_text(json.dumps({
+            "model": "keep",
+            "hooks": hooks,
+            "harnessSyncDeployed": recorded,
+        }))
+        self.run_sync()
+        after = json.loads(self.settings.read_text())["hooks"]
+
+        def commands(tree: dict) -> list[str]:
+            return [h["command"] for event in tree for _, h in self.entries(tree, event) if "command" in h]
+
+        current = commands(standard)
+        live = commands(after)
+        checked = 0
+        for command in set(current):
+            copies = live.count(command) + live.count("eval :; " + command)
+            self.assertEqual(copies, current.count(command), command)
+            self.assertNotIn("eval :; " + command, live)
+            checked += 1
+        payload = json.loads(self.settings.read_text())
+        self.assertEqual(payload["model"], "keep")
+        self.assertIn(user_named, [h for _, h in self.entries(after, "PreToolUse")])
+        self.assertIn(user_prefix, [h for _, h in self.entries(after, "UserPromptSubmit")])
+        self.assertNotIn("eval :; ", json.dumps(payload["harnessSyncDeployed"]))
+        first = self.settings.read_bytes()
+        self.run_sync()
+        self.assertEqual(self.settings.read_bytes(), first)
+        print(f"future forms replaced {checked}/{checked}, user hooks kept 2/2, byte-identical rerun 1/1")
+
+    def test_bad_deployed_record_does_not_drop_user_hook(self) -> None:
+        foreign = {"hooks": [{"type": "command", "command": "bash /opt/personal/my_hook.sh"}]}
+        self.settings.write_text(json.dumps({
+            "hooks": {"Notification": [foreign]},
+            "harnessSyncDeployed": "not-a-list",
+        }))
+        self.run_sync()
+        after = json.loads(self.settings.read_text())
+        self.assertIn(foreign, after["hooks"]["Notification"])
+        self.assertIsInstance(after["harnessSyncDeployed"], list)
+
+
 if __name__ == "__main__":
     unittest.main()
