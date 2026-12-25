@@ -398,6 +398,210 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual(text.count("agy plugin install"), 2, text)
             self.assertNotIn(str(Path.home()), text)
 
+    def test_fetch_origin_dev_and_refuse_when_missing(self):
+        """#861: fetch origin dev first; a missing ref is a refusal."""
+        with tempfile.TemporaryDirectory(prefix="rs861-origin-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+            fetched = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(fetched.returncode, 0, fetched.stdout + fetched.stderr)
+            self.assertIn("verdict DRY-RUN", fetched.stdout)
+            self.assertNotIn("origin-dev-missing", fetched.stdout)
+            self.assertEqual(git(repo, "rev-parse", "origin/dev").stdout.strip(), sha)
+            before_repo = snapshot(repo)
+            before_home = snapshot(home)
+            git(repo, "remote", "remove", "origin")
+            git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+            missing = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+            self.assertIn("origin/dev=absent", missing.stdout)
+            self.assertIn("verdict FAIL origin-dev-missing", missing.stdout)
+            self.assertNotIn("verdict DRY-RUN", missing.stdout)
+            self.assertNotIn("switch: start", missing.stdout)
+            self.assertEqual(snapshot(repo), before_repo)
+            self.assertEqual(snapshot(home), before_home)
+            git(repo, "remote", "add", "origin", str(root / "origin.git"))
+            git(repo, "fetch", "--no-tags", "origin", "dev")
+            git(repo, "remote", "set-url", "origin", str(root / "no-such-origin.git"))
+            stale = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(stale.returncode, 1, stale.stdout + stale.stderr)
+            self.assertIn("verdict FAIL origin-fetch-failed", stale.stdout)
+            self.assertNotIn("verdict DRY-RUN", stale.stdout)
+
+    def test_downgrade_refuses_unless_head_is_ancestor(self):
+        """#861: HEAD must be an ancestor of the release. Moving forward still passes."""
+        with tempfile.TemporaryDirectory(prefix="rs861-down-") as tmp:
+            root = Path(tmp)
+            home, repo, parent, build = self._fixture(root, pin_matches=True, guard=True)
+            (repo / "later").write_text("later\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "later")
+            child = git(repo, "rev-parse", "HEAD").stdout.strip()
+            git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
+            git(repo, "reset", "-q", "--hard", parent)
+            forward = self._run(home, repo, child, build, PAST, "--dry-run")
+            self.assertEqual(forward.returncode, 0, forward.stdout + forward.stderr)
+            self.assertIn("check downgrade=ok", forward.stdout)
+            self.assertIn("verdict DRY-RUN", forward.stdout)
+            git(repo, "reset", "-q", "--hard", child)
+            back = self._run(home, repo, parent, build, PAST, "--dry-run")
+            self.assertEqual(back.returncode, 1, back.stdout + back.stderr)
+            self.assertIn("check downgrade=no", back.stdout)
+            self.assertIn("verdict FAIL downgrade", back.stdout)
+            self.assertNotIn("verdict DRY-RUN", back.stdout)
+            self.assertNotIn("switch: start", back.stdout)
+            self.assertEqual(git(repo, "rev-parse", "HEAD").stdout.strip(), child)
+
+    def test_dirty_checkout_refuses_before_switch(self):
+        """#861: a non-empty git status --porcelain stops the switch and changes nothing."""
+        with tempfile.TemporaryDirectory(prefix="rs861-dirty-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            (repo / "dirty.txt").write_text("x\n", encoding="utf-8")
+            before_repo = snapshot(repo)
+            before_home = snapshot(home)
+            proc = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("check dirty=1", proc.stdout)
+            self.assertIn("verdict FAIL dirty-checkout", proc.stdout)
+            self.assertNotIn("verdict DRY-RUN", proc.stdout)
+            self.assertNotIn("switch: start", proc.stdout)
+            self.assertFalse((home / "sanada_backup_persistent").exists())
+            self.assertEqual((repo / "dirty.txt").read_text(encoding="utf-8"), "x\n")
+            self.assertEqual(snapshot(repo), before_repo)
+            self.assertEqual(snapshot(home), before_home)
+
+    def test_formation_must_resolve_into_the_hook_checkout(self):
+        """#861: PATH formation and harness-hook must name the same checkout."""
+        with tempfile.TemporaryDirectory(prefix="rs861-form-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            good = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("check formation-path=ok", good.stdout)
+            self.assertIn("verdict DRY-RUN", good.stdout)
+            bad = self._run(home, repo, sha, build, PAST, "--dry-run", formation_outside=True)
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("check formation-path=no", bad.stdout)
+            self.assertIn("verdict FAIL formation-path", bad.stdout)
+            self.assertNotIn("switch: start", bad.stdout)
+            self.assertFalse((home / "sanada_backup_persistent").exists())
+
+    def test_kit_requires_codex_members_and_prints_native_pin(self):
+        """#861: the archive must contain the Codex kit, and the pin and native identity print."""
+        with tempfile.TemporaryDirectory(prefix="rs861-kit-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            native = home / ".local/libexec/claude-harness-codex-real"
+            short = hashlib.sha256(native.read_bytes()).hexdigest()[:16]
+            good = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("codex-pin 0.0.0", good.stdout)
+            self.assertIn("codex-native " + str(native.resolve()), good.stdout)
+            self.assertIn("codex-cli 0.0.0", good.stdout)
+            self.assertIn("native " + short, good.stdout)
+            self.assertIn("check kit=ok", good.stdout)
+            self.assertIn("verdict DRY-RUN", good.stdout)
+            git(repo, "rm", "-q", "plugins/harness-formation/lib/codex_gate.py")
+            git(repo, "commit", "-q", "-m", "drop gate")
+            git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
+            dropped = git(repo, "rev-parse", "HEAD").stdout.strip()
+            bad = self._run(home, repo, dropped, build, PAST, "--dry-run")
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("check kit=missing", bad.stdout)
+            self.assertIn("verdict FAIL kit-member-missing", bad.stdout)
+            self.assertNotIn("verdict DRY-RUN", bad.stdout)
+            self.assertNotIn("switch: start", bad.stdout)
+
+    def test_switch_that_leaves_head_refuses(self):
+        """#861: after switch, HEAD must be the release or later phases do not run."""
+        with tempfile.TemporaryDirectory(prefix="rs861-move-") as tmp:
+            root = Path(tmp)
+            home, repo, parent, build = self._fixture(root, pin_matches=True, guard=True)
+            (repo / "later").write_text("n\n", encoding="utf-8")
+            git(repo, "add", "-A")
+            git(repo, "commit", "-q", "-m", "later")
+            child = git(repo, "rev-parse", "HEAD").stdout.strip()
+            git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
+            git(repo, "reset", "-q", "--hard", parent)
+            proc = self._run(home, repo, child, build, PAST)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("switch: start", proc.stdout)
+            self.assertIn("switch-did-not-move", proc.stdout)
+            self.assertIn("verdict FAIL switch-did-not-move", proc.stdout)
+            self.assertNotIn("step install-harness-check", proc.stdout)
+            self.assertEqual(git(repo, "rev-parse", "HEAD").stdout.strip(), parent)
+
+    def test_state_line_reports_head_dirty_and_utc(self):
+        """#861: the run ends with one line of HEAD, dirty count and UTC time."""
+        with tempfile.TemporaryDirectory(prefix="rs861-state-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            short = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
+            good = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertRegex(
+                good.stdout.splitlines()[-1],
+                r"state HEAD=" + short + r" dirty=0 time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",
+            )
+            self.assertEqual(sum(line.startswith("state ") for line in good.stdout.splitlines()), 1)
+            (repo / "dirty.txt").write_text("x\n", encoding="utf-8")
+            bad = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertIn("verdict FAIL dirty-checkout", bad.stdout)
+            self.assertRegex(
+                bad.stdout.splitlines()[-1],
+                r"state HEAD=" + short + r" dirty=1 time=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",
+            )
+
+    def test_fp3_matrix_covers_heredoc_and_bash_versions(self):
+        """#861: read-only guard proof splits bash version and the heredoc-then-bash case."""
+        with tempfile.TemporaryDirectory(prefix="rs861-fp3-") as tmp:
+            root = Path(tmp)
+            guard = root / "bash_command_guard.sh"
+            guard.write_text(GUARD, encoding="utf-8")
+            guard.chmod(0o700)
+            home = root / "home"
+            home.mkdir()
+            ok, lines = self.mod.prove_fp3(guard, home)
+            text = "\n".join(lines)
+            self.assertTrue(ok, text)
+            for name in ("plain-denied", "heredoc-denied", "harmless"):
+                self.assertIn("fp3 " + name, text)
+            self.assertIn("shell-bash", text)
+            self.assertIn("result=deny", text)
+            self.assertIn("result=allow", text)
+            if Path("/bin/bash").is_file():
+                self.assertIn("shell-/bin/bash", text)
+            if Path("/opt/homebrew/bin/bash").is_file():
+                self.assertIn("shell-/opt/homebrew/bin/bash", text)
+            self.assertNotIn("fp3-failed", text)
+            guard.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+            bad_ok, bad_lines = self.mod.prove_fp3(guard, home)
+            self.assertFalse(bad_ok)
+            self.assertIn("fp3-failed", "\n".join(bad_lines))
+
+    def test_latency_reports_allow_median_and_fallbacks(self):
+        """#861: dispatcher allow timing and the go_guard fallback delta. Read-only."""
+        with tempfile.TemporaryDirectory(prefix="rs861-lat-") as tmp:
+            home = Path(tmp) / "home"
+            home.mkdir()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                missing = self.mod.prove_latency(home)
+            self.assertEqual(missing, [])
+            self.assertIn("latency dispatcher=absent", buf.getvalue())
+            hook = home / ".local/bin/harness-hook"
+            hook.parent.mkdir(parents=True)
+            hook.write_text(GUARD, encoding="utf-8")
+            hook.chmod(0o755)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                reasons = self.mod.prove_latency(home)
+            text = buf.getvalue()
+            self.assertEqual(reasons, [], text)
+            self.assertRegex(text, r"latency allow median \d+ ms max \d+ fallback \+0")
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
@@ -415,7 +619,16 @@ class ReleaseSwitchTest(unittest.TestCase):
         (home / "sentinel").write_text("keep\n", encoding="utf-8")
         repo = self._repo(tmp, pin_matches, guard)
         self._copy_script(repo)
+        self._plant_checkout_bins(repo)
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", "script")
+        git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
         sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+        self._link_hook(home, repo)
+        native = home / ".local/libexec/claude-harness-codex-real"
+        native.parent.mkdir(parents=True, exist_ok=True)
+        native.write_text("#!/bin/sh\nprintf '%s\\n' 'codex-cli 0.0.0'\n", encoding="utf-8")
+        native.chmod(0o755)
         build = home / "build"
         self._write_build(build, PAYLOAD)
         return home, repo, sha, build
@@ -433,6 +646,12 @@ class ReleaseSwitchTest(unittest.TestCase):
         deploy = repo / "scripts/codex_deploy.py"
         deploy.parent.mkdir(parents=True)
         deploy.write_text(DEPLOY, encoding="utf-8")
+        (repo / "scripts/lib/codex_deploy_controls.py").parent.mkdir(parents=True, exist_ok=True)
+        (repo / "scripts/lib/codex_deploy_controls.py").write_text("controls\n", encoding="utf-8")
+        (repo / "scripts/lib/codex_deploy_cli.version").write_text("0.0.0\n", encoding="utf-8")
+        gate = repo / "plugins/harness-formation/lib/codex_gate.py"
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text("gate\n", encoding="utf-8")
         digest = hashlib.sha256(PAYLOAD).hexdigest() if pin_matches else "0" * 64
         pin = repo / "plugins/harness-core/bin/harness-check.sha256"
         pin.parent.mkdir(parents=True)
@@ -448,19 +667,42 @@ class ReleaseSwitchTest(unittest.TestCase):
             path.write_text(GUARD, encoding="utf-8")
         git(repo, "add", "-A")
         git(repo, "commit", "-q", "-m", "fixture")
+        self._publish_origin(tmp, repo)
         return repo
+
+    def _publish_origin(self, tmp, repo):
+        bare = tmp / "origin.git"
+        subprocess.run(["git", "init", "--bare", "-q", str(bare)], check=True)
+        git(repo, "remote", "add", "origin", str(bare))
+        git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
 
     def _copy_script(self, repo):
         dest = repo / "scripts/release_switch.py"
         shutil.copy2(SCRIPT, dest)
         dest.chmod(0o755)
 
+    def _plant_checkout_bins(self, repo):
+        hook = repo / "plugins/harness-core/bin/harness-hook"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text(GUARD, encoding="utf-8")
+        hook.chmod(0o755)
+        formation = repo / "plugins/harness-formation/bin/formation"
+        formation.parent.mkdir(parents=True, exist_ok=True)
+        formation.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        formation.chmod(0o755)
+
+    def _link_hook(self, home, repo):
+        link = home / ".local/bin/harness-hook"
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if not link.exists():
+            link.symlink_to(repo / "plugins/harness-core/bin/harness-hook")
+
     def _write_build(self, build, payload):
         build.mkdir()
         for name in BINARIES.values():
             (build / name).write_bytes(payload)
 
-    def _run(self, home, repo, sha, build, at, *extra, timeout=15, extra_env=None):
+    def _run(self, home, repo, sha, build, at, *extra, timeout=15, extra_env=None, formation_outside=False):
         script = repo / "scripts/release_switch.py"
         self.assertTrue(str(script).startswith(str(home.parent)))
         env = os.environ.copy()
@@ -470,6 +712,14 @@ class ReleaseSwitchTest(unittest.TestCase):
         agy = bindir / "agy"
         agy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         agy.chmod(0o755)
+        formation = bindir / "formation"
+        if formation.exists() or formation.is_symlink():
+            formation.unlink()
+        if formation_outside:
+            formation.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            formation.chmod(0o755)
+        else:
+            formation.symlink_to(repo / "plugins/harness-formation/bin/formation")
         env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
         env["RELEASE_SWITCH_LOG"] = str(home / "deploy.log")
         env["PYTHONDONTWRITEBYTECODE"] = "1"

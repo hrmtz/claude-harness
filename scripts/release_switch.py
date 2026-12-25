@@ -33,6 +33,11 @@ KIT_MEMBERS = (
     "plugins/harness-core/lib",
     "plugins/harness-formation/lib",
 )
+CODEX_KIT_FILES = (
+    "plugins/harness-formation/lib/codex_gate.py",
+    "scripts/lib/codex_deploy_controls.py",
+)
+CODEX_PIN = "scripts/lib/codex_deploy_cli.version"
 STEPS = (
     "backup",
     "inventory",
@@ -49,6 +54,8 @@ STEPS = (
     "compare-caches",
     "control-deny",
     "control-allow",
+    "fp3",
+    "latency",
     "probe",
 )
 # name, path relative to home, directory (not a file)
@@ -114,15 +121,95 @@ def have_member(repo, sha, path):
     return git_cmd(repo, "cat-file", "-e", sha + ":" + path).returncode == 0
 
 
-def origin_dev_ok(repo, sha):
+def fetch_origin_dev(repo):
+    """Match the kit: git fetch --no-tags origin dev, before any ancestor check."""
+    return subprocess.run(
+        ["git", "-C", str(repo), "fetch", "--no-tags", "origin", "dev"],
+        capture_output=True,
+    ).returncode == 0
+
+
+def origin_dev_reason(repo, sha):
+    """None when sha is on origin/dev after a fetch. Never treat a missing ref as success."""
+    fetched = fetch_origin_dev(repo)
     proc = subprocess.run(
         ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", "origin/dev"],
         capture_output=True,
     )
     if proc.returncode != 0:
         print("origin/dev=absent")
-        return True
-    return git_cmd(repo, "merge-base", "--is-ancestor", sha, "origin/dev").returncode == 0
+        return "origin-dev-missing"
+    if not fetched:
+        print("origin-fetch-failed")
+        return "origin-fetch-failed"
+    if git_cmd(repo, "merge-base", "--is-ancestor", sha, "origin/dev").returncode != 0:
+        return "not-on-origin-dev"
+    return None
+
+
+def downgrade_reason(repo, sha):
+    """Refuse unless HEAD can fast-forward to the release. Same commit is allowed."""
+    if git_cmd(repo, "merge-base", "--is-ancestor", "HEAD", sha).returncode == 0:
+        print("check downgrade=ok")
+        return None
+    print("check downgrade=no")
+    return "downgrade"
+
+
+def porcelain_count(repo):
+    proc = git_cmd(repo, "status", "--porcelain")
+    if proc.returncode != 0:
+        return None
+    return len([line for line in proc.stdout.decode().splitlines() if line.strip()])
+
+
+def dirty_reason(repo):
+    """Refuse when git status --porcelain is not empty. Fail closed if status itself fails."""
+    count = porcelain_count(repo)
+    if count is None:
+        print("check dirty=unknown")
+        return "dirty-checkout"
+    print("check dirty=" + str(count))
+    if count:
+        return "dirty-checkout"
+    return None
+
+
+def print_state(repo):
+    """One trailing line: short HEAD, dirty file count, UTC time."""
+    proc = git_cmd(repo, "rev-parse", "--short", "HEAD")
+    head = proc.stdout.decode().strip() if proc.returncode == 0 else "unknown"
+    count = porcelain_count(repo)
+    dirty = "unknown" if count is None else str(count)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    print("state HEAD=" + head + " dirty=" + dirty + " time=" + stamp)
+
+
+def finish(repo, code):
+    print_state(repo)
+    return code
+
+
+def formation_reason(repo):
+    """formation on PATH must be this checkout's binary, the checkout harness-hook names."""
+    hook = Path.home() / ".local/bin/harness-hook"
+    checkout = Path(repo).resolve()
+    try:
+        hook_repo = hook.resolve().parents[3]
+    except (OSError, IndexError, RuntimeError):
+        print("check formation-path=no")
+        return "formation-path"
+    found = shutil.which("formation")
+    expected = checkout / "plugins/harness-formation/bin/formation"
+    try:
+        resolved = Path(found).resolve() if found else None
+    except OSError:
+        resolved = None
+    if hook_repo != checkout or resolved != expected:
+        print("check formation-path=no")
+        return "formation-path"
+    print("check formation-path=ok")
+    return None
 
 
 def platform_key():
@@ -263,22 +350,89 @@ def do_backup(home, host):
     return dest
 
 
-def make_kit(repo, sha):
+def native_codex(home):
+    """Same two paths as the kit's step0. First hit that is executable wins."""
+    for rel in (
+        ".local/libexec/claude-harness-codex-real",
+        ".codex/packages/standalone/current/bin/codex",
+    ):
+        candidate = Path(home) / rel
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            try:
+                return candidate.resolve()
+            except OSError:
+                return None
+    return None
+
+
+def _drop_kit(kit):
+    if kit is not None:
+        shutil.rmtree(kit, ignore_errors=True)
+
+
+def make_kit(repo, sha, home):
+    """Archive the deployer and require the Codex kit files. Print pin and native identity.
+
+    Returns (kit, None) or (None, reason). On a reason the temp dir is already gone.
+    """
     members = [item for item in KIT_MEMBERS if have_member(repo, sha, item)]
     if "scripts/codex_deploy.py" not in members:
-        return None
+        print("check kit=archive-failed")
+        return None, "kit-archive"
+    if any(not have_member(repo, sha, rel) for rel in CODEX_KIT_FILES):
+        print("check kit=missing")
+        return None, "kit-member-missing"
     kit = Path(tempfile.mkdtemp(prefix="codex-deploy."))
     os.chmod(kit, 0o700)
     archived = git_cmd(repo, "archive", "--format=tar", sha, *members)
     if archived.returncode != 0:
-        shutil.rmtree(kit, ignore_errors=True)
-        return None
+        _drop_kit(kit)
+        print("check kit=archive-failed")
+        return None, "kit-archive"
     extracted = subprocess.run(["tar", "-C", str(kit), "-xf", "-"], input=archived.stdout)
     script = kit / "scripts/codex_deploy.py"
     if extracted.returncode != 0 or not script.is_file():
-        shutil.rmtree(kit, ignore_errors=True)
-        return None
-    return kit
+        _drop_kit(kit)
+        print("check kit=archive-failed")
+        return None, "kit-archive"
+    if any(not (kit / rel).is_file() for rel in CODEX_KIT_FILES):
+        _drop_kit(kit)
+        print("check kit=missing")
+        return None, "kit-member-missing"
+    pin_path = kit / CODEX_PIN
+    try:
+        pin = pin_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pin = ""
+    if not pin or any(ch.isspace() for ch in pin) or len(pin) > 80:
+        _drop_kit(kit)
+        print("check kit=pin-missing")
+        return None, "codex-pin-missing"
+    print("codex-pin " + pin)
+    native = native_codex(home)
+    if native is None:
+        _drop_kit(kit)
+        print("check kit=native-missing")
+        return None, "codex-native-missing"
+    print("codex-native " + str(native))
+    try:
+        ver = subprocess.run(
+            [str(native), "--version"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        _drop_kit(kit)
+        print("check kit=native-missing")
+        return None, "codex-native-missing"
+    if ver.returncode != 0:
+        _drop_kit(kit)
+        print("check kit=native-missing")
+        return None, "codex-native-missing"
+    shown = ver.stdout.strip().splitlines()
+    print(shown[0] if shown else "")
+    print("native " + file_sha256(native)[:16])
+    print("check kit=ok")
+    return kit, None
 
 
 def run_phase(script, repo, run, sha, phase, at, owner):
@@ -468,6 +622,65 @@ def prove_controls(guard):
     return ok, lines
 
 
+def prove_fp3(guard, home):
+    """Read-only fp3 matrix: plain deny, heredoc-then-bash, and a harmless command."""
+    heredoc = "cat > /tmp/w.sh <<'E'\n" + DENIED + "\nE\nbash /tmp/w.sh"
+    cases = (
+        ("plain-denied", DENIED, "deny"),
+        ("heredoc-denied", heredoc, "deny"),
+        ("harmless", "git status", "allow"),
+    )
+    runners = [("shell-bash", ["bash", str(guard)])]
+    for bash in ("/bin/bash", "/opt/homebrew/bin/bash"):
+        if Path(bash).is_file():
+            runners.append(("shell-" + bash, [bash, str(guard)]))
+    hook = Path(home) / ".local/bin/harness-hook"
+    if hook.is_file():
+        runners.append(("dispatcher", [str(hook), "harness-core", "hooks/bash_command_guard.sh"]))
+    lines = []
+    ok = True
+    for name, command, expect in cases:
+        for label, argv in runners:
+            ran, result, rc = run_guard(argv, command)
+            shown = "none" if rc is None else str(rc)
+            lines.append(
+                "fp3 " + name + " " + label + " ran=" + ("1" if ran else "0")
+                + " rc=" + shown + " result=" + result
+            )
+            if not ran or result != expect:
+                ok = False
+    if not ok:
+        lines.append("fp3-failed")
+    return ok, lines
+
+
+def prove_latency(home):
+    """Read-only allow samples through the dispatcher. Prints median, max and fallbacks."""
+    hook = Path(home) / ".local/bin/harness-hook"
+    if not hook.is_file():
+        print("latency dispatcher=absent")
+        return []
+    before = fallback_count(home)
+    samples = []
+    reasons = []
+    argv = [str(hook), "harness-core", "hooks/bash_command_guard.sh"]
+    for _ in range(20):
+        started = time.perf_counter()
+        ran, result, _rc = run_guard(argv, ALLOWED)
+        samples.append((time.perf_counter() - started) * 1000)
+        if not ran or result != "allow":
+            reasons.append("latency-allow")
+            break
+    ordered = sorted(samples)
+    median = ordered[len(ordered) // 2] if ordered else 0
+    peak = ordered[-1] if ordered else 0
+    delta = fallback_count(home) - before
+    print("latency allow median %.0f ms max %.0f fallback +%d" % (median, peak, delta))
+    if delta:
+        reasons.append("latency-fallback")
+    return reasons
+
+
 def fallback_count(home):
     log = Path(home) / ".claude/state/hook_logs/hooks.log"
     if not log.is_file():
@@ -649,22 +862,29 @@ def post_switch(repo, sha, home, build_dir, reasons):
             if not ok:
                 reasons.append("control-failed")
             reasons.extend(dispatcher_controls(home))
+            print("step fp3")
+            ok3, extra = prove_fp3(guard, home)
+            for line in extra:
+                print(line)
+            if not ok3:
+                reasons.append("fp3-failed")
     finally:
         shutil.rmtree(guard_dir, ignore_errors=True)
+    print("step latency")
+    reasons.extend(prove_latency(home))
     marker = home / ".config/harness/enable/go_guard"
     # The owner creates this. Never create it here.
     print("go_guard exists=" + ("1" if marker.is_file() else "0") + " created=0")
 
 
-def live(args, home, repo, sha, deadline):
+def live(args, home, repo, sha, deadline, kit):
     try:
-        backup = do_backup(home, host_short())
-    except OSError:
-        return emit(home, ["backup-failed"])
-    kit = make_kit(repo, sha)
-    if kit is None:
-        return emit(home, ["kit-archive"], backup)
-    try:
+        try:
+            backup = do_backup(home, host_short())
+        except OSError:
+            return emit(home, ["backup-failed"])
+        if kit is None:
+            return emit(home, ["kit-archive"])
         run_id = host_short() + "-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         if not OWNER_ID.fullmatch(run_id):
             return emit(home, ["run-id"], backup)
@@ -684,6 +904,11 @@ def live(args, home, repo, sha, deadline):
         rc = run_phase(script, repo, run_id, sha, "switch", args.at, args.owner)
         if rc != 0:
             return emit(home, ["switch-exit-" + str(rc)], backup)
+        head = git_cmd(repo, "rev-parse", "HEAD")
+        moved = head.returncode == 0 and head.stdout.decode().strip() == sha
+        if not moved:
+            print("switch-did-not-move")
+            return emit(home, ["switch-did-not-move"], backup)
         reasons = []
         post_switch(repo, sha, home, args.build_dir, reasons)
         rc = run_phase(script, repo, run_id, sha, "probe", args.at, args.owner)
@@ -694,7 +919,7 @@ def live(args, home, repo, sha, deadline):
             reasons.append("probe-exit-" + str(rc))
         return emit(home, reasons, backup, "PASS")
     finally:
-        shutil.rmtree(kit, ignore_errors=True)
+        _drop_kit(kit)
 
 
 def parse(argv):
@@ -727,21 +952,40 @@ def run(argv):
         return emit(home, ["cannot-derive-repo"])
     sha = resolve_sha(repo, args.release)
     if sha is None:
-        return emit(home, ["release-sha"])
-    if not origin_dev_ok(repo, sha):
-        return emit(home, ["not-on-origin-dev"])
+        return finish(repo, emit(home, ["release-sha"]))
+    origin_reason = origin_dev_reason(repo, sha)
+    if origin_reason:
+        return finish(repo, emit(home, [origin_reason]))
+    downgrade = downgrade_reason(repo, sha)
+    if downgrade:
+        return finish(repo, emit(home, [downgrade]))
+    dirty = dirty_reason(repo)
+    if dirty:
+        return finish(repo, emit(home, [dirty]))
+    formation = formation_reason(repo)
+    if formation:
+        return finish(repo, emit(home, [formation]))
+    kit, kit_reason = make_kit(repo, sha, home)
+    if kit_reason:
+        return finish(repo, emit(home, [kit_reason]))
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))
     guard_missing = not have_member(repo, sha, GUARD_REL)
     if args.dry_run:
-        return dry_run(args, home, sha, deadline, pin_reason, guard_missing)
+        head = git_cmd(repo, "rev-parse", "HEAD")
+        current = head.stdout.decode().strip() if head.returncode == 0 else ""
+        print("check switch-head=" + ("already" if current == sha else "pending"))
+        _drop_kit(kit)
+        return finish(repo, dry_run(args, home, sha, deadline, pin_reason, guard_missing))
     if pin_reason:
-        return emit(home, [pin_reason])
+        _drop_kit(kit)
+        return finish(repo, emit(home, [pin_reason]))
     if guard_missing:
+        _drop_kit(kit)
         print_unproven()
-        return emit(home, ["missing-check-file"])
-    return live(args, home, repo, sha, deadline)
+        return finish(repo, emit(home, ["missing-check-file"]))
+    return finish(repo, live(args, home, repo, sha, deadline, kit))
 
 
 def main(argv=None):
