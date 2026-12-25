@@ -488,6 +488,32 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertNotIn("switch: start", bad.stdout)
             self.assertFalse((home / "sanada_backup_persistent").exists())
 
+    def test_kit_requires_codex_members_and_prints_native_pin(self):
+        """#861: the archive must contain the Codex kit, and the pin and native identity print."""
+        with tempfile.TemporaryDirectory(prefix="rs861-kit-") as tmp:
+            root = Path(tmp)
+            home, repo, sha, build = self._fixture(root, pin_matches=True, guard=True)
+            native = home / ".local/libexec/claude-harness-codex-real"
+            short = hashlib.sha256(native.read_bytes()).hexdigest()[:16]
+            good = self._run(home, repo, sha, build, PAST, "--dry-run")
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertIn("codex-pin 0.0.0", good.stdout)
+            self.assertIn("codex-native " + str(native.resolve()), good.stdout)
+            self.assertIn("codex-cli 0.0.0", good.stdout)
+            self.assertIn("native " + short, good.stdout)
+            self.assertIn("check kit=ok", good.stdout)
+            self.assertIn("verdict DRY-RUN", good.stdout)
+            git(repo, "rm", "-q", "plugins/harness-formation/lib/codex_gate.py")
+            git(repo, "commit", "-q", "-m", "drop gate")
+            git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
+            dropped = git(repo, "rev-parse", "HEAD").stdout.strip()
+            bad = self._run(home, repo, dropped, build, PAST, "--dry-run")
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            self.assertIn("check kit=missing", bad.stdout)
+            self.assertIn("verdict FAIL kit-member-missing", bad.stdout)
+            self.assertNotIn("verdict DRY-RUN", bad.stdout)
+            self.assertNotIn("switch: start", bad.stdout)
+
     def _undo(self, home, backup):
         command = self.mod.undo_command(home, backup)
         self.assertTrue(command.startswith("undo: "))
@@ -511,6 +537,10 @@ class ReleaseSwitchTest(unittest.TestCase):
         git(repo, "push", "-q", "origin", "HEAD:refs/heads/dev")
         sha = git(repo, "rev-parse", "HEAD").stdout.strip()
         self._link_hook(home, repo)
+        native = home / ".local/libexec/claude-harness-codex-real"
+        native.parent.mkdir(parents=True, exist_ok=True)
+        native.write_text("#!/bin/sh\nprintf '%s\\n' 'codex-cli 0.0.0'\n", encoding="utf-8")
+        native.chmod(0o755)
         build = home / "build"
         self._write_build(build, PAYLOAD)
         return home, repo, sha, build
@@ -528,6 +558,12 @@ class ReleaseSwitchTest(unittest.TestCase):
         deploy = repo / "scripts/codex_deploy.py"
         deploy.parent.mkdir(parents=True)
         deploy.write_text(DEPLOY, encoding="utf-8")
+        (repo / "scripts/lib/codex_deploy_controls.py").parent.mkdir(parents=True, exist_ok=True)
+        (repo / "scripts/lib/codex_deploy_controls.py").write_text("controls\n", encoding="utf-8")
+        (repo / "scripts/lib/codex_deploy_cli.version").write_text("0.0.0\n", encoding="utf-8")
+        gate = repo / "plugins/harness-formation/lib/codex_gate.py"
+        gate.parent.mkdir(parents=True, exist_ok=True)
+        gate.write_text("gate\n", encoding="utf-8")
         digest = hashlib.sha256(PAYLOAD).hexdigest() if pin_matches else "0" * 64
         pin = repo / "plugins/harness-core/bin/harness-check.sha256"
         pin.parent.mkdir(parents=True)

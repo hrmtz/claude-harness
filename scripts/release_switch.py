@@ -33,6 +33,11 @@ KIT_MEMBERS = (
     "plugins/harness-core/lib",
     "plugins/harness-formation/lib",
 )
+CODEX_KIT_FILES = (
+    "plugins/harness-formation/lib/codex_gate.py",
+    "scripts/lib/codex_deploy_controls.py",
+)
+CODEX_PIN = "scripts/lib/codex_deploy_cli.version"
 STEPS = (
     "backup",
     "inventory",
@@ -322,22 +327,89 @@ def do_backup(home, host):
     return dest
 
 
-def make_kit(repo, sha):
+def native_codex(home):
+    """Same two paths as the kit's step0. First hit that is executable wins."""
+    for rel in (
+        ".local/libexec/claude-harness-codex-real",
+        ".codex/packages/standalone/current/bin/codex",
+    ):
+        candidate = Path(home) / rel
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            try:
+                return candidate.resolve()
+            except OSError:
+                return None
+    return None
+
+
+def _drop_kit(kit):
+    if kit is not None:
+        shutil.rmtree(kit, ignore_errors=True)
+
+
+def make_kit(repo, sha, home):
+    """Archive the deployer and require the Codex kit files. Print pin and native identity.
+
+    Returns (kit, None) or (None, reason). On a reason the temp dir is already gone.
+    """
     members = [item for item in KIT_MEMBERS if have_member(repo, sha, item)]
     if "scripts/codex_deploy.py" not in members:
-        return None
+        print("check kit=archive-failed")
+        return None, "kit-archive"
+    if any(not have_member(repo, sha, rel) for rel in CODEX_KIT_FILES):
+        print("check kit=missing")
+        return None, "kit-member-missing"
     kit = Path(tempfile.mkdtemp(prefix="codex-deploy."))
     os.chmod(kit, 0o700)
     archived = git_cmd(repo, "archive", "--format=tar", sha, *members)
     if archived.returncode != 0:
-        shutil.rmtree(kit, ignore_errors=True)
-        return None
+        _drop_kit(kit)
+        print("check kit=archive-failed")
+        return None, "kit-archive"
     extracted = subprocess.run(["tar", "-C", str(kit), "-xf", "-"], input=archived.stdout)
     script = kit / "scripts/codex_deploy.py"
     if extracted.returncode != 0 or not script.is_file():
-        shutil.rmtree(kit, ignore_errors=True)
-        return None
-    return kit
+        _drop_kit(kit)
+        print("check kit=archive-failed")
+        return None, "kit-archive"
+    if any(not (kit / rel).is_file() for rel in CODEX_KIT_FILES):
+        _drop_kit(kit)
+        print("check kit=missing")
+        return None, "kit-member-missing"
+    pin_path = kit / CODEX_PIN
+    try:
+        pin = pin_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pin = ""
+    if not pin or any(ch.isspace() for ch in pin) or len(pin) > 80:
+        _drop_kit(kit)
+        print("check kit=pin-missing")
+        return None, "codex-pin-missing"
+    print("codex-pin " + pin)
+    native = native_codex(home)
+    if native is None:
+        _drop_kit(kit)
+        print("check kit=native-missing")
+        return None, "codex-native-missing"
+    print("codex-native " + str(native))
+    try:
+        ver = subprocess.run(
+            [str(native), "--version"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        _drop_kit(kit)
+        print("check kit=native-missing")
+        return None, "codex-native-missing"
+    if ver.returncode != 0:
+        _drop_kit(kit)
+        print("check kit=native-missing")
+        return None, "codex-native-missing"
+    shown = ver.stdout.strip().splitlines()
+    print(shown[0] if shown else "")
+    print("native " + file_sha256(native)[:16])
+    print("check kit=ok")
+    return kit, None
 
 
 def run_phase(script, repo, run, sha, phase, at, owner):
@@ -715,15 +787,14 @@ def post_switch(repo, sha, home, build_dir, reasons):
     print("go_guard exists=" + ("1" if marker.is_file() else "0") + " created=0")
 
 
-def live(args, home, repo, sha, deadline):
+def live(args, home, repo, sha, deadline, kit):
     try:
-        backup = do_backup(home, host_short())
-    except OSError:
-        return emit(home, ["backup-failed"])
-    kit = make_kit(repo, sha)
-    if kit is None:
-        return emit(home, ["kit-archive"], backup)
-    try:
+        try:
+            backup = do_backup(home, host_short())
+        except OSError:
+            return emit(home, ["backup-failed"])
+        if kit is None:
+            return emit(home, ["kit-archive"])
         run_id = host_short() + "-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         if not OWNER_ID.fullmatch(run_id):
             return emit(home, ["run-id"], backup)
@@ -753,7 +824,7 @@ def live(args, home, repo, sha, deadline):
             reasons.append("probe-exit-" + str(rc))
         return emit(home, reasons, backup, "PASS")
     finally:
-        shutil.rmtree(kit, ignore_errors=True)
+        _drop_kit(kit)
 
 
 def parse(argv):
@@ -799,18 +870,24 @@ def run(argv):
     formation = formation_reason(repo)
     if formation:
         return emit(home, [formation])
+    kit, kit_reason = make_kit(repo, sha, home)
+    if kit_reason:
+        return emit(home, [kit_reason])
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)
     print("pin: " + (pin_reason or "ok"))
     guard_missing = not have_member(repo, sha, GUARD_REL)
     if args.dry_run:
+        _drop_kit(kit)
         return dry_run(args, home, sha, deadline, pin_reason, guard_missing)
     if pin_reason:
+        _drop_kit(kit)
         return emit(home, [pin_reason])
     if guard_missing:
+        _drop_kit(kit)
         print_unproven()
         return emit(home, ["missing-check-file"])
-    return live(args, home, repo, sha, deadline)
+    return live(args, home, repo, sha, deadline, kit)
 
 
 def main(argv=None):
