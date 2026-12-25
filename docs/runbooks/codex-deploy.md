@@ -106,7 +106,9 @@ by itself fail the switch. Finish `probe` later with that same run id.
 Immediately after a successful `switch`
 it runs `plugins/harness-core/bin/install-harness-check` on `--build-dir`.
 It then predicts Claude settings from a `git clone --local` of the release
-([#836](https://github.com/hrmtz/claude-harness/issues/836)). The clone stays.
+([#836](https://github.com/hrmtz/claude-harness/issues/836)). The temporary
+clone is removed on every exit. The release's own sync script runs inside
+it and resolves the clone as its primary.
 An older release's own sync script has no `--source`, and a copy of this
 script outside the checkout cannot resolve the primary. To read a chosen
 tree and print primary-checkout paths, use
