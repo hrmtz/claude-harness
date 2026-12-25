@@ -246,10 +246,10 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 	}
 }
 
-// $(, backtick, bash 5.3 ${ cmd;} / ${| cmd;}: the shell runs these inside quotes too.
+// #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer
+// keeps one token (or splits it at an inner quote).
 var (
 	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
-	substStrip = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[`)]")
 	substBlind = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
 )
 
@@ -264,24 +264,30 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 			panic(p)
 		}
 	}()
-	words := func(source string) []string {
-		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
-		if lexErr != nil {
-			t = pyReSplitSpaceOps(source)
-		}
-		return t
-	}
-	var toks []string
+	var toks, blind []string
 	for _, source := range pathSourcesFor(cmd) {
 		if source == "" {
 			continue
 		}
-		toks = append(toks, words(source)...)
+		t, lexErr := shlexSplit(source, ";&|<>()\n", " \t\r\n")
+		if lexErr != nil {
+			t = pyReSplitSpaceOps(source)
+		}
+		toks = append(toks, t...)
 		toks = append(toks, "\n")
+		// check every word of such a source, split ignoring quotes
+		if substRuns.MatchString(source) {
+			for _, w := range substBlind.Split(source, -1) {
+				if w != "" {
+					blind = append(blind, w)
+				}
+			}
+		}
 	}
 	msgOpts := setOf("-m", "--message", "-t", "--title", "-b", "--body")
 	seen := map[string]bool{}
 	segHead, haveHead := "", false
+	var words []string
 	for i, tok := range toks {
 		if onlyChars(tok, ";&|()<>\n") && strings.ContainsAny(tok, ";&|()\n") {
 			haveHead = false
@@ -290,29 +296,20 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		if !haveHead && !leadAssignRe.MatchString(tok) {
 			segHead, haveHead = basename(tok), true
 		}
-		subst := substRuns.MatchString(tok)
-		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] && !subst {
+		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] {
 			continue
 		}
-		// #490: a quoted "$(cat 'link')" is one token; lex the words inside it too, and
-		// split it ignoring quotes as well, so a quoting this lexer reads differently hides nothing
-		parts := []string{tok}
-		if subst {
-			for _, p := range append(words(substStrip.ReplaceAllString(tok, " ")), substBlind.Split(tok, -1)...) {
-				if p != "" {
-					parts = append(parts, p)
-				}
-			}
-		}
-		for _, part := range parts {
-			for _, t := range symlinkCandidates(part) {
-				*probed = true
-				if _, err := os.Lstat(t); err == nil {
-					r := pyRealpath(t)
-					if r != pyAbspath(t) && credentialName.MatchString(r) {
-						seen[r] = true
-					}
-				}
+		words = append(words, symlinkCandidates(tok)...)
+	}
+	for _, w := range blind {
+		words = append(words, symlinkCandidates(w)...)
+	}
+	for _, t := range words {
+		*probed = true
+		if _, err := os.Lstat(t); err == nil {
+			r := pyRealpath(t)
+			if r != pyAbspath(t) && credentialName.MatchString(r) {
+				seen[r] = true
 			}
 		}
 	}

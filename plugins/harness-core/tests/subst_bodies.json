@@ -11,6 +11,8 @@
     "bash -c \"git commit -m '$(cat ENV)'\"",
     "echo \"$(cat 'ALIAS')\"",
     "git commit -m \"$(cat 'ALIAS')\"",
+    "echo \"$(echo \"a b\"; cat ALIAS)\"",
+    "git commit -m \"$(echo \"a b\"; cat ALIAS)\"",
     "echo -m \"${ cat ENV; }\"",
     "echo -m \"${| cat ENV; }\"",
     "echo -m \"$(echo '-m \"'; cat .env; echo '\"')\""

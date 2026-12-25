@@ -1890,21 +1890,26 @@ if "<<" in sys.argv[1]:
     sys.path.insert(0, sys.argv[2])
     from guard_heredocs import path_sources
     sources = path_sources(sys.argv[1])
-def words(source):
+RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")
+BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
+toks, blind = [], []
+for source in sources:
+    if not source:
+        continue
     # punctuation_chars splits unquoted `<f` / `2>f` / `$(f)` into their own tokens
     lex = shlex.shlex(source, posix=True, punctuation_chars=";&|<>()\n")
     lex.whitespace_split = True
     lex.commenters = ""   # `a#; cat <link` must not hide the read
     try:
-        return list(lex)
+        toks.extend(list(lex))
     except ValueError:
-        return re.split(r"[\s;&|<>()]+", source)
-toks = []
-for source in sources:
-    if not source:
-        continue
-    toks.extend(words(source))
+        toks.extend(re.split(r"[\s;&|<>()]+", source))
     toks.append("\n")
+    # #490: the shell runs $( `...` ${ cmd;} even inside quotes, where the lexer keeps
+    # one token (or splits it at an inner quote). Check every word of such a source,
+    # split ignoring quotes; extra words only cost an lexists.
+    if RUNS.search(source):
+        blind.extend(w for w in BLIND_SPLIT.split(source) if w)
 def candidates(tok):
     tok = re.sub(r"^[0-9]*[<>]+&?", "", tok)      # <f, 0<f, >>f, 2>f
     out = [tok]
@@ -1915,10 +1920,8 @@ MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
 # Message text of git/gh only, decided per command segment; every other
 # command's tokens are all checked.
 SEG_BREAK = set(";&|()\n")
-RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")    # $(, backtick, bash 5.3 ${ cmd;} / ${| cmd;}
-RUNS_STRIP = re.compile(r"\$\(|\$\{[ \t\n|]|[`)]")
-BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
 seg_head = None
+words = []
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
     # operator-only token holding a control char (`;`, `;<`, `)>`) ends a segment
@@ -1927,23 +1930,18 @@ for i, tok in enumerate(toks):
         continue
     if seg_head is None and not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
         seg_head = tok.rsplit("/", 1)[-1]
-    subst = RUNS.search(tok) is not None
-    if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS and not subst:
+    if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS:
         continue  # git/gh message text, not a path
-    # #490: a quoted "$(cat 'link')" is one token; lex the words inside it too, and
-    # split it ignoring quotes as well, so a quoting this lexer reads differently hides nothing
-    parts = [tok]
-    if subst:
-        parts += [p for p in words(RUNS_STRIP.sub(" ", tok)) + BLIND_SPLIT.split(tok) if p]
-    for t in (c for part in parts for c in candidates(part)):
-        # Any existing path whose resolved form differs: the token itself or
-        # one of its parent directories is a symlink.
-        if os.path.lexists(t):
-            r = os.path.realpath(t)
-            # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do
-            # not spawn the classifier per token; mirrors classify_credential_path.
-            if r != os.path.abspath(t) and NAME.search(r):
-                seen.add(r)
+    words += candidates(tok)
+for t in words + [c for w in blind for c in candidates(w)]:
+    # Any existing path whose resolved form differs: the token itself or
+    # one of its parent directories is a symlink.
+    if os.path.lexists(t):
+        r = os.path.realpath(t)
+        # cheap pre-filter so ordinary symlinked trees (/bin -> usr/bin) do
+        # not spawn the classifier per token; mirrors classify_credential_path.
+        if r != os.path.abspath(t) and NAME.search(r):
+            seen.add(r)
 for r in sorted(seen):
     print(r)
 print("__bash_command_guard_scan_ok__")
