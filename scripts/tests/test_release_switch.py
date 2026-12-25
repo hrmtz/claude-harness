@@ -227,6 +227,188 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertIn("probe", phases)
             self.assertIn("undo: ", proc.stdout)
 
+    def test_real_release_tree_proves_guard_and_codex_caches_only(self):
+        """Points 1 and 2 on this checkout: full core tree, Codex plugins only."""
+        sha = git(ROOT, "rev-parse", "HEAD").stdout.strip()
+        problems = []
+        with tempfile.TemporaryDirectory(prefix="rs846-real-") as tmp:
+            root = Path(tmp)
+            guard_dir = root / "guard"
+            guard_dir.mkdir()
+            guard = self.mod.materialize_guard(ROOT, sha, guard_dir / "bash_command_guard.sh")
+            if guard is None:
+                problems.append("guard materialize returned none")
+            else:
+                ok, lines = self.mod.prove_controls(guard)
+                if not ok:
+                    problems.append("guard " + " | ".join(lines))
+                elif not (Path(guard).parent / "lib.sh").is_file():
+                    problems.append("guard siblings missing at " + str(guard))
+            codex = root / "codex"
+            codex_plugins = sorted(
+                path.parent.parent.name
+                for path in (ROOT / "plugins").glob("*/.codex-plugin/plugin.json")
+                if path.is_file()
+            )
+            if "harness-core" not in codex_plugins or "harness-grok" in codex_plugins:
+                problems.append("codex plugin set " + ",".join(codex_plugins))
+            for name in codex_plugins:
+                archived = subprocess.run(
+                    ["git", "--no-replace-objects", "-C", str(ROOT), "archive",
+                     "--format=tar", sha, "plugins/" + name],
+                    capture_output=True,
+                )
+                if archived.returncode != 0:
+                    problems.append("archive " + name)
+                    continue
+                extracted = root / ("extract-" + name)
+                extracted.mkdir()
+                unpacked = subprocess.run(
+                    ["tar", "-C", str(extracted), "-xf", "-"],
+                    input=archived.stdout,
+                )
+                if unpacked.returncode != 0:
+                    problems.append("tar " + name)
+                    continue
+                generation = codex / "plugins/cache/claude-harness" / name / "1"
+                shutil.copytree(
+                    extracted / "plugins" / name, generation, symlinks=True,
+                )
+            extra = codex / "plugins/cache/claude-harness/plugins/1"
+            extra.mkdir(parents=True)
+            (extra / "note").write_text("extra\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                failures = self.mod.compare_caches(ROOT, sha, codex)
+            if failures:
+                problems.append("cache " + " ".join(failures))
+            elif "plugins:cache-extra" not in out.getvalue():
+                problems.append("cache extra not reported: " + out.getvalue())
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_backup_restores_kimi_grok_agy_and_skips_missing(self):
+        with tempfile.TemporaryDirectory(prefix="rs846-undo-") as tmp:
+            home = Path(tmp) / "home"
+            files = {
+                ".claude/settings.json": "settings-v1\n",
+                ".codex/config.toml": "codex-v1\n",
+                ".kimi-code/config.toml": "kimi-v1\n",
+                ".grok/hooks/harness.json": "grok-v1\n",
+                ".local/libexec/claude-harness/harness-check": "bin-v1\n",
+            }
+            trees = {
+                ".claude/hooks": {"a.sh": "hook-v1\n"},
+                ".gemini/config/plugins": {"p.txt": "agy-v1\n"},
+            }
+            for rel, body in files.items():
+                path = home / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            for rel, children in trees.items():
+                base = home / rel
+                base.mkdir(parents=True)
+                for name, body in children.items():
+                    (base / name).write_text(body, encoding="utf-8")
+            backup = self.mod.do_backup(home, "fixture-host")
+            self.assertEqual((backup / "kimi-config.toml").read_text(encoding="utf-8"), "kimi-v1\n")
+            self.assertEqual((backup / "grok-harness.json").read_text(encoding="utf-8"), "grok-v1\n")
+            self.assertEqual((backup / "agy_plugins/p.txt").read_text(encoding="utf-8"), "agy-v1\n")
+            self.assertEqual((backup / "config.toml").read_text(encoding="utf-8"), "codex-v1\n")
+            (home / ".claude/settings.json").write_text("settings-mut\n", encoding="utf-8")
+            (home / ".kimi-code/config.toml").write_text("kimi-mut\n", encoding="utf-8")
+            (home / ".grok/hooks/harness.json").write_text("grok-mut\n", encoding="utf-8")
+            (home / ".gemini/config/plugins/p.txt").write_text("agy-mut\n", encoding="utf-8")
+            (backup / "grok-harness.json").unlink()
+            first = self._undo(home, backup)
+            self.assertIn("backup missing grok-harness.json", first.stdout)
+            self.assertEqual((home / ".grok/hooks/harness.json").read_text(encoding="utf-8"), "grok-mut\n")
+            self.assertEqual((home / ".kimi-code/config.toml").read_text(encoding="utf-8"), "kimi-v1\n")
+            self.assertEqual((home / ".gemini/config/plugins/p.txt").read_text(encoding="utf-8"), "agy-v1\n")
+            self.assertEqual((home / ".claude/settings.json").read_text(encoding="utf-8"), "settings-v1\n")
+            self.assertEqual((home / ".claude/hooks/a.sh").read_text(encoding="utf-8"), "hook-v1\n")
+            shutil.rmtree(backup / "hooks")
+            aside = home / ".claude/hooks.aside"
+            if aside.exists():
+                shutil.rmtree(aside)
+            (home / ".claude/hooks/a.sh").write_text("hook-mut\n", encoding="utf-8")
+            (home / ".kimi-code/config.toml").write_text("kimi-mut2\n", encoding="utf-8")
+            second = self._undo(home, backup)
+            self.assertIn("backup missing hooks", second.stdout)
+            self.assertEqual((home / ".claude/hooks/a.sh").read_text(encoding="utf-8"), "hook-mut\n")
+            self.assertFalse((home / ".claude/hooks.aside").exists())
+            self.assertEqual((home / ".kimi-code/config.toml").read_text(encoding="utf-8"), "kimi-v1\n")
+
+    def test_other_cli_checks_follow_the_v202_kit(self):
+        with tempfile.TemporaryDirectory(prefix="rs846-cli-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            repo = root / "repo"
+            scripts = repo / "scripts"
+            scripts.mkdir(parents=True)
+            recorder = (
+                "import os, sys\n"
+                "path = os.environ['HOME'] + '/calls.log'\n"
+                "with open(path, 'a', encoding='utf-8') as handle:\n"
+                "    handle.write(' '.join(sys.argv) + '\\n')\n"
+            )
+            for name in ("check_hook_wiring_drift.py", "check_agy_plugin_drift.py"):
+                (scripts / name).write_text(recorder, encoding="utf-8")
+            (scripts / "check_cross_cli_hooks.sh").write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"sh $0 $*\" >> \"$HOME/calls.log\"\n",
+                encoding="utf-8",
+            )
+            bindir = root / "bin"
+            bindir.mkdir()
+            agy = bindir / "agy"
+            agy.write_text(
+                "#!/bin/sh\nprintf '%s\\n' \"agy $*\" >> \"$HOME/calls.log\"\n",
+                encoding="utf-8",
+            )
+            agy.chmod(0o755)
+            for name in ("harness-core", "harness-rails"):
+                (repo / "plugins" / name).mkdir(parents=True)
+            old_home = os.environ.get("HOME")
+            old_path = os.environ.get("PATH")
+            os.environ["HOME"] = str(home)
+            os.environ["PATH"] = str(bindir) + os.pathsep + (old_path or "")
+            try:
+                reasons = []
+                self.mod.cover_other_clis(repo, reasons)
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+                if old_path is None:
+                    os.environ.pop("PATH", None)
+                else:
+                    os.environ["PATH"] = old_path
+            self.assertEqual(reasons, [])
+            text = (home / "calls.log").read_text(encoding="utf-8")
+            positions = [
+                text.find("check_hook_wiring_drift.py"),
+                text.find("agy plugin install"),
+                text.find("harness-rails"),
+                text.find("check_agy_plugin_drift.py"),
+                text.find("--live"),
+            ]
+            self.assertTrue(all(pos >= 0 for pos in positions), text)
+            self.assertEqual(positions, sorted(positions), text)
+            self.assertEqual(text.count("agy plugin install"), 2, text)
+            self.assertNotIn(str(Path.home()), text)
+
+    def _undo(self, home, backup):
+        command = self.mod.undo_command(home, backup)
+        self.assertTrue(command.startswith("undo: "))
+        proc = subprocess.run(
+            ["bash", "-c", command[len("undo: "):]],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("backup missing ", proc.stdout)
+        return proc
+
     def _fixture(self, tmp, pin_matches, guard):
         home = tmp / "home"
         home.mkdir()
@@ -257,6 +439,9 @@ class ReleaseSwitchTest(unittest.TestCase):
         pin.write_text("".join(digest + "  " + name + "\n" for name in PLATFORMS), encoding="utf-8")
         marker = repo / "plugins/harness-core/marker"
         marker.write_text("same\n", encoding="utf-8")
+        manifest = repo / "plugins/harness-core/.codex-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text("{}\n", encoding="utf-8")
         if guard:
             path = repo / "plugins/harness-core/hooks/bash_command_guard.sh"
             path.parent.mkdir(parents=True)
@@ -280,6 +465,12 @@ class ReleaseSwitchTest(unittest.TestCase):
         self.assertTrue(str(script).startswith(str(home.parent)))
         env = os.environ.copy()
         env["HOME"] = str(home)
+        bindir = home.parent / "agy-bin"
+        bindir.mkdir(exist_ok=True)
+        agy = bindir / "agy"
+        agy.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        agy.chmod(0o755)
+        env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
         env["RELEASE_SWITCH_LOG"] = str(home / "deploy.log")
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONPYCACHEPREFIX"] = str(home / "pyc")

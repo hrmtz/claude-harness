@@ -42,10 +42,24 @@ STEPS = (
     "install-harness-check",
     "settings-prediction",
     "sync-hooks",
+    "check-hook-wiring",
+    "agy-reinstall",
+    "check-agy-plugin",
+    "check-cross-cli",
     "compare-caches",
     "control-deny",
     "control-allow",
     "probe",
+)
+# name, path relative to home, directory (not a file)
+BACKUP_ITEMS = (
+    ("settings.json", ".claude/settings.json", False),
+    ("hooks", ".claude/hooks", True),
+    ("harness-check", ".local/libexec/claude-harness/harness-check", False),
+    ("config.toml", ".codex/config.toml", False),
+    ("kimi-config.toml", ".kimi-code/config.toml", False),
+    ("grok-harness.json", ".grok/hooks/harness.json", False),
+    ("agy_plugins", ".gemini/config/plugins", True),
 )
 OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # Split so the source has no literal secret-shaped command.
@@ -198,20 +212,25 @@ def planned_backup(home, host):
     return home / "sanada_backup_persistent" / ("release_" + host + "_" + stamp)
 
 
-def undo_command(home, backup):
+def _undo_item(home, backup, name, rel, is_dir):
     quote = shlex.quote
-    hooks = str(home / ".claude/hooks")
-    aside = hooks + ".aside"
+    src = quote(str(backup / name))
+    dest = quote(str(home / rel))
+    missing = "printf '%s\\n' 'backup missing " + name + "'"
+    if is_dir:
+        aside = quote(str(home / rel) + ".aside")
+        restore = "rm -rf " + aside + " && mv " + dest + " " + aside + " && cp -a " + src + " " + dest
+        test = "[ -d " + src + " ]"
+    else:
+        restore = "cp -p " + src + " " + dest
+        test = "[ -f " + src + " ]"
+    return "if " + test + "; then " + restore + "; else " + missing + "; fi"
+
+
+def undo_command(home, backup):
     parts = [
-        "rm -rf " + quote(aside),
-        "mv " + quote(hooks) + " " + quote(aside),
-        "cp -a " + quote(str(backup / "hooks")) + " " + quote(hooks),
-        "cp -p " + quote(str(backup / "settings.json")) + " "
-        + quote(str(home / ".claude/settings.json")),
-        "cp -p " + quote(str(backup / "harness-check")) + " "
-        + quote(str(home / ".local/libexec/claude-harness/harness-check")),
-        "cp -p " + quote(str(backup / "config.toml")) + " "
-        + quote(str(home / ".codex/config.toml")),
+        _undo_item(home, backup, name, rel, is_dir)
+        for name, rel, is_dir in BACKUP_ITEMS
     ]
     return "undo: " + " && ".join(parts)
 
@@ -229,13 +248,8 @@ def do_backup(home, host):
     dest = planned_backup(home, host)
     dest.mkdir(parents=True, mode=0o700)
     os.chmod(dest, 0o700)
-    mapping = {
-        "settings.json": home / ".claude/settings.json",
-        "hooks": home / ".claude/hooks",
-        "harness-check": home / ".local/libexec/claude-harness/harness-check",
-        "config.toml": home / ".codex/config.toml",
-    }
-    for name, src in mapping.items():
+    for name, rel, _is_dir in BACKUP_ITEMS:
+        src = home / rel
         if not src.exists():
             print("backup missing " + name)
             continue
@@ -343,16 +357,30 @@ def plugin_names(repo, sha):
     return [line.strip() for line in proc.stdout.decode().splitlines() if line.strip() and "/" not in line]
 
 
+def codex_plugin_names(repo, sha):
+    names = []
+    for name in plugin_names(repo, sha):
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+            continue
+        if have_member(repo, sha, "plugins/" + name + "/.codex-plugin/plugin.json"):
+            names.append(name)
+    return names
+
+
 def compare_caches(repo, sha, codex_home):
-    names = set(plugin_names(repo, sha))
+    """Diff Codex plugins only. Other cache directories are reported, not failed."""
+    compared = set(codex_plugin_names(repo, sha))
     cache_root = Path(codex_home) / "plugins/cache/claude-harness"
     if cache_root.is_dir():
-        names.update(path.name for path in cache_root.iterdir() if path.is_dir())
+        for path in sorted(cache_root.iterdir(), key=lambda item: item.name):
+            if not path.is_dir() or path.name in compared:
+                continue
+            if re.fullmatch(r"[A-Za-z0-9._-]+", path.name):
+                print("compare " + path.name + ":cache-extra")
+            else:
+                print("compare cache-extra:bad-name")
     failures = []
-    for name in sorted(names):
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", name):
-            failures.append(name + ":bad-name")
-            continue
+    for name in sorted(compared):
         generations = []
         plugin_cache = cache_root / name
         if plugin_cache.is_dir():
@@ -473,13 +501,88 @@ def dispatcher_controls(home):
 
 
 def materialize_guard(repo, sha, dest):
-    proc = git_cmd(repo, "show", sha + ":" + GUARD_REL)
-    if proc.returncode != 0 or not proc.stdout:
+    """Extract the release harness-core tree and return its guard script.
+
+    dest's parent receives plugins/harness-core so the guard can load lib.sh
+    and the rest of that tree. A lone bash_command_guard.sh exits 2.
+    """
+    archived = git_cmd(repo, "archive", "--format=tar", sha, "plugins/harness-core")
+    if archived.returncode != 0 or not archived.stdout:
         return None
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_bytes(proc.stdout)
-    dest.chmod(0o700)
-    return dest
+    root = Path(dest).parent
+    root.mkdir(parents=True, exist_ok=True)
+    extracted = subprocess.run(["tar", "-C", str(root), "-xf", "-"], input=archived.stdout)
+    guard = root / GUARD_REL
+    if extracted.returncode != 0 or not guard.is_file():
+        return None
+    guard.chmod(0o700)
+    return guard
+
+
+def _run_step(step, cmd, reasons, accept):
+    print("step " + step)
+    try:
+        rc = subprocess.run(cmd).returncode
+    except OSError:
+        print(step + " exit=absent")
+        reasons.append(step + "-absent")
+        return
+    print(step + " exit=" + str(rc))
+    if not accept(rc):
+        reasons.append(step + "-exit-" + str(rc))
+
+
+def cover_other_clis(repo, reasons):
+    """Backup is separate. These are the v202 kit's agy, Kimi and Grok checks."""
+    wiring = repo / "scripts/check_hook_wiring_drift.py"
+    if wiring.is_file():
+        _run_step(
+            "check-hook-wiring",
+            [sys.executable, "-IB", str(wiring)],
+            reasons,
+            lambda rc: rc in (0, 1),
+        )
+    else:
+        print("step check-hook-wiring")
+        print("check-hook-wiring absent")
+        reasons.append("check-hook-wiring-absent")
+    print("step agy-reinstall")
+    for name in ("harness-core", "harness-rails"):
+        target = repo / "plugins" / name
+        try:
+            rc = subprocess.run(["agy", "plugin", "install", str(target)]).returncode
+        except OSError:
+            print("agy-reinstall " + name + " exit=absent")
+            reasons.append("agy-reinstall-" + name + "-absent")
+            continue
+        print("agy-reinstall " + name + " exit=" + str(rc))
+        if rc != 0:
+            reasons.append("agy-reinstall-" + name + "-exit-" + str(rc))
+    agy_check = repo / "scripts/check_agy_plugin_drift.py"
+    if agy_check.is_file():
+        _run_step(
+            "check-agy-plugin",
+            [sys.executable, "-IB", str(agy_check)],
+            reasons,
+            lambda rc: rc == 0,
+        )
+    else:
+        print("step check-agy-plugin")
+        print("check-agy-plugin absent")
+        reasons.append("check-agy-plugin-absent")
+    cross = repo / "scripts/check_cross_cli_hooks.sh"
+    if cross.is_file():
+        # v202.sh runs this and keeps going. Drift here must not force FAIL.
+        _run_step(
+            "check-cross-cli",
+            ["bash", str(cross), "--live"],
+            reasons,
+            lambda _rc: True,
+        )
+    else:
+        print("step check-cross-cli")
+        print("check-cross-cli absent")
+        reasons.append("check-cross-cli-absent")
 
 
 def print_unproven():
@@ -526,6 +629,7 @@ def post_switch(repo, sha, home, build_dir, reasons):
     sync_reason = sync_hooks(repo)
     if sync_reason:
         reasons.append(sync_reason)
+    cover_other_clis(repo, reasons)
     print("step compare-caches")
     for item in compare_caches(repo, sha, home / ".codex"):
         print("compare " + item)
