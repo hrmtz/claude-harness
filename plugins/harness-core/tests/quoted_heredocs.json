@@ -12,7 +12,12 @@
     "cat > a.md <<'E'\nowner's note\nthe \"systemctl status fixture\" one\nowner's note\nE\necho ok",
     "gh issue comment 1 --body-file - <<'E'\nowner's note 'systemctl status fixture' owner's note\nE",
     "python3 - <<'E'\n# owner's note\nx = \"a=b c\"\nprint(x)\nE",
-    "python3 - <<'E'\n# owner's note\nimport subprocess\nprint(\"note=see the systemctl docs\")\nE"
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nprint(\"note=see the systemctl docs\")\nE",
+    "python3 - <<'E'\n# owner's note\nprint(\"see https://example.com/a:b\")\nE",
+    "cat > a.md <<'E'\nowner's note\nsee https://example.com/a:b c\nE",
+    "python3 - <<'E'\n# owner's note\nprint(\"time: 12:00\")\nE",
+    "python3 - <<'E'\n# owner's note\nd = {\"a\": \"b c\", 'x':'y z'}\nprint(d)\nE",
+    "python3 - <<'E'\n# owner's note\nprint(\"note: see the systemctl docs\")\nE"
   ],
   "deny": [
     "bash <<'E'\n# owner's note\nsystemctl status fixture\nE",
@@ -41,7 +46,12 @@
     "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(shell=True,args=\"systemctl status fixture\")\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(x,args=\"systemctl status fixture\")\nE",
     "python3 - <<'E'\n# owner's note\nimport subprocess\nself.cmd=\"systemctl status fixture\"\nsubprocess.run(self.cmd, shell=True)\nE",
-    "python3 - <<'E'\n# owner's note\nimport subprocess\ncmd+=\"systemctl status fixture\"\nsubprocess.run(cmd, shell=True)\nE"
+    "python3 - <<'E'\n# owner's note\nimport subprocess\ncmd+=\"systemctl status fixture\"\nsubprocess.run(cmd, shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\":\"systemctl status fixture\"}\nsubprocess.run(**d, shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {'cmd':'systemctl status fixture'}\nsubprocess.run(d['cmd'], shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nsubprocess.run(**{\"args\":\"systemctl status fixture\",\"shell\":True})\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\": \"systemctl status fixture\"}\nsubprocess.run(**d, shell=True)\nE",
+    "python3 - <<'E'\n# owner's note\nimport subprocess\nd = {\"args\" : \"systemctl status fixture\", \"shell\" : True}\nsubprocess.run(**d)\nE"
   ],
   "deny_credential": [
     "bash <<'E'\ncat ~/.aws/credentials\nE",
