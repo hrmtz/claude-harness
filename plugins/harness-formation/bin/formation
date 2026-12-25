@@ -45,6 +45,8 @@ message_usage() {
     done) args='<summary>' ;;
     ask) args='[--next-state <state>] <question>' ;;
     msg) args='[--inject] <worker_id> <text>' ;;
+    wake) args='<id>' ;;
+    peek) args='<id> [lines]' ;;
     ack) args='<request_id> [summary]' ;;
     resolve) args='<request_id> <summary>' ;;
     review-request) args='<reviewer_id> <subject>' ;;
@@ -713,6 +715,14 @@ Parent (lead) commands:
                                           pull nudge and requires --exclusive-input.
                                           Remote workers can message spawned peers on
                                           the same host without --inject.
+  formation wake <id>                     Type the fixed nudge "read formation inbox"
+                                          into this parent's idle child. Waits out a
+                                          running turn. Types nothing into a dialog.
+                                          Local or remote. Another parent's child is
+                                          refused. A stale tmux server is refused.
+  formation peek <id> [lines]             Read-only pane capture, framed as untrusted
+                                          data. lines is 1-200; default is the
+                                          visible screen. Parent only.
   formation status                        List workers and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
@@ -1082,6 +1092,9 @@ remote_host_call() {
     if [[ "$7" != "$3" ]]; then budget=$((budget + 60 + 110)); fi
   fi
   if [[ "$verb" == deliver ]]; then budget=$((budget + 110)); fi
+  # Idle wait, land window and one retry, or a bounded capture.
+  if [[ "$verb" == wake ]]; then budget=$((budget + 30)); fi
+  if [[ "$verb" == peek ]]; then budget=$((budget + 10)); fi
   deadline=(timeout -k 2 "$budget")
   if [[ "$OSTYPE" == darwin* ]]; then deadline=(h_timeout "$budget"); fi
   for word in "$remote_helper" "$remote_tmux" "$lock_wait" "$@"; do
@@ -1112,6 +1125,8 @@ remote_host_call() {
       reply="${BASH_REMATCH[1]}"
     fi
   done < <(printf '%s\n' "$output")
+  # output is local. Peek prints the frame from this copy; the receipt stays last.
+  remote_output="$output"
   remote_reply=''
   if [[ "$rc" == 0 && ( "$reply" == "ok verb=$verb" || "$reply" == "ok verb=$verb "* ) ]] ||
      [[ "$rc" == 2 && "$reply" =~ ^refused=2\ verb=$verb\ reason=[a-z_]{1,32}$ ]] ||
@@ -2384,6 +2399,9 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
   formation_tmux set-option -p -t "$pane_id" @formation_id "$name" >/dev/null
   formation_tmux set-option -p -t "$pane_id" @formation_task "$task_label" >/dev/null
   formation_tmux set-option -p -t "$pane_id" @formation_cli "$cli" >/dev/null
+  # Wake and peek match this UUID. Claude and Codex also copy it onto
+  # @formation_released_session or @formation_gate when the CLI is released.
+  formation_tmux set-option -p -t "$pane_id" @formation_spawn_id "$spawn_id" >/dev/null
   formation_tmux set-option -p -t "$pane_id" @formation_bypass "$bypass" >/dev/null
   formation_tmux set-option -p -t "$pane_id" @formation_exclusive_input "$exclusive_input" >/dev/null
   formation_tmux set-option -p -t "$pane_id" @formation_parent_id "$parent_id" >/dev/null
@@ -3592,6 +3610,222 @@ cmd_inbox() {
   fi
 }
 
+# Parent-only. Local registry wins: a wrong parent is exit 8 and is not
+# retried as a remote id. Remote rows are reached only when no local row exists.
+child_prepare() {
+  local id="$1" usage="$2" row remote parent_here
+  remote_require_parent || return $?
+  [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "$usage" >&2; return 2; }
+  row="$(registry_get "$id")" || return 2
+  if [[ -n "$row" ]]; then
+    parent_here="$(jq -r '.parent_id // empty' <<<"$row")" || return 2
+    if [[ "$parent_here" != "$parent_id" ]]; then
+      echo "formation: REFUSED (exit 8): $id belongs to another parent" >&2
+      return 8
+    fi
+    CHILD_KIND=local
+    CHILD_ROW="$row"
+    return 0
+  fi
+  remote="$(remote_recipient "$id")" || return $?
+  if [[ -z "$remote" || "$remote" == null ]]; then
+    echo "no such worker: $id" >&2
+    return 2
+  fi
+  parent_here="$(jq -r '.parent_id // empty' <<<"$remote")" || return 2
+  if [[ "$parent_here" != "$parent_id" ]]; then
+    echo "formation: REFUSED (exit 8): $id belongs to another parent" >&2
+    return 8
+  fi
+  if ! jq -e '.state == "active" and .origin == "spawn"' <<<"$remote" >/dev/null; then
+    echo "formation: REFUSED (exit 8): $id is not an active spawned child" >&2
+    return 8
+  fi
+  CHILD_KIND=remote
+  CHILD_ROW="$remote"
+}
+
+# Refuse a missing socket before tmux_server.py, which would start a server.
+child_local_check() {
+  local pane socket pid sid spawn released gate live
+  pane="$(jq -r '.pane_id // empty' <<<"$CHILD_ROW")" || return 2
+  socket="$(jq -r '.tmux_socket // empty' <<<"$CHILD_ROW")" || return 2
+  pid="$(jq -r '.tmux_server_pid // empty' <<<"$CHILD_ROW")" || return 2
+  sid="$(jq -r '.session_id // empty' <<<"$CHILD_ROW")" || return 2
+  [[ "$pane" =~ ^%[0-9]+$ && "$socket" == /* && "$pid" =~ ^[1-9][0-9]*$ &&
+     "$sid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
+    echo "formation: REFUSED (exit 8): stale tmux server binding" >&2
+    return 8
+  }
+  if [[ ! -S "$socket" ]]; then
+    echo "formation: REFUSED (exit 8): stale tmux server binding" >&2
+    return 8
+  fi
+  mailbox_bind_tmux "$CHILD_ROW" || return $?
+  live="$(formation_tmux display-message -p -t "$pane" '#{pane_id} #{pid} #{pane_dead}')" || {
+    echo "formation: REFUSED (exit 8): stale tmux server binding" >&2
+    return 8
+  }
+  [[ "$live" == "$pane $pid 0" ]] || {
+    echo "formation: REFUSED (exit 8): pane binding does not match" >&2
+    return 8
+  }
+  spawn="$(formation_tmux show-options -p -q -v -t "$pane" @formation_spawn_id 2>/dev/null || true)"
+  released="$(formation_tmux show-options -p -q -v -t "$pane" @formation_released_session 2>/dev/null || true)"
+  gate="$(formation_tmux show-options -p -q -v -t "$pane" @formation_gate 2>/dev/null || true)"
+  [[ "$spawn" == "$sid" || "$released" == "$sid" || "$gate" == "$sid" ]] || {
+    echo "formation: REFUSED (exit 8): session id is not on the pane" >&2
+    return 8
+  }
+  CHILD_PANE="$pane"
+}
+
+child_nudge_cli() {
+  local cli
+  cli="$(jq -r '.cli // empty' <<<"$CHILD_ROW")" || return 2
+  if [[ "$cli" == claude || "$cli" == codex ]]; then
+    FORMATION_NUDGE_CLI="$cli"
+  else
+    FORMATION_NUDGE_CLI=""
+  fi
+  export FORMATION_NUDGE_CLI
+}
+
+child_wake_status() {
+  local id="$1" word="$2"
+  printf 'wake %s result=%s\n' "$id" "$word"
+  case "$word" in
+    landed) return 0 ;;
+    busy) return 13 ;;
+    not_landed) return 14 ;;
+    unconfirmed) return 11 ;;
+    *) return 2 ;;
+  esac
+}
+
+child_local_wake() {
+  local id="$1" word rc=0
+  child_local_check || return $?
+  child_nudge_cli || return $?
+  word="$(formation_wake_nudge "$CHILD_PANE" "$parent_id")" || rc=$?
+  [[ "$rc" == 0 ]] || return "$rc"
+  child_wake_status "$id" "$word"
+}
+
+child_peek_lines() {
+  local lines="${1:-}"
+  [[ -z "$lines" ]] && return 0
+  [[ "$lines" =~ ^[1-9][0-9]{0,2}$ && "$lines" -le 200 ]] || return 1
+}
+
+child_local_peek() {
+  local lines="${1:-}" cap
+  child_peek_lines "$lines" || {
+    echo "usage: formation peek <id> [lines]" >&2
+    return 2
+  }
+  child_local_check || return $?
+  if [[ -n "$lines" ]]; then
+    cap="$(formation_tmux capture-pane -p -J -t "$CHILD_PANE" -S "-$lines")" || return 2
+  else
+    cap="$(formation_tmux capture-pane -p -J -t "$CHILD_PANE")" || return 2
+  fi
+  printf '%s\n' "$cap" | formation_frame_capture
+}
+
+# Do not mailbox_bind_tmux a remote row. Its tmux_binding is the parent's server.
+child_remote_ids() {
+  CHILD_HOST="$(jq -r '.host // empty' <<<"$CHILD_ROW")" || return 2
+  CHILD_PANE="$(jq -r '.pane_id // empty' <<<"$CHILD_ROW")" || return 2
+  CHILD_SID="$(jq -r '.session_id // empty' <<<"$CHILD_ROW")" || return 2
+  CHILD_CLI="$(jq -r '.cli // empty' <<<"$CHILD_ROW")" || return 2
+  [[ "$CHILD_HOST" =~ ^[a-z0-9][a-z0-9-]{0,62}$ && "$CHILD_PANE" =~ ^%[0-9]+$ &&
+     "$CHILD_SID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$CHILD_CLI" =~ ^(claude|codex|kimi|grok|agy|qwen)$ &&
+     "$parent_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]
+}
+
+child_remote_wake() {
+  local id="$1" word got
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply remote_output
+  child_remote_ids || { echo "usage: formation wake <id>" >&2; return 2; }
+  remote_load_host "$CHILD_HOST" || return $?
+  remote_output=""
+  remote_reply=""
+  remote_host_call wake "$id" "$CHILD_SID" "$CHILD_PANE" "$parent_id" "$CHILD_CLI" </dev/null || true
+  if [[ "$remote_reply" =~ ^ok\ verb=wake\ result=(landed|busy|not_landed|unconfirmed)\ pane=(%[0-9]+)$ ]]; then
+    word="${BASH_REMATCH[1]}"
+    got="${BASH_REMATCH[2]}"
+    [[ "$got" == "$CHILD_PANE" ]] || {
+      echo "formation: REFUSED (exit 8): remote pane does not match" >&2
+      return 8
+    }
+    child_wake_status "$id" "$word"
+    return $?
+  fi
+  if [[ "$remote_reply" =~ ^refused=2\ verb=wake\ reason=([a-z_]{1,32})$ ]]; then
+    echo "remote wake ${BASH_REMATCH[1]}" >&2
+    return 8
+  fi
+  echo "formation: remote wake failed" >&2
+  return 2
+}
+
+child_remote_peek() {
+  local id="$1" lines="${2:-}"
+  local remote_ssh remote_back remote_helper remote_client remote_tmux remote_ingest remote_cwd remote_clis remote_timeout remote_reply remote_output
+  child_peek_lines "$lines" || { echo "usage: formation peek <id> [lines]" >&2; return 2; }
+  child_remote_ids || { echo "usage: formation peek <id> [lines]" >&2; return 2; }
+  remote_load_host "$CHILD_HOST" || return $?
+  remote_output=""
+  remote_reply=""
+  if [[ -n "$lines" ]]; then
+    remote_host_call peek "$id" "$CHILD_SID" "$CHILD_PANE" "$lines" </dev/null || true
+  else
+    remote_host_call peek "$id" "$CHILD_SID" "$CHILD_PANE" </dev/null || true
+  fi
+  if [[ "$remote_reply" == "ok verb=peek" ]]; then
+    printf '%s\n' "$remote_output" | sed '$ { /^ok verb=peek$/d; }'
+    return 0
+  fi
+  if [[ "$remote_reply" =~ ^refused=2\ verb=peek\ reason=([a-z_]{1,32})$ ]]; then
+    echo "remote peek ${BASH_REMATCH[1]}" >&2
+    return 8
+  fi
+  echo "formation: remote peek failed" >&2
+  return 2
+}
+
+cmd_wake() {
+  local id="${1:-}"
+  if [[ "$id" == -h || "$id" == --help ]]; then
+    message_usage wake
+    return 0
+  fi
+  [[ $# == 1 ]] || { echo "usage: formation wake <id>" >&2; return 2; }
+  child_prepare "$id" "usage: formation wake <id>" || return $?
+  case "$CHILD_KIND" in
+    local) child_local_wake "$id" ;;
+    remote) child_remote_wake "$id" ;;
+    *) echo "formation: remote wake failed" >&2; return 2 ;;
+  esac
+}
+
+cmd_peek() {
+  local id="${1:-}" lines="${2:-}"
+  if [[ "$id" == -h || "$id" == --help ]]; then
+    message_usage peek
+    return 0
+  fi
+  [[ $# == 1 || $# == 2 ]] || { echo "usage: formation peek <id> [lines]" >&2; return 2; }
+  child_prepare "$id" "usage: formation peek <id> [lines]" || return $?
+  case "$CHILD_KIND" in
+    local) child_local_peek "$lines" ;;
+    remote) child_remote_peek "$id" "$lines" ;;
+    *) echo "formation: remote peek failed" >&2; return 2 ;;
+  esac
+}
+
 cmd_reap() {
   mailbox_require_identity || return $?
   local force=0
@@ -3895,7 +4129,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   # must stay on the same side of a handoff. Never pin a lock in a follower.
   case "$cmd:${1:-}" in
     inbox:--follow) ;;
-    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*)
+    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*|wake:*|peek:*)
       formation_route_lock || exit $?
       if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
         actor="$(mailbox_require_identity && self_id)" || exit 8
@@ -3914,6 +4148,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     remote-register) cmd_remote_register "$@" ;;
     remote-close) cmd_remote_close "$@" ;;
     msg)    cmd_msg    "$@" ;;
+    wake)   cmd_wake   "$@" ;;
+    peek)   cmd_peek   "$@" ;;
     status) cmd_status "$@" ;;
     registry-check) cmd_registry_check "$@" ;;
     registry-backfill) cmd_registry_backfill "$@" ;;
