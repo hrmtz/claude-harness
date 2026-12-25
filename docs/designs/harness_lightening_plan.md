@@ -266,15 +266,17 @@ commands and 19 on a Bash call, the drift check could not parse 13, and
 removing the prefix in a simulation left 26 commands, 13 of them duplicates,
 as did revert followed by sync.
 
-[#848](https://github.com/hrmtz/claude-harness/issues/848) records the exact
-command texts a sync writes in `~/.claude/state/harness-sync-deployed.json`
-(`scripts/sync_hooks_to_live.py` `write_deployed`). The file is not a key
+[#848](https://github.com/hrmtz/claude-harness/issues/848) records each
+command a sync writes, with its manifest script, in
+`~/.claude/state/harness-sync-deployed.json`
+(`scripts/sync_hooks_to_live.py` `stage_deployed`). The file is not a key
 in `settings.json`: Claude Code validates that file, and other tools
-rewrite it. The next sync that understands the file drops those texts, so
-re-running that older sync replaces the newer commands. A missing or
-unreadable record drops nothing. Re-running a sync that predates the file
-still duplicates. Undo remains restoring the settings backup and that
-record, not an older sync.
+rewrite it. The next sync drops a recorded text only when that script is
+still declared and the text is a harness dispatcher, so re-running that
+older sync replaces the newer commands. A hook removed from the manifest
+is not trusted. A missing, unreadable, or corrupt record drops nothing.
+Re-running a sync that predates the file still duplicates. Undo remains
+restoring the settings backup and that record, not an older sync.
 
 - Change: migrate a live registration only when it can be proven to come from
   an earlier manifest. A registration is the triple of event, matcher and

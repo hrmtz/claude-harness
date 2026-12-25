@@ -620,9 +620,11 @@ the current command text keeps those rows and appends its own, so each
 hook runs twice
 ([#848](https://github.com/hrmtz/claude-harness/issues/848)). The record
 lives beside other harness state, not in `settings.json`: Claude Code
-validates that file, and other tools rewrite it. A later sync that
-understands the file replaces those exact texts. A missing or unreadable
-record drops nothing. A sync that predates the file still appends.
+validates that file, and other tools rewrite it. Each entry is
+`{"text", "hook"}`. A later sync replaces a recorded text only when that
+hook is still declared and the text is a harness dispatcher. A missing,
+unreadable, or corrupt record drops nothing. A sync that predates the file
+still appends.
 
 ### Only named exceptions
 

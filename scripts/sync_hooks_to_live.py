@@ -9,12 +9,12 @@ plugin (SoT) -> live ~/.claude/:
   4. rebuild settings.json hooks = plugin hooks.json union (paths rewritten to
      $HOME/.claude/hooks/), replacing managed registrations under any matcher,
      removing the #648 hooks and preserving foreign entries and non-hooks keys.
-     Record the command texts this sync deploys in
-     ~/.claude/state/harness-sync-deployed.json, not in settings.json.
-     The next run drops those exact texts, so a newer form written by a later
-     sync is replaced instead of appended (#848). A missing or unreadable
-     record drops nothing. A command that is not in that file and is not a
-     managed script stays.
+     Record each command this sync deploys, with the manifest script it belongs
+     to, in ~/.claude/state/harness-sync-deployed.json, not in settings.json.
+     The next run drops that exact text only when the script is still declared
+     and the text is a harness dispatcher, so a newer form is replaced instead
+     of appended (#848). A hook removed from the manifest is no longer trusted.
+     A missing or unreadable record drops nothing. Anything else stays.
 
 Idempotent. --dry-run prints the plan without writing and names the
 checkout path and commit it read. --source TREE with --dry-run reads
@@ -352,6 +352,8 @@ def plugin_wiring():
     stamp_root = canonical_plugins_root()
     merged = {}
     commands = set()
+    declared = set()
+    rows = []
     scripts = {("harness-core", f"hooks/{name}") for name in RETIRED_CORE_HOOKS}
     for p in plugins:
         hj = f"{read_root}/{p}/hooks/hooks.json"
@@ -361,15 +363,21 @@ def plugin_wiring():
                 nb = dict(blk, hooks=[])
                 for h in blk.get("hooks", []):
                     entry = PLUGIN_ENTRY_RE.search(h["command"])
+                    hook_id = None
                     if entry:
-                        scripts.add((p, entry[0].removeprefix("${CLAUDE_PLUGIN_ROOT}/")))
+                        rel = entry[0].removeprefix("${CLAUDE_PLUGIN_ROOT}/")
+                        scripts.add((p, rel))
+                        hook_id = f"{p}/{rel}"
                     command = expand_command(h["command"], f"{stamp_root}/{p}")
+                    if hook_id:
+                        declared.add(hook_id)
+                        rows.append((hook_id, command))
                     commands.add(command.removeprefix(AGY_CHECK))
                     # Settings synced before #615 hold the fallback without the bytecode switch.
                     commands.add(command.replace(NO_BYTECODE, "").removeprefix(AGY_CHECK))
                     nb["hooks"].append(dict(h, command=command))
                 merged.setdefault(event, []).append(nb)
-    return merged, commands, scripts
+    return merged, commands, scripts, declared, rows
 
 
 def retired_dispatchers():
@@ -386,40 +394,71 @@ def retired_dispatchers():
            f'{dispatcher} harness-core hooks/{name} 2>/dev/null || exit 0')
 
 
-def deployed_texts(path=None):
-    """Texts a previous sync recorded. A bad file is an empty record (#848).
+# Dispatcher path token. A user command that only borrows a script basename does not match.
+_DISPATCHER_SHAPE = re.compile(r'(?:^|[/"\s])harness-hook(?:["\s]|$)')
 
-    A parser that pulls the dispatcher invocation out of an unknown future
-    form also matches a user's hook that embeds that invocation and then
-    adds its own suffix. Only an exact recorded text is dropped.
+
+def read_deployed(path=None):
+    """(hook, text) rows. A missing or corrupt file is an empty record (#848).
+
+    A bare list of strings is corrupt: that shape trusted any edited text.
     """
     try:
         with open(path or DEPLOYED_PATH, encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, json.JSONDecodeError, UnicodeError):
-        return set()
-    if not isinstance(raw, list) or any(not isinstance(item, str) or item == "" for item in raw):
-        return set()
-    return set(raw)
+        return []
+    if not isinstance(raw, list):
+        return []
+    rows = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return []
+        text, hook = item.get("text"), item.get("hook")
+        if (not isinstance(text, str) or text == ""
+                or not isinstance(hook, str) or hook == ""
+                or set(item) - {"text", "hook"}):
+            return []
+        rows.append((hook, text))
+    return rows
 
 
-def write_deployed(texts, path=None):
-    """Replace the record atomically. A crash keeps the previous file."""
+def trusted_recorded(declared, path=None):
+    """Recorded texts whose hook is still declared and whose text is a dispatcher.
+
+    A declaration that disappeared is not trusted, so the live row stays for
+    the drift check. A user command edited into the record has neither the
+    harness-hook token nor the manifest script path, so it stays too.
+    """
+    texts = set()
+    for hook, text in read_deployed(path):
+        if hook not in declared:
+            continue
+        # Plain bin entrypoints have no harness-hook token; the script path is their shape.
+        if _DISPATCHER_SHAPE.search(text) or hook in text:
+            texts.add(text)
+    return texts
+
+
+def stage_deployed(rows, path=None):
+    """Fsync the new record to a temp in its directory. Does not replace the live file."""
     path = path or DEPLOYED_PATH
     directory = os.path.dirname(path)
     created = not os.path.isdir(directory)
     os.makedirs(directory, mode=0o700, exist_ok=True)
     if created:
         os.chmod(directory, 0o700)
-    payload = json.dumps(sorted(texts), indent=2) + "\n"
+    payload = json.dumps(
+        [{"text": text, "hook": hook} for hook, text in sorted(set(rows))],
+        indent=2,
+    ) + "\n"
     fd, tmp = tempfile.mkstemp(prefix=".harness-sync-deployed.", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
-        os.chmod(path, 0o600)
+        return tmp
     except BaseException:
         try:
             os.unlink(tmp)
@@ -428,9 +467,16 @@ def write_deployed(texts, path=None):
         raise
 
 
+def commit_deployed(tmp, path=None):
+    """Publish a staged record. A crash before this keeps the previous file."""
+    path = path or DEPLOYED_PATH
+    os.replace(tmp, path)
+    os.chmod(path, 0o600)
+
+
 def build_settings(live=None):
     root = canonical_plugins_root()
-    merged, commands, scripts = plugin_wiring()
+    merged, commands, scripts, declared, rows = plugin_wiring()
     commands.update(retired_dispatchers())
     # A managed directory alone does not make a personal script ours (#496).
     bases = {os.path.realpath(root), os.path.realpath(f"{INVOKED_REPO}/plugins")}
@@ -462,7 +508,9 @@ def build_settings(live=None):
     if live is None:
         with open(LIVE_SETTINGS, encoding="utf-8") as source:
             live = json.load(source)
-    remembered.update(deployed_texts())
+    # Current manifest texts are already in `commands`, so a record that was
+    # not published after settings.json was written does not append a second copy.
+    remembered.update(trusted_recorded(declared))
     final = {}
     for event, blocks in live.get("hooks", {}).items():
         external = []
@@ -477,20 +525,13 @@ def build_settings(live=None):
             final[event] = merged.get(event, []) + external
     for event, blocks in merged.items():
         final.setdefault(event, blocks)
-    written = {
-        hook.get("command")
-        for blocks in merged.values()
-        for block in blocks
-        for hook in block.get("hooks", [])
-        if isinstance(hook, dict) and isinstance(hook.get("command"), str)
-    }
     new = dict(live)
     new.pop(DEPLOYED_KEY, None)
     new["hooks"] = final
-    # Exact texts written into hook entries. Variants and retired strings stay
-    # in `commands` for this run, but recording them would keep a removed
-    # script's name in the sidecar after the registration is gone.
-    return new, sorted(set(final) - set(merged)), sorted(written)
+    # Exact texts written into hook entries, each tied to its manifest script.
+    # Variants and retired strings stay in `commands` for this run, but recording
+    # them would keep a removed script's name in the sidecar after it is gone.
+    return new, sorted(set(final) - set(merged)), rows
 
 
 def block_spans(text, settings):
@@ -609,12 +650,31 @@ def main():
         # Manifest commands only. Foreign live commands stay out of stdout.
         print_planned(plugin_wiring()[0])
     if not dry:
-        result = render_settings(source, live, new)
-        with open(LIVE_SETTINGS, "w", encoding="utf-8", newline="") as handle:
-            handle.write(result)
+        # Stage the record before settings.json. If publishing it fails after
+        # the settings write, the next run still owns current manifest texts.
         try:
-            write_deployed(deployed)
+            staged = stage_deployed(deployed)
         except OSError as exc:
+            print(f"error: cannot record deployed commands: {exc}", file=sys.stderr)
+            sys.exit(1)
+        result = render_settings(source, live, new)
+        try:
+            with open(LIVE_SETTINGS, "w", encoding="utf-8", newline="") as handle:
+                handle.write(result)
+        except OSError as exc:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
+            print(f"error: cannot write settings: {exc}", file=sys.stderr)
+            sys.exit(1)
+        try:
+            commit_deployed(staged)
+        except OSError as exc:
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
             print(f"error: cannot record deployed commands: {exc}", file=sys.stderr)
             sys.exit(1)
     print(f"{'would write' if dry else 'wrote'} settings.json  (preserved live-only events: {preserved})")

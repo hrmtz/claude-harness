@@ -274,6 +274,8 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         # parse that form. It drops the texts the newer sync recorded and
         # writes one current entry. An unrecorded user hook stays (#848).
         standard = self.sync({})["hooks"]
+        record = self.home / ".claude/state/harness-sync-deployed.json"
+        by_text = {item["text"]: item["hook"] for item in json.loads(record.read_text())}
         hooks = json.loads(json.dumps(standard))
         recorded = []
         for blocks in hooks.values():
@@ -282,13 +284,11 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
                     command = hook.get("command")
                     if isinstance(command, str):
                         hook["command"] = "eval :; " + command
-                        recorded.append(hook["command"])
+                        recorded.append({"text": hook["command"], "hook": by_text[command]})
         user_named = {"type": "command", "command": "bash /opt/personal/branch_policy_guard.sh"}
         user_prefix = {"type": "command", "command": "eval :; bash /opt/personal/my_other.sh"}
         hooks["PreToolUse"][0]["hooks"].append(user_named)
         hooks["UserPromptSubmit"].append({"hooks": [user_prefix]})
-        record = self.home / ".claude/state/harness-sync-deployed.json"
-        record.parent.mkdir(parents=True, exist_ok=True)
         record.write_text(json.dumps(recorded))
         self.settings.write_text(json.dumps({"model": "keep", "hooks": hooks}))
         self.run_sync()
@@ -312,6 +312,7 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.assertIn(user_prefix, [h for _, h in self.entries(after, "UserPromptSubmit")])
         saved = json.loads(record.read_text())
         self.assertIsInstance(saved, list)
+        self.assertTrue(all(isinstance(item, dict) and item.get("hook") and item.get("text") for item in saved))
         self.assertNotIn("eval :; ", json.dumps(saved))
         first = self.settings.read_bytes()
         record_bytes = record.read_bytes()
@@ -335,7 +336,85 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         self.assertNotIn("harnessSyncDeployed", after)
         saved = json.loads(record.read_text())
         self.assertIsInstance(saved, list)
-        self.assertNotIn("bash /opt/personal/my_hook.sh", saved)
+        self.assertNotIn("bash /opt/personal/my_hook.sh", [item.get("text") for item in saved])
+
+    def test_edited_record_does_not_drop_user_hook(self) -> None:
+        # A valid record edited to name a user command must not drop that command.
+        user = {"type": "command", "command": "bash /opt/personal/my_hook.sh"}
+        foreign = {"hooks": [user]}
+        self.sync({"Notification": [foreign]})
+        record = self.home / ".claude/state/harness-sync-deployed.json"
+        saved = json.loads(record.read_text())
+        saved.append({"text": user["command"], "hook": saved[0]["hook"]})
+        record.write_text(json.dumps(saved))
+        self.run_sync()
+        after = json.loads(self.settings.read_text())
+        self.assertIn(foreign, after["hooks"]["Notification"])
+        rewritten = json.loads(record.read_text())
+        self.assertNotIn(user["command"], [item["text"] for item in rewritten])
+
+    def test_removed_hook_record_is_not_trusted(self) -> None:
+        # A hook deleted from the manifest stops being owned, even if its text was recorded.
+        manifest = self.repo / "plugins/harness-core/hooks/hooks.json"
+        script = manifest.parent / "custom_removed.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        payload = json.loads(manifest.read_text())
+        raw = (
+            'test -x "${HOME}/.local/bin/harness-hook" && '
+            'exec bash "${CLAUDE_PLUGIN_ROOT}/hooks/custom_removed.sh"; '
+            'exec "${HOME}/.local/bin/harness-hook" harness-core hooks/custom_removed.sh'
+        )
+        payload["hooks"].setdefault("Notification", []).append(
+            {"hooks": [{"type": "command", "command": raw}]}
+        )
+        manifest.write_text(json.dumps(payload))
+        first = self.sync({})["hooks"]
+        deployed = [
+            hook["command"]
+            for block in first.get("Notification", [])
+            for hook in block.get("hooks", [])
+            if "custom_removed.sh" in hook.get("command", "")
+        ]
+        self.assertEqual(len(deployed), 1)
+        payload["hooks"]["Notification"] = [
+            block for block in payload["hooks"]["Notification"]
+            if not any("custom_removed.sh" in hook.get("command", "") for hook in block.get("hooks", []))
+        ]
+        if not payload["hooks"]["Notification"]:
+            del payload["hooks"]["Notification"]
+        manifest.write_text(json.dumps(payload))
+        self.settings.write_text(json.dumps({"model": "keep", "hooks": first}))
+        self.run_sync()
+        after = json.loads(self.settings.read_text())["hooks"]
+        live = [
+            hook["command"]
+            for block in after.get("Notification", [])
+            for hook in block.get("hooks", [])
+        ]
+        self.assertIn(deployed[0], live)
+
+    def test_stale_record_does_not_duplicate_current_commands(self) -> None:
+        # settings.json already has this run's commands; the record still names the previous form.
+        first = self.sync({})
+        record = self.home / ".claude/state/harness-sync-deployed.json"
+        saved = json.loads(record.read_text())
+        record.write_text(json.dumps([
+            {"text": "eval :; " + item["text"], "hook": item["hook"]} for item in saved
+        ]))
+        self.run_sync()
+
+        def commands(tree: dict) -> list[str]:
+            return [hook["command"] for event in tree for _, hook in self.entries(tree, event) if "command" in hook]
+
+        current = commands(first["hooks"])
+        live = commands(json.loads(self.settings.read_text())["hooks"])
+        for command in set(current):
+            self.assertEqual(live.count(command), current.count(command), command)
+            self.assertNotIn("eval :; " + command, live)
+        record.unlink()
+        self.run_sync()
+        again = commands(json.loads(self.settings.read_text())["hooks"])
+        self.assertEqual(again, live)
 
 
 if __name__ == "__main__":
