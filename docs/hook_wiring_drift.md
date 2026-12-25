@@ -49,7 +49,28 @@ manifest entries, including all declared matchers. **A custom matcher, timeout
 or status message on a managed script will be lost.** This changes the
 ownership rule from [#496](https://github.com/hrmtz/claude-harness/issues/496).
 Personal scripts, commands from separate clones and unrecognized wrappers
-stay in their original blocks.
+stay in their original blocks. Sync records each command it writes, paired
+with the manifest script it belongs to (`{"text", "hook"}`), in
+`~/.claude/state/harness-sync-deployed.json`, not in `settings.json`.
+Claude Code validates that file, and other tools rewrite it. The record drops a live command only when that exact text is recorded, its
+`hook` is still declared in the manifest this run reads, and the text is a
+harness dispatcher (a `harness-hook` token, or the script path of a plain
+`bin/` entrypoint). Current manifest commands, retired dispatchers, and
+managed script paths are still owned without the record. A hook removed
+from the manifest is not trusted via the record, so its live row stays and
+the drift check can report it. A newer recorded form is then replaced
+instead of appended
+([#848](https://github.com/hrmtz/claude-harness/issues/848)). A missing,
+unreadable, or corrupt record, including a bare list of strings, drops
+nothing through the record. Pasting a user command that is not a harness
+dispatcher into the record does not remove it. A suffix such as
+` # personal` keeps a different text. Current manifest commands stay owned
+even if the record was not published after `settings.json` was written.
+Do not undo a hook change by running an older sync that does not understand
+the file: that rerun appends,
+and the hook runs twice. Restore the settings backup, and restore or delete
+the record with it. The sync backup copies the record as
+`harness-sync-deployed.json` when it is a regular file.
 
 Sync also removes registrations of the three harness-core scripts retired in
 [#648](https://github.com/hrmtz/claude-harness/pull/648) under any event.
