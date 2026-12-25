@@ -108,7 +108,7 @@ All agents and the owner post as `hrmtz`, so the author proves nothing.
 Tying a post to a reviewer needs two joins, and both can be missing:
 
 - **Roles**, two separate facts: repo/PR → reviewer and repo/PR → implementer.
-  Review requests have only a free-text `subject` (`lib/reviews.sh:87-99`), and
+  Review requests have only a free-text `subject` (`lib/reviews.sh:88-100`), and
   `requester_id` is whoever called `review-request` (`bin/formation:2762`), not
   proof of authorship; a reviewer briefed by file has no request at all. A role
   counts only when a briefing file or review subject names that repo/PR and
