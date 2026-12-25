@@ -353,6 +353,23 @@ class SyncKeepsPersonalEntriesTest(unittest.TestCase):
         rewritten = json.loads(record.read_text())
         self.assertNotIn(user["command"], [item["text"] for item in rewritten])
 
+    def test_edited_record_hook_id_comment_does_not_drop_user_hook(self) -> None:
+        # A hooks/ id pasted into a comment is not the plain bin entrypoint shape.
+        self.sync({})
+        record = self.home / ".claude/state/harness-sync-deployed.json"
+        saved = json.loads(record.read_text())
+        hook = next(item["hook"] for item in saved if "/hooks/" in item["hook"])
+        user = {"type": "command", "command": f"bash /opt/personal/my_hook.sh # {hook}"}
+        foreign = {"hooks": [user]}
+        settings = json.loads(self.settings.read_text())
+        settings["hooks"].setdefault("Notification", []).append(foreign)
+        self.settings.write_text(json.dumps(settings))
+        saved.append({"text": user["command"], "hook": hook})
+        record.write_text(json.dumps(saved))
+        self.run_sync()
+        after = json.loads(self.settings.read_text())
+        self.assertIn(foreign, after["hooks"]["Notification"])
+
     def test_removed_hook_record_is_not_trusted(self) -> None:
         # A hook deleted from the manifest stops being owned, even if its text was recorded.
         manifest = self.repo / "plugins/harness-core/hooks/hooks.json"

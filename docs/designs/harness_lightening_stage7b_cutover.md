@@ -723,9 +723,10 @@ content, as a deploy. The Stage 2 freeze and file-only preflight apply
 5. Compare full registrations before and after including matcher, position,
    arguments, timeout, personal entries and converted commands. Claude
    sync replaces a live command when it equals a current manifest command,
-   parses as a managed script, or is a recorded dispatcher text whose hook
-   is still declared in `~/.claude/state/harness-sync-deployed.json`.
-   Every other entry stays (`scripts/sync_hooks_to_live.py:477-534`).
+   parses as a managed script, or is a recorded dispatcher text whose
+   manifest script is still declared. The record is
+   `~/.claude/state/harness-sync-deployed.json`. Every other entry stays
+   (`scripts/sync_hooks_to_live.py` `build_settings`).
    Match the exact owned old entry, then require **zero old and exactly one
    new**. Test a deliberately retained duplicate and require a stop before
    activation. Abort on ambiguity, drift or duplicate invocation. Check

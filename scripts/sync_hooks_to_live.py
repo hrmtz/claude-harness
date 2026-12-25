@@ -434,8 +434,9 @@ def trusted_recorded(declared, path=None):
     for hook, text in read_deployed(path):
         if hook not in declared:
             continue
-        # Plain bin entrypoints have no harness-hook token; the script path is their shape.
-        if _DISPATCHER_SHAPE.search(text) or hook in text:
+        # Plain bin entrypoints have no harness-hook token. A hooks/ id inside a
+        # comment is not that shape.
+        if _DISPATCHER_SHAPE.search(text) or ("/bin/" in hook and hook in text):
             texts.add(text)
     return texts
 
