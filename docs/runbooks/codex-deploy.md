@@ -89,10 +89,26 @@ switches in that same run. Without `--wait`, backup, inventory, announce and
 quiet still run, and a time that is still in the future is refused before
 `switch` starts.
 
-`--dry-run` prints every step and changes nothing. Rehearse that way, with
-a temporary `HOME`, before the first live switch. The lead runs the live one.
+`--dry-run` prints every step and does not switch, back up, or write the
+checkout or home. It does `git fetch --no-tags origin dev`, so the
+remote-tracking ref can move. Rehearse that way, with a temporary `HOME`,
+before the first live switch. The lead runs the live one.
 
-A live run refuses before backup or any Codex phase when the release file
+Before backup or any Codex phase the run fetches `origin dev` and refuses
+with `origin-dev-missing` when that ref is absent, `origin-fetch-failed`
+when the fetch fails, and `not-on-origin-dev` when the release is not
+contained in it. It refuses `downgrade` unless `HEAD` is an ancestor of the
+release (the same commit is allowed). It refuses `dirty-checkout` when
+`git status --porcelain` is not empty. It refuses `formation-path` unless
+`formation` on `PATH` resolves to
+`plugins/harness-formation/bin/formation` in the same checkout that
+`~/.local/bin/harness-hook` names. `make_kit` refuses `kit-member-missing`
+without `plugins/harness-formation/lib/codex_gate.py` and
+`scripts/lib/codex_deploy_controls.py`, and refuses `codex-pin-missing` or
+`codex-native-missing` when the CLI pin or the native Codex binary cannot
+be shown. It prints `codex-pin`, `codex-native`, the native `--version`
+line and `native` plus the first 16 hex digits of that binary's sha256.
+It also refuses when the release file
 `plugins/harness-core/bin/harness-check.sha256` does not match the binary
 in `--build-dir` for this OS and architecture, and when
 `plugins/harness-core/hooks/bash_command_guard.sh` is missing from the
@@ -103,8 +119,10 @@ Codex `inventory`, `announce`, `quiet`, `switch` and `probe` are
 does not carry a second deployer. The run id is printed as `run=`. A
 `probe: HOLD` line means the owner's probe has not finished; that does not
 by itself fail the switch. Finish `probe` later with that same run id.
-Immediately after a successful `switch`
-it runs `plugins/harness-core/bin/install-harness-check` on `--build-dir`.
+Immediately after `switch`, it refuses `switch-did-not-move` when
+`git rev-parse HEAD` is not the release, and does not run the later phases.
+When HEAD did move, it runs `plugins/harness-core/bin/install-harness-check`
+on `--build-dir`.
 It then predicts Claude settings from a `git clone --local` of the release
 ([#836](https://github.com/hrmtz/claude-harness/issues/836)). The temporary
 clone is removed on every exit. The release's own sync script runs inside
@@ -128,8 +146,14 @@ Before `switch`, the backup stores Claude `settings.json` and `hooks`,
 `~/.grok/hooks/harness.json` (`grok-harness.json`) and agy
 `~/.gemini/config/plugins` (`agy_plugins`). The printed `undo:` command
 restores each one. A path the backup does not contain prints
-`backup missing <name>` and the command continues. It then prints one
-`undo:` command and one `verdict` line, in that order. It does not create
+`backup missing <name>` and the command continues.
+The guard proof also runs the fp3 matrix (plain deny, a denied command
+inside a heredoc then named as a bash script, and one harmless command)
+through `bash`, `/bin/bash`, Homebrew bash when that binary exists, and the
+dispatcher. It then times 20 allow calls through the dispatcher and prints
+the median, the max and the `go_guard fallback` delta. It then prints one
+`undo:` command and one `verdict` line, in that order, and one `state` line
+(`HEAD` short sha, porcelain count, UTC time). It does not create
 `~/.config/harness/enable/go_guard`.
 
 ### Obtain the tool without moving the checkout
