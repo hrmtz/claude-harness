@@ -250,6 +250,7 @@ func grepTextHasLine(r io.Reader) (bool, error) {
 var (
 	substRuns  = regexp.MustCompile("\\$\\(|`|\\$\\{[ \t\n|]")
 	substStrip = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[`)]")
+	substBlind = regexp.MustCompile("\\$\\(|\\$\\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'\"]+")
 )
 
 // symlinkTargets returns the credential-named targets of symlinked tokens.
@@ -293,10 +294,11 @@ func symlinkTargets(cmd string, probed *bool) (targets []string, err error) {
 		if haveHead && (segHead == "git" || segHead == "gh") && i > 0 && msgOpts[toks[i-1]] && !subst {
 			continue
 		}
-		// #490: a quoted "$(cat 'link')" is one token; lex the words inside it too
+		// #490: a quoted "$(cat 'link')" is one token; lex the words inside it too, and
+		// split it ignoring quotes as well, so a quoting this lexer reads differently hides nothing
 		parts := []string{tok}
 		if subst {
-			for _, p := range words(substStrip.ReplaceAllString(tok, " ")) {
+			for _, p := range append(words(substStrip.ReplaceAllString(tok, " ")), substBlind.Split(tok, -1)...) {
 				if p != "" {
 					parts = append(parts, p)
 				}

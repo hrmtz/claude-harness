@@ -1917,6 +1917,7 @@ MSG_OPTS = {"-m", "--message", "-t", "--title", "-b", "--body"}
 SEG_BREAK = set(";&|()\n")
 RUNS = re.compile(r"\$\(|`|\$\{[ \t\n|]")    # $(, backtick, bash 5.3 ${ cmd;} / ${| cmd;}
 RUNS_STRIP = re.compile(r"\$\(|\$\{[ \t\n|]|[`)]")
+BLIND_SPLIT = re.compile(r"""\$\(|\$\{[ \t\n|]|[ \t\n\r\f\v;&|<>()`'"]+""")
 seg_head = None
 # No token cap: lexists/realpath are cheap and a cap is a bypass.
 for i, tok in enumerate(toks):
@@ -1929,8 +1930,11 @@ for i, tok in enumerate(toks):
     subst = RUNS.search(tok) is not None
     if seg_head in ("git", "gh") and i and toks[i - 1] in MSG_OPTS and not subst:
         continue  # git/gh message text, not a path
-    # #490: a quoted "$(cat 'link')" is one token; lex the words inside it too
-    parts = [tok] + [p for p in words(RUNS_STRIP.sub(" ", tok)) if p] if subst else [tok]
+    # #490: a quoted "$(cat 'link')" is one token; lex the words inside it too, and
+    # split it ignoring quotes as well, so a quoting this lexer reads differently hides nothing
+    parts = [tok]
+    if subst:
+        parts += [p for p in words(RUNS_STRIP.sub(" ", tok)) + BLIND_SPLIT.split(tok) if p]
     for t in (c for part in parts for c in candidates(part)):
         # Any existing path whose resolved form differs: the token itself or
         # one of its parent directories is a symlink.
