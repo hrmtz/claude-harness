@@ -9,7 +9,10 @@ plugin (SoT) -> live ~/.claude/:
      $HOME/.claude/hooks/), replacing managed registrations under any matcher,
      removing the #648 hooks and preserving foreign entries and non-hooks keys.
 
-Idempotent. --dry-run prints the plan without writing. Pairs with
+Idempotent. --dry-run prints the plan without writing and names the
+checkout path and commit it read. --source TREE with --dry-run reads
+manifests from TREE and prints paths as they will be after the primary
+checkout switches. --source without --dry-run is refused. Pairs with
 check_hook_wiring_drift.py (run that after to confirm in-sync).
 """
 import json, os, glob, subprocess, sys, shutil, datetime, shlex, tempfile, re
@@ -56,28 +59,69 @@ def resolve_canonical_repo(invoked_repo):
 
 
 INVOKED_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Set before any layout call. None means the primary checkout.
+READ_REPO = None
+
+
+def read_repo():
+    """Checkout whose manifests are read. The primary unless --source."""
+    if READ_REPO is not None:
+        return READ_REPO
+    return resolve_canonical_repo(INVOKED_REPO)
+
+
+@cache
+def canonical_plugins_root():
+    """plugins/ directory stamped into settings. Always the primary checkout."""
+    return f"{resolve_canonical_repo(INVOKED_REPO)}/plugins"
+
+
+def tree_commit(repo):
+    """Return (full sha, dirty) for the checkout whose manifests were read."""
+    try:
+        head = subprocess.run(
+            ["git", "-C", repo, "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False,
+        )
+        dirty = subprocess.run(
+            ["git", "-C", repo, "status", "--porcelain"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"cannot run git: {exc}") from exc
+    sha = head.stdout.strip()
+    if head.returncode or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        detail = head.stderr.strip() or sha or "no commit"
+        raise RuntimeError(f"cannot resolve commit for {repo}: {detail}")
+    if dirty.returncode:
+        raise RuntimeError(f"cannot read tree status for {repo}: {dirty.stderr.strip()}")
+    return sha, bool(dirty.stdout.strip())
 
 
 @cache
 def plugin_layout():
     """Resolve the deploy source only when syncing, never on checker import."""
-    root = f"{resolve_canonical_repo(INVOKED_REPO)}/plugins"
+    root = f"{read_repo()}/plugins"
     plugins = sorted(
         os.path.basename(os.path.dirname(os.path.dirname(path)))
         for path in glob.glob(f"{root}/harness-*/hooks/hooks.json")
     )
     if not plugins:
-        raise RuntimeError(f"no plugin hook manifests under canonical checkout: {root}")
+        where = "source tree" if READ_REPO is not None else "canonical checkout"
+        raise RuntimeError(f"no plugin hook manifests under {where}: {root}")
     return root, plugins
 
 
-USAGE = """usage: sync_hooks_to_live.py [--dry-run] [--ts YYYYmmdd_HHMMSS]
+USAGE = """usage: sync_hooks_to_live.py [--dry-run] [--source TREE] [--ts YYYYmmdd_HHMMSS]
 
 Deploy the plugin hooks as the canonical live artifact.
 
-  --dry-run   print the plan, write nothing
-  --ts TS     backup directory timestamp (default: now)
-  -h, --help  show this message and exit
+  --dry-run      print the plan and the tree it read, write nothing
+  --source TREE  with --dry-run, read manifests from TREE. Paths in the
+                 plan are the primary checkout after a switch. Refused
+                 without --dry-run.
+  --ts TS        backup directory timestamp (default: now)
+  -h, --help     show this message and exit
 
 This writes to ~/.claude/hooks/ and ~/.claude/settings.json, which every
 session loads. Run check_hook_wiring_drift.py afterwards to confirm.
@@ -91,8 +135,7 @@ def _parse_argv(argv):
     nothing, fell through, and performed the live deploy. Two people hit that
     in one day; one of them wired an unmerged hook into every session.
     """
-    known = {"--dry-run", "--ts"}
-    dry, ts = False, None
+    dry, ts, source = False, None, None
     i = 0
     while i < len(argv):
         arg = argv[i]
@@ -101,6 +144,25 @@ def _parse_argv(argv):
             sys.exit(0)
         elif arg == "--dry-run":
             dry = True
+        elif arg == "--source":
+            # A flag-shaped value means the directory was omitted. Swallowing
+            # it would drop the next flag: `--source --dry-run` would consume
+            # --dry-run and could deploy for real.
+            if i + 1 >= len(argv):
+                print("error: --source requires a directory\n", file=sys.stderr)
+                print(USAGE, end="", file=sys.stderr)
+                sys.exit(2)
+            value = argv[i + 1]
+            if value.startswith("-") or not value.strip():
+                print(f"error: --source requires a directory, got {value!r}\n", file=sys.stderr)
+                print(USAGE, end="", file=sys.stderr)
+                sys.exit(2)
+            if source is not None:
+                print("error: --source given twice\n", file=sys.stderr)
+                print(USAGE, end="", file=sys.stderr)
+                sys.exit(2)
+            source = value
+            i += 1
         elif arg == "--ts":
             # A flag-shaped value means the timestamp was omitted. Swallowing
             # it would drop the *next* flag: `--ts --dry-run` consumed
@@ -122,14 +184,33 @@ def _parse_argv(argv):
             print(USAGE, end="", file=sys.stderr)
             sys.exit(2)
         i += 1
-    return dry, ts or datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), known
+    if source is not None and not dry:
+        print("error: --source requires --dry-run\n", file=sys.stderr)
+        print(USAGE, end="", file=sys.stderr)
+        sys.exit(2)
+    return dry, ts or datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), source
 
 
-def gate(hook_files):
+def gate(hook_files, dry=False):
     fail = []
     for f in hook_files:
-        check = ["bash", "-n"] if f.endswith(".sh") else ["python3", "-m", "py_compile"]
-        if subprocess.run([*check, f], capture_output=True).returncode:
+        if f.endswith(".sh"):
+            if subprocess.run(["bash", "-n", f], capture_output=True).returncode:
+                fail.append(f)
+            continue
+        if dry:
+            # py_compile writes a .pyc next to the source. A dry-run must not
+            # dirty the tree it was asked only to read.
+            with tempfile.TemporaryDirectory(prefix="sync-pycompile.") as stage:
+                rc = subprocess.run(
+                    ["python3", "-c",
+                     "import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)",
+                     f, os.path.join(stage, "check.pyc")],
+                    capture_output=True,
+                ).returncode
+        else:
+            rc = subprocess.run(["python3", "-m", "py_compile", f], capture_output=True).returncode
+        if rc:
             fail.append(f)
     if fail:
         print("SYNTAX GATE FAILED:", fail); sys.exit(1)
@@ -253,12 +334,15 @@ def script_target(command, hook_names=None, plugins_root=None):
 
 
 def plugin_wiring():
-    root, plugins = plugin_layout()
+    read_root, plugins = plugin_layout()
+    # Manifest text comes from the tree we were asked to read. Paths stamped
+    # into the plan are the primary checkout, where they land after a switch.
+    stamp_root = canonical_plugins_root()
     merged = {}
     commands = set()
     scripts = {("harness-core", f"hooks/{name}") for name in RETIRED_CORE_HOOKS}
     for p in plugins:
-        hj = f"{root}/{p}/hooks/hooks.json"
+        hj = f"{read_root}/{p}/hooks/hooks.json"
         if not os.path.exists(hj): continue
         for event, blocks in json.load(open(hj)).get("hooks", {}).items():
             for blk in blocks:
@@ -267,7 +351,7 @@ def plugin_wiring():
                     entry = PLUGIN_ENTRY_RE.search(h["command"])
                     if entry:
                         scripts.add((p, entry[0].removeprefix("${CLAUDE_PLUGIN_ROOT}/")))
-                    command = expand_command(h["command"], f"{root}/{p}")
+                    command = expand_command(h["command"], f"{stamp_root}/{p}")
                     commands.add(command.removeprefix(AGY_CHECK))
                     # Settings synced before #615 hold the fallback without the bytecode switch.
                     commands.add(command.replace(NO_BYTECODE, "").removeprefix(AGY_CHECK))
@@ -291,7 +375,7 @@ def retired_dispatchers():
 
 
 def build_settings(live=None):
-    root, _ = plugin_layout()
+    root = canonical_plugins_root()
     merged, commands, scripts = plugin_wiring()
     commands.update(retired_dispatchers())
     # A managed directory alone does not make a personal script ours (#496).
@@ -385,9 +469,36 @@ def render_settings(source, live, new):
     return result
 
 
+def print_planned(merged):
+    count = 0
+    for event in sorted(merged):
+        for block in merged[event]:
+            for hook in block.get("hooks", []):
+                command = hook.get("command")
+                if isinstance(command, str):
+                    count += 1
+                    print(f"planned {event}: {command}")
+    print(f"planned-commands: {count}")
+
+
 def main():
-    dry, ts, _ = _parse_argv(sys.argv[1:])
+    global READ_REPO
+    dry, ts, source = _parse_argv(sys.argv[1:])
+    if source is not None:
+        READ_REPO = os.path.realpath(source)
+        if not os.path.isdir(READ_REPO):
+            print(f"error: --source is not a directory: {source}", file=sys.stderr)
+            sys.exit(2)
     try:
+        repo = read_repo()
+        if dry:
+            commit, dirty = tree_commit(repo)
+            print(f"source-tree: {repo}")
+            print(f"source-commit: {commit}")
+            print(f"source-dirty: {int(dirty)}")
+        # Resolve the stamp root before any later step so a bad checkout
+        # exits here, with nothing written.
+        canonical_plugins_root()
         root, plugins = plugin_layout()
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -395,7 +506,7 @@ def main():
     hook_files = [f for p in plugins for ext in ("sh", "py")
                   for f in glob.glob(f"{root}/{p}/hooks/*.{ext}")]
     hook_files.append(f"{root}/harness-core/lib/portable.sh")
-    gate(hook_files)
+    gate(hook_files, dry=dry)
     bk = f"{HOME}/sanada_backup_persistent/hooks_sync_{ts}"
     if not dry:
         try:
@@ -423,6 +534,9 @@ def main():
         source = handle.read()
     live = json.loads(source)
     new, preserved = build_settings(live)
+    if dry:
+        # Manifest commands only. Foreign live commands stay out of stdout.
+        print_planned(plugin_wiring()[0])
     if not dry:
         result = render_settings(source, live, new)
         with open(LIVE_SETTINGS, "w", encoding="utf-8", newline="") as handle:

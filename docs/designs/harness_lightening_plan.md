@@ -248,14 +248,14 @@ What Stage 1 changes instead:
   findings on the drafts in PR #494 are tracked there.
 
 [#492](https://github.com/hrmtz/claude-harness/issues/492) holds the findings left from [PR #482](https://github.com/hrmtz/claude-harness/pull/482). Most of them concern automatic
-removal and apply only if it is attempted again. Item 13 does not: the
-dry-run syntax gate's `py_compile` writes `.pyc` files into the primary
-checkout on dev today, with or without removal.
+removal and apply only if it is attempted again. Item 13 does not apply to
+dry-run: that gate compiles Python to a temporary file and does not write
+`.pyc` into the tree. A real sync still runs `py_compile` in place.
 
 Below the status paragraph is the original design, kept for reference; it was
 not implemented. The checks that follow it do not apply.
 
-`build_settings` in `scripts/sync_hooks_to_live.py` (lines 231–274) treats a
+`build_settings` in `scripts/sync_hooks_to_live.py` (lines 377–424) treats a
 live command as the harness's own only if it equals a current manifest command
 or is a plain `[bash] script` path. The commands it wrote earlier are compound
 (`test … || { … }; exec … harness-hook …`), so once their manifest entry

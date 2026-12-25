@@ -106,7 +106,12 @@ by itself fail the switch. Finish `probe` later with that same run id.
 Immediately after a successful `switch`
 it runs `plugins/harness-core/bin/install-harness-check` on `--build-dir`.
 It then predicts Claude settings from a `git clone --local` of the release
-([#836](https://github.com/hrmtz/claude-harness/issues/836)), syncs hooks,
+([#836](https://github.com/hrmtz/claude-harness/issues/836)). The clone stays.
+An older release's own sync script has no `--source`, and a copy of this
+script outside the checkout cannot resolve the primary. To read a chosen
+tree and print primary-checkout paths, use
+`sync_hooks_to_live.py --dry-run --source <tree>` from this repo. It then
+syncs hooks,
 diffs every plugin cache against the release tree, and runs the guard deny
 and allow controls. The last lines are one `verdict` and one `undo:`
 command. It does not create `~/.config/harness/enable/go_guard`.
@@ -511,22 +516,54 @@ python3 -IB "$REPO/scripts/check_hook_wiring_drift.py" | tee "${BACKUP:?}/before
 ```
 
 Use this host's pre-switch commit and the primary checkout at `$RELEASE`.
-`scripts/release_switch.py` runs the dry-run below from a `git clone --local`
-of the release commit. `sync_hooks_to_live.py` otherwise reads the primary
-checkout ([#836](https://github.com/hrmtz/claude-harness/issues/836)). If the
-clone fails, the script prints which tree it read.
+Every dry-run names the tree it actually read:
+
+```text
+source-tree: <checkout path>
+source-commit: <40 hex chars>
+source-dirty: 0
+```
+
+Without `--source` that checkout is the primary, even when the script is
+started from a worktree
+([#836](https://github.com/hrmtz/claude-harness/issues/836)). A dirty tree
+is not that commit's plan. Stop unless `source-commit` equals `$RELEASE`
+and `source-dirty` is 0.
+
+To read a tree that is not the primary (a release worktree, before the
+primary moves) and still print the paths from after the switch, set
+`$RELEASE_TREE` to a checkout of `$RELEASE`:
+
+```bash
+python3 -IB "$REPO/scripts/sync_hooks_to_live.py" --dry-run --source "$RELEASE_TREE"
+```
+
+Hook paths in the plan are
+`~/.claude/hooks/`. Other plugin paths are the primary checkout, not the
+source tree. `--source` without `--dry-run` is refused and writes nothing.
+The apply below always reads the primary. Do not apply until a plain
+`--dry-run` (no `--source`) names the primary checkout at `$RELEASE`.
+
+`scripts/release_switch.py` still predicts from a `git clone --local` of
+the release commit. The release's own sync may predate `--source`, and the
+clone makes that script its own primary. If the clone fails, the script
+prints which tree it read. Non-hook paths in the clone's plan use the
+clone directory. Prefer the `--source` command above when this repo's sync
+script is the one that runs.
 
 ```bash
 BEFORE="$(jq -er '.head' "$HOME/.local/state/harness/codex-deploy/$RUN.json")"
 git --no-replace-objects -C "$REPO" diff "${BEFORE:?}" "$RELEASE" -- 'plugins/*/hooks/hooks.json'
-python3 -IB "$REPO/scripts/sync_hooks_to_live.py" --dry-run
+python3 -IB "$REPO/scripts/sync_hooks_to_live.py" --dry-run --source "$REPO"
 ```
 
-Require exit 0. Review the dry-run totals and preserved live-only events
-by hand. Check live registrations privately. Trace each planned change
-to the manifest diff. Stop if any local setting, matcher or hook would
-be lost. Back up both targets. [Sync](../../scripts/sync_hooks_to_live.py)
-also prints its own `backup ->` path.
+After the switch, `$REPO` is the release checkout. Require exit 0,
+`source-commit` equal to `$RELEASE`, and `source-dirty` 0. Review the
+`planned` lines, the totals and preserved live-only events by hand. Check
+live registrations privately. Trace each planned change to the manifest
+diff. Stop if any local setting, matcher or hook would be lost. Back up
+both targets. [Sync](../../scripts/sync_hooks_to_live.py) also prints its
+own `backup ->` path.
 
 ```bash
 cp -p "$(resolve_path "$HOME/.claude/settings.json")" "$BACKUP/settings.json" &&
