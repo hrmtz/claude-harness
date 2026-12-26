@@ -139,7 +139,7 @@ home="$(link_home regular)"
 cp "$FAKE_BIN/codex" "$home/.local/bin/codex"
 run_start "$home"
 [[ ! -L "$home/.local/bin/codex" ]] && cmp -s "$FAKE_BIN/codex" "$home/.local/bin/codex"
-grep -q 'left as is' "$home/stderr"
+grep -Fq "left as is (run: bash $(readlink -f "$INSTALLER") --replace)" "$home/stderr"
 
 home="$(link_home dangling)"
 ln -s "$home/missing/codex" "$home/.local/bin/codex"

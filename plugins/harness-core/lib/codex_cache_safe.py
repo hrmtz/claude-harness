@@ -476,6 +476,23 @@ def check_closed(args):
         raise SystemExit(75)
 
 
+def update(real, args):
+    # The native updater recreates ~/.local/bin/codex as a link to its own binary (#889).
+    core = Path(__file__).resolve().parent.parent
+    wrapper = (core / "bin/codex-cache-safe").resolve()
+    link = HOME / ".local/bin/codex"
+    was_wrapper = link.resolve() == wrapper
+    rc = subprocess.run([real, *args], close_fds=False).returncode
+    if was_wrapper and link.resolve() != wrapper:
+        fixed = subprocess.run([str(core / "bin/install-cache-safe-entrypoints"), "--replace"]).returncode == 0
+        if fixed and link.resolve() == wrapper:
+            print(f"codex-cache-safe: restored {link} to the wrapper after the update.", file=sys.stderr)
+        else:
+            print(f"codex-cache-safe: {link} no longer starts the wrapper; run "
+                  f"{core / 'bin/install-cache-safe-entrypoints'} --replace", file=sys.stderr)
+    raise SystemExit(rc if rc >= 0 else 128 - rc)
+
+
 def launch(args):
     check_only = os.environ.get("CODEX_CACHE_SAFE_CHECK_ONLY") == "1"
     arg = args[0] if args else ""
@@ -498,6 +515,9 @@ def launch(args):
             return
     if arg == "--formation-queue":
         formation_queue(real, args)
+        return
+    if arg == "update":
+        update(real, args)
         return
     if args[:2] in (["plugin", "add"], ["plugin", "remove"]) or args[:3] == ["plugin", "marketplace", "remove"]:
         # The next launch must not require a generation the operator just removed.
