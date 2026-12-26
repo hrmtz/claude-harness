@@ -311,6 +311,10 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         out, _, _ = self.invoke("--quiet")
         shas = re.findall(r"private_key sha256=([0-9a-f]{8})", out)
         self.assertEqual(len(set(shas)), 2)
+        # The fingerprint follows the content, not the path.
+        (self.root / "two.jsonl").rename(self.root / "moved.jsonl")
+        moved = re.findall(r"private_key sha256=([0-9a-f]{8})", self.invoke("--quiet")[0])
+        self.assertEqual(sorted(moved), sorted(shas))
 
     def test_long_blank_pem_continuation_stays_visible(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"

@@ -116,9 +116,14 @@ PEM_PAIRS = {'"': '"', "'": "'", "`": "`", "(": ")", "[": "]", "{": "}"}
 # A search, not a full match: Read, cat -n, grep -n and diff prefix each line.
 PEM_BODY = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{40,}(?![A-Za-z0-9+/=])")
 # An open marker in an over-limit line was not followed to its end: fail closed.
-# The sentinel carries the ack so that its fingerprint is unique per occurrence,
-# and a body line found later replaces it.
+# The sentinel carries a digest of the line and position, not the path, so its
+# fingerprint is unique per occurrence and survives a moved file. A body line
+# found later replaces it.
 PEM_UNSEEN = "\0"
+
+
+def pem_unseen(line_hash, at):
+    return PEM_UNSEEN + hashlib.sha256(line_hash + str(at).encode()).hexdigest()
 
 
 def pem_literal_end(line, start, end):
@@ -341,7 +346,7 @@ class _LongLine:
         elif pending:
             # The over-limit line is not read for a body, so the open marker fails closed.
             ack = hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest()
-            pending = pending._replace(ack=ack, evidence=pending.evidence or PEM_UNSEEN + ack)
+            pending = pending._replace(ack=ack, evidence=pending.evidence or pem_unseen(line_hash, -1))
         rank = {name: i for i, name in enumerate(PATS)}
         rows = [(rank[name], at, name, text) for at, name, text in self.found]
         rows += [(rank["private_key"], at, "private_key", header) for at, header in self.pem_at.items()]
@@ -359,10 +364,10 @@ class _LongLine:
             opens = sorted(self.open_pem.items())
             for at, header in opens[:-1]:
                 ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
-                yield pem_hit(self.file_id, PendingPem(self.ln, header, ack, PEM_UNSEEN + ack))
+                yield pem_hit(self.file_id, PendingPem(self.ln, header, ack, pem_unseen(line_hash, at)))
             at, header = opens[-1]
             ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
-            pending = PendingPem(self.ln, header, ack, PEM_UNSEEN + ack)
+            pending = PendingPem(self.ln, header, ack, pem_unseen(line_hash, at))
         return pending
 
 
