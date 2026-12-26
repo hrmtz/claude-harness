@@ -568,6 +568,16 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertGreaterEqual(out.count(" openai_key "), 2)
         self.assertEqual(out.count(" anthropic_key "), 1)
 
+    def test_long_jwt_payload_on_a_short_line_still_hits(self):
+        payload = "eyJ" + "a" * 20 + ".eyJ" + "b" * 9000 + "." + "c" * 20
+        self.values.append(payload)
+        self.assertLess(len(payload), 8_000_000)
+        self.file.write_text(" " + payload + "\n")
+        out, err, _ = self.invoke()
+        self.assertEqual(out.count(" jwt "), 1)
+        self.assertNotIn("oversized", err)
+        self.assertNotIn("scan incomplete", err)
+
     def test_hit_inside_a_nine_megabyte_line_and_on_the_window_edge(self):
         scanner = load_scanner()
         jwt = "eyJ" + "g" * 20 + ".eyJ" + "h" * 30 + "." + "i" * 20

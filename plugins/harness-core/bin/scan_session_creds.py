@@ -176,15 +176,18 @@ def scan_pem(line, ln, file_id, pending):
     return pending
 
 
-def _line_end(buf):
-    npos, rpos = buf.find("\n"), buf.find("\r")
-    if npos < 0 and rpos < 0:
-        return None
-    if rpos < 0 or (0 <= npos < rpos):
+def _line_end(buf, pos):
+    """Index just past the universal newline at or after pos, else None."""
+    npos = buf.find("\n", pos)
+    if npos < 0:
+        rpos = buf.find("\r", pos)
+        if rpos < 0 or rpos + 1 >= len(buf):
+            return None
+        return rpos + (2 if buf[rpos + 1] == "\n" else 1)
+    rpos = buf.find("\r", pos, npos)
+    if rpos < 0:
         return npos + 1
-    if rpos + 1 >= len(buf):
-        return None
-    return rpos + (2 if buf[rpos + 1] == "\n" else 1)
+    return rpos + (2 if rpos + 1 == npos else 1)
 
 
 def _read_chunk(handle, errors):
@@ -195,45 +198,55 @@ def _read_chunk(handle, errors):
         return None
 
 
+def _fill(buf, pos, handle, errors):
+    """Drop the consumed prefix once, then append one read. None means a read error."""
+    if pos:
+        buf = buf[pos:]
+    nxt = _read_chunk(handle, errors)
+    if nxt is None:
+        return None, 0, None
+    return buf + nxt, 0, nxt
+
+
 def iter_lines(handle, errors):
-    """Yield ('short', line) or ('chunk'/'long_end', text). One read-ahead at a time."""
-    buf = ""
+    """Yield ('short', line) or ('chunk'/'long_end', text). Compact the buffer once per read."""
+    buf, pos = "", 0
     while True:
-        end = _line_end(buf)
-        if end is not None and end <= MAX_BYTES:
-            yield "short", buf[:end]
-            buf = buf[end:]
+        end = _line_end(buf, pos) if pos < len(buf) else None
+        if end is not None and end - pos <= MAX_BYTES:
+            yield "short", buf[pos:end]
+            pos = end
             continue
-        if end is None and len(buf) <= MAX_BYTES:
-            nxt = _read_chunk(handle, errors)
+        if end is None and len(buf) - pos <= MAX_BYTES:
+            buf, pos, nxt = _fill(buf, pos, handle, errors)
             if nxt is None:
                 return
             if nxt == "":
                 if buf:
                     yield "short", buf
                 return
-            buf += nxt
             continue
         while True:
-            end = _line_end(buf)
+            end = _line_end(buf, pos) if pos < len(buf) else None
             if end is not None:
-                if buf[:end]:
-                    yield "chunk", buf[:end]
-                buf = buf[end:]
+                if end > pos:
+                    yield "chunk", buf[pos:end]
+                buf, pos = buf[end:], 0
                 yield "long_end", ""
                 break
-            held, buf = (buf[:-1], "\r") if buf.endswith("\r") else (buf, "")
-            if held:
-                yield "chunk", held
+            limit = len(buf) - 1 if buf.endswith("\r") and len(buf) > pos else len(buf)
+            if limit > pos:
+                yield "chunk", buf[pos:limit]
+            keep = buf[limit:]
             nxt = _read_chunk(handle, errors)
             if nxt is None:
                 return
             if nxt == "":
-                if buf:
-                    yield "chunk", buf
+                if keep:
+                    yield "chunk", keep
                 yield "long_end", ""
                 return
-            buf += nxt
+            buf, pos = keep + nxt, 0
 
 
 def _pem_closed(tail):
