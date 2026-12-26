@@ -1,4 +1,5 @@
 """#657. Real same-numbered panes on two private servers, including the default."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -299,6 +300,20 @@ while read -r event <&8; do echo MODIFY; done
         with self.mail.open("ab") as stream:
             stream.write(b'{"seq":11,"to":"worker"}\n')
         wait_for(lambda: self.badge() == "11")
+        self.assertEqual(self.log.read_text().count("new msg seq="), 1)
+
+    def test_relay_restore_before_counter(self):
+        self.follow_mail(b'{"seq":100,"to":"worker"}\n')
+        self.mail.write_bytes(b'{"seq":1,"to":"worker"}\n')
+        self.next_probe()
+        # The first writer after restore recreates the missing counter. Only
+        # its new row should be announced, not the restored one.
+        with self.mail.with_suffix(".jsonl.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.mail.open("ab") as stream:
+                stream.write(b'{"seq":2,"to":"worker"}\n')
+            self.mail.with_suffix(".jsonl.seq").write_text("2\n")
+        wait_for(lambda: self.badge() == "2")
         self.assertEqual(self.log.read_text().count("new msg seq="), 1)
 
     def test_relay_server_loss(self):

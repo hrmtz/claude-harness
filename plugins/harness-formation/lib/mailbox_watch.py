@@ -30,7 +30,7 @@ class Mailbox:
         self.path = path
         self.agent = agent
         self.seen = None
-        self.offset = self.high = 0
+        self.offset = self.log_high = self.high = 0
 
     def scan(self):
         if self.seen == stamp(os.stat(self.path)):
@@ -49,7 +49,9 @@ class Mailbox:
                 if log.read(1) != b"\n":
                     offset = 0
             saved = None
-            if not offset and self.seen:
+            # After a restore the first writer may recreate .seq later. Keep
+            # checking on growth until the log catches up or confirms a reset.
+            if self.seen and (not offset or self.log_high < self.high):
                 saved = saved_sequence(self.path)
                 # A touch by mailbox_init and a same-size truncate/rewrite
                 # differ only in whether the writer advanced its counter.
@@ -59,7 +61,7 @@ class Mailbox:
             log.seek(offset)
 
             reset = saved is not None and saved < self.high
-            high = 0
+            high = self.log_high if offset else 0
             messages = []
             while offset < size:
                 line = log.readline(size - offset)
@@ -83,6 +85,7 @@ class Mailbox:
                     messages.append((seq, "".join(c for c in sender if c.isprintable())))
 
         # Retention preserves .seq. A stale counter alone cannot prove a reset.
+        self.log_high = high
         if reset and high == saved:
             print(f"sequence generation moved backwards; re-anchor seq={self.high} -> 0", file=sys.stderr)
         else:
