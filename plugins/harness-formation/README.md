@@ -118,7 +118,8 @@ rereads the row, checks the uuid and digest, and prints the text with its
 label from `typing_label.label`. A missing transcript, a shorter or truncated
 file, another row at that line or a changed text is refused with the reason.
 `formation order --own own-N` shows the recipient the start of the text and the
-label, or `not readable here` when the pointer belongs to another host.
+label, or `not readable here` when the pointer belongs to another host. A remote
+recipient sees only the number, the host and `not readable here`, never the text.
 
 Pasted text (`<pasted_content>`) and credential-shaped text (the mailbox's `is_credential_like`) are
 not citable, and credential-shaped text is never shown. Turns whose folder is excluded

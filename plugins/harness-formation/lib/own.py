@@ -175,10 +175,13 @@ def get(number):
     return rows[number]
 
 
-def brief(number, width=120):
+def brief(number, width=120, remote=False):
     """One line for an order: start of the text and its label. Problems are shown, not hidden."""
     try:
-        text, kind = resolve(get(number))
+        entry = get(number)
+        if remote:  # The view goes to another host: never read the transcript for it.
+            return f"{number} host={entry['host']}: not readable here"
+        text, kind = resolve(entry)
     except Refused as error:
         return f"{number}: {error}"
     except (OSError, ValueError, KeyError, TypeError) as error:

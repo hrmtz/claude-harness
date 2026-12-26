@@ -206,7 +206,7 @@ class Orders:
                 yield old["request_id"]
             pending.extend(old["replaces"])
 
-    def describe(self, row, actor, verb="formation"):
+    def describe(self, row, actor, verb="formation", remote=False):
         key = row["request_id"]
         sender, worker = row["parent_id"], row["worker_id"]
         state, _ = self.state(row)
@@ -226,7 +226,7 @@ class Orders:
         print(data("free", row["free"] or "-"))
         if row.get("own"):
             import own as register
-            print(data("owner's words", register.brief(row["own"])))
+            print(data("owner's words", register.brief(row["own"], remote=remote)))
         if row.get("reading"):
             print(data("read back", row["reading"]))
         if state == "OBJECTED":
@@ -343,7 +343,7 @@ class Orders:
                 if not heading:
                     print("== ORDERS ==")
                     heading = True
-                self.describe(row, actor, "formation-remote.sh" if mode == "remote" else "formation")
+                self.describe(row, actor, "formation-remote.sh" if mode == "remote" else "formation", mode == "remote")
         if shown:
             print("== ORDER REPLIES ==")
             for pair in shown:

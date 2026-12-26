@@ -98,6 +98,7 @@ session、row uuid、行番号、行の時刻、本文の SHA-256、引いた ag
 `typing_label.label` のラベルを出す。transcript がない、短くなった・途中で切れた、同じ行に
 別の行がある、本文が変わった場合は理由付きで拒否する。`formation order --own own-N` の
 受け手には本文の冒頭とラベル、別 host の pointer なら `not readable here` が見える。
+remote の受け手には番号・host・`not readable here` だけを示し、本文は送らない。
 
 貼り付け（`<pasted_content>`）と credential 形の本文（mailbox の `is_credential_like`）は引けず、
 credential 形の本文は表示もしない。hippocampus から除外したフォルダの turn も拒否する。

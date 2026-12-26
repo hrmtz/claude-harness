@@ -12,6 +12,7 @@ PLUGIN = Path(__file__).resolve().parents[1]
 OWN = PLUGIN / "lib/own.py"
 sys.path.insert(0, str(PLUGIN / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import own
 import typing_record as record
 import test_orders
 
@@ -146,6 +147,7 @@ class Register(unittest.TestCase):
 class OwnOrders(unittest.TestCase):
     setUp = test_orders.OrderTest.setUp
     order = test_orders.OrderTest.order
+    shell = test_orders.OrderTest.shell
 
     def cite(self):
         write_transcript(self.f.root, [human("synthetic owner words for the order", "p1", "u1")])
@@ -161,6 +163,15 @@ class OwnOrders(unittest.TestCase):
         self.assertIn("| owner's words: own-1 [unknown] synthetic owner words for the order", view)
         events = (self.f.home / "orders/events.jsonl").read_text()
         self.assertNotIn("synthetic owner words", events)
+
+    def test_remote_view_never_reads_the_text(self):
+        key = self.order("do the thing", "--own", self.cite())
+        # The remote view is rendered here and sent to the recipient's host.
+        view = self.shell("order_view remote worker")
+        self.assertIn(f"{key} order OPEN", view)
+        self.assertIn(f"| owner's words: own-1 host={own.this_host()}: not readable here", view)
+        self.assertNotIn("synthetic owner", view)
+        self.assertNotIn("[unknown]", view)
 
     def test_other_host_is_not_readable_here(self):
         self.cite()
