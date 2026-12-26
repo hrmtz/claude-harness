@@ -154,10 +154,12 @@ moving the match requires a fresh review. Removing an entry restores alerts.
 
 When configured, each scan prints the number suppressed even with `--quiet`.
 A missing, malformed or symlinked file triggers a warning and suppresses
-nothing. An incomplete scan still applies acknowledgements to files it read
-completely, but none in a file with a read error or an oversized line, and it
-never retires reported findings. Its warning counts errors by class, without
-paths. `--all-hits` ignores acknowledgements.
+nothing. Lines longer than 8,000,000 characters are read in bounded chunks
+and scanned in overlapping windows. They are not skipped, and they do not by
+themselves make the scan incomplete. An incomplete scan still applies
+acknowledgements to files it read completely, but none in a file with a read
+error, and it never retires reported findings. Its warning counts errors by
+class, without paths. `--all-hits` ignores acknowledgements.
 To review every finding locally without writing the cache or sending alerts,
 use `--all-hits --no-gh --no-discord`.
 
@@ -179,7 +181,17 @@ SESSION_CRED_SCAN_DISCORD_CHANNEL=incident-triage
 30 6 * * * "$HOME/.claude/bin/scan_session_creds.py" --days 1 --quiet
 ```
 
-Use a separate `--state` file per `--root`. The default
+`--root` can be repeated. One run has one `--state` file. A macOS job is not
+installed by this repo:
+
+```cron
+30 6 * * * "$HOME/.claude/bin/scan_session_creds.py" --days 1 --quiet --root "$HOME/.claude/projects" --root "$HOME/.claude-ams/projects" --state "$HOME/.claude/state/session_cred_scan/darwin.txt"
+```
+
+The same argv can be a LaunchAgent `ProgramArguments` array with
+`StartCalendarInterval` at hour 6 minute 30.
+
+The default
 `~/.claude/state/session_cred_scan/seen.txt` tracks pending files even outside
 the `--days` window. A legacy digest-only cache needs one wider scan to find
 those files. A complete rescan retires absent hits so a recurrence opens a new

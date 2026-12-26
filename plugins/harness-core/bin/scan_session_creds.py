@@ -61,7 +61,21 @@ BENIGN = (
     "PATS =", "\"assignment\":", "pattern", "sha256",
 )
 
-MAX_BYTES = 8_000_000  # skip pathological lines
+MAX_BYTES = 8_000_000  # lines above this are windowed; they are not skipped
+READ_CHUNK = 1_048_576
+BENIGN_LEFT = 24
+# Fixed widths only. A `{n,}` match that reaches the unread tail is extended
+# until it ends, so the overlap stays finite and the fingerprint is complete.
+_FIXED_WIDTHS = (len("-----BEGIN OPENSSH PRIVATE KEY-----"), len("AIza") + 35, len("AKIA") + 16)
+WINDOW_OVERLAP = max(_FIXED_WIDTHS) + 1
+WINDOW_CHARS = MAX_BYTES
+_NEEDLES = ("sk-", "sk_live_", "rk_live_", "AKIA", "aws_secret_access_key", "github_pat_",
+            "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "AIza", "xoxb-", "xoxa-", "xoxp-",
+            "xoxr-", "xoxs-", "-----BEGIN ", ".eyJ")
+_PREFILTER = re.compile("|".join(map(re.escape, sorted(_NEEDLES, key=len, reverse=True))))
+_KEYS = [(name, re.compile(pat)) for name, pat in PATS.items() if name != "private_key"]
+_PEM_RE = re.compile(PATS["private_key"])
+PREFILTER_ENABLED = True
 
 
 def is_benign(span: str, left: str) -> bool:
@@ -162,15 +176,203 @@ def scan_pem(line, ln, file_id, pending):
     return pending
 
 
+def _line_end(buf, pos):
+    """Index just past the universal newline at or after pos, else None."""
+    npos = buf.find("\n", pos)
+    if npos < 0:
+        rpos = buf.find("\r", pos)
+        if rpos < 0 or rpos + 1 >= len(buf):
+            return None
+        return rpos + (2 if buf[rpos + 1] == "\n" else 1)
+    rpos = buf.find("\r", pos, npos)
+    if rpos < 0:
+        return npos + 1
+    return rpos + (2 if rpos + 1 == npos else 1)
+
+
+def _read_chunk(handle, errors):
+    try:
+        return handle.read(READ_CHUNK)
+    except OSError as exc:
+        errors.append(exc)
+        return None
+
+
+def _fill(buf, pos, handle, errors):
+    """Drop the consumed prefix once, then append one read. None means a read error."""
+    if pos:
+        buf = buf[pos:]
+    nxt = _read_chunk(handle, errors)
+    if nxt is None:
+        return None, 0, None
+    return buf + nxt, 0, nxt
+
+
+def iter_lines(handle, errors):
+    """Yield ('short', line) or ('chunk'/'long_end', text). Compact the buffer once per read."""
+    buf, pos = "", 0
+    while True:
+        end = _line_end(buf, pos) if pos < len(buf) else None
+        if end is not None and end - pos <= MAX_BYTES:
+            yield "short", buf[pos:end]
+            pos = end
+            continue
+        if end is None and len(buf) - pos <= MAX_BYTES:
+            buf, pos, nxt = _fill(buf, pos, handle, errors)
+            if nxt is None:
+                return
+            if nxt == "":
+                if buf:
+                    yield "short", buf
+                return
+            continue
+        while True:
+            end = _line_end(buf, pos) if pos < len(buf) else None
+            if end is not None:
+                if end > pos:
+                    yield "chunk", buf[pos:end]
+                buf, pos = buf[end:], 0
+                yield "long_end", ""
+                break
+            limit = len(buf) - 1 if buf.endswith("\r") and len(buf) > pos else len(buf)
+            if limit > pos:
+                yield "chunk", buf[pos:limit]
+            keep = buf[limit:]
+            nxt = _read_chunk(handle, errors)
+            if nxt is None:
+                return
+            if nxt == "":
+                if keep:
+                    yield "chunk", keep
+                yield "long_end", ""
+                return
+            buf, pos = keep + nxt, 0
+
+
+def _pem_closed(tail):
+    """1 when the slice contains a finished PEM block, 0 when a header is still open."""
+    gen = scan_pem(tail[:512], 0, "", None)
+    try:
+        next(gen)
+    except StopIteration as stop:
+        return 0 if stop.value else None
+    return 1
+
+
+class _LongLine:
+    """Windowed scan of one over-limit line. Hits wait for the full-line hash."""
+
+    def __init__(self, ln, file_id, pending):
+        self.ln, self.file_id, self.pending = ln, file_id, pending
+        self.hasher, self.buf, self.base, self.floor = hashlib.sha256(), "", 0, 0
+        self.found, self.pem_at, self.open_pem, self.seen, self.lead = [], {}, {}, set(), None
+
+    def feed(self, chunk):
+        if not chunk:
+            return
+        self.hasher.update(chunk.encode(errors="surrogateescape"))
+        if self.lead is None and (stripped := chunk.lstrip()):
+            self.lead = stripped[:14]
+        self.buf += chunk
+        self._drain(False)
+
+    def _drain(self, final):
+        while final or len(self.buf) >= WINDOW_CHARS:
+            stable = len(self.buf) if final else len(self.buf) - WINDOW_OVERLAP
+            rel, hold = max(0, self.floor - self.base), None
+            if not PREFILTER_ENABLED or _PREFILTER.search(self.buf):
+                for name, cre in _KEYS:
+                    for match in cre.finditer(self.buf):
+                        start, end = match.start(), match.end()
+                        if start < rel:
+                            continue
+                        if end > stable or (not final and end == len(self.buf)):
+                            hold = start if hold is None else min(hold, start)
+                            continue
+                        at, text = self.base + start, match.group(0)
+                        if (name, at) in self.seen or is_benign(text, self.buf[max(0, start - BENIGN_LEFT):start]):
+                            continue
+                        self.seen.add((name, at))
+                        self.found.append((at, name, text))
+                if "-----BEGIN " in self.buf:
+                    for match in _PEM_RE.finditer(self.buf):
+                        start = match.start()
+                        if start < rel:
+                            continue
+                        if match.end() > stable:
+                            hold = start if hold is None else min(hold, start)
+                            continue
+                        at = self.base + start
+                        if at in self.pem_at:
+                            continue
+                        closed = _pem_closed(self.buf[start:])
+                        if closed is None:
+                            continue
+                        if closed == 0 and not final and start + 128 > stable:
+                            hold = start if hold is None else min(hold, start)
+                            continue
+                        if closed:
+                            self.pem_at[at] = match.group(0)
+                            self.open_pem.pop(at, None)
+                        elif at not in self.open_pem:
+                            self.open_pem[at] = match.group(0)
+            if final:
+                self.buf = ""
+                return
+            cut = stable if hold is None else min(stable, hold)
+            drop = cut - BENIGN_LEFT
+            if drop <= 0 or (hold is not None and cut <= rel):
+                return
+            self.floor, self.base, self.buf = self.base + cut, self.base + drop, self.buf[drop:]
+
+    def finish(self):
+        self._drain(True)
+        line_hash, pending, lead = self.hasher.digest(), self.pending, self.lead or ""
+        if pending and (lead.startswith("{") or lead.startswith('"-----BEGIN ')):
+            if pending.evidence or not pending.quoted:
+                yield pem_hit(self.file_id, pending)
+            pending = None
+        elif pending:
+            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
+        rank = {name: i for i, name in enumerate(PATS)}
+        rows = [(rank[name], at, name, text) for at, name, text in self.found]
+        rows += [(rank["private_key"], at, "private_key", header) for at, header in self.pem_at.items()]
+        for _, at, name, text in sorted(rows):
+            ack = ack_digest(self.file_id, self.ln, at, name, line_hash)
+            if name == "private_key":
+                yield pem_hit(self.file_id, PendingPem(self.ln, text, False, ack))
+            else:
+                yield Hit(self.file_id, self.ln, name, hashlib.sha256(text.encode()).hexdigest()[:8], len(text), ack)
+        if self.open_pem:
+            if pending and (pending.evidence or not pending.quoted):
+                yield pem_hit(self.file_id, pending)
+            opens = sorted(self.open_pem.items())
+            for at, header in opens[:-1]:
+                ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
+                yield pem_hit(self.file_id, PendingPem(self.ln, header, False, ack))
+            at, header = opens[-1]
+            ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
+            pending = PendingPem(self.ln, header, False, ack)
+        return pending
+
+
 def scan_file(path, file_id, errors):
-    pending = None
+    pending, ln, long_line = None, 0, None
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
-        for ln, line in enumerate(f, 1):
-            if len(line) > MAX_BYTES:
-                errors.append("oversized line")
-                if pending:
-                    yield pem_hit(file_id, pending)
-                    pending = None
+        for kind, data in iter_lines(f, errors):
+            if kind == "chunk":
+                if long_line is None:
+                    ln += 1
+                    long_line = _LongLine(ln, file_id, pending)
+                long_line.feed(data)
+                continue
+            if kind != "short":
+                pending = yield from long_line.finish()
+                long_line = None
+                continue
+            ln += 1
+            line = data
+            if PREFILTER_ENABLED and pending is None and _PREFILTER.search(line) is None:
                 continue
             line_hash = None
             for name, pat in PATS.items():
@@ -239,10 +441,7 @@ def save_state(path, pending, reported):
             os.unlink(tmp)
 
 
-def scan(root, days, pending, errors, partial):
-    cutoff = time.time() - days * 86400 if days else 0
-    files = {}
-    visited = set()
+def _collect_root(root, files, visited, errors):
     for directory, dirs, names in os.walk(root, onerror=errors.append, followlinks=True):
         real = os.path.realpath(directory)
         if real in visited:
@@ -254,6 +453,16 @@ def scan(root, days, pending, errors, partial):
                 path = os.path.join(directory, name)
                 file_id = hashlib.sha256(os.fsencode(os.path.abspath(path))).hexdigest()[:16]
                 files[file_id] = path
+
+
+def scan(roots, days, pending, errors, partial):
+    if isinstance(roots, (str, bytes)):
+        roots = [roots]
+    cutoff = time.time() - days * 86400 if days else 0
+    files = {}
+    visited = set()
+    for root in roots:
+        _collect_root(root, files, visited, errors)
 
     # Old caches and moved files need one lookup outside the normal window.
     missing = set().union(*(pending[key] for key in pending.keys() - files.keys()))
@@ -365,7 +574,9 @@ def run(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", default=os.path.expanduser("~/.claude/projects"))
+    ap.add_argument("--root", action="append", default=None,
+                    help="transcript directory; repeat to scan more than one "
+                         "(default: ~/.claude/projects)")
     ap.add_argument("--days", type=float, default=0, help="recent days plus unresolved files (0=all)")
     ap.add_argument("--state", default=DEFAULT_STATE, help="pending file IDs and reported digests")
     ap.add_argument("--ack-file", default=os.getenv("SESSION_CRED_SCAN_ACK_FILE"),
@@ -381,6 +592,8 @@ def main():
     ap.add_argument("--gh-issue", help="explicit issue number for --selftest only")
     ap.add_argument("--selftest", action="store_true", help="send a labelled test to configured destinations")
     args = ap.parse_args()
+    if not args.root:
+        args.root = [os.path.expanduser("~/.claude/projects")]
     if not math.isfinite(args.days) or args.days < 0:
         ap.error("--days must be finite and non-negative")
     if args.no_gh:
