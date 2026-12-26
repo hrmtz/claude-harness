@@ -3,8 +3,21 @@
 set -euo pipefail
 trap 'echo "FAIL: test_worker_memory line $LINENO" >&2' ERR
 HERE="$(cd "$(dirname "$0")" && pwd)"
-work="$(mktemp -d)"
-trap 'rm -r "$work"' EXIT
+# Physical path: spawn resolves the briefing, and macOS temp dirs sit behind /var.
+work="$(cd "$(mktemp -d)" && pwd -P)"
+# Linux checks the address space limit. macOS binds a footprint monitor to the
+# worker pane, so there each launch runs in a pane of a private tmux server (#878).
+fixture_pane=%99 fixture_socket= real_tmux=
+if [[ "$OSTYPE" == darwin* ]]; then
+  real_tmux="$(type -P tmux)" || { echo "tmux required on macOS" >&2; exit 1; }
+  fixture_socket="$work/pane.sock"
+fi
+stop_fixture_server() {
+  # Only the server this test started, on its own socket. Never the live one.
+  [[ -z "$fixture_socket" || ! -S "$fixture_socket" ]] ||
+    "$real_tmux" -S "${fixture_socket:?}" kill-server 2>/dev/null || true
+}
+trap 'stop_fixture_server; rm -r "$work"' EXIT
 export HOME="$work" FORMATION_HOME="$work/form" FORMATION_TEST_FIXTURE=1
 # The driver runs outside any fixture pane (#400: declare it, TMUX unset alone
 # is not an operator when the suite itself runs inside a tmux pane).
@@ -22,7 +35,7 @@ printf '# fixture\n' >"$work/brief.md"
 printf '#!/bin/bash\nexit 1\n' >"$work/systemd-run"
 cat >"$work/guard" <<'SH'
 #!/bin/bash
-[[ "$1" == --target-pane && "$2" == %99 ]] || exit 1
+[[ "$1" == --target-pane && "$2" == "$FIXTURE_PANE" ]] || exit 1
 while [[ "$1" != -- ]]; do shift; done
 printf '%s\0' "${@:2}" >"$HOME/argv"
 printf '%s\n' "$PWD" "$(command -v formation)" >"$HOME/context"
@@ -33,19 +46,26 @@ printf '%s\n' "${GROK_AUTO_COMPACT_THRESHOLD_PERCENT-unset}" "${AGY_CLI_AUTO_COM
 printf '%s\n' "${GROK_HOME-unset}" >"$HOME/grok-home"
 exec python3 -I - "${@:2}" <<'PY'
 import mmap, os, resource, subprocess, sys
-soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-expected = int(os.environ["EXPECTED_MIB"]) * 1024**2
-assert (soft, hard) == (expected, expected), (soft, hard, expected)
-# Reserve virtual space only. Never touch host-sized allocations.
-try:
-    mmap.mmap(-1, expected, prot=0)
-except OSError:
-    pass
+if sys.platform == "darwin":
+    # The pane-bound monitor logs the limit it enforces before starting the worker.
+    with open(os.environ["FORMATION_FOOTPRINT_LOG"]) as log:
+        last = log.read().splitlines()[-1]
+    assert last.startswith(
+        f"formation: monitoring worker tree footprint, {os.environ['EXPECTED_MIB']} MiB every "), last
 else:
-    raise AssertionError("over-limit mapping succeeded")
-subprocess.run([sys.executable, "-I", "-c",
-    f"import resource; assert resource.getrlimit(resource.RLIMIT_AS) == ({expected}, {expected})"],
-    check=True)
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    expected = int(os.environ["EXPECTED_MIB"]) * 1024**2
+    assert (soft, hard) == (expected, expected), (soft, hard, expected)
+    # Reserve virtual space only. Never touch host-sized allocations.
+    try:
+        mmap.mmap(-1, expected, prot=0)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("over-limit mapping succeeded")
+    subprocess.run([sys.executable, "-I", "-c",
+        f"import resource; assert resource.getrlimit(resource.RLIMIT_AS) == ({expected}, {expected})"],
+        check=True)
 if sys.argv[1] == os.path.join(os.environ["HOME"], "formation-qwen"):
     os.execv(sys.argv[1], sys.argv[1:])
 PY
@@ -81,15 +101,60 @@ if args[:-1] == ["--check"]:
 assert len(args) == 1
 PY
 chmod +x "$work/formation-qwen"
-printf '#!/bin/bash\n[[ "$1" == list-panes ]] || exit 1\necho "0|taken|taken"\n' >"$work/tmux"
+cat >"$work/tmux" <<'SH'
+#!/bin/bash
+[[ "$1" == list-panes ]] || exit 1
+# The macOS memory monitor proves its pane on the private fixture server only.
+if [[ -n "${FIXTURE_SOCKET:-}" && "$*" == 'list-panes -a -F #{pid} #{pane_id} #{pane_pid} #{pane_dead}' ]]; then
+  exec "$FIXTURE_TMUX" -S "$FIXTURE_SOCKET" "$@"
+fi
+echo "0|taken|taken"
+SH
 chmod +x "$work/tmux"
+if [[ -n "$fixture_socket" ]]; then
+  mkfifo "$work/pane.request" "$work/pane.reply"
+  cat >"$work/pane-runner" <<'SH'
+#!/bin/bash
+# Run each launch from this pane with the caller's environment and directory.
+pane_tmux="$TMUX" pane_id="$TMUX_PANE"
+while IFS= read -r -d '' dir <"$1"; do
+  rc=0
+  (
+    # shellcheck source=/dev/null
+    source "$3"
+    export TMUX="$pane_tmux" TMUX_PANE="$pane_id"
+    cd "$dir" && exec bash "$4"
+  ) 2>"$5" || rc=$?
+  echo "$rc" >"$2"
+done
+SH
+  env -u TMUX -u TMUX_PANE "$real_tmux" -S "$fixture_socket" -f /dev/null new-session -d -s fixture \
+    "exec /bin/bash $(printf '%q ' "$work/pane-runner" "$work/pane.request" "$work/pane.reply" \
+      "$work/pane.env" "$work/launch" "$work/pane.err")"
+  fixture_pane="$("$real_tmux" -S "$fixture_socket" list-panes -t fixture -F '#{pane_id}')"
+  export FIXTURE_TMUX="$real_tmux" FIXTURE_SOCKET="$fixture_socket"
+fi
+export FIXTURE_PANE="$fixture_pane"
+run_launch() {
+  if [[ -z "$fixture_socket" ]]; then
+    bash "$work/launch"
+    return
+  fi
+  local rc
+  # shortcut: if the pane runner dies, these FIFO opens block until the job timeout; add a deadline if that ever happens.
+  export -p >"$work/pane.env"
+  printf '%s\0' "$PWD" >"$work/pane.request"
+  read -r rc <"$work/pane.reply"
+  [[ "$rc" == 0 ]] || cat "$work/pane.err" >&2
+  return "$rc"
+}
 resolve_orchestrator_admission() { ORCHESTRATOR_MODEL=opus; }
 resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 codex_start_gate() { [[ -s "$work/launch" ]]; }
 start_mailbox_relay() { echo "$1 $2" >"$work/relay"; }
 tmux_send_submit() {
-  [[ "$1" == %99 && "$2" == "Formation bootstrap."*"Briefing: $briefing"* && -s "$work/launch" ]] || return 1
+  [[ "$1" == "$fixture_pane" && "$2" == "Formation bootstrap."*"Briefing: $briefing"* && -s "$work/launch" ]] || return 1
   [[ -z "${failed_submit:-}" ]] || return "$failed_submit"
   printf '%s' "$2" >"$work/submitted"
 }
@@ -106,9 +171,9 @@ tmux() {
       rm -f "$work/launch" "$work/pending"
       if [[ "${!#}" == *'/worker_memory.sh '* ]]; then
         record_launch argv "${!#}"
-        printf 'set -- %%99\n%s\n' "${!#}" >"$work/pending"
+        printf 'set -- %s\n%s\n' "$fixture_pane" "${!#}" >"$work/pending"
       fi
-      touch "$work/pane-created"; echo '%99' ;;
+      touch "$work/pane-created"; echo "$fixture_pane" ;;
     send-keys|wait-for)
       if [[ "$1" == wait-for ]]; then
         [[ "$2" == -S && "$3" == "formation-$cli-$(registry_get fixture | jq -r .session_id)" ]] || return 1
@@ -151,7 +216,7 @@ tmux() {
     read -r measured route bytes < <(tail -n1 "$work/launch-bytes")
     echo "$measured $route long launch $bytes bytes"
     if [[ "$measured" == "$cli" && "$route" == argv && "$bytes" -ge 1024 ]]; then
-      EXPECTED_MIB=8192 bash "$work/launch"
+      EXPECTED_MIB=8192 run_launch
       grep -Fqxz 'trial model; false' "$work/argv"
       if [[ "$cli" == claude ]]; then
         grep -Fqx "Briefing: $deep/brief file.md" "$work/submitted"
@@ -172,7 +237,7 @@ for cli in codex kimi claude; do
   if [[ "$cli" != codex ]]; then options=(--sandbox --memory-mib 256 --split); expected=256; fi
   FORMATION_QWEN_ENDPOINT=invalid cmd_spawn --cli "$cli" "${options[@]}" "$work/brief.md" fixture
   [[ "$(<"$work/launch")" != *--endpoint* && ! -e "$work/qwen.calls" ]]
-  EXPECTED_MIB="$expected" bash "$work/launch"
+  EXPECTED_MIB="$expected" run_launch
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$cli" ]]
   [[ "$(<"$work/other-windows")" == $'unset\nunset\nunset' ]]
@@ -194,7 +259,7 @@ check_compact_window() {
   local window="$1" source="$2"
   shift 2
   cmd_spawn --sandbox "$@" "$work/brief.md" fixture 2>"$work/err"
-  CLAUDE_CODE_AUTO_COMPACT_WINDOW=999999 EXPECTED_MIB=8192 bash "$work/launch"
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW=999999 EXPECTED_MIB=8192 run_launch
   [[ "$(<"$work/compact-window")" == "$window" ]]
   grep -Fq "window=$window tokens (source=$source)" "$work/err"
   registry_remove fixture
@@ -222,7 +287,7 @@ for mode in worker orchestrator; do
   [[ "$mode" != orchestrator ]] || options=(--orchestrator)
   FORMATION_CLAUDE_LEAN=1 FORMATION_CLAUDE_MCP_CONFIG="$mcp_file" \
     cmd_spawn --cli claude "${options[@]}" "$work/brief.md" fixture
-  EXPECTED_MIB=8192 bash "$work/launch"
+  EXPECTED_MIB=8192 run_launch
   mapfile -d '' -t argv <"$work/argv"
   if [[ "$mode" == worker ]]; then
     [[ "$(<"$work/launch")" == *"CLAUDE_CODE_AUTO_COMPACT_WINDOW=${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-400000} "* ]]
@@ -266,7 +331,7 @@ check_account() {
   local expected_label="$1" expected_dir="$2"
   shift 2
   cmd_spawn --cli claude "$@" "$work/brief.md" fixture
-  CLAUDE_CONFIG_DIR="$work/stale" EXPECTED_MIB=8192 bash "$work/launch"
+  CLAUDE_CONFIG_DIR="$work/stale" EXPECTED_MIB=8192 run_launch
   [[ "$(<"$work/config-dir")" == "$expected_dir" ]]
   registry_get fixture | jq -e --arg label "$expected_label" \
     '.cli == "claude" and (.account // "") == $label' >/dev/null
@@ -284,7 +349,7 @@ check_account acct-a unset --orchestrator --model opus --account acct-a
 mapfile -d '' -t base <"$work/codex.argv"
 cmd_spawn --cli codex --model 'test model; false' --effort high --compact-window 1000000 \
   "$work/brief.md" fixture 2>"$work/err"
-EXPECTED_MIB=8192 bash "$work/launch"
+EXPECTED_MIB=8192 run_launch
 mapfile -d '' -t current <"$work/argv"
 [[ "${current[9]}" == "Formation hook check "* && "${current[9]}" != "${base[3]}" ]]
 printf '%s\0' "${base[@]:0:3}" -m 'test model; false' -c model_reasoning_effort=high \
@@ -299,7 +364,7 @@ cp "$work/brief.md" "$qwen_brief"
 check_qwen_endpoint() {
   local expected="$1"
   cmd_spawn --cli qwen --memory-mib 256 "$qwen_brief" fixture 2>"$work/err"
-  (cd "$work" && FORMATION_QWEN_ENDPOINT=stale EXPECTED_MIB=256 bash "$work/launch")
+  (cd "$work" && FORMATION_QWEN_ENDPOINT=stale EXPECTED_MIB=256 run_launch)
   [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
   printf '%s\0' --endpoint "$expected" --print-endpoint \
     --endpoint "$expected" --check "$qwen_brief" --endpoint "$expected" "$qwen_brief" | cmp - "$work/qwen.calls"
@@ -366,7 +431,7 @@ for mode in default explicit; do
     options=(--bypass-sandbox --split --exclusive-input --model "$model")
   fi
   FORMATION_QWEN_ENDPOINT=invalid cmd_spawn --cli grok "${options[@]}" "$work/brief.md" fixture
-  EXPECTED_MIB=8192 bash "$work/launch"
+  EXPECTED_MIB=8192 run_launch
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$work/grok" && "${argv[*]:1:4}" == '--no-leader --always-approve --sandbox disabled' ]]
   [[ "$(<"$work/other-windows")" == $'unset\nunset\nunset' ]]
@@ -378,8 +443,8 @@ for mode in default explicit; do
     [[ ${#argv[@]} == 6 ]]
   fi
   [[ "${argv[-1]}" == "Formation bootstrap."*"identity is 'fixture'"*"Briefing: $work/brief.md"*"formation report"* ]]
-  registry_get fixture | jq -e --arg mode "$mode" '
-    .cli == "grok" and .session_name == "grok-fixture" and .pane_id == "%99"
+  registry_get fixture | jq -e --arg mode "$mode" --arg pane "$fixture_pane" '
+    .cli == "grok" and .session_name == "grok-fixture" and .pane_id == $pane
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode == "explicit")' >/dev/null
   registry_remove fixture
 done
@@ -394,7 +459,7 @@ check_grok_window() {
   local tokens="$1" capacity="$2" percent="$3"
   shift 3
   cmd_spawn --compact-window "$tokens" --cli grok "$@" "$work/brief.md" fixture 2>"$work/err"
-  GROK_HOME="$work/stale" GROK_AUTO_COMPACT_THRESHOLD_PERCENT=99 EXPECTED_MIB=8192 bash "$work/launch"
+  GROK_HOME="$work/stale" GROK_AUTO_COMPACT_THRESHOLD_PERCENT=99 EXPECTED_MIB=8192 run_launch
   cmp "$work/grok.argv" "$work/argv"
   [[ "$(<"$work/grok-home")" == "${GROK_HOME:-$HOME/.grok}" ]]
   [[ "$(<"$work/other-windows")" == "$percent"$'\nunset\nunset' ]]
@@ -427,7 +492,7 @@ for mode in default gemini claude gpt unknown; do
     options=(--split --exclusive-input --model "$model" --effort low)
   fi
   FORMATION_QWEN_ENDPOINT=invalid cmd_spawn --cli agy "${options[@]}" "$work/brief.md" fixture 2>"$work/err"
-  (cd "$work" && PATH="$work/with spaces:$work:/usr/bin:/bin" EXPECTED_MIB=8192 bash "$work/launch")
+  (cd "$work" && PATH="$work/with spaces:$work:/usr/bin:/bin" EXPECTED_MIB=8192 run_launch)
   [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
   mapfile -d '' -t argv <"$work/argv"
   [[ "${argv[0]}" == "$work/agy" && "${argv[*]:1:3}" == '--no-server --dangerously-skip-permissions --model' ]]
@@ -444,14 +509,14 @@ for mode in default gemini claude gpt unknown; do
   else
     [[ "$(<"$work/err")" != *'not family google'* ]]
   fi
-  registry_get fixture | jq -e --arg mode "$mode" --arg family "$expected_family" '
-    .cli == "agy" and .model_family == $family and .session_name == "agy-fixture" and .pane_id == "%99"
+  registry_get fixture | jq -e --arg mode "$mode" --arg family "$expected_family" --arg pane "$fixture_pane" '
+    .cli == "agy" and .model_family == $family and .session_name == "agy-fixture" and .pane_id == $pane
     and .parent_id == "fixture-lead" and .exclusive_input == ($mode != "default")' >/dev/null
   registry_remove fixture
   if [[ "$mode" == gemini ]]; then
     cp "$work/argv" "$work/agy.argv"
     cmd_spawn --cli agy "${options[@]}" --compact-window 400000 "$work/brief.md" fixture 2>"$work/err"
-    (cd "$work" && AGY_CLI_AUTO_COMPACT_OVERRIDE=999999 EXPECTED_MIB=8192 bash "$work/launch")
+    (cd "$work" && AGY_CLI_AUTO_COMPACT_OVERRIDE=999999 EXPECTED_MIB=8192 run_launch)
     cmp "$work/agy.argv" "$work/argv"
     [[ "$(<"$work/context")" == "$PWD"$'\n'"$SCRIPT_DIR/formation" ]]
     [[ "$(<"$work/other-windows")" == $'unset\n400000\nunset' ]]
@@ -471,15 +536,16 @@ END {
   for (k in n) printf "%s n=%d min=%d max=%d bytes\n", k, n[k], min[k], max[k]
   exit bad
 }' "$work/launch-bytes" | sort
-# An inherited lower soft limit must survive as a hard ceiling too.
-(ulimit -Sv 131072; EXPECTED_MIB=128 bash "$work/launch")
+# An inherited lower soft limit must survive as a hard ceiling too. macOS
+# enforces the footprint instead of RLIMIT_AS, so this is Linux only.
+[[ -n "$fixture_socket" ]] || (ulimit -Sv 131072; EXPECTED_MIB=128 run_launch)
 rm "$work/preflight" "$work/launch"
 for cli in codex grok agy claude qwen; do
   for failed_launch in fail replaced; do
     rc=0
     rm -f "$work/killed"
     (cmd_spawn --cli "$cli" "$work/brief.md" fixture) 2>"$work/err" || rc=$?
-    [[ "$rc" == 1 && "$(<"$work/killed")" == %99 && ! -e "$work/launch" ]]
+    [[ "$rc" == 1 && "$(<"$work/killed")" == "$fixture_pane" && ! -e "$work/launch" ]]
     if [[ "$failed_launch" == replaced ]]; then
       registry_get fixture | jq -e '.session_id == "new-session"' >/dev/null
       registry_remove fixture
@@ -498,12 +564,12 @@ for submit_rc in "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
   grep -Fq "seed submission failed (rc=$submit_rc)" "$work/err"
   if [[ "$rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
     # The seed may be running in the pane: keep and register it, never close it (#818).
-    [[ ! -e "$work/killed" && "$(<"$work/relay")" == "fixture %99" ]]
-    registry_get fixture | jq -e '.pane_id == "%99"' >/dev/null
-    grep -Fq 'seed unconfirmed: check pane %99' "$work/err"
+    [[ ! -e "$work/killed" && "$(<"$work/relay")" == "fixture $fixture_pane" ]]
+    registry_get fixture | jq -e --arg pane "$fixture_pane" '.pane_id == $pane' >/dev/null
+    grep -Fq "seed unconfirmed: check pane $fixture_pane" "$work/err"
     registry_remove fixture
   else
-    [[ "$(<"$work/killed")" == %99 && ! -e "$work/relay" && ! -s "$REGISTRY" ]]
+    [[ "$(<"$work/killed")" == "$fixture_pane" && ! -e "$work/relay" && ! -s "$REGISTRY" ]]
     grep -Fq 'review any folder trust' "$work/err"
   fi
   [[ ! -s "$REGISTRY" ]]
@@ -568,6 +634,14 @@ for bad in 0 true '"200000"' 20000000 'malformed-value'; do
     --compact-window 100000 "$work/brief.md" invalid
   [[ "$(<"$work/err")" != *'malformed-value'* ]]
 done
+
+# The rest exercises systemd-run and RLIMIT_AS, which worker_memory.sh never
+# reaches on macOS: it hands every worker to the footprint monitor first.
+if [[ -n "$fixture_socket" ]]; then
+  echo 'SKIP: systemd-run and RLIMIT_AS fallback cases are Linux only'
+  printf 'test_worker_memory: PASS\n'
+  exit 0
+fi
 
 # A manager accepting the request without applying it must leave a real limit.
 cat >"$work/systemd-run" <<'SH'
