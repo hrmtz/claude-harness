@@ -145,6 +145,6 @@ else
       echo "cache-safe bootstrap: could not re-link $plain; left as is" >&2
     fi
   else
-    echo "cache-safe bootstrap: $plain does not start codex-cache-safe; left as is (run: bash $(readlink -f "${BASH_SOURCE[0]}") --replace)" >&2
+    echo "cache-safe bootstrap: $plain does not start codex-cache-safe; left as is (rerun with --replace to replace it)" >&2
   fi
 fi
