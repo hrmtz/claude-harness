@@ -209,7 +209,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.file.write_text(json.dumps(header) + "\n" + json.dumps(header) + '\n{"ok":1}\n')
         self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
 
-    def test_ambiguous_pem_inputs_remain_hits(self):
+    def test_pem_without_a_body_line_is_not_a_hit(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
         end = header.replace("BEGIN", "END")
         fragment = base64.b64encode(bytes([67, 239, 252])).decode()
@@ -219,13 +219,14 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
             spaced[:4] + " " + spaced[4:] + "\n" + end,
             "foo(abc)", "This is a header in a document.",
             "[REDACTED]", end.replace("END", "END RSA"), end + "extra",
+            # #498 / #712: scanner sources and tests with marker text and short test values.
+            'body = "QUJD" * 8\n' + "QUJD" * 8, "grep -n PRIVATE scan_session_creds.py\n" + "ab12" * 9,
         ]
         for case, text in enumerate([header, header + "\n \n"] +
                                     [header + "\n" + s for s in samples]):
             with self.subTest(case=case):
                 self.file.write_text(text)
-                out, _, _ = self.invoke("--quiet")
-                self.assertIn("line=1 private_key", out)
+                self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
 
     def test_pem_material_survives_raw_and_escaped_line_breaks_and_truncation(self):
         material = base64.b64encode(bytes(range(48))).decode()
@@ -234,30 +235,45 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
             header = "-----BE" + "GIN " + kind + "PRIVATE " + "KEY-----"
             end = header.replace("BEGIN", "END")
             complete = header + "\n" + material + "\n" + end
-            cases = [
+            hits = [
                 complete, json.dumps(complete), json.dumps(json.dumps(complete)),
                 header + "\n\n  \n" + material, header + r"\r\n\r\n" + material,
-                header + r"\n" + material[:6], header + "\n" + material[:3],
-                header + material[:10], header + "\nThis looks like prose.\n" + material,
+                header + "\nThis looks like prose.\n" + material,
                 header + "\n]\n" + material, header + r"\n[REDACTED]\n" + material,
+                header + "\n'" + material + "'",
+                '"' + header + '"\n\n"' + material + '"',
+                json.dumps("```\n" + header + "\n" + material + "\n```"),
+                json.dumps('"' + header + '"\n\n"' + material + '"'),
+                # Line prefixes from Read, cat -n, grep -n and diff, and a flattened block.
+                "     1\u2192" + header + "\n     2\u2192" + material,
+                "     1\t" + header + "\n     2\t" + material,
+                "1:" + header + "\n2:" + material, "+" + header + "\n+" + material,
+                header + " " + material + " " + end,
+            ]
+            misses = [
+                header + r"\n" + material[:6], header + "\n" + material[:3],
+                header + material[:10], header + "\n" + material[:39],
                 header + "\nThis is prose.\nFIELD  <name>  -> [REDACTED: 20 chars]\n" + material[:4],
                 header + "\n'" + material[:8] + "'",
-                header + '\n"' + material[:8] + '"',
                 '"' + header + '"\n\n"' + material[:8] + '"',
                 header + "\n?!",
+                header + "\n" + material[:39] + "\n" + end,
             ]
-            for i, text in enumerate(cases):
-                with self.subTest(kind=kind, case=i):
+            for i, text in enumerate(hits):
+                with self.subTest(kind=kind, hit=i):
                     self.file.write_text(text)
                     out, _, _ = self.invoke("--quiet")
                     self.assertIn("line=1 private_key", out)
                     self.assertEqual(out.count("private_key"), 1)
-                    if i != len(cases) - 1:
-                        self.assertNotRegex(out, rf"\blen={len(header)}\b")
+                    self.assertNotRegex(out, rf"\blen={len(header)}\b")
+            for i, text in enumerate(misses):
+                with self.subTest(kind=kind, miss=i):
+                    self.file.write_text(text)
+                    self.assertEqual(self.invoke("--quiet", status=0), ("", "", ""))
 
     def test_pem_filter_preserves_other_hits_and_multiple_headers(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        payload = ["QUJD" * 5, "REVG" * 5]
+        payload = ["QUJD" * 10, "REVG" * 10]
         self.values.extend(payload)
         self.file.write_text(json.dumps([header, self.values[0]]) + "\n" +
                              json.dumps([header + "\n" + body for body in payload]) + "\n")
@@ -271,7 +287,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         old = hashlib.sha256(header.encode()).hexdigest()[:8]
         self.state.parent.mkdir()
         self.state.write_text(old + "\n")
-        self.file.write_text(header + "\n" + "QUJD" * 8)
+        self.file.write_text(header + "\n" + "QUJD" * 10)
         os.utime(self.file, (1, 1))
         args = ("--days", "1", "--gh-repo", "team/incidents")
         out, _, calls = self.invoke(*args)
@@ -280,9 +296,16 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         self.assertNotIn(old, self.state.read_text())
         self.assertNotIn("CALL gh", self.invoke(*args)[2])
 
+    def test_open_marker_in_an_over_limit_line_fails_closed(self):
+        # Only 512 characters after a marker are read in a windowed line.
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
+        self.file.write_text("x" + header + " " * 8_000_001 + "\n")
+        out, err, _ = self.invoke("--quiet")
+        self.assertIn("line=1 private_key", out)
+
     def test_long_blank_pem_continuation_stays_visible(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        self.file.write_text(header + "\n" + (" " * 8_000_001))
+        self.file.write_text(header + "\n" + "QUJD" * 10 + "\n" + (" " * 8_000_001))
         out, err, _ = self.invoke()
         self.assertIn("line=1 private_key", out)
         self.assertNotIn("scan incomplete", err)
@@ -397,9 +420,9 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
 
     def test_acks_made_on_cut_pem_records_never_hide_them(self):
         # A complete read of the same bytes stays acknowledged. Appending a body must not.
-        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        footer = header.replace("BEGIN", "END")
-        body = "QUJD" * 8 + "\n" + footer + "\n"
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----\n" + "QUJD" * 10
+        footer = "-----END PRIVATE " + "KEY-----"
+        body = "REVG" * 10 + "\n" + footer + "\n"
         cases = (
             (header + "\n", header + "\n" + " " * 8_000_001),
             (header + "\n" + " " * 8_000_001 + "\n", header + "\n" + " " * 8_000_001 + "\n" + body),
@@ -428,9 +451,9 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
                 self.assertIn("CALL gh", calls)
 
     def test_full_scan_ack_never_covers_a_body_appended_after_a_short_separator(self):
-        header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        footer = header.replace("BEGIN", "END")
-        body = "QUJD" * 8 + "\n" + footer + "\n"
+        header = "-----BE" + "GIN PRIVATE " + "KEY-----\n" + "QUJD" * 10
+        footer = "-----END PRIVATE " + "KEY-----"
+        body = "REVG" * 10 + "\n" + footer + "\n"
         cases = (" \t \r\n", "\n", "\n" + footer + "extra\n")
         args = ("--ack-file", str(self.ack), "--gh-repo", "team/incidents")
         for n, separator in enumerate(cases, 1):
@@ -453,7 +476,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
         cases = (
             [json.dumps([self.values[0]]) + "\n"],
-            [header + "\n", "QUJD" * 8 + "\n", " " * 8_000_001 + "\n"],
+            [header + "\n", "QUJD" * 10 + "\n", " " * 8_000_001 + "\n"],
         )
 
         class Failing:
@@ -524,7 +547,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
 
     def test_ack_cannot_hide_new_material_in_a_pem_continuation(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        block = header + "\n\n" + "QUJD" * 8 + "\n" + "REVG" * 8 + "\n" + header.replace("BEGIN", "END")
+        block = header + "\n\n" + "QUJD" * 10 + "\n" + "REVG" * 10 + "\n" + header.replace("BEGIN", "END")
         self.file.write_text(block)
         digest, = self.digests(self.invoke()[0])
         self.ack.write_text(digest + "\n")
@@ -600,7 +623,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
     def test_pem_block_across_the_window_and_read_edges(self):
         scanner = load_scanner()
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        body = "QUJD" * 8
+        body = "QUJD" * 10
         self.values.append(body)
         block = header + "\\n" + body + "\\n" + header.replace("BEGIN", "END")
         spots = (scanner.WINDOW_CHARS - 10, scanner.READ_CHUNK * 8 - 20)
@@ -730,7 +753,7 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
         samples = [
             "nothing to see here\n",
             " " + self.values[0] + "\n",
-            header + "\n" + (" " * 40) + "\n",
+            header + "\n" + "QUJD" * 10 + "\n",
             "z" * 30 + "\n",
         ]
         path = self.root / "filtered.jsonl"
