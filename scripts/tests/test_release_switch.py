@@ -306,6 +306,25 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertFalse(dest.exists())
             self.assertEqual(snapshot(home), before)
 
+    def test_kit_reports_a_hanging_native_codex(self):
+        with tempfile.TemporaryDirectory(prefix="rs932-native-") as tmp:
+            home, repo, sha, _build = self._fixture(Path(tmp), pin_matches=True, guard=True)
+            native = home / ".local/libexec/claude-harness-codex-real"
+            native.write_text("#!/bin/sh\nexec sleep 2\n", encoding="utf-8")
+            run = subprocess.run
+
+            def short_timeout(cmd, **kwargs):
+                if cmd == [str(native.resolve()), "--version"]:
+                    self.assertEqual(kwargs["timeout"], 10)
+                    kwargs["timeout"] = 0.1
+                return run(cmd, **kwargs)
+
+            out = io.StringIO()
+            with mock.patch.object(subprocess, "run", short_timeout), redirect_stdout(out):
+                self.assertEqual(self.mod.make_kit(repo, sha, home), (None, "codex-native-hang"))
+            self.assertIn("check kit=native-hang", out.getvalue().splitlines())
+            self.assertIn("macOS open dialog? check the screen", out.getvalue())
+
     def test_scanner_install_names_a_stale_copy_and_replaces_a_symlink(self):
         with tempfile.TemporaryDirectory(prefix="rs877-scan-") as tmp:
             root = Path(tmp)

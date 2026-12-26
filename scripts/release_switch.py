@@ -426,7 +426,12 @@ def make_kit(repo, sha, home):
             [str(native), "--version"],
             capture_output=True, text=True, timeout=10,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        _drop_kit(kit)
+        print("check kit=native-hang")
+        print("codex hangs at start (macOS open dialog? check the screen)")
+        return None, "codex-native-hang"
+    except OSError:
         _drop_kit(kit)
         print("check kit=native-missing")
         return None, "codex-native-missing"
