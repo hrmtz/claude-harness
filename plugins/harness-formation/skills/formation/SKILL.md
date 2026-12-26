@@ -164,22 +164,43 @@ formation registry-check  # read-only: each registry row vs live panes (ok | sta
 formation registry-backfill [--socket PATH]... [--apply]  # preview legacy tmux bindings before rollout
 formation registry-prune --stale [--apply]   # remove only stale rows; dry run without --apply
 formation rebind-remote [--apply]  # after a tmux restart: move your remote children to this pane and server
-formation inbox           # reports addressed to you
+formation inbox           # open orders, objections, replies and unread mail
 formation inbox --history # last 50 addressed rows; does not move the unread cursor
-formation msg <id> "<x>"  # send instruction to worker
+formation msg <id> "<x>"  # ordinary information
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
 formation wake <id>       # parent only; fixed nudge, never a message body
 formation peek <id> [lines]  # read-only capture, framed as untrusted data
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
+formation order --why "<purpose>" [--free "<scope>"] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--stop] <id>[,<id>...] "<text>"
+formation orders [--all]  # current orders and replies; --all includes closed orders and other agents
+formation ack ord-N "<my reading>"
+formation object ord-N "<reason to wait>"
+formation resolve ord-N "<result>"
+formation cancel ord-N... "<why>"
 formation ack-done <done-id>  # after acting on a DONE; reading the inbox does not close it
 formation requests-compact [--dry-run]  # shrink the ASK event log; keeps every request
 formation pick-reviewer [--author <cli>] [--count N] [--json]
 formation review-request <reviewer-id> "<subject>"
 formation verdict <review-id> <PASS|BLOCK> "<summary>"
 formation reviews --stale-minutes <N>
-formation reap <id>       # stop relay daemon, close pane, drop registry row
+formation reap <id>       # end orders addressed to this id, stop relay, close pane, drop row
 ```
+
+**Local orders (#891).** Use a registered pane. Remote and Qwen recipients cannot
+answer. The current parent's orders and anyone's `--stop` bind. Other orders are
+requests. Use durations such as `30m` or `24h`, or an absolute `--until` in
+`YYYY-MM-DDTHH:MM:SSZ`. A stop has no default end. Each output line starts
+with the order number, recipient and status. Cite the number instead of
+relaying the text. `[ORDER ord-N]` in mail is only a notification.
+
+Read `formation inbox` and answer in your own words before acting. An unanswered
+order stays open past its deadline. For a stop, stop at the next safe point
+and say where. For a cancellation, say how far you got. Neither accepts an
+objection. The original sender or the current parent can replace an order.
+Repeat an interrupted broadcast to repair missing deliveries. An answered
+recipient gets a refusal naming the number to replace. Read-backs and results
+appear in the sender's next inbox without a new message.
 
 `formation wake <id>` is parent-only, for a local child, an active child
 started with `formation spawn --host`, or a manual `remote-register` row
@@ -204,12 +225,13 @@ cannot be woken. Peek of that row is allowed only when the remote tmux
 server was already running at `registered`, the same clock rule as `--kill`.
 Another parent's child is refused.
 
-For `report`, `done`, `ask`, `msg`, `ack`, `resolve`, `review-request` and
+For `report`, `done`, `ask`, `msg`, `order`, `object`, `cancel`, `ack`, `resolve`, `review-request` and
 `verdict`, use `-h` or `--help` to print usage without sending (exit 0).
 An empty body, a lone option or a body starting with `--` gives a usage
 error (exit 2). Put `--` immediately before the body to send option-like
 text literally, as in `formation msg <id> -- "--help"`. Omitting the
-optional `ack` summary still sends the default acknowledgement.
+optional ASK `ack` summary still sends the default acknowledgement. An `ord-`
+number always requires a reading.
 
 **DONE needs its own acknowledgement (#274).** `formation done` records a
 pending completion bound to that mailbox row. Reading the inbox moves the

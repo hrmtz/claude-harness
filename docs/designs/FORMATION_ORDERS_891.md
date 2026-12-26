@@ -1,6 +1,7 @@
 # Formation orders (#891)
 
-Status: revision 4, after review round 3. Design only; nothing here is built.
+Status: revision 4, after review round 3. Slice 1 implements the local ledger
+and CLI. The two command guard updates follow in a separate PR.
 
 An order between agents arrives, is understood, and dies when it is cancelled, without the
 owner carrying messages.
@@ -242,7 +243,8 @@ another lead's order under its own name. The documentation will say: name the nu
 runs at most every 30 s in `wait` and `--follow`, and never after tool calls. Text per order beyond the
 order itself is about 150 tokens, estimated as characters divided by four. The larger cost is a model
 response: `ack` is one command, which can share a call with the next step, and a forgotten answer costs
-one blocked stop. Slice 1 measures both on real transcripts. Limits: 250 tokens and one extra response.
+one blocked stop. Slice 1 measures both on synthetic transcripts, with a limit of 250 tokens and one
+extra response.
 
 ## 12. The owner's own words
 

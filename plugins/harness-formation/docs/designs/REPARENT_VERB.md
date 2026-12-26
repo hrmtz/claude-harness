@@ -12,7 +12,8 @@ Validate the whole list before changing any child. A child spawned later,
 the successor's own parent and
 grandchildren stay where they are. The [manual swap](https://github.com/hrmtz/claude-harness/issues/538#issuecomment-7984275187)
 kept the old name on a different pane. Here both leads keep their names
-and panes. The route, open ASKs and each selected child's unread mail move.
+and panes. The route, open ASKs and each selected child's unread mail move,
+except for order notifications (#891).
 
 ## Command and authority
 
@@ -99,6 +100,7 @@ and Q even if a host-2 pane happens to have the same number.
 Freeze O's cursor and the mailbox snapshot under lock. A missing cursor
 means zero, including after a reap (`bin/formation:3466-3470`). Reject
 corrupt counters. Move rows with `from=W`, `to=O` and `seq > cursor[O]`.
+Skip `kind=order` in either direction. The order ledger keeps its original parties.
 Do not cross a known worker session mismatch. Recheck each candidate
 with `is_credential_like` (`lib/redact.sh:11-36`) before saving preimages.
 Leave a matching row at O. Record only its sequence in the receipt's

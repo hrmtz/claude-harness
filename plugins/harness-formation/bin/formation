@@ -47,8 +47,12 @@ message_usage() {
     msg) args='[--inject] <worker_id> <text>' ;;
     wake) args='<id>' ;;
     peek) args='<id> [lines]' ;;
-    ack) args='<request_id> [summary]' ;;
-    resolve) args='<request_id> <summary>' ;;
+    order) args='--why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--stop] <id>[,<id>...] <text>' ;;
+    orders) args='[--all]' ;;
+    object) args='ord-N <reason>' ;;
+    cancel) args='ord-N... <why>' ;;
+    ack) args='<request_id> [summary] | ord-N <reading>' ;;
+    resolve) args='<request_id> <summary> | ord-N <result>' ;;
     review-request) args='<reviewer_id> <subject>' ;;
     verdict) args='<review_id> <PASS|BLOCK> <summary>' ;;
     reparent) printf '%s\n' 'usage: formation [--operator] reparent <old> <new> <worker_id>...' \
@@ -81,6 +85,8 @@ source "$LIB_DIR/mailbox_delivery.sh"
 MAILBOX_OPERATOR_FLAG="$operator_flag"
 # shellcheck source=/dev/null
 source "$LIB_DIR/requests.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/orders.sh"
 # shellcheck source=/dev/null
 source "$LIB_DIR/reviews.sh"
 # shellcheck source=/dev/null
@@ -215,6 +221,7 @@ registry_add_unique() {
     registry_check_available "$1" "$2" || return 2
     # Qwen pulls mail automatically. Don't replay a previous holder's mail.
     if [[ "${6:-}" == qwen ]]; then
+      order_check_inherited_work "$1" || return 2
       mailbox_mark_read "$1" "" "pane-${2#%}" || return 2
     fi
     printf '%s\n' "$row" >> "$REGISTRY"
@@ -440,16 +447,16 @@ registry_repair_parent_route() {
   ) 202>"$REGISTRY_LOCK"
 }
 
-registry_remove() {
-  local worker_id="$1" session_id="${2:-}"
-  (
-    h_flock -x 202 || exit 1
-    local tmp
-    tmp="$(mktemp "$FORMATION_DIR/.registry.remove.XXXXXX")"
-    jq -c --arg id "$worker_id" --arg sid "$session_id" \
-      'select(.id != $id or ($sid != "" and .session_id != $sid))' "$REGISTRY" > "$tmp"
+_registry_remove_unlocked() {
+  local tmp
+  tmp="$(mktemp "$FORMATION_DIR/.registry.remove.XXXXXX")" || return 1
+  jq -c --arg id "$1" --arg sid "${2:-}" \
+    'select(.id != $id or ($sid != "" and .session_id != $sid))' "$REGISTRY" > "$tmp" &&
     mv "$tmp" "$REGISTRY"
-  ) 202>"$REGISTRY_LOCK"
+}
+
+registry_remove() {
+  (h_flock -x 202 && _registry_remove_unlocked "$@") 202>"$REGISTRY_LOCK"
 }
 
 # Persist the latest state synchronously observed by the lifecycle command on
@@ -747,12 +754,22 @@ Parent (lead) commands:
                                           rows whose recorded server is alive. Dry run
                                           without --apply; --apply backs up first.
   formation reparent [--approve] <old> <new> <worker_id>...
-                                          Move direct children, open ASKs and unread mail.
+                                          Move direct children, open ASKs and unread mail
+                                          except order doorbells.
                                           The old parent can approve for later application.
                                           Outside tmux use --operator before reparent.
   formation reparent --apply <handoff_id> Apply or resume a recorded handoff.
   formation reparent --cancel <handoff_id> Revoke an unused approval.
-  formation inbox                         Read unread reports addressed to self
+  formation order --why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m]
+                  [--replaces ord-N]... [--stop] <id>[,<id>...] <text>
+                                          Send local orders, one number per recipient.
+  formation orders [--all]                Show current orders and replies; --all includes
+                                          every agent and closed orders.
+  formation ack ord-N <reading>           Read back an order in your own words.
+  formation object ord-N <reason>         Ask the sender to reconsider.
+  formation resolve ord-N <result>        Finish an accepted order.
+  formation cancel ord-N... <why>         Issue a cancellation to each recipient.
+  formation inbox                         Read open orders, replies and unread reports
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows
   formation inbox --follow                Stream one metadata line per new mail batch,
@@ -826,7 +843,7 @@ Env:
                    with a non-canonical FORMATION_HOME)
 
 Credential safety:
-  spawn / msg / report / done / ask all run is_credential_like on their body.
+  spawn / msg / report / done / ask and order commands check text with is_credential_like.
   Matches exit 3 and append to ~/.formation/mailbox/refuse.log. To send a
   credential, encrypt it with SOPS and reference the decrypt command.
 
@@ -937,6 +954,7 @@ remote_lock() {
 # through the append. Spawn takes the mailbox writer lock (200) last.
 remote_check_inherited_work() {
   local relay
+  order_check_inherited_work "$id" || return 2
   # The relay publishes the ready pid before removing the starting pid.
   for relay in "$FORMATION_DIR/$id".relay_{starting_pid,pid}; do
     if [[ -f "$relay" ]] && mailbox_relay_alive "$(<"$relay")" "$id"; then
@@ -2335,7 +2353,7 @@ cmd_spawn() {
       echo "formation: invalid or reserved Qwen worker id" >&2
       return 2
     }
-    (h_flock -s 202 && remote_id_available "$name") 202>"$REGISTRY_LOCK" || return 2
+    (h_flock -s 202 && remote_id_available "$name" && order_check_inherited_work "$name") 202>"$REGISTRY_LOCK" || return 2
     # Legacy adapters dial a hard-coded host even for --check. Probe without a briefing first.
     local resolved_endpoint
     if ! resolved_endpoint="$("${qwen_cmd[@]}" --print-endpoint)" || [[ "$resolved_endpoint" != "$qwen_endpoint" ]]; then
@@ -2881,7 +2899,7 @@ msg_to_pane() {
   fi
 }
 
-signal_review_recipient() {
+signal_registered_recipient() {
   local recipient="$1" pane="$2" seq="$3" from="$4"
   local TMUX="${TMUX:-}"
   local row registry_pane
@@ -2894,7 +2912,7 @@ signal_review_recipient() {
     fi
   fi
   mailbox_signal_durable_row "$recipient" "$pane" "$seq" "$from" \
-    "$FORMATION_DIR"
+    "$FORMATION_DIR" "${5:-}"
 }
 
 cmd_pick_reviewer() {
@@ -3076,7 +3094,7 @@ cmd_review_request() {
     copy_result="$(ensure_request_mailbox_message \
       "$requester" "$manager" "$copy_marker" "$copy_body")"
     read -r copy_notified copy_seq <<<"$copy_result"
-    signal_review_recipient "$manager" "$manager_pane" "$copy_seq" "$requester" \
+    signal_registered_recipient "$manager" "$manager_pane" "$copy_seq" "$requester" \
       >&2 || signal_rc=$?
   fi
   echo "$request_id"
@@ -3117,7 +3135,7 @@ cmd_verdict() {
   notify_result="$(ensure_request_mailbox_message \
     "$actor" "$requester" "$marker" "$body")"
   read -r notified seq <<<"$notify_result"
-  signal_review_recipient "$requester" "$requester_pane" "$seq" "$actor" \
+  signal_registered_recipient "$requester" "$requester_pane" "$seq" "$actor" \
     >&2 || signal_rc=$?
   if [[ "$manager" != "$requester" && "$manager" != "$actor" ]]; then
     local copy_marker copy_body copy_result copy_notified copy_seq
@@ -3127,7 +3145,7 @@ cmd_verdict() {
       "$actor" "$manager" "$copy_marker" "$copy_body")"
     read -r copy_notified copy_seq <<<"$copy_result"
     manager_notified="$copy_notified"
-    signal_review_recipient "$manager" "$manager_pane" "$copy_seq" "$actor" \
+    signal_registered_recipient "$manager" "$manager_pane" "$copy_seq" "$actor" \
       >&2 || signal_rc=$?
   fi
   printf 'review=%s verdict=%s requester_notified=%s manager_notified=%s transitioned=%s\n' \
@@ -3772,6 +3790,16 @@ cmd_inbox() {
     done < <([[ -z "$unread" ]] || jq -c 'select(.kind? == "done")' <<<"$unread")
   fi
   unacked="$(render_unacked_done "$self")" || unacked='!! DONE state unavailable'
+  local orders_shown="" order_mode=inbox
+  if [[ "$MAILBOX_CALLER_CONTEXT" == worker && -e "$FORMATION_ORDER_LOG" ]]; then
+    [[ "$history" != 1 ]] || order_mode=history
+    if order_view "$order_mode" "$self"; then
+      orders_shown=1
+    elif [[ $? != 10 ]]; then
+      echo "formation: orders unavailable; inbox left unread" >&2
+      return 1
+    fi
+  fi
   if [[ -n "$unresolved" ]]; then
     echo "== UNRESOLVED ASK (semantic state; use formation ack/resolve) =="
     printf '%s\n' "$unresolved" | jq -r '
@@ -3792,7 +3820,7 @@ cmd_inbox() {
     [[ -f "$MAILBOX_CURSOR_DIR/$self.txt" ]] && cursor="$(cat "$MAILBOX_CURSOR_DIR/$self.txt" 2>/dev/null || echo 0)"
     [[ "$cursor" =~ ^[0-9]+$ ]] || cursor=0
     [[ "$history" == "1" ]] || clear_mailbox_badge_through "$cursor" "$self" "$pane_alias" "$pane_id"
-    [[ -n "$unresolved$unacked" ]] || echo "(empty)"
+    [[ -n "$orders_shown$unresolved$unacked" ]] || echo "(empty)"
     return
   fi
   # Bind the cursor advance to the exact snapshot rendered below. A message
@@ -4274,7 +4302,7 @@ cmd_wait() {
   done
 }
 
-cmd_reap() {
+cmd_reap() (
   mailbox_require_identity || return $?
   local force=0
   if [[ "${1:-}" == "--force" ]]; then force=1; shift; fi
@@ -4305,6 +4333,16 @@ cmd_reap() {
   local pane_id; pane_id="$(echo "$row" | jq -r '.pane_id // empty')"
   mailbox_bind_tmux "$row" || return $?
 
+  local self done_id
+  self="$(self_id)" || return 8
+  exec 202>>"$REGISTRY_LOCK" || return 1
+  h_flock -x 202 10 || return 75
+  [[ "$(registry_get "$worker_id")" == "$row" ]] || {
+    echo "formation: registration changed during reap" >&2
+    return 2
+  }
+  order_reap "$self" "$worker_id" || return $?
+
   # Stop relay daemon first; otherwise it keeps inotifywait open on a
   # pane that is about to die.
   local relay_pid_file="$FORMATION_DIR/$worker_id.relay_pid"
@@ -4333,24 +4371,23 @@ cmd_reap() {
   if [[ "$pane_id" =~ ^%[0-9]+$ ]]; then
     formation_tmux kill-pane -t "$pane_id" 2>/dev/null || true
   fi
-  registry_remove "$worker_id"
+  _registry_remove_unlocked "$worker_id" || return 1
   local sid
   sid="$(jq -r '.session_id // ""' <<<"$row")"
   if [[ "$sid" =~ ^[0-9a-f-]{36}$ ]]; then
     rm -f "$FORMATION_DIR/codex-gate-$sid" "$FORMATION_DIR/codex-gate-$sid.sending"
   fi
   rm -f "$MAILBOX_CURSOR_DIR/$worker_id.txt"
+  exec 207>&- 202>&-
   # A parent that reaps its worker has finished with it. Anyone else's reap, or
   # an earlier session under the same name, leaves the DONE pending.
-  local self done_id
-  self="$(self_id)"
   while IFS= read -r done_id; do
     request_transition "$done_id" ack-done "$self" "reaped by parent" >/dev/null &&
       echo "acked $done_id (reaped by parent)"
   done < <(request_unacked_done "$self" "$worker_id" |
     jq -r --arg sid "$(jq -r '.session_id // ""' <<<"$row")" 'select(.session_id == $sid) | .request_id')
   echo "reaped $worker_id"
-}
+)
 
 # Print the caller's verified identity and pane. This is the only supported
 # way for an agent to ask "who am I": $TMUX_PANE and $FORMATION_SELF are
@@ -4439,6 +4476,10 @@ cmd_ask() {
 
 cmd_request_transition() {
   local action="$1"; shift
+  if [[ "${1:-}" == ord-* ]]; then
+    order_answer "$action" "$@"
+    return $?
+  fi
   local summary
   message_body "$action" summary 1 "$@" || return $?
   [[ -n "$summary" ]] || return 0
@@ -4577,7 +4618,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   # must stay on the same side of a handoff. Never pin a lock in a follower.
   case "$cmd:${1:-}" in
     inbox:--follow) ;;
-    report:*|done:*|ask:*|ack:*|resolve:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*|wake:*|peek:*)
+    report:*|done:*|ask:*|ack:*|resolve:*|order:*|orders:*|object:*|cancel:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*|wake:*|peek:*)
       formation_route_lock || exit $?
       if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
         actor="$(mailbox_require_identity && self_id)" || exit 8
@@ -4613,6 +4654,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     report) cmd_report "$@" ;;
     done)   cmd_done   "$@" ;;
     ask)    cmd_ask    "$@" ;;
+    order)  cmd_order  "$@" ;;
+    orders) cmd_orders "$@" ;;
+    object) cmd_object "$@" ;;
+    cancel) cmd_cancel "$@" ;;
     ack)    cmd_ack    "$@" ;;
     resolve) cmd_resolve "$@" ;;
     ack-done) cmd_ack_done "$@" ;;

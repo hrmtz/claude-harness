@@ -15,6 +15,8 @@ tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen
 - `lib/mailbox_delivery.sh` ── `formation msg` / `mailbox-send` 共通の宛先・送信者解決、relay 委譲、exclusive inject policy
 - `lib/mailbox_notify.sh` / `lib/mailbox_relay.sh` ── prompt に触れない signal primitive と worker 毎の relay daemon
 - `lib/requests.sh` ── transport と分離した durable ASK / ACK / resolve state
+- `lib/orders.sh` / `lib/orders.py` ── ローカルの指示と復唱を専用台帳に記録する。[コマンド一覧](skills/formation/SKILL.md#3-supervise)
+- `hooks/order_subagent.py` ── Claude の subagent が pane 所有者として指示を出したり、応答したりするのを防ぐ
 - `lib/wake.sh` ── exceptional inject 専用の単一 `tmux_send_submit` primitive
 - `lib/redact.sh` ── credential パターン検知と metadata-only refusal audit (検査を省けるのは `mailbox-send --force` だけ)
 - `lib/worker_memory.sh` ── worker のメモリ上限 (`spawn --memory-mib`、既定 8192 MiB)。Linux は cgroup v2 か `RLIMIT_AS`、macOS は pane のプロセスツリーを監視
@@ -366,7 +368,7 @@ option を rollback し、closed/recycled child pane と異なる non-null route
 
 稼働中のローカル・リモートの子を引き継ぐ場合は、旧親がホスト 1 で
 `formation reparent <old> <new> <worker_id>...` を実行する。指定した子の
-未解決の ASK と未読メールも新親に移る。事前承認、旧親消失時の復旧、
+未解決の ASK と未読メールも新親に移る。指示の通知は元の宛先に残る。事前承認、旧親消失時の復旧、
 中断後の再実行は[引き継ぎ手順](skills/formation/remote.md#hand-off-a-lead-with-remote-children-538)を参照。
 
 既知 pane の signal に失敗した場合、row/state は durable のまま exit `4`
