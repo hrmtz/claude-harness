@@ -32,7 +32,7 @@ tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen
 worker 起動には AI agent プロセス 1 個、tmux pane、数秒の bootstrap が必要。**数分から数時間レンジ** のタスクで、以下のいずれかが必要な場合に使う。
 
 - 生観測 (pane を tail してリアルタイムで見たい)
-- 途中で方針変更 (`formation msg worker-1 "approach B に切り替え"`)
+- ローカルでの[方針変更と復唱](#ローカルの指示)
 - human-in-the-loop ── worker が `formation ask` で durable な request id を作り、parent が `formation ack` / `formation resolve` で明示的に閉じる
 
 これより短い作業は built-in `Task` tool を使え。
@@ -187,8 +187,8 @@ formation register --cli claude --task coordination lead
 formation status              # 全 worker と最新 pane 行
 formation inbox               # worker からの未読報告
 
-# 途中指示
-formation msg refactor-1 "approach B に切り替えて"
+# 情報共有
+formation msg refactor-1 "ビルドログを参照できます"
 
 # 畳む
 formation reap refactor-1
@@ -225,10 +225,68 @@ prompt への注入は、pane が暇に見えても行わない。人が入力�
 メッセージ本文は mailbox に残り、出力は `receipt unconfirmed` のまま。
 ローカルの指示・取消・異議の新着時も、受信者の registry と稼働中の pane の両方が
 専用入力を示す場合に限り、同じ pull 指示を自動で送る。本文は指示の台帳に残る。
-`formation wait` と `formation inbox --follow` の[通知条件](skills/formation/SKILL.md#3-supervise)も参照。
+[ローカルの指示](#ローカルの指示)も参照。
 Claude Code と Codex の pane では、turn の実行中は最大 5 秒ほど待ち、終わらなければ
 何も貼らない (`inject=skipped-busy`。pane が空いた後に mail-nudge が促す)。
 貼った nudge が約 3 秒のうちに画面にも出ず turn も始めない時だけ、もう 1 度貼る (#809)。
+
+### ローカルの指示
+
+情報共有には `formation msg` を使う。方針変更への応答を追跡するには、登録済みの
+ローカル pane 間で指示を出す。リモートと Qwen は宛先にできない。
+[briefing](skills/formation/templates/briefing.md) にも同じ意図（`why`、`free`、`until`）
+を書く。briefing 自体に指示番号は付かない。
+
+```bash
+# lead は worker 宛てに指示を出し、表示される番号を控える。ここでは ord-1
+formation order --why "互換性の確認" --free "テストケースの選定" --until 2h worker "パーサーを確認して"
+
+# worker は着手前に自分の言葉で復唱する
+formation inbox
+formation ack ord-1 "旧版の入力を新しいパーサーで検証します"
+# 検証後
+formation resolve ord-1 "旧版の入力はすべて通りました"
+```
+
+目的（`--why`）は必須。`--free` で任せる判断を示す。ID をカンマ区切りで並べると
+宛先ごとに別の番号が付く。`--answer-in` は回答期限（既定 `30m`）。期限を過ぎても
+未回答なら overdue と表示され、OPEN のまま残る。`--until` で受諾した指示の有効期限を
+発行からの期間（既定 `24h`）または UTC 時刻（`YYYY-MM-DDTHH:MM:SSZ`）で指定する。
+有効期限を過ぎても OPEN なら回答が必要。指示の丸写しや `ok` だけの復唱は通らない。
+作業するのは IN_FORCE の間だけ。遅れて `ack` して OVER が返ったら着手しない。
+
+**変更と取消**　入力がそろわなければ、worker は受諾前に一度だけ
+`formation object ord-1 "旧版の入力がありません"` で異議を伝えて待てる。発行者または現在の親が
+`formation order --why "互換性の確認" --replaces ord-1 worker "テストデータを確認して"`
+で指示を差し替えるか、`formation cancel ord-1 "検証は後回し"` で取り消す。どちらも旧指示は終了する。
+取消には worker が**新しい番号**で進捗を返す。`formation ack ord-2 "テストは未着手です"`
+で取消も終了する。
+
+**停止と完了報告**　登録済みのローカル pane からは誰でも
+`formation order --stop --why "ディスク満杯" worker "ビルドを一時停止"` で停止を指示できる。
+worker は次の安全な時点で止め、停止位置を `ack` で返す。停止は既定で無期限。
+自分の判断で再開するときは理由を添えて `resolve` する。
+停止と取消には異議を出せない。現在の親の指示（取消を含む）または任意の送信者の停止指示が
+OPEN の間、ローカルの `formation done` は送信前に exit 6 を返す。
+それ以外は依頼扱いで、完了報告を妨げない。
+
+**`formation wait` が終了する条件**　指示のメールには `[ORDER ord-N]` だけが届く。
+`formation orders` で現在の指示と応答を確認する。`formation orders --all` には他の agent の
+指示や終了済みの指示も含まれる。本文を転送せず番号を引用する。
+
+- 指示と取消の未読メールは宛先の待機を、異議は発行者の待機を終わらせる。
+  発行者の `wait` は `overdue` や `gone`（別の agent が宛先を reap）でも終了する。
+  再度待つ前に `formation inbox` で通知を既読にする。
+- 復唱、結果、親による差し替え、期限切れでは元の発行者の待機は終わらない。
+  応答は次の `formation inbox` で読む。
+- `formation inbox --follow` はメールと指示の通知をメタデータだけで流す。
+  `wait` と `--follow` は各プロセスが最短 30 秒間隔で台帳を確認する。
+  直属の子からの連絡が途絶えた場合（既定 `60m`）は
+  [`wait`](skills/formation/SKILL.md#one-shot-wait-formation-wait-833) だけが知らせる。
+
+**コスト**　[合成データでの測定](tests/test_orders.py)では、指示・依頼・停止の各例で
+`formation msg` より推定 176〜199 トークン（文字数の差を 4 で割った値）増えた。
+`ack` を単独で返すと応答が 1 回増えた。テストの上限は各例で追加 250 トークンと応答 1 回。
 
 ### 承認待ちの検知
 
@@ -364,8 +422,7 @@ worker の `report` / `done` / `ask` には、呼出元 pane の lock と一致�
 registry row と、その row に記録された parent ID が必要。経路を確定できなければ
 mailbox / ASK state への書き込み前に exit `8` を返す。parent ID が記録済みで
 parent pane だけが欠ける場合は pull-only で配信する。
-ローカルの `formation done` は、現在の親からの指示または送信者を問わず
-`--stop` が OPEN の間、送信前に exit 6 を返す。依頼は完了報告を妨げない。
+`formation done` が exit 6 を返す条件は[ローカルの指示](#ローカルの指示)を参照。
 同じ pane の subagent が worker の送信者名を引き継ぐ場合がある。子は結果を
 worker にだけ返し、進捗と全体の完了は worker 本体が送る。登録済みの Codex
 worker で `CODEX_THREAD_ID` と `CODEX_SESSION_ID` が両方とも空でなく異なる場合、

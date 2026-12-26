@@ -1,9 +1,8 @@
 # Formation orders (#891)
 
-Status: revision 4, after review round 3. Slice 1 implements the local ledger
-and CLI. The two command guard updates follow in a separate PR.
-See the [optional typing record](../../plugins/harness-formation/README.md#optional-typing-record)
-for slice 6.
+Status: revision 4, after review round 3. Slices 1, 2, 3, 5 and 6 are in.
+See [local orders](../../plugins/harness-formation/README.md#local-orders) for slices 1–3 and 5,
+and the [optional typing record](../../plugins/harness-formation/README.md#optional-typing-record) for slice 6.
 
 An order between agents arrives, is understood, and dies when it is cancelled, without the
 owner carrying messages.

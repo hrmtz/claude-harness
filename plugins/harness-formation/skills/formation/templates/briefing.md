@@ -6,6 +6,10 @@
 ## Mission
 {{one-sentence statement of what "done" looks like}}
 
+- **why** — {{purpose}}
+- **free** — {{decisions the worker can make alone}}
+- **until** — {{UTC expiry or no expiry}}
+
 - **Your only task** — {{one Epic checkbox or standalone task}}. Stop after
   `formation done`.
 - **Task size** — {{small / medium / large}}. For local Claude, Codex, Grok and
@@ -22,8 +26,7 @@
 - OUT: {{what this worker must not touch}}
 
 ## Context
-{{background the worker needs that is not in the codebase: prior decisions,
-  why this task exists, constraints the lead already considered}}
+{{prior decisions and constraints outside the codebase}}
 
 ## Inputs
 - Working directory: {{absolute path — state it, do not leave it inherited}}
@@ -44,7 +47,6 @@
 - Completion: `formation done "<summary>"` when mission is met
 
 ## Decision boundary
-- Worker may decide autonomously: {{list}}
 - Worker MUST ask via `formation ask "<question>"` for: {{list}}
 
 ## Guardrails
@@ -74,15 +76,19 @@ discipline. Override only with a written reason below.
   “Return your result directly to me. Skip all Formation commands, including
   the bootstrap acknowledgement.” Collect and verify every child result
   before reporting the whole mission complete.
-- The relay daemon signals new mailbox entries without typing into your prompt.
-  At every turn boundary, run `formation inbox` (or inspect
-  `tail -5 ~/.formation/mailbox/log.jsonl`) — a badge cannot wake an idle agent,
-  and a stalled relay or missed `to` field can hide a parent ack.
+- Run `formation inbox` at turn boundaries. On `[ORDER ord-N]`, check
+  `formation orders`. Cite only the number. Before acting,
+  `formation ack ord-N "<in your words>"` or `formation object ord-N "<reason>"`
+  and wait. Work only while IN_FORCE, then `formation resolve ord-N "<result>"`.
+  For stops, ack where you halted at the next safe point. Ack cancellations
+  by new number with progress. While OPEN, your current parent's orders and
+  anyone's stops block `formation done` (exit 6). Requests do not.
+- For local changes use `formation order --why "<purpose>" <id> "<text>"` or
+  `formation cancel ord-N "<why>"`. Order mail and unseen `overdue` or `gone`
+  notices end `formation wait`. Pull `formation inbox` before waiting again.
 - Claude worker idle wake: arm `Monitor` with exactly
   `formation inbox --follow`, with no `grep`, `awk` or other filter. Every line
-  is already a doorbell carrying only metadata (`seq= from= ts= kind=`), never
-  the body, so a filter wakes you only for what it happens to list and any
-  message kind left out (an ASK resolution, a plain lead message) is lost.
+  carries only metadata. Filters can hide order alerts.
 - Unless this worker was spawned with `--exclusive-input`, only the answer to
   your own ASK types into the prompt, as one short pull nudge. Even for an exclusive worker, an explicit
   `--inject` sends only a short pull nudge; the body is read through this inbox.
