@@ -127,8 +127,10 @@ class Register(unittest.TestCase):
         secret = "db_password=" + "x" * 12
         rows = list(self.rows)
         rows.append(human(secret, "p4", "u4"))
+        rows.append(human("nul\u0000inside", "p5", "u5"))
         write_transcript(self.root, rows)
         self.assertIn("credential", self.own("add", "lead", SESSION, "u4", code=3))
+        self.assertIn("could not screen", self.own("add", "lead", SESSION, "u5", code=7))  # fails closed
         # A row that turns credential-shaped after citation fails the digest first; a forged
         # register entry with the matching digest is still not shown.
         path = self.state / "own/register.jsonl"

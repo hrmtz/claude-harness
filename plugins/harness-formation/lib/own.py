@@ -11,7 +11,7 @@ import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reparent import IDENTITY, Refused, locked, read, require
+from reparent import IDENTITY, Refused, locked, read, require, screen_mail
 from typing_label import _text, label
 from typing_record import ID, digest
 
@@ -24,10 +24,11 @@ def home():
 
 
 def credential_like(text):
-    # The mailbox's own catalog. The text goes through stdin, never argv.
-    check = 'source "$1/redact.sh" && is_credential_like "$(cat)"'
-    return subprocess.run(["bash", "-c", check, "_", str(Path(__file__).resolve().parent)],
-                          input=text, text=True, capture_output=True, timeout=10).returncode == 0
+    """The mailbox's own check, failing closed. The text goes through stdin, never argv."""
+    try:
+        return bool(screen_mail([dict(body=text, seq=0)])[1])
+    except (OSError, subprocess.SubprocessError):
+        raise Refused("could not screen the text", 7) from None
 
 
 def this_host():
