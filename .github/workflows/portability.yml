@@ -128,6 +128,14 @@ jobs:
         run: |
           brew list bash >/dev/null 2>&1 || brew install bash
           "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_worker_memory.sh
+      # The Linux leg runs this file in harness-formation.yml. On macOS the pane
+      # proof needs a real pane, so the file reruns itself in a private tmux server.
+      - name: Test ASK/ACK requests in a private tmux pane (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list bash >/dev/null 2>&1 || brew install bash
+          brew list flock >/dev/null 2>&1 || brew install flock
+          "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_requests.sh
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH
