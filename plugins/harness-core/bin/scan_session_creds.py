@@ -337,7 +337,9 @@ class _LongLine:
                 yield pem_hit(self.file_id, pending)
             pending = None
         elif pending:
-            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
+            # The over-limit line is not read for a body, so the open marker fails closed.
+            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest(),
+                                       evidence=pending.evidence or PEM_UNSEEN)
         rank = {name: i for i, name in enumerate(PATS)}
         rows = [(rank[name], at, name, text) for at, name, text in self.found]
         rows += [(rank["private_key"], at, "private_key", header) for at, header in self.pem_at.items()]

@@ -299,9 +299,12 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
     def test_open_marker_in_an_over_limit_line_fails_closed(self):
         # Only 512 characters after a marker are read in a windowed line.
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
-        self.file.write_text("x" + header + " " * 8_000_001 + "\n")
-        out, err, _ = self.invoke("--quiet")
-        self.assertIn("line=1 private_key", out)
+        for text in ("x" + header + " " * 8_000_001 + "\n",
+                     header + "\n" + " " * 8_000_001 + "QUJD" * 10 + "\n"):
+            with self.subTest(size=len(text)):
+                self.file.write_text(text)
+                out, err, _ = self.invoke("--quiet")
+                self.assertIn("line=1 private_key", out)
 
     def test_long_blank_pem_continuation_stays_visible(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
