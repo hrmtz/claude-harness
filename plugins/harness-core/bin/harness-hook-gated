@@ -7,6 +7,7 @@ harness-core/hooks/fabricated_user_turn_guard.py
 harness-core/hooks/pg_rotation_propagation_guard.sh
 harness-core/hooks/powershell_guard.sh
 harness-core/hooks/subaruedit_hex_codec_guard.py
+harness-formation/hooks/order_subagent.py
 harness-rails/hooks/phase_review_gate.sh
 harness-rails/hooks/pipeline_preflight_gate.sh
 harness-rails/hooks/ssh_fanout_canonical_check.sh

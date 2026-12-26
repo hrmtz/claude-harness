@@ -1,0 +1,175 @@
+#!/bin/bash
+# Local orders (#891). Lock order: route, registry, orders, mailbox.
+FORMATION_ORDER_DIR="$FORMATION_HOME/orders"
+FORMATION_ORDER_LOG="$FORMATION_ORDER_DIR/events.jsonl"
+FORMATION_ORDER_LOCK="$FORMATION_ORDER_LOG.lock"
+
+_order_store() {
+  local FORMATION_REQUEST_DIR="$FORMATION_ORDER_DIR" FORMATION_REQUEST_LOG="$FORMATION_ORDER_LOG"
+  local FORMATION_REQUEST_LOCK="$FORMATION_ORDER_LOCK"
+  "$@"
+}
+
+_order_query() {
+  _order_store _request_snapshot_unlocked | python3 -IB "$LIB_DIR/orders.py" "$FORMATION_HOME" "$@"
+}
+
+# Registration holds registry.lock exclusively until the new row is durable.
+order_check_inherited_work() {
+  [[ -e "$FORMATION_ORDER_LOG" || -L "$FORMATION_ORDER_LOG" ]] || return 0
+  [[ -f "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]] || return 2
+  (
+    h_flock -s 207 10 && _order_query inherit "$1"
+  ) 207>>"$FORMATION_ORDER_LOCK"
+}
+
+_order_bell() {
+  local actor="$1" peer="$2" key="$3" action="$4" receipt
+  receipt="$(mailbox_append "$actor" "$peer" "[ORDER $key]" "" 0 "formation-$key-$action" order)" || {
+    echo "formation: $key recorded, doorbell failed; repeat the command to repair it" >&2
+    return 1
+  }
+  [[ "$receipt" == *" 1" ]] && return 0
+  signal_registered_recipient "$peer" "" "${receipt%% *}" "$actor" "$peer" >&2
+}
+
+_order_apply() {
+  local action="$1" actor="$2" plan key peer bell status event rc=0
+  plan="$(_order_query "$@")" || return $?
+  [[ -n "$plan" ]] || return 0
+  while IFS=$'\t' read -r key peer bell status event; do
+    formation_route_ready "$actor" "$peer" || return $?
+  done <<<"$plan"
+  while IFS=$'\t' read -r key peer bell status event; do
+    if [[ "$bell" == refuse ]]; then
+      echo "formation: REFUSED: $peer: $status" >&2
+      rc=6
+      continue
+    fi
+    if [[ "$event" != null ]]; then
+      _order_store _request_append_unlocked "$event" || {
+        echo "formation: cannot record $action for $key" >&2
+        return 1
+      }
+    fi
+    [[ "$bell" == reap ]] && continue
+    printf '%s %s %s\n' "$key" "$peer" "$status" || return 1
+    if [[ "$bell" != silent ]]; then
+      _order_bell "$actor" "$peer" "$key" "$bell" || {
+        [[ $? == 4 ]] || return 1
+        if [[ "$rc" == 0 ]]; then rc=4; fi
+      }
+    fi
+  done <<<"$plan"
+  return "$rc"
+}
+
+_order_command() (
+  local action="$1"; shift
+  h_flock -s 202 10 || exit 75
+  mailbox_require_identity || exit $?
+  [[ "$MAILBOX_CALLER_CONTEXT" == worker ]] || {
+    _mailbox_refuse_identity "orders require a registered local pane"
+    exit 8
+  }
+  if (set +o pipefail; is_credential_like "$*"); then
+    refuse_credential "$action" "$MAILBOX_CALLER_WORKER" "order refused"
+    exit 3
+  fi
+  if [[ -L "$FORMATION_ORDER_LOG" || ( -e "$FORMATION_ORDER_LOG" && ! -f "$FORMATION_ORDER_LOG" ) ]]; then
+    echo "formation: expected a regular order log" >&2
+    exit 1
+  fi
+  umask 077
+  _order_store request_init || exit 1
+  {
+    h_flock -x 207 10 || exit 75
+    _order_apply "$action" "$MAILBOX_CALLER_WORKER" "$@"
+  } 207>>"$FORMATION_ORDER_LOCK"
+) 202>>"$REGISTRY_LOCK"
+
+# cmd_reap keeps both descriptors until the registry row is removed.
+order_reap() {
+  [[ -e "$FORMATION_ORDER_LOG" || -L "$FORMATION_ORDER_LOG" ]] || return 0
+  [[ -f "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]] || return 1
+  exec 207>>"$FORMATION_ORDER_LOCK" || return 1
+  h_flock -x 207 10 || return 75
+  _order_apply reap "$1" "$2"
+}
+
+order_view() (
+  h_flock -s 202 10 || exit 75
+  if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
+    case "$1" in inbox|history) exit 10 ;; esac
+    echo "(empty)"
+    exit 0
+  fi
+  [[ -f "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]] || exit 1
+  local mode=-s
+  [[ "$1" != inbox ]] || mode=-x
+  {
+    h_flock "$mode" 207 10 || exit 75
+    _order_query "$@"
+  } 207>>"$FORMATION_ORDER_LOCK"
+) 202>>"$REGISTRY_LOCK"
+
+cmd_orders() {
+  local mode=orders
+  case "$#:${1:-}" in
+    0:) ;;
+    1:--all) mode=all ;;
+    *) message_usage orders >&2; return 2 ;;
+  esac
+  mailbox_require_identity || return $?
+  order_view "$mode" "$(self_id)"
+}
+
+cmd_order() {
+  local kind=order why="" free="" until="" answer_in=30m text
+  local -a replaces=()
+  while (( $# )); do
+    case "$1" in
+      --stop) kind=stop; shift ;;
+      --why|--free|--until|--answer-in|--replaces)
+        [[ ${2:-} =~ [^[:space:]] ]] || { message_usage order >&2; return 2; }
+        case "$1" in
+          --why) why="$2" ;;
+          --free) free="$2" ;;
+          --until) until="$2" ;;
+          --answer-in) answer_in="$2" ;;
+          --replaces) replaces+=("$2") ;;
+        esac
+        shift 2 ;;
+      -h|--help) message_usage order; return ;;
+      -*) message_usage order >&2; return 2 ;;
+      *) break ;;
+    esac
+  done
+  [[ -n "$why" ]] || { message_usage order >&2; return 2; }
+  message_body order text 1 "$@" || return $?
+  [[ -n "$text" ]] || return 0
+  [[ "$kind" != order || -n "$until" ]] || until=24h
+  _order_command "$kind" "$1" "$text" "$why" "$free" "$until" "$answer_in" ${replaces[@]+"${replaces[@]}"}
+}
+
+cmd_cancel() {
+  local why
+  local -a keys=()
+  while [[ "${1:-}" == ord-* ]]; do keys+=("$1"); shift; done
+  [[ ${#keys[@]} -gt 0 ]] || { message_usage cancel >&2; return 2; }
+  message_body cancel why 0 "$@" || return $?
+  [[ -n "$why" ]] || return 0
+  _order_command cancel "" "stop this" "$why" "" "" 30m "${keys[@]}"
+}
+
+order_answer() {
+  local action="$1" text; shift
+  [[ $# -ge 2 ]] || { message_usage "$action" >&2; return 2; }
+  message_body "$action" text 1 "$@" || return $?
+  [[ -n "$text" ]] || return 0
+  _order_command "$action" "$1" "$text"
+}
+
+cmd_object() {
+  order_answer object "$@"
+}

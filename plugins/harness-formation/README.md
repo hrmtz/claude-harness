@@ -20,6 +20,8 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `lib/mailbox_delivery.sh` | Shared recipient/sender resolution, relay delegation, and exclusive-injection policy |
 | `lib/mailbox_notify.sh`, `lib/mailbox_relay.sh` | Zero-keystroke pane signaling primitives and the per-worker signal daemon |
 | `lib/requests.sh` | Durable semantic ASK/ACK/resolve state, separate from transport |
+| `lib/orders.sh`, `lib/orders.py` | Local orders and read-backs in a separate ledger. See the [commands](skills/formation/SKILL.md#3-supervise). |
+| `hooks/order_subagent.py` | Keeps Claude subagents from acting on orders as the pane owner |
 | `lib/wake.sh`, `lib/redact.sh` | The single exceptional submit primitive and shared credential refusal/audit |
 | `hooks/formation_suggest.sh` | Unregistered in Stage 2 ([#497](https://github.com/hrmtz/claude-harness/issues/497)); kept until no host still registers it, then deleted |
 | `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` | Report unread mail at the prompt, at session start and after tool calls; send a turn back once when it ends with new unread mail |
@@ -437,7 +439,8 @@ pair is a byte-for-byte no-op.
 
 To hand off live local and remote children, the old lead runs
 `formation reparent <old> <new> <worker_id>...` on host 1. Open ASKs and
-unread mail follow the selected children. For prior approval, recovery
+unread mail follow the selected children, except that order notifications stay
+with their original recipients. For prior approval, recovery
 after a lead disappears and safe retries, see the
 [handoff procedure](skills/formation/remote.md#hand-off-a-lead-with-remote-children-538).
 

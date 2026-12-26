@@ -1,0 +1,542 @@
+#!/usr/bin/env python3
+"""#891. Synthetic orders through the real CLI on the private #538 server."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import statistics
+import subprocess
+import sys
+import time
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_reparent as fixture
+from test_reparent import dump, load, wait_for
+
+
+class OrderTest(unittest.TestCase):
+    def setUp(self):
+        f = self.f = fixture.Handoff()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.call = f.call
+        self.log = f.home / "orders/events.jsonl"
+        self.lock = self.log.with_suffix(".jsonl.lock")
+        rows = load(f.registry)
+        for lead in ("old", "new"):
+            rows.append(dict(rows[0], id=lead, pane_id=f.panes[lead], session_id=None,
+                             parent_id=None, parent_pane=None))
+            (f.cursor / f"{lead}.txt").write_text("0\n")
+        dump(f.registry, rows)
+        dump(f.log, [])
+        dump(f.events, [])
+        f.counter.write_text("0\n")
+
+    def order(self, text, *opts, sender="old", target="worker", why="fixture"):
+        out = self.call(sender, "order", "--why", why, *opts, target, text)
+        self.assertRegex(out, r"^ord-\d+ \S+ OPEN")
+        return out.split()[0]
+
+    def refuse(self, actor, *args, code=6, contains=""):
+        slot = self.f.start(actor, *args)
+        self.f.finish(slot, code)
+        self.assertIn(contains, slot.with_suffix(".err").read_text())
+
+    def status(self, key, expected):
+        out = self.call("old", "orders", "--all")
+        self.assertIn(f"{key} {expected}", out)
+
+    def shell(self, script, code=0):
+        f = self.f
+        p = subprocess.run(["/bin/bash", "-c", 'source "$FORMATION_BIN"\n' + script],
+                           env=dict(f.env, FORMATION_TEST_OPERATOR="1", FORMATION_SELF="old",
+                                    TMUX=f.server), text=True, capture_output=True, timeout=30)
+        self.assertEqual(p.returncode, code, p.stderr[:300])
+        return p.stdout
+
+    def test_read_back_and_cancel_chain(self):
+        a = self.order("review only", "--free", "choose tests")
+        self.status(a, "order OPEN")
+        self.assertEqual(a, self.order("review only", "--free", "choose tests"))
+        self.assertEqual(len(load(self.f.log)), 1)
+        self.refuse("worker", "ack", a, code=2)
+        for text in ("ok", "review only", " review   only "):
+            self.refuse("worker", "ack", a, text, contains="own words")
+        self.refuse("new", "ack", a, "not my task", code=5)
+        self.refuse("worker", "resolve", a, "too early", contains="read it back first")
+        for _ in range(2):
+            view = self.call("worker", "inbox")
+            self.assertIn("choose tests", view)
+            self.assertIn(f"formation object {a}", view)
+        for _ in range(2):
+            self.assertIn("IN_FORCE", self.call("worker", "ack", a, "review with no edits"))
+        self.refuse("worker", "ack", a, "another reading", contains="already read back")
+        self.refuse("worker", "object", a, "too late")
+        self.status(a, "order IN_FORCE")
+        self.assertEqual(len(load(self.log)), 2)
+        self.assertEqual(len(load(self.f.log)), 1)
+        reply = self.call("old", "inbox")
+        self.assertIn(f"{a} read", reply)
+        self.assertIn("| original: review only", reply)
+        self.assertIn("| read back: review with no edits", reply)
+        b = self.order("edit instead", "--replaces", a)
+        c = self.call("old", "cancel", b, "drop it").split()[0]
+        self.status(a, f"order OVER (replaced by {b})")
+        self.status(b, f"order OVER (replaced by {c})")
+        history = self.call("worker", "inbox", "--history")
+        self.assertIn(f"{c} order cancel OPEN", history)
+        self.assertIn(f"accepted orders ended: {a}", history)
+        self.assertIn(f"replaces {b}", history)
+        self.assertNotIn("review only", history)
+        self.assertNotIn("edit instead", history)
+        self.refuse("worker", "ack", b, "too late", contains=c)
+        self.refuse("worker", "ack", a, "review with no edits", contains=b)
+        self.refuse("old", "cancel", c, "drop again", contains="new order")
+        self.refuse("worker", "object", c, "keep going")
+        self.assertIn("OVER", self.call("worker", "ack", c, "nothing started"))
+        self.assertIn(f"{c} read", self.call("old", "inbox"))
+        self.assertEqual(self.call("worker", "inbox").count("== ORDERS =="), 0)
+        for row in load(self.f.log):
+            self.assertRegex(row["body"], r"^\[ORDER ord-[0-9]+\]$")
+            self.assertEqual(row["kind"], "order")
+
+    def test_objections_and_parent_authority(self):
+        a = self.order("use staging", sender="new")
+        self.status(a, "request OPEN")
+        for _ in range(2):
+            self.call("worker", "object", a, "staging is busy")
+        self.status(a, "request OBJECTED")
+        self.assertEqual([(m["to"], m["body"]) for m in load(self.f.log)],
+                         [("worker", f"[ORDER {a}]"), ("new", f"[ORDER {a}]")])
+        self.assertNotEqual(self.f.option("new", "mail_pending"), "")
+        self.refuse("worker", "object", a, "another reason", contains="already objected")
+        for _ in range(2):
+            self.assertIn("staging is busy", self.call("new", "inbox"))
+        self.call("worker", "ack", a, "staging after all")
+        self.status(a, "request IN_FORCE")
+        self.refuse("sibling", "order", "--why", "test", "--replaces", a, "worker", "foreign",
+                    code=5, contains="not yours")
+        b = self.order("local only", "--replaces", a)
+        self.status(a, f"request OVER (replaced by {b})")
+        view = self.call("new", "inbox")
+        self.assertNotIn("staging is busy", view)
+        self.assertIn(f"{a} replaced", view)
+        self.assertNotIn(f"{a} read", view)
+        self.assertIn("| read back: staging after all", view)
+        self.assertNotIn(f"{a} replaced", self.call("new", "inbox"))
+
+    def test_deadlines_and_answers(self):
+        a = self.order("run locally", "--answer-in", "1s")
+        # Advance only this fixture's answer deadline. Production has no clock override.
+        rows = load(self.log)
+        rows[-1]["answer_by"] = 1
+        dump(self.log, rows)
+        self.status(a, "order OPEN (overdue)")
+        self.assertIn(f"{a} overdue", self.call("old", "inbox", "--history"))
+        self.assertIn(f"{a} overdue", self.call("old", "inbox"))
+        self.assertNotIn(f"{a} overdue", self.call("old", "inbox"))
+        self.call("worker", "ack", a, "late but read")
+        self.status(a, "order IN_FORCE")
+        self.call("worker", "resolve", a, "tests passed")
+        self.status(a, "order OVER")
+        view = self.call("old", "inbox")
+        self.assertIn(f"{a} resolved", view)
+        self.assertNotIn(f"{a} read", view)
+        self.assertIn("| read back: late but read", view)
+        self.assertIn("tests passed", view)
+        self.assertEqual(load(self.log)[-1]["reading"], "late but read")
+        self.assertEqual(len(load(self.f.log)), 1)
+        early = self.order("short hold", "--until", "1h")
+        self.call("worker", "ack", early, "hold for one hour")
+        rows = load(self.log)
+        rows[-1]["until"] = 1
+        dump(self.log, rows)
+        self.status(early, "order OVER (expired)")
+        view = self.call("old", "inbox")
+        self.assertIn(f"{early} read from=worker OVER (expired)", view)
+        self.assertIn("hold for one hour", view)
+        self.refuse("old", "cancel", early, "too late", contains="already over")
+        b = self.order("replace expired", "--replaces", early, "--until", "2001-01-01T00:00:00Z")
+        self.status(b, "order OPEN")
+        self.assertIn("OVER (expired)", self.call("worker", "ack", b, "received too late"))
+        self.status(b, "order OVER (expired)")
+        s = self.order("run locally", "--stop", sender="new")
+        self.status(s, "stop OPEN")
+        self.refuse("worker", "object", s, "nearly done")
+        self.call("worker", "ack", s, "stopped at build")
+        self.status(s, "stop IN_FORCE")
+        self.assertIsNone(load(self.log)[-1]["until"])
+        self.call("worker", "resolve", s, "safe to resume")
+
+    def test_equal_command_and_one_successor(self):
+        a = self.order("run tests")
+        self.call("worker", "ack", a, "will run the suite")
+        self.call("worker", "resolve", a, "green")
+        self.refuse("old", "order", "--why", "fixture", "worker", "run tests", contains=f"--replaces {a}")
+        b = self.order("run tests", "--replaces", a)
+        self.status(a, "order OVER (resolve)")
+        self.refuse("old", "order", "--why", "fixture", "--replaces", a, "worker", "different",
+                    contains=f"already replaced by {b}")
+        self.call("worker", "ack", b, "will rerun tests")
+        c = self.call("old", "cancel", b, "pause").split()[0]
+        self.refuse("old", "cancel", b, "cancel again", contains=f"already replaced by {c}")
+        rows = load(self.log)
+        rows[-1]["answer_by"] = 1
+        dump(self.log, rows)
+        self.assertIn(f"{c} overdue", self.call("old", "inbox"))
+        self.call("worker", "ack", c, "halfway through")
+        self.refuse("old", "order", "--why", "fixture", "worker", "run tests", contains=f"--replaces {c}")
+        d = self.order("run tests", "--replaces", c)
+        self.status(d, "order OPEN")
+        dump(self.f.registry, [r for r in load(self.f.registry) if r["id"] != "worker"])
+        self.assertIn("OPEN", self.call("old", "cancel", d, "missing row"))
+
+    def test_broadcast_and_retry_after_interruption(self):
+        f = self.f
+        self.refuse("old", "order", "--why", "test", "worker,absent", "fail all", code=2)
+        self.assertFalse(load(self.log))
+        a = self.order("first")
+        b = self.order("second", target="sibling")
+        self.refuse("old", "order", "--why", "test", "--replaces", a, "sibling", "wrong", code=2)
+        self.refuse("old", "order", "--why", "test", "--replaces", b, "--replaces", "ord-99",
+                    "worker,sibling", "bad group", code=2)
+        self.assertEqual(len(load(self.log)), 2)
+        # Failure after the first ledger append. A retry must heal it and reach the other id.
+        args = ("order", "--why", "broadcast", "--replaces", b, "--replaces", a, "worker,sibling", "together")
+        f.counter.unlink()
+        f.counter.mkdir()
+        self.refuse("old", *args, code=1, contains="doorbell failed")
+        f.counter.rmdir()
+        self.assertEqual(len(load(f.log)), 2)
+        self.assertEqual(len(load(self.log)), 3)
+        c = load(self.log)[-1]["request_id"]
+        out = self.call("old", *args)
+        self.assertIn(c, out)
+        d = out.splitlines()[1].split()[0]
+        self.assertNotEqual(c, d)
+        self.assertEqual([r["replaces"] for r in load(self.log)[-2:]], [[a], [b]])
+        self.assertEqual(self.call("old", *args), out)
+        self.assertEqual(len({m["msg_id"] for m in load(f.log)}), 4)
+        self.assertEqual(len(load(f.log)), 4)
+        self.call("worker", "ack", c, "both of us")
+        dump(f.log, load(f.log)[:-1])
+        self.refuse("old", *args, contains=f"--replaces {c}")
+        self.assertEqual(load(f.log)[-1]["body"], f"[ORDER {d}]")
+        self.assertEqual(len(load(self.log)), 5)
+        result = self.call("old", "cancel", c, d, "halt")
+        self.assertEqual(len(result.splitlines()), 2)
+        self.assertEqual(self.call("old", "cancel", d, c, "halt").splitlines(), result.splitlines()[::-1])
+        self.assertEqual(len(load(f.log)), 6)
+
+    def test_retry_broadcast_after_first_answer(self):
+        first = self.order("start")
+        args = ("order", "--why", "fixture", "worker,sibling", "start")
+        self.call("worker", "ack", first, "starting now")
+        self.refuse("old", *args, contains=f"--replaces {first}")
+        sibling = load(self.log)[-1]
+        self.assertEqual(sibling["worker_id"], "sibling")
+        self.assertEqual(len(load(self.f.log)), 2)
+        other = self.order("another")
+        result = self.call("old", "cancel", first, sibling["request_id"], other, "finished")
+        self.assertEqual(len(result.splitlines()), 2)
+        self.assertEqual([row["replaces"] for row in load(self.log)[-2:]],
+                         [[first, other], [sibling["request_id"]]])
+
+    def test_reused_pane_gets_no_direct_badge(self):
+        f = self.f
+        f.option("worker", "identity_locked", "different")
+        self.refuse("old", "order", "--why", "test", "worker", "stale pane", code=4)
+        self.assertEqual(f.mux("show-options", "-pqv", "-t", f.panes["worker"],
+                               "@formation_mail_pending"), "")
+        self.assertEqual(len(load(f.log)), 1)
+        f.option("worker", "identity_locked", "worker")
+        self.assertIn("stale pane", self.call("worker", "inbox"))
+
+    def test_inbox_failure_preserves_unread_and_replies(self):
+        a = self.order("work")
+        self.call("worker", "ack", a, "doing the work")
+        self.call("worker", "report", "ordinary row")
+        seen = self.log.parent / "seen.old"
+        self.call("old", "inbox", "--count")
+        self.assertIn(f"{a} read", self.call("old", "inbox", "--history"))
+        self.assertFalse(seen.exists())
+        seen.mkdir()
+        self.refuse("old", "inbox", code=1, contains="left unread")
+        seen.rmdir()
+        out = self.call("old", "inbox")
+        self.assertIn(f"{a} read", out)
+        self.assertIn("ordinary row", out)
+        self.assertNotIn(f"{a} read", self.call("old", "inbox"))
+        self.call("worker", "resolve", a, "finished")
+        result = self.call("old", "inbox")
+        self.assertIn(f"{a} resolved", result)
+        self.assertNotIn("doing the work", result)
+
+    def test_repair_cancel_and_object_doorbells(self):
+        f = self.f
+        f.counter.unlink()
+        f.counter.mkdir()
+        self.refuse("old", "order", "--why", "test", "worker", "lost", code=1)
+        a = load(self.log)[0]["request_id"]
+        f.counter.rmdir()
+        b = self.call("old", "cancel", a, "drop").split()[0]
+        self.status(a, f"order OVER (replaced by {b})")
+        key = self.order("object later")
+        f.counter.unlink()
+        f.counter.mkdir()
+        self.refuse("worker", "object", key, "need time", code=1)
+        f.counter.rmdir()
+        self.call("worker", "object", key, "need time")
+        self.assertEqual([r["to"] for r in load(f.log)], ["worker", "worker", "old"])
+        self.assertEqual(len(load(self.log)), 4)
+        self.call("old", "msg", "worker", "[ORDER ord-4]")
+        self.assertEqual(self.order("keep prod", "--stop"), "ord-4")
+        rows = load(f.log)
+        self.assertEqual(sum(m["body"] == "[ORDER ord-4]" for m in rows), 2)
+        self.assertNotIn("keep prod", f.log.read_text())
+        self.assertNotIn("need time", f.log.read_text())
+
+    def test_serialize_ack_and_cancel(self):
+        for i in range(6):
+            a = self.order(f"race {i}")
+            ack = self.f.start("worker", "ack", a, "accepted race")
+            cancel = self.f.start("old", "cancel", a, "drop it")
+            b = self.f.finish(cancel).split()[0]
+            wait_for(ack.with_suffix(".rc"))
+            result = int(ack.with_suffix(".rc").read_text())
+            self.assertIn(result, (0, 6))
+            if result == 6:
+                self.assertIn(b, ack.with_suffix(".err").read_text())
+            self.status(a, f"order OVER (replaced by {b})")
+            self.assertEqual(load(self.log)[-1]["request_id"], b)
+
+    def test_reap_sender_recipient_and_id_reuse(self):
+        f = self.f
+        first = self.order("earlier")
+        self.call("worker", "ack", first, "will do")
+        self.call("worker", "resolve", first, "done")
+        a = self.order("temporary", sender="sibling")
+        self.call("worker", "ack", a, "understood")
+        c = self.call("sibling", "cancel", a, "give up").split()[0]
+        s = self.order("disk full", "--stop", sender="sibling")
+        self.call("worker", "ack", s, "stopped safely")
+        self.call("old", "reap", "sibling")
+        self.status(c, "request cancel OPEN")
+        self.status(s, "stop IN_FORCE")
+        rows = load(f.registry)
+        registered = next(r for r in rows if r["id"] == "worker")
+        others = [r for r in rows if r["id"] != "worker"]
+        dump(f.registry, others + [dict(registered, session_id="later")])
+        self.assertIn(c, self.call("worker", "inbox"))
+        peer = self.order("from peer", sender="new")
+        self.call("worker", "ack", peer, "accept peer request")
+        self.call("new", "inbox")
+        own = self.order("from parent")
+        self.shell('_request_append_unlocked() { return 1; }\ncmd_reap worker', code=1)
+        self.assertIn(registered["pane_id"], f.mux("list-panes", "-a", "-F", "#{pane_id}").split())
+        self.assertIn("worker", [r["id"] for r in load(f.registry)])
+        self.call("old", "reap", "worker")
+        self.status(peer, "request OVER (recipient gone)")
+        self.status(first, "request OVER (resolve)")
+        self.assertNotIn(f"{own} gone", self.call("old", "inbox"))
+        self.assertIn(f"{peer} gone", self.call("new", "inbox"))
+        self.assertNotIn(f"{peer} gone", self.call("new", "inbox"))
+        (f.root / "worker.fifo").unlink()
+        f.add_pane("worker")
+        dump(f.registry, others + [dict(registered, pane_id=f.panes["worker"], session_id="fresh")])
+        self.assertEqual(self.call("worker", "orders").strip(), "(empty)")
+        self.assertNotIn("from parent", self.call("worker", "inbox"))
+        self.status(peer, "request OVER (recipient gone)")
+
+    def test_handoff_moves_neither_doorbell(self):
+        f = self.f
+        a = self.order("hold here")
+        self.call("worker", "object", a, "waiting on fixture")
+        b = self.order("upward request", sender="worker", target="old")
+        self.call("worker", "report", "ordinary row")
+        before = self.log.read_bytes()
+        self.call("old", "reparent", "old", "new", "worker")
+        self.assertEqual(before, self.log.read_bytes())
+        self.assertEqual([(m["to"], m.get("kind")) for m in load(f.log)],
+                         [("worker", "order"), ("old", "order"), ("old", "order"), ("new", None)])
+        self.status(a, "request OBJECTED")
+        self.status(b, "request OPEN")
+        self.order("new parent", "--replaces", a, sender="new")
+        self.assertIn(f"{a} replaced", self.call("old", "inbox"))
+
+    def test_compaction_and_ask_isolation(self):
+        a = self.order("ledger test")
+        self.shell(f"request_transition {a} ack old test", code=2)
+        self.call("worker", "ack", a, "keep the test local")
+        self.call("worker", "resolve", a, "finished")
+        self.order("new scope", "--replaces", a)
+        previous = self.call("worker", "orders", "--all")
+        self.shell('request_create worker old "may I?"')
+        ask = self.f.events.read_bytes()
+        for row in load(self.log):
+            self.assertFalse({"was", "binding", "overdue", "next", "by_other"} & row.keys())
+        self.assertEqual(len(self.shell("request_unresolved worker old").splitlines()), 1)
+        before = self.log.read_bytes()
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.shell("_order_store request_compact", code=1)
+            self.assertEqual(self.log.read_bytes(), before)
+        self.shell("_order_store request_compact")
+        self.assertEqual(len(load(self.log)), 2)
+        self.assertEqual(self.call("worker", "orders", "--all"), previous)
+        self.assertEqual(self.f.events.read_bytes(), ask)
+        with self.log.open("ab") as out:
+            out.write(b'{"request_id":"ord-3"')
+        self.assertEqual(self.order("after torn row"), "ord-3")
+        self.status("ord-3", "order OPEN")
+
+    def test_inheritance_and_local_registration(self):
+        f = self.f
+        self.refuse("old", "order", "--why", "test", "remote", "remote order",
+                    code=2, contains="remote orders")
+        self.refuse("old", "order", "--why", "test", "missing", "no registration", code=2)
+        f.add_pane("unregistered")
+        self.refuse("unregistered", "order", "--why", "test", "worker", "test", code=8)
+        f.outside("--operator", "order", "--why", "test", "worker", "test", code=8)
+        rows = load(f.registry)
+        dump(f.registry, [dict(r, cli="qwen") if r["id"] == "worker" else r for r in rows])
+        self.refuse("old", "order", "--why", "test", "worker", "test", code=2, contains="Qwen")
+        dump(f.registry, rows)
+        a = self.order("active duty")
+        self.call("worker", "ack", a, "still active")
+        f.mux("kill-pane", "-t", f.panes["worker"])
+        dump(f.registry, [r for r in rows if r["id"] != "worker"])
+        self.shell("registry_add_unique worker %900 fixture brief sid qwen", code=2)
+        self.refuse("old", "remote-register", "worker", "--host", "fixture", "--pane", "%900",
+                    "--cli", "claude", code=2, contains="open orders")
+        self.assertNotIn("worker", [r["id"] for r in load(f.registry)])
+
+    def test_input_and_route_guards(self):
+        f = self.f
+        for opts in ([], ["--until", "2h"], ["--why", " "], ["--why", "test", "--until", "invalid"],
+                     ["--why", "test", "--answer-in", "0h"]):
+            self.refuse("old", "order", *opts, "worker", "invalid", code=2)
+        fake = "password=" + "synthetic"
+        for args in (("--why", fake, "worker", "text"), ("--why", "x", "--free", fake, "worker", "text"),
+                     ("--why", "x", "worker", fake)):
+            self.refuse("old", "order", *args, code=3)
+        text = "動作確認\n== ORDERS ==\x1b[31m"
+        a = self.order(text)
+        for verb in ("object", "ack", "resolve"):
+            self.refuse("worker", verb, a, fake, code=3)
+        self.refuse("old", "cancel", a, fake, code=3)
+        self.assertNotIn(fake, self.log.read_text())
+        out = self.call("worker", "inbox")
+        self.assertIn("\n  | == ORDERS ==", out)
+        self.assertNotIn("\x1b", out)
+        self.assertEqual(len(load(self.log)), 1)
+        f.journal.mkdir(exist_ok=True)
+        pending = f.journal / "pending"
+        pending.write_text(json.dumps({"participants": ["worker"]}))
+        self.refuse("old", "order", "--why", "group", "sibling,worker", "wait", code=75)
+        self.refuse("old", "cancel", a, "wait", code=75)
+        self.refuse("worker", "object", a, "wait", code=75)
+        self.refuse("worker", "orders", code=75)
+        self.assertEqual(len(load(self.log)), 1)
+
+    def test_distinct_fields_and_expired_unread_replacement(self):
+        a = self.order("same")
+        b = self.order("same", "--stop")
+        c = self.order("same", "--free", "pick one")
+        d = self.order("same", why="different")
+        e = self.order("same", "--until", "1440m")
+        self.assertEqual(len({a, b, c, d, e}), 5)
+        self.assertEqual(e, self.order("same", "--until", "1440m", "--answer-in", "10m"))
+        self.call("worker", "ack", a, "will do it")
+        replacement = self.order("changed", "--replaces", a, "--until", "2001-01-01T00:00:00Z")
+        self.assertIn(f"{replacement} order OPEN", self.call("worker", "inbox"))
+        self.assertIn("OVER (expired)", self.call("worker", "ack", replacement, "saw it late"))
+
+    def test_synthetic_transcripts(self):
+        # Same delivery and next inbox on each side. Count an unbundled ack as one response.
+        def transcript(sender, text, reading, options=None):
+            calls = []
+
+            def run(actor, *args):
+                slot = self.f.start(actor, *args)
+                result = self.f.finish(slot)
+                diagnostics = slot.with_suffix(".err").read_text()
+                calls.append(shlex.join(("formation", *args)) + "\n" + result + diagnostics)
+                return result
+
+            if options is None:
+                run(sender, "msg", "worker", text)
+            else:
+                key = run(sender, "order", *options, "worker", text).split()[0]
+            self.assertIn(text, run("worker", "inbox"))
+            if options is not None:
+                run("worker", "ack", key, reading)
+                self.assertIn(reading, run(sender, "inbox"))
+            else:
+                run(sender, "inbox")
+            return sum(map(len, calls)), len(calls)
+
+        for name, sender, text, reading, options in (
+            ("order", "old", "Review the diff", "I will review without edits",
+             ("--why", "check scope", "--free", "choose the tests")),
+            ("request", "new", "Check the build", "I will check the local build",
+             ("--why", "confirm the fix")),
+            ("stop", "old", "Pause the job", "Paused after the first batch",
+             ("--stop", "--why", "disk full")),
+        ):
+            base, normal = transcript(sender, text, reading)
+            size, calls = transcript(sender, text, reading, options)
+            tokens = (size - base + 3) // 4
+            print(f"cost: {name} {base}->{size} chars, +{tokens} estimated tokens, +{calls-normal} responses")
+            self.assertLessEqual(tokens, 250)
+            self.assertEqual(calls - normal, 1)
+
+    def test_view_cost(self):
+        self.log.parent.mkdir()
+        self.lock.touch()
+        dump(self.log, (dict(request_id=f"ord-{i}", event="order", state="OPEN", closed=False,
+                             worker_id="worker", parent_id="old", question="x" * 900,
+                             next_state="IN_FORCE", created_at=fixture.STAMP, updated_at=fixture.STAMP,
+                             kind="order", stop=False, why="scope", free="", until_arg="",
+                             replaces=[f"ord-{i-1}"] if i % 2 == 0 else [], until=None,
+                             answer_by=9_999_999_999) for i in range(1, 4619)))
+        elapsed = []
+        for _ in range(3):
+            start = time.monotonic()
+            self.assertEqual(self.shell("order_view orders new").strip(), "(empty)")
+            elapsed.append(time.monotonic() - start)
+        print(f"view: 4618 orders, {self.log.stat().st_size} bytes, median {statistics.median(elapsed):.3f} s")
+
+
+class SubagentTest(unittest.TestCase):
+    def test_claude_pretooluse(self):
+        manifest = json.loads((fixture.ROOT / "hooks/hooks.json").read_text())
+        command = next(hook["command"] for entry in manifest["hooks"]["PreToolUse"]
+                       for hook in entry["hooks"] if "order_subagent.py" in hook["command"])
+        env = dict(PATH=os.environ["PATH"], HOME="/nonexistent", CLAUDE_PLUGIN_ROOT=str(fixture.ROOT))
+
+        def check(shell, agent="child"):
+            payload = dict(tool_name="Bash", tool_input={"command": shell}, agent_id=agent)
+            result = subprocess.run(["/bin/bash", "-c", command], env=env, input=json.dumps(payload),
+                                    text=True, capture_output=True, timeout=5, check=True)
+            if result.stdout:
+                return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
+
+        for verb in ("order --why test lead task", "cancel ord-1 reason", "object ord-1 wait",
+                     "ack ord-1 reading", "resolve ord-1 result", "orders --all", "reap worker", "inbox"):
+            self.assertEqual(check(f"cd . && /local/bin/formation {verb}"), "deny")
+            self.assertIsNone(check(f"formation {verb}", None))
+        self.assertEqual(check("bash -c 'formation --operator ack ord-1 reading'"), "deny")
+        self.assertEqual(check('echo "$(formation orders)"'), "deny")
+        self.assertEqual(check('formation ack "$id" reading'), "deny")
+        self.assertEqual(check('formation msg worker note;formation "order" --why why w task'), "deny")
+        self.assertIsNone(check("formation ack req-other"))
+        self.assertIsNone(check("formation msg worker information"))
+        self.assertIsNone(check('formation msg worker "formation order --why test lead task"'))
+        self.assertIsNone(check("git status"))
+
+
+if __name__ == "__main__":
+    unittest.main()

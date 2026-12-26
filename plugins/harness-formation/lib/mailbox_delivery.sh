@@ -653,7 +653,7 @@ mailbox_require_identity() {
 # Signal a durable row. A healthy relay remains the single signal owner;
 # otherwise the sender performs the same zero-keystroke pane signal directly.
 #
-# Args: <recipient-label> <pane> <seq> <from> <formation-state-dir>
+# Args: <recipient-label> <pane> <seq> <from> <formation-state-dir> [expected pane owner]
 mailbox_signal_or_defer() {
   local recipient="$1" pane="$2" seq="$3" from="$4" formation_dir="$5"
   local relay_pid_file="$formation_dir/$recipient.relay_pid"
@@ -670,7 +670,7 @@ mailbox_signal_or_defer() {
     echo "signal=relay-owned relay_pid=$relay_pid pane=$pane receipt=unconfirmed recipient_activity=unknown (signal sent; the relay sets the badge with zero prompt keystrokes, but inbox read is not proven)"
     return 0
   fi
-  if ! mailbox_signal_pane "$pane" "$seq" "$from"; then
+  if ! mailbox_signal_pane "$pane" "$seq" "$from" "${6:-}"; then
     echo "FAILED (exit 4): receipt=unconfirmed recipient_activity=unknown; pane $pane could not be signaled. The row is durable, so nothing is lost, but $recipient sees no badge until it reads its inbox unprompted." >&2
     return 4
   fi
@@ -685,14 +685,14 @@ mailbox_signal_or_defer() {
 # available to the mandatory pull rail. A known route that cannot be signaled
 # preserves mailbox_signal_or_defer's honest exit 4 contract.
 #
-# Args: <recipient-label> <pane-or-empty> <seq> <from> <formation-state-dir>
+# Args: <recipient-label> <pane-or-empty> <seq> <from> <formation-state-dir> [expected pane owner]
 mailbox_signal_durable_row() {
   local recipient="$1" pane="$2" seq="$3" from="$4" formation_dir="$5"
   if [[ ! "$pane" =~ ^%[0-9]+$ ]]; then
     echo "signal=unavailable recipient=$recipient route=absent-or-invalid receipt=unconfirmed recipient_activity=unknown (row remains durable; pull required)"
     return 0
   fi
-  mailbox_signal_or_defer "$recipient" "$pane" "$seq" "$from" "$formation_dir"
+  mailbox_signal_or_defer "$recipient" "$pane" "$seq" "$from" "$formation_dir" "${6:-}"
 }
 
 # Attempt the exceptional short prompt nudge after a row is durable+signaled.

@@ -228,6 +228,8 @@ def change_pane(name, binding, route):
 def select_mail(data, old, workers, cursor):
     selected = []
     for _, row in mail_rows(data):
+        if row.get("kind") == "order":
+            continue  # Both directions of a doorbell stay with the ledger's original parties.
         name = row.get("from")
         if row.get("to") != old or not isinstance(name, str) or name not in workers:
             continue
