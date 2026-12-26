@@ -209,7 +209,7 @@ rereads the row and prints its text and label: `agent` (a Formation nudge or
 bootstrap), `typed` (came through the terminal, no program seen typing) or
 `unknown`. A changed, missing or truncated row is refused, never guessed.
 `--own own-N` on an order shows the recipient the start of the text and its
-label, or `not readable here` on another host. Pasted text and turns from
+label, or `not readable here` on another host. Credential-shaped text, pasted text and turns from
 folders listed in `$FORMATION_HOME/own/excluded_paths` (the owner's copy of
 hippocampus's excluded folders) are refused; without that file nothing can be
 cited.

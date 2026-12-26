@@ -122,6 +122,24 @@ class Register(unittest.TestCase):
         self.assertIn("not recorded", self.own("add", "lead", SESSION, "u1", code=5))
         self.assertIn("pasted text", self.own("add", "lead", SESSION, "u2", code=5))
 
+    def test_credential_shaped_text_is_never_shown(self):
+        key = self.own("add", "lead", SESSION, "u2").strip()
+        secret = "db_password=" + "x" * 12
+        rows = list(self.rows)
+        rows.append(human(secret, "p4", "u4"))
+        write_transcript(self.root, rows)
+        self.assertIn("credential", self.own("add", "lead", SESSION, "u4", code=3))
+        # A row that turns credential-shaped after citation fails the digest first; a forged
+        # register entry with the matching digest is still not shown.
+        path = self.state / "own/register.jsonl"
+        entry = dict(json.loads(path.read_text()), own="own-2", uuid="u4", line=4,
+                     digest=record.digest(secret))
+        with path.open("a") as out:
+            out.write(json.dumps(entry) + "\n")
+        err = self.own("show", "own-2", code=5)
+        self.assertIn("looks like a credential", err)
+        self.assertNotIn("x" * 12, err)
+
 
 class OwnOrders(unittest.TestCase):
     setUp = test_orders.OrderTest.setUp

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import socket
+import subprocess
 import sys
 import unicodedata
 from pathlib import Path
@@ -20,6 +21,13 @@ FIELDS = ("own", "host", "session", "uuid", "line", "time", "digest", "cited_by"
 
 def home():
     return Path(os.environ.get("FORMATION_HOME") or Path.home() / ".formation").absolute()
+
+
+def credential_like(text):
+    # The mailbox's own catalog. The text goes through stdin, never argv.
+    check = 'source "$1/redact.sh" && is_credential_like "$(cat)"'
+    return subprocess.run(["bash", "-c", check, "_", str(Path(__file__).resolve().parent)],
+                          input=text, text=True, capture_output=True, timeout=10).returncode == 0
 
 
 def this_host():
@@ -121,6 +129,7 @@ def resolve(entry):
         raise Refused("row changed: the cited line no longer holds an input") from None
     require(isinstance(row, dict) and row.get("uuid") == entry["uuid"], "row changed: another row stands at the cited line")
     require(text and digest(text) == entry["digest"], "digest mismatch: the cited row's text changed")
+    require(not credential_like(text), "the text looks like a credential; not shown")
     require(not excluded(row.get("cwd")), "the turn is from a folder excluded from hippocampus")
     previous = None
     for i, candidate in inputs(lines[:index]):
@@ -137,6 +146,7 @@ def add(actor, session, uuid):
     index, row = hits[0]
     text = _text(row)
     require(not re.search(r"</?pasted_content\b", text), "pasted text is not the owner's words")
+    require(not credential_like(text), "the text looks like a credential; cite it through SOPS instead", 3)
     require(not excluded(row.get("cwd")), "the turn is from a folder excluded from hippocampus")
     path = register_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

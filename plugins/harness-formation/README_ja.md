@@ -99,7 +99,8 @@ session、row uuid、行番号、行の時刻、本文の SHA-256、引いた ag
 別の行がある、本文が変わった場合は理由付きで拒否する。`formation order --own own-N` の
 受け手には本文の冒頭とラベル、別 host の pointer なら `not readable here` が見える。
 
-貼り付け（`<pasted_content>`）は引けない。hippocampus から除外したフォルダの turn も拒否する。
+貼り付け（`<pasted_content>`）と credential 形の本文（mailbox の `is_credential_like`）は引けず、
+credential 形の本文は表示もしない。hippocampus から除外したフォルダの turn も拒否する。
 除外リストは hippocampus の DB にしかないため、owner が写しを `~/.formation/own/excluded_paths`
 （1 行 1 つの絶対パス）に置く。比較は hippocampus の `classify_cwd` と同じ（要素単位、`/home` と
 `/Users` を相互に対応、`/Users` 側は大文字小文字を無視）。ファイルがなければ何も引けず、空なら

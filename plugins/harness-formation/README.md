@@ -120,7 +120,8 @@ file, another row at that line or a changed text is refused with the reason.
 `formation order --own own-N` shows the recipient the start of the text and the
 label, or `not readable here` when the pointer belongs to another host.
 
-Pasted text (`<pasted_content>`) is not citable. Turns whose folder is excluded
+Pasted text (`<pasted_content>`) and credential-shaped text (the mailbox's `is_credential_like`) are
+not citable, and credential-shaped text is never shown. Turns whose folder is excluded
 from hippocampus are refused. hippocampus keeps that list in its database, so
 the owner keeps a copy, one absolute prefix per line, in
 `~/.formation/own/excluded_paths`, compared like hippocampus's `classify_cwd`
