@@ -95,7 +95,10 @@ class Orders:
         require(key in self.rows, "no such order", 2)
         return self.rows[key]
 
-    def issue(self, actor, kind, recipients, text, why, free, until_arg, answer_in, replaces):
+    def issue(self, actor, kind, recipients, text, why, free, until_arg, answer_in, own, replaces):
+        if own:
+            import own as register
+            register.get(own)  # the number must exist in this host's register
         until = deadline(until_arg, self.now)
         answer_by = self.now + duration(answer_in)
         stamp = utc(self.now)
@@ -128,7 +131,8 @@ class Orders:
             # A remote recipient pulls with its client. No pane on this host can be signalled.
             bell = "pull" if target.get("remote") else "order"
             fields = dict(worker_id=name, parent_id=actor, question=text, kind=kind, why=why,
-                          free=free, until_arg=until_arg, stop=kind == "stop", replaces=sorted(keys))
+                          free=free, until_arg=until_arg, stop=kind == "stop", replaces=sorted(keys),
+                          own=own or None)
             same = next((r for r in reversed(self.rows.values())
                          if all(r.get(k) == v for k, v in fields.items())), None)
             if same:
@@ -220,6 +224,9 @@ class Orders:
         print(data("text", row["question"]))
         print(data("why", row["why"]))
         print(data("free", row["free"] or "-"))
+        if row.get("own"):
+            import own as register
+            print(data("owner's words", register.brief(row["own"])))
         if row.get("reading"):
             print(data("read back", row["reading"]))
         if state == "OBJECTED":
@@ -381,7 +388,7 @@ def main(home, action, actor, *args):
                 r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid)) and marker.is_file())
     orders = Orders(rows, local, int(time.time()))
     if action in ("order", "stop", "cancel"):
-        orders.issue(actor, action, *args[:6], args[6:])
+        orders.issue(actor, action, *args[:7], args[7:])
     elif action in ("ack", "object", "resolve"):
         orders.answer(actor, action, *args)
     elif action == "reap":

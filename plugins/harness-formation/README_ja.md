@@ -89,6 +89,22 @@ CLI 名、元の transcript 行、同じ pane の直前の人間入力（待ち�
 記録が続く人間の端末入力を `typed` とする。タグ付きの貼り付けを含む残りは `unknown`。
 タグのない短い貼り付け、接続中の端末や他の tmux hook を通した入力、記録失敗は区別できない。
 
+### owner の発言を引く
+
+`formation own add <session> <row-uuid>` は、この host の Claude transcript の入力 1 行への
+pointer を `~/.formation/own/register.jsonl` に書き、`own-N` を返す。保存するのは host、
+session、row uuid、行番号、行の時刻、本文の SHA-256、引いた agent だけで、本文は保存しない。
+`formation own show own-N` は行を読み直して uuid と digest を確かめ、本文と
+`typing_label.label` のラベルを出す。transcript がない、短くなった・途中で切れた、同じ行に
+別の行がある、本文が変わった場合は理由付きで拒否する。`formation order --own own-N` の
+受け手には本文の冒頭とラベル、別 host の pointer なら `not readable here` が見える。
+
+貼り付け（`<pasted_content>`）は引けない。hippocampus から除外したフォルダの turn も拒否する。
+除外リストは hippocampus の DB にしかないため、owner が写しを `~/.formation/own/excluded_paths`
+（1 行 1 つの絶対パス）に置く。比較は hippocampus の `classify_cwd` と同じ（要素単位、`/home` と
+`/Users` を相互に対応、`/Users` 側は大文字小文字を無視）。ファイルがなければ何も引けず、空なら
+何も除外しない。手で保つ写しなので DB とずれ得る。
+
 ### macOS でローカル worker を起動する
 
 標準の `/bin/bash` 3.2 と Perl、Python 3、tmux 3.2 以上、jq を使う。

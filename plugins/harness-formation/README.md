@@ -108,6 +108,26 @@ continuing past that window to be `typed`. Other cases are `unknown`, including
 tagged pastes. A short untagged paste, input through an attached client or
 another tmux hook, or a dropped program record can still look `typed`.
 
+### Citing the owner's words
+
+`formation own add <session> <row-uuid>` stores a pointer to one input row of a
+Claude transcript on this host in `~/.formation/own/register.jsonl`: host,
+session, row uuid, line index, row time, SHA-256 digest of the text and the
+citing agent. It stores no text and prints `own-N`. `formation own show own-N`
+rereads the row, checks the uuid and digest, and prints the text with its
+label from `typing_label.label`. A missing transcript, a shorter or truncated
+file, another row at that line or a changed text is refused with the reason.
+`formation order --own own-N` shows the recipient the start of the text and the
+label, or `not readable here` when the pointer belongs to another host.
+
+Pasted text (`<pasted_content>`) is not citable. Turns whose folder is excluded
+from hippocampus are refused. hippocampus keeps that list in its database, so
+the owner keeps a copy, one absolute prefix per line, in
+`~/.formation/own/excluded_paths`, compared like hippocampus's `classify_cwd`
+(by component, `/home` and `/Users` mirrored, case-insensitive under `/Users`).
+Without that file nothing can be cited; an empty file excludes nothing. The copy
+is kept by hand and can drift from the database.
+
 ## Use
 
 ```bash

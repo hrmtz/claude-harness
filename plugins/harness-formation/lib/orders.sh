@@ -11,7 +11,20 @@ _order_store() {
 }
 
 _order_query() {
-  _order_store _request_snapshot_unlocked | python3 -IB "$LIB_DIR/orders.py" "$FORMATION_HOME" "$@"
+  _order_store _request_snapshot_unlocked |
+    FORMATION_HOME="$FORMATION_HOME" python3 -IB "$LIB_DIR/orders.py" "$FORMATION_HOME" "$@"
+}
+
+cmd_own() {
+  case "$#:${1:-}" in
+    3:add)
+      mailbox_require_identity || return $?
+      local actor
+      actor="$(self_id)" || return $?
+      FORMATION_HOME="$FORMATION_HOME" python3 -IB "$LIB_DIR/own.py" add "$actor" "$2" "$3" ;;
+    2:show) FORMATION_HOME="$FORMATION_HOME" python3 -IB "$LIB_DIR/own.py" show "$2" ;;
+    *) echo "usage: formation own add <session> <row-uuid> | own show own-N" >&2; return 2 ;;
+  esac
 }
 
 # Registration holds registry.lock exclusively until the new row is durable.
@@ -199,12 +212,12 @@ cmd_orders() {
 }
 
 cmd_order() {
-  local kind=order why="" free="" until="" answer_in=30m text
+  local kind=order why="" free="" until="" answer_in=30m own="" text
   local -a replaces=()
   while (( $# )); do
     case "$1" in
       --stop) kind=stop; shift ;;
-      --why|--free|--until|--answer-in|--replaces)
+      --why|--free|--until|--answer-in|--replaces|--own)
         [[ ${2:-} =~ [^[:space:]] ]] || { message_usage order >&2; return 2; }
         case "$1" in
           --why) why="$2" ;;
@@ -212,6 +225,7 @@ cmd_order() {
           --until) until="$2" ;;
           --answer-in) answer_in="$2" ;;
           --replaces) replaces+=("$2") ;;
+          --own) own="$2" ;;
         esac
         shift 2 ;;
       -h|--help) message_usage order; return ;;
@@ -223,7 +237,7 @@ cmd_order() {
   message_body order text 1 "$@" || return $?
   [[ -n "$text" ]] || return 0
   [[ "$kind" != order || -n "$until" ]] || until=24h
-  _order_command "$kind" "$1" "$text" "$why" "$free" "$until" "$answer_in" ${replaces[@]+"${replaces[@]}"}
+  _order_command "$kind" "$1" "$text" "$why" "$free" "$until" "$answer_in" "$own" ${replaces[@]+"${replaces[@]}"}
 }
 
 cmd_cancel() {
@@ -233,7 +247,7 @@ cmd_cancel() {
   [[ ${#keys[@]} -gt 0 ]] || { message_usage cancel >&2; return 2; }
   message_body cancel why 0 "$@" || return $?
   [[ -n "$why" ]] || return 0
-  _order_command cancel "" "stop this" "$why" "" "" 30m "${keys[@]}"
+  _order_command cancel "" "stop this" "$why" "" "" 30m "" "${keys[@]}"
 }
 
 order_answer() {

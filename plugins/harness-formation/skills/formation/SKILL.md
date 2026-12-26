@@ -172,7 +172,9 @@ formation wake <id>       # parent only; fixed nudge, never a message body
 formation peek <id> [lines]  # read-only capture, framed as untrusted data
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
-formation order --why "<purpose>" [--free "<scope>"] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--stop] <id>[,<id>...] "<text>"
+formation order --why "<purpose>" [--free "<scope>"] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] "<text>"
+formation own add <session> <row-uuid>  # cite an owner input by pointer, prints own-N
+formation own show own-N  # check the digest, print the text and its label
 formation orders [--all]  # current orders and replies; --all includes closed orders and other agents
 formation ack ord-N "<my reading>"
 formation object ord-N "<reason to wait>"
@@ -199,6 +201,18 @@ requests. Give the purpose with `--why` and allowed choices with `--free`.
 Each output line starts
 with the order number, recipient and status. Cite the number instead of
 relaying the text. `[ORDER ord-N]` in mail is only a notification.
+
+**The owner's own words (#891).** `formation own add` stores a pointer to one
+input row of a Claude transcript on this host: host, session, row uuid, line,
+time, digest and who cited it, never the text. `formation own show own-N`
+rereads the row and prints its text and label: `agent` (a Formation nudge or
+bootstrap), `typed` (came through the terminal, no program seen typing) or
+`unknown`. A changed, missing or truncated row is refused, never guessed.
+`--own own-N` on an order shows the recipient the start of the text and its
+label, or `not readable here` on another host. Pasted text and turns from
+folders listed in `$FORMATION_HOME/own/excluded_paths` (the owner's copy of
+hippocampus's excluded folders) are refused; without that file nothing can be
+cited.
 
 Read `formation inbox`. Before acting, read back in your own words or object
 once and wait. Unanswered orders stay OPEN past both deadlines. Work only
