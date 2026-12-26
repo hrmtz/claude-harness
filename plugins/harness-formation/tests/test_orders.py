@@ -17,14 +17,14 @@ import test_reparent as fixture
 from test_reparent import dump, load, wait_for
 
 
-# Run the manifest command under the same proven pane as the CLI.
+# Run hooks and time-controlled polls under the same proven pane as the CLI.
 HOOK_DRIVER = r"""
 cli="$FORMATION_BIN"
 FORMATION_BIN=invoke
 invoke() {
-  if [[ "$1" == hook ]]; then
+  if [[ "$1" == hook || "$1" == poll ]]; then
     PATH="${cli%/*}:$PATH" XDG_RUNTIME_DIR="$HOME" CLAUDE_PLUGIN_ROOT="${cli%/bin/*}" \
-      /bin/bash -c "$2" <<<"$3"
+      /bin/bash -c "$2" <<<"${3:-}"
   else
     "$cli" "$@"
   fi
@@ -87,21 +87,19 @@ class OrderTest(unittest.TestCase):
 
     def poll(self, actor, command="cmd_wait", steps="exit 42", code=42):
         # Bound a sleeping wait and advance the follower's clock without a production test knob.
-        return self.shell(f"""
-            mailbox_require_identity() {{ MAILBOX_CALLER_CONTEXT=worker; MAILBOX_CALLER_WORKER={actor}; }}
-            self_id() {{ echo {actor}; }}
-            mailbox_resolve_caller_pane() {{ echo {self.f.panes[actor]}; }}
+        return self.call(actor, "poll", f"""
+            source "$CLAUDE_PLUGIN_ROOT/bin/formation"
             FORMATION_INBOX_FOLLOW_FORCE_POLL=1
             step=0
             sleep() {{ SECONDS=$((SECONDS + 30)); step=$((step + 1)); {steps}; }}
             {command}
         """, code=code)
 
-    def check_alert(self, actor, pair):
+    def check_alert(self, actor, pair, steps=None):
         seen = self.log.parent / f"seen.{actor}"
         cursor = self.f.cursor / f"{actor}.txt"
         before = cursor.read_bytes()
-        notice = self.call(actor, "wait")
+        notice = self.poll(actor, steps=steps, code=0) if steps else self.call(actor, "wait")
         self.assertEqual(len(notice.splitlines()), 1)
         self.assertIn(pair, notice)
         self.assertNotIn("private", notice)
@@ -119,14 +117,52 @@ class OrderTest(unittest.TestCase):
         key = self.order("private work")
         rows = load(self.log)
         rows[-1]["answer_by"] = 1
-        dump(self.log, rows)
-        self.check_alert("old", f"{key} overdue")
+        dump(self.f.root / "late", rows)
+        steps = 'if (( step == 1 )); then mv "$HOME/late" "$FORMATION_ORDER_LOG"; else exit 42; fi'
+        self.check_alert("old", f"{key} overdue", steps)
 
     def test_wait_reap_by_another(self):
         key = self.order("private request", sender="new")
         self.order("own request")
         self.call("old", "reap", "worker")
         self.check_alert("new", f"{key} gone")
+        self.assertEqual(self.poll("old"), "")
+
+    def test_follow_reports_new_pairs_while_others_are_unread(self):
+        first = self.order("private work", sender="new")
+        second = self.order("private task", sender="new", target="sibling")
+        rows = load(self.log)
+        for row in rows:
+            row["answer_by"] = 1
+        dump(self.log, rows)
+        self.call("old", "reap", "worker")
+        self.log.rename(self.f.root / "reaped")
+        dump(self.f.root / "both", rows)
+        dump(self.log, rows[:1])
+        stream = self.poll("new", "cmd_inbox --follow", """
+            case $step in
+              1) mv "$HOME/both" "$FORMATION_ORDER_LOG" ;;
+              2) mv "$HOME/reaped" "$FORMATION_ORDER_LOG" ;;
+              4) exit 42 ;;
+            esac""")
+        self.assertEqual(len(stream.splitlines()), 3)
+        for pair in (f"{first} overdue", f"{second} overdue", f"{first} gone"):
+            self.assertEqual(stream.count(pair), 1)
+        self.assertNotIn("private", stream)
+        view = self.call("new", "inbox")
+        self.assertIn(f"{first} gone", view)
+        self.assertIn(f"{second} overdue", view)
+        self.assertEqual(self.poll("new"), "")
+
+    def test_wait_batch_keeps_all_pairs_for_inbox(self):
+        self.order("private")
+        row = load(self.log)[0]
+        dump(self.log, [dict(row, request_id=f"ord-{i}", answer_by=1) for i in range(1, 13)])
+        notice = self.call("old", "wait")
+        self.assertEqual(len(notice.splitlines()), 1)
+        self.assertEqual(notice.count("overdue"), 8)
+        self.assertIn("+4 more", notice)
+        self.assertEqual(self.call("old", "inbox").count(" overdue from=worker"), 12)
         self.assertEqual(self.poll("old"), "")
 
     def test_wait_objection_and_cancel_use_mail(self):
@@ -188,6 +224,11 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(nudges("worker"), 2)
         self.call("worker", "ack", cancel, "private reading")
         self.assertEqual(nudges("old"), 1)
+        # A newer badge can make the signal a no-op even on a reused pane.
+        f.option("worker", "mail_pending", "9999")
+        f.option("worker", "identity_locked", "different")
+        self.order("private stale route")
+        self.assertEqual(nudges("worker"), 2)
 
     def test_read_back_and_cancel_chain(self):
         a = self.order("review only", "--free", "choose tests")

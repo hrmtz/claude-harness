@@ -264,16 +264,22 @@ class Orders:
             print(line if len(line) <= width else line[:width - 1] + "…")
         print("  +-- END UNTRUSTED ORDER DATA --")
 
-    def gate(self, actor, mode, seen):
+    def replies(self, actor, seen, alerts_only=False):
+        for key, row in self.rows.items():
+            if row["parent_id"] != actor:
+                continue
+            reason = self.reply_reason(actor, row)
+            if not reason or (alerts_only and reason not in ("overdue", "gone")):
+                continue
+            pair = f"{key} {reason}"
+            if pair not in seen:
+                yield pair
+
+    def gate(self, actor, mode, alerts):
         pending = {"stop": [], "order": [], "request": []}
-        alerts = []
         for key, row in self.rows.items():
             if row["worker_id"] == actor and self.state(row)[0] == "OPEN":
                 pending[self.force(row)].append(key)
-            if mode == "Stop" and row["parent_id"] == actor:
-                reason = self.reply_reason(actor, row)
-                if reason in ("overdue", "gone") and f"{key} {reason}" not in seen:
-                    alerts.append(f"{key} {reason}")
         binding = pending["stop"] + pending["order"]
         if mode == "done":
             require(not binding, f"answer {', '.join(binding)} before done. Run formation inbox", 6)
@@ -297,24 +303,19 @@ class Orders:
             return self.session_start(actor)
         inbox = mode in ("inbox", "history")
         seen_path = home / "orders" / f"seen.{actor}"
-        seen = set(read(seen_path).decode().splitlines()) if mode not in ("all", "done") else set()
-        if mode in ("Stop", "done"):
-            return self.gate(actor, mode, seen)
+        seen = set()
         shown = []
-        if mode != "all":
-            for key, row in self.rows.items():
-                if row["parent_id"] != actor:
-                    continue
-                reason = self.reply_reason(actor, row)
-                if reason and f"{key} {reason}" not in seen:
-                    if mode != "alerts" or reason in ("overdue", "gone"):
-                        shown.append(f"{key} {reason}")
+        if mode not in ("all", "done"):
+            seen = set(read(seen_path).decode().splitlines())
+            shown = list(self.replies(actor, seen, alerts_only=mode in ("Stop", "alerts")))
+        if mode in ("Stop", "done"):
+            return self.gate(actor, mode, shown)
         if mode == "alerts":
             for pair in shown:
                 print(pair)
             return
         heading = False
-        for key, row in self.rows.items():
+        for row in self.rows.values():
             sender = row["parent_id"] == actor
             recipient = row["worker_id"] == actor
             state, _ = self.state(row)

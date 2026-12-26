@@ -119,9 +119,9 @@ order_reap() {
 }
 
 order_view() (
-  # Leave time for the unread-mail gate inside the hooks' three-second probe.
+  # A busy ledger must leave time for the mail checks in hooks and observers.
   local wait=10
-  case "$1" in SessionStart|Stop) wait=1 ;; esac
+  case "$1" in SessionStart|Stop|alerts) wait=1 ;; esac
   h_flock -s 202 "$wait" || exit 75
   if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
     case "$1" in
@@ -145,11 +145,11 @@ order_watch() {
   [[ "$MAILBOX_CALLER_CONTEXT" == worker && -s "$FORMATION_ORDER_LOG" ]] || return 1
   (( SECONDS >= order_next )) || return 1
   order_next=$((SECONDS + 30))
-  local pending pair names="" count=0
+  local pending pair names="" count=0 previous=$'\n'"$order_reported"$'\n'
   pending="$(order_view alerts "$MAILBOX_CALLER_WORKER")" || return 1
   [[ -n "$pending" && "$pending" != "$order_reported" ]] || return 1
   while IFS= read -r pair; do
-    [[ $'\n'"$order_reported"$'\n' != *$'\n'"$pair"$'\n'* ]] || continue
+    [[ "$previous" == *$'\n'"$pair"$'\n'* ]] && continue
     count=$((count + 1))
     (( count > 8 )) || names+="${names:+, }$pair"
   done <<<"$pending"

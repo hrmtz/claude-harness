@@ -202,6 +202,12 @@ Repeat an interrupted broadcast to repair missing deliveries. An answered
 recipient gets a refusal naming the number to replace. Read-backs and results
 appear in the sender's next inbox without a new message.
 
+New orders and cancellations notify the recipient by mail. An objection
+notifies the sender the same way. If both the registry and the live pane
+confirm `--exclusive-input`, Formation also sends a short pull nudge. It
+never types the order or objection. Repeating a command that already sent
+its notification does not nudge again.
+
 On local Claude and Codex workers, SessionStart restores up to ten orders,
 including accepted work and objections you need to settle. The Stop hook
 can block once per turn for an open binding order or an unseen `overdue` or
@@ -332,6 +338,12 @@ Its start line also carries `unacked DONE=N`, so a restarted stream still shows
 completions that were read but not acknowledged. While tmux is reachable it prints one line when a child's pane
 closes without a reap, within about 30 seconds.
 
+For local orders you sent, `--follow` also reports unseen `overdue` and
+`gone` notices at startup and checks again every 30 seconds or on the next
+poll. It reports each order number and reason once per stream. A batch
+names up to eight pairs and counts the rest. Run `formation inbox` to see
+all of them and mark them seen.
+
 #### One-shot wait: `formation wait` (#833)
 
 `--follow` never notices a child that simply stops sending. For that, run
@@ -344,6 +356,10 @@ closes without a reap, within about 30 seconds.
   `[REVIEW-COPY]`, or the same for `VERDICT-COPY`. A marker quoted later in
   the body still counts. A forged marker at the start is still ignored, the
   same limit as the doorbell kind hint (#390);
+- an order or cancellation you sent is past its answer deadline
+  (`wait: orders ord-12 overdue`) or someone else reaped its recipient
+  (`ord-12 gone`). Read-backs, resolutions, replacements by the parent and
+  expiry of accepted orders do not wake you.
 - an active direct child, local or remote, has sent no row for the given time
   (default 60m; `90s`, `2h` also work; a bare number means minutes)
   (`wait: silent child=<id> for=<min>m last_mail=<ts|none>`). Silence counts
@@ -352,9 +368,11 @@ closes without a reap, within about 30 seconds.
   children whose last row is their DONE are not reported.
 
 Its exit is the task notification that wakes an idle lead. It reads stored
-state on every poll, never moves the cursor or clears a badge, and types into
-no pane. Pull with `formation inbox` (or check the child), then start the next
-wait. The poll interval is `FORMATION_WAIT_INTERVAL` seconds (default 30).
+mail on every poll, never moves the cursor or clears a badge, and types into
+no pane. Pull with `formation inbox` (or check the silent child), then start
+the next wait. Only a normal inbox pull consumes order notices. The poll
+interval is `FORMATION_WAIT_INTERVAL` seconds (default 30). Both wait and
+follow scan the order ledger at most once every 30 seconds per process.
 A caller whose parent is on another host (`FORMATION_REMOTE_DIR` set) also
 ends the wait on the parent's mail; see [remote.md](remote.md).
 

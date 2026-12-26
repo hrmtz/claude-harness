@@ -222,7 +222,10 @@ Codex の `workspace-write` と Grok の Linux workspace sandbox では tmux に
 prompt への注入は、pane が暇に見えても行わない。人が入力しない worker は
 `formation spawn --exclusive-input ...` で起動する。その worker にだけ
 `formation msg --inject <worker> ...` または `mailbox-send ... --inject` で短い pull 指示を送れる。
-本文は常に mailbox に残り、出力は `receipt unconfirmed` のまま。
+メッセージ本文は mailbox に残り、出力は `receipt unconfirmed` のまま。
+ローカルの指示・取消・異議の新着時も、受信者の registry と稼働中の pane の両方が
+専用入力を示す場合に限り、同じ pull 指示を自動で送る。本文は指示の台帳に残る。
+`formation wait` と `formation inbox --follow` の[通知条件](skills/formation/SKILL.md#3-supervise)も参照。
 Claude Code と Codex の pane では、turn の実行中は最大 5 秒ほど待ち、終わらなければ
 何も貼らない (`inject=skipped-busy`。pane が空いた後に mail-nudge が促す)。
 貼った nudge が約 3 秒のうちに画面にも出ず turn も始めない時だけ、もう 1 度貼る (#809)。
