@@ -22,8 +22,8 @@ BOOTSTRAP = re.compile(
                 "If it exits 4, the row is already durable; do not resend it automatically. "
                 "Subagents return results only to you. Tell them to skip all Formation commands, including this acknowledgement. "
                 "Memory MCP is shared with parent. Credentials go through SOPS only; the mailbox/msg paths hard-refuse credential-shaped bodies.")
-    + r"|Host label: [A-Za-z0-9._-]+\nBriefing copy on host 2: [^\r\n]+\n"
-    r"""Read it, then run '(/[A-Za-z0-9._/-]+) report "<status>"' to acknowledge receipt before starting work\. """
+    + r"|Host label: [a-z0-9][a-z0-9-]{0,62}\nBriefing copy on host 2: /[A-Za-z0-9._/@+-]{1,1023}\n"
+    r"""Read it, then run '(/[A-Za-z0-9._/@+-]{1,1023}) report "<status>"' to acknowledge receipt before starting work\. """
     r"Read mail with '\2 inbox' after each report and while waiting\. In Monitor use only '\2 inbox --follow' for metadata\. "
     r"Pull bodies outside Monitor with inbox\. Re-read from a sequence with '\2 inbox --from <seq>' without moving the cursor\. "
     r"""Message a peer on this host with '\2 msg <id> "<text>"'\. Ask your parent with '\2 ask "<question>"' """

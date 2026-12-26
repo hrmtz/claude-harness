@@ -65,7 +65,7 @@ class Labels(unittest.TestCase):
         for seed in seeds:
             messages.append(string.Template(seed.replace(r'\"', '"')).substitute(
                 name="worker", id="worker", parent_id="lead", briefing="/tmp/brief file.md",
-                host="host2", copy="/tmp/copy.md", remote_client="/bin/formation-remote.sh"))
+                host="host2", copy="/tmp/copy.md", remote_client="/opt/tool@2+dev/formation-remote.sh"))
         for text in messages:
             with self.subTest(marker=text[:18]):
                 self.check("agent", human(text))
