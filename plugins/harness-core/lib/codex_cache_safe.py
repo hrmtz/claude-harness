@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from datetime import datetime, timezone
 
 
 def refuse(message):
@@ -34,6 +35,8 @@ LEDGER = STATE / "codex-generations"
 READER = Path(__file__).with_name("codex_local_inventory.sh")
 CURATED = ("openai-curated", "openai-curated-remote")
 RECOVERY = "See docs/codex_plugins.md#recover-a-stale-generation"
+CLOSED = HOME / ".formation/codex-closed-until"
+NO_MODEL = ("-V", "--version", "help", "completion", "doctor", "update", "features")
 
 
 def select_home(home):
@@ -449,6 +452,30 @@ def formation_queue(real, args):
             raise
 
 
+def check_closed(args):
+    # Starts in NO_MODEL, help and login status never reach the model.
+    flags = args[:args.index("--")] if "--" in args else args
+    if (args[:1] and args[0] in NO_MODEL) or "-h" in flags or "--help" in flags \
+            or args[:2] == ["login", "status"]:
+        return
+    try:
+        text = CLOSED.read_text().strip()
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeError):
+        refuse(f"cannot read {CLOSED}")
+    try:
+        until = datetime.fromisoformat(text)
+        if until.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        refuse(f"{CLOSED} is not an ISO-8601 timestamp with an offset")
+    if until > datetime.now(timezone.utc):
+        print(f"codex-cache-safe: Codex is closed until {text}; use Kimi or Grok instead.",
+              file=sys.stderr)
+        raise SystemExit(75)
+
+
 def launch(args):
     check_only = os.environ.get("CODEX_CACHE_SAFE_CHECK_ONLY") == "1"
     arg = args[0] if args else ""
@@ -462,8 +489,9 @@ def launch(args):
         publish(args[1], args[2])
         return
 
+    check_closed(args)
     real = native_binary()
-    if check_only or arg not in ("-V", "--version", "help", "completion", "doctor", "update", "features"):
+    if check_only or arg not in NO_MODEL:
         lock_cache(not check_only and arg == "plugin" and args[1:2] != ["help"])
         preflight(real)
         if check_only:

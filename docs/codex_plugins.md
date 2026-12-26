@@ -122,6 +122,19 @@ copies carrying its ownership marker; native plugin skills remain in the plugin
 cache. It leaves a foreign directory or symlink at a managed skill path in
 place and exits 1. Resolve that ownership conflict yourself.
 
+## Close Codex
+
+To close Codex (for example while its quota is spent), write one ISO-8601
+timestamp with an offset to `~/.formation/codex-closed-until`, such as
+`2026-12-27T07:16:00+09:00`. Until then `codex-cache-safe` refuses every start
+that would contact the model, with one line naming the time, and exits 75.
+That covers `formation spawn --cli codex`, `codex exec` and the dual-magi
+fan-out. `--version`, `-V`, `--help`, `help` and `login status` still work.
+After the time passes the file has no effect. A file that cannot be parsed
+refuses every model start and names the file. There is no override flag: to
+reopen early, remove the file. The deploy trust probe is a Codex worker, so it
+can run only after reopening.
+
 ## Update
 
 **Publishing a new generation can invalidate guards in running threads.**
