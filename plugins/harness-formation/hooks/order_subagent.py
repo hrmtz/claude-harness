@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""A Claude subagent shares the pane, but cannot speak for its owner (#891)."""
+"""A Claude subagent shares the pane, but cannot speak for its owner (#891).
+
+This hook is the only wall against subagent order verbs: a subagent's Bash process has no
+fact the formation CLI could check (#923). It reads the command text, so it stops slips by
+our own subagents, not a subagent set on getting through.
+"""
 import json
 import re
 import shlex
