@@ -56,6 +56,110 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(p.returncode, code, p.stderr[:300])
         return p.stdout
 
+    def poll(self, actor, command="cmd_wait", steps="exit 42", code=42):
+        # Bound a sleeping wait and advance the follower's clock without a production test knob.
+        return self.shell(f"""
+            mailbox_require_identity() {{ MAILBOX_CALLER_CONTEXT=worker; MAILBOX_CALLER_WORKER={actor}; }}
+            self_id() {{ echo {actor}; }}
+            mailbox_resolve_caller_pane() {{ echo {self.f.panes[actor]}; }}
+            FORMATION_INBOX_FOLLOW_FORCE_POLL=1
+            step=0
+            sleep() {{ SECONDS=$((SECONDS + 30)); step=$((step + 1)); {steps}; }}
+            {command}
+        """, code=code)
+
+    def check_alert(self, actor, pair):
+        seen = self.log.parent / f"seen.{actor}"
+        cursor = self.f.cursor / f"{actor}.txt"
+        before = cursor.read_bytes()
+        notice = self.call(actor, "wait")
+        self.assertEqual(len(notice.splitlines()), 1)
+        self.assertIn(pair, notice)
+        self.assertNotIn("private", notice)
+        self.assertIn(pair, self.call(actor, "inbox", "--history"))
+        stream = self.poll(actor, "cmd_inbox --follow", "if (( step == 3 )); then exit 42; fi")
+        self.assertEqual(stream.count(pair), 1)
+        self.assertNotIn("private", stream)
+        self.assertFalse(seen.exists())
+        self.assertEqual(cursor.read_bytes(), before)
+        self.assertIn(pair, self.call(actor, "inbox"))
+        self.assertEqual(self.poll(actor), "")
+        self.assertEqual(self.poll(actor, "cmd_inbox --follow"), "")
+
+    def test_wait_overdue(self):
+        key = self.order("private work")
+        rows = load(self.log)
+        rows[-1]["answer_by"] = 1
+        dump(self.log, rows)
+        self.check_alert("old", f"{key} overdue")
+
+    def test_wait_reap_by_another(self):
+        key = self.order("private request", sender="new")
+        self.order("own request")
+        self.call("old", "reap", "worker")
+        self.check_alert("new", f"{key} gone")
+        self.assertEqual(self.poll("old"), "")
+
+    def test_wait_objection_and_cancel_use_mail(self):
+        key = self.order("private request")
+        self.call("worker", "inbox")
+        self.call("worker", "object", key, "private objection")
+        self.assertIn("wait: mail unread=1", self.call("old", "wait"))
+        self.assertIn("private objection", self.call("old", "inbox"))
+        self.assertEqual(self.poll("old"), "")
+        cancel = self.call("old", "cancel", key, "private reason").split()[0]
+        self.assertIn("wait: mail unread=1", self.call("worker", "wait"))
+        self.assertIn(f"{cancel} order cancel OPEN", self.call("worker", "inbox"))
+        self.assertEqual(self.poll("worker"), "")
+        rows = load(self.log)
+        rows[-1]["answer_by"] = 1
+        dump(self.log, rows)
+        self.check_alert("old", f"{cancel} overdue")
+
+    def test_wait_quiet_replies(self):
+        read = self.order("private work", sender="new")
+        resolved = self.order("result", sender="new")
+        expired = self.order("late", "--until", "2001-01-01T00:00:00Z", sender="new")
+        replaced = self.order("temporary", sender="new")
+        for key in (read, resolved, expired):
+            self.call("worker", "ack", key, "private reading")
+        self.call("worker", "resolve", resolved, "private result")
+        self.order("new plan", "--replaces", replaced)
+        self.assertEqual(self.poll("new"), "")
+        self.assertEqual(self.poll("new", "cmd_inbox --follow"), "")
+        view = self.call("new", "inbox")
+        for expected in (f"{read} read", f"{resolved} resolved",
+                         f"{expired} read from=worker OVER (expired)", f"{replaced} replaced"):
+            self.assertIn(expected, view)
+
+    def test_exclusive_order_nudge(self):
+        f = self.f
+
+        def nudges(name):
+            screen = f.mux("capture-pane", "-pJt", f.panes[name])
+            self.assertFalse("private" in screen)
+            return screen.count("pull with formation inbox")
+
+        f.option("worker", "exclusive_input", "1")
+        self.order("private pane only")
+        self.assertEqual(nudges("worker"), 0)
+        dump(f.registry, [dict(r, exclusive_input=True) for r in load(f.registry)])
+        f.option("worker", "exclusive_input", "0")
+        self.order("private registry only")
+        self.assertEqual(nudges("worker"), 0)
+        f.option("worker", "exclusive_input", "1")
+        f.option("old", "exclusive_input", "1")
+        for _ in range(2):
+            key = self.order("private work")
+            self.assertEqual(nudges("worker"), 1)
+        for _ in range(2):
+            self.call("worker", "object", key, "private objection")
+            self.assertEqual(nudges("old"), 1)
+        cancel = self.call("old", "cancel", key, "private reason").split()[0]
+        self.assertEqual(nudges("worker"), 2)
+        self.call("worker", "ack", cancel, "private reading")
+        self.assertEqual(nudges("old"), 1)
+
     def test_read_back_and_cancel_chain(self):
         a = self.order("review only", "--free", "choose tests")
         self.status(a, "order OPEN")

@@ -241,6 +241,18 @@ class Orders:
         seen_path = home / "orders" / f"seen.{actor}"
         seen = set(read(seen_path).decode().splitlines()) if mode != "all" else set()
         shown = []
+        if mode != "all":
+            for key, row in self.rows.items():
+                if row["parent_id"] != actor:
+                    continue
+                reason = self.reply_reason(actor, row)
+                if reason and f"{key} {reason}" not in seen:
+                    if mode != "alerts" or reason in ("overdue", "gone"):
+                        shown.append(f"{key} {reason}")
+        if mode == "alerts":
+            for pair in shown:
+                print(pair)
+            return
         heading = False
         for key, row in self.rows.items():
             sender = row["parent_id"] == actor
@@ -252,10 +264,6 @@ class Orders:
                     print("== ORDERS ==")
                     heading = True
                 self.describe(row, actor)
-            if sender and mode != "all":
-                reason = self.reply_reason(actor, row)
-                if reason and f"{key} {reason}" not in seen:
-                    shown.append(f"{key} {reason}")
         if shown:
             print("== ORDER REPLIES ==")
             for pair in shown:

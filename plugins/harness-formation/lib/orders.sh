@@ -30,7 +30,21 @@ _order_bell() {
     return 1
   }
   [[ "$receipt" == *" 1" ]] && return 0
-  signal_registered_recipient "$peer" "" "${receipt%% *}" "$actor" "$peer" >&2
+  signal_registered_recipient "$peer" "" "${receipt%% *}" "$actor" "$peer" >&2 || return $?
+  nudges+=("$peer ${receipt%% *}")
+}
+
+_order_nudge() {
+  local peer="$1" seq="$2" row pane live TMUX="${TMUX:-}"
+  row="$(registry_get "$peer")" || return 4
+  pane="$(jq -r 'select(.exclusive_input == true) | .pane_id // empty' <<<"$row")" || return 4
+  [[ "$pane" =~ ^%[0-9]+$ ]] || return 0
+  mailbox_bind_tmux "$row" || return 4
+  # A relay-owned signal does not itself prove the current pane owner.
+  live="$(formation_tmux display-message -p -t "$pane" \
+    '#{pane_dead}|#{@formation_identity_locked}|#{@formation_exclusive_input}')" || return 4
+  [[ "$live" == "0|$peer|1" ]] || return 0
+  mailbox_inject_nudge "$pane" "$seq" "$MAILBOX_CALLER_WORKER" 1
 }
 
 _order_apply() {
@@ -66,6 +80,8 @@ _order_apply() {
 
 _order_command() (
   local action="$1"; shift
+  local -a nudges=()
+  local nudge rc=0
   h_flock -s 202 10 || exit 75
   mailbox_require_identity || exit $?
   [[ "$MAILBOX_CALLER_CONTEXT" == worker ]] || {
@@ -84,8 +100,13 @@ _order_command() (
   _order_store request_init || exit 1
   {
     h_flock -x 207 10 || exit 75
-    _order_apply "$action" "$MAILBOX_CALLER_WORKER" "$@"
+    _order_apply "$action" "$MAILBOX_CALLER_WORKER" "$@" || rc=$?
   } 207>>"$FORMATION_ORDER_LOCK"
+  # The idle check can take seconds. Let recipients read and answer in the meantime.
+  for nudge in ${nudges[@]+"${nudges[@]}"}; do
+    _order_nudge "${nudge% *}" "${nudge##* }" >&2 || { [[ "$rc" != 0 ]] || rc=4; }
+  done
+  exit "$rc"
 ) 202>>"$REGISTRY_LOCK"
 
 # cmd_reap keeps both descriptors until the registry row is removed.
@@ -100,7 +121,7 @@ order_reap() {
 order_view() (
   h_flock -s 202 10 || exit 75
   if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
-    case "$1" in inbox|history) exit 10 ;; esac
+    case "$1" in inbox|history) exit 10 ;; alerts) exit 0 ;; esac
     echo "(empty)"
     exit 0
   fi
@@ -112,6 +133,25 @@ order_view() (
     _order_query "$@"
   } 207>>"$FORMATION_ORDER_LOCK"
 ) 202>>"$REGISTRY_LOCK"
+
+# Like mail, only inbox consumes replies. A follower remembers its own notices.
+order_watch() {
+  [[ "$MAILBOX_CALLER_CONTEXT" == worker && -s "$FORMATION_ORDER_LOG" ]] || return 1
+  (( SECONDS >= order_next )) || return 1
+  order_next=$((SECONDS + 30))
+  local pending pair names="" count=0
+  pending="$(order_view alerts "$MAILBOX_CALLER_WORKER")" || return 1
+  [[ -n "$pending" && "$pending" != "$order_reported" ]] || return 1
+  while IFS= read -r pair; do
+    [[ $'\n'"$order_reported"$'\n' != *$'\n'"$pair"$'\n'* ]] || continue
+    count=$((count + 1))
+    (( count > 8 )) || names+="${names:+, }$pair"
+  done <<<"$pending"
+  order_reported="$pending"
+  (( count )) || return 1
+  (( count <= 8 )) || names+=", +$((count - 8)) more"
+  printf '%s %s — pull with formation inbox\n' "$1" "$names"
+}
 
 cmd_orders() {
   local mode=orders
