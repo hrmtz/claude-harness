@@ -1,6 +1,6 @@
 {
   "name": "harness-formation",
-  "version": "0.2.0+codex.20261225204522",
+  "version": "0.2.0+codex.20261226024958",
   "description": "Persistent tmux peer-worker orchestration for Claude and Codex.",
   "author": {
     "name": "hrmtz",
