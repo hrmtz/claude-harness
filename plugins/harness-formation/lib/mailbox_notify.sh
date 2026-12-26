@@ -76,7 +76,10 @@ mailbox_signal_pane() {
     h_flock -x 201 || exit 1
     current="$(formation_tmux show-options -p -v -t "$pane" @formation_mail_pending 2>/dev/null || true)"
     # Never move the badge backwards when two senders signal concurrently.
-    if [[ "$current" =~ ^[0-9]+$ && "$current" -ge "$seq" ]]; then
+    # A badge from before a restore may move down (#905). mailbox.sh defines
+    # the check; without it the badge stays monotonic.
+    if [[ "$current" =~ ^[0-9]+$ && "$current" -ge "$seq" ]] &&
+       ! { declare -F mailbox_seq_stale >/dev/null && mailbox_seq_stale "$current"; }; then
       return 0
     fi
     # tmux reuses pane ids (#399). Check here, not in the caller: the wait for

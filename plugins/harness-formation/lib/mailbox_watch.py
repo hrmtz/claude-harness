@@ -104,7 +104,9 @@ def main(path, agent, interval):
     mailbox.scan()
     watcher = None
     poll = select.poll()
-    poll.register(sys.stdout, 0)  # The relay closed its end of the pipe.
+    # Mask 0 asks for no events: poll still reports POLLERR/POLLHUP on Darwin
+    # and Linux, which is how a closed relay end shows up here.
+    poll.register(sys.stdout, 0)
     if os.environ.get("FORMATION_RELAY_FORCE_POLL") != "1":
         try:
             # Watch the directory so atomic replacement does not lose the watch.

@@ -226,6 +226,8 @@ class OrderTest(unittest.TestCase):
         self.call("worker", "ack", cancel, "private reading")
         self.assertEqual(nudges("old"), 1)
         # A newer badge can make the signal a no-op even on a reused pane.
+        # The counter keeps it in this generation; above it a badge is stale (#905).
+        f.counter.write_text("9998\n")  # the next row takes 9999
         f.option("worker", "mail_pending", "9999")
         f.option("worker", "identity_locked", "different")
         self.order("private stale route")
