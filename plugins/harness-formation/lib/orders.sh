@@ -78,16 +78,26 @@ _order_apply() {
   return "$rc"
 }
 
+# A remote parent's child can lead locally, but only local workers can answer.
+order_require_caller() {
+  local state
+  case "$MAILBOX_CALLER_CONTEXT:$1" in
+    worker:*) return 0 ;;
+    pane:order|pane:stop|pane:cancel|pane:orders)
+      if state="$(remote_caller_state)" && [[ ! -e "$state/exited" && ! -e "$state/expired" ]]; then
+        return 0
+      fi ;;
+  esac
+  _mailbox_refuse_identity "orders require a registered local pane or a verified remote lead"
+}
+
 _order_command() (
   local action="$1"; shift
   local -a nudges=()
   local nudge rc=0
   h_flock -s 202 10 || exit 75
   mailbox_require_identity || exit $?
-  [[ "$MAILBOX_CALLER_CONTEXT" == worker ]] || {
-    _mailbox_refuse_identity "orders require a registered local pane"
-    exit 8
-  }
+  order_require_caller "$action" || exit 8
   if (set +o pipefail; is_credential_like "$*"); then
     refuse_credential "$action" "$MAILBOX_CALLER_WORKER" "order refused"
     exit 3
@@ -121,12 +131,12 @@ order_reap() {
 order_view() (
   # A busy ledger must leave time for the mail checks in hooks and observers.
   local wait=10
-  case "$1" in SessionStart|Stop|alerts) wait=1 ;; esac
+  case "$1" in SessionStart|Stop|alerts|lead-alerts) wait=1 ;; esac
   h_flock -s 202 "$wait" || exit 75
   if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
     case "$1" in
       inbox|history) exit 10 ;;
-      done|SessionStart|Stop|alerts) exit 0 ;;
+      done|SessionStart|Stop|alerts|lead-alerts) exit 0 ;;
     esac
     echo "(empty)"
     exit 0
@@ -142,11 +152,13 @@ order_view() (
 
 # Like mail, only inbox consumes replies. A follower remembers its own notices.
 order_watch() {
-  [[ "$MAILBOX_CALLER_CONTEXT" == worker && -s "$FORMATION_ORDER_LOG" ]] || return 1
+  [[ -s "$FORMATION_ORDER_LOG" ]] || return 1
   (( SECONDS >= order_next )) || return 1
   order_next=$((SECONDS + 30))
-  local pending pair names="" count=0 previous=$'\n'"$order_reported"$'\n'
-  pending="$(order_view alerts "$MAILBOX_CALLER_WORKER")" || return 1
+  order_require_caller orders 2>/dev/null || return 1
+  local mode=alerts pending pair names="" count=0 previous=$'\n'"$order_reported"$'\n'
+  if [[ "$MAILBOX_CALLER_CONTEXT" == pane ]]; then mode=lead-alerts; fi
+  pending="$(order_view "$mode" "$MAILBOX_CALLER_WORKER")" || return 1
   [[ -n "$pending" && "$pending" != "$order_reported" ]] || return 1
   while IFS= read -r pair; do
     [[ "$previous" == *$'\n'"$pair"$'\n'* ]] && continue
@@ -167,6 +179,9 @@ cmd_orders() {
     *) message_usage orders >&2; return 2 ;;
   esac
   mailbox_require_identity || return $?
+  if [[ "$MAILBOX_CALLER_CONTEXT" == pane ]]; then
+    order_require_caller orders || return 8
+  fi
   order_view "$mode" "$(self_id)"
 }
 

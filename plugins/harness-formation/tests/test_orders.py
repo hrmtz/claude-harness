@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -847,6 +848,125 @@ class OrderTest(unittest.TestCase):
             self.assertEqual(self.shell("order_view orders new").strip(), "(empty)")
             elapsed.append(time.monotonic() - start)
         print(f"view: 4618 orders, {self.log.stat().st_size} bytes, median {statistics.median(elapsed):.3f} s")
+
+
+class RemoteLeadTest(unittest.TestCase):
+    """#917. The remote parent's claim is on this host, outside the local registry."""
+
+    spawn = "12345678-1234-1234-1234-123456789abc"
+    issue = ("order", "--why", "check", "worker", "inspect inputs")
+
+    def setUp(self):
+        f = self.f = fixture.Handoff()
+        self.addCleanup(f.doCleanups)
+        with patch.object(fixture, "DRIVER", r"""
+            if [[ "$1" == old ]]; then
+              export FORMATION_REMOTE_DIR="$HOME/.formation-remote" FORMATION_WAIT_INTERVAL=1
+              FORMATION_BIN=lead
+              lead() { FORMATION_PARENT=upstream "$HOME/bin/formation" "$@"; }
+            fi
+        """ + fixture.DRIVER):
+            f.setUp()
+        # Keep the remote inbox quiet while the real wait polls local children.
+        (f.root / "bin").mkdir()
+        shutil.copy(fixture.CLI, f.root / "bin/formation")
+        (f.root / "lib").symlink_to(fixture.ROOT / "lib")
+        probe = f.root / "bin/formation-remote.sh"
+        probe.write_text('#!/bin/bash\n[[ "$*" == "inbox --follow" ]] || exit 2\nexec sleep 60\n')
+        probe.chmod(0o700)
+        dump(f.log, [])
+        dump(f.events, [])
+        f.option("old", "spawn_id", self.spawn)
+        remote = f.root / ".formation-remote"
+        self.claim = remote / "w/old"
+        self.record = remote / "s" / self.spawn / "pane"
+        self.claim.parent.mkdir(parents=True)
+        self.record.parent.mkdir(parents=True)
+        self.claim.write_text(self.spawn + "\n")
+        self.record.write_text(f.mux("display-message", "-pt", f.panes["old"], "#{pid} #{pane_id}") + "\n")
+        self.assertIn("context=pane", self.lead("whoami"))
+
+    def lead(self, *args, code=0):
+        return self.f.call("old", *args, code=code)
+
+    def refused(self):
+        self.lead(*self.issue, code=8)
+        self.assertFalse((self.f.home / "orders/events.jsonl").exists())
+        self.assertFalse(load(self.f.log))
+
+    def test_local_child_replies(self):
+        self.assertIn("ord-1 worker OPEN", self.lead(*self.issue))
+        self.assertIn("ord-1 order OPEN from=old", self.f.call("worker", "inbox"))
+        for verb, text, reason in (("ack", "checking fixtures", "read"), ("resolve", "all valid", "resolved")):
+            self.f.call("worker", verb, "ord-1", text)
+            self.assertIn(f"ord-1 {reason}", self.lead("wait", "--silent-after", "2s"))
+            self.assertIn(text, self.lead("inbox", "--history"))
+            self.assertIn(text, self.lead("inbox"))
+            self.assertNotIn(text, self.lead("inbox"))
+        self.assertNotIn("old", [row["id"] for row in load(self.f.registry)])
+
+    def test_lock_without_record(self):
+        self.claim.unlink()
+        self.record.unlink()
+        self.refused()
+
+    def test_other_pane(self):
+        self.record.write_text(self.f.mux("display-message", "-pt", self.f.panes["new"], "#{pid} #{pane_id}"))
+        self.refused()
+
+    def test_after_remote_close(self):
+        # Host 2 cleanup sees a stopped server. The old lock and spawn tag survive here.
+        stale = self.record.read_bytes()
+        subprocess.run([fixture.ROOT / "bin/formation-remote-pane.sh", "/usr/bin/false",
+                        "close", "old", self.spawn], env=self.f.env, capture_output=True,
+                       timeout=10, check=True)
+        self.assertFalse(self.claim.exists() or self.record.exists())
+        self.record.parent.mkdir()
+        self.record.write_bytes(stale)
+        self.refused()
+
+    def test_replace_cancel_and_view(self):
+        self.f.call("sibling", *self.issue)
+        self.assertIn("ord-1 request OPEN", self.lead("orders", "--all"))
+        self.assertIn("ord-2 worker OPEN", self.lead("order", "--why", "review", "--replaces",
+                                                    "ord-1", "worker", "inspect outputs"))
+        self.assertIn("ord-2 order OPEN", self.lead("orders"))
+        self.f.call("worker", "object", "ord-2", "missing data")
+        self.assertIn("wait: mail", self.lead("wait", "--silent-after", "2s"))
+        self.assertIn("objection: missing data", self.lead("inbox"))
+        self.assertIn("ord-3 worker OPEN", self.lead("cancel", "ord-2", "postpone"))
+        self.assertIn("ord-3 order cancel OPEN", self.f.call("worker", "inbox"))
+        self.assertIn("ord-2 order OVER (replaced by ord-3)", self.lead("orders", "--all"))
+        self.f.call("worker", "ack", "ord-3", "nothing started")
+        self.assertIn("ord-3 read", self.lead("wait", "--silent-after", "2s"))
+        self.assertIn("nothing started", self.lead("inbox"))
+
+    def test_stale_spawn(self):
+        for marker in ("expired", "exited"):
+            path = self.record.with_name(marker)
+            path.touch()
+            self.refused()
+            path.unlink()
+        self.record.write_text(f"1 {self.f.panes['old']}\n")
+        self.refused()
+
+    def test_pane_boundaries(self):
+        for action in ("ack", "object", "resolve"):
+            self.lead(action, "ord-1", "answer", code=8)
+        self.lead("order", "--why", "check", "remote", "inspect", code=2)
+        self.lead(*self.issue)
+        self.f.call("worker", "ack", "ord-1", "checking fixtures")
+        self.claim.rename(self.claim.with_name("another"))
+        for args in (self.issue, ("cancel", "ord-1", "gone"), ("orders",), ("orders", "--all")):
+            self.lead(*args, code=8)
+        self.assertNotIn("checking fixtures", self.lead("inbox"))
+        self.assertFalse((self.f.home / "orders/seen.old").exists())
+
+    def test_cancel_requires_local_recipient(self):
+        self.lead("order", "--stop", "--why", "pause", "worker", "stop here")
+        dump(self.f.registry, [r for r in load(self.f.registry) if r["id"] != "worker"])
+        self.lead("cancel", "ord-1", "gone", code=2)
+        self.assertEqual(len(load(self.f.log)), 1)
 
 
 class SubagentTest(unittest.TestCase):

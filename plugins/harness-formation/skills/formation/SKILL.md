@@ -187,8 +187,11 @@ formation reviews --stale-minutes <N>
 formation reap <id>       # end orders addressed to this id, stop relay, close pane, drop row
 ```
 
-**Local orders (#891).** Use a registered pane. Remote and Qwen recipients cannot
-answer. The current parent's orders and anyone's `--stop` bind. Other orders are
+**Local orders (#891).** Send from a registered local pane or a
+[lead spawned by a remote parent](remote.md#read-mail-and-ask-the-parent)
+whose live spawn record matches its locked ID, tmux server and pane.
+Only registered local workers can answer. Remote and Qwen recipients are
+refused. The current parent's orders and anyone's `--stop` bind. Other orders are
 requests. Give the purpose with `--why` and allowed choices with `--free`.
 `--answer-in` defaults to 30m. Set `--until` as a duration from issue (default
 24h) or a UTC time (`YYYY-MM-DDTHH:MM:SSZ`). Stops have no default expiry.
@@ -342,8 +345,9 @@ completions that were read but not acknowledged. While tmux is reachable it prin
 closes without a reap, within about 30 seconds.
 
 For local orders you sent, `--follow` also reports unseen `overdue` and
-`gone` notices at startup and checks again every 30 seconds or on the next
-poll. It reports each order number and reason once per stream. A batch
+`gone` notices. A lead verified through its remote spawn record also
+gets `read` and `resolved`. The stream checks at startup and every 30 seconds
+or on the next poll. It reports each order number and reason once. A batch
 names up to eight pairs and counts the rest. Run `formation inbox` to see
 all of them and mark them seen.
 
@@ -361,8 +365,9 @@ all of them and mark them seen.
   same limit as the doorbell kind hint (#390);
 - an order or cancellation you sent is past its answer deadline
   (`wait: orders ord-12 overdue`) or someone else reaped its recipient
-  (`ord-12 gone`). Read-backs, resolutions, replacements by the parent and
-  expiry of accepted orders do not wake you.
+  (`ord-12 gone`). Read-backs and resolutions also wake a lead verified through
+  its remote spawn record. Replacements by the parent and expiry of accepted
+  orders do not wake you.
 - an active direct child, local or remote, has sent no row for the given time
   (default 60m; `90s`, `2h` also work; a bare number means minutes)
   (`wait: silent child=<id> for=<min>m last_mail=<ts|none>`). Silence counts

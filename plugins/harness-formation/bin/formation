@@ -763,6 +763,9 @@ Parent (lead) commands:
   formation order --why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m]
                   [--replaces ord-N]... [--stop] <id>[,<id>...] <text>
                                           Send local orders, one number per recipient.
+                                          A lead spawned by another host can also send,
+                                          replace, cancel and view local orders when
+                                          its spawn record matches this pane.
   formation orders [--all]                Show current orders and replies; --all includes
                                           every agent and closed orders.
   formation ack ord-N <reading>           Read back an order in your own words.
@@ -781,7 +784,9 @@ Parent (lead) commands:
                                           "[REVIEW-COPY " or "[REVIEW-COPY]", or the
                                           same for VERDICT-COPY, does not count; a
                                           marker later in the body still does), an order
-                                          is overdue, someone else reaps its recipient, or an
+                                          is overdue, someone else reaps its recipient,
+                                          a lead with a remote parent gets a read-back
+                                          or result from a local worker, or an
                                           active direct child has sent nothing
                                           for that long (counted from the wait's start if its
                                           last row is older). Run it as a background task.
@@ -2756,10 +2761,27 @@ message_body() {
   printf -v "$dest" %s "$*"
 }
 
+# Pane numbers repeat across servers. Match the proven caller to its host-2
+# spawn claim without reading the remote transport token.
+remote_caller_state() {
+  local dir="${FORMATION_REMOTE_DIR:-}" pane="$MAILBOX_CALLER_PANE" live spawn server
+  [[ "$dir" == /* ]] || return 8
+  live="$(formation_tmux display-message -p -t "$pane" \
+    '#{pid} #{pane_id} #{pane_dead} #{@formation_identity_locked} #{@formation_spawn_id}')" || return 8
+  server="${live%% *}"
+  spawn="${live##* }"
+  [[ "$live" == "$server $pane 0 $MAILBOX_CALLER_WORKER $spawn" &&
+     "$spawn" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ &&
+     "$server" =~ ^[1-9][0-9]*$ && -f "$dir/w/$MAILBOX_CALLER_WORKER" &&
+     "$(<"$dir/w/$MAILBOX_CALLER_WORKER")" == "$spawn" && -f "$dir/s/$spawn/pane" &&
+     "$(<"$dir/s/$spawn/pane")" == "$server $pane" ]] || return 8
+  printf '%s\n' "$dir/s/$spawn"
+}
+
 # A remote pane can reach its direct children. A locally registered worker
 # can reach other local workers even if it inherited the remote route (#729).
 remote_local_recipient() {
-  local id="$1" dir="$FORMATION_REMOTE_DIR" row pane spawn server
+  local id="$1" row pane
   MAILBOX_RECIPIENT_PANE=""
   row="$(jq -sc --arg id "$id" 'map(select(.id == $id))
     | if length > 1 then error("ambiguous local registration") else .[] end' "$REGISTRY")" || return 8
@@ -2790,17 +2812,8 @@ remote_local_recipient() {
     return $?
   fi
 
-  # Pane numbers repeat across servers. Bind the local route to the current
-  # spawn claim without reading the remote transport token.
-  spawn="$(formation_tmux show-options -pqv -t "$pane" @formation_spawn_id)" || return 8
-  server="$(formation_tmux display-message -p -t "$pane" '#{pid}')" || return 8
-  if [[ "$dir" != /* || ! "$spawn" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ||
-        ! "$server" =~ ^[1-9][0-9]*$ || ! -f "$dir/w/$FORMATION_SELF" ||
-        "$(<"$dir/w/$FORMATION_SELF")" != "$spawn" || ! -f "$dir/s/$spawn/pane" ||
-        "$(<"$dir/s/$spawn/pane")" != "$server $pane" ]]; then
+  remote_caller_state >/dev/null ||
     _mailbox_refuse_identity "cannot prove the remote spawn on this tmux server"
-    return 8
-  fi
 }
 
 cmd_msg() {
@@ -3798,7 +3811,7 @@ cmd_inbox() {
   fi
   unacked="$(render_unacked_done "$self")" || unacked='!! DONE state unavailable'
   local orders_shown="" order_mode=inbox
-  if [[ "$MAILBOX_CALLER_CONTEXT" == worker && -e "$FORMATION_ORDER_LOG" ]]; then
+  if [[ -e "$FORMATION_ORDER_LOG" ]] && order_require_caller orders 2>/dev/null; then
     [[ "$history" != 1 ]] || order_mode=history
     if order_view "$order_mode" "$self"; then
       orders_shown=1

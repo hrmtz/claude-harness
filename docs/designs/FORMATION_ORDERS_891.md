@@ -10,7 +10,7 @@ owner carrying messages.
 ## 1. The idea
 
 1. **At any moment at most one side owes the next move.** Read-back, objection, cancellation and
-   expiry are moves in this one game. Only the side that owes is woken.
+   expiry are moves in this one game. The side that owes is woken. Section 7 covers sender alerts.
 2. **The ledger holds the order. The mail is only the doorbell.** A mail row says `[ORDER ord-12]` and
    nothing else. The text is read from the ledger at the moment of reading. A void order therefore
    cannot be shown as valid by an inbox, a history view, an old client or a replay.
@@ -34,7 +34,8 @@ that is a parent or received an ASK or DONE. 770 lead-to-lead rows; 730 without 
 - **"Only the direct parent can give an order" covers a fifth of the real orders.** Most leads are
   registered by hand and have no parent. The rule stays, but a request is tracked exactly like an
   order. Only its force differs (section 5).
-- Broadcasts are normal, so one command addresses several recipients. A read-back must not wake its reader.
+- Broadcasts are normal, so one command addresses several recipients. A read-back leaves a locally
+  registered sender waiting.
 
 ## 3. State machine
 
@@ -112,12 +113,16 @@ formation orders [--all]                     what I owe, what holds for me, what
 
 | Move | Allowed for |
 |---|---|
-| order | an agent whose pane matches its registry row, to a recipient with a registry row (a cancel does not need the recipient's row) |
-| ack, object, resolve | the recipient |
+| order | a registered local sender or a verified lead with a remote parent, to a registered local worker |
+| ack, object, resolve | the locally registered recipient |
 | replace, cancel | the sender, or the recipient's current parent |
 
-`FORMATION_SELF` from the environment does not count: a pane without a registry row can send messages
-but no orders. **The id is the actor.** A lead that registers again under its id keeps its orders and
+`FORMATION_SELF` from the environment does not count. A locked pane without a local row may send,
+replace, cancel and view orders only if the live remote spawn claim on that host matches the locked
+id, spawn UUID, tmux server pid and pane (#917). This lead needs a local recipient row even for a
+cancel. Locally registered senders may still cancel after the recipient's row disappears.
+
+**The id is the actor.** A lead that registers again under its id keeps its orders and
 duties, because its context may still hold them. `reap` ends what was addressed to the worker, so a
 later worker with that id starts empty. It removes the registry row only after the ledger is written,
 both under the orders lock. An id with open orders cannot be given to a worker that has no way to
@@ -168,7 +173,8 @@ sender's `inbox` prints each pair of number and reason once and records the prin
 | Reason | Ends `wait`, printed by `--follow`, named by the Stop hook |
 |---|---|
 | overdue; recipient reaped by someone else | yes, until shown once |
-| read back (with the text and the present state), resolved, replaced by the parent | no, waits for the next `inbox` |
+| read back, resolved | `wait` and `--follow` for leads verified through the remote spawn claim only (#917) |
+| replaced by the parent | no, waits for the next `inbox` |
 
 **This changes the epic's order for shared panes.** It asks to wake first and then to tell the sender.
 Nothing is typed into a pane where the owner may be writing, because the nudge would be pasted into a
@@ -190,8 +196,7 @@ The sender learns it after 30 minutes. The remedy is on the recipient's side: ke
 6. Only the recipient's id answers. Only the sender's id or the current parent replaces.
 7. Force comes from the registry at reading time, never from the text.
 8. All moves are serialised by one lock, and the loser of a race is told why.
-9. Only the side that owes is woken. The sender is also told once that an order is overdue or that its
-   recipient is gone.
+9. The side that owes is woken. The sender also gets the alerts in section 7.
 10. The host that holds the ledger has the only clock.
 
 ## 9. Failure cases
@@ -218,7 +223,7 @@ Outsiders and theft are out of scope. In scope is an agent that misreports, by m
 | Cheapest false move | What stands against it |
 |---|---|
 | "The lead ordered X" in a message | No number, so no order. `formation orders` settles it. |
-| Claiming another sender | Proven pane and registry row only. |
+| Claiming another sender | Proven pane with a matching local registry row or live remote spawn claim. |
 | A subagent answers for its lead | Refused for Claude and Codex. Not for Kimi, Grok and agy. |
 | Empty or copied read-back | Refused. |
 | Careless or wrong read-back | Recorded and shown to the sender below the text. Not caught by machine, and not before the recipient starts. |
