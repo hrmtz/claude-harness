@@ -470,7 +470,7 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual(text.count("agy plugin install"), 2, text)
             self.assertNotIn(str(Path.home()), text)
 
-    def test_other_cli_checks_skip_only_absent_agy(self):
+    def test_other_cli_checks_skip_agy_without_command_or_plugins(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=True, HOME=tmp, PATH=tmp):
             repo = Path(tmp)
             (repo / "bash").symlink_to("/bin/bash")
@@ -485,14 +485,32 @@ class ReleaseSwitchTest(unittest.TestCase):
                 self.mod.cover_other_clis(repo, reasons)
             self.assertEqual(reasons, [])
             lines = output.getvalue().splitlines()
-            self.assertEqual([line for line in lines if "agy" in line], ["agy absent, ok"])
+            self.assertEqual([line for line in lines if "agy" in line],
+                             ["agy-reinstall skipped (agy not installed)"])
             self.assertIn("check-hook-wiring exit=0", lines)
             self.assertIn("check-cross-cli exit=0", lines)
 
+    def test_missing_agy_with_plugins_fails_both_reinstalls(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=True, HOME=tmp, PATH=tmp):
+            repo = Path(tmp)
+            (repo / ".gemini/config/plugins").mkdir(parents=True)
+            (repo / "scripts").mkdir()
+            (repo / "scripts/check_agy_plugin_drift.py").touch()
+            reasons = []
+            self.mod._cover_agy(repo, reasons)
+            self.assertEqual(reasons, ["agy-reinstall-harness-core-absent",
+                                       "agy-reinstall-harness-rails-absent"])
+
+    def test_installed_agy_reports_install_and_drift_failures_without_plugins(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=True, HOME=tmp, PATH=tmp):
+            repo = Path(tmp)
+            (repo / "scripts").mkdir()
+            (repo / "scripts/check_agy_plugin_drift.py").write_text("raise SystemExit(8)\n")
             agy = repo / "agy"
             agy.write_text("#!/bin/sh\nexit 7\n")
             agy.chmod(0o755)
-            self.mod.cover_other_clis(repo, reasons)
+            reasons = []
+            self.mod._cover_agy(repo, reasons)
             self.assertEqual(reasons, ["agy-reinstall-harness-core-exit-7",
                                        "agy-reinstall-harness-rails-exit-7", "check-agy-plugin-exit-8"])
 
