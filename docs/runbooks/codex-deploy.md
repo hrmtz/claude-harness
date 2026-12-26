@@ -109,10 +109,14 @@ release (the same commit is allowed). It refuses `dirty-checkout` when
 `plugins/harness-formation/bin/formation` in the same checkout that
 `~/.local/bin/harness-hook` names. `make_kit` refuses `kit-member-missing`
 without `plugins/harness-formation/lib/codex_gate.py` and
-`scripts/lib/codex_deploy_controls.py`, and refuses `codex-pin-missing` or
-`codex-native-missing` when the CLI pin or the native Codex binary cannot
-be shown. It prints `codex-pin`, `codex-native`, the native `--version`
-line and `native` plus the first 16 hex digits of that binary's sha256.
+`scripts/lib/codex_deploy_controls.py`. A missing or invalid CLI pin gives
+`codex-pin-missing`. If the native binary is missing, fails to start or
+exits nonzero on `--version`, the reason is `codex-native-missing`.
+If `codex --version` times out after 10 seconds, the check prints
+`check kit=native-hang` and fails with `codex-native-hang`. On macOS, check
+the screen for a dialog asking whether to open Codex. On success, the check
+prints `codex-pin`, `codex-native`, the native `--version` line and `native`
+plus the first 16 hex digits of that binary's sha256.
 It also refuses when the release file
 `plugins/harness-core/bin/harness-check.sha256` does not match the binary
 in `--build-dir` for this OS and architecture, and when
