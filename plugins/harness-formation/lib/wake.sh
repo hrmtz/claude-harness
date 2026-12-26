@@ -160,6 +160,54 @@ tmux_send_submit() {
   fi
   _submit_enter_twice "$pane_id" "$cli" ||
     return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
+  [[ "$cli" != claude ]] || _claude_seed_confirm "$pane_id" "$text" ||
+    return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
+}
+
+# Claude Code v2.1.352 can drop both Enters under a start-up notice, leaving
+# the seed as a draft (#920). Prints submitted, draft (our seed alone in the
+# editor row under a ─── rule) or unknown.
+_claude_seed_state() {
+  local pane_id="$1" seed="$2" screen line prev="" row="" first
+  _pane_dialog_open "$pane_id" claude && { echo unknown; return; }
+  screen="$(formation_tmux capture-pane -p -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
+  screen="${screen//$'\302\240'/ }"
+  _screen_turn_running "$screen" && { echo submitted; return; }
+  while IFS= read -r line; do
+    line="${line#"${line%%[![:blank:]]*}"}"
+    [[ "$prev" == ───* && "$line" == ❯* ]] && row="${line#❯}" && row="${row# }" && row="${row%"${row##*[![:blank:]]}"}"
+    prev="$line"
+  done <<<"$screen"
+  first="${seed%%$'\n'*}"
+  if [[ -z "$row" ]]; then
+    # An empty editor alone is not proof: the paste may not be drawn yet.
+    [[ "$screen" == *"${first:0:20}"* ]] && echo submitted || echo unknown
+  elif [[ "$row" == "$first" && "$seed" != *$'\n'* ]] ||
+       [[ "$seed" == *$'\n'* && "$row" =~ ^\[Pasted\ text\ \#1\ \+[0-9]+\ lines\]$ ]]; then
+    # shortcut: a fresh session's first paste is taken to be ours; a human
+    # paste in the same few seconds would also match.
+    echo draft
+  else
+    echo unknown
+  fi
+}
+
+# Wait for the seed to leave the editor. A draft that stays for the whole
+# window gets one more Enter, only while the editor holds our seed alone.
+_claude_seed_confirm() {
+  local pane_id="$1" seed="$2" retried=0 state
+  local end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-10}))
+  while :; do
+    state="$(_claude_seed_state "$pane_id" "$seed")"
+    [[ "$state" == submitted ]] && return 0
+    if (( SECONDS >= end )); then
+      [[ "$state" == draft && "$retried" == 0 ]] || return 1
+      formation_tmux send-keys -t "$pane_id" Enter || return 1
+      retried=1
+      end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-10}))
+    fi
+    sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || return 1
+  done
 }
 
 # Wait up to 30 s for the input box that Claude Code and Kimi draw.
