@@ -27,6 +27,8 @@ sys.dont_write_bytecode = True
 
 GUARD_REL = "plugins/harness-core/hooks/bash_command_guard.sh"
 PIN_REL = "plugins/harness-core/bin/harness-check.sha256"
+SCANNER_REL = "plugins/harness-core/bin/scan_session_creds.py"
+SCANNER_LIVE = ".claude/bin/scan_session_creds.py"
 KIT_MEMBERS = (
     "scripts/codex_deploy.py",
     "scripts/lib",
@@ -45,6 +47,8 @@ STEPS = (
     "quiet",
     "switch",
     "install-harness-check",
+    "install-scan-session-creds",
+    "check-scan-session-creds",
     "settings-prediction",
     "sync-hooks",
     "check-hook-wiring",
@@ -67,6 +71,7 @@ BACKUP_ITEMS = (
     ("kimi-config.toml", ".kimi-code/config.toml", False),
     ("grok-harness.json", ".grok/hooks/harness.json", False),
     ("agy_plugins", ".gemini/config/plugins", True),
+    ("scan_session_creds.py", SCANNER_LIVE, False),
 )
 OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 # Split so the source has no literal secret-shaped command.
@@ -503,6 +508,60 @@ def install_binary(repo, build_dir):
     return None
 
 
+def scanner_dest(home):
+    return Path(home) / SCANNER_LIVE
+
+
+def install_scanner(repo, home):
+    """Copy the checkout scanner onto its live path. Replace a symlink; do not follow it."""
+    src = Path(repo) / SCANNER_REL
+    dest = scanner_dest(home)
+    print("step install-scan-session-creds")
+    if not src.is_file() or src.is_symlink():
+        return "install-scan-absent"
+    tmp = dest.parent / (".scan_session_creds." + str(os.getpid()))
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dest)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return "install-scan-failed"
+    print("installed " + str(dest))
+    return None
+
+
+def check_scanner(repo, home):
+    """Name the live copy when its bytes differ from the checkout file."""
+    src = Path(repo) / SCANNER_REL
+    dest = scanner_dest(home)
+    print("step check-scan-session-creds")
+    try:
+        if src.is_symlink() or not src.is_file():
+            raise OSError("source is not a regular file")
+        source = src.read_bytes()
+        linked = dest.is_symlink()
+        live = None if linked or not dest.is_file() else dest.read_bytes()
+    except OSError:
+        print("scan-session-creds: unreadable")
+        return "scan-drift-unreadable"
+    if linked:
+        print("stale " + str(dest))
+        return "scan-drift-stale"
+    if live is None:
+        print("missing " + str(dest))
+        return "scan-drift-missing"
+    if live != source:
+        print("stale " + str(dest))
+        return "scan-drift-stale"
+    print("scan-session-creds: IN SYNC")
+    return None
+
+
 def plugin_names(repo, sha):
     # SHA:plugins lists the children. `ls-tree SHA plugins` lists the directory itself.
     proc = git_cmd(repo, "ls-tree", "-d", "--name-only", sha + ":plugins")
@@ -803,7 +862,7 @@ def print_unproven():
     print("control allow ran=0 result=unproven")
 
 
-def print_plan(args, sha, deadline):
+def print_plan(args, sha, deadline, home):
     for step in STEPS:
         if step == "switch":
             if window_open(deadline):
@@ -816,11 +875,14 @@ def print_plan(args, sha, deadline):
         if step == "settings-prediction":
             print("step settings-prediction tree=clone-local sha=" + sha + " (not created)")
             continue
+        if step == "install-scan-session-creds":
+            print("step install-scan-session-creds planned " + str(scanner_dest(home)))
+            continue
         print("step " + step)
 
 
 def dry_run(args, home, sha, deadline, pin_reason, guard_missing):
-    print_plan(args, sha, deadline)
+    print_plan(args, sha, deadline, home)
     backup = planned_backup(home, host_short())
     reasons = []
     if pin_reason:
@@ -837,6 +899,12 @@ def post_switch(repo, sha, home, build_dir, reasons):
     install_reason = install_binary(repo, build_dir)
     if install_reason:
         reasons.append(install_reason)
+    scan_reason = install_scanner(repo, home)
+    if scan_reason:
+        reasons.append(scan_reason)
+    drift_reason = check_scanner(repo, home)
+    if drift_reason:
+        reasons.append(drift_reason)
     if not predict(repo, sha):
         reasons.append("settings-prediction")
     sync_reason = sync_hooks(repo)

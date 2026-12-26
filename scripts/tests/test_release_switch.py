@@ -161,6 +161,9 @@ class ReleaseSwitchTest(unittest.TestCase):
             for step in self.mod.STEPS:
                 self.assertIn("step " + step, proc.stdout)
             self.assertIn("verdict DRY-RUN", proc.stdout)
+            dest = home / ".claude/bin/scan_session_creds.py"
+            self.assertIn("step install-scan-session-creds planned " + str(dest), proc.stdout)
+            self.assertFalse(dest.exists())
             self.assertIn("undo: ", proc.stdout)
             self.assertIn("cp -a ", proc.stdout)
             self.assertNotIn("switch: start", proc.stdout)
@@ -286,6 +289,52 @@ class ReleaseSwitchTest(unittest.TestCase):
                 problems.append("cache extra not reported: " + out.getvalue())
         self.assertEqual(problems, [], "\n".join(problems))
 
+    def test_scanner_install_names_a_stale_copy_and_replaces_a_symlink(self):
+        with tempfile.TemporaryDirectory(prefix="rs877-scan-") as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            repo = root / "repo"
+            src = repo / "plugins/harness-core/bin/scan_session_creds.py"
+            src.parent.mkdir(parents=True)
+            src.write_text("#!/usr/bin/env python3\nprint('scan')\n", encoding="utf-8")
+            dest = home / ".claude/bin/scan_session_creds.py"
+            dest.parent.mkdir(parents=True)
+            dest.write_text("old\n", encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                reason = self.mod.check_scanner(repo, home)
+            self.assertEqual(reason, "scan-drift-stale")
+            self.assertIn("stale " + str(dest), buf.getvalue())
+            other = root / "other-target"
+            other.write_text("keep\n", encoding="utf-8")
+            dest.unlink()
+            dest.symlink_to(other)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                linked = self.mod.check_scanner(repo, home)
+            self.assertEqual(linked, "scan-drift-stale")
+            self.assertIn("stale " + str(dest), buf.getvalue())
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                installed = self.mod.install_scanner(repo, home)
+            self.assertIsNone(installed, buf.getvalue())
+            self.assertIn("installed " + str(dest), buf.getvalue())
+            self.assertFalse(dest.is_symlink())
+            self.assertEqual(dest.read_text(encoding="utf-8"), src.read_text(encoding="utf-8"))
+            self.assertEqual(other.read_text(encoding="utf-8"), "keep\n")
+            self.assertTrue(dest.stat().st_mode & 0o111)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                self.assertIsNone(self.mod.check_scanner(repo, home))
+            self.assertIn("scan-session-creds: IN SYNC", buf.getvalue())
+            dest.unlink()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                missing = self.mod.check_scanner(repo, home)
+            self.assertEqual(missing, "scan-drift-missing")
+            self.assertIn("missing " + str(dest), buf.getvalue())
+            self.assertFalse(dest.exists())
+
     def test_backup_restores_kimi_grok_agy_and_skips_missing(self):
         with tempfile.TemporaryDirectory(prefix="rs846-undo-") as tmp:
             home = Path(tmp) / "home"
@@ -295,6 +344,7 @@ class ReleaseSwitchTest(unittest.TestCase):
                 ".kimi-code/config.toml": "kimi-v1\n",
                 ".grok/hooks/harness.json": "grok-v1\n",
                 ".local/libexec/claude-harness/harness-check": "bin-v1\n",
+                ".claude/bin/scan_session_creds.py": "scan-v1\n",
             }
             trees = {
                 ".claude/hooks": {"a.sh": "hook-v1\n"},
@@ -315,6 +365,7 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual((backup / "agy_plugins/p.txt").read_text(encoding="utf-8"), "agy-v1\n")
             self.assertEqual((backup / "config.toml").read_text(encoding="utf-8"), "codex-v1\n")
             (home / ".claude/settings.json").write_text("settings-mut\n", encoding="utf-8")
+            (home / ".claude/bin/scan_session_creds.py").write_text("scan-mut\n", encoding="utf-8")
             (home / ".kimi-code/config.toml").write_text("kimi-mut\n", encoding="utf-8")
             (home / ".grok/hooks/harness.json").write_text("grok-mut\n", encoding="utf-8")
             (home / ".gemini/config/plugins/p.txt").write_text("agy-mut\n", encoding="utf-8")
@@ -325,6 +376,10 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual((home / ".kimi-code/config.toml").read_text(encoding="utf-8"), "kimi-v1\n")
             self.assertEqual((home / ".gemini/config/plugins/p.txt").read_text(encoding="utf-8"), "agy-v1\n")
             self.assertEqual((home / ".claude/settings.json").read_text(encoding="utf-8"), "settings-v1\n")
+            self.assertEqual(
+                (home / ".claude/bin/scan_session_creds.py").read_text(encoding="utf-8"),
+                "scan-v1\n",
+            )
             self.assertEqual((home / ".claude/hooks/a.sh").read_text(encoding="utf-8"), "hook-v1\n")
             shutil.rmtree(backup / "hooks")
             aside = home / ".claude/hooks.aside"

@@ -90,7 +90,9 @@ quiet still run, and a time that is still in the future is refused before
 `switch` starts.
 
 `--dry-run` prints every step and does not switch, back up, or write the
-checkout or home. It does `git fetch --no-tags origin dev`, so the
+checkout or home. The scanner step is
+`step install-scan-session-creds planned` plus the absolute path of
+`~/.claude/bin/scan_session_creds.py`. It does `git fetch --no-tags origin dev`, so the
 remote-tracking ref can move. Rehearse that way, with a temporary `HOME`,
 before the first live switch. The lead runs the live one.
 
@@ -122,7 +124,12 @@ by itself fail the switch. Finish `probe` later with that same run id.
 Immediately after `switch`, it refuses `switch-did-not-move` when
 `git rev-parse HEAD` is not the release, and does not run the later phases.
 When HEAD did move, it runs `plugins/harness-core/bin/install-harness-check`
-on `--build-dir`.
+on `--build-dir`, then copies
+`plugins/harness-core/bin/scan_session_creds.py` to
+`~/.claude/bin/scan_session_creds.py` (a symlink at that path is replaced, not
+followed). The next check prints `stale` and that absolute path when the live
+copy is a symlink or its bytes differ, `missing` and that path when it is
+absent, and `scan-session-creds: IN SYNC` when the regular file matches.
 It then predicts Claude settings from a `git clone --local` of the release
 ([#836](https://github.com/hrmtz/claude-harness/issues/836)). The temporary
 clone is removed on every exit. The release's own sync script runs inside
@@ -143,8 +150,9 @@ and allow controls run `bash_command_guard.sh` from an extracted
 Before `switch`, the backup stores Claude `settings.json` and `hooks`,
 `harness-check`, Codex `config.toml` (`config.toml`), Kimi
 `~/.kimi-code/config.toml` (`kimi-config.toml`), Grok
-`~/.grok/hooks/harness.json` (`grok-harness.json`) and agy
-`~/.gemini/config/plugins` (`agy_plugins`). The printed `undo:` command
+`~/.grok/hooks/harness.json` (`grok-harness.json`), agy
+`~/.gemini/config/plugins` (`agy_plugins`) and
+`~/.claude/bin/scan_session_creds.py` (`scan_session_creds.py`). The printed `undo:` command
 restores each one. A path the backup does not contain prints
 `backup missing <name>` and the command continues.
 After the checkout has moved, the guard proof also runs the fp3 matrix
@@ -392,7 +400,7 @@ The Go guard verifies the digests of its shell sources. When a release changes a
 2. Put them, with a `SHA256SUMS` file, in `~/go-guard-<version>` on the build host.
 3. Write the new hashes into `plugins/harness-core/bin/harness-check.sha256` in the release PR. The `binary-pins` job in `hook-runner.yml` builds from the PR head and fails if any hash differs from its pin.
 4. Have a second host build the same commit and compare the hashes.
-5. On every host, run [`scripts/release_switch.py`](#switch-a-host-with-one-script-835). It refuses `switch` when `plugins/harness-core/bin/harness-check.sha256` does not match the binary in `--build-dir`. Immediately after `switch`, and before the verdict, it runs `bash <checkout>/plugins/harness-core/bin/install-harness-check <dir>` in that same run. The script prints `go_guard exists=` and does not create `~/.config/harness/enable/go_guard` (the owner sets it). When `~/.local/bin/harness-hook` is installed, the same run also sends the deny and allow controls through it and fails the verdict if `go_guard fallback` in `~/.claude/state/hook_logs/hooks.log` rises.
+5. On every host, run [`scripts/release_switch.py`](#switch-a-host-with-one-script-835). It refuses `switch` when `plugins/harness-core/bin/harness-check.sha256` does not match the binary in `--build-dir`. Immediately after `switch`, and before the verdict, it runs `bash <checkout>/plugins/harness-core/bin/install-harness-check <dir>` in that same run, then copies `plugins/harness-core/bin/scan_session_creds.py` to `~/.claude/bin/scan_session_creds.py` and names that path with `stale` when the live bytes differ. The script prints `go_guard exists=` and does not create `~/.config/harness/enable/go_guard` (the owner sets it). When `~/.local/bin/harness-hook` is installed, the same run also sends the deny and allow controls through it and fails the verdict if `go_guard fallback` in `~/.claude/state/hook_logs/hooks.log` rises.
 
 ## Announce the window and checkpoint
 
