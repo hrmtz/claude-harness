@@ -180,6 +180,16 @@ grep -Eq ' orders=$' "$a/raw"
 echo "cost: remote inbox, $(wc -l <"$ledger") ledger rows ($(wc -c <"$ledger") bytes): median ${plain} ms without the view, ${with} ms with it"
 echo '5 PASS cost measured'
 
+section=large
+# Several large open orders exceed one argument and the page budget; mail still arrives.
+long="$(printf 'check this part of the inputs %.0s' {1..300})"
+for n in 1 2 3 4 5 6 7; do expect 0 "$cli" order --why "large $n" primary "$long $n"; done
+call 0 inbox
+grep -Fxq '(more orders: answer these, then run inbox again)' "$b/client.out"
+grep -Fq '[ORDER ord-' "$b/client.out"
+(( $(wc -c <"$b/client.out") < 40000 ))
+echo '6 PASS a large orders section is capped at a line and the mail page still arrives'
+
 section=close
 close_worker primary
 expect 0 "$cli" orders --all
@@ -188,5 +198,5 @@ grep -Eq '^ord-2 request OVER \(recipient gone\) from=lead to=primary$' "$out"
 # A later spawn under the same id starts empty.
 expect 2 "$cli" order --why test primary "inspect"
 close_worker manual
-echo '6 PASS remote-close ends orders like reap and prunes the support mark'
+echo '7 PASS remote-close ends orders like reap and prunes the support mark'
 echo 'test_remote_orders: PASS'
