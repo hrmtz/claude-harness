@@ -820,6 +820,8 @@ Parent (lead) commands:
 Worker-side commands (invoked by the worker agent via Bash):
   formation report <text>                 Append status to parent mailbox + own pane border
   formation done <summary>                Mark finished (mailbox)
+                                          Exit 6 before sending for an OPEN order from
+                                          the current parent or an OPEN stop from anyone.
   formation whoami [--pane]               Print the caller's verified identity/pane
   formation ask [--next-state <state>] <question>
                                           Create durable WAITING_PARENT state + mailbox ASK
@@ -3748,8 +3750,7 @@ cmd_inbox() {
   fi
 
   if [[ "$count_only" == "1" ]]; then
-    # Advisory callers must never consume mail or alter the tmux badge. Capture
-    # the whole operation so every failure collapses to one machine-safe line.
+    # No cursor or badge changes. Keep the count line machine-readable on failure.
     local count_output
     count_output="$(
       local count_self count_pane_id count_pane_alias=""
@@ -3758,15 +3759,20 @@ cmd_inbox() {
       [[ -n "$count_pane_id" ]] &&
         count_pane_alias="pane-${count_pane_id#%}"
       mailbox_read "$count_self" "$count_pane_alias" --count
-    )" || {
-      printf '0 0 -\n'
-      return 0
-    }
+    )" || count_output=""
     if [[ "$count_output" =~ ^[0-9]+[[:space:]][0-9]+[[:space:]][^[:space:]]+$ ]]; then
       printf '%s\n' "$count_output"
     else
       printf '0 0 -\n'
     fi
+    # Only the two boundary hooks request a second part under the same identity and route.
+    case "${_FORMATION_ORDER_HOOK:-}:$MAILBOX_CALLER_CONTEXT" in
+      SessionStart:worker|Stop:worker)
+        local summary
+        if [[ -s "$FORMATION_ORDER_LOG" ]] && summary="$(order_view "$_FORMATION_ORDER_HOOK" "$MAILBOX_CALLER_WORKER")"; then
+          [[ -z "$summary" ]] || printf '%s\n' "$summary"
+        fi ;;
+    esac
     return 0
   fi
 
@@ -4424,6 +4430,7 @@ cmd_done() {
   [[ -n "$text" ]] || return 0
   require_worker_parent "done" || return $?
   local from; from="$(self_id)"
+  order_view done "$from" || return $?
   local to="$FORMATION_PARENT"
   local msg="[DONE] $text"
   local seq signal_rc=0

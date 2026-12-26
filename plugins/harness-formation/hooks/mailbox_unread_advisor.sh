@@ -74,12 +74,17 @@ write_state() {
 # Record the probe before running it: a probe that is refused or times out
 # must not be retried on every tool boundary (#335).
 write_state "$last_seq" "$last_epoch" "$now" || true
-count_line="$(timeout 3 "$formation_bin" inbox --count 2>/dev/null)" || exit 0
+count_line="$(_FORMATION_ORDER_HOOK="$event" timeout 3 "$formation_bin" inbox --count 2>/dev/null)" || exit 0
 read -r count max_seq oldest_ts extra <<<"$count_line"
 [[ -z "${extra:-}" &&
    "${count:-}" =~ ^[0-9]+$ &&
    "${max_seq:-}" =~ ^[0-9]+$ &&
    -n "${oldest_ts:-}" ]] || exit 0
+
+# Context cuts lose the order list even if no mail has arrived since the last probe.
+if [[ "$event" == SessionStart && "$count_line" == *$'\n'* ]]; then
+  printf '%s\n' "${count_line#*$'\n'}"
+fi
 
 if [[ "$count" -eq 0 ]]; then
   [[ "$event" == "PostToolUse" ]] &&
