@@ -142,9 +142,12 @@ script outside the checkout cannot resolve the primary. To read a chosen
 tree and print primary-checkout paths, use
 `sync_hooks_to_live.py --dry-run --source <tree>` from this repo. It then
 syncs hooks.
-It runs the same follow-up checks as the v2.0.2 kit: `scripts/check_hook_wiring_drift.py`,
-`agy plugin install` of `plugins/harness-core` and `plugins/harness-rails`,
-`scripts/check_agy_plugin_drift.py`, and `scripts/check_cross_cli_hooks.sh --live`.
+It runs `scripts/check_hook_wiring_drift.py`. When `agy` is on `PATH`, it
+reinstalls `plugins/harness-core` and `plugins/harness-rails` with
+`agy plugin install` and runs `scripts/check_agy_plugin_drift.py`. A failure
+in either step fails the verdict. If `agy` is absent, it prints
+`agy absent, ok` once and skips both steps. In either case it then runs
+`scripts/check_cross_cli_hooks.sh --live`.
 It diffs only the release plugins that contain `.codex-plugin/plugin.json`
 against their Codex cache. Other cache directories are reported as
 `compare <name>:cache-extra` and do not fail the verdict. The guard deny
@@ -250,6 +253,10 @@ for **loaded threads without an open file**. The count covers open files.
 A selectable generation is what native selection sees in a disposable
 home containing empty version directories. It cannot identify the bytes
 already loaded in a running thread.
+
+If a tmux server has exited, its socket contributes no panes. Inventory
+still lists a job with no matching pane as `unowned` and holds the switch.
+Other tmux errors still fail inventory.
 
 A missing owner, inaccessible process, unbound app-server, ambiguous
 thread, held gate or omitted home stops the host. Have the owner account

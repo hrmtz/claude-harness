@@ -26,8 +26,8 @@ def fingerprint(data):
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def run(*args, **kwargs):
-    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=15, **kwargs)
+def run(*args, stderr=subprocess.DEVNULL, **kwargs):
+    return subprocess.check_output(args, stderr=stderr, timeout=15, **kwargs)
 
 
 def start(pid):
@@ -168,7 +168,19 @@ def read_panes(sockets):
     panes = {}
     for socket in sorted(sockets):
         fmt = "|".join("#{" + name + "}" for name in PANE_FIELDS)
-        lines = run("tmux", "-S", socket, "list-panes", "-a", "-F", fmt, text=True)
+        try:
+            lines = run("tmux", "-S", socket, "list-panes", "-a", "-F", fmt,
+                        text=True, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as exc:
+            # A daemon can outlive its tmux server. Other connection errors still block inventory.
+            if (exc.stderr or "").strip() in (
+                "no server running", f"no server running on {socket}",
+                "error connecting to", f"error connecting to {socket}",
+                f"error connecting to {socket} (No such file or directory)",
+                f"error connecting to {socket} (Connection refused)",
+            ):
+                continue
+            raise
         for line in lines.splitlines():
             server, pane, pid, dead, worker, cli, parent, route, gate = line.split("|")
             if dead == "1":

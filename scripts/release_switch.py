@@ -804,20 +804,10 @@ def _run_step(step, cmd, reasons, accept):
         reasons.append(step + "-exit-" + str(rc))
 
 
-def cover_other_clis(repo, reasons):
-    """Backup is separate. These are the v202 kit's agy, Kimi and Grok checks."""
-    wiring = repo / "scripts/check_hook_wiring_drift.py"
-    if wiring.is_file():
-        _run_step(
-            "check-hook-wiring",
-            [sys.executable, "-IB", str(wiring)],
-            reasons,
-            lambda rc: rc in (0, 1),
-        )
-    else:
-        print("step check-hook-wiring")
-        print("check-hook-wiring absent")
-        reasons.append("check-hook-wiring-absent")
+def _cover_agy(repo, reasons):
+    if shutil.which("agy") is None:
+        print("agy absent, ok")
+        return
     print("step agy-reinstall")
     for name in ("harness-core", "harness-rails"):
         target = repo / "plugins" / name
@@ -842,6 +832,23 @@ def cover_other_clis(repo, reasons):
         print("step check-agy-plugin")
         print("check-agy-plugin absent")
         reasons.append("check-agy-plugin-absent")
+
+
+def cover_other_clis(repo, reasons):
+    """Backup is separate. These are the v202 kit's agy, Kimi and Grok checks."""
+    wiring = repo / "scripts/check_hook_wiring_drift.py"
+    if wiring.is_file():
+        _run_step(
+            "check-hook-wiring",
+            [sys.executable, "-IB", str(wiring)],
+            reasons,
+            lambda rc: rc in (0, 1),
+        )
+    else:
+        print("step check-hook-wiring")
+        print("check-hook-wiring absent")
+        reasons.append("check-hook-wiring-absent")
+    _cover_agy(repo, reasons)
     cross = repo / "scripts/check_cross_cli_hooks.sh"
     if cross.is_file():
         # v202.sh runs this and keeps going. Drift here must not force FAIL.

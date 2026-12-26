@@ -16,6 +16,7 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/release_switch.py"
@@ -468,6 +469,32 @@ class ReleaseSwitchTest(unittest.TestCase):
             self.assertEqual(positions, sorted(positions), text)
             self.assertEqual(text.count("agy plugin install"), 2, text)
             self.assertNotIn(str(Path.home()), text)
+
+    def test_other_cli_checks_skip_only_absent_agy(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=True, HOME=tmp, PATH=tmp):
+            repo = Path(tmp)
+            (repo / "bash").symlink_to("/bin/bash")
+            scripts = repo / "scripts"
+            scripts.mkdir()
+            (scripts / "check_hook_wiring_drift.py").touch()
+            (scripts / "check_agy_plugin_drift.py").write_text("raise SystemExit(8)\n")
+            (scripts / "check_cross_cli_hooks.sh").touch()
+            reasons = []
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.mod.cover_other_clis(repo, reasons)
+            self.assertEqual(reasons, [])
+            lines = output.getvalue().splitlines()
+            self.assertEqual([line for line in lines if "agy" in line], ["agy absent, ok"])
+            self.assertIn("check-hook-wiring exit=0", lines)
+            self.assertIn("check-cross-cli exit=0", lines)
+
+            agy = repo / "agy"
+            agy.write_text("#!/bin/sh\nexit 7\n")
+            agy.chmod(0o755)
+            self.mod.cover_other_clis(repo, reasons)
+            self.assertEqual(reasons, ["agy-reinstall-harness-core-exit-7",
+                                       "agy-reinstall-harness-rails-exit-7", "check-agy-plugin-exit-8"])
 
     def test_fetch_origin_dev_and_refuse_when_missing(self):
         """#861: fetch origin dev first; a missing ref is a refusal."""
