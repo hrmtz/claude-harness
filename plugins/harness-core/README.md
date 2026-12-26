@@ -136,10 +136,17 @@ scan warns on stderr and exits 2 if it found no hits. Reports contain the first
 local paths without publishing filenames. For an absolute path in `$candidate`,
 compare the first 16 digits of `printf '%s' "$candidate" | sha256sum`.
 
-For PEM private keys, the scanner recognizes standalone quoted or bracketed
-headers, quoted anchored patterns and empty blocks with a matching footer.
-It checks actual and escaped line breaks. An unquoted header at end of file,
-prose following a header and ambiguous fragments still trigger an alert.
+For PEM private keys, a BEGIN header is a finding only when key material
+follows it: a body line with a run of 40 or more base64 characters before the
+END footer or the end of input (#727). A bare header, an empty block and a
+39-character body line are not findings. The body run may carry a line prefix
+such as Read, `cat -n`, `grep -n` or diff output, and may sit on the header's
+own line. The scanner checks actual and escaped line breaks. A truncated paste
+that kept one body line still triggers an alert. An open header inside a line
+longer than 8,000,000 characters also triggers an alert, because only 512
+characters after it are read there. The guard catalog in
+`credential_patterns.sh` uses the same rule: the END footer is optional, and
+later body lines of 40 or more characters are redacted with the first.
 The fingerprint covers the header and the first evidence line when present.
 A legacy header fingerprint can locate an older finding but cannot suppress
 a new body alert.

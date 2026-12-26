@@ -104,7 +104,6 @@ def ack_digest(file_id, line, offset, name, line_hash):
 class PendingPem(NamedTuple):
     line: int
     header: str
-    quoted: bool
     ack: str
     evidence: str = ""
 
@@ -113,6 +112,18 @@ PEM_BOUNDARY = re.compile(r"(" + PATS["private_key"] + r")|(?<!\\)\\+(?:[rn]|u00
 PEM_CONTINUATION = re.compile(r"\s*(?:\\+(?:[rn]|u000[aAdD])|\Z)")
 PEM_CLOSE = re.compile(r"""\\*(["'`)\]}])""")
 PEM_PAIRS = {'"': '"', "'": "'", "`": "`", "(": ")", "[": "]", "{": "}"}
+# #727: a marker is a hit only once a body line of 40+ base64 characters follows it.
+# A search, not a full match: Read, cat -n, grep -n and diff prefix each line.
+PEM_BODY = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{40,}(?![A-Za-z0-9+/=])")
+# An open marker in an over-limit line was not followed to its end: fail closed.
+# The sentinel carries a digest of the line and position, not the path, so its
+# fingerprint is unique per occurrence and survives a moved file. A body line
+# found later replaces it.
+PEM_UNSEEN = "\0"
+
+
+def pem_unseen(line_hash, at):
+    return PEM_UNSEEN + hashlib.sha256(line_hash + str(at).encode()).hexdigest()
 
 
 def pem_literal_end(line, start, end):
@@ -140,7 +151,7 @@ def scan_pem(line, ln, file_id, pending):
     if pending:
         # An independent JSONL record is not a continuation of a quoted example.
         if line.lstrip().startswith(("{", '"-----BEGIN ')):
-            if pending.evidence or not pending.quoted:
+            if pending.evidence:
                 yield pem_hit(file_id, pending)
             pending = None
         else:
@@ -157,9 +168,9 @@ def scan_pem(line, ln, file_id, pending):
                     if pending.evidence:
                         yield pem_hit(file_id, pending)
                     pending = None
-                elif not pending.evidence:
+                elif pending.evidence[:1] in ('', PEM_UNSEEN) and PEM_BODY.search(body):
                     pending = pending._replace(evidence=body)
-            if boundary[1] and pending and (pending.evidence or not pending.quoted):
+            if boundary[1] and pending and pending.evidence:
                 yield pem_hit(file_id, pending)
         start = boundary.end()
         if boundary[1]:
@@ -168,7 +179,7 @@ def scan_pem(line, ln, file_id, pending):
             # A standalone quoted line can still introduce a separate body line.
             if end is None or PEM_CONTINUATION.match(line, end):
                 ack = ack_digest(file_id, ln, boundary.start(), "private_key", line_hash)
-                pending = PendingPem(ln, boundary[1], end is not None, ack)
+                pending = PendingPem(ln, boundary[1], ack)
                 start = end or start
     if pending and pending.evidence and line.lstrip().startswith("{"):
         yield pem_hit(file_id, pending)
@@ -250,12 +261,12 @@ def iter_lines(handle, errors):
 
 
 def _pem_closed(tail):
-    """1 when the slice contains a finished PEM block, 0 when a header is still open."""
+    """1 when the slice shows key material, 0 when a bare header is still open."""
     gen = scan_pem(tail[:512], 0, "", None)
     try:
         next(gen)
     except StopIteration as stop:
-        return 0 if stop.value else None
+        return None if stop.value is None else int(bool(stop.value.evidence))
     return 1
 
 
@@ -329,30 +340,34 @@ class _LongLine:
         self._drain(True)
         line_hash, pending, lead = self.hasher.digest(), self.pending, self.lead or ""
         if pending and (lead.startswith("{") or lead.startswith('"-----BEGIN ')):
-            if pending.evidence or not pending.quoted:
+            if pending.evidence:
                 yield pem_hit(self.file_id, pending)
             pending = None
         elif pending:
-            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest())
+            # The over-limit line is not read for a body, so the open marker fails closed.
+            ack = hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest()
+            pending = pending._replace(ack=ack, evidence=pending.evidence or pem_unseen(line_hash, -1))
         rank = {name: i for i, name in enumerate(PATS)}
         rows = [(rank[name], at, name, text) for at, name, text in self.found]
         rows += [(rank["private_key"], at, "private_key", header) for at, header in self.pem_at.items()]
         for _, at, name, text in sorted(rows):
             ack = ack_digest(self.file_id, self.ln, at, name, line_hash)
             if name == "private_key":
-                yield pem_hit(self.file_id, PendingPem(self.ln, text, False, ack))
+                yield pem_hit(self.file_id, PendingPem(self.ln, text, ack))
             else:
                 yield Hit(self.file_id, self.ln, name, hashlib.sha256(text.encode()).hexdigest()[:8], len(text), ack)
         if self.open_pem:
-            if pending and (pending.evidence or not pending.quoted):
+            if pending and pending.evidence:
                 yield pem_hit(self.file_id, pending)
+            # shortcut: only 512 characters after a marker are read, so an open marker
+            # in an over-limit line is a hit even without a body line.
             opens = sorted(self.open_pem.items())
             for at, header in opens[:-1]:
                 ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
-                yield pem_hit(self.file_id, PendingPem(self.ln, header, False, ack))
+                yield pem_hit(self.file_id, PendingPem(self.ln, header, ack, pem_unseen(line_hash, at)))
             at, header = opens[-1]
             ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
-            pending = PendingPem(self.ln, header, False, ack)
+            pending = PendingPem(self.ln, header, ack, pem_unseen(line_hash, at))
         return pending
 
 
@@ -387,8 +402,8 @@ def scan_file(path, file_id, errors):
                             line_hash = hashlib.sha256(line.encode(errors="surrogateescape")).digest()
                         ack = ack_digest(file_id, ln, m.start(), name, line_hash)
                         yield Hit(file_id, ln, name, hashlib.sha256(s.encode()).hexdigest()[:8], len(s), ack)
-    if pending and (pending.evidence or not pending.quoted):
-        # EOF alone cannot distinguish a mention from an interrupted paste.
+    if pending and pending.evidence:
+        # A truncated paste that kept a body line is still key material.
         yield pem_hit(file_id, pending)
 
 

@@ -178,10 +178,26 @@ class CatalogControls(ValueScrubFixture):
                 self.assertIn("sanitized", message)
                 self.assertTrue(cleaned == "before " + MASK + " after")
 
+    def test_private_key_needs_a_body_line(self):
+        # #727: the END line is optional, but a 40+ base64 body line is required.
+        label = "PRIVATE KEY-----"
+        begin, end = "-----BEGIN " + label, "-----END " + label
+        body = VALUE * 2
+        for text in (begin + "\n" + body, begin + "\n" + body + "\n" + body,
+                     begin + "\n" + body + "\n" + body + "\n" + end):
+            with self.subTest(text=len(text)):
+                message, cleaned = self.invoke("before " + text + " after", plain=True)
+                self.assertIn("sanitized", message)
+                self.assertTrue(cleaned == "before " + MASK + " after")
+        for text in (begin, begin + "\n" + end, begin + "\n" + "aB2" * 13, begin + "\n" + body[:39] + "\n" + end):
+            with self.subTest(text=len(text)):
+                message, cleaned = self.invoke("before " + text + " after", plain=True)
+                self.assertTrue(cleaned == "before " + text + " after")
+
     def test_encrypted_pem_headers(self):
         label = "RSA PRIVATE KEY-----"
         lines = ["-----BEGIN " + label, "Proc-Type: 4,ENCRYPTED",
-                 "DEK-Info: AES-256-CBC," + "71FA" * 8, "", VALUE, VALUE,
+                 "DEK-Info: AES-256-CBC," + "71FA" * 8, "", VALUE * 2, VALUE,
                  "-----END " + label]
         for separator in ("\n", "\r\n", "\\n"):
             with self.subTest(separator=separator):

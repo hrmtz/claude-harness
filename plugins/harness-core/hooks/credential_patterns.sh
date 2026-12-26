@@ -70,7 +70,9 @@ PATTERNS=(
     '(([Hh][Tt][Tt][Pp][Ss]?|[Ff][Tt][Pp])://[^:/@[:space:]<>"]+:)[^@[:space:]"]+@|\1<REDACTED>@'
     "$DB_SCHEME"'://[^:/@[:space:]<>"]+:[^@[:space:]"]+@|\1://<REDACTED>:<REDACTED>@'
     "$DB_SCHEME"'[-:_]{2,3}[^:/@[:space:]<>"]+:[^@/[:space:]<>"]+@|\1::<REDACTED>:<REDACTED>@'
-    "-----BEGIN $PEM_LABEL$PEM_SPACE($PEM_HEADER)*$PEM_SPACE"'[A-Za-z0-9+/=]{4,}[[:space:]\\A-Za-z0-9+/=]*'"-----END $PEM_LABEL|<REDACTED>"
+    # #727: key material is a body line of 40+ base64 characters; the END line is optional
+    # so a truncated paste still matches, and further 40+ lines are taken with it.
+    "-----BEGIN $PEM_LABEL$PEM_SPACE($PEM_HEADER)*$PEM_SPACE"'[A-Za-z0-9+/=]{40,}(([[:space:]]|\\+[rnt])+[A-Za-z0-9+/=]{40,})*([[:space:]\\A-Za-z0-9+/=]*'"-----END $PEM_LABEL)?|<REDACTED>"
 )
 
 KEYWORD_PATTERN='[A-Z_]*(TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|PWD|AUTH|CERT|PRIVATE)[A-Z_]*'
