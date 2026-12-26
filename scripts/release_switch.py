@@ -29,6 +29,7 @@ GUARD_REL = "plugins/harness-core/hooks/bash_command_guard.sh"
 PIN_REL = "plugins/harness-core/bin/harness-check.sha256"
 SCANNER_REL = "plugins/harness-core/bin/scan_session_creds.py"
 SCANNER_LIVE = ".claude/bin/scan_session_creds.py"
+AGY_PLUGINS = ".gemini/config/plugins"
 KIT_MEMBERS = (
     "scripts/codex_deploy.py",
     "scripts/lib",
@@ -70,7 +71,7 @@ BACKUP_ITEMS = (
     ("config.toml", ".codex/config.toml", False),
     ("kimi-config.toml", ".kimi-code/config.toml", False),
     ("grok-harness.json", ".grok/hooks/harness.json", False),
-    ("agy_plugins", ".gemini/config/plugins", True),
+    ("agy_plugins", AGY_PLUGINS, True),
     ("scan_session_creds.py", SCANNER_LIVE, False),
 )
 OWNER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
@@ -805,8 +806,8 @@ def _run_step(step, cmd, reasons, accept):
 
 
 def _cover_agy(repo, reasons):
-    if shutil.which("agy") is None:
-        print("agy absent, ok")
+    if shutil.which("agy") is None and not (Path.home() / AGY_PLUGINS).exists():
+        print("agy-reinstall skipped (agy not installed)")
         return
     print("step agy-reinstall")
     for name in ("harness-core", "harness-rails"):

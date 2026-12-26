@@ -145,8 +145,10 @@ syncs hooks.
 It runs `scripts/check_hook_wiring_drift.py`. When `agy` is on `PATH`, it
 reinstalls `plugins/harness-core` and `plugins/harness-rails` with
 `agy plugin install` and runs `scripts/check_agy_plugin_drift.py`. A failure
-in either step fails the verdict. If `agy` is absent, it prints
-`agy absent, ok` once and skips both steps. In either case it then runs
+in either step fails the verdict. If both `agy` and `~/.gemini/config/plugins`
+are absent, it prints `agy-reinstall skipped (agy not installed)` once and
+skips both steps. If the directory exists but `agy` is missing, both
+reinstalls fail the verdict. The script then runs
 `scripts/check_cross_cli_hooks.sh --live`.
 It diffs only the release plugins that contain `.codex-plugin/plugin.json`
 against their Codex cache. Other cache directories are reported as
