@@ -68,6 +68,9 @@ mailbox_approval_prompt() (
 mailbox_signal_pane() {
   local pane="$1" seq="$2" from="$3" owner="${4:-}"
   local lock_path current
+  # display-message expands tmux formats, so #(...) in a name would run (#915).
+  [[ "$seq" =~ ^[0-9]+$ ]] || return 1
+  [[ "$from" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || from=unknown
   lock_path="$(mailbox_notify_lock_path "$pane")"
   (
     h_flock -x 201 || exit 1
