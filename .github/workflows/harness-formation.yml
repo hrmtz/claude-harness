@@ -435,6 +435,7 @@ jobs:
           python3 scripts/tests/test_render_kimi_hooks.py
           python3 scripts/tests/test_hook_removal_runbook.py
           bash plugins/harness-formation/tests/test_mailbox_send_delivery.sh
+          bash plugins/harness-formation/tests/test_mailbox_signal_format.sh
       - name: Test Codex restart and deployment with two private fleets
         run: python3 -IB scripts/tests/test_codex_deploy.py
       - name: Test durable review request tracking
