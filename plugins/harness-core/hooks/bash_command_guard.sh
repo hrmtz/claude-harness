@@ -839,7 +839,7 @@ def tmux_inert_segment(words, stdin_data=False):
     if tool == "cd":
         return True
     if tool == "formation" and args:
-        return args[0] in {"ack", "msg", "report", "ask", "done", "verdict", "resolve", "review-request"}
+        return args[0] in {"ack", "msg", "report", "ask", "done", "verdict", "resolve", "review-request", "order", "object", "cancel"}
     if tool == "gh" and len(args) >= 2 and args[0] in {"pr", "issue"} and args[1] in {"comment", "create"}:
         return gh_text_mentions(args)
     return False

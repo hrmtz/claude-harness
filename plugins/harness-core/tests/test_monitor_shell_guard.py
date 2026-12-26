@@ -190,6 +190,23 @@ def test_bash_command_guard_monitor_parity(tmp_path):
     assert parity(hook, "tail -f app.log | grep --line-buffered ERROR", tmp_path) == "allow"
 
 
+def test_formation_order_text_parity(tmp_path):
+    hook = CORE / "bash_command_guard.sh"
+    for command in (
+        'formation order --why "isolation" worker "check TMUX_TMPDIR"',
+        'formation object ord-1 "TMUX_TMPDIR is shared"',
+        'formation cancel ord-1 ord-2 "TMUX_TMPDIR changed"',
+    ):
+        assert parity(hook, command, tmp_path) == "allow", command
+    for command in (
+        'formation orders "TMUX_TMPDIR"',
+        'formation order-extra worker "TMUX_TMPDIR"',
+        'formation object ord-1 "TMUX_TMPDIR" >out',
+        'formation cancel ord-1 "TMUX_TMPDIR" | sh',
+    ):
+        assert parity(hook, command, tmp_path) == "deny", command
+
+
 def test_quoted_heredoc_parity(tmp_path):
     """#802, #803, #807: a stray or paired quote must neither block prose nor hide a denial."""
     hook = CORE / "bash_command_guard.sh"

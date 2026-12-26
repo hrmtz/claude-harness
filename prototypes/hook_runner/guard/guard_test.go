@@ -309,6 +309,10 @@ func TestScannerCrashRefuses(t *testing.T) {
 
 func TestTmuxCorners(t *testing.T) {
 	deny := []string{
+		`formation orders "TMUX_TMPDIR"`,
+		`formation order-extra worker "TMUX_TMPDIR"`,
+		`formation object ord-1 "TMUX_TMPDIR" >out`,
+		`formation cancel ord-1 "TMUX_TMPDIR" | sh`,
 		`env -u TMUX -u TMUX_PANE TMUX_TMPDIR=/a tmux kill-server`,
 		`env -u TMUX TMUX_TMPDIR=/a tmux kill-server`,
 		`TMUX_TMPDIR=/a tmux -L private kill-server`,
@@ -321,6 +325,9 @@ func TestTmuxCorners(t *testing.T) {
 		`grep TMUX_TMPDIR f; TMUX_TMPDIR=/a tmux kill-server`,
 	}
 	allow := []string{
+		`formation order --why "isolation" worker "check TMUX_TMPDIR"`,
+		`formation object ord-1 "TMUX_TMPDIR is shared"`,
+		`formation cancel ord-1 ord-2 "TMUX_TMPDIR changed"`,
 		`TMUX_TMPDIR=/a tmux -S "$sock" kill-server`,
 		`TMUX_TMPDIR=/a tmux -S"$sock" kill-server`,
 		`TMUX_TMPDIR=/a tmux -S "$sock" list-panes \; kill-server`,
