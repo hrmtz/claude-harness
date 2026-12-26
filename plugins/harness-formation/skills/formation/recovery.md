@@ -214,18 +214,23 @@ routes are refused; an already exact pane+row pair is a no-op.
 
 ### Unread-mail hooks for the parent/orchestrator loop
 
-Two zero-keystroke Claude hooks keep a busy or stopping orchestrator from
-missing durable mail (they complement, not replace, the pull rail in
-[SKILL.md](SKILL.md#3-supervise)):
+Two Claude and Codex hooks flag unread mail and pending orders without typing
+into a pane. Use [the inbox](SKILL.md#3-supervise) to read the full details.
 
 - `mailbox_unread_advisor.sh` (UserPromptSubmit / SessionStart / PostToolUse)
   injects the unread count as context. The PostToolUse path surfaces new mail
   at the next tool boundary during a long autonomous turn; it probes at most
   every `FORMATION_MAILBOX_ADVISOR_PROBE_INTERVAL` seconds (default 20).
+  SessionStart also lists up to ten open or accepted orders and objections
+  awaiting your decision, even after you have read all mail. Check the full
+  list with `formation orders` before resuming work.
 - `mailbox_unread_stop_gate.sh` (Stop) blocks a turn from ending with unread
-  mail exactly once per max sequence, with a readable reason (#273). Loop-safe:
-  `stop_hook_active` always allows, and the block record is written before
-  emitting. Kill switch: `FORMATION_MAILBOX_STOP_GATE_DISABLE=1`.
+  mail once per max sequence (#273). It records the block before emitting
+  the reason and allows re-entry when `stop_hook_active` is true.
+  An OPEN binding order can block once per turn even after the mail
+  is read. Requests only use the unread-mail check. Overdue orders and
+  recipients reaped by someone else trigger a reminder until the sender runs
+  `formation inbox`. Set `FORMATION_MAILBOX_STOP_GATE_DISABLE=1` to disable the gate.
 
 Both fail open silently when the `formation` CLI or a mailbox identity is
 absent. These hooks close the busy-turn and turn-end gaps; the fully idle gap

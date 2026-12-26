@@ -24,7 +24,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `hooks/order_subagent.py` | Keeps Claude subagents from acting on orders as the pane owner |
 | `lib/wake.sh`, `lib/redact.sh` | The single exceptional submit primitive and shared credential refusal/audit |
 | `hooks/formation_suggest.sh` | Unregistered in Stage 2 ([#497](https://github.com/hrmtz/claude-harness/issues/497)); kept until no host still registers it, then deleted |
-| `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` | Report unread mail at the prompt, at session start and after tool calls; send a turn back once when it ends with new unread mail |
+| `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` | Report unread mail, restore orders at session start and [check unanswered orders at turn end](skills/formation/recovery.md#unread-mail-hooks-for-the-parentorchestrator-loop) |
 | `hooks/pr_receipt.sh` | PostToolUse hook: mints a local PR ownership receipt only for an active Formation session |
 
 ## Install
@@ -409,6 +409,8 @@ Worker `report`, `done`, and `ask` require the caller's proven pane lock to
 match its registry row and the row to name its parent. Exit 8 means the route
 check stopped the command before it wrote mail or ASK state. An absent parent
 pane with a known parent ID still permits pull-only delivery.
+Local `formation done` exits 6 before sending while an order from the current
+parent or a stop from anyone is OPEN. Requests never block completion.
 Subagents sharing a pane can inherit its mailbox identity. They should return
 results only to the worker, who alone reports progress and completion. In a
 registered Codex worker, differing nonempty `CODEX_THREAD_ID` and

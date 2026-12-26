@@ -202,6 +202,14 @@ Repeat an interrupted broadcast to repair missing deliveries. An answered
 recipient gets a refusal naming the number to replace. Read-backs and results
 appear in the sender's next inbox without a new message.
 
+On local Claude and Codex workers, SessionStart restores up to ten orders,
+including accepted work and objections you need to settle. The Stop hook
+can block once per turn for an open binding order or an unseen `overdue` or
+`gone` notice. Local `formation done` exits 6 before sending if an order from
+your current parent or anyone's stop is still OPEN. Run `formation inbox`
+and answer it. Requests use the ordinary unread-mail reminder and never
+block `formation done`.
+
 `formation wake <id>` is parent-only, for a local child, an active child
 started with `formation spawn --host`, or a manual `remote-register` row
 whose live pane still matches that row. It types the fixed text

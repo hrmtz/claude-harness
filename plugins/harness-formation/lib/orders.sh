@@ -119,9 +119,15 @@ order_reap() {
 }
 
 order_view() (
-  h_flock -s 202 10 || exit 75
+  # Leave time for the unread-mail gate inside the hooks' three-second probe.
+  local wait=10
+  case "$1" in SessionStart|Stop) wait=1 ;; esac
+  h_flock -s 202 "$wait" || exit 75
   if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
-    case "$1" in inbox|history) exit 10 ;; alerts) exit 0 ;; esac
+    case "$1" in
+      inbox|history) exit 10 ;;
+      done|SessionStart|Stop|alerts) exit 0 ;;
+    esac
     echo "(empty)"
     exit 0
   fi
@@ -129,7 +135,7 @@ order_view() (
   local mode=-s
   [[ "$1" != inbox ]] || mode=-x
   {
-    h_flock "$mode" 207 10 || exit 75
+    h_flock "$mode" 207 "$wait" || exit 75
     _order_query "$@"
   } 207>>"$FORMATION_ORDER_LOCK"
 ) 202>>"$REGISTRY_LOCK"

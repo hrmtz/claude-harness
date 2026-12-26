@@ -88,6 +88,9 @@ class Orders:
             return "stop"
         return "order" if self.parent(row["worker_id"]) == row["parent_id"] else "request"
 
+    def kind(self, row):
+        return self.force(row) + (" cancel" if row["kind"] == "cancel" else "")
+
     def get(self, key):
         require(key in self.rows, "no such order", 2)
         return self.rows[key]
@@ -193,9 +196,8 @@ class Orders:
     def describe(self, row, actor):
         key = row["request_id"]
         sender, worker = row["parent_id"], row["worker_id"]
-        kind = self.force(row) + (" cancel" if row["kind"] == "cancel" else "")
         state, _ = self.state(row)
-        print(f"{key} {kind} {self.status(row)} from={sender} to={worker}")
+        print(f"{key} {self.kind(row)} {self.status(row)} from={sender} to={worker}")
         if state == "OVER":
             return
         when = utc(row["until"]) if row["until"] is not None else "none"
@@ -235,11 +237,69 @@ class Orders:
         if row["event"] == "resolve":
             return "resolved"
 
+    def session_start(self, actor):
+        held = []
+        for row in self.rows.values():
+            state, _ = self.state(row)
+            if ((row["worker_id"] == actor and state in ("OPEN", "IN_FORCE"))
+                    or (row["parent_id"] == actor and state == "OBJECTED")):
+                held.append(row)
+        if not held:
+            return
+        # Show stops and unanswered work before reminders about accepted work.
+        held.sort(key=lambda r: (r["state"] == "IN_FORCE", not r["stop"], self.force(r) == "request"))
+        visible = held[:10]
+        print(f"Formation orders ({len(held)}). Run `formation orders` for details.")
+        if any(r["state"] == "IN_FORCE" for r in visible):
+            print("IN_FORCE may be done already: check, then resolve.")
+        print("  +-- UNTRUSTED ORDER DATA --")
+        # 250 estimated tokens at four characters each, including the framing.
+        width = 800 // len(visible)
+        for row in visible:
+            state = row["state"]
+            label, field = {"OPEN": ("text", "question"), "IN_FORCE": ("read back", "reading"),
+                            "OBJECTED": ("objection", "summary")}[state]
+            line = f"{row['request_id']} {self.kind(row)} {state}"
+            line += data(label, " ".join(row[field].split()))
+            print(line if len(line) <= width else line[:width - 1] + "…")
+        print("  +-- END UNTRUSTED ORDER DATA --")
+
+    def gate(self, actor, mode, seen):
+        pending = {"stop": [], "order": [], "request": []}
+        alerts = []
+        for key, row in self.rows.items():
+            if row["worker_id"] == actor and self.state(row)[0] == "OPEN":
+                pending[self.force(row)].append(key)
+            if mode == "Stop" and row["parent_id"] == actor:
+                reason = self.reply_reason(actor, row)
+                if reason in ("overdue", "gone") and f"{key} {reason}" not in seen:
+                    alerts.append(f"{key} {reason}")
+        binding = pending["stop"] + pending["order"]
+        if mode == "done":
+            require(not binding, f"answer {', '.join(binding)} before done. Run formation inbox", 6)
+            return
+        if not (binding or alerts or pending["request"]):
+            return
+        # Requests can annotate an unread-mail block but never cause one.
+        trigger = "block" if binding or alerts else "mail"
+        parts = [f"OPEN {kind} " + ", ".join(pending[kind]) for kind in ("stop", "order") if pending[kind]]
+        parts.extend(alerts)
+        if pending["request"]:
+            parts.append("OPEN request " + ", ".join(pending["request"]))
+        items = ", ".join(parts)
+        if len(items) > 800:
+            items = items[:800].rsplit(", ", 1)[0] + ", …"
+        print(trigger, "Run formation inbox.", items)
+
     def show(self, actor, mode, home):
         require(IDENTITY.fullmatch(actor), "invalid caller id", 8)
+        if mode == "SessionStart":
+            return self.session_start(actor)
         inbox = mode in ("inbox", "history")
         seen_path = home / "orders" / f"seen.{actor}"
-        seen = set(read(seen_path).decode().splitlines()) if mode != "all" else set()
+        seen = set(read(seen_path).decode().splitlines()) if mode not in ("all", "done") else set()
+        if mode in ("Stop", "done"):
+            return self.gate(actor, mode, seen)
         shown = []
         if mode != "all":
             for key, row in self.rows.items():
