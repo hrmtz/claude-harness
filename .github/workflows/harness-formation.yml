@@ -546,6 +546,8 @@ jobs:
           bash plugins/harness-formation/tests/test_reparent_remote.sh
       - name: Test local orders, read-backs and cost (private tmux)
         run: python3 -IB plugins/harness-formation/tests/test_orders.py
+      - name: Test the owner's own words register (temp HOME, private tmux)
+        run: python3 -IB plugins/harness-formation/tests/test_own.py
       - name: Check documented CLI dispatch
         run: python3 plugins/harness-formation/tests/test_docs_match_dispatch.py
       - name: Test integration audit

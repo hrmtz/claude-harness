@@ -47,7 +47,7 @@ message_usage() {
     msg) args='[--inject] <worker_id> <text>' ;;
     wake) args='<id>' ;;
     peek) args='<id> [lines]' ;;
-    order) args='--why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--stop] <id>[,<id>...] <text>' ;;
+    order) args='--why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>' ;;
     orders) args='[--all]' ;;
     object) args='ord-N <reason>' ;;
     cancel) args='ord-N... <why>' ;;
@@ -756,8 +756,9 @@ Parent (lead) commands:
   formation reparent --apply <handoff_id> Apply or resume a recorded handoff.
   formation reparent --cancel <handoff_id> Revoke an unused approval.
   formation order --why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m]
-                  [--replaces ord-N]... [--stop] <id>[,<id>...] <text>
+                  [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>
                                           Send local orders, one number per recipient.
+                                          --own cites the owner's words (formation own).
                                           A lead spawned by another host can also send,
                                           replace, cancel and view local orders when
                                           its spawn record matches this pane.
@@ -767,6 +768,10 @@ Parent (lead) commands:
   formation object ord-N <reason>         Ask the sender to reconsider.
   formation resolve ord-N <result>        Finish an accepted order.
   formation cancel ord-N... <why>         Issue a cancellation to each recipient.
+  formation own add <session> <row-uuid>  Cite an owner input by pointer; prints own-N.
+                                          No text is stored.
+  formation own show own-N                Check the digest, print the text and its label
+                                          (agent, typed or unknown).
   formation inbox                         Read open orders, replies and unread reports
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows
@@ -4661,6 +4666,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     ask)    cmd_ask    "$@" ;;
     order)  cmd_order  "$@" ;;
     orders) cmd_orders "$@" ;;
+    own)    cmd_own    "$@" ;;
     object) cmd_object "$@" ;;
     cancel) cmd_cancel "$@" ;;
     ack)    cmd_ack    "$@" ;;

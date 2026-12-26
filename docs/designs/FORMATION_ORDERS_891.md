@@ -294,8 +294,11 @@ inside another tmux hook, and a typing record that failed to write. No agent doe
 **The register.** `own-N` stores a pointer: host, session, row uuid, line index, time, digest and who cited
 it. It stores no text. `formation own show own-N` reads the transcript, checks the digest, and prints the
 text and its label. An order can carry `--own own-N`; the recipient sees the start of the text and the
-label, or "not readable here" on another host. True words can still be cited for something they do not
+label, or "not readable here" on another host; a remote recipient gets only the number, the host and
+"not readable here", never the text. True words can still be cited for something they do not
 say, so the text is shown, not only the label. Turns from folders excluded from hippocampus are refused.
+The excluded folders live only in hippocampus's database, so Formation reads a hand-kept copy,
+`$FORMATION_HOME/own/excluded_paths`; without it nothing can be cited. Pasted text is refused at `own add`.
 
 **hippocampus.** Per its lead, from the code: it keys a Claude turn by file stem and line index, drops
 `origin`, stores text stripped and scrubbed, has no label column and never rewrites old rows. It would
