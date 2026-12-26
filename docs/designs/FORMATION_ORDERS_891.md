@@ -85,7 +85,7 @@ formation ack ord-N "<how I read it>"
 formation object ord-N "<wait, because ...>"
 formation resolve ord-N "<result>"           only after ack
 formation cancel ord-N... "<why>"            sends the cancel order to each recipient
-formation orders                             what I owe, what holds for me, what came back to me
+formation orders [--all]                     what I owe, what holds for me, what came back to me
 ```
 
 - **Own log, same format.** `~/.formation/orders/events.jsonl` with its own lock. Rows have the ASK event
