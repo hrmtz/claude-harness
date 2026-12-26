@@ -193,6 +193,35 @@ ingest refuses it with `reason=after`. The watcher exits 2 without fetching
 bodies. Normal reads and replay use `after=<seq>`, so an older ingest can
 still cut bodies over 24 KiB until it is updated.
 
+#### Answer orders
+
+A parent on host 1 can send [orders](../../README.md#local-orders) to a worker
+it spawned with `formation spawn --host`. Plain `inbox` prints every OPEN order
+in full above the mail, on each call until it is answered. Past 24 KiB the
+section ends with `(more orders: answer these, then run inbox again)`. That section comes
+from the ledger on host 1, not from the mail cursor, so `--from` and a moved
+cursor never hide it. `inbox --follow` shows the doorbell as `kind=ORDER`.
+
+```bash
+"$FORMATION_REMOTE_CLIENT" ack ord-N "<how I read it>"
+"$FORMATION_REMOTE_CLIENT" object ord-N "<wait, because ...>"
+"$FORMATION_REMOTE_CLIENT" resolve ord-N "<result>"
+```
+
+An answer prints `ok verb=answer order=ord-N state=<STATE>`. A refusal prints
+`refused=6 reason=order` and exits 6; the reason (for example "say it in
+your own words") arrives on stderr. Repeating an answer is safe. A Codex
+subagent is refused with exit 8, a Claude subagent by the PreToolUse hook.
+While the parent's order or anyone's stop is OPEN, `done` is refused with
+`refused=2 reason=open_orders`, a code older clients accept.
+
+This client starts each `msg_id` with `orders1-`; the frame is otherwise
+unchanged, so an older ingest still accepts it. Host 1 records the first such
+frame per spawn in `$FORMATION_HOME/formation/remote-orders.<spawn UUID>`.
+`order` refuses a spawn whose client has not called yet, an older client and
+a `remote-register` row. `remote-close` ends the worker's orders like `reap`
+and deletes the record.
+
 `ask` accepts a UTF-8 question of 1–65536 bytes and prints the request id.
 Credential-like questions are refused with exit 3. Wait for an `[ACK …]` or
 `[RESOLVE …]` row with that id. Automatic retries keep the same id and repair

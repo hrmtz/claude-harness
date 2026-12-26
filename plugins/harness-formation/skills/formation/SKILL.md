@@ -190,8 +190,9 @@ formation reap <id>       # end orders addressed to this id, stop relay, close p
 **Local orders (#891).** Send from a registered local pane or a
 [lead spawned by a remote parent](remote.md#read-mail-and-ask-the-parent)
 whose live spawn record matches its locked ID, tmux server and pane.
-Only registered local workers can answer. Remote and Qwen recipients are
-refused. The current parent's orders and anyone's `--stop` bind. Other orders are
+Registered local workers and workers spawned with `formation spawn --host`
+[answer](remote.md#answer-orders). Hand-registered remote panes, remote
+clients without order support and Qwen recipients are refused. The current parent's orders and anyone's `--stop` bind. Other orders are
 requests. Give the purpose with `--why` and allowed choices with `--free`.
 `--answer-in` defaults to 30m. Set `--until` as a duration from issue (default
 24h) or a UTC time (`YYYY-MM-DDTHH:MM:SSZ`). Stops have no default expiry.

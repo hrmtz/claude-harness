@@ -117,10 +117,16 @@ class Orders:
 
         # A retry can find one recipient answered, one missing a bell and one not reached.
         for name, keys in groups.items():
+            target = self.local.get(name, {})
             # Only a locally registered sender may cancel after the recipient's row is gone.
-            if kind != "cancel" or actor not in self.local:
-                require(name in self.local, "recipient is not registered locally; remote orders are unsupported", 2)
-                require(self.local[name].get("cli") != "qwen", "Qwen cannot answer orders", 2)
+            if kind != "cancel" or actor not in self.local or target.get("remote"):
+                require(target, "recipient is not registered on this host", 2)
+                require(target.get("cli") != "qwen", "Qwen cannot answer orders", 2)
+            if target.get("remote"):
+                require(target.get("origin") == "spawn", "a hand-registered remote pane cannot answer orders", 2)
+                require(target["orders"], "remote orders need a client that reported support; update it on its host", 2)
+            # A remote recipient pulls with its client. No pane on this host can be signalled.
+            bell = "pull" if target.get("remote") else "order"
             fields = dict(worker_id=name, parent_id=actor, question=text, kind=kind, why=why,
                           free=free, until_arg=until_arg, stop=kind == "stop", replaces=sorted(keys))
             same = next((r for r in reversed(self.rows.values())
@@ -129,7 +135,7 @@ class Orders:
                 key = same["request_id"]
                 state, _ = self.state(same)
                 if state == "OPEN":
-                    step(key, name, "order", self.status(same))
+                    step(key, name, bell, self.status(same))
                 else:
                     tail = key
                     while tail in self.successor:
@@ -148,18 +154,19 @@ class Orders:
             event = dict(fields, request_id=key, event="order", state="OPEN", closed=False,
                          created_at=stamp, updated_at=stamp, next_state="IN_FORCE",
                          until=until, answer_by=answer_by)
-            step(key, name, "order", "OPEN", event)
+            step(key, name, bell, "OPEN", event)
 
     def answer(self, actor, action, key, text):
         row = self.get(key)
         require(actor == row["worker_id"], "not addressed to you")
         state, _ = self.state(row)
-        require(state != "OVER", f"{key} {self.status(row)}", 6)
         peer = row["parent_id"]
         bell = "object" if action == "object" else "silent"
-        if row["event"] == action and row["summary"] == text:
+        # A retry of the answer that closed the order prints OVER; a void order still refuses.
+        if row["event"] == action and row["summary"] == text and (state != "OVER" or row["closed"]):
             step(key, peer, bell, self.status(row))
             return
+        require(state != "OVER", f"{key} {self.status(row)}", 6)
         event = dict(row, event=action, actor=actor, summary=text, updated_at=utc(self.now))
         if action == "object":
             require(row["kind"] == "order", "ack it and say so there", 6)
@@ -195,7 +202,7 @@ class Orders:
                 yield old["request_id"]
             pending.extend(old["replaces"])
 
-    def describe(self, row, actor):
+    def describe(self, row, actor, verb="formation"):
         key = row["request_id"]
         sender, worker = row["parent_id"], row["worker_id"]
         state, _ = self.state(row)
@@ -220,7 +227,7 @@ class Orders:
         print("  +-- END UNTRUSTED ORDER DATA --")
         if state == "OPEN" and worker == actor:
             alternative = f" or formation object {key} <reason>" if row["kind"] == "order" else ""
-            print(f"  formation ack {key} <reading>{alternative}")
+            print(f"  {verb} ack {key} <reading>{alternative.replace('formation', verb)}")
         if state == "OBJECTED" and sender == actor:
             print(f"  formation cancel {key} <why> or order --replaces {key}")
 
@@ -287,7 +294,7 @@ class Orders:
                 pending[self.force(row)].append(key)
         binding = pending["stop"] + pending["order"]
         if mode == "done":
-            require(not binding, f"answer {', '.join(binding)} before done. Run formation inbox", 6)
+            require(not binding, f"answer {', '.join(binding)} before done. Read your inbox", 6)
             return
         if not (binding or alerts or pending["request"]):
             return
@@ -306,7 +313,7 @@ class Orders:
         require(IDENTITY.fullmatch(actor), "invalid caller id", 8)
         if mode == "SessionStart":
             return self.session_start(actor)
-        inbox = mode in ("inbox", "history")
+        inbox = mode in ("inbox", "history", "remote")
         seen_path = home / "orders" / f"seen.{actor}"
         seen = set()
         shown = []
@@ -329,7 +336,7 @@ class Orders:
                 if not heading:
                     print("== ORDERS ==")
                     heading = True
-                self.describe(row, actor)
+                self.describe(row, actor, "formation-remote.sh" if mode == "remote" else "formation")
         if shown:
             print("== ORDER REPLIES ==")
             for pair in shown:
@@ -361,6 +368,17 @@ def main(home, action, actor, *args):
     rows = json.load(sys.stdin)
     require(isinstance(rows, list), "invalid order snapshot")
     local = registry(read(home / "formation/registry.jsonl"))
+    # Active remote rows give force and a route. Their client marks the spawn that can answer.
+    try:
+        remote = registry(read(home / "formation/remote_registry.jsonl"), remote=True)
+    except (Refused, ValueError):
+        remote = {}  # A damaged remote registry refuses remote recipients only.
+    for name, row in remote.items():
+        if row.get("state") == "active" and name not in local:
+            sid = row.get("session_id")
+            marker = home / f"formation/remote-orders.{sid}"
+            local[name] = dict(row, remote=True, orders=isinstance(sid, str) and bool(re.fullmatch(
+                r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid)) and marker.is_file())
     orders = Orders(rows, local, int(time.time()))
     if action in ("order", "stop", "cancel"):
         orders.issue(actor, action, *args[:6], args[6:])
