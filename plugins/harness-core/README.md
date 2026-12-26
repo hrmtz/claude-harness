@@ -80,7 +80,8 @@ In `hooks.log`, `reason=reply_deadline` means the supervisor had no complete
 reply at the seven-second cutoff. The `phase=background` line records the
 late result. `reason=scanner_exit` gives the scanner's exit code, even if
 that code is 124. Other failures give a fixed reason or an exception class.
-`scan OK` covers the scan only. A deferred rewrite can still be pending.
+The supervisor logs `scan OK` only when the scan took 1 s or more.
+This covers the scan only. A deferred rewrite can still be pending.
 `elapsed_ms` runs from supervisor startup, including the wait for a late
 result. `tool_output_bytes` counts UTF-8 result fields once each (compact
 JSON for structured output). `transcript_bytes` is the size before scanning.

@@ -108,12 +108,13 @@ class CatalogControls(ValueScrubFixture):
         self.assertNotIn("private-location", log + reply)
         self.assertNotIn(VALUE, log + reply)
 
-    def test_clean_scan_logs_sizes_without_changing_the_reply(self):
+    def test_fast_clean_scan_skips_the_success_log_and_returns_an_empty_reply(self):
         self.path.touch()
         self.assertFalse(self.run_hook({"transcript_path": str(self.path), "tool_output": "abc"}))
         log = self.home / ".claude/state/hook_logs/hooks.log"
-        self.assertRegex(log.read_text(), r"scan OK elapsed_ms=\d+ tool_output_bytes=3 transcript_bytes=0\n$")
-        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        if log.exists():
+            self.assertNotIn("scan OK", log.read_text())
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
     def test_expired_scan_stops_its_child_and_reports_failure_once(self):
         # Shorten both timers only in this fixture.

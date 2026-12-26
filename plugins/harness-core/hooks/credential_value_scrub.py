@@ -1473,6 +1473,8 @@ def scan_sizes(payload, transcript):
 
 def log_scan_result(outcome, started, sizes):
     elapsed = int((time.monotonic() - started) * 1000)
+    if outcome == "OK" and elapsed < 1000:
+        return
     scan_log(f"scan {outcome} elapsed_ms={elapsed} {sizes}")
 
 
