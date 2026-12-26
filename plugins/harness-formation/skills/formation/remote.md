@@ -209,6 +209,13 @@ Read the child's reports with `formation inbox`. This local inbox has its own
 cursor and badge. Keep using `"$FORMATION_REMOTE_CLIENT" inbox` for mail from
 host 1.
 
+For [local orders](../../README.md#local-orders) on host 2, keep your
+remote registration. A locked pane without a local row can issue, replace,
+cancel and view orders when its ID, spawn UUID, tmux server and pane match
+the live claim on host 2. A lock alone is insufficient. The recipient must
+be a registered local worker that can answer. Read-backs, objections and
+results end your `formation wait`. Read them with `formation inbox` on host 2.
+
 The parent named by `FORMATION_PARENT` and destinations without a matching
 local route still go through the remote client.
 Host 1 verifies both registrations under the same lock and accepts `msg`

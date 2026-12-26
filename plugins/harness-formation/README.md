@@ -178,7 +178,11 @@ urgent instruction, inspect `formation status` or the explicit
 ### Local orders
 
 Use `formation msg` for information. To track a change of plan, send an order
-between registered local panes. Remote and Qwen recipients cannot answer.
+to a registered local worker. Remote and Qwen recipients cannot answer.
+A registered local pane can send orders. A lead spawned by a parent on
+another host can also send, replace, cancel and view orders when its live
+spawn record matches its locked ID, tmux server and pane. Keep the lead
+unregistered locally so its route to the remote parent stays intact.
 The [briefing](skills/formation/templates/briefing.md) records the same intent
 (`why`, `free`, `until`) without creating an order.
 
@@ -210,7 +214,7 @@ or cancel it with `formation cancel ord-1 "The check can wait"`. Both end
 the old order. For a cancellation, the worker reports progress under the
 **new** number. `formation ack ord-2 "No tests started"` closes it.
 
-**Stop and completion.** Any registered local sender can issue a stop with
+**Stop and completion.** Any eligible sender can issue a stop with
 `formation order --stop --why "Disk full" worker "Pause the build"`.
 The worker stops at the next safe point and reports where in the `ack`.
 A stop has no default expiry. To resume on your own, resolve it with a reason.
@@ -227,8 +231,10 @@ includes other agents and closed orders. Cite the number without relaying text.
   ends the sender's wait. The sender's `wait` also returns on `overdue` or
   `gone` (someone else reaped the recipient). Run `formation inbox` to mark
   those notices seen before waiting again.
-- Read-backs, results, replacement by a parent and expiry leave the original
-  sender waiting. Read replies in the next `formation inbox`.
+- A read-back or result also ends the wait for a lead verified through its
+  remote spawn record. Locally registered senders read these replies in
+  their next `formation inbox` without waking. Replacement by a parent
+  and expiry leave both waiting.
 - `formation inbox --follow` streams mail and order alerts as metadata.
   Each `wait` or `--follow` process scans the ledger at most once every
   30 seconds. [`wait`](skills/formation/SKILL.md#one-shot-wait-formation-wait-833)

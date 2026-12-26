@@ -105,8 +105,6 @@ class Orders:
         if kind != "cancel":
             for name in recipients.split(","):
                 require(IDENTITY.fullmatch(name) and name not in groups, "invalid or duplicate recipient", 2)
-                require(name in self.local, "recipient is not registered locally; remote orders are unsupported", 2)
-                require(self.local[name].get("cli") != "qwen", "Qwen cannot answer orders", 2)
                 groups[name] = []
         for key in replaces:
             row = self.get(key)
@@ -119,6 +117,10 @@ class Orders:
 
         # A retry can find one recipient answered, one missing a bell and one not reached.
         for name, keys in groups.items():
+            # Only a locally registered sender may cancel after the recipient's row is gone.
+            if kind != "cancel" or actor not in self.local:
+                require(name in self.local, "recipient is not registered locally; remote orders are unsupported", 2)
+                require(self.local[name].get("cli") != "qwen", "Qwen cannot answer orders", 2)
             fields = dict(worker_id=name, parent_id=actor, question=text, kind=kind, why=why,
                           free=free, until_arg=until_arg, stop=kind == "stop", replaces=sorted(keys))
             same = next((r for r in reversed(self.rows.values())
@@ -264,12 +266,15 @@ class Orders:
             print(line if len(line) <= width else line[:width - 1] + "…")
         print("  +-- END UNTRUSTED ORDER DATA --")
 
-    def replies(self, actor, seen, alerts_only=False):
+    def replies(self, actor, seen, mode):
+        alerts = ("overdue", "gone")
+        if mode == "lead-alerts":
+            alerts += ("read", "resolved")
         for key, row in self.rows.items():
             if row["parent_id"] != actor:
                 continue
             reason = self.reply_reason(actor, row)
-            if not reason or (alerts_only and reason not in ("overdue", "gone")):
+            if not reason or (mode in ("Stop", "alerts", "lead-alerts") and reason not in alerts):
                 continue
             pair = f"{key} {reason}"
             if pair not in seen:
@@ -307,10 +312,10 @@ class Orders:
         shown = []
         if mode not in ("all", "done"):
             seen = set(read(seen_path).decode().splitlines())
-            shown = list(self.replies(actor, seen, alerts_only=mode in ("Stop", "alerts")))
+            shown = list(self.replies(actor, seen, mode))
         if mode in ("Stop", "done"):
             return self.gate(actor, mode, shown)
-        if mode == "alerts":
+        if mode in ("alerts", "lead-alerts"):
             for pair in shown:
                 print(pair)
             return
