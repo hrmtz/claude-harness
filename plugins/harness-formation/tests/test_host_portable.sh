@@ -183,6 +183,8 @@ case "${0##*/}" in
       $in =~ /^\e\[200~(.*)\e\[201~\r\r$/s or exit 1;
       print $1;
     ')"
+    # Draw the submitted turn, as Claude Code does, so spawn can confirm it (#920).
+    printf '\033[H\033[2J❯ Formation bootstrap.\r\n──────────\r\n❯\302\240 \r\n──────────'
     stty sane ;;
   *) exit 1 ;;
 esac
