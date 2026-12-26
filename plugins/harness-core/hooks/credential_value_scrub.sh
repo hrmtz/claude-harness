@@ -252,6 +252,9 @@ common=$(bounded "$common")
 timestamp=$(bounded "$timestamp")
 common_rule=$(protect_rule "$common" "$timestamp")
 common_input=$(protected_output "$common_rule" "$common" "$timestamp")
+# Provider rules run first. Skip all assignment scans on rows without a
+# credential word or mysql (the -p form), including the reference checks.
+assignment_gate="\\~$SECRET_WORD|$SECRET_COMPONENT|mysql~!b"$'\n'
 for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
     safe="$ALLOWLIST_REGEX" protect="$common_rule" input="$common_input"
     if [ "$prefix" = "$LABEL_PREFIX" ]; then
@@ -261,7 +264,8 @@ for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
         input=$(protected_output "$protect" "$reference" "$timestamp")
     fi
     if printf '%s\n' "$input" | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
-        queue_scrub "$protect;s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g;s~\n~~g"
+        queue_scrub "${assignment_gate}$protect;s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g;s~\n~~g"
+        assignment_gate=
         LEAK_DETECTED=1
         LEAK_SUMMARY="${LEAK_SUMMARY}\n  - pattern matched: credential assignment"
         hook_log "credential_value_scrub" "detected credential assignment for $JSONL"

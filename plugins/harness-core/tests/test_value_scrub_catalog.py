@@ -486,6 +486,32 @@ class CatalogControls(ValueScrubFixture):
                 self.assertIn("sanitized", message)
                 self.assertTrue(cleaned == text + "\n" + MASK)
 
+    def test_provider_and_assignment_rules_on_separate_rows(self):
+        # A label in a neighboring row must not be what lets mysql -p or a provider through.
+        prefixes = ("sk-ant-", "mysql -p", "--api-key=", "serviceToken: ", "KEY=", "PASSWORD='")
+        rows = [json.dumps(prefix + VALUE) for prefix in prefixes]
+        expected = "".join(row.replace(VALUE, MASK).ljust(len(row)) + "\n" for row in rows)
+        self.assertTrue(self.scrub_line("\n".join(rows)) == expected, "incorrect row redaction")
+
+    def test_assignment_in_large_transcript_and_long_row(self):
+        text = "SERVICE_" + "TOKEN=" + VALUE
+        for size, count in ((4096, 20 * 1024**2 // 4096), (8 * 1024**2 + 4096, 1)):
+            with self.subTest(row_bytes=size, rows=count):
+                width = size - len(b'{"output":""}\n')
+                clean = b'{"output":"' + b" " * width + b'"}\n'
+                hit = b'{"output":"' + text.encode().rjust(width) + b'"}\n'
+                rows = [clean] * count
+                rows[0] = rows[count // 2] = rows[-1] = hit
+                self.path.write_bytes(b"".join(rows))
+                before = self.path.stat()
+                reply = self.run_hook({"transcript_path": str(self.path), "tool_output": text})
+                self.assertIn("sanitized", reply)
+                masked = hit[:-1].replace(VALUE.encode(), MASK.encode()).ljust(size - 1) + b"\n"
+                rows[0] = rows[count // 2] = rows[-1] = masked
+                self.assertTrue(self.path.read_bytes() == b"".join(rows), "unexpected transcript bytes")
+                after = self.path.stat()
+                self.assertEqual((before.st_ino, before.st_mode), (after.st_ino, after.st_mode))
+
     def test_dense_assignments(self):
         for fragment in ("secret=", "api_key:"):
             text = fragment * (1024 * 1024 // len(fragment)) + "\nSERVICE_TOKEN=" + VALUE
