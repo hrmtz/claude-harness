@@ -116,6 +116,8 @@ PEM_PAIRS = {'"': '"', "'": "'", "`": "`", "(": ")", "[": "]", "{": "}"}
 # A search, not a full match: Read, cat -n, grep -n and diff prefix each line.
 PEM_BODY = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{40,}(?![A-Za-z0-9+/=])")
 # An open marker in an over-limit line was not followed to its end: fail closed.
+# The sentinel carries the ack so that its fingerprint is unique per occurrence,
+# and a body line found later replaces it.
 PEM_UNSEEN = "\0"
 
 
@@ -161,7 +163,7 @@ def scan_pem(line, ln, file_id, pending):
                     if pending.evidence:
                         yield pem_hit(file_id, pending)
                     pending = None
-                elif not pending.evidence and PEM_BODY.search(body):
+                elif pending.evidence[:1] in ('', PEM_UNSEEN) and PEM_BODY.search(body):
                     pending = pending._replace(evidence=body)
             if boundary[1] and pending and pending.evidence:
                 yield pem_hit(file_id, pending)
@@ -338,8 +340,8 @@ class _LongLine:
             pending = None
         elif pending:
             # The over-limit line is not read for a body, so the open marker fails closed.
-            pending = pending._replace(ack=hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest(),
-                                       evidence=pending.evidence or PEM_UNSEEN)
+            ack = hashlib.sha256(bytes.fromhex(pending.ack) + line_hash).hexdigest()
+            pending = pending._replace(ack=ack, evidence=pending.evidence or PEM_UNSEEN + ack)
         rank = {name: i for i, name in enumerate(PATS)}
         rows = [(rank[name], at, name, text) for at, name, text in self.found]
         rows += [(rank["private_key"], at, "private_key", header) for at, header in self.pem_at.items()]
@@ -357,10 +359,10 @@ class _LongLine:
             opens = sorted(self.open_pem.items())
             for at, header in opens[:-1]:
                 ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
-                yield pem_hit(self.file_id, PendingPem(self.ln, header, ack, PEM_UNSEEN))
+                yield pem_hit(self.file_id, PendingPem(self.ln, header, ack, PEM_UNSEEN + ack))
             at, header = opens[-1]
             ack = ack_digest(self.file_id, self.ln, at, "private_key", line_hash)
-            pending = PendingPem(self.ln, header, ack, PEM_UNSEEN)
+            pending = PendingPem(self.ln, header, ack, PEM_UNSEEN + ack)
         return pending
 
 

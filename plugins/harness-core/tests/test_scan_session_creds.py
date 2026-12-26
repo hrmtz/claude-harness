@@ -305,6 +305,12 @@ if [ "${0##*/}" = gh ]; then exit "${GH_STATUS:-0}"; fi
                 self.file.write_text(text)
                 out, err, _ = self.invoke("--quiet")
                 self.assertIn("line=1 private_key", out)
+        # Two such files keep distinct fingerprints, so neither hides the other.
+        self.file.write_text("x" + header + " " * 8_000_001 + "\n")
+        (self.root / "two.jsonl").write_text("y" + header + " " * 8_000_001 + "\n")
+        out, _, _ = self.invoke("--quiet")
+        shas = re.findall(r"private_key sha256=([0-9a-f]{8})", out)
+        self.assertEqual(len(set(shas)), 2)
 
     def test_long_blank_pem_continuation_stays_visible(self):
         header = "-----BE" + "GIN PRIVATE " + "KEY-----"
