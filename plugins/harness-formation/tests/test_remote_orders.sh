@@ -2,6 +2,10 @@
 # #891 slice 4. Orders to a remote spawn through the S2 private servers and transports.
 set +x +a
 set -Eeuo pipefail
+if [[ "$OSTYPE" != linux* ]]; then
+  echo 'SKIP: test_remote_orders drives the host 1 ingest, which requires Linux and Bash 5; it runs in CI and the Ubuntu container'
+  exit 0
+fi
 section=setup
 trap 'echo "FAIL: test_remote_orders $section line $LINENO" >&2; cat "$b/client.out" "$b/client.err" >&2 2>/dev/null; tail -5 "$a/ingest.err" >&2' ERR
 # shellcheck source-path=SCRIPTDIR
