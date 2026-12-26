@@ -289,6 +289,22 @@ class ReleaseSwitchTest(unittest.TestCase):
                 problems.append("cache extra not reported: " + out.getvalue())
         self.assertEqual(problems, [], "\n".join(problems))
 
+    def test_dry_run_names_the_scanner_when_native_codex_is_missing(self):
+        with tempfile.TemporaryDirectory(prefix="rs877-native-") as tmp:
+            home, _repo, sha, build = self._fixture(Path(tmp), pin_matches=True, guard=True)
+            native = home / ".local/libexec/claude-harness-codex-real"
+            native.unlink()
+            before = snapshot(home)
+            proc = self._run(home, _repo, sha, build, PAST, "--dry-run")
+            dest = home / ".claude/bin/scan_session_creds.py"
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("verdict FAIL codex-native-missing", proc.stdout)
+            self.assertIn("step install-scan-session-creds planned " + str(dest), proc.stdout)
+            self.assertNotIn("verdict DRY-RUN", proc.stdout)
+            self.assertNotIn("switch: start", proc.stdout)
+            self.assertFalse(dest.exists())
+            self.assertEqual(snapshot(home), before)
+
     def test_scanner_install_names_a_stale_copy_and_replaces_a_symlink(self):
         with tempfile.TemporaryDirectory(prefix="rs877-scan-") as tmp:
             root = Path(tmp)

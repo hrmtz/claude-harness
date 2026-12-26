@@ -1035,6 +1035,10 @@ def run(argv):
         return finish(repo, emit(home, [formation]))
     kit, kit_reason = make_kit(repo, sha, home)
     if kit_reason:
+        # Dry-run still names the scanner install. It does not write, and the
+        # verdict stays the pre-check failure.
+        if args.dry_run:
+            print_plan(args, sha, deadline, home)
         return finish(repo, emit(home, [kit_reason]))
     print("host=" + host_short() + " repo=" + str(repo) + " release=" + sha)
     pin_reason = check_pin(repo, sha, args.build_dir)

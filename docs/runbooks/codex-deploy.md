@@ -92,7 +92,9 @@ quiet still run, and a time that is still in the future is refused before
 `--dry-run` prints every step and does not switch, back up, or write the
 checkout or home. The scanner step is
 `step install-scan-session-creds planned` plus the absolute path of
-`~/.claude/bin/scan_session_creds.py`. It does `git fetch --no-tags origin dev`, so the
+`~/.claude/bin/scan_session_creds.py`. A dry-run that fails the kit pre-check
+still prints that plan and writes nothing; the verdict stays the pre-check
+failure. It does `git fetch --no-tags origin dev`, so the
 remote-tracking ref can move. Rehearse that way, with a temporary `HOME`,
 before the first live switch. The lead runs the live one.
 
