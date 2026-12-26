@@ -1,6 +1,6 @@
 # Formation orders (#891)
 
-Status: revision 3, after review round 2. Design only; nothing here is built.
+Status: revision 4, after review round 3. Design only; nothing here is built.
 
 An order between agents arrives, is understood, and dies when it is cancelled, without the
 owner carrying messages.
@@ -26,15 +26,13 @@ that is a parent or received an ASK or DONE. 770 lead-to-lead rows; 730 without 
 |---|---|
 | Random sample of 120 (seed 891), classified by hand by one reader | 38 orders, 12 requests, 70 information |
 | Orders in the sample whose sender is the recipient's registered parent | 8 of 38 (all 730: 50 mails) |
-| Time to the recipient's next mail to anyone | median 4.4 min, p90 92 min, 7 never |
-| Longer than 15 / 30 / 60 min | 223 / 148 / 93 |
+| Time to the recipient's next mail to anyone | median 4.4 min, p90 92 min, over 30 min 148, never 7 |
 | Same closing text to two or more leads within a minute | 223 mails in 69 groups |
 
 - **"Only the direct parent can give an order" covers a fifth of the real orders.** Most leads are
   registered by hand and have no parent. The rule stays, but a request is tracked exactly like an
   order. Only its force differs (section 5).
-- Broadcasts are normal, so one command addresses several recipients.
-- Leads get many mails. A read-back must not wake its reader.
+- Broadcasts are normal, so one command addresses several recipients. A read-back must not wake its reader.
 
 ## 3. State machine
 
@@ -57,16 +55,17 @@ stateDiagram-v2
 |---|---|---|
 | OPEN | recipient | Not answered. The recipient must not start on it. |
 | IN_FORCE | nobody | Read back, valid until `until`. |
-| OBJECTED | sender | "Wait, because ...". The sender replaces or cancels. |
+| OBJECTED | sender | "Wait, because ...". Once per order. The sender replaces or cancels. |
 | OVER | nobody | Done, replaced, expired, or recipient reaped. Final. |
 
 - **An unanswered order does not expire.** After `--answer-in` it is marked overdue and the sender is
   told, but the recipient still owes the answer. Ignoring an order never frees anyone from it. An
-  `ack` after `until` is recorded, and the order is over at once.
+  `ack` after `until` is recorded and says that the order is over.
 - **A cancel is an order of kind `cancel`.** It has no `until`. Its `ack` says what was already done and
   ends it. It cannot be cancelled; a new order that replaces it says what holds now. So a recipient
-  that accepted something always learns that it is dead, also after several replacements in a row.
-- The inbox names every accepted order that died through the new one.
+  that accepted something always learns that it is dead, also after several replacements in a row. The
+  inbox names every accepted order that died through the new one.
+- **A stop or a cancel cannot be objected to.** The recipient obeys and says its doubt in the `ack`.
 
 ASK, DONE and review requests are the short form of the same rule: one side owes, one answer ends it
 (OPEN to OVER). They keep their code and files.
@@ -93,12 +92,14 @@ formation orders [--all]                     what I owe, what holds for me, what
 - **Number.** `ord-N` counts up in this log, one per recipient. With several recipients, each
   `--replaces` applies to the recipient that the old number was sent to. A number that fits none of
   them refuses the command.
-- **Ledger first, then the doorbell.** One append holds the events for all recipients, so there is no
-  half broadcast. The doorbell uses the mailbox's existing `msg_id` rule and cannot be written twice.
+- **Ledger first, then the doorbell.** The doorbell uses the mailbox's existing `msg_id` rule and cannot be
+  written twice. An interrupted broadcast is completed by repeating the command.
 - **An equal command never makes a second order silently.** Equal means sender, recipient, text, why,
-  free, until as typed, stop and replaces. If the first is still OPEN, the same number comes back and a
-  missing doorbell is added. If it was answered, the command is refused with number and state. To
-  order it again, name the old number with `--replaces`; an order that ended without being replaced may be named.
+  free, until as typed, stop and replaces, judged per recipient. If the first is still OPEN, the same
+  number comes back and a missing doorbell is added. If it was answered, that recipient is refused and
+  the message prints the number to name with `--replaces` in order to give it again.
+- **An order has at most one successor.** `--replaces` may name an order that was resolved or has
+  expired, but not one that was already replaced. `cancel` may only name one that is not over.
 - `--why` is required. `--until` defaults to 24 hours. A stop has no default end.
 - `ack` branches on `ord-` before the existing default text "acknowledged" is filled in. Empty text and a
   copy of the order are refused. The reading stays in the ledger after `resolve`; a second, different
@@ -109,14 +110,16 @@ formation orders [--all]                     what I owe, what holds for me, what
 
 | Move | Allowed for |
 |---|---|
-| order | an agent whose pane matches its registry row, to a recipient with a registry row |
+| order | an agent whose pane matches its registry row, to a recipient with a registry row (a cancel does not need the recipient's row) |
 | ack, object, resolve | the recipient |
 | replace, cancel | the sender, or the recipient's current parent |
 
 `FORMATION_SELF` from the environment does not count: a pane without a registry row can send messages
 but no orders. **The id is the actor.** A lead that registers again under its id keeps its orders and
 duties, because its context may still hold them. `reap` ends what was addressed to the worker, so a
-later worker with that id starts empty. Claude subagents are refused by a PreToolUse hook on
+later worker with that id starts empty. It removes the registry row only after the ledger is written,
+both under the orders lock. An id with open orders cannot be given to a worker that has no way to
+answer; `remote_check_inherited_work` already does this for ASKs. Claude subagents are refused by a PreToolUse hook on
 `agent_id`, Codex subagents by the existing identity gate.
 
 **Force is computed, not claimed.** An order *binds* when its sender is the recipient's parent in the
@@ -142,7 +145,6 @@ registry now, or when it is a stop. Everything else is a request, whatever its t
   is answered: number, sender, `order`, `request` or `stop`, why, free, until, and the possible answers.
 - **After a context cut.** SessionStart prints open orders and those in force, one line each, at most ten
   and a count. An order in force shows its read-back and "may be done already: check, then resolve".
-  This is the part a written rule cannot do: the ledger remembers, not the agent.
 - **At the end of a turn.** The Stop hook names the open numbers.
 
 The hooks run for local Claude and Codex workers. No formation hook was found in the Kimi and Grok
@@ -152,18 +154,19 @@ refused.
 
 ## 7. Waking and telling the sender
 
-The doorbell is signalled like any mail. If the registry and the live pane both say `--exclusive-input`,
-the existing pull nudge is typed too. An idle Claude lead is started by its own background
-`formation wait` or Monitor, as today.
+`order` rings the recipient. `object` rings the sender, whose move it is, with the same `[ORDER ord-N]`.
+Every CLI gets it the way it gets mail today: badge, unread hooks, `wait`, Monitor, mail-nudge. An
+objection stays in the sender's inbox and SessionStart list until it is settled.
+If the registry and the live pane both say `--exclusive-input`, the existing pull nudge is typed too.
 
-**Everything that comes back to the sender comes from the ledger, as one list; no mail is written.**
-The sender's `inbox` prints each pair of number and reason once and records it in
+**The rest comes to the sender from the ledger, as one list, without mail.** It covers cancels too. The
+sender's `inbox` prints each pair of number and reason once and records the printed pairs in
 `~/.formation/orders/seen.<id>`.
 
 | Reason | Ends `wait`, printed by `--follow`, named by the Stop hook |
 |---|---|
-| objected, overdue, recipient gone | yes, until shown once |
-| read back, resolved, replaced by the parent | no, waits for the next `inbox` |
+| overdue; recipient reaped by someone else | yes, until shown once |
+| read back (with the text and the present state), resolved, replaced by the parent | no, waits for the next `inbox` |
 
 **This changes the epic's order for shared panes.** It asks to wake first and then to tell the sender.
 Nothing is typed into a pane where the owner may be writing, because the nudge would be pasted into a
@@ -176,7 +179,8 @@ The sender learns it after 30 minutes. The remedy is on the recipient's side: ke
 ## 8. Invariants
 
 1. An order exists only if the ledger has it. Text that looks like an order is a message.
-2. No mail contains the text of an order, so none can present a void order as valid.
+2. No mail contains the text of an order, so none can present a void order as valid. An order has at
+   most one successor.
 3. OVER is final while the host's clock moves forward.
 4. An accepted order ends for a living recipient by its own `resolve`, by the printed `until`, or by a
    newer order that it must answer.
@@ -184,7 +188,8 @@ The sender learns it after 30 minutes. The remedy is on the recipient's side: ke
 6. Only the recipient's id answers. Only the sender's id or the current parent replaces.
 7. Force comes from the registry at reading time, never from the text.
 8. All moves are serialised by one lock, and the loser of a race is told why.
-9. Only the side that owes is woken.
+9. Only the side that owes is woken. The sender is also told once that an order is overdue or that its
+   recipient is gone.
 10. The host that holds the ledger has the only clock.
 
 ## 9. Failure cases
@@ -192,17 +197,14 @@ The sender learns it after 30 minutes. The remedy is on the recipient's side: ke
 | Case | What happens |
 |---|---|
 | Recipient without relay, or dead pane | The sender signals the pane directly; unanswered, it becomes overdue. |
-| Lead restarted, same id | Its orders are still there and SessionStart prints them. |
+| Context cut; lead restarted with the same id | SessionStart prints its orders. |
 | Lead restarted, new id | Orders to the old id become overdue or stay in force there. The senders send again. |
-| Worker reaped | Its orders end; other senders are told "recipient gone". |
 | Row pruned, id given to a different agent without `reap` | It inherits the orders and sees whose read-back they carry. Accepted. |
 | Other host | Refused with a clear text until slice 4. |
-| Context cut | SessionStart prints what is open and in force. |
 | Two orders at once, same parent | Both stand. The recipient objects to one and names the other. |
 | Two senders disagree | At most one is the parent. The recipient sees both and objects. |
-| Cancel before the order was read | The inbox shows the cancel and the void number, not the old text. |
-| Late answer to a void order | Refused, with the number that replaced it. |
-| Crash while sending | The order exists or not at all; repeating the command adds the doorbell. |
+| Cancel before the order was read | The inbox shows the cancel and the void number, not the old text. A late `ack` of the old number is refused and names the new one. |
+| Crash or failed write while sending | Recipients written so far have a complete order; repeating the command does the rest. |
 | Order races with `done` | A stop that arrives just after the check stays OPEN; its sender sees overdue or gone. |
 | Handover (`reparent`) | Orders and doorbells do not move. |
 | Clock steps back across `until` | An expired order can look valid for that time. Accepted. |
@@ -218,26 +220,25 @@ Outsiders and theft are out of scope. In scope is an agent that misreports, by m
 | A subagent answers for its lead | Refused for Claude and Codex. Not for Kimi, Grok and agy. |
 | Empty or copied read-back | Refused. |
 | Careless or wrong read-back | Recorded and shown to the sender below the text. Not caught by machine, and not before the recipient starts. |
-| "I never got it" | The doorbell row shows delivery. Only an answer shows that it was read. |
 | Acting before the answer | Not prevented and not visible in the ledger. |
 | Writing the ledger, the typing record or a witness row by hand | Not prevented and not detected. The agent's own transcript shows the command. |
 
 ## 11. Prototype and replay
 
-A throwaway prototype uses the unmodified `lib/requests.sh` in a temporary `FORMATION_HOME`. 63 checks
+A throwaway prototype uses the unmodified `lib/requests.sh` in a temporary `FORMATION_HOME`. 75 checks
 pass: all transitions, races, crash and resend, reap of either side, id reuse, compaction under the
-right lock, untouched ASKs, and the ledger counterexamples of review rounds 1 and 2. It handles one
+right lock, untouched ASKs, and the ledger counterexamples of all three review rounds. It handles one
 recipient per command; broadcasts are tested in slice 1.
 
-The Codex episode was replayed by number, time, sender and recipient (19 mails, 40891 to 41230). Two
-things were added: each mail names its predecessor from the same sender, and every recipient answers.
-11 of the 19 end void and 8 hold; all 8 say "open". In the real inboxes all 19 look valid.
+The Codex episode was replayed by number, time, sender and recipient (19 mails, 40891 to 41230), on the
+assumption that each mail names its predecessor and every recipient answers. 11 of the 19 end void
+and 8 hold; all 8 say "open". In the real inboxes all 19 look valid.
 
 **What it does not solve:** for 13 minutes (41107 to 41157) one lead's "open" stood beside another
 lead's "closed". Both are shown; the machine does not choose. The cause was relaying: a lead repeated
 another lead's order under its own name. The documentation will say: name the number, do not relay.
 
-**Cost.** Computing the view on a log as large as today's ASK log (4,618 events, 5.6 MB) took 0.28 s, so it
+**Cost.** Computing the view of 4,618 orders (5.7 MB, half of them replacements) took 0.4 to 0.5 s, so it
 runs at most every 30 s in `wait` and `--follow`, and never after tool calls. Text per order beyond the
 order itself is about 150 tokens, estimated as characters divided by four. The larger cost is a model
 response: `ack` is one command, which can share a call with the next step, and a forgotten answer costs
@@ -256,16 +257,17 @@ while the agent works is often not a user row but an attachment of type `queued_
 when a program typed into a pane, named the pane, and stayed silent for keys from an attached client.
 The owner's mouse clicks and copy mode fire them too, with the flag `-M` or `-X`; such rows are ignored.
 
-**Two records of facts, one label on reading.** The tmux hooks write time, server, pane and flags, never the
-text. Formation's UserPromptSubmit hook writes a witness row: time, session, pane, digest, `prompt_id`,
-whether both tmux hooks were in effect, whether a pipe or `synchronize-panes` was on, and whether the
-CLI was started with this prompt. One function joins them with the transcript by `promptId`.
+**One file of facts, one label on reading.** The tmux hooks append time, server, pane and flags, never the
+text. Formation's UserPromptSubmit hook appends a witness row to the same file: time, server, pane,
+session, digest, `prompt_id`, whether both tmux hooks were in effect, whether a pipe or
+`synchronize-panes` was on, and whether the CLI was started with this prompt. One function joins them
+with the transcript by `promptId` and digest.
 
 | Label | Rule |
 |---|---|
 | `agent` | The whole input is one Formation nudge or bootstrap |
-| `typed` | The transcript says human, a witness row exists and is clean, and no program typed into the pane between the last human input and a few seconds after this one |
-| `unknown` | Everything else, including every missing record |
+| `typed` | The transcript says human, the file holds clean witness rows of this input and of the previous one in the pane, no program row stands between them or within a few seconds after, and the file goes on past that |
+| `unknown` | Everything else, including a trimmed or half-shipped file |
 
 **`typed` is evidence, not proof.** It means "came through the terminal, and no program was seen typing".
 Three ways around it are known: a program that writes into the terminal of an attached client, `send-keys`
@@ -284,35 +286,33 @@ inside another tmux hook, and a typing record that failed to write. No agent doe
 it. It stores no text. `formation own show own-N` reads the transcript, checks the digest, and prints the
 text and its label. An order can carry `--own own-N`; the recipient sees the start of the text and the
 label, or "not readable here" on another host. True words can still be cited for something they do not
-say, so the text is shown, not only the label. A copied turn in a resumed session keeps its first number.
-Turns from the folders excluded from hippocampus are refused.
+say, so the text is shown, not only the label. Turns from folders excluded from hippocampus are refused.
 
 **hippocampus.** Per its lead, from the code: it keys a Claude turn by file stem and line index, drops
 `origin`, stores text stripped and scrubbed, has no label column and never rewrites old rows. It would
 call the same label function at ingest on the same host. The route that ships session files from other
-hosts must ship both records too. That work belongs to the hippocampus repository.
+hosts must ship the file too. That work belongs to the hippocampus repository.
 
 ## 13. Not built
 
 - Ranks, a daemon, a second mailbox, periodic reports, denial of tool calls, or detecting by content
   that two orders contradict each other.
-- Moving ASK, DONE and reviews into the new log. Nothing here depends on it.
-- The briefing as order number one. It fits, and can follow without a format change.
+- Moving ASK, DONE and reviews into the new log, or treating the briefing as order number one. Both fit
+  and can follow without a format change.
 
 ## 14. Slices, one PR each
 
 | # | Slice | Done when |
 |---|---|---|
-| 1 | Log, commands, view, inbox section, list of what came back, `reap`, cost measurement. Also: verbs in SKILL.md, both command guards and the route lock; refusal of Claude subagents; `reparent` skips doorbells | The prototype's checks and a broadcast test are repository tests; ASK, DONE and reparent tests unchanged |
+| 1 | Log, commands, view, inbox section, list of what came back, `reap`, cost measurement. Also: verbs in SKILL.md, both command guards and the route lock; refusal of Claude subagents and of an id with open orders for Qwen or a hand-registered remote pane; `reparent` skips doorbells | The prototype's checks and a broadcast test are repository tests; ASK, DONE and reparent tests unchanged |
 | 2 | Stop hook, SessionStart list, refusal of `done` | A cut context gets its orders back; a request never blocks `done` |
-| 3 | `wait` and `--follow` report what came back; nudge for exclusive children | Each reason ends one wait, and the next wait sleeps |
-| 4 | Other hosts: ledger view in the remote inbox, separate from the mail cursor; answer verb; refusal of `done` with a code the client accepts; refusal of Codex subagents | Remote tests pass; clients without support and hand-registered remote panes are refused at `order` |
+| 3 | `wait` and `--follow` report what came back; nudge for exclusive children | Each waking reason ends one wait, and the next wait sleeps |
+| 4 | Other hosts: ledger view in the remote inbox, separate from the mail cursor; answer verb; `remote-close` ends orders like `reap`; refusal of `done` with a code the client accepts; refusal of Codex subagents | Remote tests pass; clients without support and hand-registered remote panes are refused at `order` |
 | 5 | Briefing template (`why`, `free`, `until`) and documentation | Docs test passes |
 | 6 | tmux typing record, witness row, label function | Every row of the hole table has a test; a failing record never breaks `send-keys` |
 | 7 | Register `own-N` and `--own` | A changed or missing transcript is reported, never papered over |
 
-Slices 2, 3 and 4 build on 1. Trial between the leads after 1, 2, 3 and 5, then release. 6 and 7 stand
-apart and can become their own issue.
+Slices 2, 3 and 4 build on 1. Trial between the leads after 1, 2, 3 and 5, then release. 6 and 7 stand apart.
 
 **Rollback.** Revert in reverse order. Old code never opens the orders log, and a doorbell is ordinary mail
 to it. After a rollback nobody can read open orders with a command, so end them first; `formation
