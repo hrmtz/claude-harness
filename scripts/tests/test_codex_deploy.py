@@ -856,6 +856,31 @@ class Discovery(unittest.TestCase):
                 self.assertEqual({job["binary"] for job in jobs}, set(names[:3]))
             print("native Linux process discovery 3/3, unrelated 15-byte name excluded 1/1")
 
+    def test_dead_tmux_socket(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, clear=True, HOME=tmp, PATH=tmp):
+            tmux = Path(tmp) / "tmux"
+            write(tmux, """#!/bin/sh
+case "$2" in
+    */dead) echo "no server running on $2" >&2; exit 1 ;;
+    */missing) echo "error connecting to $2 (No such file or directory)" >&2; exit 1 ;;
+    */refused) echo "error connecting to $2 (Connection refused)" >&2; exit 1 ;;
+    */live) echo '100|%7|200|0|worker|codex|parent|%8|' ;;
+    */denied) echo "error connecting to $2 (Permission denied)" >&2; exit 1 ;;
+    *) echo "server exited unexpectedly" >&2; exit 1 ;;
+esac
+""")
+            tmux.chmod(0o755)
+            dead = tmp + "/dead"
+            Path(dead).touch()
+            job = dict(pid=301, socket=dead, files=[], error="")
+            with mock.patch.object(self.host, "processes", return_value=({}, [job])):
+                rows = self.host.scan([], [tmp + "/live", tmp + "/missing", tmp + "/refused"])
+            self.assertCountEqual([(r["pid"], r.get("pane"), r["error"]) for r in rows],
+                                  [(301, None, "unowned"), (200, "%7", "pane-without-process")])
+            for name in ("denied", "broken"):
+                with self.subTest(name=name), self.assertRaises(subprocess.CalledProcessError):
+                    self.host.read_panes([tmp + "/" + name])
+
     def test_private_tmux(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             socket = str(Path(tmp) / "tmux")
