@@ -29,7 +29,7 @@ Paradigm comparison:
 |---|---|---|
 | Lifetime | one-shot, returns | persistent pane |
 | Observability | result only | user tails the pane live |
-| Mid-flight redirect | impossible | `formation msg` |
+| Mid-flight redirect | impossible | `formation order` for tracked local work |
 | Remote decision | no | redirect: `formation msg`; close ASK: `formation ack` / `resolve`; Claude TUI: `/rc formation-<id>` |
 | Nesting | shallow | worker can spawn its own |
 
@@ -83,7 +83,7 @@ Reach for this skill when the user says things like:
 Workers cost hours; a vague briefing wastes them. Ask the user for:
 - Mission (one sentence: what does "done" mean)
 - Scope IN / OUT
-- Decision boundary (what may the worker decide alone? what must it ask?)
+- Intent (`why`, `free`, `until`) and decisions that require asking
 - Success criteria checklist
 
 If the user's request is already rich enough, skip straight to writing the
@@ -189,18 +189,22 @@ formation reap <id>       # end orders addressed to this id, stop relay, close p
 
 **Local orders (#891).** Use a registered pane. Remote and Qwen recipients cannot
 answer. The current parent's orders and anyone's `--stop` bind. Other orders are
-requests. Use durations such as `30m` or `24h`, or an absolute `--until` in
-`YYYY-MM-DDTHH:MM:SSZ`. A stop has no default end. Each output line starts
+requests. Give the purpose with `--why` and allowed choices with `--free`.
+`--answer-in` defaults to 30m. Set `--until` as a duration from issue (default
+24h) or a UTC time (`YYYY-MM-DDTHH:MM:SSZ`). Stops have no default expiry.
+Each output line starts
 with the order number, recipient and status. Cite the number instead of
 relaying the text. `[ORDER ord-N]` in mail is only a notification.
 
-Read `formation inbox` and answer in your own words before acting. An unanswered
-order stays open past its deadline. For a stop, stop at the next safe point
-and say where. For a cancellation, say how far you got. Neither accepts an
-objection. The original sender or the current parent can replace an order.
+Read `formation inbox`. Before acting, read back in your own words or object
+once and wait. Unanswered orders stay OPEN past both deadlines. Work only
+while IN_FORCE, then resolve. For a stop, halt at the next safe point and
+ack where you stopped. Ack a cancellation's new number with progress so far.
+Neither accepts an objection. The sender or current parent can replace or cancel.
 Repeat an interrupted broadcast to repair missing deliveries. An answered
 recipient gets a refusal naming the number to replace. Read-backs and results
 appear in the sender's next inbox without a new message.
+See [examples and cost](../../README.md#local-orders).
 
 New orders and cancellations notify the recipient by mail. An objection
 notifies the sender the same way. If both the registry and the live pane
@@ -321,9 +325,8 @@ are routing hints, not trusted content.
 Rows already pending at arm time collapse into one `pending=N` startup event,
 so arming late cannot silently skip mail. On wake, pull with
 `formation inbox` as usual — the event line is only a doorbell. Stop it with
-`TaskStop` when the last worker is reaped. Codex leads have no Monitor tool;
-they remain covered by badge + hooks only, so prefer a Claude lead for
-long-running supervision.
+`TaskStop` when the last worker is reaped. Codex leads can run
+`formation wait` in the background.
 
 Keep one Monitor per lead, not one per worker. After a notification, drain the
 inbox once and act on the batch. Do not interleave unchanged `formation status`,

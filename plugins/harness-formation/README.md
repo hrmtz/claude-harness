@@ -120,7 +120,7 @@ formation spawn --host <label> ./briefing.md refactor-3   # on another host, not
 
 formation status                                          # all workers
 formation inbox                                           # their reports
-formation msg refactor-1 "switch to approach B"
+formation msg refactor-1 "The build log is available"
 formation reap refactor-1
 ```
 
@@ -163,8 +163,7 @@ registry and `@formation_exclusive_input`. Only then may
 short pull nudge. The message body stays in the mailbox.
 New local orders, cancellations and objections automatically use this nudge
 when the recipient's registry row and live pane both confirm exclusive input.
-Their text stays in the order ledger. See the [order notices](skills/formation/SKILL.md#3-supervise)
-for `formation wait` and `formation inbox --follow`.
+Their text stays in the order ledger. See [Local orders](#local-orders).
 Every injection remains `receipt unconfirmed` and uses the shared delayed-submit
 primitive. On a Claude Code or Codex pane it waits up to about 5 s for a running
 turn to end and otherwise pastes nothing (`inject=skipped-busy`; mail-nudge
@@ -175,6 +174,70 @@ Normal zero-keystroke signals now report
 do not prove that the recipient read its inbox. Do not resend the body. For an
 urgent instruction, inspect `formation status` or the explicit
 `formation-stall-watch`; an idle recipient may not act until a later turn.
+
+### Local orders
+
+Use `formation msg` for information. To track a change of plan, send an order
+between registered local panes. Remote and Qwen recipients cannot answer.
+The [briefing](skills/formation/templates/briefing.md) records the same intent
+(`why`, `free`, `until`) without creating an order.
+
+```bash
+# Lead. Send to worker and keep the printed number (here ord-1).
+formation order --why "Check compatibility" --free "Choose cases" --until 2h worker "Review the parser"
+
+# Worker. Read back in your own words before starting.
+formation inbox
+formation ack ord-1 "I will check old inputs against the new parser"
+# After the check
+formation resolve ord-1 "All old inputs passed"
+```
+
+Give a purpose with `--why` (required) and say what the recipient can decide
+with `--free`. A comma-separated list of IDs gives each recipient a separate
+number. `--answer-in` sets the time to answer (default `30m`). After that,
+an unanswered order is overdue but stays OPEN. `--until` sets the end of
+accepted work as a duration from issue (default `24h`) or a UTC time
+(`YYYY-MM-DDTHH:MM:SSZ`). Even then an OPEN order needs an answer.
+Give your own reading. A copy of the order or a bare `ok` fails.
+Act only while IN_FORCE. A late `ack` can return OVER.
+
+**Change or cancel.** If the inputs are missing, the worker can object once
+before accepting with `formation object ord-1 "The old inputs are missing"`
+and wait. The sender or current parent can replace the order with
+`formation order --why "Check compatibility" --replaces ord-1 worker "Review the fixtures"`
+or cancel it with `formation cancel ord-1 "The check can wait"`. Both end
+the old order. For a cancellation, the worker reports progress under the
+**new** number. `formation ack ord-2 "No tests started"` closes it.
+
+**Stop and completion.** Any registered local sender can issue a stop with
+`formation order --stop --why "Disk full" worker "Pause the build"`.
+The worker stops at the next safe point and reports where in the `ack`.
+A stop has no default expiry. To resume on your own, resolve it with a reason.
+Stops and cancellations allow no objection.
+Local `formation done` exits 6 before sending if the current parent's order
+(including a cancellation) or anyone's stop is OPEN. Other orders are
+requests and never block completion.
+
+**What wakes `formation wait`.** Order mail carries only `[ORDER ord-N]`.
+Check `formation orders` for current work and replies. `formation orders --all`
+includes other agents and closed orders. Cite the number without relaying text.
+
+- Unread orders and cancellations end the recipient's wait. An objection
+  ends the sender's wait. The sender's `wait` also returns on `overdue` or
+  `gone` (someone else reaped the recipient). Run `formation inbox` to mark
+  those notices seen before waiting again.
+- Read-backs, results, replacement by a parent and expiry leave the original
+  sender waiting. Read replies in the next `formation inbox`.
+- `formation inbox --follow` streams mail and order alerts as metadata.
+  Each `wait` or `--follow` process scans the ledger at most once every
+  30 seconds. [`wait`](skills/formation/SKILL.md#one-shot-wait-formation-wait-833)
+  also reports a silent direct child (default `60m`).
+
+**Cost.** In one run of the [synthetic transcripts](tests/test_orders.py),
+an order, request or stop added an estimated 176–199 tokens over `formation msg`
+(characters divided by four) and one response for a separate `ack`. The test
+budget is 250 extra tokens and one extra response per example.
 
 ### Local workers on macOS
 
@@ -414,8 +477,7 @@ Worker `report`, `done`, and `ask` require the caller's proven pane lock to
 match its registry row and the row to name its parent. Exit 8 means the route
 check stopped the command before it wrote mail or ASK state. An absent parent
 pane with a known parent ID still permits pull-only delivery.
-Local `formation done` exits 6 before sending while an order from the current
-parent or a stop from anyone is OPEN. Requests never block completion.
+See [Local orders](#local-orders) for the `formation done` check (exit 6).
 Subagents sharing a pane can inherit its mailbox identity. They should return
 results only to the worker, who alone reports progress and completion. In a
 registered Codex worker, differing nonempty `CODEX_THREAD_ID` and

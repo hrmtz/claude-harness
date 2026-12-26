@@ -99,10 +99,17 @@ tmux pane 内で動作している場合、起動時に window name が `<chassi
 
 Formation worker pane へのメッセージ送信:
 
-- 原則 `formation msg <worker-id> <message>` を使う。本文は mailbox に永続化され、
+- 情報共有には `formation msg <worker-id> <message>` を使う。本文は mailbox に永続化され、
   relay は recipient prompt に **zero keystrokes** の badge/signal だけを設定する。
   `mailbox-send <pane> <body>` も同じ安全な default。signal は receipt ではないため、
   turn 境界で `formation inbox` を読む。
+- ローカルの指示は `formation order --why "<目的>" <id> "<指示>"`、取消は
+  `formation cancel ord-N "<理由>"`。`[ORDER ord-N]` が届いたら `formation orders` で
+  現状を確認し、本文を転送せず番号を引用する。着手前に `formation ack ord-N "<自分の理解>"`
+  で復唱するか、`formation object ord-N "<理由>"` で異議を伝えて待つ。完了時は
+  `formation resolve ord-N "<結果>"`。停止・取消には安全に止めた位置を `ack` で返す。
+  現在の親からの指示、または任意の送信者からの停止指示が OPEN なら `formation done` は exit 6。
+  依頼は完了報告を妨げない。
 - idle は prompt-empty の証明ではない。通常 pane へ本文を paste して wake しない。
 - `tmux capture-pane` は描画スナップショットであり editor buffer API ではない。
   input box の文字は draft / 直前入力 ghost / chassis の auto-suggestion のいずれか判別不能。
@@ -151,4 +158,4 @@ Kimi/Codex は本節の rules を直接適用）
 全 reviewer 共通（GitHub 上の Codex review を含む）: この diff で事実と合わなくなる文書を、
 file と行番号で挙げる。古くなった文書は P1 の指摘とする。
 
-<!-- harness-agents-template: rev=2026-12-24.footprint -->
+<!-- harness-agents-template: rev=2026-12-26.orders -->

@@ -15,14 +15,13 @@ Messaging a Formation worker pane:
 
 The mailbox-first contract is:
 
-1. Prefer `formation msg <worker-id> <message>`. It appends an immutable
+1. Use `formation msg <worker-id> <message>` for information. It appends an immutable
    mailbox row; the relay sets a badge/signal with **zero keystrokes** sent to
    the recipient prompt. `mailbox-send <pane> <body>` has the same safe
-   default. Worker `formation report/done/ask` and parent `ack/resolve` use the
+   default. Worker `formation report/done/ask` and parent ASK answers use the
    same relay-or-direct signaling policy after their durable append. The first
-   `ack/resolve` also types one short pull nudge into the local worker that
-   waits on that ASK. The
-   mailbox row is the delivery guarantee; a signal is not a receipt.
+   answer also types a short pull nudge into the waiting local worker's prompt.
+   A badge does not confirm that the recipient read the mail.
    Recipients run `formation inbox` at turn boundaries.
    Lifecycle senders return exit `4` only when the row/state is already durable
    but a known pane could not be signaled. Do not automatically retry
@@ -66,6 +65,15 @@ The mailbox-first contract is:
 5. Shell-command launches (starting a CLI or running a command in a pane)
    stay single-`Enter`. The double-submit rail applies to pane MESSAGE
    textareas only — do not conflate the two.
+
+Use `formation order --why "<purpose>" <id> "<text>"` for tracked local work
+and `formation cancel ord-N "<why>"` to withdraw it. On `[ORDER ord-N]`, check
+`formation orders`. Cite the number without relaying text. Before acting, run
+`formation ack ord-N "<your reading>"` in your own words or
+`formation object ord-N "<reason>"` and wait. Finish accepted work with
+`formation resolve ord-N "<result>"`. Ack stops and cancellations with progress
+at the next safe point. While OPEN, the current parent's orders and anyone's
+stops block `formation done` (exit 6). Requests do not.
 
 `formation ask` is a semantic protocol above mailbox transport. It creates a
 durable request id and `WAITING_PARENT` state in a separate request event
