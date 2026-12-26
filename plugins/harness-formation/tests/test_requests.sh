@@ -1,4 +1,25 @@
 #!/usr/bin/env bash
+# macOS proves the caller's pane against a real tmux server and its process
+# tree (#900). There this file reruns itself in a pane of a private tmux
+# server on its own socket, like test_worker_memory.sh (#878).
+if [[ "$OSTYPE" == darwin* && -z "${REQUESTS_FIXTURE_SOCKET:-}" ]]; then
+  set -euo pipefail
+  real_tmux="$(type -P tmux)" || { echo "tmux required on macOS" >&2; exit 1; }
+  outer="$(cd "$(mktemp -d)" && pwd -P)"
+  export REQUESTS_FIXTURE_TMUX="$real_tmux" REQUESTS_FIXTURE_SOCKET="$outer/pane.sock"
+  # Only the server this test started, on its own socket. Never the live one.
+  trap '[[ ! -S "$REQUESTS_FIXTURE_SOCKET" ]] ||
+    "$real_tmux" -S "${REQUESTS_FIXTURE_SOCKET:?}" kill-server 2>/dev/null || true
+    rm -r "${outer:?}"' EXIT
+  self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+  env -u TMUX -u TMUX_PANE "$real_tmux" -S "$REQUESTS_FIXTURE_SOCKET" -f /dev/null \
+    new-session -d -s fixture "$(printf '%q ' "$BASH" "$self")>$(printf '%q' "$outer/out") 2>&1;
+      echo \$? >$(printf '%q' "$outer/rc.tmp") && mv $(printf '%q ' "$outer/rc.tmp" "$outer/rc")"
+  for _ in $(seq 1 600); do [[ ! -e "$outer/rc" ]] || break; sleep 0.5; done
+  cat "$outer/out"
+  [[ -e "$outer/rc" ]] || { echo "FAIL: test_requests timed out in its fixture pane" >&2; exit 1; }
+  exit "$(<"$outer/rc")"
+fi
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
 # The pane proof asks the tmux server that $TMUX names; here that is this file's tmux stub.
 export TMUX="${TMUX:-/nonexistent/formation-test-stub-tmux,1,0}"
@@ -22,6 +43,28 @@ export FORMATION_REQUEST_LOG="$FORMATION_REQUEST_DIR/events.jsonl"
 export FORMATION_SELF=worker-a
 export FORMATION_PARENT=parent-a
 unset TMUX_PANE
+if [[ -n "${REQUESTS_FIXTURE_SOCKET:-}" ]]; then
+  # The macOS proof lists panes with the tmux on PATH. Give it the private
+  # server's real rows, relabelled as the simulated caller's pane the way the
+  # tmux() stub below answers on Linux; ancestry and server pid stay real.
+  mkdir "$FIXTURE/bin"
+  cat >"$FIXTURE/bin/tmux" <<'SH'
+#!/bin/bash
+[[ "$*" == 'list-panes -a -F #{pid} #{pane_id} #{pane_pid} #{pane_dead}' ]] || exit 1
+pane="${caller_pane:-}"
+if [[ -z "$pane" ]]; then
+  case "${FORMATION_SELF:-}" in
+    worker-a) pane=%999 ;;
+    worker-lead-child) pane=%997 ;;
+    worker-legacy) pane=%996 ;;
+    *) exit 0 ;;
+  esac
+fi
+"$REQUESTS_FIXTURE_TMUX" -S "$REQUESTS_FIXTURE_SOCKET" "$@" | awk -v pane="$pane" '{ $2 = pane; print }'
+SH
+  chmod +x "$FIXTURE/bin/tmux"
+  export PATH="$FIXTURE/bin:$PATH"
+fi
 
 TMUX_LOG="$FIXTURE/tmux.log"
 TMUX_LOAD_LOG="$FIXTURE/tmux-load.log"
@@ -483,7 +526,7 @@ grep -Fq '== MAILBOX HISTORY (last 50 addressed rows) ==' <<<"$history"
   source "$HERE/../bin/formation"
   export TMUX_PANE=%171
   unset FORMATION_SELF FORMATION_PARENT FORMATION_PARENT_PANE
-  caller_pane=%209
+  export caller_pane=%209  # read by the macOS list-panes relabel
   STALE_TMUX_LOG="$FIXTURE/stale-pane-tmux.log"
   : >"$STALE_TMUX_LOG"
   tmux() {
@@ -507,6 +550,18 @@ grep -Fq '== MAILBOX HISTORY (last 50 addressed rows) ==' <<<"$history"
     esac
   }
 
+  if [[ -n "${REQUESTS_FIXTURE_SOCKET:-}" ]]; then
+    # The Linux proof ignores TMUX_PANE. The macOS proof refuses one that names
+    # another pane (darwin_process.py prove_pane), so the split cannot happen there.
+    _MAILBOX_PROOF_PID="" TMUX_PANE=%209 mailbox_prove_caller_pane
+    [[ "$MAILBOX_CALLER_PANE" == %209 ]]
+    _MAILBOX_PROOF_PID=""
+    if mailbox_prove_caller_pane 2>/dev/null || [[ -n "$MAILBOX_CALLER_PANE" ]]; then
+      echo "FAIL: macOS proved a pane despite a stale TMUX_PANE" >&2
+      exit 1
+    fi
+    exit 0
+  fi
   mailbox_require_identity
   actual_parent="$(self_id)"
   [[ "$actual_parent" == "pane-209" ]]
