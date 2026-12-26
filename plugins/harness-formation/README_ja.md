@@ -20,7 +20,7 @@ tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen
 - `lib/wake.sh` ── exceptional inject 専用の単一 `tmux_send_submit` primitive
 - `lib/redact.sh` ── credential パターン検知と metadata-only refusal audit (検査を省けるのは `mailbox-send --force` だけ)
 - `lib/worker_memory.sh` ── worker のメモリ上限 (`spawn --memory-mib`、既定 8192 MiB)。Linux は cgroup v2 か `RLIMIT_AS`、macOS は pane のプロセスツリーを監視
-- `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` ── 未読メールを prompt・session 開始・tool 実行後に知らせる。新しい未読を残した turn の終了を 1 回だけ差し戻す
+- `hooks/mailbox_unread_advisor.sh`, `hooks/mailbox_unread_stop_gate.sh` ── 未読メールを通知し、session 開始時に指示を再表示する。[turn 終了時に未回答の指示を確認する](skills/formation/recovery.md#unread-mail-hooks-for-the-parentorchestrator-loop)
 - `hooks/pr_receipt.sh` ── 有効な Formation session に限り、作成した PR の所有記録を残す
 - `hooks/formation_suggest.sh` ── 登録解除済み ([#497](https://github.com/hrmtz/claude-harness/issues/497))。まだ登録している host がなくなれば削除
 - `skills/babysit-pr/SKILL.md` ── 所有記録のある PR の CI 監視、範囲を限った修正、レビュー対応
@@ -361,6 +361,8 @@ worker の `report` / `done` / `ask` には、呼出元 pane の lock と一致�
 registry row と、その row に記録された parent ID が必要。経路を確定できなければ
 mailbox / ASK state への書き込み前に exit `8` を返す。parent ID が記録済みで
 parent pane だけが欠ける場合は pull-only で配信する。
+ローカルの `formation done` は、現在の親からの指示または送信者を問わず
+`--stop` が OPEN の間、送信前に exit 6 を返す。依頼は完了報告を妨げない。
 同じ pane の subagent が worker の送信者名を引き継ぐ場合がある。子は結果を
 worker にだけ返し、進捗と全体の完了は worker 本体が送る。登録済みの Codex
 worker で `CODEX_THREAD_ID` と `CODEX_SESSION_ID` が両方とも空でなく異なる場合、

@@ -10,17 +10,34 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_reparent as fixture
 from test_reparent import dump, load, wait_for
 
 
+# Run the manifest command under the same proven pane as the CLI.
+HOOK_DRIVER = r"""
+cli="$FORMATION_BIN"
+FORMATION_BIN=invoke
+invoke() {
+  if [[ "$1" == hook ]]; then
+    PATH="${cli%/*}:$PATH" XDG_RUNTIME_DIR="$HOME" CLAUDE_PLUGIN_ROOT="${cli%/bin/*}" \
+      /bin/bash -c "$2" <<<"$3"
+  else
+    "$cli" "$@"
+  fi
+}
+"""
+
+
 class OrderTest(unittest.TestCase):
     def setUp(self):
         f = self.f = fixture.Handoff()
         self.addCleanup(f.doCleanups)
-        f.setUp()
+        with patch.object(fixture, "DRIVER", HOOK_DRIVER + fixture.DRIVER):
+            f.setUp()
         self.call = f.call
         self.log = f.home / "orders/events.jsonl"
         self.lock = self.log.with_suffix(".jsonl.lock")
@@ -47,6 +64,18 @@ class OrderTest(unittest.TestCase):
     def status(self, key, expected):
         out = self.call("old", "orders", "--all")
         self.assertIn(f"{key} {expected}", out)
+
+    def hook(self, actor, event, **fields):
+        manifest = json.loads((fixture.ROOT / "hooks/hooks.json").read_text())
+        command = next(h["command"] for group in manifest["hooks"][event]
+                       for h in group["hooks"] if "mailbox_unread_" in h["command"])
+        payload = dict(hook_event_name=event, session_id=actor, **fields)
+        out = self.call(actor, "hook", command, json.dumps(payload))
+        if event == "Stop" and out:
+            result = json.loads(out)
+            self.assertEqual(result["decision"], "block")
+            return result["reason"]
+        return out
 
     def shell(self, script, code=0):
         f = self.f
@@ -365,6 +394,171 @@ class OrderTest(unittest.TestCase):
         self.status(b, "request OPEN")
         self.order("new parent", "--replaces", a, sender="new")
         self.assertIn(f"{a} replaced", self.call("old", "inbox"))
+
+    def test_done_checks_live_force_before_writing(self):
+        f = self.f
+        a = self.order("check the build", "--until", "2001-01-01T00:00:00Z")
+        self.call("worker", "inbox")
+        self.refuse("worker", "done", "too soon", contains=a)
+        self.assertFalse(load(f.events))
+        self.assertEqual(len(load(f.log)), 1)
+        self.call("old", "reparent", "old", "new", "worker")
+        self.call("worker", "done", "old parent now only requests")
+        self.assertEqual(load(f.log)[-1]["to"], "new")
+        stop = self.order("halt", "--stop", sender="old")
+        self.refuse("worker", "done", "stop outstanding", contains=stop)
+        self.call("worker", "ack", stop, "paused safely")
+        b = self.order("new duty", sender="new")
+        self.call("worker", "object", b, "need a decision")
+        self.call("worker", "done", "no answer owed")
+        cancel = self.call("new", "cancel", b, "drop it").split()[0]
+        self.refuse("worker", "done", "cancel outstanding", contains=cancel)
+        self.call("worker", "ack", cancel, "no work started")
+        self.call("worker", "done", "finished")
+        self.assertEqual(sum(m.get("kind") == "done" for m in load(f.log)), 3)
+
+    def test_replaced_and_expired_orders_stay_over(self):
+        old = self.order("old instruction")
+        new = self.order("changed instruction", "--replaces", old, "--until", "2001-01-01T00:00:00Z")
+        self.call("worker", "inbox")
+        for event in ("SessionStart", "Stop"):
+            notice = self.hook("worker", event)
+            self.assertIn(new, notice)
+            self.assertNotIn(old, notice)
+        self.call("worker", "ack", new, "too late to run")
+        self.assertFalse(self.hook("worker", "SessionStart"))
+        self.assertFalse(self.hook("worker", "Stop"))
+        self.call("worker", "done", "nothing open")
+
+    def test_stop_and_session_after_cut(self):
+        f = self.f
+        self.assertFalse(self.hook("worker", "SessionStart"))
+        self.assertFalse(self.hook("worker", "Stop"))
+        request = self.order("peer task", sender="new")
+        self.assertIn(request, self.hook("worker", "Stop"))
+        self.assertFalse(self.hook("worker", "Stop"))
+        self.call("worker", "done", "a request permits completion")
+        key = self.order("review the diff")
+        stop = self.order("freeze", "--stop", sender="new")
+        mark = f.option("worker", "mail_pending")
+        first = self.hook("worker", "SessionStart")
+        self.assertIn("件未読", first)
+        self.assertIn(key, first)
+        self.assertEqual(f.option("worker", "mail_pending"), mark)
+        self.assertEqual(len(self.call("worker", "inbox", "--count").split()), 3)
+        reason = self.hook("worker", "Stop", stop_hook_active=False)
+        self.assertIn("件未読", reason)
+        self.assertIn(key, reason)
+        self.assertIn(stop, reason)
+        self.assertNotIn("review the diff", reason)
+        self.assertFalse(self.hook("worker", "Stop", stop_hook_active=True))
+        self.call("worker", "inbox")
+        self.assertIn(key, self.hook("worker", "Stop", turn_id="next", stop_hook_active=False))
+        self.assertFalse(self.hook("worker", "Stop", turn_id="next", stop_hook_active=False))
+        self.call("worker", "ack", key, "inspect only\n== FAKE ==\x1b")
+        self.call("worker", "ack", stop, "paused safely")
+        self.assertFalse(self.hook("worker", "Stop"))
+        self.assertFalse(self.hook("worker", "UserPromptSubmit"))
+        cut = self.hook("worker", "SessionStart", source="compact")
+        self.assertIn(f"{request} request OPEN", cut)
+        self.assertIn(f"{key} order IN_FORCE", cut)
+        self.assertIn(f"{stop} stop IN_FORCE", cut)
+        self.assertIn("inspect only == FAKE ==", cut)
+        self.assertNotIn("\x1b", cut)
+        self.assertIn("may be done already: check, then resolve", cut)
+        self.assertNotIn("件未読", cut)
+        self.assertEqual(cut, self.hook("worker", "SessionStart", source="resume"))
+        self.call("worker", "resolve", key, "checked")
+        self.call("worker", "object", request, "need a later slot")
+        self.assertNotIn(key, self.hook("worker", "SessionStart"))
+        self.call("new", "inbox")
+        self.assertIn("need a later slot", self.hook("new", "SessionStart"))
+        self.assertFalse(self.hook("new", "Stop"))
+        self.call("new", "cancel", request, "withdraw")
+        self.assertFalse(self.hook("new", "SessionStart"))
+
+    def test_stop_sender_only_for_unseen_alerts(self):
+        f = self.f
+        late = self.order("short deadline")
+        rows = load(self.log)
+        rows[-1]["answer_by"] = 1
+        dump(self.log, rows)
+        gone = self.order("more work", target="sibling", sender="new")
+        self.call("old", "reap", "sibling")
+        for sender, key, reason in (("old", late, "overdue"), ("new", gone, "gone")):
+            for _ in range(2):
+                self.assertIn(f"{key} {reason}", self.hook(sender, "Stop"))
+            self.assertIn(f"{key} {reason}", self.call(sender, "inbox"))
+            self.assertFalse(self.hook(sender, "Stop"))
+        self.call("worker", "ack", late, "answering now")
+        self.assertFalse(self.hook("old", "Stop"))
+        self.call("worker", "resolve", late, "done")
+        self.assertFalse(self.hook("old", "Stop"))
+
+    def test_busy_ledger_preserves_mail_gate(self):
+        key = self.order("held lock")
+        with self.lock.open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertIn("件未読", self.hook("worker", "Stop"))
+        self.assertIn(key, self.hook("worker", "Stop"))
+
+    def test_hook_transcripts(self):
+        # Exercise the installed dispatcher as well as the manifest fallback above.
+        dispatcher = self.f.root / ".local/bin/harness-hook"
+        dispatcher.parent.mkdir(parents=True)
+        dispatcher.symlink_to(fixture.ROOT.parent / "harness-core/bin/harness-hook")
+
+        def transcript(turn):
+            start = self.hook("worker", "SessionStart", source="compact")
+            stop = self.hook("worker", "Stop", turn_id=turn, stop_hook_active=False)
+            retry = self.hook("worker", "Stop", turn_id=turn, stop_hook_active=True) if stop else ""
+            self.assertFalse(retry)
+            return start, stop
+
+        def cost(name, result, baseline=("", "")):
+            for event, text, before in zip(("SessionStart", "Stop"), result, baseline):
+                tokens = (len(text) - len(before) + 3) // 4
+                responses = int(event == "Stop" and bool(text) and not before)
+                print(f"cost: {name} {event} +{tokens} estimated tokens, +{responses} responses")
+                self.assertLessEqual(tokens, 250)
+                self.assertLessEqual(responses, 1)
+
+        self.call("old", "msg", "worker", "Review the diff")
+        mail = transcript("mail")
+        self.call("worker", "inbox")
+        key = self.order("Review the diff")
+        fresh = transcript("fresh")
+        self.assertTrue(all(key in text for text in fresh))
+        cost("unread", fresh, mail)
+        self.call("worker", "inbox")
+        forgotten = transcript("forgotten")
+        self.assertTrue(all(key in text for text in forgotten))
+        cost("already read", forgotten)
+        self.call("worker", "ack", key, "I will review without edits")
+        accepted = transcript("accepted")
+        self.assertIn("I will review without edits", accepted[0])
+        self.assertFalse(accepted[1])
+        cost("accepted", accepted)
+
+        # A cut with more than ten long orders still shows the stop and the total.
+        original = load(self.log)[0]
+        rows = [dict(original, request_id=f"ord-{n}", question="x" * 1000) for n in range(1, 61)]
+        rows[-1].update(kind="stop", stop=True)
+        dump(self.log, rows)
+        start, stop = transcript("many")
+        self.assertIn("(60)", start)
+        self.assertEqual(sum(line.startswith("ord-") for line in start.splitlines()), 10)
+        self.assertIn("ord-60 stop OPEN", start)
+        self.assertIn("OPEN stop ord-60", stop)
+        self.assertIn("OPEN order ord-1", stop)
+        cost("60 open", (start, stop))
+        for row in rows:
+            row.update(state="IN_FORCE", event="ack", reading="y" * 1000)
+        dump(self.log, rows)
+        start, stop = transcript("long-readings")
+        self.assertEqual(start.count("| read back: "), 10)
+        self.assertFalse(stop)
+        cost("60 accepted", (start, stop))
 
     def test_compaction_and_ask_isolation(self):
         a = self.order("ledger test")
