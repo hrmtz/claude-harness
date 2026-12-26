@@ -11,10 +11,11 @@ def handles_orders(command):
     lexer = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars=";&|()`\n")
     lexer.whitespace_split = True
     lexer.whitespace = " \t\r"
+    lexer.commenters = ""  # shlex starts a comment at any '#', bash only at a word start (#916)
     try:
         words = list(lexer)
     except ValueError:
-        words = command.split()
+        words = re.split(r"[\s;&|()`]+", command)
     for i, word in enumerate(words):
         if "formation" not in word:
             continue

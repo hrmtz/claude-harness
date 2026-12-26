@@ -1012,6 +1012,11 @@ class SubagentTest(unittest.TestCase):
         self.assertEqual(check('echo "$(formation orders)"'), "deny")
         self.assertEqual(check('formation ack "$id" reading'), "deny")
         self.assertEqual(check('formation msg worker note;formation "order" --why why w task'), "deny")
+        self.assertEqual(check("echo a#b; formation order --why w worker task"), "deny")
+        self.assertEqual(check("echo a#b 'x;formation order --why w worker task"), "deny")
+        self.assertEqual(check("echo 'x;formation&&formation order --why w worker task"), "deny")
+        # A real comment that names the command is denied too: the hook does not parse comments.
+        self.assertEqual(check("echo hi # formation order"), "deny")
         self.assertIsNone(check("formation ack req-other"))
         self.assertIsNone(check("formation msg worker information"))
         self.assertIsNone(check('formation msg worker "formation order --why test lead task"'))
