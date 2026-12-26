@@ -1,6 +1,6 @@
 # Formation orders (#891)
 
-Status: revision 4, after review round 3. Design only; nothing here is built.
+Status: revision 4, after review round 3. See the [optional typing record](../../plugins/harness-formation/README.md#optional-typing-record) for slice 6.
 
 An order between agents arrives, is understood, and dies when it is cancelled, without the
 owner carrying messages.

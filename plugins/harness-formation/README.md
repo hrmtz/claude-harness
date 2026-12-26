@@ -80,6 +80,31 @@ After install:
    state, preserves foreign content, and takes a persistent Sanada backup
    before modifying an existing file.
 
+### Optional typing record
+
+The owner can enable the record for one tmux server. From a pane on that server,
+in the same plugin directory that runs the Claude Code hook, run
+`python3 -IB lib/typing_record.py install`. Use `python3 -IB lib/typing_record.py remove`
+to remove only `after-send-keys[891]` and `after-paste-buffer[891]`. Other hook
+entries and the recorded file stay in place. Neither hook starts automatically.
+
+The hooks run in the background. They record time, server, target pane and flag
+letters in `~/.formation/typing.jsonl` (under `FORMATION_HOME` if set, mode 0600).
+The existing UserPromptSubmit hook adds a witness with the session and prompt
+IDs, a SHA-256 digest of the exact UTF-8 prompt, effective hooks, pipe and pane
+synchronization state, and whether the prompt was a CLI argument. No input text
+or argument values go into the record.
+
+With `lib/` on the Python import path, call
+`typing_label.label(cli, row, previous, path)` with the CLI name, the original
+transcript row, the preceding human input in the pane (including queued input)
+and the record path. Only Claude is supported. An entire Formation bootstrap or
+nudge is `agent`. A human terminal input needs matching clean witnesses at both
+ends, no program input through three seconds after submission, and a record
+continuing past that window to be `typed`. Other cases are `unknown`, including
+tagged pastes. A short untagged paste, input through an attached client or
+another tmux hook, or a dropped program record can still look `typed`.
+
 ## Use
 
 ```bash

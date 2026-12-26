@@ -12,8 +12,8 @@ FAIL=0
 ok()  { PASS=$((PASS+1)); printf 'ok - %s\n' "$1"; }
 bad() { FAIL=$((FAIL+1)); printf 'bad - %s\n' "$1"; }
 
-TEST_TMP="$(mktemp -d)"
-trap 'rm -rf "$TEST_TMP"' EXIT
+TEST_TMP="$(mktemp -d)" || exit 1
+trap 'rm -rf "${TEST_TMP:?}"' EXIT
 export HOME="$TEST_TMP/home"
 export FORMATION_HOME="$TEST_TMP/formation-home"
 export FORMATION_MAILBOX="$TEST_TMP/mailbox/log.jsonl"

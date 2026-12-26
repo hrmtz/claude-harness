@@ -18,8 +18,6 @@ if [[ -z "$formation_bin" && -n "${HOME:-}" &&
       -x "${HOME}/.local/bin/formation" ]]; then
   formation_bin="${HOME}/.local/bin/formation"
 fi
-[[ -n "$formation_bin" ]] || exit 0
-
 # Split at the literal tab so an absent event never consumes the session ID.
 if fields=$(jq -ers 'select(length == 1) | .[0] |
     [.hook_event_name // "", .session_id // ""] | @tsv' 2>/dev/null <<<"$payload") &&
@@ -31,6 +29,12 @@ else
   event=$(jq -r '.hook_event_name // empty' 2>/dev/null <<<"$payload" || true)
   session=$(jq -r '.session_id // empty' 2>/dev/null <<<"$payload" || true)
 fi
+if [[ "$event" == UserPromptSubmit && -n "${TMUX:-}" &&
+      -f "${FORMATION_HOME:-${HOME:-}/.formation}/typing.jsonl" ]]; then
+  python3 -IB "${BASH_SOURCE[0]%/*}/../lib/typing_record.py" witness \
+    <<<"$payload" >/dev/null 2>&1 || true
+fi
+[[ -n "$formation_bin" ]] || exit 0
 [[ -n "$session" ]] || session="ppid-$PPID"
 session="${session//[^a-zA-Z0-9_-]/_}"
 
