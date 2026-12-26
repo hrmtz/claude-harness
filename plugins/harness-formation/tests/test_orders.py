@@ -123,6 +123,8 @@ class OrderTest(unittest.TestCase):
         view = self.call("new", "inbox")
         self.assertNotIn("staging is busy", view)
         self.assertIn(f"{a} replaced", view)
+        self.assertNotIn(f"{a} read", view)
+        self.assertIn("| read back: staging after all", view)
         self.assertNotIn(f"{a} replaced", self.call("new", "inbox"))
 
     def test_deadlines_and_answers(self):
@@ -141,6 +143,8 @@ class OrderTest(unittest.TestCase):
         self.status(a, "order OVER")
         view = self.call("old", "inbox")
         self.assertIn(f"{a} resolved", view)
+        self.assertNotIn(f"{a} read", view)
+        self.assertIn("| read back: late but read", view)
         self.assertIn("tests passed", view)
         self.assertEqual(load(self.log)[-1]["reading"], "late but read")
         self.assertEqual(len(load(self.f.log)), 1)
@@ -265,6 +269,10 @@ class OrderTest(unittest.TestCase):
         self.assertIn(f"{a} read", out)
         self.assertIn("ordinary row", out)
         self.assertNotIn(f"{a} read", self.call("old", "inbox"))
+        self.call("worker", "resolve", a, "finished")
+        result = self.call("old", "inbox")
+        self.assertIn(f"{a} resolved", result)
+        self.assertNotIn("doing the work", result)
 
     def test_repair_cancel_and_object_doorbells(self):
         f = self.f

@@ -220,20 +220,20 @@ class Orders:
         if state == "OBJECTED" and sender == actor:
             print(f"  formation cancel {key} <why> or order --replaces {key}")
 
-    def news(self, actor, row):
+    def reply_reason(self, actor, row):
         key = row["request_id"]
         _, reason = self.state(row)
         if reason == "overdue":
-            yield "overdue"
-        if reason == "recipient gone" and row["actor"] != actor:
-            yield "gone"
+            return "overdue"
+        if reason == "recipient gone":
+            return "gone" if row["actor"] != actor else None
         if (key in self.successor and not row["closed"] and reason != "expired"
                 and self.rows[self.successor[key]]["parent_id"] != actor):
-            yield "replaced"
-        if row.get("reading"):
-            yield "read"
+            return "replaced"
+        if row["event"] == "ack":
+            return "read"
         if row["event"] == "resolve":
-            yield "resolved"
+            return "resolved"
 
     def show(self, actor, mode, home):
         require(IDENTITY.fullmatch(actor), "invalid caller id", 8)
@@ -253,20 +253,20 @@ class Orders:
                     heading = True
                 self.describe(row, actor)
             if sender and mode != "all":
-                for reason in self.news(actor, row):
-                    pair = f"{key} {reason}"
-                    if pair not in seen:
-                        shown.append(pair)
+                reason = self.reply_reason(actor, row)
+                if reason and f"{key} {reason}" not in seen:
+                    shown.append(f"{key} {reason}")
         if shown:
             print("== ORDER REPLIES ==")
             for pair in shown:
                 key, reason = pair.split()
                 row = self.rows[key]
                 print(f"{pair} from={row['worker_id']} {self.status(row)}")
-                if reason == "read":
+                # A newer reply can arrive before the sender first sees the reading.
+                if row.get("reading") and f"{key} read" not in seen:
                     print(data("original", row["question"]))
                     print(data("read back", row["reading"]))
-                elif reason == "resolved":
+                if reason == "resolved":
                     print(data("result", row["summary"]))
             if mode == "inbox":
                 sys.stdout.flush()
