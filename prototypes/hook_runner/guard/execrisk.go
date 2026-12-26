@@ -789,7 +789,8 @@ func tmuxInertSegment(words []string, stdinData bool) bool {
 	case tool == "cd":
 		return true
 	case tool == "formation" && len(args) > 0:
-		return contains([]string{"ack", "msg", "report", "ask", "done", "verdict", "resolve", "review-request"}, args[0])
+		return contains([]string{"ack", "msg", "report", "ask", "done", "verdict", "resolve", "review-request",
+			"order", "object", "cancel"}, args[0])
 	case tool == "gh" && len(args) >= 2 && (args[0] == "pr" || args[0] == "issue") &&
 		(args[1] == "comment" || args[1] == "create"):
 		return ghTextMentions(args)
