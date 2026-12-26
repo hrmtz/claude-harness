@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Per-tool quarantine for sessions latched by fabricated-user-turn detection.
 
-State and payload failures are fail-open. During quarantine, ambiguous
-shell syntax or an exhausted scan budget requires operator acknowledgement.
+State and payload failures are fail-open; on Claude the first one in a
+session shows a warning (#284). During quarantine, ambiguous shell syntax or an
+exhausted scan budget requires operator acknowledgement.
+
+Before each Claude tool call, the last assistant message in the transcript tail
+is checked with the Stop advisor's detector, so a fabricated turn quarantines the
+tools of the message that contains it, not only those after the next Stop (#284).
 """
 from __future__ import annotations
 
@@ -256,34 +261,102 @@ def arm_session(session_id: object, fingerprint: str, armed_by: str) -> bool:
         ):
             raise GuardError("invalid armed_by")
         with _session_lock(sid) as path:
-            state = _read_state(path)
-            if (
-                state is not None
-                and state["status"] == "active"
-                and state["armed_by"] in ALL_TOOL_QUARANTINE_REASONS
-                and armed_by not in ALL_TOOL_QUARANTINE_REASONS
-            ):
-                return True
-            if (
-                state is not None
-                and state["incident_fingerprint"] == fingerprint
-                and state["armed_by"] == armed_by
-            ):
-                return True
-            state = {
-                "version": VERSION,
-                "status": "active",
-                "armed_by": armed_by,
-                "incident_fingerprint": fingerprint,
-                "detected_at": _now(),
-                "pending_tool_use_ids": [],
-            }
-            _write_state(path, state)
-        _log(f"armed session={sid} armed_by={armed_by}")
+            _, written = _arm_locked(path, _read_state(path), fingerprint, armed_by)
+        if written:
+            _log(f"armed session={sid} armed_by={armed_by}")
         return True
     except Exception as exc:
         _log(f"arm fail-open: {type(exc).__name__}")
         return False
+
+
+def _arm_locked(path: Path, state: dict | None, fingerprint: str, armed_by: str) -> tuple[dict, bool]:
+    """Return the session state after arming and whether it was rewritten. Hold the lock."""
+    if state is not None and (
+        (
+            state["status"] == "active"
+            and state["armed_by"] in ALL_TOOL_QUARANTINE_REASONS
+            and armed_by not in ALL_TOOL_QUARANTINE_REASONS
+        )
+        or (state["incident_fingerprint"] == fingerprint and state["armed_by"] == armed_by)
+    ):
+        return state, False
+    state = {
+        "version": VERSION,
+        "status": "active",
+        "armed_by": armed_by,
+        "incident_fingerprint": fingerprint,
+        "detected_at": _now(),
+        "pending_tool_use_ids": [],
+    }
+    _write_state(path, state)
+    return state, True
+
+
+def _transcript_fingerprint(payload: dict, sid: str, directory: Path) -> str | None:
+    """Fingerprint a fabricated tail in the transcript's last assistant message, if any.
+
+    Claude only: the detector is calibrated on Claude transcripts. An unchanged
+    transcript (same size and mtime) is not parsed again.
+    """
+    path = payload.get("transcript_path")
+    if not isinstance(path, str) or not os.path.isabs(path) or os.path.basename(path) != f"{sid}.jsonl":
+        return None
+    from hook_compat import host
+
+    if host(payload) != "claude":
+        return None
+    try:
+        info = os.stat(path)
+        cache = directory / f"{sid}.scan"
+        key = [info.st_size, info.st_mtime_ns]
+        with contextlib.suppress(OSError, ValueError):
+            if json.loads(cache.read_text(encoding="utf-8")) == key:
+                return None
+        if __name__ in sys.modules:  # run as a script: let the advisor reuse this module
+            sys.modules.setdefault("fabricated_user_turn_guard", sys.modules[__name__])
+        import fabricated_user_turn_advisor as advisor
+
+        tail = advisor._stop_tail(path)
+    except OSError:
+        return None  # an unreadable transcript stays silent, as in the Stop advisor
+    text, whole = advisor.last_assistant_text_lines(tail.decode("utf-8", "replace").splitlines())
+    detection = advisor.detect_fabricated_tail(text, whole) if isinstance(text, str) else None
+    if detection is None:
+        if tail:  # an incomplete or changing tail is read again on the next call
+            with contextlib.suppress(OSError):  # the cache only saves time
+                _write_state(cache, key)
+        return None
+    if detection == "forged_transport_envelope" and whole:
+        text = whole
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _warn_once(payload: dict, error: str) -> dict | None:
+    """Return a warning for the first guard failure of a Claude session, else None."""
+    try:
+        sid = _validate_session_id(payload.get("session_id"))
+        from hook_compat import host
+
+        if host(payload) != "claude":
+            return None
+        directory = _state_dir()
+        _ensure_state_dir(directory)
+        # Without a latch every later call would warn again, so stay silent instead.
+        os.close(os.open(
+            directory / f"{sid}.warned",
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        ))
+    except Exception:
+        return None
+    return {
+        "systemMessage": (
+            f"fabricated_user_turn_guard: the PreToolUse check failed ({error}). "
+            "This tool call ran without the fabricated-turn check, and so may later ones "
+            f"in this session. Shown once per session; details in {directory / 'guard.log'}."
+        )
+    }
 
 
 def _tokenize(command: str) -> list[str]:
@@ -1034,6 +1107,16 @@ def pre_tool_use(payload: dict) -> dict | None:
             raise GuardError("invalid tool_name")
         with _session_lock(sid) as path:
             state = _read_state(path)
+            if (
+                state is None
+                or state["status"] != "active"
+                or state["armed_by"] not in ALL_TOOL_QUARANTINE_REASONS
+            ):
+                fingerprint = _transcript_fingerprint(payload, sid, path.parent)
+                if fingerprint is not None:
+                    state, written = _arm_locked(path, state, fingerprint, "fabricated_user_turn")
+                    if written:
+                        _log(f"armed session={sid} armed_by=fabricated_user_turn source=pre_tool_use")
             if state is None or state["status"] != "active":
                 return None
             if (
@@ -1053,7 +1136,7 @@ def pre_tool_use(payload: dict) -> dict | None:
         }
     except Exception as exc:
         _log(f"pre fail-open: {type(exc).__name__}")
-        return None
+        return _warn_once(payload, type(exc).__name__)
 
 
 def post_tool_use(payload: dict) -> None:
@@ -1093,9 +1176,11 @@ def _hook() -> int:
         event = payload.get("hook_event_name")
         if event == "PreToolUse":
             output = pre_tool_use(payload)
-            if output is not None:
+            if output is not None and "hookSpecificOutput" in output:
                 decision = output["hookSpecificOutput"]
                 print(permission(payload, decision["permissionDecision"], decision["permissionDecisionReason"]))
+            elif output is not None:
+                print(json.dumps(output, ensure_ascii=False))
         elif event in {"PostToolUse", "PostToolUseFailure"}:
             post_tool_use(payload)
     except Exception as exc:
