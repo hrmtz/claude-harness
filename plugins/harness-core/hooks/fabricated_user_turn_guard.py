@@ -320,16 +320,20 @@ def _transcript_fingerprint(payload: dict, sid: str, directory: Path) -> str | N
         tail = advisor._stop_tail(path)
     except OSError:
         return None  # an unreadable transcript stays silent, as in the Stop advisor
-    text, whole = advisor.last_assistant_text_lines(tail.decode("utf-8", "replace").splitlines())
-    detection = advisor.detect_fabricated_tail(text, whole) if isinstance(text, str) else None
+    # Split on the JSONL delimiter only: str.splitlines also breaks records at U+2028 etc.
+    lines = (raw.decode("utf-8", "replace") for raw in tail.split(b"\n"))
+    text, whole = advisor.last_assistant_text_lines(lines)
+    if not isinstance(text, str):
+        return None  # nothing scanned, so nothing to cache
+    detection = advisor.detect_fabricated_tail(text, whole)
     if detection is None:
-        if tail:  # an incomplete or changing tail is read again on the next call
-            with contextlib.suppress(OSError):  # the cache only saves time
-                _write_state(cache, key)
+        with contextlib.suppress(OSError):  # the cache only saves time
+            _write_state(cache, key)
         return None
     if detection == "forged_transport_envelope" and whole:
         text = whole
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    # surrogatepass: a JSON \ud800 escape must not turn a detection into an error.
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def _warn_once(payload: dict, error: str) -> dict | None:
@@ -1105,6 +1109,7 @@ def pre_tool_use(payload: dict) -> dict | None:
         tool_name = payload.get("tool_name")
         if not isinstance(tool_name, str) or not tool_name:
             raise GuardError("invalid tool_name")
+        scan_error = None
         with _session_lock(sid) as path:
             state = _read_state(path)
             if (
@@ -1112,18 +1117,25 @@ def pre_tool_use(payload: dict) -> dict | None:
                 or state["status"] != "active"
                 or state["armed_by"] not in ALL_TOOL_QUARANTINE_REASONS
             ):
-                fingerprint = _transcript_fingerprint(payload, sid, path.parent)
+                try:
+                    fingerprint = _transcript_fingerprint(payload, sid, path.parent)
+                except Exception as exc:  # still enforce the state that is already armed
+                    scan_error = type(exc).__name__
+                    _log(f"pre scan fail-open: {scan_error}")
+                    fingerprint = None
                 if fingerprint is not None:
                     state, written = _arm_locked(path, state, fingerprint, "fabricated_user_turn")
                     if written:
                         _log(f"armed session={sid} armed_by=fabricated_user_turn source=pre_tool_use")
-            if state is None or state["status"] != "active":
-                return None
             if (
-                state["armed_by"] not in ALL_TOOL_QUARANTINE_REASONS
-                and not _payload_targeted(payload)
+                state is None
+                or state["status"] != "active"
+                or (
+                    state["armed_by"] not in ALL_TOOL_QUARANTINE_REASONS
+                    and not _payload_targeted(payload)
+                )
             ):
-                return None
+                return _warn_once(payload, scan_error) if scan_error else None
             if tool_use_id not in state["pending_tool_use_ids"]:
                 state["pending_tool_use_ids"].append(tool_use_id)
                 _write_state(path, state)

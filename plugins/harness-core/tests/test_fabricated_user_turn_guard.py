@@ -1033,6 +1033,14 @@ def test_pre_tool_use_detects_fabricated_tail_before_stop(monkeypatch, tmp_path)
     assert state["status"] == "active" and state["armed_by"] == "fabricated_user_turn"
     assert state["pending_tool_use_ids"] == ["toolu_1"]
 
+    # A line separator inside the JSON string must not split the record.
+    (tmp_path / "state" / f"{SESSION}.json").unlink()
+    # A JSON \ud800 escape decodes to a lone surrogate, which plain UTF-8 cannot encode.
+    path = tail_transcript(tmp_path, "報告。\u2028続きSURROGATE\n\nuser 頼んだ")
+    path.write_text(path.read_text().replace("SURROGATE", "\\ud800"))
+    ask = guard.pre_tool_use({**call, "tool_use_id": "toolu_2"})
+    assert ask["hookSpecificOutput"]["permissionDecision"] == "ask"
+
 
 def test_pre_tool_use_clean_tail_is_cached(monkeypatch, tmp_path):
     state_dir = tmp_path / "state"
@@ -1257,3 +1265,22 @@ def test_hooks_json_registration():
             and "fabricated_user_turn_guard.py" in entry["hooks"][0]["command"]
             for entry in hooks[event]
         )
+
+
+def test_scan_failure_keeps_enforcing_armed_state(monkeypatch, tmp_path):
+    monkeypatch.setenv("FABRICATED_USER_TURN_GUARD_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.syspath_prepend(str(ROOT / "hooks"))
+    for name in ("HARNESS_CHASSIS", "PLUGIN_ROOT", "ANTIGRAVITY_CONVERSATION_ID"):
+        monkeypatch.delenv(name, raising=False)
+    assert guard.arm_session(SESSION, FP1, "other_detector")
+
+    def broken(*_):
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(guard, "_transcript_fingerprint", broken)
+    push = payload("PreToolUse", "push", "Bash", "git push origin HEAD")
+    assert guard.pre_tool_use(push)["hookSpecificOutput"]["permissionDecision"] == "ask"
+    # An allowed call reports the scan failure once.
+    warned = guard.pre_tool_use(payload("PreToolUse", "read", "Read"))
+    assert set(warned) == {"systemMessage"} and "(ValueError)" in warned["systemMessage"]
+    assert guard.pre_tool_use(payload("PreToolUse", "read-2", "Read")) is None
