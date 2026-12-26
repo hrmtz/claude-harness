@@ -66,6 +66,15 @@ mailbox_init() {
   touch "$MAILBOX_LOG"
 }
 
+# Within one mailbox generation every seq a reader or badge holds is at most
+# the saved counter. A larger value survives from before an operator restore
+# (#905). Without a saved counter there is no such proof.
+mailbox_seq_stale() {
+  local saved
+  saved="$(cat "$MAILBOX_SEQ_STATE" 2>/dev/null)" || return 1
+  [[ "$1" =~ ^[0-9]+$ && "$saved" =~ ^[0-9]+$ && "$1" -gt "$saved" ]]
+}
+
 # A short-lived command holds this shared lock through its final write.
 # Lock the existing directory so remote readers need no new state.
 formation_route_lock() {
@@ -193,6 +202,7 @@ mailbox_read() {
   local after=0
   [[ -f "$cursor_file" ]] && after="$(<"$cursor_file")"
   [[ "$after" =~ ^[0-9]+$ ]] || after=0
+  ! mailbox_seq_stale "$after" || after=0
   # Count in the same pass so advisory probes never copy message bodies into Bash.
   jq -nrc --rawfile log "$MAILBOX_LOG" --arg self "$self" --arg pane "$pane_alias" \
         --argjson after "$after" --arg mode "${3:-}" \

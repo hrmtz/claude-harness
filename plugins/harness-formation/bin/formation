@@ -3209,7 +3209,9 @@ clear_mailbox_badge_through() {
     h_flock -x 201 || exit 1
     local pending
     pending="$(formation_tmux show-options -p -v -t "$pane_target" @formation_mail_pending 2>/dev/null || true)"
-    if [[ "$pending" =~ ^[0-9]+$ && "$pending" -le "$read_through" ]]; then
+    # A badge from before a restore is cleared too (#905).
+    if [[ "$pending" =~ ^[0-9]+$ ]] &&
+       { [[ "$pending" -le "$read_through" ]] || mailbox_seq_stale "$pending"; }; then
       formation_tmux set-option -p -u -t "$pane_target" @formation_mail_pending 2>/dev/null \
         || echo "WARN: inbox read through seq=$read_through but mail badge could not be cleared" >&2
       # Row append happens before signaling. Under the same pane lock used by
@@ -3827,6 +3829,7 @@ cmd_inbox() {
     local cursor=0
     [[ -f "$MAILBOX_CURSOR_DIR/$self.txt" ]] && cursor="$(cat "$MAILBOX_CURSOR_DIR/$self.txt" 2>/dev/null || echo 0)"
     [[ "$cursor" =~ ^[0-9]+$ ]] || cursor=0
+    ! mailbox_seq_stale "$cursor" || cursor=0
     [[ "$history" == "1" ]] || clear_mailbox_badge_through "$cursor" "$self" "$pane_alias" "$pane_id"
     [[ -n "$orders_shown$unresolved$unacked" ]] || echo "(empty)"
     return
