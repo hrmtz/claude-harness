@@ -159,7 +159,11 @@ truly has no concurrent human input, create it with
 `formation spawn --exclusive-input ...`; this records the contract in both the
 registry and `@formation_exclusive_input`. Only then may
 `formation msg --inject <worker> ...` or `mailbox-send ... --inject` send a
-short pull nudge. The durable body always remains in the mailbox.
+short pull nudge. The message body stays in the mailbox.
+New local orders, cancellations and objections automatically use this nudge
+when the recipient's registry row and live pane both confirm exclusive input.
+Their text stays in the order ledger. See the [order notices](skills/formation/SKILL.md#3-supervise)
+for `formation wait` and `formation inbox --follow`.
 Every injection remains `receipt unconfirmed` and uses the shared delayed-submit
 primitive. On a Claude Code or Codex pane it waits up to about 5 s for a running
 turn to end and otherwise pastes nothing (`inject=skipped-busy`; mail-nudge

@@ -772,15 +772,16 @@ Parent (lead) commands:
   formation inbox                         Read open orders, replies and unread reports
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows
-  formation inbox --follow                Stream one metadata line per new mail batch,
-                                          closed child pane or remote heartbeat alert.
+  formation inbox --follow                Stream metadata for new mail, order alerts,
+                                          closed child panes and remote heartbeat alerts.
                                           Arm a Claude Monitor UNFILTERED. No bodies
                                           or changes to the cursor or badge.
   formation wait [--silent-after 60m]     Block, then print one line and exit when unread
                                           mail arrives (a body that starts with
                                           "[REVIEW-COPY " or "[REVIEW-COPY]", or the
                                           same for VERDICT-COPY, does not count; a
-                                          marker later in the body still does) or an
+                                          marker later in the body still does), an order
+                                          is overdue, someone else reaps its recipient, or an
                                           active direct child has sent nothing
                                           for that long (counted from the wait's start if its
                                           last row is older). Run it as a background task.
@@ -3730,10 +3731,11 @@ cmd_inbox() {
     }
     echo "follow: watching to=$f_self${f_pane_alias:+,$f_pane_alias} baseline seq=$f_last interval=${f_interval}s (metadata only; cursor/badge untouched)" >&2
 
-    local f_use_inotify=0
+    local f_use_inotify=0 order_next=0 order_reported=""
     [[ "${FORMATION_INBOX_FOLLOW_FORCE_POLL:-0}" != "1" ]] &&
       command -v inotifywait >/dev/null 2>&1 && f_use_inotify=1
     while true; do
+      order_watch '📬 kind=ORDER' || true
       if [[ "$f_use_inotify" == "1" ]]; then
         inotifywait -qq -t "$f_interval" -e modify -e create -e close_write \
           "$MAILBOX_LOG" 2>/dev/null || true
@@ -4228,6 +4230,7 @@ cmd_wait() {
     *) echo "usage: formation wait [--silent-after <duration>]" >&2; return 2 ;;
   esac
   local self pane_id pane_alias="" interval start now kids line probe="" probe_pid=""
+  local order_next=0 order_reported=""
   self="$(self_id)" || return 1
   pane_id="$(mailbox_resolve_caller_pane || true)"
   [[ -n "$pane_id" ]] && pane_alias="pane-${pane_id#%}"
@@ -4271,6 +4274,7 @@ cmd_wait() {
       fi
     fi
     if [[ -z "$line" ]]; then
+      order_watch 'wait: orders' && return 0
       # Direct children: the latest local row (reap deletes it) and the latest
       # remote row while it is still active.
       kids="$(
