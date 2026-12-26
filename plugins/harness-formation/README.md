@@ -19,6 +19,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `lib/mailbox.sh` | Durable JSONL storage, locking, sequence allocation, and read cursors |
 | `lib/mailbox_delivery.sh` | Shared recipient/sender resolution, relay delegation, and exclusive-injection policy |
 | `lib/mailbox_notify.sh`, `lib/mailbox_relay.sh` | Zero-keystroke pane signaling primitives and the per-worker signal daemon |
+| `lib/mailbox_watch.py` | Each relay keeps one reader. It follows complete JSONL rows by byte offset and uses sequence numbers to skip retained messages after rotation. |
 | `lib/requests.sh` | Durable semantic ASK/ACK/resolve state, separate from transport |
 | `lib/wake.sh`, `lib/redact.sh` | The single exceptional submit primitive and shared credential refusal/audit |
 | `hooks/formation_suggest.sh` | Unregistered in Stage 2 ([#497](https://github.com/hrmtz/claude-harness/issues/497)); kept until no host still registers it, then deleted |

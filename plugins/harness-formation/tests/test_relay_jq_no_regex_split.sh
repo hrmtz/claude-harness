@@ -4,8 +4,8 @@
 #   jq -Rs '[splits("\n") | ...]'
 # jq 1.7's splits() is the ONIGURUMA regex splitter; on a slurped ~1MB log it
 # took ~4s/call vs ~0.01s for the literal split("\n")[] (~400x). The relay
-# driver re-runs this every <=1s (inotify -t 1 backstop), so a 4s scan burns
-# one core continuously. Two live relays pegged two cores for days.
+# driver used to repeat the scan every second (inotify -t 1 backstop).
+# Two live relays pegged two cores for days.
 #
 # The pathology is invisible on small fixtures (a tiny log parses fast even with
 # splits), so this is a STATIC guard: no jq call in bin/ or lib/ may use the
