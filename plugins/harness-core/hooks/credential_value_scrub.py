@@ -32,6 +32,7 @@ SCAN_LIMIT = 180  # bound the scanner and all of its grep/sed children
 STATE_DIR = Path.home() / ".claude/state/credential_scrub/deferred"
 HOOK_ID_FIELDS = ("tool_use_id", "toolUseId", "tool_call_id", "toolCallId")
 CALL_ID_FIELDS = HOOK_ID_FIELDS + ("call_id",)  # Codex response items
+OUTPUT_FIELDS = ("tool_response", "tool_output", "toolResponse", "toolOutput")
 
 
 def nodes(value):
@@ -130,7 +131,7 @@ def hook_output(raw, path):
     call = hook_call_id(payload)
     session = payload.get("session_id") or payload.get("sessionId") or payload.get("conversationId")
     try:
-        parts = [payload.get(key) for key in ("tool_response", "tool_output", "toolResponse", "toolOutput")]
+        parts = [payload.get(key) for key in OUTPUT_FIELDS]
         saved = saved_output(path, session, parts)
         if saved and not call:
             raise ValueError("missing call ID for saved output")
@@ -1433,6 +1434,50 @@ def start_rechecks(path="", raw=None):
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def scan_log(message):
+    try:
+        path = Path.home() / ".claude/state/hook_logs/hooks.log"
+        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(path, flags, 0o600)
+        with os.fdopen(fd, "a") as log:
+            print(f"[{time.strftime('%F_%T')}] [credential_value_scrub] {message}", file=log)
+    except OSError:
+        pass
+
+
+def scan_sizes(payload, transcript):
+    # Count each result field once, excluding the hook envelope and tool input.
+    try:
+        event = json.loads(payload)
+        size = 0
+        for key in (*OUTPUT_FIELDS, "toolResult"):
+            value = event.get(key)
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                value = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+            size += len(value.encode())
+        if (event.get("hook_event_name") == "PostToolUseFailure"
+                or "toolCall" in event and event.get("hookEventName") == "PostToolUse"):
+            if isinstance(event.get("error"), str):
+                size += len(event["error"].encode())
+    except (ValueError, TypeError, AttributeError, RecursionError):
+        size = "unknown"
+    try:
+        info = os.lstat(transcript)
+        length = info.st_size if stat.S_ISREG(info.st_mode) else "unknown"
+    except OSError:
+        length = "unknown"
+    return f"tool_output_bytes={size} transcript_bytes={length}"
+
+
+def log_scan_result(outcome, started, sizes):
+    elapsed = int((time.monotonic() - started) * 1000)
+    if outcome == "OK" and elapsed < 1000:
+        return
+    scan_log(f"scan {outcome} elapsed_ms={elapsed} {sizes}")
+
+
 def finish_slow_scan(worker, transcript, *, full_output):
     """Retain the worker's pipes and process group until it finishes or expires."""
     try:
@@ -1440,7 +1485,8 @@ def finish_slow_scan(worker, transcript, *, full_output):
         if worker.returncode == 0 and not output:
             if full_output and not errors:
                 write_state(transcript, str(time.time_ns()), "scan", "clean")
-            return
+                return "OK"
+            return "FAILED reason=incomplete"
         state = output.partition(b"\n")[0]
     except subprocess.TimeoutExpired:
         try:
@@ -1450,34 +1496,29 @@ def finish_slow_scan(worker, transcript, *, full_output):
         worker.wait()
         state = b"expired"
     if not worker.returncode and state == b"pending":
-        return  # The existing deferred pass owns the result.
+        return "OK"  # The existing deferred pass owns the result.
     confirmed = not worker.returncode and state == b"done"
     write_state(transcript, str(time.time_ns()), "scan", "confirmed" if confirmed else "failed")
     if not confirmed and state != b"failed":  # The worker logs normal rewrite failures.
-        try:
-            path = Path.home() / ".claude/state/hook_logs/hooks.log"
-            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "a") as log:
-                print("[credential_value_scrub] in-place rewrite FAILED: background scan stopped", file=log)
-        except OSError:
-            pass
+        scan_log("in-place rewrite FAILED: background scan stopped")
+    if state == b"expired":
+        return "FAILED reason=scan_limit"
+    if worker.returncode:
+        return f"FAILED reason=scanner_exit exit={worker.returncode}"
+    return "OK" if confirmed else "FAILED reason=rewrite"
 
 
-def supervise(shell, hook, transcript):
+def supervise(shell, hook, transcript, payload, started):
     """A detached parent reaps the scanner even after the hook has replied."""
-    payload = sys.stdin.buffer.read()
     start_rechecks(transcript, payload)
     os.environ.pop("LEAK_SAVED_OUTPUT", None)
     if grok_updates(transcript):
-        try:
-            payload = grok_input(payload, transcript)
-        except (ValueError, TypeError, OverflowError):
-            return 1  # Report a scan failure without echoing untrusted fields.
+        payload = grok_input(payload, transcript)
         saved, text, kimi = None, "", None
     else:
         saved, text, kimi = scrub_input(payload, transcript)
-    if not transcript:
-        return int(bool(kimi and text))
+    if not transcript and not (kimi and text):
+        return 0
     if saved is not None:
         os.environ["LEAK_SAVED_OUTPUT"] = saved
     args = [shell, hook, "--scan", transcript]
@@ -1492,6 +1533,15 @@ def supervise(shell, hook, transcript):
         else:
             event["tool_output"] = [previous, text]
         payload = json.dumps(event).encode()
+    # Take one snapshot before the scan. Never reparse a large result on timeout.
+    sizes = scan_sizes(payload, transcript)
+
+    def report(outcome):
+        log_scan_result(outcome, started, sizes)
+
+    if not transcript:
+        report("FAILED reason=no_transcript")
+        return 124
     reader, writer = os.pipe()
     if os.fork():
         os.close(writer)
@@ -1504,25 +1554,34 @@ def supervise(shell, hook, transcript):
     try:
         reply, errors = worker.communicate(payload, timeout=SCAN_TIMEOUT)
     except subprocess.TimeoutExpired:
+        report("FAILED reason=reply_deadline")
         # Release every pipe to the caller before waiting for the late result.
         with open(os.devnull, "wb") as null:
             os.dup2(null.fileno(), 1)
             os.dup2(null.fileno(), 2)
         os.close(writer)
         # A clean preview says nothing about an invalid or missing saved file.
-        finish_slow_scan(worker, transcript, full_output=saved != "" and text is not None)
+        outcome = finish_slow_scan(worker, transcript, full_output=saved != "" and text is not None)
+        report(f"{outcome} phase=background")
         return 0
+    if worker.returncode:
+        report(f"FAILED reason=scanner_exit exit={worker.returncode}")
+        return worker.returncode
     sys.stderr.buffer.write(errors)
-    if not worker.returncode and not reply and text is None:
+    if not reply and text is None:
         event = json.loads(payload)
         session = event.get("session_id") or event.get("sessionId") or event.get("conversationId")
         queue_recheck(transcript, hook_call_id(event), session, "value", os.lstat(transcript), saved)
+        report("FAILED reason=missing_saved_output")
         return 1
-    if worker.returncode == 0 and (reply or saved != ""):
-        sys.stdout.buffer.write(reply.partition(b"\n")[2])
-        sys.stdout.buffer.flush()
-        os.write(writer, b"1")
-    return worker.returncode
+    if not reply and saved == "":
+        report("FAILED reason=invalid_saved_output")
+        return 1
+    report("FAILED reason=rewrite" if reply.startswith(b"failed\n") else "OK")
+    sys.stdout.buffer.write(reply.partition(b"\n")[2])
+    sys.stdout.buffer.flush()
+    os.write(writer, b"1")
+    return 0
 
 
 def main(argv):
@@ -1541,7 +1600,14 @@ def main(argv):
                 pass  # Claimed by a concurrent hook.
         return 0
     if argv[0] == "--supervise":
-        return supervise(*argv[1:])
+        started = time.monotonic()
+        payload = sys.stdin.buffer.read()
+        try:
+            return supervise(*argv[1:], payload, started)
+        except Exception as exc:
+            # An exception message can contain output or a path.
+            log_scan_result(f"FAILED reason={type(exc).__name__}", started, scan_sizes(payload, argv[3]))
+            return 124
     if argv[0] == "--report":
         if not argv[1]:
             start_rechecks()

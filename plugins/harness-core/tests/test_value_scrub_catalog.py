@@ -44,12 +44,77 @@ class CatalogControls(ValueScrubFixture):
                 self.assertIn("scan FAILED", context)
                 self.assertIn("may remain", context)
                 self.assertNotIn("sanitized", context)
-                self.assertIn(reason, log.read_text())
+                line = log.read_text().splitlines()[-1]
+                self.assertIn(reason, line)
+                self.assertRegex(line, r"elapsed_ms=\d+ tool_output_bytes=(\d+|unknown) transcript_bytes=unknown$")
                 self.assertNotIn(VALUE, reply + log.read_text())
                 self.assertIn(VALUE, self.path.read_text())
 
         self.assertIn("sanitized", self.run_hook(event))
         self.assertNotIn(VALUE, self.path.read_text())
+
+    def fake_scanner(self, delay, code):
+        scanner = self.home / "credential_value_scrub.sh"
+        scanner.write_text('if [[ $1 == --scan ]]; then\n'
+                           f'    cat >/dev/null; sleep {delay}; echo private-diagnostic >&2; exit {code}\n'
+                           'fi\n' + scanner.read_text())
+
+    def test_scanner_exit_is_not_a_reply_deadline(self):
+        self.fake_scanner(0.05, 124)
+        self.path.write_text('{"private":"記録"}\n')
+        output = "出力 " + VALUE
+        reply = self.run_hook({"transcript_path": str(self.path), "tool_output": output,
+                               "tool_input": {"command": "private-input"}})
+        self.assertIn("scan FAILED", reply)
+        log = (self.home / ".claude/state/hook_logs/hooks.log").read_text()
+        self.assertEqual(len(log.splitlines()), 1)
+        self.assertIn("scan FAILED reason=scanner_exit exit=124", log)
+        self.assertGreaterEqual(int(re.search(r"elapsed_ms=(\d+)", log)[1]), 50)
+        self.assertIn(f"tool_output_bytes={len(output.encode())} ", log)
+        self.assertIn(f"transcript_bytes={self.path.stat().st_size}", log)
+        for forbidden in ("deadline", VALUE, "private", "記録", "出力", self.path.name):
+            self.assertNotIn(forbidden, log + reply)
+
+    def test_deadline_and_late_scanner_exit_are_logged_separately(self):
+        program = self.home / "credential_value_scrub.py"
+        program.write_text(program.read_text().replace("SCAN_TIMEOUT = 7", "SCAN_TIMEOUT = 0.2"))
+        self.fake_scanner(0.5, 23)
+        self.path.touch()
+        reply = self.run_hook({"transcript_path": str(self.path), "hook_event_name": "PostToolUseFailure",
+                               "error": VALUE})
+        self.assertIn("scan FAILED", reply)
+        log = self.home / ".claude/state/hook_logs/hooks.log"
+        deadline = time.monotonic() + 5
+        while "phase=background" not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        first, late = [line for line in log.read_text().splitlines() if "elapsed_ms=" in line]
+        self.assertIn("reason=reply_deadline", first)
+        self.assertIn("reason=scanner_exit exit=23 phase=background", late)
+        self.assertGreaterEqual(int(re.search(r"elapsed_ms=(\d+)", late)[1]), 500)
+        for line in (first, late):
+            self.assertIn(f"tool_output_bytes={len(VALUE)} transcript_bytes=0", line)
+        for forbidden in (VALUE, "private-diagnostic", self.path.name):
+            self.assertNotIn(forbidden, log.read_text() + reply)
+
+    def test_supervisor_logs_only_the_exception_class(self):
+        path = self.home / ".grok/private-location/updates.jsonl"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        reply = self.run_hook({"transcript_path": str(path), "toolResponse": VALUE})
+        log = (self.home / ".claude/state/hook_logs/hooks.log").read_text()
+        self.assertIn("scan FAILED", reply)
+        self.assertIn("reason=ValueError", log)
+        self.assertIn(f"tool_output_bytes={len(VALUE)} transcript_bytes=0", log)
+        self.assertNotIn("private-location", log + reply)
+        self.assertNotIn(VALUE, log + reply)
+
+    def test_fast_clean_scan_skips_the_success_log_and_returns_an_empty_reply(self):
+        self.path.touch()
+        self.assertFalse(self.run_hook({"transcript_path": str(self.path), "tool_output": "abc"}))
+        log = self.home / ".claude/state/hook_logs/hooks.log"
+        if log.exists():
+            self.assertNotIn("scan OK", log.read_text())
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
     def test_expired_scan_stops_its_child_and_reports_failure_once(self):
         # Shorten both timers only in this fixture.
@@ -66,9 +131,17 @@ class CatalogControls(ValueScrubFixture):
         reply = self.run_hook(event, PATH=f"{tools}{os.pathsep}{os.environ['PATH']}")
         self.assertIn("scan FAILED", reply)
         log = self.home / ".claude/state/hook_logs/hooks.log"
+        line = log.read_text().splitlines()[0]
+        self.assertIn("scan FAILED reason=reply_deadline", line)
+        self.assertGreaterEqual(int(re.search(r"elapsed_ms=(\d+)", line)[1]), 1000)
+        output = json.dumps(event["tool_response"], separators=(",", ":")).encode()
+        self.assertIn(f"tool_output_bytes={len(output)} ", line)
+        self.assertIn(f"transcript_bytes={self.path.stat().st_size}", line)
+        self.assertNotIn(self.path.name, line)
         deadline = time.monotonic() + 10
-        while "in-place rewrite FAILED" not in log.read_text() and time.monotonic() < deadline:
+        while "phase=background" not in log.read_text() and time.monotonic() < deadline:
             time.sleep(0.1)
+        self.assertIn("scan FAILED reason=scan_limit phase=background", log.read_text())
         self.assertIn("in-place rewrite FAILED", log.read_text())
         child = int((self.home / "grep.pid").read_text())
         with self.assertRaises(ProcessLookupError):

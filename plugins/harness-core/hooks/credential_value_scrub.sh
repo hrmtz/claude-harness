@@ -6,16 +6,25 @@
 # Shell functions see HOOK_INPUT directly. Exporting a large event breaks exec.
 set +a
 export -n HOOK_INPUT OUTPUT input serialized common_input
+scan_started=$SECONDS
 HOOK_INPUT=$(cat)
 
 HERE=$(dirname "$0")
 SCRUBBER="$HERE/credential_value_scrub.py"
 FAILED_MSG="⚠️  credential scan FAILED. The scan did not complete and a value may remain in the transcript. Check it before continuing."
 
-# Neither jq nor the shared context helper is available on every failure path.
+# Startup failures can lack Python, jq or the shared helpers. SECONDS is coarse.
+log_startup_failure() {
+    local logs="$HOME/.claude/state/hook_logs" bytes=unknown LC_ALL=C
+    [[ $1 == "no transcript" && -n $OUTPUT ]] && bytes=${#OUTPUT}
+    (umask 077; mkdir -p "$logs"
+     printf '[credential_value_scrub] scan FAILED: %s elapsed_ms=%d tool_output_bytes=%s transcript_bytes=unknown\n' \
+         "$1" "$(((SECONDS - scan_started) * 1000))" "$bytes" >> "$logs/hooks.log")
+}
+
 scan_failed() {
-    local event=PostToolUse logs="$HOME/.claude/state/hook_logs"
-    (umask 077; mkdir -p "$logs"; printf '[credential_value_scrub] scan FAILED: %s\n' "$1" >> "$logs/hooks.log")
+    local event=PostToolUse
+    log_startup_failure "$1"
     if [[ -n "${ANTIGRAVITY_CONVERSATION_ID:-}" || "$HOOK_INPUT" == *'"toolCall"'* ||
           ( "$HOOK_INPUT" == *'"conversationId"'* && "$HOOK_INPUT" == *'"hookEventName"'* ) ]]; then
         printf '{"overwriteResult":"%s"}\n' "$FAILED_MSG"
@@ -61,10 +70,12 @@ if [[ ${1:-} != --scan ]]; then
     fi
 
     # The scanner has its own session so it can finish after the CLI's reply deadline.
-    if ! MSG=$(printf '%s' "$HOOK_INPUT" | python3 -I "$SCRUBBER" --supervise "$BASH" "$0" "$JSONL"); then
-        (umask 077; hook_log "credential_value_scrub" "scan FAILED or exceeded the reply deadline")
+    MSG=$(printf '%s' "$HOOK_INPUT" | python3 -I "$SCRUBBER" --supervise "$BASH" "$0" "$JSONL") || {
+        status=$?
+        # The supervisor logs the reason before returning 124.
+        [ "$status" -eq 124 ] || log_startup_failure "supervisor_exit exit=$status"
         MSG="$FAILED_MSG"
-    fi
+    }
     [ -z "$NOTICE$MSG" ] || emit_scrub_context "$NOTICE$MSG"
     exit 0
 fi
