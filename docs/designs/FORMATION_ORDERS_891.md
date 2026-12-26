@@ -2,6 +2,8 @@
 
 Status: revision 4, after review round 3. Slice 1 implements the local ledger
 and CLI. The two command guard updates follow in a separate PR.
+See the [optional typing record](../../plugins/harness-formation/README.md#optional-typing-record)
+for slice 6.
 
 An order between agents arrives, is understood, and dies when it is cancelled, without the
 owner carrying messages.

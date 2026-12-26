@@ -68,6 +68,26 @@ plugin install 後、hook は `hooks/hooks.json` 経由で Claude Code に配線
 
 update 後は plugin を更新し、必要なら symlink を張り直す。
 
+### 任意の入力記録
+
+所有者が tmux サーバーごとに有効化する。対象サーバーの pane で、Claude Code の
+hook が使う plugin ディレクトリから `python3 -IB lib/typing_record.py install` を実行する。
+`python3 -IB lib/typing_record.py remove` で `after-send-keys[891]` と
+`after-paste-buffer[891]` だけを外す。他の hook と記録済みファイルは残る。自動導入はない。
+
+2 つの hook はバックグラウンドで、時刻・サーバー・送信先 pane・フラグ名を
+`~/.formation/typing.jsonl`（`FORMATION_HOME` 設定時はその直下、モード 0600）に追記する。
+既存の UserPromptSubmit hook は、セッションとプロンプトの ID、入力原文の UTF-8 バイト列の
+SHA-256、両 hook の有効性、パイプと pane 同期の状態、起動引数との一致を同じファイルに記録する。
+入力本文や引数の値は記録しない。
+
+Python の検索パスに `lib/` を加え、`typing_label.label(cli, row, previous, path)` に
+CLI 名、元の transcript 行、同じ pane の直前の人間入力（待ち行列の入力も含む）、記録ファイルの
+パスを渡す。対応は Claude のみ。入力全体が Formation の起動文または nudge なら `agent`。
+両入力の記録が一致し、直前の入力から今回の送信後 3 秒までプログラム入力がなく、その先まで
+記録が続く人間の端末入力を `typed` とする。タグ付きの貼り付けを含む残りは `unknown`。
+タグのない短い貼り付け、接続中の端末や他の tmux hook を通した入力、記録失敗は区別できない。
+
 ### macOS でローカル worker を起動する
 
 標準の `/bin/bash` 3.2 と Perl、Python 3、tmux 3.2 以上、jq を使う。
