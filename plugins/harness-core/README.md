@@ -312,7 +312,7 @@ unverified. The harness does not inspect the outer JavaScript.
 | `check_zsh_reserved_vars.sh`, `check_psycopg_placeholders.sh` | PreToolUse: Write, Edit | Deny assignments to zsh read-only variables, and two kinds of psycopg call that always fail |
 | `fat_output_advisor.sh`, `negative_claim_advisor.sh` | PreToolUse | Advice only: narrow a large output; say what was searched before writing that something does not exist |
 | `secret_delivery_prompt.py` | UserPromptSubmit | Records a one-time permission when the user's prompt authorizes one `scp` delivery of a secret file |
-| `fabricated_user_turn_advisor.py`, `fabricated_user_turn_guard.py` | Stop; before and after tool calls | Detect a user message that the model wrote itself, then hold back tool calls in that session until the operator acknowledges it |
+| `fabricated_user_turn_advisor.py`, `fabricated_user_turn_guard.py` | Stop; before and after tool calls | Detect a user message that the model wrote itself (at Stop, and on Claude also before each tool call), then hold back tool calls in that session until the operator acknowledges it |
 | `stall_autocontinue.sh` | Stop | Continues a turn that ended on a malformed tool call, up to a limit |
 | `context_lifecycle.py` | Several | Keeps a small checkpoint for continuing after a compaction |
 | `temporal_anchor.sh`, `tmux_self_name.sh` | SessionStart | Add the date and recent repository activity; name the tmux window |
@@ -463,6 +463,20 @@ it appends `source=last_assistant_message coverage=unverified` to
 The entry includes the first 16 hex digits of the session ID's SHA-256 digest
 or `unknown`. It contains no message text, prompt ID or transcript path.
 This means earlier blocks may be missing. It does not arm quarantine.
+
+On Claude, the guard also runs the same detector before each tool call, on the
+last assistant message in the last 1 MiB of the transcript. A hit arms the same
+quarantine, so the tool calls of the message that contains the fabricated turn
+already ask. The guard skips the transcript when its size and modification time
+match the last clean scan (`<session>.scan` in the guard's state directory).
+Measured on a 1.7 MiB synthetic transcript, 300 calls: about 2.6 ms (p50) per
+call for a new transcript tail, about 0.06 ms when it is unchanged.
+
+If the guard itself fails before a tool call (for example a corrupt state file),
+the call is allowed. On Claude the first such failure in a session shows one
+warning that names the guard and the exception class, never its message. The
+`<session>.warned` file keeps later calls of that session silent. Every failure
+is logged to `guard.log`.
 
 ## Customization
 

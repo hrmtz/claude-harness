@@ -26,7 +26,8 @@ the last block. Extend a negative scan only with a matching transcript chain
 and record unverified coverage when that chain is unavailable (#328).
 
 Detection blocks the current Stop once and quarantines every later tool use for
-the rest of that session. Each operator approval covers only that tool call.
+the rest of that session. On Claude the guard also runs this detector before
+each tool call, so the message's own tool calls are held as well (#284). Each operator approval covers only that tool call.
 Malformed payloads, unreadable transcripts, and uncertain record shapes remain
 silent success.
 
@@ -151,33 +152,38 @@ def _message_text_blocks(record: dict) -> str | None:
 
 def _last_assistant_text(path: str) -> tuple[str | None, str | None]:
     """Return (final text block, every text block) of the last assistant message."""
+    with open(path, encoding="utf-8", errors="replace") as transcript:
+        return last_assistant_text_lines(transcript)
+
+
+def last_assistant_text_lines(lines) -> tuple[str | None, str | None]:
+    """Like _last_assistant_text, over an iterable of JSONL lines."""
     last: str | None = None
     last_joined: str | None = None
     last_message_id: str | None = None
-    with open(path, encoding="utf-8", errors="replace") as transcript:
-        for line in transcript:
-            try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if not isinstance(record, dict) or record.get("type") != "assistant":
-                continue
-            message = record.get("message")
-            message_id = message.get("id") if isinstance(message, dict) else None
-            text = _final_text_block(record)
-            joined = _message_text_blocks(record)
-            # Claude normally writes one content block per transcript record.
-            # Records sharing message.id are one assistant message, so a later
-            # tool_use/thinking record must not erase that message's text.
-            if isinstance(message_id, str) and message_id == last_message_id:
-                if text is not None:
-                    last = text
-                if joined is not None:
-                    last_joined = "\n".join(filter(None, (last_joined, joined)))
-            else:
-                last_message_id = message_id if isinstance(message_id, str) else None
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(record, dict) or record.get("type") != "assistant":
+            continue
+        message = record.get("message")
+        message_id = message.get("id") if isinstance(message, dict) else None
+        text = _final_text_block(record)
+        joined = _message_text_blocks(record)
+        # Claude normally writes one content block per transcript record.
+        # Records sharing message.id are one assistant message, so a later
+        # tool_use/thinking record must not erase that message's text.
+        if isinstance(message_id, str) and message_id == last_message_id:
+            if text is not None:
                 last = text
-                last_joined = joined
+            if joined is not None:
+                last_joined = "\n".join(filter(None, (last_joined, joined)))
+        else:
+            last_message_id = message_id if isinstance(message_id, str) else None
+            last = text
+            last_joined = joined
     return last, last_joined
 
 
