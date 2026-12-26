@@ -117,6 +117,13 @@ jobs:
           /bin/bash plugins/harness-formation/tests/test_host_portable.sh
           python3 -IB plugins/harness-formation/tests/test_rss_stall.py
           python3 -IB plugins/harness-formation/tests/test_footprint.py
+      # The Linux leg runs this file in harness-formation.yml. Its fixtures need
+      # Bash 4 (mapfile), not the system 3.2 the launcher itself runs under.
+      - name: Test pane-bound worker memory monitor with a private tmux server (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list bash >/dev/null 2>&1 || brew install bash
+          "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_worker_memory.sh
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH
