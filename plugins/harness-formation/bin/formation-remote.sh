@@ -43,9 +43,18 @@ elif [[ "$verb" == msg && $# == 3 && -n "$dir" && "$2" =~ ^[A-Za-z0-9][A-Za-z0-9
         ${#3} -ge 1 && ${#3} -le 65536 ]]; then
   printf -v recipient 'to=%s\n' "$2"
   set -- msg "$3"
+elif [[ "$verb" =~ ^(ack|object|resolve)$ && $# == 3 && -n "$dir" && "$2" =~ ^ord-[1-9][0-9]{0,17}$ &&
+        "$3" =~ [^[:space:]] && ${#3} -le 65000 ]]; then
+  # A Codex child shares the pane and its proof. Only the root thread may answer (#891).
+  if [[ -n "${CODEX_SESSION_ID:-}" && -n "${CODEX_THREAD_ID:-}" && "$CODEX_THREAD_ID" != "$CODEX_SESSION_ID" ]]; then
+    echo 'formation-remote: a Codex subagent cannot answer orders. Return results to the parent worker' >&2
+    exit 8
+  fi
+  set -- answer "$verb $2 $3"
+  verb=answer
 elif [[ $# != 2 || ! "$verb" =~ ^(report|done|ask)$ || ${#2} -lt 1 || ${#2} -gt 65536 ||
         ( "$verb" == ask && -z "$dir" ) ]]; then
-  echo 'usage: formation-remote.sh report|done|ask "<text>" | msg <id> "<text>" | inbox [--follow | --from <seq>]' >&2
+  echo 'usage: formation-remote.sh report|done|ask "<text>" | msg <id> "<text>" | inbox [--follow | --from <seq>] | ack|object|resolve ord-N "<text>"' >&2
   exit 2
 fi
 # Follow the same session rule as mailbox_prove_caller_pane on host 1.
@@ -166,6 +175,19 @@ if [[ "$verb" == inbox ]]; then
   fi
 fi
 
+# Strict like print_page. The ledger section has no cursor.
+print_orders() {
+  printf '%s' "$1" | perl -MMIME::Base64 -e '
+    local $/;
+    my $data = <STDIN> // "";
+    exit 2 if length($data) % 4;
+    my $text = decode_base64($data);
+    exit 2 unless encode_base64($text, "") eq $data && $text !~ /[\x00-\x08\x0b-\x1f\x7f]/;
+    print $text or exit 1;
+    close(STDOUT) or exit 1;
+  '
+}
+
 # MIME::Base64 decodes permissively. Require a canonical round trip before
 # writing any bytes, and distinguish invalid input from a failed stdout.
 print_page() {
@@ -206,7 +228,7 @@ stop_child() {
 cleanup() {
   stop_child "$timer"
   stop_child "$sender"
-  rm -f "$work/frame" "$work/reply" "$work/watch"
+  rm -f "$work/frame" "$work/reply" "$work/watch" "$work/page"
   rmdir "$work"
 }
 
@@ -221,7 +243,8 @@ new_msg_id() {
   local nonce
   nonce="$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')"
   [[ "${#nonce}" == 32 ]] || exit 2
-  msg_id="$(date +%s)-$$-$nonce"
+  # The prefix tells host 1 that this client reads and answers orders (#891).
+  msg_id="orders1-$(date +%s)-$$-$nonce"
 }
 if [[ "$verb" == heartbeat ]]; then
   [[ "$2" == "$spawn" ]] || exit 8
@@ -244,7 +267,8 @@ send=("$transport" -T -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterva
 delivery='seq=[1-9][0-9]* dup=[01] signal=(sent|unavailable|failed)'
 case "$verb" in
   heartbeat) ok='ok verb=heartbeat' ;;
-  inbox) ok='ok verb=inbox through=(0|[1-9][0-9]{0,17}) more=([01]) bytes=(0|[1-9][0-9]{0,17}) data=([A-Za-z0-9+/]*={0,2})' ;;
+  inbox) ok='ok verb=inbox through=(0|[1-9][0-9]{0,17}) more=([01]) bytes=(0|[1-9][0-9]{0,17}) data=([A-Za-z0-9+/]*={0,2})( orders=([A-Za-z0-9+/]*={0,2}))?' ;;
+  answer) ok='ok verb=answer order=(ord-[1-9][0-9]{0,17}) state=([A-Z_]{1,16})' ;;
   ask) ok="ok verb=ask request_id=(req-[a-z0-9-]+) $delivery" ;;
   *) ok="ok $delivery" ;;
 esac
@@ -272,7 +296,7 @@ while (( attempt < 3 )); do
   case "$rc" in
     0) pattern="$ok" ;;
     4) [[ "$verb" != heartbeat ]] || continue; pattern="$ok" ;;
-    2|3|8) pattern="refused=$rc reason=[a-z_]{1,24}" ;;
+    2|3|6|8) pattern="refused=$rc reason=[a-z_]{1,24}" ;;
     *) continue ;;
   esac
   # A terminal title may end in BEL without a newline. Preserve NUL as a
@@ -305,7 +329,13 @@ while (( attempt < 3 )); do
   fi
   if [[ "$verb" == inbox ]]; then
     [[ "$rc" == 0 ]] || continue
-    if print_page "${reply[@]:3}"; then
+    if print_page "${reply[@]:3}" >"$work/page"; then
+      if [[ -n "${reply[8]:-}" ]]; then
+        # Validate before any output. A damaged section retries the whole page.
+        print_orders "${reply[8]}" >/dev/null || { [[ $? == 2 ]] || exit 1; continue; }
+        print_orders "${reply[8]}" || exit 1
+      fi
+      cat "$work/page" || exit 1
       if [[ "$inbox_mode" == follow ]]; then
         # Only this watcher moves forward. Re-prove the same spawn on every poll.
         after="${reply[3]}"

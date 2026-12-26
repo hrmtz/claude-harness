@@ -25,6 +25,10 @@ formation_dir="$FORMATION_HOME/formation"
 source "$lib/mailbox.sh"
 # shellcheck source=/dev/null
 source "$lib/requests.sh"
+LIB_DIR="$lib" FORMATION_DIR="$formation_dir" REGISTRY="$formation_dir/registry.jsonl"
+REGISTRY_LOCK="$formation_dir/registry.lock"
+# shellcheck source=/dev/null
+source "$lib/orders.sh"
 
 # No mailbox_init, cursor, badge or writer lock on host 1. Keep the rendered
 # bytes in the pipe, including jq -r's extra newline after each envelope.
@@ -33,6 +37,8 @@ remote_inbox() {
   local metadata="${BASH_REMATCH[1]}" after="${BASH_REMATCH[2]}"
   (( after >= mail_floor )) || after="$mail_floor"
   [[ -f "$MAILBOX_LOG" ]] || refuse 2 mailbox
+  local orders
+  remote_orders
   jq -nj --rawfile log "$MAILBOX_LOG" --arg worker "$worker" --arg after "$after" \
     --arg metadata "$metadata" "$MAILBOX_ROWS_JQ $MAILBOX_REMOTE_JQ"'
     def render: '"$MAILBOX_RENDER_JQ"';
@@ -40,7 +46,7 @@ remote_inbox() {
     def notice:
       ((.from | strings | select(test("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\z"))) // "unknown") as $sender
       | (.body // "" | tostring) as $text
-      | (($text | capture("^\\[(?<k>ASK|ACK|RESOLVE|DONE|REVIEW(-COPY)?|VERDICT(-COPY)?|APPROVAL)[] ]") | .k) // "MSG") as $kind
+      | (($text | capture("^\\[(?<k>ASK|ACK|RESOLVE|DONE|ORDER|REVIEW(-COPY)?|VERDICT(-COPY)?|APPROVAL)[] ]") | .k) // "MSG") as $kind
       | "seq=\(.seq) from=\($sender) kind=\($kind) bytes=\($text | utf8bytelength)";
     ($after | tonumber) as $minimum
     | [mailbox_rows | select(.to == $worker)
@@ -55,14 +61,30 @@ remote_inbox() {
           else .text += $next | .through = $row.seq | .n += 1 end)
     | "\(.through) \(if .n < ($rows | length) then 1 else 0 end)\n", .text
   ' | perl -MMIME::Base64 -e '
+    my ($orders) = @ARGV;
     my $header = <STDIN> // exit 1;
     chomp $header;
     my ($through, $more) = split / /, $header;
     local $/;
     my $text = <STDIN> // "";
-    printf "ok verb=inbox through=%s more=%s bytes=%d data=%s\n",
-      $through, $more, length($text), encode_base64($text, "");
-  ' || refuse 2 mailbox
+    printf "ok verb=inbox through=%s more=%s bytes=%d data=%s%s\n",
+      $through, $more, length($text), encode_base64($text, ""),
+      defined $orders ? " orders=" . encode_base64($orders, "") : "";
+  ' ${orders+"$orders"} || refuse 2 mailbox
+}
+
+# The ledger, not the mail cursor, decides what is shown. Only a client that
+# declared support can parse the extra field.
+remote_orders() {
+  local rc=0
+  [[ "$metadata" != meta_ && "$orders_client" == 1 ]] || return 0
+  orders="$(order_view remote "$worker")" || rc=$?
+  case "$rc" in
+    0|10) ;;
+    *) orders="(orders unavailable now; retry inbox)" ;;
+  esac
+  # Command substitution dropped the final newline.
+  [[ -z "$orders" ]] || orders+=$'\n'
 }
 
 # A retry or a late frame must not refresh a dead worker. Order ticks within this spawn only.
@@ -121,7 +143,7 @@ for ((i=0; i<4096; i++)); do
 done
 (( i < 4096 )) || refuse 2 header
 verb="${fields[verb]:-}"
-[[ "$verb" =~ ^(report|done|inbox|ask|heartbeat|msg)$ ]] || refuse 2 verb
+[[ "$verb" =~ ^(report|done|inbox|ask|heartbeat|msg|answer)$ ]] || refuse 2 verb
 if [[ "$verb" == msg ]]; then
   [[ "${fields[to]:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$ ]] || refuse 2 to
 elif [[ -n "${fields[to]+x}" ]]; then
@@ -157,7 +179,7 @@ digest="$(printf '%s' "${fields[token]}" | sha256sum)" || refuse 8 token
 remote_registry="$formation_dir/remote_registry.jsonl"
 [[ -f "$remote_registry" ]] || refuse 8 registry
 case "$verb" in
-  report|done|ask) formation_route_lock || refuse 75 busy ;;
+  report|done|ask|answer) formation_route_lock || refuse 75 busy ;;
 esac
 # Release the shared lock before touching the mailbox. Close may race a frame
 # that already passed this gate, but cannot expose a half-written registry row.
@@ -199,8 +221,15 @@ route="$(
 IFS='|' read -r recipient parent_pane mail_floor session parent_server <<<"$route"
 [[ -n "$recipient" ]] || refuse 2 recipient
 case "$verb" in
-  report|done|ask) formation_route_ready "$worker" || refuse 75 busy ;;
+  report|done|ask|answer) formation_route_ready "$worker" || refuse 75 busy ;;
 esac
+# This spawn's client reads and answers orders. Closing the spawn prunes the mark.
+orders_client=0
+[[ "${fields[msg_id]}" != orders1-* ]] || orders_client=1
+if [[ "$orders_client" == 1 && "$session" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ &&
+      ! -f "$formation_dir/remote-orders.$session" ]]; then
+  (umask 077 && : >>"$formation_dir/remote-orders.$session") || exit 1
+fi
 if [[ "$verb" == heartbeat ]]; then
   [[ "$body" == alive ]] || refuse 2 body
   tick="${fields[msg_id]#*.}"
@@ -217,6 +246,34 @@ fi
 if [[ "$body" == *"${fields[token]}"* ]] || (set +o pipefail; is_credential_like "$body"); then
   refuse_credential remote-ingest "$worker" "to=$recipient" >&2
   refuse 3 body
+fi
+if [[ "$verb" == answer ]]; then
+  [[ "$body" =~ ^(ack|object|resolve)\ (ord-[1-9][0-9]{0,17})\  ]] || refuse 2 body
+  action="${BASH_REMATCH[1]}" key="${BASH_REMATCH[2]}"
+  rc=0
+  answered="$(order_remote_answer "$action" "$worker" "$key" "${body#"$action $key "}")" || rc=$?
+  case "$rc" in
+    0|4) ;;
+    2|5|6|8) refuse 6 order ;;
+    75) refuse 75 busy ;;
+    *) echo "formation: answer outcome unknown; repeating it is safe" >&2; exit 1 ;;
+  esac
+  read -r _ _ state _ <<<"$answered"
+  [[ "$state" =~ ^[A-Z_]{1,16}$ ]] || exit 1
+  printf '%s\n' "$answered" >&2
+  printf 'ok verb=answer order=%s state=%s\n' "$key" "$state"
+  exit "$rc"
+fi
+if [[ "$verb" == done ]]; then
+  # Old clients accept exit 2, so a binding order refuses in that code.
+  rc=0
+  order_view done "$worker" || rc=$?
+  case "$rc" in
+    0) ;;
+    6) refuse 2 open_orders ;;
+    75) refuse 75 busy ;;
+    *) refuse 2 orders_unreadable ;;
+  esac
 fi
 reply=ok
 if [[ "$verb" == "done" ]]; then body="[DONE] $body"; fi

@@ -1,7 +1,8 @@
 # Formation orders (#891)
 
-Status: revision 4, after review round 3. Slices 1, 2, 3, 5 and 6 are in.
+Status: revision 4, after review round 3. Slices 1 to 6 are in.
 See [local orders](../../plugins/harness-formation/README.md#local-orders) for slices 1–3 and 5,
+[remote answers](../../plugins/harness-formation/skills/formation/remote.md#answer-orders) for slice 4,
 and the [optional typing record](../../plugins/harness-formation/README.md#optional-typing-record) for slice 6.
 
 An order between agents arrives, is understood, and dies when it is cancelled, without the
@@ -127,7 +128,7 @@ duties, because its context may still hold them. `reap` ends what was addressed 
 later worker with that id starts empty. It removes the registry row only after the ledger is written,
 both under the orders lock. An id with open orders cannot be given to a worker that has no way to
 answer; `remote_check_inherited_work` already does this for ASKs. Claude subagents are refused by a PreToolUse hook on
-`agent_id`, Codex subagents by the existing identity gate.
+`agent_id`, Codex subagents by the existing identity gate and, on another host, by the client.
 
 **Force is computed, not claimed.** An order *binds* when its sender is the recipient's parent in the
 registry now, or when it is a stop. Everything else is a request, whatever its text says.
@@ -207,7 +208,7 @@ The sender learns it after 30 minutes. The remedy is on the recipient's side: ke
 | Context cut; lead restarted with the same id | SessionStart prints its orders. |
 | Lead restarted, new id | Orders to the old id become overdue or stay in force there. The senders send again. |
 | Row pruned, id given to a different agent without `reap` | It inherits the orders and sees whose read-back they carry. Accepted. |
-| Other host | Refused with a clear text until slice 4. |
+| Other host | A worker spawned with `--host` reads and answers through its client. Hand-registered panes and clients without support are refused at `order`. |
 | Two orders at once, same parent | Both stand. The recipient objects to one and names the other. |
 | Two senders disagree | At most one is the parent. The recipient sees both and objects. |
 | Cancel before the order was read | The inbox shows the cancel and the void number, not the old text. A late `ack` of the old number is refused and names the new one. |

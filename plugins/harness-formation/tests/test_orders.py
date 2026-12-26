@@ -753,6 +753,27 @@ class OrderTest(unittest.TestCase):
                     "--cli", "claude", code=2, contains="open orders")
         self.assertNotIn("worker", [r["id"] for r in load(f.registry)])
 
+    def test_remote_recipient(self):
+        f = self.f
+        sid = "12345678-1234-1234-1234-123456789abc"
+        rows = load(f.remote)
+        dump(f.remote, [dict(r, session_id=sid) for r in rows])
+        self.refuse("old", "order", "--why", "test", "remote", "inspect", code=2, contains="remote orders")
+        (f.home / f"formation/remote-orders.{sid}").touch()
+        dump(f.remote, [{k: v for k, v in r.items() if k != "origin"} for r in rows])
+        self.refuse("old", "order", "--why", "test", "remote", "inspect", code=2, contains="hand-registered")
+        dump(f.remote, [dict(r, session_id=sid) for r in rows])
+        self.assertEqual(self.order("inspect", target="remote"), "ord-1")
+        # The recipient pulls through its client: one doorbell, no badge on a pane here.
+        bells = [r for r in load(f.log) if r["to"] == "remote"]
+        self.assertEqual([r["body"] for r in bells], ["[ORDER ord-1]"])
+        self.assertEqual(self.order("inspect", target="remote"), "ord-1")
+        self.assertEqual(len([r for r in load(f.log) if r["to"] == "remote"]), 1)
+        # The remote registration is the parent, so the order binds.
+        self.status("ord-1", "order OPEN")
+        self.order("audit", sender="sibling", target="remote")
+        self.status("ord-2", "request OPEN")
+
     def test_input_and_route_guards(self):
         f = self.f
         for opts in ([], ["--until", "2h"], ["--why", " "], ["--why", "test", "--until", "invalid"],
@@ -995,6 +1016,10 @@ class SubagentTest(unittest.TestCase):
         self.assertIsNone(check("formation msg worker information"))
         self.assertIsNone(check('formation msg worker "formation order --why test lead task"'))
         self.assertIsNone(check("git status"))
+        for verb in ("ack ord-1 reading", "object ord-1 wait", "resolve ord-1 result"):
+            self.assertEqual(check(f"/host2/bin/formation-remote.sh {verb}"), "deny")
+            self.assertIsNone(check(f"formation-remote.sh {verb}", None))
+        self.assertIsNone(check("/host2/bin/formation-remote.sh report status"))
 
 
 if __name__ == "__main__":

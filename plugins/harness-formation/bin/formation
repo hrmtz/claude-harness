@@ -228,11 +228,6 @@ registry_add_unique() {
   } 202>"$REGISTRY_LOCK"
 }
 
-registry_get() {
-  local worker_id="$1"
-  jq -c --arg id "$worker_id" 'select(.id == $id)' "$REGISTRY" | tail -n1
-}
-
 # Read a pane user-option while preserving unset-vs-set for rollback.
 # Output: <0|1>|<value>
 pane_option_snapshot() {
@@ -1263,8 +1258,8 @@ remote_prune_heartbeats() {
   active="$(jq -Rnr "$MAILBOX_REMOTE_JQ $FORMATION_REMOTE_ROWS_JQ"'
     | group_by(.id)[] | last | select(.state == "active") | .session_id // empty
   ' "$REMOTE_REGISTRY")" || return 0
-  for file in "$FORMATION_DIR"/remote-heartbeat.*; do
-    [[ "${file##*/remote-heartbeat.}" =~ ^[0-9a-f-]{36}$ ]] || continue
+  for file in "$FORMATION_DIR"/remote-{heartbeat,orders}.*; do
+    [[ "${file##*.}" =~ ^[0-9a-f-]{36}$ ]] || continue
     # A string match cannot fail to read, so only a proven-inactive file goes.
     [[ $'\n'"$active"$'\n' == *$'\n'"${BASH_REMATCH[0]}"$'\n'* ]] || rm -f -- "$file"
   done
@@ -1310,6 +1305,8 @@ cmd_remote_close() {
     IFS='|' read -r state host sid origin pane registered rpid rsid <<<"$fields"
     if [[ "$origin" == spawn ]]; then
       if [[ "$state" == active ]]; then
+        # Like reap: the ledger first, then the row, both under the orders lock.
+        order_reap "$parent_id" "$id" >/dev/null || exit 2
         remote_append_closed "$row" || exit 2
       fi
       remote_prune_heartbeats
@@ -1455,7 +1452,7 @@ remote_bootstrap() {
   seed="Formation bootstrap. Your Formation identity is '$id' (routing id and self-reference; introduce yourself as '$id'). Parent routing id is '$parent_id'.
 Host label: $host
 Briefing copy on host 2: $copy
-Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt before starting work. Read mail with '$remote_client inbox' after each report and while waiting. In Monitor use only '$remote_client inbox --follow' for metadata. Pull bodies outside Monitor with inbox. Re-read from a sequence with '$remote_client inbox --from <seq>' without moving the cursor. Message a peer on this host with '$remote_client msg <id> \"<text>\"'. Ask your parent with '$remote_client ask \"<question>\"' and wait for ACK or RESOLVE in your inbox. Finish with '$remote_client done \"<summary>\"'. For sends, Exit 4 means the row is durable. Exit 75 means outcome unknown. In either case do not resend. Retrying inbox is safe. Subagents return results only to you and skip Formation commands. Keep credentials out of messages."
+Read it, then run '$remote_client report \"<status>\"' to acknowledge receipt before starting work. Read mail with '$remote_client inbox' after each report and while waiting. In Monitor use only '$remote_client inbox --follow' for metadata. Pull bodies outside Monitor with inbox. Re-read from a sequence with '$remote_client inbox --from <seq>' without moving the cursor. Message a peer on this host with '$remote_client msg <id> \"<text>\"'. Ask your parent with '$remote_client ask \"<question>\"' and wait for ACK or RESOLVE in your inbox. Answer an order shown in your inbox with '$remote_client ack|object|resolve ord-N \"<text>\"'. Finish with '$remote_client done \"<summary>\"'. For sends, Exit 4 means the row is durable. Exit 75 means outcome unknown. In either case do not resend. Retrying inbox is safe. Subagents return results only to you and skip Formation commands. Keep credentials out of messages."
 }
 
 remote_launch() {
@@ -2912,22 +2909,6 @@ msg_to_pane() {
   else
     echo "inject=skipped (default; zero prompt keystrokes)"
   fi
-}
-
-signal_registered_recipient() {
-  local recipient="$1" pane="$2" seq="$3" from="$4"
-  local TMUX="${TMUX:-}"
-  local row registry_pane
-  row="$(registry_get "$recipient" || true)"
-  if [[ -n "$row" ]]; then
-    registry_pane="$(printf '%s\n' "$row" | jq -r '.pane_id // empty')"
-    if [[ "$registry_pane" =~ ^%[0-9]+$ ]]; then
-      pane="$registry_pane"
-      mailbox_bind_tmux "$row" || return 4
-    fi
-  fi
-  mailbox_signal_durable_row "$recipient" "$pane" "$seq" "$from" \
-    "$FORMATION_DIR" "${5:-}"
 }
 
 cmd_pick_reviewer() {

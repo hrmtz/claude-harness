@@ -18,7 +18,11 @@ def handles_orders(command):
     for i, word in enumerate(words):
         if "formation" not in word:
             continue
-        if word.rsplit("/", 1)[-1] == "formation":
+        if word.rsplit("/", 1)[-1] == "formation-remote.sh":
+            # The remote client answers orders only (#891 slice 4).
+            if words[i + 1:i + 2] in (["ack"], ["object"], ["resolve"]):
+                return True
+        elif word.rsplit("/", 1)[-1] == "formation":
             start = i + 1
             if words[start:start + 1] == ["--operator"]:
                 start += 1

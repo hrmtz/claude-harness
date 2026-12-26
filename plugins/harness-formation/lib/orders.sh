@@ -25,11 +25,11 @@ order_check_inherited_work() {
 
 _order_bell() {
   local actor="$1" peer="$2" key="$3" action="$4" receipt
-  receipt="$(mailbox_append "$actor" "$peer" "[ORDER $key]" "" 0 "formation-$key-$action" order)" || {
+  receipt="$(mailbox_append "$actor" "$peer" "[ORDER $key]" "" 0 "formation-$key-${action/pull/order}" order)" || {
     echo "formation: $key recorded, doorbell failed; repeat the command to repair it" >&2
     return 1
   }
-  [[ "$receipt" == *" 1" ]] && return 0
+  [[ "$receipt" == *" 1" || "$action" == pull ]] && return 0
   signal_registered_recipient "$peer" "" "${receipt%% *}" "$actor" "$peer" >&2 || return $?
   nudges+=("$peer ${receipt%% *}")
 }
@@ -119,6 +119,19 @@ _order_command() (
   exit "$rc"
 ) 202>>"$REGISTRY_LOCK"
 
+# Host 1 ingest, for a remote recipient its token proved. The caller holds the route lock.
+order_remote_answer() (
+  local -a nudges=()
+  h_flock -s 202 10 || exit 75
+  [[ -f "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]] || {
+    echo "formation: REFUSED: no such order" >&2
+    exit 2
+  }
+  exec 207>>"$FORMATION_ORDER_LOCK" || exit 1
+  h_flock -x 207 10 || exit 75
+  _order_apply "$@"
+) 202>>"$REGISTRY_LOCK"
+
 # cmd_reap keeps both descriptors until the registry row is removed.
 order_reap() {
   [[ -e "$FORMATION_ORDER_LOG" || -L "$FORMATION_ORDER_LOG" ]] || return 0
@@ -135,7 +148,7 @@ order_view() (
   h_flock -s 202 "$wait" || exit 75
   if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
     case "$1" in
-      inbox|history) exit 10 ;;
+      inbox|history|remote) exit 10 ;;
       done|SessionStart|Stop|alerts|lead-alerts) exit 0 ;;
     esac
     echo "(empty)"

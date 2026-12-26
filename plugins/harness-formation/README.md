@@ -178,7 +178,9 @@ urgent instruction, inspect `formation status` or the explicit
 ### Local orders
 
 Use `formation msg` for information. To track a change of plan, send an order
-to a registered local worker. Remote and Qwen recipients cannot answer.
+to a registered local worker or a worker spawned with `formation spawn --host`
+([remote answers](skills/formation/remote.md#answer-orders)). Hand-registered
+remote panes, remote clients without order support and Qwen recipients cannot answer.
 A registered local pane can send orders. A lead spawned by a parent on
 another host can also send, replace, cancel and view orders when its live
 spawn record matches its locked ID, tmux server and pane. Keep the lead
@@ -220,8 +222,8 @@ The worker stops at the next safe point and reports where in the `ack`.
 A stop has no default expiry. To resume on your own, resolve it with a reason.
 Stops and cancellations allow no objection.
 Local `formation done` exits 6 before sending if the current parent's order
-(including a cancellation) or anyone's stop is OPEN. Other orders are
-requests and never block completion.
+(including a cancellation) or anyone's stop is OPEN. A remote `done` is refused
+the same way with exit 2. Other orders are requests and never block completion.
 
 **What wakes `formation wait`.** Order mail carries only `[ORDER ord-N]`.
 Check `formation orders` for current work and replies. `formation orders --all`

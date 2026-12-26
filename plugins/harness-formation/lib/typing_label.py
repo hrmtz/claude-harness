@@ -27,7 +27,10 @@ BOOTSTRAP = re.compile(
     r"Read mail with '\2 inbox' after each report and while waiting\. In Monitor use only '\2 inbox --follow' for metadata\. "
     r"Pull bodies outside Monitor with inbox\. Re-read from a sequence with '\2 inbox --from <seq>' without moving the cursor\. "
     r"""Message a peer on this host with '\2 msg <id> "<text>"'\. Ask your parent with '\2 ask "<question>"' """
-    r"""and wait for ACK or RESOLVE in your inbox\. Finish with '\2 done "<summary>"'\. """
+    r"""and wait for ACK or RESOLVE in your inbox\. """
+    # Seeds before #891 slice 4 lack the answer sentence.
+    r"""(?:Answer an order shown in your inbox with '\2 ack\|object\|resolve ord-N "<text>"'\. )?"""
+    r"""Finish with '\2 done "<summary>"'\. """
     r"For sends, Exit 4 means the row is durable\. Exit 75 means outcome unknown\. In either case do not resend\. "
     r"Retrying inbox is safe\. Subagents return results only to you and skip Formation commands\. Keep credentials out of messages\.)"
 )

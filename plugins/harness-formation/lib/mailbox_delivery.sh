@@ -677,6 +677,28 @@ mailbox_signal_or_defer() {
   echo "signal=sent-directly pane=$pane receipt=unconfirmed recipient_activity=unknown (signal sent; the sender set the badge with zero prompt keystrokes, but inbox read is not proven)"
 }
 
+# Shared with the remote ingest, which answers orders for remote recipients.
+registry_get() {
+  local worker_id="$1"
+  jq -c --arg id "$worker_id" 'select(.id == $id)' "$REGISTRY" | tail -n1
+}
+
+signal_registered_recipient() {
+  local recipient="$1" pane="$2" seq="$3" from="$4"
+  local TMUX="${TMUX:-}"
+  local row registry_pane
+  row="$(registry_get "$recipient" || true)"
+  if [[ -n "$row" ]]; then
+    registry_pane="$(printf '%s\n' "$row" | jq -r '.pane_id // empty')"
+    if [[ "$registry_pane" =~ ^%[0-9]+$ ]]; then
+      pane="$registry_pane"
+      mailbox_bind_tmux "$row" || return 4
+    fi
+  fi
+  mailbox_signal_durable_row "$recipient" "$pane" "$seq" "$from" \
+    "$FORMATION_DIR" "${5:-}"
+}
+
 # Signal an already-durable row when its pane route is known. Parent-directed
 # worker reports carry the parent pane separately from the semantic parent id;
 # ASK/ACK retries can reuse the original row's seq without appending spam.
