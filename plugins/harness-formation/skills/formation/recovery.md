@@ -310,8 +310,11 @@ It does not touch the mailbox, whose retention is separate.
   suggestions for that session so the launcher can recognize the empty editor.
   If the error reports `rc=11` (`seed unconfirmed: check pane <id>`), the seed
   was pasted but the launcher could not see it submitted: the screen stayed
-  unrecognized for about 10 seconds, or a dialog opened. Spawn then keeps the
-  pane and its registry row and exits 11. Look at the pane: if the seed is
+  unrecognized for about 10 seconds, a dialog opened, or the seed stayed a
+  draft in the editor. A Claude draft that is still only our seed after about
+  10 seconds gets one more Enter, once (#920). Spawn then keeps the pane and
+  its registry row, prints the warning after the `relay=READY` line, and
+  exits 11. Look at the pane: if the seed is
   still a draft, a human submits it there; if the worker is running, leave it. Do not respawn the same name, which would seed a second
   worker; `formation reap` it first if you want a fresh one.
 - **Parent `formation inbox` empty but worker claims it reported**: run

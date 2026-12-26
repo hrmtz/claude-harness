@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A fake Claude Code editor that is slow to draw a paste (#818).
 
-Usage: fake_slow_paste_tui.py <submitted-log> <paste-delay-seconds>
+Usage: fake_slow_paste_tui.py <submitted-log> <paste-delay-seconds> [ignored-enters]
 
 Draws the empty editor. A bracketed paste is held out of sight for the delay,
 with a screen that is neither the editor nor a dialog, then shown as a draft.
 Enter submits a visible draft once and appends one line to the log; Enter with
-no visible draft does nothing.
+no visible draft does nothing. With ignored-enters N, a start-up notice is shown
+and the first N Enters on a visible draft are dropped, as Claude Code v2.1.352
+did under its /letter notice (#920).
 """
 import os
 import select
@@ -16,6 +18,8 @@ import time
 import tty
 
 LOG, DELAY = sys.argv[1], float(sys.argv[2])
+IGNORE = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+TOP = "You've got mail \u00b7 /letter to open" if IGNORE else "fake claude"
 RULE = "\u2500" * 40
 START, END = b"\x1b[200~", b"\x1b[201~"
 
@@ -26,7 +30,7 @@ def draw(*lines):
 
 
 def editor(text=""):
-    draw("fake claude", "", RULE, "\u276f\u00a0" + text, RULE)
+    draw(TOP, "", RULE, "\u276f\u00a0" + text, RULE)
 
 
 fd = sys.stdin.fileno()
@@ -61,7 +65,9 @@ try:
                     editor("[Pasted text #1 +2 lines]")
             elif buf[:1] == b"\r":
                 buf = buf[1:]
-                if draft is not None and shown_at is None:
+                if draft is not None and shown_at is None and IGNORE > 0:
+                    IGNORE -= 1
+                elif draft is not None and shown_at is None:
                     with open(LOG, "a") as log:
                         log.write("submitted %d bytes\n" % len(draft))
                     draft = None
