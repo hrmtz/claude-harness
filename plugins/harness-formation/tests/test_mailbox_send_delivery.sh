@@ -536,7 +536,7 @@ if grep -Fq 'pane signal failed' "$ALT_RELAY_LOG"; then
 fi
 kill "$alt_relay_pid" 2>/dev/null || true
 
-# --- one-shot inotify gap: append during debounce must be drained ---
+# --- if the monitor exits, polling must catch appends during debounce ---
 GAP_MAILBOX="$FIXTURE/gap/mailbox.jsonl"
 GAP_RELAY_LOG="$FIXTURE/gap-relay.log"
 GAP_NOTIFY_STATE="$FIXTURE/gap-inotify.state"
@@ -560,7 +560,7 @@ sleep 0.05
 FORMATION_MAILBOX="$GAP_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender gap-worker first-gap-body >/dev/null' \
     _ "$HERE/../lib/mailbox.sh"
-# Relay debounces for 1s after the first signal; no watcher is armed then.
+# This watcher exits without an event. Both messages must still arrive.
 sleep 0.25
 FORMATION_MAILBOX="$GAP_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender gap-worker second-gap-body >/dev/null' \

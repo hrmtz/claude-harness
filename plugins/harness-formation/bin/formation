@@ -2715,9 +2715,8 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     return "$launch_rc"
   fi
 
-  # Auto-start mailbox relay daemon: inotifywait on mailbox and signal messages
-  # addressed to this worker without touching its TUI prompt. The worker pulls
-  # the durable body with `formation inbox`.
+  # The relay signals this worker without touching its prompt. The worker
+  # pulls the durable body with `formation inbox`.
   start_mailbox_relay "$name" "$pane_id" "$session_name" "$cli"
 }
 
@@ -4367,9 +4366,8 @@ cmd_reap() (
   [[ -n "$rpid" ]] || rpid="$(cat "$relay_pid_file" 2>/dev/null || true)"
   if [[ -n "$rpid" ]]; then
     if mailbox_relay_alive "$rpid" "$worker_id"; then
-      # Order matters: kill the inotifywait child first while its parent
-      # bash is still alive so pkill -P can find it. If we kill bash first,
-      # inotifywait gets reparented to init and leaks past reap.
+      # Stop the reader while pkill -P can still find it. The reader
+      # owns the optional inotifywait monitor.
       pkill -P "$rpid" 2>/dev/null || true
       kill "$rpid" 2>/dev/null || true
     else

@@ -14,6 +14,7 @@ tmux pane に常駐する Claude Code、Codex、Kimi、Grok、Antigravity、Qwen
 - `lib/mailbox.sh` ── jsonl append-only の pane 間メッセージバス。recipient 毎カーソル、flock で書き込みガード
 - `lib/mailbox_delivery.sh` ── `formation msg` / `mailbox-send` 共通の宛先・送信者解決、relay 委譲、exclusive inject policy
 - `lib/mailbox_notify.sh` / `lib/mailbox_relay.sh` ── prompt に触れない signal primitive と worker 毎の relay daemon
+- `lib/mailbox_watch.py` ── relay ごとに 1 プロセスが常駐し、バイト位置を記録して改行済みの行を読む。ログの入れ替え後は通知済みの行を連番で除外する
 - `lib/requests.sh` ── transport と分離した durable ASK / ACK / resolve state
 - `lib/orders.sh` / `lib/orders.py` ── ローカルの指示と復唱を専用台帳に記録する。[コマンド一覧](skills/formation/SKILL.md#3-supervise)
 - `hooks/order_subagent.py` ── Claude の subagent が pane 所有者として指示を出したり、応答したりするのを防ぐ

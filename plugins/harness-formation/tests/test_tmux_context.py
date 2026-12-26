@@ -1,4 +1,5 @@
 """#657. Real same-numbered panes on two private servers, including the default."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,9 @@ socket="${socket%,*,*}"
 mode=implicit
 if [[ "$1" == -S ]]; then mode=explicit; socket="$2"; shift 2; fi
 case "$socket" in ""|"$HOME/owner socket"|"$HOME/tmux-$UID/default") ;; *) exit 99 ;; esac
+if [[ "$*" == 'display-message -p #{pid}' && -e "$HOME/next-probe" ]]; then
+  rm "$HOME/next-probe"
+fi
 if [[ "$*" == 'display-message -p #{pid}' && -f "$HOME/fail-pid" ]]; then
   remaining="$(<"$HOME/fail-pid")"
   if (( remaining > 0 )); then
@@ -169,6 +173,148 @@ class ServerContext(unittest.TestCase):
         self.register_relay()
         self.assertEqual(self.relay(replace_server=True), ("8 True", []))
         print("relay refused reused socket and matching pane lock 1/1")
+
+    def follow_mail(self, initial):
+        self.register_relay()
+        self.mail.write_bytes(initial)
+        ready = self.root / "ready"
+        self.log = self.root / "relay.log"
+        with self.log.open("wb") as out:
+            relay = subprocess.Popen(["/bin/bash", RELAY, "worker", "%1"], stdout=out, stderr=out,
+                                     env=dict(self.env, FORMATION_RELAY_READY_FILE=str(ready)))
+
+        def stop():
+            relay.terminate()
+            relay.wait(timeout=4)
+
+        self.addCleanup(stop)
+        wait_for(lambda: relay.poll() is not None or ready.exists())
+        self.assertIsNone(relay.poll())
+        return relay
+
+    def next_probe(self):
+        marker = self.root / "next-probe"
+        marker.touch()
+        wait_for(lambda: not marker.exists())
+
+    def badge(self):
+        return self.mux(self.owner, "show-options", "-pqvt", "%1", "@formation_mail_pending")
+
+    def test_relay_idle(self):
+        calls = self.root / "calls"
+        calls.touch()
+        for tool in ("jq", "python3", "stat", "sleep"):
+            shim = self.root / "bin" / tool
+            shim.write_text(f'#!/bin/bash\n[[ ! -e "$HOME/ready" ]] || echo {tool} >>"$HOME/calls"\n'
+                            f'exec "{shutil.which(tool)}" "$@"\n')
+            shim.chmod(0o700)
+        self.follow_mail(b'{"seq":10,"to":"worker"}\n')
+        self.next_probe()
+        self.assertEqual(calls.read_text(), "")
+        self.assertEqual(self.badge(), "")
+
+    def test_relay_monitor(self):
+        self.env.pop("FORMATION_RELAY_FORCE_POLL")
+        events = self.root / "events"
+        os.mkfifo(events)
+        monitor = self.root / "monitor"
+        shim = self.root / "bin/inotifywait"
+        shim.write_text("""#!/bin/bash
+exec 8<>"$HOME/events"
+trap 'echo stopped >> "$HOME/monitor"; exit 0' TERM
+echo started >> "$HOME/monitor"
+while read -r event <&8; do echo MODIFY; done
+""")
+        shim.chmod(0o700)
+        relay = self.follow_mail(b"")
+        wait_for(monitor.exists)
+        with os.fdopen(os.open(events, os.O_WRONLY | os.O_NONBLOCK), "wb", buffering=0) as wake:
+            for seq in (1, 2):
+                with self.mail.open("ab") as stream:
+                    stream.write(f'{{"seq":{seq},"to":"worker"}}\n'.encode())
+                wake.write(b"event\n")
+                wait_for(lambda: self.badge() == str(seq))
+        relay.terminate()
+        relay.wait(timeout=4)
+        wait_for(lambda: "stopped" in monitor.read_text())
+        self.assertEqual(monitor.read_text().splitlines(), ["started", "stopped"])
+
+    def test_relay_append_during_signal(self):
+        self.follow_mail('{"seq":10,"to":"worker","body":"日本語"}\n'.encode())
+        with self.mail.open("r+b") as stream:
+            # Same-width canary. A second scan of the prefix would signal 90.
+            stream.write(b'{"seq":90')
+            stream.seek(0, os.SEEK_END)
+            stream.write(b'{"seq":11,"to":"worker"}\n')
+        wait_for(self.badge)
+        self.assertEqual(self.badge(), "11")
+        # The first badge is visible while the relay is still debouncing it.
+        with self.mail.open("ab") as stream:
+            stream.write(b'bad\n{"seq":12,"to":"elsewhere"}\n{"seq":13,"to":"worker"}\n')
+        wait_for(lambda: self.badge() == "13")
+        self.assertEqual(self.log.read_text().count("new msg seq="), 2)
+
+    def test_relay_replace_and_shrink(self):
+        first = b'{"seq":10,"to":"worker"}\n'
+        self.follow_mail(first + b'{"seq":11,"to":"worker"}\n')
+        # Retention preserves the counter even when it removes the newest row.
+        self.mail.with_suffix(".jsonl.lock").touch()
+        self.mail.with_suffix(".jsonl.seq").write_text("11\n")
+        replacement = self.root / "replacement"
+        replacement.write_bytes(first + b'{"seq":12,"to":"worker"}\n')
+        replacement.replace(self.mail)
+        wait_for(lambda: self.badge() == "12")
+        self.mail.with_suffix(".jsonl.seq").write_text("12\n")
+        self.mail.write_bytes(first)
+        self.next_probe()
+        with self.mail.open("ab") as stream:
+            stream.write(b'{"seq":13,"to":"worker"}\n')
+        wait_for(lambda: self.badge() == "13")
+        # A pending badge can mask a replay. Also count attempts before the lock.
+        self.assertEqual(self.log.read_text().count("new msg seq="), 2)
+
+    def test_relay_partial_line(self):
+        self.follow_mail(b'{"seq":10,"to":"worker"}\n{"seq":11,"to":"worker"}')
+        self.assertIn("last_seq=10", self.log.read_text())
+        with self.mail.open("ab") as stream:
+            stream.write(b'\n{"seq":12,"to":"worker"}')
+        wait_for(self.badge)
+        self.assertEqual(self.badge(), "11")
+        self.next_probe()
+        self.assertEqual(self.badge(), "11")
+        with self.mail.open("ab") as stream:
+            stream.write(b'\n{"seq":13,"to":"worker","body":"\xe3')
+        wait_for(lambda: self.badge() == "12")
+        with self.mail.open("ab") as stream:
+            stream.write(b'\x81\x82"}\n')
+        wait_for(lambda: self.badge() == "13")
+        self.assertEqual(self.log.read_text().count("new msg seq="), 3)
+
+    def test_relay_stale_counter(self):
+        # A writer may die after appending, before publishing the new counter.
+        self.follow_mail(b'{"seq":10,"to":"worker"}\n')
+        self.mail.with_suffix(".jsonl.lock").touch()
+        self.mail.with_suffix(".jsonl.seq").write_text("9\n")
+        self.mail.touch()
+        self.next_probe()
+        with self.mail.open("ab") as stream:
+            stream.write(b'{"seq":11,"to":"worker"}\n')
+        wait_for(lambda: self.badge() == "11")
+        self.assertEqual(self.log.read_text().count("new msg seq="), 1)
+
+    def test_relay_restore_before_counter(self):
+        self.follow_mail(b'{"seq":100,"to":"worker"}\n')
+        self.mail.write_bytes(b'{"seq":1,"to":"worker"}\n')
+        self.next_probe()
+        # The first writer after restore recreates the missing counter. Only
+        # its new row should be announced, not the restored one.
+        with self.mail.with_suffix(".jsonl.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.mail.open("ab") as stream:
+                stream.write(b'{"seq":2,"to":"worker"}\n')
+            self.mail.with_suffix(".jsonl.seq").write_text("2\n")
+        wait_for(lambda: self.badge() == "2")
+        self.assertEqual(self.log.read_text().count("new msg seq="), 1)
 
     def test_relay_server_loss(self):
         self.register_relay()

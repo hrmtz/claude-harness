@@ -38,27 +38,20 @@ cat >"$FIXTURE/bin/tmux" <<'EOF'
 echo 4242
 EOF
 chmod +x "$FIXTURE/bin/tmux"
-REAL_JQ="$(command -v jq)"
-cat >"$FIXTURE/bin/jq" <<'EOF'
+RELAY_REAL_PYTHON="$(command -v python3)"
+export RELAY_REAL_PYTHON
+cat >"$FIXTURE/bin/python3" <<'EOF'
 #!/usr/bin/env bash
-delay=0
-for arg in "$@"; do
-  [[ "$arg" == "$RELAY_JQ_DELAY_TARGET" ]] && delay=1
-done
-if [[ "$delay" -eq 1 && ! -e "$RELAY_JQ_DELAY_MARKER" ]]; then
-  : >"$RELAY_JQ_DELAY_MARKER"
-  sleep "$RELAY_JQ_DELAY"
+if [[ "$2" == */mailbox_watch.py ]]; then
+  sleep 0.35
 fi
-exec "$RELAY_REAL_JQ" "$@"
+exec "$RELAY_REAL_PYTHON" "$@"
 EOF
-chmod +x "$FIXTURE/bin/jq"
+chmod +x "$FIXTURE/bin/python3"
 export PATH="$FIXTURE/bin:/usr/bin:/bin"
-export RELAY_REAL_JQ="$REAL_JQ"
-export RELAY_JQ_DELAY=0.35
 export FORMATION_RELAY_FORCE_POLL=1
 export FORMATION_RELAY_POLL_INTERVAL=0.05
 export FORMATION_MAILBOX="$FIXTURE/home/mailbox/log.jsonl"
-export RELAY_JQ_DELAY_TARGET="$FORMATION_MAILBOX"
 
 stop_owned_relay() {
   local pid="$1"
@@ -70,7 +63,6 @@ stop_owned_relay() {
 # Positive reproduction: during the old 2-poll observation window the real
 # relay is alive but has not anchored/published ready yet. The removed branch
 # would have killed this exact healthy PID.
-export RELAY_JQ_DELAY_MARKER="$FIXTURE/legacy-delay.marker"
 legacy_ready="$FIXTURE/legacy.ready"
 FORMATION_RELAY_READY_FILE="$legacy_ready" \
   bash "$REAL_LIB/mailbox_relay.sh" legacy-slow %41 \
@@ -93,7 +85,6 @@ ACTIVE_PID=""
 
 # Fixed path returns PENDING without publishing the sender-visible pidfile or
 # killing the daemon; the relay later publishes ready+pid after anchoring.
-export RELAY_JQ_DELAY_MARKER="$FIXTURE/fixed-delay.marker"
 export FORMATION_RELAY_LOG_DIR="$FIXTURE/logs"
 export FORMATION_RELAY_READY_ATTEMPTS=2
 export FORMATION_RELAY_READY_SLEEP=0.02
@@ -135,7 +126,6 @@ ACTIVE_PID=""
 
 # Reap also owns the private STARTING state. This closes the race where a slow
 # relay has not yet promoted itself to the public pidfile when its pane exits.
-export RELAY_JQ_DELAY_MARKER="$FIXTURE/reap-delay.marker"
 registry_add reap-slow %44 formation-reap-slow "$FIXTURE/reap-briefing.md" \
   test-reap-session claude relay-reap-test "relay reap test" 0 parent %40
 reap_out="$(start_mailbox_relay reap-slow %44 formation-reap-slow claude)"

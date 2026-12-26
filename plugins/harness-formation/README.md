@@ -19,6 +19,7 @@ Spawn Claude Code, Codex, Kimi, Grok, Antigravity or Qwen workers in tmux panes 
 | `lib/mailbox.sh` | Durable JSONL storage, locking, sequence allocation, and read cursors |
 | `lib/mailbox_delivery.sh` | Shared recipient/sender resolution, relay delegation, and exclusive-injection policy |
 | `lib/mailbox_notify.sh`, `lib/mailbox_relay.sh` | Zero-keystroke pane signaling primitives and the per-worker signal daemon |
+| `lib/mailbox_watch.py` | Each relay keeps one reader. It follows complete JSONL rows by byte offset and uses sequence numbers to skip retained messages after rotation. |
 | `lib/requests.sh` | Durable semantic ASK/ACK/resolve state, separate from transport |
 | `lib/orders.sh`, `lib/orders.py` | Local orders and read-backs in a separate ledger. See the [commands](skills/formation/SKILL.md#3-supervise). |
 | `hooks/order_subagent.py` | Keeps Claude subagents from acting on orders as the pane owner |
