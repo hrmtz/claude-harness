@@ -160,12 +160,13 @@ class Orders:
         row = self.get(key)
         require(actor == row["worker_id"], "not addressed to you")
         state, _ = self.state(row)
-        require(state != "OVER", f"{key} {self.status(row)}", 6)
         peer = row["parent_id"]
         bell = "object" if action == "object" else "silent"
-        if row["event"] == action and row["summary"] == text:
+        # A retry of the answer that closed the order prints OVER; a void order still refuses.
+        if row["event"] == action and row["summary"] == text and (state != "OVER" or row["closed"]):
             step(key, peer, bell, self.status(row))
             return
+        require(state != "OVER", f"{key} {self.status(row)}", 6)
         event = dict(row, event=action, actor=actor, summary=text, updated_at=utc(self.now))
         if action == "object":
             require(row["kind"] == "order", "ack it and say so there", 6)
@@ -293,7 +294,7 @@ class Orders:
                 pending[self.force(row)].append(key)
         binding = pending["stop"] + pending["order"]
         if mode == "done":
-            require(not binding, f"answer {', '.join(binding)} before done. Run formation inbox", 6)
+            require(not binding, f"answer {', '.join(binding)} before done. Read your inbox", 6)
             return
         if not (binding or alerts or pending["request"]):
             return
@@ -368,7 +369,11 @@ def main(home, action, actor, *args):
     require(isinstance(rows, list), "invalid order snapshot")
     local = registry(read(home / "formation/registry.jsonl"))
     # Active remote rows give force and a route. Their client marks the spawn that can answer.
-    for name, row in registry(read(home / "formation/remote_registry.jsonl"), remote=True).items():
+    try:
+        remote = registry(read(home / "formation/remote_registry.jsonl"), remote=True)
+    except (Refused, ValueError):
+        remote = {}  # A damaged remote registry refuses remote recipients only.
+    for name, row in remote.items():
         if row.get("state") == "active" and name not in local:
             sid = row.get("session_id")
             marker = home / f"formation/remote-orders.{sid}"

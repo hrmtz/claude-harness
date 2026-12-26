@@ -197,7 +197,8 @@ still cut bodies over 24 KiB until it is updated.
 
 A parent on host 1 can send [orders](../../README.md#local-orders) to a worker
 it spawned with `formation spawn --host`. Plain `inbox` prints every OPEN order
-in full above the mail, on each call until it is answered. That section comes
+in full above the mail, on each call until it is answered. Past 24 KiB the
+section ends with `(more orders: answer these, then run inbox again)`. That section comes
 from the ledger on host 1, not from the mail cursor, so `--from` and a moved
 cursor never hide it. `inbox --follow` shows the doorbell as `kind=ORDER`.
 

@@ -141,6 +141,10 @@ call 0 inbox
 ! grep -q 'ord-1' "$b/client.out"
 call 0 resolve ord-1 "inputs valid"
 grep -Fxq 'ok verb=answer order=ord-1 state=OVER' "$b/client.out"
+# A lost receipt: the retry of the closing answer reports OVER, it is not refused.
+call 0 resolve ord-1 "inputs valid"
+grep -Fxq 'ok verb=answer order=ord-1 state=OVER' "$b/client.out"
+call 6 resolve ord-1 "another result"
 expect 0 "$cli" order --why "second pass" primary "inspect outputs"
 before="$(wc -l <"$mailbox")"
 call 0 object ord-2 "need the data first"
@@ -190,6 +194,15 @@ grep -Fq '[ORDER ord-' "$b/client.out"
 (( $(wc -c <"$b/client.out") < 40000 ))
 echo '6 PASS a large orders section is capped at a line and the mail page still arrives'
 
+section=damaged
+# A torn remote registry row refuses remote recipients but leaves local views working.
+cp "$registry" "$a/registry.good"
+printf '{"id":' >>"$registry"
+expect 0 "$cli" orders
+expect 2 "$cli" order --why test primary "inspect"
+cp "$a/registry.good" "$registry"
+echo '7 PASS a damaged remote registry stops remote orders only'
+
 section=close
 close_worker primary
 expect 0 "$cli" orders --all
@@ -198,5 +211,5 @@ grep -Eq '^ord-2 request OVER \(recipient gone\) from=lead to=primary$' "$out"
 # A later spawn under the same id starts empty.
 expect 2 "$cli" order --why test primary "inspect"
 close_worker manual
-echo '7 PASS remote-close ends orders like reap and prunes the support mark'
+echo '8 PASS remote-close ends orders like reap and prunes the support mark'
 echo 'test_remote_orders: PASS'
