@@ -429,6 +429,6 @@ parent with `formation gate <worker_id>`. An older launcher that lacks
    before proceeding. For an unconfirmed enqueue inspect the queue and
    worker first. Do not resend the briefing or paste into the pane.
 
-The check uses Codex CLI 0.179.0's `state_5.sqlite`, rollout format and
+The check uses Codex CLI 0.180.0's `state_5.sqlite`, rollout format and
 `codex queue --thread`. Unsupported formats fail closed. This check covers
 new spawns. A manual `remote-register` does not check a running thread.

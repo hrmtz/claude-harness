@@ -53,6 +53,7 @@ SHA-256 alongside the approved CLI version and generation digests.
 | yoichi | `test "$(hostname -s)" = yoichi` | Check the macOS dispatcher links, every tmux server and the selected cache directories. Investigate an unowned app-server before proceeding. |
 | chichibu | `test "$(hostname -s)" = chichibu` | Apply the remote prerequisite above. Inside WSL Linux check the sibling `cache/claude-harness/plugins` link and the actual selected directories independently. Legacy test residue requires fresh versions. Leave those directories intact. |
 | laddie | `test "$(hostname -s)" = laddie` | First establish whether Codex uses this checkout or cache. If so apply the same remote prerequisite and inventory locally. If absent, record the host owner's confirmation and skip deployment. |
+| taketsuru | `test "$(hostname -s)" = taketsuru` | Its checkout is on `main`, and the chichibu fleet sync pulls `main` every 12 minutes, so a push to `main` moves this checkout by itself. Run `scripts/release_switch.py` (or its equivalent) here right after the tag, before the next sync. |
 
 Use the rest of this runbook **on each applicable host**, including hosts
 with zero workers. Compare every home, dispatcher and plugin digest with
