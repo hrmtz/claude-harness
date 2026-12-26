@@ -6,7 +6,8 @@ fail() { echo "test_codex_update_keeps_wrapper: assertion failed at line $1" >&2
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CORE_ROOT="$(cd "$HERE/.." && pwd)"
-SAFE_REAL="$(readlink -f "$CORE_ROOT/bin/codex-cache-safe")"
+. "$CORE_ROOT/lib/portable.sh"
+SAFE_REAL="$(h_realpath "$CORE_ROOT/bin/codex-cache-safe")"
 FIXTURE="$(mktemp -d)"
 trap 'rm -rf "${FIXTURE:?}"' EXIT
 
@@ -38,11 +39,11 @@ run() {
 # Installed wrapper: the update replaces the link, the wrapper puts it back and keeps rc 3.
 home="$(setup installed)"
 run "$home" "$CORE_ROOT/bin/install-cache-safe-entrypoints" --replace
-[[ "$(readlink -f "$home/.local/bin/codex")" == "$SAFE_REAL" ]] || fail $LINENO
+[[ "$(h_realpath "$home/.local/bin/codex")" == "$SAFE_REAL" ]] || fail $LINENO
 rc=0
 run "$home" "$home/.local/bin/codex" update 2>"$home/stderr" || rc=$?
 [[ "$rc" == 3 ]] || fail $LINENO
-[[ "$(readlink -f "$home/.local/bin/codex")" == "$SAFE_REAL" ]] || fail $LINENO
+[[ "$(h_realpath "$home/.local/bin/codex")" == "$SAFE_REAL" ]] || fail $LINENO
 grep -q 'restored .*/.local/bin/codex' "$home/stderr" || fail $LINENO
 echo "update restores the wrapper link 1/1, native exit code kept 1/1"
 
