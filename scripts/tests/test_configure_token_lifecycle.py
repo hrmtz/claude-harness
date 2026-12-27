@@ -52,6 +52,7 @@ claude_env=''
 lean_mcp_args=''
 settings_json='{}'
 goal_prompt='test goal'
+seed='Formation bootstrap. Test worker'
 lean_claude=$1
 compact_window_arg=$2
 '''
@@ -74,5 +75,5 @@ compact_window_arg=$2
         assert shlex.split(result.stdout) == [
             "env", f"CLAUDE_CODE_AUTO_COMPACT_WINDOW={expected}", "guard", "claude",
             "--name", "test", "--permission-mode", "default", "--settings", "{}",
-            "--append-system-prompt", "test goal",
+            "--append-system-prompt", "test goal", "Formation bootstrap. Test worker",
         ]
