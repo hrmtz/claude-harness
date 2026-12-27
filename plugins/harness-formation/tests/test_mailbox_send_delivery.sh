@@ -1,4 +1,27 @@
 #!/usr/bin/env bash
+# macOS proves the caller's pane against a real tmux server and its process
+# tree (#900). There this file reruns itself in a pane of a private tmux
+# server on its own socket, like test_requests.sh (#927).
+if [[ "$OSTYPE" == darwin* && -z "${SEND_FIXTURE_SOCKET:-}" ]]; then
+  set -euo pipefail
+  real_tmux="$(type -P tmux)" || { echo "tmux required on macOS" >&2; exit 1; }
+  outer="$(cd "$(mktemp -d)" && pwd -P)"
+  export SEND_FIXTURE_TMUX="$real_tmux" SEND_FIXTURE_SOCKET="$outer/pane.sock"
+  # Only the server this test started, on its own socket. Never the live one.
+  trap '[[ ! -S "$SEND_FIXTURE_SOCKET" ]] ||
+    "$real_tmux" -S "${SEND_FIXTURE_SOCKET:?}" kill-server 2>/dev/null || true
+    rm -r "${outer:?}"' EXIT
+  self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+  env -u TMUX -u TMUX_PANE "$real_tmux" -S "$SEND_FIXTURE_SOCKET" -f /dev/null \
+    new-session -d -s fixture "$(printf '%q ' "$BASH" "$self")>$(printf '%q' "$outer/out") 2>&1;
+      echo \$? >$(printf '%q' "$outer/rc.tmp") && mv $(printf '%q ' "$outer/rc.tmp" "$outer/rc")"
+  for _ in $(seq 1 600); do [[ ! -e "$outer/rc" ]] || break; sleep 0.5; done
+  cat "$outer/out"
+  [[ -e "$outer/rc" ]] || { echo "FAIL: test_mailbox_send_delivery timed out in its fixture pane" >&2; exit 1; }
+  exit "$(<"$outer/rc")"
+fi
+# The macOS proof below needs the private server's real $TMUX.
+PROOF_TMUX="${TMUX:-}"
 # A worker pane exports its own identity and routing; none of it may reach this test (#395).
 unset "${!FORMATION_@}" "${!MAILBOX_@}" TMUX TMUX_PANE
 export FORMATION_TEST_FIXTURE=1 FORMATION_TEST_OPERATOR=1  # fixture state only; see mailbox_identity_registry (#335)
@@ -40,6 +63,9 @@ printf '%s\n' \
   '#!/usr/bin/env bash' \
   '[[ "$1" != -S ]] || shift 2' \
   'if [[ "${!#}" == "#{pid}" ]]; then echo 4242; exit; fi' \
+  '# The macOS identity gate (darwin_process.py) lists panes in its own format.' \
+  '# Keep it out of the log, as the checks below exempt the Linux gate listing.' \
+  'if [[ "$*" == "list-panes -a -F #{pid} #{pane_id} #{pane_pid} #{pane_dead}" ]]; then printf "%%42\n"; exit; fi' \
   'printf "tmux %s\n" "$*" >>"$TMUX_LOG"' \
   'case "${1:-}" in' \
   '  list-panes) printf "%%42\n" ;;' \
@@ -144,12 +170,27 @@ done
 
 # A live-looking TMUX_PANE is accepted as a parent route only when this process
 # actually descends from that pane's root pid (#59). No process-name inference.
-bash -c '
+PROOF_ENV=()
+if [[ -n "${SEND_FIXTURE_SOCKET:-}" ]]; then
+  # The macOS proof lists panes with the tmux on PATH. Give it the private
+  # server's real rows as pane %42, the way the tmux() stubs below answer on
+  # Linux; PROOF_ROOT=1 roots that pane at pid 1 like the second stub.
+  mkdir "$FIXTURE/proof-bin"
+  cat >"$FIXTURE/proof-bin/tmux" <<'SH'
+#!/bin/bash
+[[ "$*" == 'list-panes -a -F #{pid} #{pane_id} #{pane_pid} #{pane_dead}' ]] || exit 1
+"$SEND_FIXTURE_TMUX" -S "$SEND_FIXTURE_SOCKET" "$@" |
+  awk -v root="${PROOF_ROOT:-}" '{ $2 = "%42"; if (root != "") $3 = root; print }'
+SH
+  chmod +x "$FIXTURE/proof-bin/tmux"
+  PROOF_ENV=(TMUX="$PROOF_TMUX" PATH="$FIXTURE/proof-bin:$PATH")
+fi
+env "${PROOF_ENV[@]}" bash -c '
   tmux() { printf "%%42|%s\n" "$$"; }
   source "$1"
   [[ "$(mailbox_resolve_caller_pane)" == "%42" ]]
 ' _ "$HERE/../lib/mailbox_delivery.sh"
-if bash -c '
+if env "${PROOF_ENV[@]}" PROOF_ROOT=1 bash -c '
   tmux() { printf "%%42|1\n"; }
   source "$1"
   mailbox_resolve_caller_pane
@@ -556,7 +597,12 @@ TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" GAP_NOTIFY_STATE="$GAP_NOTIFY_STAT
   bash "$HERE/../lib/mailbox_relay.sh" gap-worker %42 >"$GAP_RELAY_LOG" 2>&1 &
 gap_relay_pid=$!
 RELAY_PIDS+=("$gap_relay_pid")
-sleep 0.05
+# The relay anchors the mailbox before it logs its mode; macOS start-up takes
+# longer than a fixed 50 ms, and an earlier append would count as old.
+for _ in $(seq 1 200); do
+  grep -Fq 'mode=' "$GAP_RELAY_LOG" && break
+  sleep 0.05
+done
 FORMATION_MAILBOX="$GAP_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender gap-worker first-gap-body >/dev/null' \
     _ "$HERE/../lib/mailbox.sh"

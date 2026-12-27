@@ -262,7 +262,7 @@ Use the worktree's `bin/formation`, private homes, `FORMATION_TEST_FIXTURE=1`,
 unset inherited tmux variables and two private `tmux -S` sockets. Use the
 fake SSH transports and real off-pane ingest from `tests/remote_fixture.sh:23-48`
 and `tests/remote_fixture.sh:121-216`. Drive real pane callers as in
-`tests/test_remote_inbox.sh:21-107`. No real model, remote host or live
+`tests/test_remote_inbox.sh:58-147`. No real model, remote host or live
 registry. Count positive and negative cases separately as passed/total.
 
 1. Move local and remote siblings together. Assert pre-move delivery

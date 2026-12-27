@@ -1,5 +1,25 @@
 #!/bin/bash
 # #398 S3a/S4. Drive both CLIs through the S2 private servers and transports.
+# The fixture relay runs the ingest as a child of this file. On macOS the pane
+# proof refuses any caller with a tmux pane ancestor (darwin_process.py), so
+# there this file reruns itself detached, reparented to launchd like sshd.
+if [[ "$OSTYPE" == darwin* && -z "${REMOTE_INBOX_DETACHED:-}" ]]; then
+  set -euo pipefail
+  outer="$(cd "$(mktemp -d)" && pwd -P)"
+  trap 'rm -r "${outer:?}"' EXIT
+  self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+  REMOTE_INBOX_DETACHED=1 python3 -I -c '
+import subprocess, sys
+out, rc, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+with open(out, "wb") as log:
+    subprocess.Popen(["/bin/bash", "-c", "\"$@\"; echo $? >\"$0.tmp\" && mv \"$0.tmp\" \"$0\"", rc] + cmd,
+                     start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+' "$outer/out" "$outer/rc" env -u TMUX -u TMUX_PANE "$BASH" "$self"
+  for _ in $(seq 1 1200); do [[ ! -e "$outer/rc" ]] || break; sleep 0.5; done
+  cat "$outer/out"
+  [[ -e "$outer/rc" ]] || { echo "FAIL: test_remote_inbox timed out detached" >&2; exit 1; }
+  exit "$(<"$outer/rc")"
+fi
 set +x +a
 set -Eeuo pipefail
 section=setup
@@ -17,6 +37,23 @@ source "$bin/../lib/requests.sh"
 source "$bin/../lib/reviews.sh"
 events="$FORMATION_REQUEST_LOG"
 local_registry="$FORMATION_HOME/formation/registry.jsonl"
+if [[ "$OSTYPE" == darwin* ]]; then
+  # After the fixture, which links the real wc. BSD wc pads counts with
+  # spaces; the checks below compare GNU's bare count.
+  wc() { local n; n="$(command wc "$@")" && printf '%s\n' "${n#"${n%%[![:space:]]*}"}"; }
+  # BSD grep runs out of memory on the 64 KiB -Fxq pattern below. Same exact-line test.
+  grep() {
+    if [[ $# == 3 && "$1" == -Fxq && ${#2} -gt 4096 && "$2" != *$'\n'* ]]; then
+      python3 -I -c '
+import os, sys
+data = open(sys.argv[2], "rb").read()
+lines = (data[:-1] if data.endswith(b"\n") else data).split(b"\n") if data else []
+sys.exit(0 if os.fsencode(sys.argv[1]) in lines else 1)' "$2" "$3"
+    else
+      command grep "$@"
+    fi
+  }
+fi
 
 # A slot runs in the proven worker pane. Separate replies let two readers
 # finish in a deterministic order without sharing the SSH fixture's FIFO.
@@ -28,8 +65,11 @@ while IFS= read -r slot; do
   if [[ "$slot" == exit ]]; then exit 0; fi
   (
     export SLOT="$slot"
-    mapfile -d '' -t args <"$HOME/$slot.args"
-    if [[ "$slot" == full ]]; then exec >/dev/full; fi
+    # /bin/bash is 3.2 on macOS: no mapfile.
+    args=()
+    while IFS= read -r -d '' arg; do args+=("$arg"); done <"$HOME/$slot.args"
+    # macOS has no /dev/full; a read-only stdout fails every write the same way.
+    if [[ "$slot" == full && -e /dev/full ]]; then exec >/dev/full; elif [[ "$slot" == full ]]; then exec 1</dev/null; fi
     export SHELLOPTS token=''
     set -a
     "$FORMATION_REMOTE_CLIENT" "${args[@]}"
@@ -112,9 +152,9 @@ raw() {
   printf 'FORMATION-REMOTE 1\nverb=%s\nworker=%s\nhost=%s\npane=%s\nmsg_id=%s\ntoken=%s\nlen=%s\n\n%s' \
     "$verb" "${sender:-primary}" "${label:-fixture}" "${claimed:-$pane}" "$mid" \
     "$(<"${key_file:-$canary}")" "${#text}" "$text" |
-    env -i HOME="$a" PATH="$a/faults:/usr/bin:/bin" TMUX_TMPDIR="$a" FORMATION_TEST_FIXTURE=1 \
+    env -i HOME="$a" PATH="$a/faults:$ingest_path" TMUX_TMPDIR="$a" FORMATION_TEST_FIXTURE=1 \
       FORMATION_HOME="$FORMATION_HOME" FORMATION_TEST_OPERATOR=1 FORMATION_REQUEST_DIR="$a/wrong" \
-      FORMATION_REQUEST_LOG="$a/wrong/events" "$cli" remote-ingest >"$a/raw" 2>"$a/raw.err" || rc=$?
+      FORMATION_REQUEST_LOG="$a/wrong/events" "${ingest[@]}" >"$a/raw" 2>"$a/raw.err" || rc=$?
   [[ "$rc" == "$code" ]] || fail "$section ingest ${BASH_LINENO[*]} expected $code, got $rc"
   if [[ "$code" == 1 ]]; then
     [[ ! -s "$a/raw" ]] || fail "$section ambiguous failure returned a receipt"
@@ -152,6 +192,25 @@ if [[ "$2" == -w && -n "$4" ]]; then echo "$1 $3" >"$HOME/fd-$4"; fi
 exec "$(<"$HOME/real-lock")" "$@"
 SH
 chmod +x "$a/bin/flock"
+if [[ "$OSTYPE" == darwin* ]]; then
+  # macOS h_flock locks with /usr/bin/perl, not flock on PATH (portable.sh).
+  # Record the same "<mode> <wait>" line from inside that perl instead.
+  mkdir "$a/perl5"
+  cat >"$a/perl5/FixtureLockSpy.pm" <<'PL'
+package FixtureLockSpy;
+if (@ARGV == 3 && $ARGV[0] =~ /\A-[sxu]\z/ && $ARGV[1] =~ /\A\d+\z/) {
+  open my $fh, '>', "$ENV{HOME}/fd-$ARGV[1]" or die "fd-$ARGV[1]: $!";
+  print $fh "$ARGV[0] $ARGV[2]\n";
+  close $fh;
+}
+1;
+PL
+  # Children of this file, like flock on PATH; the fixture panes take theirs
+  # from the private tmux server.
+  export PERL5LIB="$a/perl5" PERL5OPT=-MFixtureLockSpy
+  tmux set-environment -g PERL5LIB "$a/perl5"
+  tmux set-environment -g PERL5OPT -MFixtureLockSpy
+fi
 snapshot() {
   python3 -IB - "$FORMATION_HOME" <<'PY'
 from pathlib import Path
@@ -524,7 +583,7 @@ raw 2 ask changed "$mid"
 grep -Fxq 'refused=2 reason=msg_id' "$a/raw"
 cp "$mailbox" "$a/good-log"
 for edit in '.to="other"' '.body="[ASK request_id=req-wrong] same"' '.body+="!"'; do
-  head -n -1 "$a/good-log" >"$mailbox"
+  sed '$d' "$a/good-log" >"$mailbox"  # BSD head has no -n -1
   tail -1 "$a/good-log" | jq -c "$edit" >>"$mailbox"
   raw 2 ask same "$mid"
   grep -Fxq 'refused=2 reason=msg_id' "$a/raw"
@@ -580,11 +639,11 @@ mid=remote-crashed-123
   rm -f "$a/fd-203"
   printf 'FORMATION-REMOTE 1\nverb=ask\nworker=primary\nhost=fixture\npane=%s\nmsg_id=%s\ntoken=%s\nlen=5\n\ncrash' \
     "$pane" "$mid" "$(<"$canary")" |
-    PATH="$a/bin:/usr/bin:/bin" FORMATION_TEST_OPERATOR=1 python3 -IB -c '
+    PATH="$a/bin:$ingest_path" FORMATION_TEST_OPERATOR=1 python3 -IB -c '
 import os, sys
 os.setsid()
 os.execv(sys.argv[1], sys.argv[1:])
-' "$cli" remote-ingest 210>&- >"$a/killed" 2>"$a/killed.err" &
+' "${ingest[@]}" 210>&- >"$a/killed" 2>"$a/killed.err" &
   victim=$!
   for _ in {1..200}; do
     if [[ -s "$a/fd-203" ]]; then break; fi
