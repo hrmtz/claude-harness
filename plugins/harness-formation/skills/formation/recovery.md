@@ -233,8 +233,9 @@ into a pane. Use [the inbox](SKILL.md#3-supervise) to read the full details.
   `formation inbox`. Set `FORMATION_MAILBOX_STOP_GATE_DISABLE=1` to disable the gate.
 
 Both fail open silently when the `formation` CLI or a mailbox identity is
-absent. These hooks close the busy-turn and turn-end gaps; the fully idle gap
-is closed by the
+absent. These hooks cover busy turns and turn end. An idle local Codex
+worker can receive a parent's [order wake](../../README.md#local-orders)
+through its verified thread queue. For ordinary idle mail use the
 [Monitor rail](SKILL.md#idle-wake-rail-arm-a-mailbox-monitor-before-going-idle-282).
 
 ### Optional mail nudge and window-list presentation
@@ -242,7 +243,8 @@ is closed by the
 The normal mailbox signal remains badge-only and sends zero prompt
 keystrokes. `formation-mail-nudge` is an exceptional opt-in sweep/watcher for
 spawned workers whose latest registry row **and** live pane both carry the
-`--exclusive-input` contract. After the configured stale and snapshot-idle
+`--exclusive-input` contract. The sweep skips Codex order badges even
+when the sender found a busy worker. After the configured stale and snapshot-idle
 periods it calls the shared `mailbox_inject_nudge` / `tmux_send_submit` path
 once for that sequence and reports `receipt unconfirmed`; it never injects the
 mailbox body. The shared nudge itself pastes a second time only when the first

@@ -165,7 +165,10 @@ refused.
 `order` rings the recipient. `object` rings the sender, whose move it is, with the same `[ORDER ord-N]`.
 Every CLI gets it the way it gets mail today: badge, unread hooks, `wait`, Monitor, mail-nudge. An
 objection stays in the sender's inbox and SessionStart list until it is settled.
-If the registry and the live pane both say `--exclusive-input`, the existing pull nudge is typed too.
+If the registry and the live pane both say `--exclusive-input`, Formation also sends a pull nudge.
+Local Codex workers receive it through the spawn thread's native queue. A parent's order or
+cancellation can also wake a shared Codex worker this way (#946). The sender checks for an idle
+worker once per new doorbell. The relay and mail-nudge never retry it or type an order nudge into Codex.
 
 **The rest comes to the sender from the ledger, as one list, without mail.** It covers cancels too. The
 sender's `inbox` prints each pair of number and reason once and records the printed pairs in
@@ -181,7 +184,7 @@ sender's `inbox` prints each pair of number and reason once and records the prin
 Nothing is typed into a pane where the owner may be writing, because the nudge would be pasted into a
 half-written line and submitted. `formation wake` does not check for that, so it is not part of this flow.
 
-**Not solved: an idle lead that runs neither `wait` nor Monitor.** Nobody can start it without typing.
+**An idle lead running neither `wait` nor Monitor can still miss an objection on a shared pane.**
 The sender learns it after 30 minutes. The remedy is on the recipient's side: keep one `wait` running.
 30 minutes is a starting value: 148 of 730 mails would have passed it.
 

@@ -401,10 +401,11 @@ def alert_parent(
     ).returncode
 
 
-def mailbox_highwater(worker: str) -> int:
+def mailbox_status(worker: str, pending: int) -> tuple[int, str | None]:
     formation_home = Path(os.getenv("FORMATION_HOME", Path.home() / ".formation"))
     mailbox = Path(os.getenv("FORMATION_MAILBOX", formation_home / "mailbox" / "log.jsonl"))
     highwater = 0
+    kind = None
     try:
         with mailbox.open(encoding="utf-8") as handle:
             for line in handle:
@@ -412,7 +413,11 @@ def mailbox_highwater(worker: str) -> int:
                     row = json.loads(line)
                 except (json.JSONDecodeError, UnicodeDecodeError):
                     continue
-                seq = row.get("seq") if isinstance(row, dict) else None
+                if not isinstance(row, dict):
+                    continue
+                seq = row.get("seq")
+                if seq == pending and row.get("to") == worker:
+                    kind = row.get("kind", "")
                 if (
                     row.get("from") == worker
                     and isinstance(seq, int)
@@ -422,7 +427,7 @@ def mailbox_highwater(worker: str) -> int:
                     highwater = max(highwater, seq)
     except FileNotFoundError:
         pass
-    return highwater
+    return highwater, kind
 
 
 def durable_worker_effect(
@@ -680,14 +685,7 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
             continue
         if row["exclusive"] != "1" or not registry_match(registry, row["worker"], row["pane"]):
             continue
-        if args.dry_run:
-            print(
-                f"{row['pane']} worker={row['worker']} seq={row['seq']} "
-                f"age={age}s idle={idle}s result=would-nudge"
-            )
-            continue
-
-        refusal = recheck(row, registry)
+        refusal = "" if args.dry_run else recheck(row, registry)
         if refusal:
             state["attempt_result"] = ""
             state["receipt"] = "not-attempted"
@@ -701,11 +699,24 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
             )
             continue
 
-        if turn_running(script_dir, row["pane"]):
+        if not args.dry_run and turn_running(script_dir, row["pane"]):
             if not args.quiet:
                 print(f"{row['pane']} worker={row['worker']} seq={row['seq']} result=deferred-busy")
             continue
 
+        highwater, kind = mailbox_status(row["worker"], int(row["seq"]))
+        # Codex orders already had their one queue opportunity, even on exclusive panes.
+        if kind in (None, "order") and (
+            (latest and latest.get("cli") == "codex")
+            or run_tmux("show-options", "-pqvt", row["pane"], "@formation_cli").stdout.strip() == "codex"
+        ):
+            continue
+        if args.dry_run:
+            print(
+                f"{row['pane']} worker={row['worker']} seq={row['seq']} "
+                f"age={age}s idle={idle}s result=would-nudge"
+            )
+            continue
         # Persist the attempt before crossing the prompt-writing boundary.
         state["attempted"] = True
         state["attempt_result"] = "attempted-unconfirmed"
@@ -713,7 +724,7 @@ def sweep(args: argparse.Namespace, script_dir: Path, state_dir: Path, registry:
         state["no_attempt_reason"] = ""
         state["attempted_at"] = now
         state["attempt_snapshot_crc"] = checksum
-        state["attempt_mailbox_seq"] = mailbox_highwater(row["worker"])
+        state["attempt_mailbox_seq"] = highwater
         atomic_json(path, state)
         result = inject(script_dir, row["pane"], int(row["seq"]))
         if result not in (0, 4):
