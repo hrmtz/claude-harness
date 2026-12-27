@@ -67,7 +67,7 @@ prove_pane() {
   for ((n=0; n<64; n++)); do
     [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
     if [[ "$OSTYPE" == darwin* ]]; then
-      sid="$(perl -e 'print syscall(310, 0+$ARGV[0])' "$pid")" || return 1
+      sid="$(/usr/bin/perl -e 'print syscall(310, 0+$ARGV[0])' "$pid")" || return 1  # Homebrew Perl can lack syscall (#929).
     else
       sid="$(ps -o sid= -p "$pid")" || return 1
     fi
