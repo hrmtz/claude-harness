@@ -312,6 +312,13 @@ def wake(row, launcher, message, registry, mailbox, seq):
 TERMINAL_WAKE = {"queued", "read", "exhausted"}
 
 
+def wake_state_key(order_key, recipient):
+    # One order can wake two Codex recipients: the worker, then the exclusive
+    # parent when that worker objects. A queued wake for the first must not
+    # suppress the second.
+    return f"{order_key}\t{recipient}"
+
+
 def completion_token(path):
     with path.open("rb") as rollout:
         size = os.fstat(rollout.fileno()).st_size
@@ -405,16 +412,17 @@ def guarded_wake(row, launcher, message, registry, mailbox, seq, order_key=""):
         return wake(row, launcher, message, registry, mailbox, seq)
     home = Path(registry).resolve().parent.parent
     token = current_token(row)
+    key = wake_state_key(order_key, row.get("id") or "")
     with locked_wake_state(home) as (state, commit):
-        entry = state.get(order_key, {})
+        entry = state.get(key, {})
         if not allow_wake(entry, token, False):
             return entry.get("result") or "held"
         try:
             result = wake(row, launcher, message, registry, mailbox, seq)
         except Exception:
-            remember_wake(state, order_key, "refused", token, False, commit)
+            remember_wake(state, key, "refused", token, False, commit)
             raise
-        remember_wake(state, order_key, result, token, False, commit)
+        remember_wake(state, key, result, token, False, commit)
         return result
 
 
@@ -503,18 +511,17 @@ def rollout_path_for(worker, home):
     row = registry_worker(home, worker)
     if not codex_wake_target(row):
         return ""
+    # A missing or malformed thread is a stable miss. A read error is not:
+    # the relay retries those, so they must leave this process.
     try:
         codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
         binding = find_thread(codex, row["session_id"])
-    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+    except (ValueError, TypeError, KeyError):
         return ""
     if not binding:
         return ""
     path = binding[1]
-    try:
-        if not path.is_file():
-            return ""
-    except OSError:
+    if not path.is_file():
         return ""
     return str(path)
 
@@ -540,13 +547,14 @@ def turn_end(worker, home, launcher):
     token = current_token(row)
     with locked_wake_state(home) as (state, commit):
         for order in orders:
-            key = order["request_id"]
+            order_id = order["request_id"]
+            key = wake_state_key(order_id, row.get("id") or worker)
             entry = state.get(key, {})
             if entry.get("result") in TERMINAL_WAKE:
                 continue
             if row.get("exclusive_input") is not True and order["parent_id"] != row.get("parent_id"):
                 continue
-            seq = seqs.get(key)
+            seq = seqs.get(order_id)
             if not seq:
                 continue
             if not mail_unread(home, worker, seq):
@@ -686,7 +694,10 @@ if __name__ == "__main__":
         # on an unchanged thread index.
         if len(sys.argv) != 4:
             sys.exit(2)
-        found = rollout_path_for(sys.argv[2], sys.argv[3])
+        try:
+            found = rollout_path_for(sys.argv[2], sys.argv[3])
+        except (OSError, sqlite3.Error):
+            sys.exit(1)
         if found:
             print(found)
         raise SystemExit(0)

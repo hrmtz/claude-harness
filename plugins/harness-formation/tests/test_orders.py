@@ -523,6 +523,48 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         self.assertEqual(len(lines(jq_starts)), jq_base)
         self.assertIsNone(relay.poll())
 
+    def test_codex_objection_wake_is_not_blocked_by_recipient(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.editor()
+        key = self.order("check")
+        self.assertEqual(self.wake_state()[f"{key}\tworker"]["result"], "queued")
+        worker = next(row for row in load(f.registry) if row["id"] == "worker")
+        parent = dict(worker, id="old")
+        proc = subprocess.run(
+            ["python3", "-IB", str(fixture.ROOT / "lib/codex_gate.py"), "wake",
+             str(self.codex_launcher()), "read formation inbox",
+             str(f.registry), str(f.log), "1", key],
+            input=json.dumps(parent), env=f.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+        self.assertEqual(proc.stdout.strip(), "skipped")
+        self.assertEqual(self.wake_state()[f"{key}\tworker"]["result"], "queued")
+        self.assertNotIn(f"{key}\told", self.wake_state())
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+
+    def test_codex_rollout_lookup_retries_after_read_error(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.append_rollout("task_started")
+        self.editor(above="Working...")
+        self.order("during the turn")
+        self.assertEqual(queue.stat().st_size, 0)
+        db = Path(f.env["CODEX_HOME"]) / "state_5.sqlite"
+        raw = db.read_bytes()
+        db.write_bytes(b"nope")
+        self.addCleanup(lambda: db.write_bytes(raw))
+        proc = subprocess.run(
+            ["python3", "-IB", str(fixture.ROOT / "lib/codex_gate.py"),
+             "rollout-path", "worker", str(f.home)],
+            env=f.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 1)
+        relay = self.start_relay()
+        db.write_bytes(raw)
+        self.editor()
+        self.append_rollout("task_complete")
+        self.wait_queue(queue, 1)
+        self.assertIsNone(relay.poll())
+
     def test_codex_turn_end_skips_read_order(self):
         f = self.f
         queue = self.codex_worker()
@@ -542,7 +584,7 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         self.run_turn_end(launcher)
         self.assertEqual(queue.stat().st_size, 0)
         self.assertFalse(seen.exists())
-        self.assertEqual(self.wake_state()["ord-1"]["result"], "read")
+        self.assertEqual(self.wake_state()["ord-1\tworker"]["result"], "read")
 
     def test_codex_refused_wake_retries_once(self):
         f = self.f
@@ -552,7 +594,7 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         self.refuse("old", "order", "--why", "fixture", "worker", "check",
                     code=4, contains="do not resend")
         self.assertEqual(len(queue.read_text().splitlines()), 1)
-        self.assertEqual(self.wake_state()["ord-1"]["result"], "refused")
+        self.assertEqual(self.wake_state()["ord-1\tworker"]["result"], "refused")
         self.editor()
         self.run_turn_end()
         self.assertEqual(len(queue.read_text().splitlines()), 1)
@@ -560,7 +602,7 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         self.editor()
         self.run_turn_end()
         self.assertEqual(len(queue.read_text().splitlines()), 2)
-        self.assertEqual(self.wake_state()["ord-1"]["result"], "exhausted")
+        self.assertEqual(self.wake_state()["ord-1\tworker"]["result"], "exhausted")
         self.append_rollout("task_complete")
         self.editor()
         self.run_turn_end()
