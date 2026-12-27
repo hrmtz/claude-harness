@@ -108,7 +108,7 @@ def _covered(stream, previous, current):
 
 
 def label(cli, row, previous=None, path=None):
-    """Pass the raw transcript row and the preceding human input, including queued inputs."""
+    """Pass the raw transcript row and the preceding input, including queued ones but not task notifications."""
     if cli != "claude":
         return "unknown"
     try:

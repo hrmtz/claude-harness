@@ -275,7 +275,7 @@ with the transcript by `promptId` and digest.
 | Label | Rule |
 |---|---|
 | `agent` | The whole input is one Formation nudge or bootstrap |
-| `typed` | The transcript says human, the file holds clean witness rows of this input and of the previous one in the pane, no program row stands between them or within a few seconds after, and the file goes on past that |
+| `typed` | The transcript says human, the file holds clean witness rows of this input and of the previous one in the pane (a task notification between them is skipped: the CLI adds it, not the pane), no program row stands between them or within a few seconds after, and the file goes on past that |
 | `unknown` | Everything else, including a trimmed or half-shipped file |
 
 **`typed` is evidence, not proof.** It means "came through the terminal, and no program was seen typing".

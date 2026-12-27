@@ -120,6 +120,12 @@ def input_row(line):
         pass
 
 
+def notice(row):
+    """A task notification comes from the CLI, not the pane: the window to the next input spans it (#936)."""
+    origin = row.get("origin")
+    return row.get("type") == "user" and (origin.get("kind") if isinstance(origin, dict) else origin) == "task-notification"
+
+
 def inputs(lines):
     """Indexes of rows that carry an input, in file order."""
     for index, line in enumerate(lines):
@@ -207,7 +213,8 @@ def scan(stream, saved, pending, out, seen):
             if entry:
                 append_typed(out, entry)
                 seen.add((entry["session"], entry["uuid"]))
-            prior, previous = offset, row
+            if not notice(row):
+                prior, previous = offset, row
         prefix.update(line)
         offset += len(line)
     return retry or checkpoint()
@@ -260,7 +267,8 @@ def resolve(entry):
     require(not excluded(row.get("cwd")), "the turn is from a folder excluded from hippocampus")
     previous = None
     for i, candidate in inputs(lines[:index]):
-        previous = candidate
+        if not notice(candidate):
+            previous = candidate
     return text, label("claude", row, previous)
 
 
