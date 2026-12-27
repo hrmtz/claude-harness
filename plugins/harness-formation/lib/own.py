@@ -1,22 +1,26 @@
 """The owner's own words (#891 section 12). The register holds pointers into transcripts, never text."""
 from __future__ import annotations
 
+import datetime as dt
+import hashlib
 import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reparent import IDENTITY, Refused, locked, read, require, screen_mail
-from typing_label import _text, label
-from typing_record import ID, digest
+from reparent import IDENTITY, Refused, encoded, locked, read, replace, require, screen_mail
+from typing_label import GRACE_NS, _text, facts, label
+from typing_record import ID, digest, open_record, record_path
 
 NUMBER = re.compile(r"own-[1-9][0-9]{0,8}")
 FIELDS = ("own", "host", "session", "uuid", "line", "time", "digest", "cited_by")
+HEADER = dict(version=1, digest="SHA-256 of the exact UTF-8 input text, without trimming or normalization")
 
 
 def home():
@@ -95,24 +99,146 @@ def excluded(cwd):
     return False
 
 
+def projects():
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+
+
 def transcript(session):
     require(ID.fullmatch(session) and session not in (".", ".."), "invalid session id", 2)
-    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-    found = sorted(root.glob(f"*/{session}.jsonl"))
+    found = sorted(projects().glob(f"*/{session}.jsonl"))
     require(found, "transcript not found on this host")
     require(len(found) == 1, "more than one transcript has this session id")
     return found[0].read_bytes()
 
 
+def input_row(line):
+    try:
+        row = json.loads(line)
+        if _text(row) and not row.get("isMeta") and not row.get("isSidechain"):
+            return row
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+
+
 def inputs(lines):
     """Indexes of rows that carry an input, in file order."""
     for index, line in enumerate(lines):
-        try:
-            row = json.loads(line)
-            if _text(row) and not row.get("isMeta") and not row.get("isSidechain"):
-                yield index, row
-        except (ValueError, KeyError, TypeError, AttributeError):
-            continue
+        if row := input_row(line):
+            yield index, row
+
+
+def witnessed_sessions():
+    """Map witnessed sessions to prompts still inside the grace window."""
+    sessions = {}
+    last = 0
+    try:
+        with open_record(record_path(), os.O_RDONLY) as stream:
+            for fact in facts(stream):
+                last = fact["time"]
+                if fact["kind"] == "witness":
+                    sessions.setdefault(fact["session"], {})[fact["prompt_id"]] = last
+        return {session: [key for key, when in prompts.items() if when + GRACE_NS >= last]
+                for session, prompts in sessions.items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return {}
+
+
+def typed_entry(row, previous, seen):
+    session, uuid, cwd = row.get("sessionId"), row.get("uuid"), row.get("cwd")
+    if (not isinstance(session, str) or not isinstance(uuid, str) or not ID.fullmatch(uuid)
+            or (session, uuid) in seen or _parts(cwd) is None):
+        return
+    try:
+        stamp = dt.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            return
+        ts = stamp.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    except (KeyError, AttributeError, ValueError, OverflowError):
+        return
+    if label("claude", row, previous) != "typed" or excluded(cwd):
+        return
+    text = _text(row)
+    fields = "\n".join((text, session, uuid, cwd))
+    if "\0" in fields or credential_like(fields):
+        return
+    return dict(session=session, uuid=uuid, ts=ts, digest=digest(text), lines=len(text.splitlines()), cwd=cwd)
+
+
+def append_typed(out, entry):
+    data = encoded(entry)
+    require(out.write(data) == len(data), "incomplete typed export", 7)
+
+
+def scan(stream, saved, pending, out, seen):
+    info = os.fstat(stream.fileno())
+    stamp = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    if saved and saved["stamp"] == stamp and saved["offset"] == info.st_size:
+        return saved
+    prefix = hashlib.sha256()
+    offset, prior, previous = 0, None, None
+    if saved and saved["stamp"][:2] == stamp[:2] and saved["offset"] <= info.st_size:
+        # A truncate and regrowth can preserve both the inode and the old line boundary.
+        remaining = saved["offset"]
+        while remaining and (chunk := stream.read(min(remaining, 1024 * 1024))):
+            prefix.update(chunk)
+            remaining -= len(chunk)
+        if prefix.hexdigest() == saved["sha256"]:
+            offset, prior = saved["offset"], saved["prior"]
+            if prior is not None:
+                stream.seek(prior)
+                previous = input_row(stream.readline())
+        else:
+            prefix = hashlib.sha256()
+        stream.seek(offset)
+
+    def checkpoint():
+        return dict(stamp=stamp, offset=offset, sha256=prefix.hexdigest(), prior=prior)
+
+    retry = None
+    while offset < info.st_size:
+        line = stream.readline(info.st_size - offset)
+        if not line.endswith(b"\n"):
+            break
+        if row := input_row(line):
+            # The record alone can grow past the grace window before the next run.
+            if retry is None and row.get("promptId") in pending:
+                retry = checkpoint()
+            entry = typed_entry(row, previous, seen)
+            if entry:
+                append_typed(out, entry)
+                seen.add((entry["session"], entry["uuid"]))
+            prior, previous = offset, row
+        prefix.update(line)
+        offset += len(line)
+    return retry or checkpoint()
+
+
+def export():
+    excluded("/")  # Refuse before creating anything if the owner's list is unreadable.
+    path = home() / "own/typed.jsonl"
+    state = path.with_name("typed-offsets.json")
+    with locked(path.with_suffix(".jsonl.lock")), open_record(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND) as out:
+        require(stat.S_IMODE(os.fstat(out.fileno()).st_mode) == 0o600, "expected mode 0600 on typed.jsonl")
+        require(not state.exists() or stat.S_IMODE(state.stat().st_mode) == 0o600,
+                "expected mode 0600 on typed-offsets.json")
+        rows = read(path).splitlines(keepends=True)
+        if not rows:
+            append_typed(out, HEADER)
+        else:
+            require(rows[-1].endswith(b"\n") and json.loads(rows[0]) == HEADER, "invalid typed export")
+        seen = {(r["session"], r["uuid"]) for r in map(json.loads, rows[1:])}
+        before = len(seen)
+        offsets = json.loads(read(state) or b"{}") if rows else {}
+        sessions = witnessed_sessions()
+        for source in sorted(projects().glob("*/*.jsonl")):
+            if source.stem not in sessions or source.is_symlink() or not source.is_file():
+                continue
+            key = hashlib.sha256(os.fsencode(source)).hexdigest()
+            with source.open("rb") as stream:
+                offsets[key] = scan(stream, offsets.get(key), sessions[source.stem], out, seen)
+        os.fsync(out.fileno())
+        replace(state, encoded(offsets))
+        print(f"exported {len(seen) - before} typed rows")
 
 
 def resolve(entry):
@@ -208,8 +334,10 @@ def main(action, *args):
         show(args[0])
     elif action == "check" and len(args) == 1:
         get(args[0])
+    elif action == "export" and not args:
+        export()
     else:
-        raise Refused("usage: formation own add <session> <row-uuid> | own show own-N", 2)
+        raise Refused("usage: formation own add <session> <row-uuid> | own show own-N | own export", 2)
 
 
 if __name__ == "__main__":
@@ -219,4 +347,5 @@ if __name__ == "__main__":
         print(f"formation: REFUSED: {error}", file=sys.stderr)
         sys.exit(error.code)
     except (OSError, ValueError, KeyError, TypeError) as error:
-        sys.exit(f"formation: cannot read own register: {error}")
+        action = "export typed inputs" if sys.argv[1:2] == ["export"] else "read own register"
+        sys.exit(f"formation: cannot {action}: {error}")

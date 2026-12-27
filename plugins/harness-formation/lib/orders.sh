@@ -22,8 +22,8 @@ cmd_own() {
       local actor
       actor="$(self_id)" || return $?
       FORMATION_HOME="$FORMATION_HOME" python3 -IB "$LIB_DIR/own.py" add "$actor" "$2" "$3" ;;
-    2:show) FORMATION_HOME="$FORMATION_HOME" python3 -IB "$LIB_DIR/own.py" show "$2" ;;
-    *) echo "usage: formation own add <session> <row-uuid> | own show own-N" >&2; return 2 ;;
+    2:show|1:export) FORMATION_HOME="$FORMATION_HOME" python3 -IB "$LIB_DIR/own.py" "$@" ;;
+    *) echo "usage: formation own add <session> <row-uuid> | own show own-N | own export" >&2; return 2 ;;
   esac
 }
 
