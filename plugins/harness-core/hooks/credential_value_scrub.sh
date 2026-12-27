@@ -187,7 +187,8 @@ reference+="${ASSIGNMENT_SPACE}(${ASSIGNMENT_QUOTE})?[a-zA-Z0-9_.-]+(${ASSIGNMEN
 # These shapes cannot hold a secret, so they apply to every assignment rule.
 # Names of lock, shard and similar keys, holding an integer or a word identifier.
 FILE_EXT='\.(json|ya?ml|toml|txt|pem|key|crt|cer|p12|pfx)'
-key_name='([a-zA-Z0-9]+_)*(LOCK|SHARD|PARTITION|SORT|CACHE|lock|shard|partition|sort|cache)_(KEY|key)'
+key_suffix='(LOCK|SHARD|PARTITION|SORT|CACHE|lock|shard|partition|sort|cache)_(KEY|key)'
+key_name="([a-zA-Z0-9]+_)*$key_suffix"
 common="${key_name}(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*[:=]${OPTION_SPACE}*(-?[0-9][0-9_]{0,25}|0x[0-9a-fA-F]{1,16})"
 common+="|${key_name}${sep}[a-z]{1,16}[0-9]{0,3}(_[a-z]{1,16}[0-9]{0,3})+"
 # An unquoted attribute of a settings object, in one consistent naming style.
@@ -228,7 +229,8 @@ code+='[+-]?[0-9]+(_[0-9]+)*(\.[0-9]+)?([eE][+-]?[0-9]+)?'
 reference_hint='=[[:blank:]]*[a-zA-Z0-9_]+[.(]|/etc/passwd|[_-](file|path|url|endpoint)|-(key|cert)='
 reference_hint+="|\)|:${OPTION_SPACE}*[A-Z]|${quantity}"
 reference_hint+='|tokens|token_(count|type)|_(name|NAME)|secretName|:[[:blank:]]*\\[^:=]*:'
-reference_hint+="|$digest|$key_name"
+# The unanchored hint needs only the suffix. Retrying the optional prefix at every byte is quadratic in GNU sed.
+reference_hint+="|$digest|$key_suffix"
 reference_hint+="|${time_name}${assign_iso}(19|20)[0-9]{2}-"
 printf '%s\n' "$OUTPUT" | grep -qE "$reference_hint"
 hint_status=$?
