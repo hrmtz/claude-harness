@@ -89,13 +89,16 @@ request_current_one() {
   request_current_all "${2:-}" | jq -c --arg id "$request_id" 'select(.request_id == $id)' | tail -n1
 }
 
-request_unresolved() {
-  local worker_id="${1:-}" parent_id="${2:-}"
-  request_current_all | jq -c --arg worker "$worker_id" --arg parent "$parent_id" '
-    select(.closed != true and .state == "WAITING_PARENT")
+request_filter_open() {
+  jq -c --arg state "${1:-}" --arg worker "${2:-}" --arg parent "${3:-}" '
+    select(.closed != true and ($state == "" or .state == $state))
     | select($worker == "" or .worker_id == $worker)
     | select($parent == "" or .parent_id == $parent)
   '
+}
+
+request_unresolved() {
+  request_current_all | request_filter_open WAITING_PARENT "${1:-}" "${2:-}"
 }
 
 request_create() {
@@ -204,11 +207,7 @@ request_open_done() {
 }
 
 request_unacked_done() {
-  request_current_all --existing | jq -c --arg parent "${1:-}" --arg worker "${2:-}" '
-    select(.closed != true and .state == "DONE_UNACKED")
-    | select($parent == "" or .parent_id == $parent)
-    | select($worker == "" or .worker_id == $worker)
-  '
+  request_current_all --existing | request_filter_open DONE_UNACKED "${2:-}" "${1:-}"
 }
 
 request_transition() {

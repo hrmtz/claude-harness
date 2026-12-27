@@ -3260,7 +3260,7 @@ ensure_request_mailbox_message() {
 # Unacknowledged DONEs, newest first (#274). Metadata only: the body is worker
 # text and stays in the enveloped mailbox row.
 render_unacked_done() {
-  request_unacked_done "${1:-}" | jq -sr '
+  jq -sr '
     def ch: tostring | gsub("[\\x{00}-\\x{1f}\\x{7f}]"; "") | .[0:128];
     (reverse | .[0:10][]
       | "!! DONE_UNACKED id=\(.request_id|ch) worker=\(.worker_id|ch) parent=\(.parent_id|ch) since=\(.created_at|ch)"),
@@ -3280,6 +3280,10 @@ render_unacked_done() {
 # Fails without output when tmux cannot list panes: nothing may be called
 # stale on a failed lookup.
 registry_classify() {
+  registry_classify_rows <"$REGISTRY"
+}
+
+registry_classify_rows() {
   local panes line id pane lock dead found
   panes="$(tmux list-panes -a -F '#{pane_id}|#{pane_dead}|#{@formation_identity_locked}' 2>/dev/null)"
   [[ -n "$panes" ]] || return 1   # failed or empty: classify nothing
@@ -3303,7 +3307,7 @@ registry_classify() {
     else
       printf 'stale_pane_reused|%s|%s|%s\n' "$id" "$pane" "$lock"
     fi
-  done <"$REGISTRY"
+  done
 }
 
 # Read-only. Not identity-gated: it is the tool for a lead whose own pane is
@@ -3435,17 +3439,32 @@ status_epoch() {
 }
 
 cmd_status() {
-  local remote=''
+  local remote='' registry row requests asks reports request_mode=--existing
   if [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]]; then
     remote="$(remote_status)" || remote='!! remote status unavailable'
   fi
-  # Not tied to a registry row: a DONE outlives its worker's pane and row.
-  render_unacked_done || echo '!! DONE state unavailable'
-  if [[ ! -s "$REGISTRY" && -z "$remote" ]]; then
-    echo "(no workers)"; return
+  # DONEs outlive their workers. Take one locked snapshot for both DONEs and ASKs.
+  # The normal reader recreates a missing lock after a restore.
+  if [[ -f "$FORMATION_REQUEST_LOG" && ! -e "$FORMATION_REQUEST_LOCK" ]]; then request_mode=''; fi
+  if requests="$(request_current_all "$request_mode" | request_filter_open)"; then
+    request_filter_open DONE_UNACKED <<<"$requests" | render_unacked_done || echo '!! DONE state unavailable'
+  else
+    requests=''
+    echo '!! DONE state unavailable'
   fi
+  registry="$(jq -c . "$REGISTRY")"
+  if [[ -z "$registry" ]]; then
+    printf '%s\n' "${remote:-(no workers)}"; return
+  fi
+  reports="$(mailbox_last_reports <<<"$registry")"
+  # The snapshot is oldest first. Keep just the displayed question and count.
+  asks="$(request_filter_open WAITING_PARENT <<<"$requests" | jq -sc '
+    def brief: gsub("[\\x{00}-\\x{1f}\\x{7f}]"; "") | .[0:80];
+    group_by(.worker_id) | map(length as $count | .[0]
+      | {key: .worker_id, value: {request_id, count: $count, ts: (.created_at // .updated_at // ""),
+          parent_id: (.parent_id | brief), question: (.question | brief)}}) | from_entries')"
   local gone account_mismatches=unchecked
-  gone="$(registry_classify 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
+  gone="$(registry_classify_rows <<<"$registry" 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
   while IFS= read -r row; do
     local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
     local relay parent_id parent_pane parent_route approval sid
@@ -3456,7 +3475,7 @@ cmd_status() {
     if [[ "$cli" == claude && -n "$account" ]]; then
       # Probe once, only when a local label needs checking. Unknown stays unmarked.
       if [[ "$account_mismatches" == unchecked ]]; then
-        account_mismatches="$(python3 -I -B "$LIB_DIR/claude_status.py" <"$REGISTRY" 2>/dev/null)" || account_mismatches=""
+        account_mismatches="$(python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)" || account_mismatches=""
       fi
       if [[ "$account_mismatches" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
     fi
@@ -3478,13 +3497,11 @@ cmd_status() {
       now_s="$(date +%s)"
       [[ -n "$then_s" ]] && age="$(( (now_s - then_s) / 60 ))m"
     fi
-    ask="$(request_unresolved "$id" "" | head -n1 || true)"
+    ask="$(jq -c --arg id "$id" '.[$id] // empty' <<<"$asks")"
     if [[ -n "$ask" ]]; then
-      ask_id="$(printf '%s\n' "$ask" | jq -r '.request_id')"
-      ask_parent="$(printf '%s\n' "$ask" | jq -r '.parent_id' \
-        | tr -d '\000-\037\177' || true)"
-      ask_parent="${ask_parent:0:80}"
-      ask_ts="$(printf '%s\n' "$ask" | jq -r '.created_at // .updated_at // empty')"
+      ask_id="$(jq -r '.request_id' <<<"$ask")"
+      ask_parent="$(jq -r '.parent_id' <<<"$ask")"
+      ask_ts="$(jq -r '.ts' <<<"$ask")"
       ask_age="?"
       if [[ -n "$ask_ts" ]]; then
         local ask_s now_s
@@ -3492,24 +3509,16 @@ cmd_status() {
         now_s="$(date +%s)"
         [[ -n "$ask_s" ]] && ask_age="$(( (now_s - ask_s) / 60 ))m"
       fi
-      ask_text="$(printf '%s\n' "$ask" | jq -r '.question // ""' \
-        | tr -d '\000-\037\177' || true)"
-      ask_text="${ask_text:0:80}"
-      ask_count="$(request_unresolved "$id" "" | wc -l | tr -d ' ')"
+      ask_text="$(jq -r '.question' <<<"$ask")"
+      ask_count="$(jq -r '.count' <<<"$ask")"
       printf '!! WAITING_PARENT worker=%s request=%s parent=%s age=%s%s ask=%s\n' \
         "$id" "$ask_id" "$ask_parent" "$ask_age" \
         "$([[ "$ask_count" -gt 1 ]] && printf ' unresolved=%s' "$ask_count")" \
         "$ask_text"
     fi
-    # Prefer the worker's own last mailbox report (signal) over the raw last
-    # pane line (usually a spinner / prompt frame). Mailbox bodies are
-    # attacker-controllable free text — strip C0 controls before printing (#37).
-    # Every pipeline is `|| true`-guarded: the registry keeps rows from dead
-    # panes and prior sessions, and one stale row must not abort the listing
-    # (set -e + pipefail would otherwise kill the loop mid-table).
+    # Prefer the worker's current report over a spinner or prompt in its pane.
     sid="$(printf '%s\n' "$row" | jq -r '.session_id // empty')"
-    last="$(mailbox_last_report "$id" "$sid")"
-    last="${last:0:60}"
+    last="$(jq -r --arg id "$id" --arg sid "$sid" '.[$id][$sid] // ""' <<<"$reports")"
     if [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid" ]]; then
       last="[APPROVAL] Briefing held for hook check or cache preflight. See parent alert, then formation gate $id"
     elif [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid.sending" ]]; then
@@ -3525,7 +3534,7 @@ cmd_status() {
     if grep -Fqx -- "$id|$pane" <<<"$gone"; then last="[PANE CLOSED] $last"; fi
     printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s %s\n' \
       "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
-  done < "$REGISTRY"
+  done <<<"$registry"
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
 }
 
@@ -3801,7 +3810,7 @@ cmd_inbox() {
       request_open_done "$done_row" || done_lost=1
     done < <([[ -z "$unread" ]] || jq -c 'select(.kind? == "done")' <<<"$unread")
   fi
-  unacked="$(render_unacked_done "$self")" || unacked='!! DONE state unavailable'
+  unacked="$(request_unacked_done "$self" | render_unacked_done)" || unacked='!! DONE state unavailable'
   local orders_shown="" order_mode=inbox
   if [[ -e "$FORMATION_ORDER_LOG" ]] && order_require_caller orders 2>/dev/null; then
     [[ "$history" != 1 ]] || order_mode=history
