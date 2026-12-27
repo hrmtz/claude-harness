@@ -31,6 +31,7 @@ on:
       - "plugins/harness-formation/tests/test_own_export.py"
       - "plugins/harness-formation/tests/test_rss_stall.py"
       - "plugins/harness-formation/tests/test_seed_slow_tui.sh"
+      - "plugins/harness-formation/tests/test_mailbox_send_delivery.sh"
       - "plugins/harness-formation/tests/fake_slow_paste_tui.py"
       - "plugins/harness-rails/hooks/**"
       - "plugins/harness-core/tests/test_portable_helpers.sh"
@@ -138,6 +139,14 @@ jobs:
           brew list bash >/dev/null 2>&1 || brew install bash
           brew list flock >/dev/null 2>&1 || brew install flock
           "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_requests.sh
+      # The Linux leg runs this file in harness-formation.yml. On macOS it
+      # reruns itself in a private tmux server (#929). test_remote_inbox.sh
+      # passes on a macOS host but not yet on this runner; see #929.
+      - name: Test mailbox-send delivery in a private tmux pane (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew list bash >/dev/null 2>&1 || brew install bash
+          "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_mailbox_send_delivery.sh
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH
