@@ -87,6 +87,11 @@ class Register(unittest.TestCase):
                            digest=record.digest(text))
                 stream.write(json.dumps(dict(row, offset=stream.tell())).encode() + b"\n")
         self.assertIn("label=typed", self.own("show", self.own("add", "lead", SESSION, "u2").strip()))
+        # #936: show skips a task notification when it picks the previous input.
+        note = dict(human("<task-notification>synthetic</task-notification>", "pn", "un"),
+                    origin={"kind": "task-notification"})
+        write_transcript(self.root, [self.rows[0], note, *self.rows[2:]])  # same line index
+        self.assertIn("label=typed", self.own("show", "own-1"))
 
     def test_changed_rows_are_refused(self):
         key = self.own("add", "lead", SESSION, "u2").strip()

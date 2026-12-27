@@ -97,6 +97,32 @@ class Export(unittest.TestCase):
             type="queued_command", prompt="busy")), dict(self.b, uuid="queued")])
         self.assertEqual([r["uuid"] for r in self.export()], ["u2", "u3"])
 
+    def test_task_notification_is_spanned_not_taken_as_previous(self):
+        # #936: the window runs from the last pane input across the notification.
+        note = dict(human("<task-notification>synthetic</task-notification>", "pn", "un"),
+                    origin={"kind": "task-notification"})
+        write_transcript(self.root, [self.a, note, self.b, note, self.c])
+        self.assertEqual([r["uuid"] for r in self.export()], ["u2", "u3"])
+        program = dict(time=7 * SECOND, server="42:123", pane="%7", kind="send-keys", flags="t")
+        merged = human("draft " + NUDGE, "p2", "u5")
+        cases = (
+            ([self.a, note, dict(self.b, uuid="u6")],
+             [self.facts[0], program, *self.facts[1:]]),  # a program typed inside the window
+            ([self.a, note, merged],
+             [self.facts[0], typing.witness(merged, 10 * SECOND), *self.facts[2:]]),  # nudge merged into a draft
+            ([self.a, dict(note, promptId="pn"), dict(self.b, uuid="u7")],
+             [self.facts[0], typing.witness(note, 7 * SECOND), *self.facts[1:]]),  # a notification with a witness
+            ([self.a, dict(type="attachment", attachment=dict(type="queued_command", prompt="busy")),
+              note, dict(self.b, uuid="u8")], self.facts),  # a queued input still counts
+            ([note, dict(self.b, uuid="u9")], self.facts),  # no pane input before
+        )
+        for rows, facts in cases:
+            with self.subTest(rows=[r.get("uuid") for r in rows]):
+                self.write_record(*facts)
+                write_transcript(self.root, rows)
+                self.assertEqual([r["uuid"] for r in self.export()], ["u2", "u3"])
+        self.assertEqual(label("claude", note, self.a, self.path), "unknown")
+
     def test_idle_reads_no_rows_append_reads_only_prior_and_new_input(self):
         self.export()
         with patch.dict(os.environ, self.env, clear=True), patch.object(own, "input_row", wraps=own.input_row) as parse:
