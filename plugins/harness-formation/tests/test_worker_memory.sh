@@ -153,10 +153,9 @@ resolve_cross_cli_guard() { echo "$work/guard"; }
 codex_cache_preflight() { touch "$work/preflight"; CODEX_LAUNCH_BIN=codex; }
 codex_start_gate() { [[ -s "$work/launch" ]]; }
 start_mailbox_relay() { echo "$1 $2" >"$work/relay"; }
-tmux_send_submit() {
-  [[ "$1" == "$fixture_pane" && "$2" == "Formation bootstrap."*"Briefing: $briefing"* && -s "$work/launch" ]] || return 1
+wait_claude_seed() {
+  [[ "$1" == "$fixture_pane" && "$2" == fixture && -s "$work/launch" ]] || return 1
   [[ -z "${failed_submit:-}" ]] || return "$failed_submit"
-  printf '%s' "$2" >"$work/submitted"
 }
 tmux_send_kimi_bootstrap() { :; }
 sleep() { :; }
@@ -200,8 +199,8 @@ tmux() {
   esac
 }
 
-# A long checkout also grows Claude's statusline command, even though its
-# briefing is pasted separately. Exercise commands beyond the tty limit (#550).
+# A long checkout also grows Claude's statusline command. Exercise commands
+# beyond the tty limit (#550).
 (
   part="$(printf '%0180d' 0)"
   deep="$work/$part/$part/$part"
@@ -219,7 +218,8 @@ tmux() {
       EXPECTED_MIB=8192 run_launch
       grep -Fqxz 'trial model; false' "$work/argv"
       if [[ "$cli" == claude ]]; then
-        grep -Fqx "Briefing: $deep/brief file.md" "$work/submitted"
+        mapfile -d '' -t argv <"$work/argv"
+        [[ "${argv[-1]}" == "Formation bootstrap."*$'\n'"Briefing: $deep/brief file.md"$'\n'* ]]
       fi
       passed=$((passed + 1))
     fi
@@ -556,26 +556,20 @@ done
 unset failed_launch
 rm "$work/preflight"
 echo 'PASS: 10/10 launch failures closed the original pane and preserved any replacement row'
-for submit_rc in "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
+for submit_rc in 1 "$TMUX_SUBMIT_NOT_PASTED" "$TMUX_SUBMIT_PASTED_UNCONFIRMED"; do
   rm -f "$work/killed" "$work/relay"
   rc=0
   (failed_submit="$submit_rc" cmd_spawn --cli claude "$work/brief.md" fixture) 2>"$work/err" || rc=$?
-  [[ "$rc" == "$submit_rc" ]]
-  grep -Fq "seed submission failed (rc=$submit_rc)" "$work/err"
-  if [[ "$rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
-    # The seed may be running in the pane: keep and register it, never close it (#818).
-    [[ ! -e "$work/killed" && "$(<"$work/relay")" == "fixture $fixture_pane" ]]
-    registry_get fixture | jq -e --arg pane "$fixture_pane" '.pane_id == $pane' >/dev/null
-    grep -Fq "seed unconfirmed: check pane $fixture_pane" "$work/err"
-    registry_remove fixture
-  else
-    [[ "$(<"$work/killed")" == "$fixture_pane" && ! -e "$work/relay" && ! -s "$REGISTRY" ]]
-    grep -Fq 'review any folder trust' "$work/err"
-  fi
+  [[ "$rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]
+  [[ ! -e "$work/killed" && "$(<"$work/relay")" == "fixture $fixture_pane" ]]
+  registry_get fixture | jq -e --arg pane "$fixture_pane" '.pane_id == $pane' >/dev/null
+  grep -Fq "seed submission failed (rc=$rc)" "$work/err"
+  grep -Fq "seed unconfirmed: check pane $fixture_pane" "$work/err"
+  registry_remove fixture
   [[ ! -s "$REGISTRY" ]]
   rm "$work/launch"
 done
-echo 'PASS: 2/2 Claude seed failures kept the submit status; only an unpasted seed closed the worker'
+echo 'PASS: 3/3 Claude confirmation failures after launch kept the worker and returned 11'
 rc=0
 (cmd_spawn --cli agy --effort bogus "$work/brief.md" fixture) 2>"$work/err" || rc=$?
 [[ "$rc" == 2 && ! -e "$work/launch" && ! -s "$REGISTRY" ]]

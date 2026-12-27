@@ -129,8 +129,8 @@ directory when its case applies:
 
 - **Placement defaults to a new tmux window** (isolates the worker's SessionStart
   window-rename from the parent — the ember-tanuki incident); pass `--split` for
-  the old split-pane behavior. Claude and Kimi receive a pasted bootstrap.
-  Grok receives a positional prompt. agy uses `-i`.
+  the old split-pane behavior. Claude and Grok receive the bootstrap as one
+  positional prompt. Kimi receives a paste. agy uses `-i`.
 - **Local and remote Codex workers start with a hook check** (#528, #611). The parent queues the
   bootstrap only after a guard denial and a successful nonce echo in that
   thread. Failure exits nonzero and leaves the pane open. On a
