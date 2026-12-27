@@ -772,6 +772,8 @@ Parent (lead) commands:
                                           No text is stored.
   formation own show own-N                Check the digest, print the text and its label
                                           (agent, typed or unknown).
+  formation own export                    Append typed Claude input metadata to
+                                          $FORMATION_HOME/own/typed.jsonl. No text.
   formation inbox                         Read open orders, replies and unread reports
   formation inbox --count                 Print unread count, max seq, and oldest timestamp
   formation inbox --history               Also show the last 50 addressed mailbox rows

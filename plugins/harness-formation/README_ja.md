@@ -107,6 +107,21 @@ credential 形の本文は表示もしない。hippocampus から除外したフ
 `/Users` を相互に対応、`/Users` 側は大文字小文字を無視）。ファイルがなければ何も引けず、空なら
 何も除外しない。手で保つ写しなので DB とずれ得る。
 
+### hippocampus 用に typed の入力を出力する
+
+入力を記録した host で `formation own export` を実行する。`$CLAUDE_CONFIG_DIR/projects`
+（既定は `~/.claude/projects`）の Claude transcript を調べ、`$FORMATION_HOME/own/typed.jsonl`
+（既定の保存先は `~/.formation/own/`、モード 0600）に追記する。先頭行は形式の版と
+digest の計算規則。以降の各行は `session`、`uuid`、`ts`（UTC）、`digest`（空白を含む
+入力原文の UTF-8 バイト列の SHA-256）、`lines`（末尾の改行で余分な行を数えない）、
+`cwd` のみ。本文は保存しない。
+
+時刻と許可されたフォルダが確認できる `typed` の入力だけが対象。引用と同じ credential
+判定と `excluded_paths` を使う。除外リストがなければ処理を中止し、入力記録の欠落・破損時は
+追記しない。毎日実行しても同じ session と uuid の組は重複しない。`own/typed-offsets.json`
+にバイト位置を保存し、途中の行と判定待ちの入力は次回再確認する。書き換わった transcript は
+読み直す。除外リストを変更しても出力済みの行は残る。定期実行は設定しない。
+
 ### macOS でローカル worker を起動する
 
 標準の `/bin/bash` 3.2 と Perl、Python 3、tmux 3.2 以上、jq を使う。

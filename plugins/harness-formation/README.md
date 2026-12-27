@@ -130,6 +130,24 @@ the owner keeps a copy, one absolute prefix per line, in
 Without that file nothing can be cited; an empty file excludes nothing. The copy
 is kept by hand and can drift from the database.
 
+### Exporting typed inputs for hippocampus
+
+Run `formation own export` on the host that recorded the input. It checks local
+Claude transcripts under `$CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`)
+and appends to `$FORMATION_HOME/own/typed.jsonl` (default `~/.formation/own/`,
+mode 0600). The first line gives the format version and digest rule. Each later
+line contains `session`, `uuid`, `ts` (UTC), `digest` (SHA-256 of the exact UTF-8
+input, including whitespace), `lines` (a final newline adds no extra line) and
+`cwd`. No turn text is stored.
+
+Only `typed` inputs with a timestamp and an allowed folder qualify. The same
+credential check and `excluded_paths` list apply. A missing list stops the export.
+Missing or broken typing evidence yields no new rows. The command is safe to
+repeat daily. It saves byte positions in `own/typed-offsets.json`, retries
+incomplete lines and open grace windows, and rescans rewritten transcripts.
+Each session and row UUID pair is appended once. Changes to the exclusion list
+do not remove previously exported rows. No schedule is installed.
+
 ## Use
 
 ```bash

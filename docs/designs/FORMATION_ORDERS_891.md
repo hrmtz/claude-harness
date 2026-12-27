@@ -300,10 +300,12 @@ say, so the text is shown, not only the label. Turns from folders excluded from 
 The excluded folders live only in hippocampus's database, so Formation reads a hand-kept copy,
 `$FORMATION_HOME/own/excluded_paths`; without it nothing can be cited. Pasted text is refused at `own add`.
 
-**hippocampus.** Per its lead, from the code: it keys a Claude turn by file stem and line index, drops
-`origin`, stores text stripped and scrubbed, has no label column and never rewrites old rows. It would
-call the same label function at ingest on the same host. The route that ships session files from other
-hosts must ship the file too. That work belongs to the hippocampus repository.
+**hippocampus.** Its stored text is stripped and scrubbed. On the recording host,
+`formation own export` (#930) runs the same label function on the original Claude rows and appends
+typed input metadata to `$FORMATION_HOME/own/typed.jsonl` (0600). The header gives the format
+version and digest rule. Each row carries session, uuid, UTC timestamp, digest of the exact
+UTF-8 input, line count and cwd. The register's exclusions apply. Matching the rows and
+transport between hosts belong to the hippocampus repository.
 
 ## 13. Not built
 

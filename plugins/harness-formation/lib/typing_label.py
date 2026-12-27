@@ -59,31 +59,39 @@ def _key(row, text):
     return row["sessionId"], row["promptId"], digest(text)
 
 
-def _covered(stream, previous, current):
+def facts(stream):
+    """Validate the same complete, contiguous record for labeling and export."""
     offset = last = 0
-    pane = end = None
     for line in iter(lambda: stream.readline(4096), b""):
         row = json.loads(line)
         if (not line.endswith(b"\n") or type(row["offset"]) is not int or row["offset"] != offset
                 or type(row["time"]) is not int or row["time"] <= last
                 or not SERVER.fullmatch(row["server"]) or not PANE.fullmatch(row["pane"])):
-            return False
+            raise ValueError("invalid typing record")
         last = row["time"]
         offset += len(line)
-        target = row["server"], row["pane"]
         if row["kind"] in HOOKS:
             flags = row["flags"]
             if not isinstance(flags, str) or any(f not in HOOKS[row["kind"]] for f in flags):
-                return False
-            if row["kind"] == "send-keys" and ("X" in flags or "M" in flags):
+                raise ValueError("invalid typing flags")
+        elif (row["kind"] != "witness" or not ID.fullmatch(row["session"])
+              or not ID.fullmatch(row["prompt_id"]) or not re.fullmatch(r"[0-9a-f]{64}", row["digest"])
+              or any(type(row[field]) is not bool for field in ("hooks", "pipe", "sync", "argv"))):
+            raise ValueError("invalid typing witness")
+        yield row
+
+
+def _covered(stream, previous, current):
+    pane = end = None
+    for row in facts(stream):
+        last = row["time"]
+        target = row["server"], row["pane"]
+        if row["kind"] in HOOKS:
+            if row["kind"] == "send-keys" and ("X" in row["flags"] or "M" in row["flags"]):
                 continue
             if target == pane and (end is None or last <= end):
                 return False
             continue
-        if (row["kind"] != "witness" or not ID.fullmatch(row["session"])
-                or not ID.fullmatch(row["prompt_id"]) or not re.fullmatch(r"[0-9a-f]{64}", row["digest"])
-                or any(type(row[field]) is not bool for field in ("hooks", "pipe", "sync", "argv"))):
-            return False
         key = row["session"], row["prompt_id"], row["digest"]
         if key in (previous, current):
             if not row["hooks"] or row["pipe"] or row["sync"] or row["argv"]:
