@@ -339,6 +339,86 @@ class CatalogControls(ValueScrubFixture):
         self.assertFalse(message)
         self.assertTrue(cleaned == text)
 
+    def test_plain_code_expressions(self):
+        cases = (
+            ("const clientSecret = ", 'resolveSessionContext("local")'),
+            ("SESSION_TOKEN=", "resolveSessionContext(readFlags())"),
+            ("max_tokens: ", "1" + "0" * 11),
+            ("MAX_TOKENS=", "10" + "_00" * 5),
+            ('"tokenLimit": ', "-1." + "0" * 9 + "e+12"),
+            ("useAuth: ", "false"),
+            ("authOptions: ", "ClientAuthorizationOptions"),
+            ("oauthSchema: ", "validationSchema.string().optional()"),
+        )
+        for label, rhs in cases:
+            with self.subTest(label=label):
+                text = label + rhs
+                self.assertEqual(self.invoke(text), ("", text))
+        # A neighboring literal with the very same label must still be scrubbed.
+        self.check_cases([(label + rhs + ", " + label + VALUE, label + rhs + ", " + label + MASK)
+                          for label, rhs in cases])
+
+    def test_word_chains_on_sensitive_fields_are_redacted(self):
+        floor = "Blue" + "Lake" + "Sand" + "Dune"
+        self.assertEqual(len(floor), 16)
+        call = "clientSecret: " + "ResolveSessionContext()"
+        annotation = "authOptions: " + "ClientAuthorizationOptions"
+        cases = (
+            ("password: ", ""),
+            ("service:\n  apiKey: ", ""),
+            ("type Props = { key: ", "; }"),
+            ("clientSecretOptions: ", ""),
+            ("cert_data: ", ""),
+            ("somePwdHash: ", ""),
+            (call + ", " + annotation + ", keyValue: ", ""),
+        )
+        for value in (floor, floor + "Trail"):
+            for before, after in cases:
+                with self.subTest(field=before, length=len(value)):
+                    message, cleaned = self.invoke(before + value + after)
+                    self.assertIn("sanitized", message)
+                    self.assertTrue(cleaned == before + MASK + after)
+
+    def test_numeric_setting_exclusion_counts_at_most_twelve_digits(self):
+        labels = [name + sep
+                  for suffix in ("tokens", "count", "limit")
+                  for name in ("secret" + suffix.title(), "secret_" + suffix, "secret-" + suffix,
+                               "SECRET_" + suffix.upper(), "SECRET-" + suffix.upper())
+                  for sep in (": ", "=")]
+        # Plain 12- and 13-digit values fall below the 16-character detection floor.
+        # Inspect the scan input directly. Only the protected separator moves to a new line.
+        twelve = "1" + "0" * 11
+        over_limit = "; ".join(label + twelve + "0" for label in labels)
+        text = "maxTokens=" + twelve + "; " + over_limit
+        protected = subprocess.check_output(
+            ["bash", "-c", '''trap 'printf %s "$code_input"' EXIT; source "$0"''',
+             self.home / "credential_value_scrub.sh", "--scan", self.path, "--rules"],
+            env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
+            input=json.dumps({"tool_output": text}), text=True, timeout=10,
+        )
+        with self.subTest(digits="12/13"):
+            self.assertTrue(protected == "maxTokens\n=" + twelve + "; " + over_limit,
+                            "only the 12-digit setting should be protected")
+
+        values = ("1" + "0" * 15, "1" + "0" * 18, "1" + "_000" * 4, "-1." + "0" * 10 + "e+12")
+        self.check_cases([(label + value, label + MASK) for label in labels for value in values])
+
+    def test_code_exclusions_require_a_whole_unquoted_value(self):
+        type_name = "ClientAuthorizationOptions"
+        number = "1" + "0" * 16
+        cases = (
+            ('authOptions: "', type_name, '"'),
+            ('max_tokens: "', number, '"'),
+            ("authOptions: ", type_name + VALUE, ""),
+            ("max_tokens: ", number + VALUE, ""),
+            ("auth_account: ", number, ""),
+            ("apiKey = ", "flag:" + type_name, ""),
+            ('apiKey="', "maxTokens=" + number, '"'),
+            ("clientSecret = resolveSessionContext(apiKey: ", VALUE, ")"),
+        )
+        self.check_cases([(before + value + after, before + MASK + after)
+                          for before, value, after in cases])
+
     def test_legacy_uppercase_assignments_remain_protected(self):
         # Dev already treated these two #346 controls as sensitive.
         self.check_cases([(key + "=" + value, key + "=" + MASK)
