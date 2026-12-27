@@ -304,18 +304,20 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
             time.sleep(.05)
         self.assertEqual(len(queue.read_text().splitlines()), count)
 
-    def start_relay(self):
+    def start_relay(self, extra_env=None):
         f = self.f
         pidfile = f.directory / "worker.relay_pid"
         if pidfile.exists():
             pidfile.unlink()
+        env = dict(f.env, TMUX=f.server, FORMATION_RELAY_PID_FILE=str(pidfile),
+                   CODEX_CACHE_SAFE_BIN=str(self.codex_launcher()),
+                   CODEX_REAL_BIN=str(f.root / "test-codex"),
+                   FORMATION_RELAY_FORCE_POLL="1", FORMATION_RELAY_POLL_INTERVAL=".05")
+        if extra_env:
+            env.update(extra_env)
         relay = subprocess.Popen(
             ["/bin/bash", str(fixture.ROOT / "lib/mailbox_relay.sh"), "worker", f.panes["worker"]],
-            env=dict(f.env, TMUX=f.server, FORMATION_RELAY_PID_FILE=str(pidfile),
-                     CODEX_CACHE_SAFE_BIN=str(self.codex_launcher()),
-                     CODEX_REAL_BIN=str(f.root / "test-codex"),
-                     FORMATION_RELAY_FORCE_POLL="1", FORMATION_RELAY_POLL_INTERVAL=".05"),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(self.stop_relay, relay)
         wait_for(pidfile)
         return relay
@@ -462,6 +464,63 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         relay = self.start_relay()
         time.sleep(.4)
         self.assertEqual(len(queue.read_text().splitlines()), 1)
+        self.assertIsNone(relay.poll())
+
+    def test_codex_idle_heartbeats_start_no_checker(self):
+        # N idle polls with no new task_complete start no turn-end and no jq.
+        # The shell size compare is not a checker. One later completion starts one.
+        f = self.f
+        queue = self.codex_worker()
+        self.append_rollout("task_started")
+        self.editor(above="Working...")
+        key = self.order("during the turn")
+        self.assertEqual(queue.stat().st_size, 0)
+        bindir = f.root / "idle-bin"
+        bindir.mkdir()
+        turns = f.root / "turn-end-starts"
+        jq_starts = f.root / "jq-starts"
+        real_py = shutil.which("python3")
+        real_jq = shutil.which("jq")
+        self.assertTrue(real_py and real_jq)
+        (bindir / "python3").write_text(
+            "#!/bin/bash\n"
+            "for arg in \"$@\"; do\n"
+            "  [[ \"$arg\" == turn-end || \"$arg\" == rollout-path ]] || continue\n"
+            "  printf '%s\\n' \"$arg\" >>" + shlex.quote(str(turns)) + "\n"
+            "  break\n"
+            "done\n"
+            "exec " + shlex.quote(real_py) + " \"$@\"\n")
+        (bindir / "jq").write_text(
+            "#!/bin/bash\nprintf '%s\\n' jq >>" + shlex.quote(str(jq_starts)) + "\n"
+            "exec " + shlex.quote(real_jq) + " \"$@\"\n")
+        (bindir / "python3").chmod(0o755)
+        (bindir / "jq").chmod(0o755)
+        path = bindir.as_posix() + os.pathsep + f.env.get("PATH", "")
+        relay = self.start_relay({"PATH": path})
+
+        def lines(log):
+            return log.read_text().splitlines() if log.exists() else []
+
+        turn_base = len(lines(turns))
+        jq_base = len(lines(jq_starts))
+        time.sleep(0.8)
+        self.assertEqual(lines(turns)[turn_base:], [])
+        self.assertEqual(len(lines(jq_starts)), jq_base)
+        self.editor()
+        self.append_rollout("task_complete")
+        deadline = time.monotonic() + 5
+        while len(lines(turns)) < turn_base + 1:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertEqual(lines(turns)[turn_base:], ["turn-end"])
+        self.wait_queue(queue, 1)
+        seq = next(item["seq"] for item in reversed(load(f.log))
+                   if item.get("body") == f"[ORDER {key}]")
+        self.assertEqual(queue.read_text().splitlines()[0],
+                         f"[FORMATION-NUDGE from=old seq={seq}] read formation inbox")
+        time.sleep(0.4)
+        self.assertEqual(lines(turns)[turn_base:], ["turn-end"])
+        self.assertEqual(len(lines(jq_starts)), jq_base)
         self.assertIsNone(relay.poll())
 
     def test_codex_turn_end_skips_read_order(self):

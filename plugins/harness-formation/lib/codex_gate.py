@@ -497,6 +497,28 @@ def codex_wake_target(row):
                 and re.fullmatch(r"%[0-9]+", str(row.get("pane_id") or "")))
 
 
+def rollout_path_for(worker, home):
+    """Absolute rollout path for this worker, or "" when it is not bound yet."""
+    home = Path(home)
+    row = registry_worker(home, worker)
+    if not codex_wake_target(row):
+        return ""
+    try:
+        codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+        binding = find_thread(codex, row["session_id"])
+    except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        return ""
+    if not binding:
+        return ""
+    path = binding[1]
+    try:
+        if not path.is_file():
+            return ""
+    except OSError:
+        return ""
+    return str(path)
+
+
 def turn_end(worker, home, launcher):
     """Queue one #949 wake per unread open order when the rollout just completed."""
     home = Path(home)
@@ -659,8 +681,17 @@ def deliver(job, pending, thread, nonce):
 if __name__ == "__main__":
     if sys.argv[1] == "prompt":
         print(prompt(sys.argv[2]))
+    elif sys.argv[1] == "rollout-path":
+        # One startup lookup. The relay caches the path and does not repeat it
+        # on an unchanged thread index.
+        if len(sys.argv) != 4:
+            sys.exit(2)
+        found = rollout_path_for(sys.argv[2], sys.argv[3])
+        if found:
+            print(found)
+        raise SystemExit(0)
     elif sys.argv[1] == "turn-end":
-        # No stdin. The relay heartbeats this with an empty stdin.
+        # No stdin. The relay starts this only after the rollout size changes.
         if len(sys.argv) != 5:
             sys.exit(2)
         raise SystemExit(turn_end(*sys.argv[2:5]))

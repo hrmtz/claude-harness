@@ -235,6 +235,7 @@ A parent's order or cancellation can also wake a shared Codex worker
 after `done`. Drafts, dialogs, busy turns and uncertain bindings leave the
 badge for a later pull. When a later turn completes, that worker's mailbox
 relay queues one wake per still-unread open order through the same path.
+Idle polls do not start the check while the rollout is unchanged.
 A queue refusal is retried once at the next completed turn. A wake already
 queued is not queued again, and repeating a command never repeats a sent
 nudge. The mail-nudge sweep still does not retry Codex orders. Nothing is

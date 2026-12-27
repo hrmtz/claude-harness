@@ -236,7 +236,8 @@ Both fail open silently when the `formation` CLI or a mailbox identity is
 absent. These hooks cover busy turns and turn end for mail reminders.
 They do not queue a Codex order wake: Stop runs before the rollout records
 `task_complete`. The worker's mailbox relay rechecks the queue once per new
-`task_complete` for each still-unread open order. A refusal is retried once
+`task_complete` for each still-unread open order. An unchanged rollout does
+not start that check. A refusal is retried once
 at the next completion. An idle local Codex worker can also receive a
 parent's [order wake](../../README.md#local-orders) through its verified
 thread queue when the order arrives during an idle screen. For ordinary
@@ -250,7 +251,8 @@ keystrokes. `formation-mail-nudge` is an exceptional opt-in sweep/watcher for
 spawned workers whose latest registry row **and** live pane both carry the
 `--exclusive-input` contract. The sweep skips Codex order badges even
 when the sender found a busy worker. The relay, not this sweep, rechecks
-a Codex order wake on a new `task_complete`. After the configured stale and snapshot-idle
+a Codex order wake on a new `task_complete`. An unchanged rollout does not
+start that check. After the configured stale and snapshot-idle
 periods it calls the shared `mailbox_inject_nudge` / `tmux_send_submit` path
 once for that sequence and reports `receipt unconfirmed`; it never injects the
 mailbox body. The shared nudge itself pastes a second time only when the first

@@ -271,8 +271,9 @@ a locally spawned Codex worker even after `formation done`, without
 `--exclusive-input`. Formation queues one attributed `read formation inbox`
 on the verified spawn thread. A draft, dialog, running turn, unknown screen
 or missing thread binding leaves the badge for a later pull. When that
-worker's rollout records a new `task_complete`, its mailbox relay queues
-one wake for each still-unread open order through the same path. A queue
+worker's rollout grows and the new tail is a `task_complete`, its mailbox
+relay queues one wake for each still-unread open order through the same path.
+An unchanged rollout does not start that check. A queue
 refusal is retried once, at the next completed turn, and then left alone.
 A wake already queued is not queued again. The relay never types.
 `order-wake=queued` confirms only queuing.
@@ -460,7 +461,8 @@ spawned worker. It requires both the latest registry row and the live pane to
 declare `--exclusive-input`, plus an old badge and a stable pane snapshot.
 It skips Codex order badges even if the original queue attempt was skipped.
 The worker's mailbox relay, not this sweep, queues one wake for an unread
-open Codex order when a later turn completes.
+open Codex order when a later turn completes. An unchanged rollout does not
+start that check.
 For eligible mail it sends exactly one short `formation inbox` pull nudge, never the mailbox
 body and never a retry. A later badge clear/advance or durable row from that
 canonical worker is the only success evidence; a pane repaint is not. If
