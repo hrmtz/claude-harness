@@ -343,9 +343,9 @@ class CatalogControls(ValueScrubFixture):
         cases = (
             ("const clientSecret = ", 'resolveSessionContext("local")'),
             ("SESSION_TOKEN=", "resolveSessionContext(readFlags())"),
-            ("max_tokens: ", "1" + "0" * 16),
-            ("MAX_TOKENS=", "1" + "_000" * 5),
-            ('"tokenLimit": ', "1." + "0" * 16),
+            ("max_tokens: ", "1" + "0" * 11),
+            ("MAX_TOKENS=", "10" + "_00" * 5),
+            ('"tokenLimit": ', "-1." + "0" * 9 + "e+12"),
             ("useAuth: ", "false"),
             ("authOptions: ", "ClientAuthorizationOptions"),
             ("oauthSchema: ", "validationSchema.string().optional()"),
@@ -357,6 +357,30 @@ class CatalogControls(ValueScrubFixture):
         # A neighboring literal with the very same label must still be scrubbed.
         self.check_cases([(label + rhs + ", " + label + VALUE, label + rhs + ", " + label + MASK)
                           for label, rhs in cases])
+
+    def test_numeric_setting_exclusion_counts_at_most_twelve_digits(self):
+        labels = [name + sep
+                  for suffix in ("tokens", "count", "limit")
+                  for name in ("secret" + suffix.title(), "secret_" + suffix, "secret-" + suffix,
+                               "SECRET_" + suffix.upper(), "SECRET-" + suffix.upper())
+                  for sep in (": ", "=")]
+        # Plain 12- and 13-digit values fall below the 16-character detection floor.
+        # Inspect the scan input directly. Only the protected separator moves to a new line.
+        twelve = "1" + "0" * 11
+        over_limit = "; ".join(label + twelve + "0" for label in labels)
+        text = "maxTokens=" + twelve + "; " + over_limit
+        protected = subprocess.check_output(
+            ["bash", "-c", '''trap 'printf %s "$code_input"' EXIT; source "$0"''',
+             self.home / "credential_value_scrub.sh", "--scan", self.path, "--rules"],
+            env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
+            input=json.dumps({"tool_output": text}), text=True, timeout=10,
+        )
+        with self.subTest(digits="12/13"):
+            self.assertTrue(protected == "maxTokens\n=" + twelve + "; " + over_limit,
+                            "only the 12-digit setting should be protected")
+
+        values = ("1" + "0" * 15, "1" + "0" * 18, "1" + "_000" * 4, "-1." + "0" * 10 + "e+12")
+        self.check_cases([(label + value, label + MASK) for label in labels for value in values])
 
     def test_code_exclusions_require_a_whole_unquoted_value(self):
         type_name = "ClientAuthorizationOptions"

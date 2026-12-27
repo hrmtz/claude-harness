@@ -97,8 +97,10 @@ Lock, shard and similar key constants holding an integer or a word identifier,
 unquoted settings attributes, file options holding a path, and dates in name
 fields are left alone. The scrubber recognizes unquoted calls with up to
 one nested level, including chained schema builders. It preserves multiword
-PascalCase types after a colon and numeric settings for token counts and
-limits. It still redacts quoted and bare credentials beside these expressions.
+PascalCase types after a colon. The exemption for unquoted token counts and
+limits allows up to 12 digits across the integer, fraction and exponent.
+Longer values go through the usual assignment checks. Quoted and bare
+credentials beside these expressions are still redacted.
 The value scrubber also preserves two [Kimi wire fields](../../docs/kimi_hooks.md)
 when their values match the protocol exactly.
 

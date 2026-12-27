@@ -219,11 +219,12 @@ call="${ident}${OPTION_SPACE}*"'\(([^()]|\([^()]*\))*\)'
 code="${field}[:=]${OPTION_SPACE}*(${ident}\.)*${call}(\.${call})*"
 # Type annotations require a colon and at least two PascalCase words.
 code+="|${field}:${OPTION_SPACE}*([A-Z]{1,4}[a-z]{2,}){2,}"
-# Keep long numeric keys sensitive. Booleans are already below VALUE_PATTERN's minimum.
+# Only numeric settings have a code expression starting with a sign or digit.
 quantity='([_-](tokens|TOKENS|count|COUNT|limit|LIMIT)|Tokens|Count|Limit)'
 setting="[a-zA-Z0-9_-]*${quantity}"
 code+="|($setting|${ASSIGNMENT_QUOTE}$setting${ASSIGNMENT_QUOTE})${OPTION_SPACE}*[:=]${OPTION_SPACE}*"
 code+='[+-]?[0-9]+(_[0-9]+)*(\.[0-9]+)?([eE][+-]?[0-9]+)?'
+long_number='[+-]?[0-9]([_.eE]?[+-]?[0-9]){12}'
 # Every reference needs one of these markers. A path or timestamp alone
 # should not trigger the costly BSD regex scans on dense transcript rows.
 reference_hint='=[[:blank:]]*[a-zA-Z0-9_]+[.(]|/etc/passwd|[_-](file|path|url|endpoint)|-(key|cert)='
@@ -247,6 +248,10 @@ protect_rule() {
         rule="s~$pattern~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
         # Adjacent references can share the consumed boundary.
         body+="$rule;$rule"$'\n'
+        if [[ $pattern == "$code" ]]; then
+            # Restore the separator at 13 digits across the integer, fraction and exponent.
+            body+="s~\n([:=]${OPTION_SPACE}*$long_number)~\1~g"$'\n'
+        fi
     done
     printf '\\~%s~{\n%s}' "$reference_hint" "$body"
 }
