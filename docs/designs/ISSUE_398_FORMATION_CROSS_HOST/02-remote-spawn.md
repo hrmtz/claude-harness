@@ -202,7 +202,7 @@ today). After the subshell, for `origin:"spawn"` rows with a configured host: on
   `$FORMATION_REMOTE_TMUX` (absolute path, required) with explicit `-t` on every read:
   1. Walk from `$$` with `ps -o ppid= -p <pid>` (≤ 64 steps) to a pid equal to a live `pane_pid`
      in `list-panes -a -F '#{pane_id} #{pane_pid} #{pane_dead}'`. Read each chain pid's session
-     with `getsid`: Linux `ps -o sid= -p`, Darwin `perl -e 'print syscall(310,$ARGV[0])'` (Q10,
+     with `getsid` via Linux `ps -o sid= -p` or Darwin `/usr/bin/perl -e 'print syscall(310, 0+$ARGV[0])'` (Q10,
      Q16); any non-positive or non-numeric result → refuse. Refuse when the processes between
      caller and pane span 2+ sessions other than the pane's (the local gate's rule,
      `lib/mailbox_delivery.sh:349-353,416-418`).
@@ -285,7 +285,7 @@ missing design plateau; the PR states that plateau was not claimed.
 | fix | finding | change | pinned by |
 |---|---|---|---|
 | F1 | R3-OPS-C1, R3-G1 | Helper lock: `perl -MFcntl=:flock` opens `D/lock` (perl fds are close-on-exec), waits ≤ 20 s with `LOCK_NB` polling, then runs the locked body as a **child** (`system`, the helper re-invoked as `_locked <verb> …`, stdin passed through) and exits with its status. No lock fd ever reaches tmux or the CLI. Lock timeout → `refused=2 reason=lock_timeout`. `run`'s re-check is a `_locked run-check` call; `launch`'s poll and grace run after the locked part returns. | test: a tmux server started by `open` holds no fd on `D/lock` (`/proc/<server>/fd`); launch and close after open complete |
-| F2 | C06, R3-SEC-1 | Darwin getsid: pid validated `^[1-9][0-9]*$`, `perl -e 'print syscall(310, 0+$ARGV[0])'`. | test: the same perl form with Linux x86_64 number 124 equals `ps -o sid=` for 3 sessions (skipped off x86_64 Linux) |
+| F2 | C06, R3-SEC-1 | Darwin validates the pid against `^[1-9][0-9]*$` and uses `/usr/bin/perl -e 'print syscall(310, 0+$ARGV[0])'` for getsid. Homebrew Perl can lack `syscall` (#929). | test: the same perl form with Linux x86_64 number 124 equals `ps -o sid=` for 3 sessions (skipped off x86_64 Linux) |
 | F3 | R3-G3 | launch call timeout is `T + 15` (10 s poll + 3 s grace + slack). | test: T=1 happy path exits 0 |
 | F4 | H15 | settle: lock timeout, read failure or parse failure → exit 75 (state kept, `remote-close` hint). | test: test holds `registry.lock` only during settle → 75 |
 | F5 | H16, H11 | open sets `@formation_spawn_id` immediately after `new-session` (before any other option). Rollback kills the pane id printed by its own `new-session`. A rollback that cannot finish replies `refused=2 verb=open reason=rollback_pending spawn=<uuid>`; host 1 then prints `host_cleanup=pending spawn=<uuid>` and exits 2. | test: fault-injected option failure → pane gone, or `rollback_pending` printed |
