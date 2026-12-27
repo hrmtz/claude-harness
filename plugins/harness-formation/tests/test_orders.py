@@ -542,13 +542,9 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         self.assertNotIn(f"{key}\told", self.wake_state())
         self.assertEqual(len(queue.read_text().splitlines()), 1)
 
-    def test_codex_rollout_lookup_retries_after_read_error(self):
+    def test_codex_rollout_path_read_error_exits_nonzero(self):
         f = self.f
-        queue = self.codex_worker()
-        self.append_rollout("task_started")
-        self.editor(above="Working...")
-        self.order("during the turn")
-        self.assertEqual(queue.stat().st_size, 0)
+        self.codex_worker()
         db = Path(f.env["CODEX_HOME"]) / "state_5.sqlite"
         raw = db.read_bytes()
         db.write_bytes(b"nope")
@@ -558,11 +554,37 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
              "rollout-path", "worker", str(f.home)],
             env=f.env, capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 1)
-        relay = self.start_relay()
-        db.write_bytes(raw)
-        self.editor()
-        self.append_rollout("task_complete")
-        self.wait_queue(queue, 1)
+        self.assertEqual(proc.stdout, "")
+
+    def test_codex_broken_rollout_lookup_once_per_minute(self):
+        # N heartbeats inside one 60s window start rollout-path once, not once a second.
+        f = self.f
+        self.codex_worker()
+        self.order("during the turn")
+        db = Path(f.env["CODEX_HOME"]) / "state_5.sqlite"
+        raw = db.read_bytes()
+        db.write_bytes(b"nope")
+        self.addCleanup(lambda: db.write_bytes(raw))
+        bindir = f.root / "idle-bin"
+        bindir.mkdir()
+        starts = f.root / "rollout-path-starts"
+        real_py = shutil.which("python3")
+        self.assertTrue(real_py)
+        (bindir / "python3").write_text(
+            "#!/bin/bash\n"
+            "for arg in \"$@\"; do\n"
+            "  [[ \"$arg\" == rollout-path ]] || continue\n"
+            "  printf '%s\\n' rollout-path >>" + shlex.quote(str(starts)) + "\n"
+            "  break\n"
+            "done\n"
+            "exec " + shlex.quote(real_py) + " \"$@\"\n")
+        (bindir / "python3").chmod(0o755)
+        path = bindir.as_posix() + os.pathsep + f.env.get("PATH", "")
+        relay = self.start_relay({"PATH": path})
+        text = starts.read_text() if starts.exists() else ""
+        self.assertEqual(text.splitlines(), ["rollout-path"])
+        time.sleep(2.5)
+        self.assertEqual(starts.read_text().splitlines(), ["rollout-path"])
         self.assertIsNone(relay.poll())
 
     def test_codex_turn_end_skips_read_order(self):

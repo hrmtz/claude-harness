@@ -227,28 +227,30 @@ relay_codex_completed() {
 }
 
 # One lookup per thread-index size. An unchanged database starts no python.
-# A failed read does not stick: the same size is tried again on a later
-# shell second. An empty success (no thread yet) does stick until the
-# database grows.
+# A failed read waits 60 shell seconds, measured with SECONDS, whether or
+# not the file size changes. An empty success (no thread yet) still sticks
+# until the database grows.
 relay_codex_bind() {
   local db bytes path rc
   RELAY_CODEX_ROLLOUT=""
   db="${CODEX_HOME:-$HOME/.codex}/state_5.sqlite"
   [[ -f "$db" ]] || return 1
+  if [[ "$RELAY_CODEX_DB_FAIL_SEC" -ge 0 &&
+        "$SECONDS" -lt $((RELAY_CODEX_DB_FAIL_SEC + 60)) ]]; then
+    return 1
+  fi
   bytes="$(relay_bytes "$db")" || return 1
-  [[ "$bytes" != "$RELAY_CODEX_DB_BYTES" ]] || return 1
-  if [[ "$bytes" == "$RELAY_CODEX_DB_FAIL" && "$SECONDS" -le "$RELAY_CODEX_DB_FAIL_SEC" ]]; then
+  if [[ "$RELAY_CODEX_DB_FAIL_SEC" -lt 0 && "$bytes" == "$RELAY_CODEX_DB_BYTES" ]]; then
     return 1
   fi
   path="$(python3 -IB "$SCRIPT_DIR/codex_gate.py" rollout-path "$AGENT" "$FORMATION_HOME" </dev/null 2>/dev/null)"
   rc=$?
   if [[ "$rc" != 0 ]]; then
-    RELAY_CODEX_DB_FAIL="$bytes"
     RELAY_CODEX_DB_FAIL_SEC="$SECONDS"
     return 1
   fi
+  RELAY_CODEX_DB_FAIL_SEC=-1
   RELAY_CODEX_DB_BYTES="$bytes"
-  RELAY_CODEX_DB_FAIL=""
   [[ "$path" == /* && -f "$path" ]] || return 1
   RELAY_CODEX_ROLLOUT="$path"
 }
@@ -258,7 +260,6 @@ relay_codex_prepare() {
   RELAY_CODEX_SEEN=""
   RELAY_CODEX_ROLLOUT=""
   RELAY_CODEX_DB_BYTES=""
-  RELAY_CODEX_DB_FAIL=""
   RELAY_CODEX_DB_FAIL_SEC=-1
   RELAY_CODEX_LAUNCHER="$(relay_codex_launcher || true)"
   RELAY_CODEX_CLI="${FORMATION_RELAY_CLI:-}"
