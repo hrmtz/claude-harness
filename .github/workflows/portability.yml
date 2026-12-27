@@ -74,8 +74,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # macOS job wall on 40 passing runs (2026-12-25) was 6m54s-9m20s. Run 51756557146 attempt 1 hit this 10m cap with every step green (runner finished at 8m30s; server cancelled at 10m25s). 15 leaves 5m40s over the slowest pass.
-    timeout-minutes: 15
+    # The macOS leg took 11m35s in run 52121526321. The remote inbox job
+    # added by #929 took 4m00s to 5m07s on its own (run 52121526402).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 20 || 15 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,14 +140,21 @@ jobs:
           brew list bash >/dev/null 2>&1 || brew install bash
           brew list flock >/dev/null 2>&1 || brew install flock
           "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_requests.sh
-      # The Linux leg runs this file in harness-formation.yml. On macOS it
-      # reruns itself in a private tmux server (#929). test_remote_inbox.sh
-      # passes on a macOS host but not yet on this runner; see #929.
+      # harness-formation.yml runs these tests on Linux. On macOS the send
+      # test uses a private pane. The inbox test runs detached so its ingest
+      # has no pane ancestor (#929).
       - name: Test mailbox-send delivery in a private tmux pane (macOS)
         if: runner.os == 'macOS'
         run: |
           brew list bash >/dev/null 2>&1 || brew install bash
           "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_mailbox_send_delivery.sh
+      - name: Test remote inbox and ASK with private tmux servers and fake SSH (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_remote_inbox.sh
+      - name: Test mail nudge with system tools and stub tmux (macOS)
+        if: runner.os == 'macOS'
+        run: /bin/bash plugins/harness-formation/tests/test_mail_nudge.sh
       - name: Check local Claude labels with isolated process environments
         run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH
