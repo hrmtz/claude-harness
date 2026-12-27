@@ -192,6 +192,7 @@ if [[ "$2" == -w && -n "$4" ]]; then echo "$1 $3" >"$HOME/fd-$4"; fi
 exec "$(<"$HOME/real-lock")" "$@"
 SH
 chmod +x "$a/bin/flock"
+lock_spy=()
 if [[ "$OSTYPE" == darwin* ]]; then
   # macOS h_flock locks with /usr/bin/perl, not flock on PATH (portable.sh).
   # Record the same "<mode> <wait>" line from inside that perl instead.
@@ -205,9 +206,9 @@ if (@ARGV == 3 && $ARGV[0] =~ /\A-[sxu]\z/ && $ARGV[1] =~ /\A\d+\z/) {
 }
 1;
 PL
-  # Children of this file, like flock on PATH; the fixture panes take theirs
-  # from the private tmux server.
-  export PERL5LIB="$a/perl5" PERL5OPT=-MFixtureLockSpy
+  # Only where the flock stub applies on Linux: host 1's fixture panes, which
+  # take their environment from its private tmux server, and lock_spy below.
+  lock_spy=(PERL5LIB="$a/perl5" PERL5OPT=-MFixtureLockSpy)
   tmux set-environment -g PERL5LIB "$a/perl5"
   tmux set-environment -g PERL5OPT -MFixtureLockSpy
 fi
@@ -639,7 +640,7 @@ mid=remote-crashed-123
   rm -f "$a/fd-203"
   printf 'FORMATION-REMOTE 1\nverb=ask\nworker=primary\nhost=fixture\npane=%s\nmsg_id=%s\ntoken=%s\nlen=5\n\ncrash' \
     "$pane" "$mid" "$(<"$canary")" |
-    PATH="$a/bin:$ingest_path" FORMATION_TEST_OPERATOR=1 python3 -IB -c '
+    env "${lock_spy[@]}" PATH="$a/bin:$ingest_path" FORMATION_TEST_OPERATOR=1 python3 -IB -c '
 import os, sys
 os.setsid()
 os.execv(sys.argv[1], sys.argv[1:])
