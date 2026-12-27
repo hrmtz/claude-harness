@@ -87,6 +87,16 @@ printf '%s\n' \
   >"$FAKE_BIN/tmux"
 chmod +x "$FAKE_BIN/tmux"
 
+# The relay anchors the mailbox before it logs its mode. macOS start-up can
+# take longer than a fixed sleep, and an earlier append would count as old.
+wait_relay_ready() {
+  local _
+  for _ in $(seq 1 200); do
+    grep -Fq 'mode=' "$1" && return
+    sleep 0.05
+  done
+}
+
 run_send() {
   local out="$1"; shift
   : >"$TMUX_LOG"
@@ -461,7 +471,7 @@ FORMATION_MAILBOX="$MAILBOX" TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" \
 msg_relay_pid=$!
 RELAY_PIDS+=("$msg_relay_pid")
 printf '%s\n' "$msg_relay_pid" > "$FORMATION_HOME_FIXTURE/formation/worker-42.relay_pid"
-sleep 0.15
+wait_relay_ready "$FIXTURE/formation-msg-relay.log"
 TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" FORMATION_HOME="$FORMATION_HOME_FIXTURE" \
   FORMATION_MAILBOX="$MAILBOX" FORMATION_SELF=integration-sender \
   PATH="$FAKE_BIN:/usr/bin:/bin" \
@@ -526,7 +536,7 @@ TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" FORMATION_HOME="$FORMATION_HOME_FI
   bash "$HERE/../lib/mailbox_relay.sh" alt-worker %42 >"$ALT_RELAY_LOG" 2>&1 &
 alt_relay_pid=$!
 RELAY_PIDS+=("$alt_relay_pid")
-sleep 0.15
+wait_relay_ready "$ALT_RELAY_LOG"
 FORMATION_MAILBOX="$ALT_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender alt-worker alternate-body >/dev/null' \
     _ "$HERE/../lib/mailbox.sh"
@@ -597,12 +607,7 @@ TMUX_LOG="$TMUX_LOG" TMUX_STATE="$TMUX_STATE" GAP_NOTIFY_STATE="$GAP_NOTIFY_STAT
   bash "$HERE/../lib/mailbox_relay.sh" gap-worker %42 >"$GAP_RELAY_LOG" 2>&1 &
 gap_relay_pid=$!
 RELAY_PIDS+=("$gap_relay_pid")
-# The relay anchors the mailbox before it logs its mode; macOS start-up takes
-# longer than a fixed 50 ms, and an earlier append would count as old.
-for _ in $(seq 1 200); do
-  grep -Fq 'mode=' "$GAP_RELAY_LOG" && break
-  sleep 0.05
-done
+wait_relay_ready "$GAP_RELAY_LOG"
 FORMATION_MAILBOX="$GAP_MAILBOX" PATH="$FAKE_BIN:/usr/bin:/bin" \
   bash -c 'source "$1"; mailbox_append sender gap-worker first-gap-body >/dev/null' \
     _ "$HERE/../lib/mailbox.sh"
