@@ -228,10 +228,12 @@ appear in the sender's next inbox without a new message.
 See [examples and cost](../../README.md#local-orders).
 
 New orders and cancellations notify the recipient by mail. An objection
-notifies the sender the same way. If both the registry and the live pane
-confirm `--exclusive-input`, Formation also sends a short pull nudge. It
-never types the order or objection. Repeating a command that already sent
-its notification does not nudge again.
+notifies the sender the same way. When the registry and live pane both
+confirm `--exclusive-input`, Formation also sends a short pull nudge.
+Local Codex workers use their verified thread queue with zero keystrokes.
+A parent's order or cancellation can also wake a shared Codex worker
+after `done`. Drafts, dialogs, busy turns and uncertain bindings leave the
+badge for a later pull. Repeating a command never repeats a sent nudge.
 
 On local Claude and Codex workers, SessionStart restores up to ten orders,
 including accepted work and objections you need to settle. The Stop hook

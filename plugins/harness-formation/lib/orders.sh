@@ -50,14 +50,39 @@ _order_bell() {
 _order_nudge() {
   local peer="$1" seq="$2" row pane live TMUX="${TMUX:-}"
   row="$(registry_get "$peer")" || return 4
-  pane="$(jq -r 'select(.exclusive_input == true) | .pane_id // empty' <<<"$row")" || return 4
+  pane="$(jq -r 'select(.cli == "codex" or .exclusive_input == true) | .pane_id // empty' <<<"$row")" || return 4
   [[ "$pane" =~ ^%[0-9]+$ ]] || return 0
+  if jq -e '.cli == "codex"' <<<"$row" >/dev/null; then
+    # Only a parent's order can wake a shared worker. Never fall back to typing.
+    jq -e --arg from "$MAILBOX_CALLER_WORKER" --arg action "$3" '
+      .session_id and .briefing and .briefing != "" and .tmux_socket and .tmux_server_pid and
+      (.exclusive_input == true or (.parent_id == $from and $action != "object"))' \
+      <<<"$row" >/dev/null || return 0
+    codex_wakes+=("$peer $pane $seq $row")
+    return 0
+  fi
   mailbox_bind_tmux "$row" || return 4
   # A relay-owned signal does not itself prove the current pane owner.
   live="$(formation_tmux display-message -p -t "$pane" \
-    '#{pane_dead}|#{@formation_identity_locked}|#{@formation_exclusive_input}')" || return 4
-  [[ "$live" == "0|$peer|1" ]] || return 0
+    '#{pane_dead}|#{@formation_identity_locked}|#{@formation_exclusive_input}|#{@formation_cli}')" || return 4
+  [[ "$live" == "0|$peer|1|"* && "$live" != *"|codex" ]] || return 0
   mailbox_inject_nudge "$pane" "$seq" "$MAILBOX_CALLER_WORKER" 1
+}
+
+_order_codex_wake() {
+  local peer pane seq row marker result TMUX="${TMUX:-}"
+  local FORMATION_NUDGE_CLI=codex FORMATION_INJECT_IDLE_WAIT_S=0
+  read -r peer pane seq row <<<"$1"
+  mailbox_bind_tmux "$row" || return 4
+  _wait_pane_idle "$pane" || return 0
+  codex_cache_launcher || return 4
+  marker="$(_nudge_marker "$MAILBOX_CALLER_WORKER" "$seq")" || return 4
+  result="$(python3 -IB "$LIB_DIR/codex_gate.py" wake "$CODEX_LAUNCH_BIN" \
+    "$marker $FORMATION_WAKE_NUDGE" "$REGISTRY" "$MAILBOX_LOG" "$seq" <<<"$row")" || {
+    echo "WARN (exit 4): order durable, Codex wake unconfirmed for $peer; do not resend." >&2
+    return 4
+  }
+  echo "order-wake=$result pane=$pane receipt=unconfirmed"
 }
 
 _order_apply() {
@@ -106,7 +131,7 @@ order_require_caller() {
 
 _order_command() (
   local action="$1"; shift
-  local -a nudges=()
+  local -a nudges=() codex_wakes=()
   local nudge rc=0
   h_flock -s 202 10 || exit 75
   mailbox_require_identity || exit $?
@@ -127,8 +152,15 @@ _order_command() (
   } 207>>"$FORMATION_ORDER_LOCK"
   # The idle check can take seconds. Let recipients read and answer in the meantime.
   for nudge in ${nudges[@]+"${nudges[@]}"}; do
-    _order_nudge "${nudge% *}" "${nudge##* }" >&2 || { [[ "$rc" != 0 ]] || rc=4; }
+    _order_nudge "${nudge% *}" "${nudge##* }" "$action" >&2 || { [[ "$rc" != 0 ]] || rc=4; }
   done
+  # The Codex launcher can wait on a cache rebuild. Recheck the registration after it is ready.
+  if (( ${#codex_wakes[@]} )); then
+    h_flock -u 202 || exit 4
+    for nudge in "${codex_wakes[@]}"; do
+      _order_codex_wake "$nudge" >&2 || { [[ "$rc" != 0 ]] || rc=4; }
+    done
+  fi
   exit "$rc"
 ) 202>>"$REGISTRY_LOCK"
 

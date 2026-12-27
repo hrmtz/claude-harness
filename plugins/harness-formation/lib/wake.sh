@@ -338,11 +338,20 @@ _nudge_landed() {
   done
 }
 
+# Both terminal and native Codex queue wakes carry the same attribution.
+_nudge_marker() {
+  local from="$1" seq="$2" safe_from
+  safe_from="$(printf '%s' "$from" | tr -cd 'A-Za-z0-9._-')"
+  [[ -n "$safe_from" ]] || safe_from="unknown"
+  [[ "$seq" =~ ^[0-9]+$ ]] || seq="0"
+  printf '[FORMATION-NUDGE from=%s seq=%s]' "$safe_from" "$seq"
+}
+
 # Send a machine-attributed pull nudge through the shared submit rail.
 #
 # Keep attribution outside tmux_send_submit itself: that lower-level primitive
 # also submits the initial worker briefing, which is not a mailbox nudge. All
-# prompt wakes after bootstrap must use this wrapper so a worker can never
+# prompt wakes after bootstrap must use the marker so a worker can never
 # mistake parent/Formation control traffic for a user-authored turn.
 #
 # A busy pane is left alone (TMUX_SUBMIT_BUSY, nothing pasted). A nudge that
@@ -352,11 +361,8 @@ _nudge_landed() {
 # Args: <pane> <from> <mailbox-seq> <short-pull-instruction>
 tmux_send_nudge() {
   local pane_id="$1" from="$2" seq="$3" text="$4"
-  local safe_from marker
-  safe_from="$(printf '%s' "$from" | tr -cd 'A-Za-z0-9._-')"
-  [[ -n "$safe_from" ]] || safe_from="unknown"
-  [[ "$seq" =~ ^[0-9]+$ ]] || seq="0"
-  marker="[FORMATION-NUDGE from=${safe_from} seq=${seq}]"
+  local marker
+  marker="$(_nudge_marker "$from" "$seq")" || return "$TMUX_SUBMIT_NOT_PASTED"
   _wait_pane_idle "$pane_id" || return "$TMUX_SUBMIT_BUSY"
   tmux_send_submit "$pane_id" "$marker $text" || return
   _nudge_landed "$pane_id" "$marker" && return 0

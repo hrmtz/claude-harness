@@ -201,9 +201,10 @@ truly has no concurrent human input, create it with
 registry and `@formation_exclusive_input`. Only then may
 `formation msg --inject <worker> ...` or `mailbox-send ... --inject` send a
 short pull nudge. The message body stays in the mailbox.
-New local orders, cancellations and objections automatically use this nudge
-when the recipient's registry row and live pane both confirm exclusive input.
-Their text stays in the order ledger. See [Local orders](#local-orders).
+New local orders, cancellations and objections also use this nudge when both
+the registry and live pane confirm exclusive input. Codex uses its native
+queue with zero keystrokes, including on [shared workers](#local-orders).
+The text stays in the order ledger.
 Every injection remains `receipt unconfirmed` and uses the shared delayed-submit
 primitive. On a Claude Code or Codex pane it waits up to about 5 s for a running
 turn to end and otherwise pastes nothing (`inject=skipped-busy`; mail-nudge
@@ -264,6 +265,15 @@ Stops and cancellations allow no objection.
 Local `formation done` exits 6 before sending if the current parent's order
 (including a cancellation) or anyone's stop is OPEN. A remote `done` is refused
 the same way with exit 2. Other orders are requests and never block completion.
+
+**Idle Codex workers.** A new order or cancellation from the parent can wake
+a locally spawned Codex worker even after `formation done`, without
+`--exclusive-input`. Formation queues one attributed `read formation inbox`
+on the verified spawn thread. A draft, dialog, running turn, unknown screen
+or missing thread binding leaves the badge for a later pull. The relay
+never types or retries the wake. `order-wake=queued` confirms only queuing.
+Check `formation orders` for the worker's reply. Exit 4 means the order is
+already durable. Do not resend it to try to wake the worker.
 
 **What wakes `formation wait`.** Order mail carries only `[ORDER ord-N]`.
 Check `formation orders` for current work and replies. `formation orders --all`
@@ -443,8 +453,9 @@ without writing to tmux.
 
 `formation-mail-nudge` is exceptional, opt-in automation for an exclusive
 spawned worker. It requires both the latest registry row and the live pane to
-declare `--exclusive-input`, plus an old badge and a stable pane snapshot. It
-then sends exactly one short `formation inbox` pull nudge, never the mailbox
+declare `--exclusive-input`, plus an old badge and a stable pane snapshot.
+It skips Codex order badges even if the original queue attempt was skipped.
+For eligible mail it sends exactly one short `formation inbox` pull nudge, never the mailbox
 body and never a retry. A later badge clear/advance or durable row from that
 canonical worker is the only success evidence; a pane repaint is not. If
 neither appears through the verification interval, it appends one fixed-metadata

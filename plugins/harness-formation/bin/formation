@@ -1944,8 +1944,8 @@ resolve_cross_cli_guard() {
   printf '%s' "$candidate"
 }
 
-codex_cache_preflight() {
-  local safe_launcher="${CODEX_CACHE_SAFE_BIN:-}" rc
+codex_cache_launcher() {
+  local safe_launcher="${CODEX_CACHE_SAFE_BIN:-}"
   if [[ -z "$safe_launcher" ]]; then
     safe_launcher="$(command -v codex-cache-safe 2>/dev/null || true)"
   fi
@@ -1954,16 +1954,21 @@ codex_cache_preflight() {
     safe_launcher="$SCRIPT_DIR/../../harness-core/bin/codex-cache-safe"
   fi
   [[ -x "$safe_launcher" ]] || {
-    echo "formation: codex-cache-safe is required before spawning Codex workers." >&2
+    echo "formation: codex-cache-safe is required for Codex workers." >&2
     return 1
   }
+  CODEX_LAUNCH_BIN="$safe_launcher"
+}
+
+codex_cache_preflight() {
+  local rc
+  codex_cache_launcher || return $?
   echo "formation: waiting for Codex plugin inventory (cache preflight)" >&2
-  CODEX_CACHE_SAFE_CHECK_ONLY=1 "$safe_launcher" || {
+  CODEX_CACHE_SAFE_CHECK_ONLY=1 "$CODEX_LAUNCH_BIN" || {
     rc=$?
     echo "formation: Codex cache preflight failed (exit $rc). No worker started." >&2
     return "$rc"
   }
-  CODEX_LAUNCH_BIN="$safe_launcher"
 }
 
 start_mailbox_relay() {

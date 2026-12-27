@@ -11,16 +11,20 @@ import subprocess
 import sys
 import time
 import unittest
+import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_reparent as fixture
+from test_codex_gate import write_rollout
 from test_reparent import dump, load, wait_for
 
 
 # Run hooks and time-controlled polls under the same proven pane as the CLI.
 HOOK_DRIVER = r"""
 cli="$FORMATION_BIN"
+export CODEX_CACHE_SAFE_BIN="${cli%/harness-formation/*}/harness-core/bin/codex-cache-safe"
+export CODEX_REAL_BIN="$HOME/test-codex"
 FORMATION_BIN=invoke
 invoke() {
   if [[ "$1" == hook || "$1" == poll ]]; then
@@ -232,6 +236,163 @@ class OrderTest(unittest.TestCase):
         f.option("worker", "identity_locked", "different")
         self.order("private stale route")
         self.assertEqual(nudges("worker"), 2)
+
+    def codex_worker(self, exclusive=False):
+        f = self.f
+        sid, thread = str(uuid.uuid4()), str(uuid.uuid4())
+        home = Path(f.env["CODEX_HOME"])
+        (home / "plugins/cache").mkdir(parents=True)
+        (home / "plugins/harness-local-inventory.json").write_text("[]")
+        self.rollout = write_rollout(home, thread, sid)
+        native = f.root / "test-codex"
+        native.write_text("""#!/bin/bash
+if [[ "$*" == 'plugin marketplace list --json' ]]; then
+  if [[ -f "$HOME/hold" ]]; then
+    echo waiting >"$HOME/checking"
+    while [[ -f "$HOME/hold" ]]; do sleep .05; done
+  fi
+  echo '{"marketplaces":[]}'
+  exit 0
+fi
+[[ $# == 5 && $1 == queue && $2 == --thread && $3 == %s && $4 == --message ]] || exit 2
+printf '%%s\\n' "$5" >>"$HOME/queued"
+[[ ! -f "$HOME/queue-failed" ]]
+""" % thread)
+        native.chmod(0o700)
+        queue = f.root / "queued"
+        queue.touch()
+        rows = load(f.registry)
+        rows[0].update(cli="codex", session_id=sid, briefing="fixture", exclusive_input=exclusive)
+        dump(f.registry, rows)
+        f.option("worker", "cli", "codex")
+        f.option("worker", "spawn_id", sid)
+        f.option("worker", "exclusive_input", str(int(exclusive)))
+        f.option("worker", "task", "fixture")
+        self.call("worker", "done", "finished")
+        self.call("worker", "hook", "stty raw -echo min 0 time 1 </dev/tty")
+        self.addCleanup(self.assert_no_keys)
+        return queue
+
+    def assert_no_keys(self):
+        size = self.call("worker", "hook", "dd if=/dev/tty bs=2048 count=1 2>/dev/null | wc -c")
+        self.assertEqual(int(size), 0)
+
+    def editor(self, text="", above="", below=""):
+        screen = f"\033[2J\033[H{above}\r\n──────\r\n› {text}\r\n──────\r\n{below}\033[3;3H"
+        self.call("worker", "hook", "printf %s " + shlex.quote(screen) + " >/dev/tty")
+
+    def test_idle_codex_order_wakes_once(self):
+        f = self.f
+        queue = self.codex_worker()
+        (f.cursor / "worker.txt").write_text("999\n")  # Prior mailbox generation (#905).
+        pidfile = f.directory / "worker.relay_pid"
+        relay = subprocess.Popen(["/bin/bash", fixture.ROOT / "lib/mailbox_relay.sh", "worker", f.panes["worker"]],
+            env=dict(f.env, TMUX=f.server, FORMATION_RELAY_PID_FILE=str(pidfile),
+                     FORMATION_RELAY_FORCE_POLL="1", FORMATION_RELAY_POLL_INTERVAL=".05"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(relay.wait, 5)
+        self.addCleanup(relay.terminate)
+        wait_for(pidfile)
+        for i, text in enumerate(("", "\033[2mExplain this code\033[0m"), 1):
+            self.editor(text)
+            slot = f.start("old", "order", "--why", "fixture", "worker", "private " + str(i))
+            f.finish(slot)
+            self.assertIn("signal=relay-owned", slot.with_suffix(".err").read_text())
+            seq = load(f.log)[-1]["seq"]
+            deadline = time.monotonic() + 5
+            while f.mux("show-options", "-pqvt", f.panes["worker"], "@formation_mail_pending") != str(seq):
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.05)
+            self.order("private " + str(i))
+            lines = queue.read_text().splitlines()
+            self.assertEqual(len(lines), i)
+            self.assertEqual(lines[-1], f"[FORMATION-NUDGE from=old seq={seq}] read formation inbox")
+            self.assertIn(f"ord-{i} order OPEN", self.call("worker", "inbox"))
+        self.assertIsNone(relay.poll())
+
+    def test_codex_order_unconfirmed_is_not_resent(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.editor()
+        (f.root / "queue-failed").touch()
+        self.refuse("old", "order", "--why", "fixture", "worker", "check", code=4, contains="do not resend")
+        self.assertEqual(self.order("check"), "ord-1")
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        self.assertEqual(f.option("worker", "mail_pending"), str(load(f.log)[-1]["seq"]))
+
+    def test_codex_order_rechecks_after_preflight(self):
+        f = self.f
+        queue = self.codex_worker()
+        hold, checking = f.root / "hold", f.root / "checking"
+        for case in ("draft", "read", "replaced"):
+            self.editor()
+            hold.touch()
+            slot = f.start("old", "order", "--why", "fixture", "worker", case)
+            try:
+                wait_for(checking)
+                if case == "draft":
+                    self.editor("draft during preflight")
+                elif case == "read":
+                    self.call("worker", "inbox")
+                else:
+                    with (f.directory / "registry.lock").open("a") as lock:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        rows = load(f.registry)
+                        rows[0]["session_id"] = str(uuid.uuid4())
+                        dump(f.registry, rows)
+            finally:
+                hold.unlink()
+            f.finish(slot)
+            checking.unlink()
+            self.assertEqual(queue.stat().st_size, 0, case)
+
+    def test_codex_order_badge_only(self):
+        f = self.f
+        queue = self.codex_worker(exclusive=True)
+        for case, fields in (("draft", dict(text="human draft")), ("dialog", dict(below="Enter to confirm")),
+                             ("running", dict(above="Working (5s · esc to interrupt)")),
+                             ("queued", dict(below="Press up to edit queued messages"))):
+            self.editor(**fields)
+            self.order(case)
+            self.assertEqual(f.option("worker", "mail_pending"), str(load(f.log)[-1]["seq"]))
+            self.assertEqual(queue.stat().st_size, 0, case)
+        self.editor()
+        f.option("worker", "spawn_id", str(uuid.uuid4()))
+        self.order("reused pane")
+        rows = load(f.registry)
+        rows[0]["cli"] = "claude"
+        dump(f.registry, rows)
+        self.order("stale CLI")
+        self.assertEqual(queue.stat().st_size, 0)
+
+    def test_codex_order_has_no_stale_badge_retry(self):
+        f = self.f
+        queue = self.codex_worker(exclusive=True)
+        self.editor()
+        self.order("check once")
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        watcher = fixture.ROOT / "bin/formation-mail-nudge"
+        state = f.home / "state/mail-nudge" / f"pane-{f.panes['worker'][1:]}.json"
+        for _ in range(3):
+            subprocess.run([watcher, "--idle", "1", "--stale", "1"], check=True, capture_output=True,
+                           env=dict(f.env, TMUX=f.server), timeout=15)
+            state.write_text(json.dumps(dict(json.loads(state.read_text()), first_seen_at=0, snapshot_since=0)))
+        self.assertFalse(json.loads(state.read_text())["attempted"])
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+
+    def test_codex_order_unbound_or_active(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.editor()
+        self.order("peer request", sender="new")
+        self.assertEqual(queue.stat().st_size, 0)
+        with self.rollout.open("a") as stream:
+            stream.write('{"type":"event_msg","payload":{"type":"task_started"}}\n')
+        self.order("busy without footer")
+        self.assertEqual(queue.stat().st_size, 0)
+        Path(f.env["CODEX_HOME"], "state_5.sqlite").rename(f.root / "offline")
+        self.order("unbound")
+        self.assertEqual(queue.stat().st_size, 0)
 
     def test_read_back_and_cancel_chain(self):
         a = self.order("review only", "--free", "choose tests")

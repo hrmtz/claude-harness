@@ -1,4 +1,4 @@
-"""Observe one Codex startup turn without relying on a working hook or typing into the pane."""
+"""Bind a Codex spawn to its thread and queue the briefing or a wake without typing."""
 
 from contextlib import contextmanager, ExitStack
 import fcntl
@@ -245,6 +245,67 @@ def enqueue(ready, message):
         raise ValueError
 
 
+def idle_editor(row):
+    # The screen can veto a queue wake. It never authorizes terminal input.
+    pane = row["pane_id"]
+    fmt = ("#{pid}|#{pane_id}|#{pane_dead}|#{@formation_identity_locked}|#{@formation_cli}|"
+           "#{@formation_spawn_id}|#{@formation_gate}|#{@formation_parent_id}|#{@formation_parent_pane}|"
+           "#{@formation_exclusive_input}|#{pane_in_mode}|#{cursor_flag}|#{cursor_x}|#{cursor_y}")
+    expected = [str(row["tmux_server_pid"]), pane, "0", row["id"], "codex", row["session_id"],
+                "", row["parent_id"], row["parent_pane"], "1" if row.get("exclusive_input") is True else "0",
+                "0", "1", "2"]
+    live, *lines = subprocess.check_output(
+        ["tmux", "-S", row["tmux_socket"], "display-message", "-pt", pane, fmt, ";",
+         "capture-pane", "-pe", "-t", pane], text=True, timeout=2, stderr=subprocess.DEVNULL
+    ).splitlines()
+    *actual, y = live.split("|")
+    if actual != expected or not y.isdecimal() or not 0 < int(y) < len(lines) - 1:
+        return None
+    top, editor, bottom = lines[int(y) - 1:int(y) + 2]
+    # Codex paints a dim placeholder at the first input cell. Veto any other
+    # text, including a draft whose cursor was moved back to the start.
+    sgr = r"(?:\x1b\[[0-9;:]*m)*"
+    rule = sgr + r"─{3,}" + sgr
+    prompt = sgr + "›" + sgr + r" ?(?:\x1b\[(?:0;)?2m[^\x1b]+(?:\x1b\[0m)?)?"
+    if re.fullmatch(rule, top) and re.fullmatch(rule, bottom) and re.fullmatch(prompt, editor):
+        return lines
+
+
+def wake(row, launcher, message, registry, mailbox, seq):
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    sid = row["session_id"]
+    screen = idle_editor(row)
+    if not screen or str(uuid.UUID(sid)) != sid:
+        return "skipped"
+    binding = find_thread(home, sid)
+    if not binding:
+        return "unbound"
+    thread, path = binding
+    registry = Path(registry)
+    cursor = Path(mailbox).parent / "cursor" / (row["id"] + ".txt")
+    with ready_queue(dict(home=str(home), launcher=launcher), thread) as ready, \
+            registry.with_name("registry.lock").open("a") as lock:
+        lock_delivery(lock, fcntl.LOCK_SH)
+        # The worker can move, read the doorbell or start another turn during preflight.
+        _, _, current = registry_entry(row, registry)
+        if current != row or find_thread(home, sid) != binding:
+            return "skipped"
+        if cursor.exists() and int(seq) <= int(cursor.read_bytes()) <= int(Path(mailbox + ".seq").read_bytes()):
+            return "read"
+        with path.open("rb") as rollout:
+            rollout.seek(max(0, os.fstat(rollout.fileno()).st_size - 1024 * 1024))
+            tail = rollout.read(1024 * 1024)
+        if not tail.endswith(b"\n"):
+            return "skipped"
+        last = json.loads(tail.rsplit(b"\n", 2)[-2])
+        if last.get("type") != "event_msg" or last["payload"].get("type") != "task_complete":
+            return "busy"
+        if idle_editor(row) != screen:
+            return "skipped"
+        enqueue(ready, message)
+    return "queued"
+
+
 def check(job, nonce, timeout=60, lookup=find_thread):
     deadline = time.monotonic() + timeout
     sid = job["session_id"]
@@ -297,15 +358,21 @@ def enqueue_once(ready, message, pending):
     return sending
 
 
-def stage_registry(job, registry, stage):
+def registry_entry(job, registry):
     rows = registry.read_bytes().splitlines(keepends=True)
     matches = []
     for i, line in enumerate(rows):
         if line.strip():
             row = json.loads(line)
-            if row.get("id") == job["id"] or row.get("pane_id") == job["pane_id"]:
+            same_server = "tmux_socket" not in job or row.get("tmux_socket") == job["tmux_socket"]
+            if row.get("id") == job["id"] or (same_server and row.get("pane_id") == job["pane_id"]):
                 matches.append((i, row))
     (i, row), = matches
+    return rows, i, row
+
+
+def stage_registry(job, registry, stage):
+    rows, i, row = registry_entry(job, registry)
     if (any(row.get(k) != job[k] for k in ("id", "pane_id", "session_id", "parent_id"))
             or (row.get("parent_pane") or "") != job["parent_pane"]
             or row["cli"] != "codex" or row["briefing"] != ""):
@@ -361,6 +428,8 @@ if __name__ == "__main__":
             job = json.load(sys.stdin)
             if sys.argv[1] == "deliver":
                 deliver(job, *sys.argv[2:])
+            elif sys.argv[1] == "wake":
+                print(wake(job, *sys.argv[2:]))
             else:
                 nonce = str(uuid.uuid4()) if sys.argv[1] == "retry" else job["session_id"]
                 print(check(job, nonce))
