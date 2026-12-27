@@ -277,6 +277,58 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         size = self.call("worker", "hook", "dd if=/dev/tty bs=2048 count=1 2>/dev/null | wc -c")
         self.assertEqual(int(size), 0)
 
+    def codex_launcher(self):
+        return fixture.ROOT.parent / "harness-core/bin/codex-cache-safe"
+
+    def append_rollout(self, kind):
+        with self.rollout.open("a") as stream:
+            stream.write(json.dumps({"type": "event_msg", "payload": {"type": kind}}) + "\n")
+
+    def wake_state(self):
+        return json.loads((self.f.home / "orders/codex-wake.json").read_text())
+
+    def run_turn_end(self, launcher=None):
+        launcher = launcher or self.codex_launcher()
+        proc = subprocess.run(
+            ["python3", "-IB", str(fixture.ROOT / "lib/codex_gate.py"),
+             "turn-end", "worker", str(self.f.home), str(launcher)],
+            env=dict(self.f.env, CODEX_REAL_BIN=str(self.f.root / "test-codex"),
+                     CODEX_CACHE_SAFE_BIN=str(self.codex_launcher())),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+
+    def wait_queue(self, queue, count):
+        deadline = time.monotonic() + 5
+        while len(queue.read_text().splitlines()) < count:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.05)
+        self.assertEqual(len(queue.read_text().splitlines()), count)
+
+    def start_relay(self):
+        f = self.f
+        pidfile = f.directory / "worker.relay_pid"
+        if pidfile.exists():
+            pidfile.unlink()
+        relay = subprocess.Popen(
+            ["/bin/bash", str(fixture.ROOT / "lib/mailbox_relay.sh"), "worker", f.panes["worker"]],
+            env=dict(f.env, TMUX=f.server, FORMATION_RELAY_PID_FILE=str(pidfile),
+                     CODEX_CACHE_SAFE_BIN=str(self.codex_launcher()),
+                     CODEX_REAL_BIN=str(f.root / "test-codex"),
+                     FORMATION_RELAY_FORCE_POLL="1", FORMATION_RELAY_POLL_INTERVAL=".05"),
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop_relay, relay)
+        wait_for(pidfile)
+        return relay
+
+    def stop_relay(self, relay):
+        if relay.poll() is None:
+            relay.terminate()
+            try:
+                relay.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                relay.kill()
+                relay.wait(timeout=5)
+
     def editor(self, text="", above="", below=""):
         screen = f"\033[2J\033[H{above}\r\n──────\r\n› {text}\r\n──────\r\n{below}\033[3;3H"
         self.call("worker", "hook", "printf %s " + shlex.quote(screen) + " >/dev/tty")
@@ -285,14 +337,7 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         f = self.f
         queue = self.codex_worker()
         (f.cursor / "worker.txt").write_text("999\n")  # Prior mailbox generation (#905).
-        pidfile = f.directory / "worker.relay_pid"
-        relay = subprocess.Popen(["/bin/bash", fixture.ROOT / "lib/mailbox_relay.sh", "worker", f.panes["worker"]],
-            env=dict(f.env, TMUX=f.server, FORMATION_RELAY_PID_FILE=str(pidfile),
-                     FORMATION_RELAY_FORCE_POLL="1", FORMATION_RELAY_POLL_INTERVAL=".05"),
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(relay.wait, 5)
-        self.addCleanup(relay.terminate)
-        wait_for(pidfile)
+        relay = self.start_relay()
         for i, text in enumerate(("", "\033[2mExplain this code\033[0m"), 1):
             self.editor(text)
             slot = f.start("old", "order", "--why", "fixture", "worker", "private " + str(i))
@@ -393,6 +438,87 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         Path(f.env["CODEX_HOME"], "state_5.sqlite").rename(f.root / "offline")
         self.order("unbound")
         self.assertEqual(queue.stat().st_size, 0)
+
+    def test_codex_turn_end_wakes_unread_order_once(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.append_rollout("task_started")
+        self.editor(above="Working...")
+        key = self.order("during the turn")
+        self.assertEqual(queue.stat().st_size, 0)
+        relay = self.start_relay()
+        self.editor()
+        self.append_rollout("task_complete")
+        self.wait_queue(queue, 1)
+        seq = next(item["seq"] for item in reversed(load(f.log))
+                   if item.get("body") == f"[ORDER {key}]")
+        self.assertEqual(queue.read_text().splitlines()[0],
+                         f"[FORMATION-NUDGE from=old seq={seq}] read formation inbox")
+        self.append_rollout("task_complete")
+        self.run_turn_end()
+        time.sleep(.4)
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        self.stop_relay(relay)
+        relay = self.start_relay()
+        time.sleep(.4)
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        self.assertIsNone(relay.poll())
+
+    def test_codex_turn_end_skips_read_order(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.append_rollout("task_started")
+        self.editor()
+        self.order("already read")
+        self.assertEqual(queue.stat().st_size, 0)
+        self.call("worker", "inbox")
+        seen = f.root / "launcher-calls"
+        launcher = f.root / "count-launcher"
+        real = shlex.quote(str(self.codex_launcher()))
+        launcher.write_text("#!/bin/bash\necho called >>\"$HOME/launcher-calls\"\nexec " + real + ' "$@"\n')
+        launcher.chmod(0o700)
+        self.editor()
+        self.append_rollout("task_complete")
+        self.run_turn_end(launcher)
+        self.run_turn_end(launcher)
+        self.assertEqual(queue.stat().st_size, 0)
+        self.assertFalse(seen.exists())
+        self.assertEqual(self.wake_state()["ord-1"]["result"], "read")
+
+    def test_codex_refused_wake_retries_once(self):
+        f = self.f
+        queue = self.codex_worker()
+        self.editor()
+        (f.root / "queue-failed").touch()
+        self.refuse("old", "order", "--why", "fixture", "worker", "check",
+                    code=4, contains="do not resend")
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        self.assertEqual(self.wake_state()["ord-1"]["result"], "refused")
+        self.editor()
+        self.run_turn_end()
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        self.append_rollout("task_complete")
+        self.editor()
+        self.run_turn_end()
+        self.assertEqual(len(queue.read_text().splitlines()), 2)
+        self.assertEqual(self.wake_state()["ord-1"]["result"], "exhausted")
+        self.append_rollout("task_complete")
+        self.editor()
+        self.run_turn_end()
+        self.assertEqual(len(queue.read_text().splitlines()), 2)
+
+    def test_turn_end_leaves_non_codex_workers(self):
+        f = self.f
+        self.order("plain claude")
+        launcher = f.root / "launcher"
+        launcher.write_text('#!/bin/bash\ntouch "$HOME/woken"\n')
+        launcher.chmod(0o700)
+        proc = subprocess.run(
+            ["python3", "-IB", str(fixture.ROOT / "lib/codex_gate.py"),
+             "turn-end", "worker", str(f.home), str(launcher)],
+            env=f.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+        self.assertFalse((f.root / "woken").exists())
 
     def test_read_back_and_cancel_chain(self):
         a = self.order("review only", "--free", "choose tests")

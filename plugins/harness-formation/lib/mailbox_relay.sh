@@ -194,9 +194,58 @@ check_approval() {
   mailbox_signal_durable_row "$parent" "$target" "$seq" formation-relay "$dir" || return 0
 }
 
+# kill -0 stays true for a zombie, so distinguish with ps and then wait.
+relay_codex_reaped() {
+  local stat
+  stat="$(/bin/ps -p "$1" -o stat= 2>/dev/null | tr -d '[:space:]' || true)"
+  if [[ -n "$stat" && "$stat" != Z* ]]; then
+    return 1
+  fi
+  wait "$1" 2>/dev/null || true
+  return 0
+}
+
+relay_codex_launcher() {
+  local safe="${CODEX_CACHE_SAFE_BIN:-}"
+  if [[ -z "$safe" ]]; then
+    safe="$(command -v codex-cache-safe 2>/dev/null || true)"
+  fi
+  if [[ -z "$safe" && -x "$SCRIPT_DIR/../../harness-core/bin/codex-cache-safe" ]]; then
+    safe="$SCRIPT_DIR/../../harness-core/bin/codex-cache-safe"
+  fi
+  if [[ -n "$safe" && -x "$safe" ]]; then
+    printf '%s\n' "$safe"
+  fi
+}
+
+# One background recheck per heartbeat. It queues through the #949 path only
+# when the rollout tail is a new task_complete. It never types.
+RELAY_CODEX_PID=""
+RELAY_CODEX_LAUNCHER="$(relay_codex_launcher || true)"
+relay_codex_turn_end() {
+  [[ -s "$FORMATION_HOME/orders/events.jsonl" ]] || return 0
+  if [[ -n "$RELAY_CODEX_PID" ]]; then
+    if ! relay_codex_reaped "$RELAY_CODEX_PID"; then
+      return 0
+    fi
+    RELAY_CODEX_PID=""
+  fi
+  local cli="${FORMATION_RELAY_CLI:-}"
+  if [[ -z "$cli" && -f "$FORMATION_HOME/formation/registry.jsonl" ]]; then
+    cli="$(jq -r --arg id "$AGENT" 'select(.id == $id) | .cli // empty' \
+      "$FORMATION_HOME/formation/registry.jsonl" 2>/dev/null | tail -n 1 || true)"
+  fi
+  [[ "$cli" == codex && -n "$RELAY_CODEX_LAUNCHER" && -x "$RELAY_CODEX_LAUNCHER" ]] || return 0
+  python3 -IB "$SCRIPT_DIR/codex_gate.py" turn-end "$AGENT" "$FORMATION_HOME" \
+    "$RELAY_CODEX_LAUNCHER" </dev/null &
+  RELAY_CODEX_PID=$!
+  return 0
+}
+
 # A blank line is a heartbeat. Keep each notification pending through a
 # transient PID probe failure, even when no more mailbox writes arrive.
 while IFS=$'\t' read -r seq from <&9; do
+  relay_codex_turn_end
   check_approval
   if [[ -z "$seq" ]]; then
     [[ "$SECONDS" -lt "$NEXT_IDLE_CHECK" ]] || relay_check_server

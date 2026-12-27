@@ -233,7 +233,12 @@ confirm `--exclusive-input`, Formation also sends a short pull nudge.
 Local Codex workers use their verified thread queue with zero keystrokes.
 A parent's order or cancellation can also wake a shared Codex worker
 after `done`. Drafts, dialogs, busy turns and uncertain bindings leave the
-badge for a later pull. Repeating a command never repeats a sent nudge.
+badge for a later pull. When a later turn completes, that worker's mailbox
+relay queues one wake per still-unread open order through the same path.
+A queue refusal is retried once at the next completed turn. A wake already
+queued is not queued again, and repeating a command never repeats a sent
+nudge. The mail-nudge sweep still does not retry Codex orders. Nothing is
+typed into the pane.
 
 On local Claude and Codex workers, SessionStart restores up to ten orders,
 including accepted work and objections you need to settle. The Stop hook
