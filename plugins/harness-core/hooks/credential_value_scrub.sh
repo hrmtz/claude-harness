@@ -5,7 +5,7 @@
 
 # Shell functions see HOOK_INPUT directly. Exporting a large event breaks exec.
 set +a
-export -n HOOK_INPUT OUTPUT input serialized common_input
+export -n HOOK_INPUT OUTPUT input serialized code_input common_input
 scan_started=$SECONDS
 HOOK_INPUT=$(cat)
 
@@ -211,16 +211,30 @@ time_name='([Dd][Aa][Tt][Ee]|[Tt][Ii][Mm][Ee]([Ss][Tt][Aa][Mm][Pp])?)'
 # must not reach the costly reference scan.
 assign_iso="(${ASSIGNMENT_QUOTE})?${OPTION_SPACE}*=${OPTION_SPACE}*(${ASSIGNMENT_QUOTE})?"
 timestamp="[a-zA-Z0-9_-]*${time_name}${assign_iso}${iso}"
+# Unquoted calls, including chained schema builders and one level of nested calls.
+ident='[a-zA-Z_][a-zA-Z0-9_]*'
+field="(${ident}\.)*${ident}${OPTION_SPACE}*"
+call="${ident}${OPTION_SPACE}*"'\(([^()]|\([^()]*\))*\)'
+code="${field}[:=]${OPTION_SPACE}*(${ident}\.)*${call}(\.${call})*"
+# Type annotations require a colon and at least two PascalCase words.
+code+="|${field}:${OPTION_SPACE}*([A-Z]{1,4}[a-z]{2,}){2,}"
+# Keep long numeric keys sensitive. Booleans are already below VALUE_PATTERN's minimum.
+quantity='([_-](tokens|TOKENS|count|COUNT|limit|LIMIT)|Tokens|Count|Limit)'
+setting="[a-zA-Z0-9_-]*${quantity}"
+code+="|($setting|${ASSIGNMENT_QUOTE}$setting${ASSIGNMENT_QUOTE})${OPTION_SPACE}*[:=]${OPTION_SPACE}*"
+code+='[+-]?[0-9]+(_[0-9]+)*(\.[0-9]+)?([eE][+-]?[0-9]+)?'
 # Every reference needs one of these markers. A path or timestamp alone
 # should not trigger the costly BSD regex scans on dense transcript rows.
 reference_hint='=[[:blank:]]*[a-zA-Z0-9_]+[.(]|/etc/passwd|[_-](file|path|url|endpoint)|-(key|cert)='
+reference_hint+="|\)|:${OPTION_SPACE}*[A-Z]|${quantity}"
 reference_hint+='|tokens|token_(count|type)|_(name|NAME)|secretName|:[[:blank:]]*\\[^:=]*:'
 reference_hint+="|$digest|$key_name"
 reference_hint+="|${time_name}${assign_iso}(19|20)[0-9]{2}-"
 printf '%s\n' "$OUTPUT" | grep -qE "$reference_hint"
 hint_status=$?
 bounded() {
-    printf '%s' '(^|[^a-zA-Z0-9_-]|\\+[nrt])(('"$1"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
+    local start='^|[^a-zA-Z0-9_-]|\\+[nrt]'
+    printf '%s' "(${2:-$start})" '(('"$1"')([^a-zA-Z0-9_/+=.:!@%#?-]|$))'
 }
 # sed reads one record at a time. Mark a reference with a newline, then move
 # the break just before its separator and remove it before writing the row.
@@ -234,24 +248,36 @@ protect_rule() {
     done
     printf '\\~%s~{\n%s}' "$reference_hint" "$body"
 }
-# usage: protected_output RULE PATTERN... (one grep per pattern keeps each under the
+# usage: protected_output INPUT PATTERN... (one grep per pattern keeps each under the
 # BSD line limit)
 protected_output() {
-    local rule=$1 pattern
+    local input=$1 pattern
     shift
     if [ "$hint_status" -ne 1 ]; then
         for pattern in "$@"; do
-            if printf '%s\n' "$OUTPUT" | grep -qE "$pattern"; then
-                printf '%s\n' "$OUTPUT" | sed -E "$rule" && return
+            if printf '%s\n' "$input" | grep -qE "$pattern"; then
+                printf '%s\n' "$input" | sed -E "$(protect_rule "$@")" && return
             fi
         done
     fi
-    printf '%s\n' "$OUTPUT"
+    printf '%s\n' "$input"
 }
+# Start at a code boundary or a tool field, never inside another assignment's value.
+code_start='^|^"|[(,;{[]|\\+[nrt]|[a-zA-Z0-9_][[:blank:]]'
+for key in stdout stderr output content text command result; do
+    code_start+="|\"$key\":[[:blank:]]*\""
+done
+code=$(bounded "${OPTION_SPACE}*($code)" "$code_start")
+code_input=$(protected_output "$OUTPUT" "$code")
+# Protected separators now start a line. Skip the larger patterns if none remain.
+if [[ $code_input != "$OUTPUT" ]]; then
+    printf '%s\n' "$code_input" | grep -qE '.[:=]'
+    hint_status=$?
+fi
 common=$(bounded "$common")
 timestamp=$(bounded "$timestamp")
-common_rule=$(protect_rule "$common" "$timestamp")
-common_input=$(protected_output "$common_rule" "$common" "$timestamp")
+common_rule=$(protect_rule "$code" "$common" "$timestamp")
+common_input=$(protected_output "$code_input" "$common" "$timestamp")
 # Provider rules run first. Skip all assignment scans on rows without a
 # credential word or mysql (the -p form), including the reference checks.
 assignment_gate="\\~$SECRET_WORD|$SECRET_COMPONENT|mysql~!b"$'\n'
@@ -260,8 +286,8 @@ for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
     if [ "$prefix" = "$LABEL_PREFIX" ]; then
         safe='placeholder|changeme|example[0-9]+$|YOUR_|dummy|test-token'
         reference=$(bounded "$reference")
-        protect=$(protect_rule "$reference" "$timestamp")
-        input=$(protected_output "$protect" "$reference" "$timestamp")
+        protect=$(protect_rule "$code" "$reference" "$timestamp")
+        input=$(protected_output "$code_input" "$reference" "$timestamp")
     fi
     if printf '%s\n' "$input" | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
         queue_scrub "${assignment_gate}$protect;s~(${prefix})${VALUE_PATTERN}~\1<REDACTED>~g;s~\n~~g"

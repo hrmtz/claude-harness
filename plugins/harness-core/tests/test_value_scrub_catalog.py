@@ -339,6 +339,41 @@ class CatalogControls(ValueScrubFixture):
         self.assertFalse(message)
         self.assertTrue(cleaned == text)
 
+    def test_plain_code_expressions(self):
+        cases = (
+            ("const clientSecret = ", 'resolveSessionContext("local")'),
+            ("SESSION_TOKEN=", "resolveSessionContext(readFlags())"),
+            ("max_tokens: ", "1" + "0" * 16),
+            ("MAX_TOKENS=", "1" + "_000" * 5),
+            ('"tokenLimit": ', "1." + "0" * 16),
+            ("useAuth: ", "false"),
+            ("authOptions: ", "ClientAuthorizationOptions"),
+            ("oauthSchema: ", "validationSchema.string().optional()"),
+        )
+        for label, rhs in cases:
+            with self.subTest(label=label):
+                text = label + rhs
+                self.assertEqual(self.invoke(text), ("", text))
+        # A neighboring literal with the very same label must still be scrubbed.
+        self.check_cases([(label + rhs + ", " + label + VALUE, label + rhs + ", " + label + MASK)
+                          for label, rhs in cases])
+
+    def test_code_exclusions_require_a_whole_unquoted_value(self):
+        type_name = "ClientAuthorizationOptions"
+        number = "1" + "0" * 16
+        cases = (
+            ('authOptions: "', type_name, '"'),
+            ('max_tokens: "', number, '"'),
+            ("authOptions: ", type_name + VALUE, ""),
+            ("max_tokens: ", number + VALUE, ""),
+            ("auth_account: ", number, ""),
+            ("apiKey = ", "flag:" + type_name, ""),
+            ('apiKey="', "maxTokens=" + number, '"'),
+            ("clientSecret = resolveSessionContext(apiKey: ", VALUE, ")"),
+        )
+        self.check_cases([(before + value + after, before + MASK + after)
+                          for before, value, after in cases])
+
     def test_legacy_uppercase_assignments_remain_protected(self):
         # Dev already treated these two #346 controls as sensitive.
         self.check_cases([(key + "=" + value, key + "=" + MASK)

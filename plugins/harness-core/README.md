@@ -95,7 +95,10 @@ rules require at least 16 characters and cover quoted values, spaces around
 
 Lock, shard and similar key constants holding an integer or a word identifier,
 unquoted settings attributes, file options holding a path, and dates in name
-fields are left alone. A literal in the same position is still redacted.
+fields are left alone. The scrubber recognizes unquoted calls with up to
+one nested level, including chained schema builders. It preserves multiword
+PascalCase types after a colon and numeric settings for token counts and
+limits. It still redacts quoted and bare credentials beside these expressions.
 The value scrubber also preserves two [Kimi wire fields](../../docs/kimi_hooks.md)
 when their values match the protocol exactly.
 
