@@ -4,7 +4,7 @@ set -euo pipefail
 trap 'echo "FAIL: test_mail_nudge line $LINENO" >&2' ERR
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TMP="$(mktemp -d)"
-trap '[[ "${KEEP_MAIL_NUDGE_TMP:-0}" == "1" ]] || rm -rf "$TMP"' EXIT
+trap '[[ "${KEEP_MAIL_NUDGE_TMP:-0}" == "1" ]] || rm -rf "${TMP:?}"' EXIT
 FAKE="$TMP/bin"
 export TMUX="$TMP/socket,4242,0"
 mkdir -p "$FAKE"
@@ -51,6 +51,8 @@ CFG="$TMP/tmux.json"
 MUT="$TMP/mutations.log"
 export PATH="$FAKE:/usr/bin:/bin" TMUX_FIXTURE="$CFG" TMUX_MUTATIONS="$MUT"
 export FORMATION_SUBMIT_SETTLE_S=0 FORMATION_SUBMIT_RETRY_S=0
+sha256=(sha256sum)
+command -v sha256sum >/dev/null || sha256=(shasum -a 256)
 
 write_fixture() {
   local home="$1" reg_exclusive="$2" pane_exclusive="$3" role="${4:-worker}"
@@ -160,10 +162,10 @@ for footer in '◦ Working' '✻ Precipitating…' '• Waiting for background t
   change_pane --arg label "$footer" '.pane.snapshot="\($label) (24m 7s · ↓ 78.8k tokens)"'
   observe_pending
   change_pane '.pane.snapshot |= sub("7s"; "8s")'
-  before="$(sha256sum "$state")"
+  before="$("${sha256[@]}" "$state")"
   sweep_pending --dry-run >"$TMP/busy-dry.out"
   grep -Fq 'would-defer-idle-notice' "$TMP/busy-dry.out"
-  [[ "$(sha256sum "$state")" == "$before" && ! -s "$MUT" ]]
+  [[ "$("${sha256[@]}" "$state")" == "$before" && ! -s "$MUT" ]]
   sweep_pending >"$TMP/busy.out"
   jq -e '.receipt=="not-attempted" and (.attempted or .parent_alerted | not)' "$state" >/dev/null
   [[ ! -s "$home/mailbox/log.jsonl" && ! -s "$MUT" ]]
@@ -226,7 +228,7 @@ mkdir -p "$home/mailbox"
 jq -cn '{seq:10,ts:(now|todate),from:"child",session_id:"current",to:"parent",body:"progress"}' \
   >"$home/mailbox/log.jsonl"
 sweep_pending >/dev/null
-[[ "$(wc -l <"$home/mailbox/log.jsonl")" == 1 && ! -s "$MUT" ]]
+[[ "$(wc -l <"$home/mailbox/log.jsonl")" -eq 1 && ! -s "$MUT" ]]
 jq -e '.receipt=="not-attempted" and .effect==""' "$state" >/dev/null
 jq -c '(.ts=((now-400)|todate)), (.ts=((now+400)|todate)), (.seq=9),
     (.session_id="old"), del(.session_id), (.from="other")' \
@@ -388,10 +390,10 @@ grep -Fq '@formation_mail_nudge_alert' "$MUT"
 # Dry run neither writes state nor invokes any mutating tmux operation.
 home="$TMP/dry"
 write_fixture "$home" 1 1
-before_tree="$(find "$home" -type f -print0 | sort -z | xargs -0 sha256sum)"
+before_tree="$(find "$home" -type f -print0 | sort -z | xargs -0 "${sha256[@]}")"
 : >"$MUT"
 FORMATION_HOME="$home" "$HELPER" --dry-run --stale 1 --idle 1 --verify 1 >/dev/null
-after_tree="$(find "$home" -type f -print0 | sort -z | xargs -0 sha256sum)"
+after_tree="$(find "$home" -type f -print0 | sort -z | xargs -0 "${sha256[@]}")"
 [[ "$before_tree" == "$after_tree" && ! -s "$MUT" ]]
 
 # A stale pid identity cannot block watch startup or terminate that process.
@@ -400,8 +402,11 @@ write_fixture "$home" 1 1 lead
 mkdir -p "$home/state/mail-nudge"
 jq -n --argjson pid "$$" '{pid:$pid,script:"/unrelated",watch:true}' \
   >"$home/state/mail-nudge/watch.pid.json"
-timeout 2 env FORMATION_HOME="$home" "$HELPER" --watch --interval 1 --stale 1 --idle 1 --verify 1 \
-  >/dev/null 2>&1 || [[ $? -eq 124 ]]
+FORMATION_HOME="$home" "$HELPER" --watch --interval 1 --stale 1 --idle 1 --verify 1 >/dev/null 2>&1 &
+watcher=$!
+sleep 2
+kill -TERM "$watcher"
+wait "$watcher"
 kill -0 "$$"
 [[ ! -e "$home/state/mail-nudge/watch.pid.json" ]]
 
@@ -437,8 +442,10 @@ FORMATION_HOME="$home" "$HELPER" --quiet --stale 1 --idle 1 --verify 1 >/dev/nul
 [[ "$(grep -c 'mail-nudge escalation:' "$home/mailbox/log.jsonl")" -eq 1 ]]
 
 # Discovery is additive only: no spawn/install/hook path auto-starts watcher.
-! rg -n 'formation-mail-nudge[[:space:]]+--watch' \
-  "$HERE/../bin/formation" "$HERE/../hooks" "$HERE/../../../scripts" >/dev/null
+scan_rc=0
+grep -rE 'formation-mail-nudge[[:space:]]+--watch' \
+  "$HERE/../bin/formation" "$HERE/../hooks" "$HERE/../../../scripts" >/dev/null || scan_rc=$?
+[[ "$scan_rc" -eq 1 ]]
 grep -Fq '@formation_parent_id "$parent_id"' "$HERE/../bin/formation"
 grep -Fq '@formation_parent_pane "$parent_pane"' "$HERE/../bin/formation"
 grep -Fq 'parent_id:' "$HERE/../bin/formation"
