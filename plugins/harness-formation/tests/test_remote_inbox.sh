@@ -37,6 +37,63 @@ source "$bin/../lib/requests.sh"
 source "$bin/../lib/reviews.sh"
 events="$FORMATION_REQUEST_LOG"
 local_registry="$FORMATION_HOME/formation/registry.jsonl"
+if [[ -n "${INBOX_DIAGNOSTICS:-}" ]]; then
+  mkdir "$b/trace" "$INBOX_DIAGNOSTICS"
+  exec 18>>"$b/trace/driver"
+  BASH_XTRACEFD=18
+  PS4='+ $EPOCHREALTIME $BASHPID:${LINENO} rc=$? '
+  trace_ps() {
+    python3 -I - "$$" "$(tmux display-message -p '#{pid}')" "$(other_mux display-message -p '#{pid}')" >>"$b/trace/processes" <<'PY'
+import os, subprocess, sys, time
+roots = {int(p) for p in sys.argv[1:] if p.isdecimal()}
+procs = {}
+for row in subprocess.check_output(["/bin/ps", "-A", "-o", "pid=,ppid=,pgid=,stat=,comm="], text=True).splitlines():
+    pid, ppid, pgid, status, name = row.split(None, 4)
+    procs[int(pid)] = (int(ppid), pgid, status, os.path.basename(name))
+print(time.time(), "pid ppid pgid sid stat comm")
+for p, (parent, group, status, name) in procs.items():
+    cur = p
+    while cur in procs and cur not in roots and cur > 1:
+        cur = procs[cur][0]
+    if cur in roots:
+        try:
+            print(p, parent, group, os.getsid(p), status, name)
+        except ProcessLookupError:
+            pass
+PY
+  }
+  finish_trace() {
+    set +x
+    printf 'driver exit=%s time=%s\n' "$1" "$EPOCHREALTIME" >&18
+    if [[ -S "$b/tmux-$UID/default" ]]; then trace_ps || :; fi
+    if [[ -e "$b/client.err" ]] && grep -q 'cannot prove' "$b/client.err"; then echo pane-failure >&18; fi
+    for f in "$a"/fd-{200,202,204} "$a/ingest.err" "$b"/client.{rc,err,out} "$b/transport"; do
+      if [[ -f "$f" ]]; then printf '%s bytes=%s\n' "${f##*/}" "$(wc -c <"$f")" >&18; fi
+    done
+    cp "$b/trace/"* "$INBOX_DIAGNOSTICS/"
+    cleanup
+  }
+  trap 'finish_trace "$?"' EXIT
+  {
+    date -u
+    uname -smr
+    printf 'bash=%s tmpdir_length=%s\n' "$BASH_VERSION" "${#TMPDIR}"
+    for tool in 'timeout' 'gtimeout' 'flock' 'setsid' perl tmux bash; do
+      command -v "$tool" || echo "$tool missing"
+    done
+    "$b/bin/perl" '-MFcntl=:flock,:DEFAULT' -MMIME::Base64 -e 'printf "perl=%vd sid=%s errno=%s\n",$^V,syscall(310,0+$$),$!' || echo "perl rc=$?"
+    ls -l "$b/bin/"{perl,ps,setsid}
+  } >"$b/trace/tools" 2>&1
+  # Trace only line numbers, numeric process identifiers and exit codes.
+  cat >"$b/trace-env" <<'SH'
+unset BASH_ENV
+exec 19>>"$HOME/trace/client"
+/bin/ps -o pid=,ppid=,pgid=,stat=,comm= -p "$$,$PPID" >&19
+set -T
+trap 'printf "t=%s shell=%s parent=%s sub=%s fn=%s line=%s prev=%s pid=%s sid=%s\n" "$SECONDS" "$$" "$PPID" "$BASH_SUBSHELL" "${FUNCNAME[0]-}" "$LINENO" "$?" "${pid-}" "${sid-}" >&19' DEBUG
+trap 'printf "client exit=%s t=%s\n" "$?" "$SECONDS" >&19' EXIT
+SH
+fi
 if [[ "$OSTYPE" == darwin* ]]; then
   # After the fixture, which links the real wc. BSD wc pads counts with
   # spaces; the checks below compare GNU's bare count.
@@ -65,6 +122,11 @@ while IFS= read -r slot; do
   if [[ "$slot" == exit ]]; then exit 0; fi
   (
     export SLOT="$slot"
+    if [[ -f "$HOME/trace-env" && "$slot" == client && ! -e "$HOME/trace/slot" ]]; then
+      exec 17>>"$HOME/trace/slot"
+      printf 'start t=%s shell=%s parent=%s bash=%s\n' "$SECONDS" "$$" "$PPID" "$BASH_VERSION" >&17
+      export BASH_ENV="$HOME/trace-env"
+    fi
     # /bin/bash is 3.2 on macOS: no mapfile.
     args=()
     while IFS= read -r -d '' arg; do args+=("$arg"); done <"$HOME/$slot.args"
@@ -72,8 +134,11 @@ while IFS= read -r slot; do
     if [[ "$slot" == full && -e /dev/full ]]; then exec >/dev/full; elif [[ "$slot" == full ]]; then exec 1</dev/null; fi
     export SHELLOPTS token=''
     set -a
+    if [[ -n "${BASH_ENV:-}" ]]; then printf 'before t=%s argc=%s\n' "$SECONDS" "${#args[@]}" >&17; fi
     "$FORMATION_REMOTE_CLIENT" "${args[@]}"
-    echo "$?" >"$HOME/$slot.rc"
+    rc=$?
+    if [[ -n "${BASH_ENV:-}" ]]; then printf 'after t=%s client exit=%s\n' "$SECONDS" "$rc" >&17; fi
+    echo "$rc" >"$HOME/$slot.rc"
   ) >"$HOME/$slot.out" 2>"$HOME/$slot.err" &
 done <>"$HOME/probe"
 SH
@@ -262,6 +327,7 @@ expect 0 "$cli" reap primary
 second="$(tmux new-window -dP -F '#{pane_id}' 'sleep 600')"
 tmux set-option -p -t "$second" @formation_identity_locked second
 (
+  if [[ -n "${INBOX_DIAGNOSTICS:-}" ]]; then set -x; fi
   hold 210
   start "$cli" spawn --host fixture --cli claude "$brief" primary
   wait_file "$a/fd-200"
@@ -279,8 +345,10 @@ tmux set-option -p -t "$second" @formation_identity_locked second
   wait_file "$a/fd-202"
   [[ "$(<"$a/fd-202")" == '-s '* ]]
   [[ ! -s "$a/second.rc" && ! -s "$registry" && "$(<"$a/calls")" == open ]]
+  set +x
   printf '%s\n' '{"to":"primary","seq":3,"body":"before-registration"}' >>"$mailbox"
   printf '%s\n' '{"to":"primary","seq":3.5,"body":"bad floor"}' >>"$mailbox"
+  if [[ -n "${INBOX_DIAGNOSTICS:-}" ]]; then set -x; fi
   exec 210>&-
   finish 0
   wait_file "$a/second.rc"
@@ -292,7 +360,16 @@ canary="$data/s/$sid/token"
 cursor_file="$data/s/$sid/cursor"
 latest primary | jq -e '.mail_floor == 3 and .origin == "spawn"' >/dev/null
 [[ ! -e "$cursor_file" ]]
+if [[ -n "${INBOX_DIAGNOSTICS:-}" ]]; then
+  set +x
+  trace_ps
+  for socket in "$a/tmux-$UID/default" "$b/tmux-$UID/default"; do
+    [[ -S "$socket" ]] && printf 'socket present length=%s\n' "${#socket}" >&18
+  done
+  set -x
+fi
 call 0 inbox
+if [[ -n "${INBOX_DIAGNOSTICS:-}" ]]; then set +x; trace_ps; fi
 printf '(empty)\n' | cmp "$b/client.out" -
 [[ "$(<"$cursor_file")" == 3 ]]
 head -n 3 "$mailbox" >"$a/integer-log"

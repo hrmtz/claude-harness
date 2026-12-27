@@ -1,0 +1,33 @@
+name: Remote inbox on macOS (temporary)
+on:
+  pull_request:
+    branches: [dev]
+permissions:
+  contents: read
+jobs:
+  inbox:
+    if: github.head_ref == 'fix/929-remote-inbox-macos-runner'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        sample: [1]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run only the remote inbox test
+        env:
+          INBOX_DIAGNOSTICS: ${{ runner.temp }}/inbox-929
+        run: |
+          command -v tmux >/dev/null || brew install tmux
+          brew list bash >/dev/null 2>&1 || brew install bash
+          brew list flock >/dev/null 2>&1 || brew install flock
+          "$(brew --prefix)/bin/bash" plugins/harness-formation/tests/test_remote_inbox.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inbox-929-${{ matrix.sample }}
+          path: ${{ runner.temp }}/inbox-929/
+          if-no-files-found: error
+          retention-days: 1
