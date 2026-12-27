@@ -313,6 +313,14 @@ exec "{shutil.which("jq")}" "$@"
         self.assertNotRegex(out, "stale|first|private|\\x1b")
         self.assertTrue(self.events.with_suffix(".jsonl.lock").is_file())
 
+    def test_status_skips_torn_registry_row(self):
+        first = dict(id="alpha", pane_id="%1", task="確認" * 1000)
+        self.registry.write_text(json.dumps(first, ensure_ascii=False) +
+                                 '\n{"id":"beta","pane_id":"%2"}\n{"id":"unfinished')
+        out = subprocess.check_output([CLI, "status"], env=self.env, text=True, timeout=10)
+        self.assertEqual([line.split()[0] for line in out.splitlines()], ["alpha", "beta"])
+        self.assertIn(first["task"], out)
+
     def test_relay_replace_and_shrink(self):
         first = b'{"seq":10,"to":"worker"}\n'
         self.follow_mail(first + b'{"seq":11,"to":"worker"}\n')

@@ -3452,7 +3452,8 @@ cmd_status() {
     requests=''
     echo '!! DONE state unavailable'
   fi
-  registry="$(jq -c . "$REGISTRY")"
+  # Skip torn rows without splitting long UTF-8 fields at jq -R buffer boundaries.
+  registry="$(jq -nc --rawfile rows "$REGISTRY" '$rows | split("\n")[] | fromjson? | objects')"
   if [[ -z "$registry" ]]; then
     printf '%s\n' "${remote:-(no workers)}"; return
   fi
