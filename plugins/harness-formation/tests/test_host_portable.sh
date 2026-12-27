@@ -476,26 +476,22 @@ done
 echo 'PASS: 8/8 local placements, including 2/2 Claude initial prompts with no keystrokes'
 [[ "$(wc -l < deliveries)" -eq 2 ]] || exit 1
 
-for worker in probe-trust probe-approval; do
-  rc=0
-  formation spawn --cli claude --sandbox "brief file.md" "$worker" >spawn 2>&1 || rc=$?
-  [[ "$rc" == 10 && ! -e unexpected-key ]]
-  grep -q 'trust.*retry' spawn
-  jq -se --arg id "$worker" 'all(.[]; .id != $id)' "$FORMATION_HOME/formation/registry.jsonl" >/dev/null
-  [[ ! -e "$FORMATION_HOME/formation/$worker.relay_pid" ]]
-done
-echo 'PASS: 2/2 Claude dialogs refused without input, registry row or relay'
-
-for worker in probe-draft probe-clipped probe-overlay; do
+for worker in probe-trust probe-approval probe-draft probe-clipped probe-overlay; do
   rc=0
   FORMATION_SUBMIT_CONFIRM_S=3 formation spawn --cli claude --sandbox "brief file.md" "$worker" >spawn 2>&1 || rc=$?
   [[ "$rc" == 11 && ! -e unexpected-key && ! -e "$worker.submits" ]]
   grep -q 'relay=READY' spawn
-  tail -n 1 spawn | grep -q 'seed unconfirmed: check pane'
-  jq -se --arg id "$worker" 'any(.[]; .id == $id)' "$FORMATION_HOME/formation/registry.jsonl" >/dev/null
+  pane="$(jq -ser --arg id "$worker" 'map(select(.id == $id)) | select(length == 1) | .[0].pane_id' "$FORMATION_HOME/formation/registry.jsonl")"
+  [[ "$("$FIXTURE_TMUX" display-message -p -t "$pane" '#{pane_dead}|#{@formation_identity_locked}')" == "0|$worker" ]]
+  tail -n 1 spawn | grep -Fq "seed unconfirmed: check pane $pane. The seed was passed as an argument."
+  if grep -Eiq 'a draft|press Enter|a human submits|then retry' spawn; then exit 1; fi
+  case "$worker" in
+    probe-trust) "$FIXTURE_TMUX" capture-pane -p -J -t "$pane" | grep -F 'trust this folder?' >/dev/null ;;
+    probe-approval) "$FIXTURE_TMUX" capture-pane -p -J -t "$pane" | grep -F 'requires approval' >/dev/null ;;
+  esac
   formation reap "$worker"
 done
-echo 'PASS: 3/3 ambiguous Claude editors kept the worker and warned without input'
+echo 'PASS: 5/5 Claude dialogs and ambiguous editors kept the worker and warned without input'
 
 formation spawn --cli claude --sandbox "brief file.md" probe-reported >spawn
 grep -q 'relay=READY' spawn

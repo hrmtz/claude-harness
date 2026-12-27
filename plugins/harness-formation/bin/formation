@@ -2137,35 +2137,29 @@ PY
 # Claude already has its initial prompt. Observe the turn without touching
 # the editor, even if startup is slow or the screen looks like a draft (#940).
 wait_claude_seed() {
-  local pane="$1" name="$2" sid="$3" screen after dialog seen=0
+  local pane="$1" name="$2" sid="$3" screen after
   local end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-30}))
   local marker="❯ Formation bootstrap. Your Formation identity is '$name'"
   local editor=$'\n[[:blank:]]*───[^\n]*\n[[:blank:]]*❯[[:blank:]]*\n[[:blank:]]*───'
   while :; do
-    dialog=0
-    _pane_dialog_open "$pane" claude && dialog=1
+    _pane_dialog_open "$pane" claude && break
     screen="$(formation_tmux capture-pane -p -J -t "$pane" 2>/dev/null)" || screen=""
     screen="${screen//$'\302\240'/ }"
     if [[ "$screen" == *'Formation bootstrap.'* ]]; then
-      seen=1
       # Claude can wrap between words even after tmux joins soft wraps.
       after="${screen#*Formation bootstrap.}"
       if [[ "$(tr -s '[:space:]' ' ' <<<"$screen")" == *"$marker"* ]] &&
          { [[ "$after" =~ $editor ]] || _screen_turn_running "$after"; }; then
         # A dialog can overlay the editor between the two captures.
-        if (( dialog )) || _pane_dialog_open "$pane" claude; then break; fi
+        _pane_dialog_open "$pane" claude && break
         return 0
       fi
     fi
-    (( ! dialog && SECONDS < end )) || break
+    (( SECONDS < end )) || break
     sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || break
   done
   # The first turn can scroll away before a tool approval appears.
-  [[ -n "$(mailbox_last_report "$name" "$sid")" ]] && return 0
-  if (( dialog && ! seen )) && [[ -n "$screen" ]] && _pane_dialog_open "$pane" claude; then
-    return "$TMUX_SUBMIT_NOT_PASTED"
-  fi
-  return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
+  [[ -n "$(mailbox_last_report "$name" "$sid")" ]]
 }
 
 spawn_usage() {
@@ -2735,19 +2729,13 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       # A failed check keeps the registered pane for the parent to review.
       codex_start_gate spawn "$name" "$pane_id" "$spawn_id" "$parent_id" "$parent_pane" || return $?
     elif [[ "$launch_rc" == 0 && "$cli" == claude ]]; then
-      wait_claude_seed "$pane_id" "$name" "$spawn_id" || launch_rc=$?
-      if [[ "$launch_rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
-        # Closing a worker that may already be running loses it, and a
-        # respawn would seed it twice (#818).
+      if ! wait_claude_seed "$pane_id" "$name" "$spawn_id"; then
+        # Even a startup dialog can hide a running turn. Never retry or close it (#940).
         # Warn after the relay line, so the warning is the last thing printed (#920).
-        start_mailbox_relay "$name" "$pane_id" "$session_name" "$cli"
-        echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc)." >&2
-        echo "formation: seed unconfirmed: check pane $pane_id. The worker is kept and registered. If the seed is still a draft there, a human submits it in the pane; if the worker is running, leave it. Do not respawn '$name'; reap it first if you want a fresh one." >&2
-        return "$launch_rc"
-      fi
-      if [[ "$launch_rc" != 0 ]]; then
-        echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc)." >&2
-        echo "formation: run claude in the worker directory with the same account, review any folder trust, login or approval dialog, then retry." >&2
+        start_mailbox_relay "$name" "$pane_id" "$session_name" "$cli" || true
+        echo "formation: claude worker '$name' seed submission failed (rc=$TMUX_SUBMIT_PASTED_UNCONFIRMED)." >&2
+        echo "formation: seed unconfirmed: check pane $pane_id. The seed was passed as an argument. The worker is kept and registered. Leave any dialog for a human to review. Do not respawn '$name'." >&2
+        return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
       fi
     fi
   elif [[ "$cli" == qwen ]]; then

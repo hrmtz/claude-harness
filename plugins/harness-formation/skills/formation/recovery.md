@@ -293,20 +293,17 @@ It does not touch the mailbox, whose retention is separate.
   decrypt command. Check `~/.formation/mailbox/refuse.log` to confirm which
   channel tripped it.
 - **Claude seed submission failed**. Local spawn passes the bootstrap once
-  as Claude's initial prompt. It never pastes or presses Enter in that pane.
-  A startup dialog before any sign of the seed closes the pane with exit 10.
-  Review folder trust, login or approval requests in the worker directory
-  with the same account before retrying. You can also spawn from a trusted
-  directory and give the worker absolute paths.
-
+  as Claude's initial prompt argument. It never pastes or presses Enter.
   Spawn waits up to 30 seconds for the worker's bootstrap followed by a
-  running turn or an empty editor. If that evidence is missing or a dialog
-  interrupts the check, a report from this worker session also confirms
-  startup. Otherwise, if the outcome is uncertain, spawn keeps the worker
-  registered, prints `seed unconfirmed: check pane <id>` after the relay
-  line and exits 11. Check for a report before acting. Leave a running
-  worker alone. Only a human should submit a verified draft in the pane.
-  To start over, reap the worker first to avoid a second delivery.
+  running turn or an empty editor. A report from the same worker session
+  also confirms startup if the turn has scrolled away.
+
+  Without confirmation, spawn keeps the pane and registry row, starts the
+  relay, prints `seed unconfirmed: check pane <id>` and exits 11. This
+  includes a trust, login or approval dialog before the bootstrap appears.
+  Check the pane and the worker's reports. Leave any dialog for a human to
+  review. Enter could answer the dialog. Do not resend the seed or respawn
+  the worker while delivery is uncertain.
 - **Kimi seed submission failed**. Local spawn closes the new pane if a
   startup dialog blocks the editor or no supported prompt appears within
   30 seconds. Kimi's project trust dialog is the exception. That screen is
