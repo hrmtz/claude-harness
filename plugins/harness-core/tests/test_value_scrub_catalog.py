@@ -358,6 +358,27 @@ class CatalogControls(ValueScrubFixture):
         self.check_cases([(label + rhs + ", " + label + VALUE, label + rhs + ", " + label + MASK)
                           for label, rhs in cases])
 
+    def test_word_chains_on_sensitive_fields_are_redacted(self):
+        floor = "Blue" + "Lake" + "Sand" + "Dune"
+        self.assertEqual(len(floor), 16)
+        call = "clientSecret: " + "ResolveSessionContext()"
+        annotation = "authOptions: " + "ClientAuthorizationOptions"
+        cases = (
+            ("password: ", ""),
+            ("service:\n  apiKey: ", ""),
+            ("type Props = { key: ", "; }"),
+            ("clientSecretOptions: ", ""),
+            ("cert_data: ", ""),
+            ("somePwdHash: ", ""),
+            (call + ", " + annotation + ", keyValue: ", ""),
+        )
+        for value in (floor, floor + "Trail"):
+            for before, after in cases:
+                with self.subTest(field=before, length=len(value)):
+                    message, cleaned = self.invoke(before + value + after)
+                    self.assertIn("sanitized", message)
+                    self.assertTrue(cleaned == before + MASK + after)
+
     def test_numeric_setting_exclusion_counts_at_most_twelve_digits(self):
         labels = [name + sep
                   for suffix in ("tokens", "count", "limit")

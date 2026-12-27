@@ -218,7 +218,10 @@ field="(${ident}\.)*${ident}${OPTION_SPACE}*"
 call="${ident}${OPTION_SPACE}*"'\(([^()]|\([^()]*\))*\)'
 code="${field}[:=]${OPTION_SPACE}*(${ident}\.)*${call}(\.${call})*"
 # Type annotations require a colon and at least two PascalCase words.
-code+="|${field}:${OPTION_SPACE}*([A-Z]{1,4}[a-z]{2,}){2,}"
+type_name='([A-Z]{1,4}[a-z]{2,}){2,}'
+annotation="${field}:${OPTION_SPACE}*$type_name"
+# A generic word followed by Options names an options object, e.g. authOptions.
+code+="|(${ident}\.)*($SECRET_COMPONENT)Options${OPTION_SPACE}*:${OPTION_SPACE}*$type_name"
 # Only numeric settings have a code expression starting with a sign or digit.
 quantity='([_-](tokens|TOKENS|count|COUNT|limit|LIMIT)|Tokens|Count|Limit)'
 setting="[a-zA-Z0-9_-]*${quantity}"
@@ -248,7 +251,10 @@ protect_rule() {
         rule="s~$pattern~\1${gap}\2~g;s~\n([^:=]+)([:=])~\1${gap}\2~g"
         # Adjacent references can share the consumed boundary.
         body+="$rule;$rule"$'\n'
-        if [[ $pattern == "$code" ]]; then
+        if [[ $pattern == "$annotation" ]]; then
+            # Restore sensitive fields before protecting calls and settings.
+            body+="s~(${SECRET_LABEL}${OPTION_SPACE}*)\n:~\1:~g"$'\n'
+        elif [[ $pattern == "$code" ]]; then
             # Restore the separator at 13 digits across the integer, fraction and exponent.
             body+="s~\n([:=]${OPTION_SPACE}*$long_number)~\1~g"$'\n'
         fi
@@ -274,8 +280,9 @@ code_start='^|^"|[(,;{[]|\\+[nrt]|[a-zA-Z0-9_][[:blank:]]'
 for key in stdout stderr output content text command result; do
     code_start+="|\"$key\":[[:blank:]]*\""
 done
+annotation=$(bounded "${OPTION_SPACE}*$annotation" "$code_start")
 code=$(bounded "${OPTION_SPACE}*($code)" "$code_start")
-code_input=$(protected_output "$OUTPUT" "$code")
+code_input=$(protected_output "$OUTPUT" "$annotation" "$code")
 # Protected separators now start a line. Skip the larger patterns if none remain.
 if [[ $code_input != "$OUTPUT" ]]; then
     printf '%s\n' "$code_input" | grep -qE '.[:=]'
@@ -283,7 +290,7 @@ if [[ $code_input != "$OUTPUT" ]]; then
 fi
 common=$(bounded "$common")
 timestamp=$(bounded "$timestamp")
-common_rule=$(protect_rule "$code" "$common" "$timestamp")
+common_rule=$(protect_rule "$annotation" "$code" "$common" "$timestamp")
 common_input=$(protected_output "$code_input" "$common" "$timestamp")
 # Provider rules run first. Skip all assignment scans on rows without a
 # credential word or mysql (the -p form), including the reference checks.
@@ -293,7 +300,7 @@ for prefix in "${ASSIGNMENT_PREFIXES[@]}"; do
     if [ "$prefix" = "$LABEL_PREFIX" ]; then
         safe='placeholder|changeme|example[0-9]+$|YOUR_|dummy|test-token'
         reference=$(bounded "$reference")
-        protect=$(protect_rule "$code" "$reference" "$timestamp")
+        protect=$(protect_rule "$annotation" "$code" "$reference" "$timestamp")
         input=$(protected_output "$code_input" "$reference" "$timestamp")
     fi
     if printf '%s\n' "$input" | grep -oE -e "${prefix}${VALUE_PATTERN}" | grep -qvE "$safe"; then
