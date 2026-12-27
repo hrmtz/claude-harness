@@ -292,8 +292,23 @@ It does not touch the mailbox, whose retention is separate.
   mailbox entry, a `msg` text, or a briefing file. Re-phrase around a SOPS
   decrypt command. Check `~/.formation/mailbox/refuse.log` to confirm which
   channel tripped it.
-- **Claude or Kimi seed submission failed**. Local spawn closes the new pane
-  if a startup dialog blocks the editor or no supported prompt appears within
+- **Claude seed submission failed**. Local spawn passes the bootstrap once
+  as Claude's initial prompt. It never pastes or presses Enter in that pane.
+  A startup dialog before any sign of the seed closes the pane with exit 10.
+  Review folder trust, login or approval requests in the worker directory
+  with the same account before retrying. You can also spawn from a trusted
+  directory and give the worker absolute paths.
+
+  Spawn waits up to 30 seconds for the worker's bootstrap followed by a
+  running turn or an empty editor. If that evidence is missing or a dialog
+  interrupts the check, a report from this worker session also confirms
+  startup. Otherwise, if the outcome is uncertain, spawn keeps the worker
+  registered, prints `seed unconfirmed: check pane <id>` after the relay
+  line and exits 11. Check for a report before acting. Leave a running
+  worker alone. Only a human should submit a verified draft in the pane.
+  To start over, reap the worker first to avoid a second delivery.
+- **Kimi seed submission failed**. Local spawn closes the new pane if a
+  startup dialog blocks the editor or no supported prompt appears within
   30 seconds. Kimi's project trust dialog is the exception. That screen is
   titled `Trust this project?` and offers `Trust and continue`. Spawn exits 10
   and prints `kimi trust dialog for <dir>`. The pane stays open, it is not
@@ -307,18 +322,7 @@ It does not touch the mailbox, whose retention is separate.
   per-directory trust record.
   Run the CLI interactively in the worker directory with the same
   account. Review any folder trust, login or approval request yourself, then
-  retry `formation spawn`. For Claude, you can also spawn from a trusted
-  directory and give the worker absolute paths. Claude workers disable prompt
-  suggestions for that session so the launcher can recognize the empty editor.
-  If the error reports `rc=11` (`seed unconfirmed: check pane <id>`), the seed
-  was pasted but the launcher could not see it submitted: the screen stayed
-  unrecognized for about 10 seconds, a dialog opened, or the seed stayed a
-  draft in the editor. A Claude draft that is still only our seed after about
-  10 seconds gets one more Enter, once (#920). Spawn then keeps the pane and
-  its registry row, prints the warning after the `relay=READY` line, and
-  exits 11. Look at the pane: if the seed is
-  still a draft, a human submits it there; if the worker is running, leave it. Do not respawn the same name, which would seed a second
-  worker; `formation reap` it first if you want a fresh one.
+  retry `formation spawn`.
 - **Parent `formation inbox` empty but worker claims it reported**: run
   `formation inbox --history` in the parent pane; the row may already be read.
   If the worker's command exited 8, nothing was sent. If `formation status`
@@ -358,7 +362,7 @@ It does not touch the mailbox, whose retention is separate.
   and a literal `/` from `send-keys -l` opens copy-mode *search* (the
   "search-mode" symptom). A secondary cause is `send-keys -l` itself — typed
   keystrokes race the render tick and embedded newlines in a multi-line
-  briefing submit early. `tmux_send_submit` (used by the initial seed and the
+  briefing submit early. `tmux_send_submit` (used by Kimi's initial seed and the
   exceptional `mailbox-send --inject` path) (1) **leaves copy-mode first**
   (`send-keys -X cancel` when `#{pane_in_mode}` is 1) and (2) injects via
   **bracketed paste** (`load-buffer` + `paste-buffer -p`, which reaches the app

@@ -159,14 +159,23 @@ case "${0##*/}" in
   claude)
     [[ "$1" == --name && "$2" == "formation-$FORMATION_SELF" ]]
     while [[ $# -gt 1 && "$1" != --settings ]]; do shift; done
-    [[ "$1" == --settings ]]
+    [[ "$1" == --settings && "$3" == --append-system-prompt && "$#" == 5 ]]
     jq -e '.promptSuggestionEnabled == false' <<<"$2" >/dev/null
-    # Keep the paste brackets and both Enter bytes observable on the tty.
+    [[ "$seed" == "Formation bootstrap. Your Formation identity is '$FORMATION_SELF'"* &&
+       "${seed#Formation bootstrap.}" != *'Formation bootstrap.'* ]]
     stty raw -echo
     printf '\033[?2004h'
     case "$FORMATION_SELF" in
-      probe-claude-split) printf '│ >' ;;
-      probe-trust|probe-approval)
+      probe-claude-new-window)
+        # Leave a stale empty editor up through both of the old Enter delays.
+        printf 'You have mail · /letter\r\n──────────\r\n❯\302\240 \r\n──────────'
+        sleep 2 ;;
+      probe-claude-split) : ;;
+      probe-trust|probe-approval|probe-reported)
+        if [[ "$FORMATION_SELF" == probe-reported ]]; then
+          # The turn already started and scrolled away before a tool approval.
+          formation report "fixture started" 2>/dev/null
+        fi
         if [[ "$FORMATION_SELF" == probe-trust ]]; then
           printf 'Quick safety check: do you trust this folder?\r\n ❯ No, exit\r\n   Yes, I trust this folder\r\n enter to confirm · esc to cancel'
         else
@@ -175,16 +184,27 @@ case "${0##*/}" in
         fi
         if IFS= read -r -n 1 _; then touch "$HOME/unexpected-key"; fi
         exit 1 ;;
-      *) printf '──────────\r\n❯\302\240 \r\n──────────' ;;
+      probe-draft|probe-clipped|probe-overlay)
+        if [[ "$FORMATION_SELF" == probe-draft ]]; then
+          printf '──────────\r\n❯\302\240[Pasted text #1 +2 lines]\r\n──────────'
+        else
+          printf '❯ %s\r\n──────────' "${seed%%$'\n'*}"
+          if [[ "$FORMATION_SELF" == probe-overlay ]]; then
+            printf '\r\n❯\302\240 \r\n──────────\r\nThis command requires approval\r\n❯ Yes'
+          fi
+        fi
+        if IFS= read -r -n 1 _; then touch "$HOME/unexpected-key"; fi
+        exit 1 ;;
+      *) exit 1 ;;
     esac
-    seed="$(perl -e '
-      my $in = "";
-      until ($in =~ /\e\[201~\r\r$/) { sysread(STDIN, $in, 4096, length $in) or exit 1 }
-      $in =~ /^\e\[200~(.*)\e\[201~\r\r$/s or exit 1;
-      print $1;
-    ')"
-    # Draw the submitted turn, as Claude Code does, so spawn can confirm it (#920).
-    printf '\033[H\033[2J❯ Formation bootstrap.\r\n──────────\r\n❯\302\240 \r\n──────────'
+    # This TUI drops the first Enter. The initial argument needs no tty input.
+    echo submitted >>"$HOME/$FORMATION_SELF.submits"
+    if [[ "$FORMATION_SELF" == probe-claude-split ]]; then
+      printf '❯\302\240Formation bootstrap. Your Formation\r\n  identity is %s\r\nWorking… esc to interrupt' "'$FORMATION_SELF'"
+    else
+      printf '\033[H\033[2J❯\302\240%s\r\n──────────\r\n❯\302\240 \r\n──────────' "${seed%%$'\n'*}"
+    fi
+    if IFS= read -r -t 1 -n 1 _; then touch "$HOME/unexpected-key"; fi
     stty sane ;;
   *) exit 1 ;;
 esac
@@ -446,11 +466,14 @@ for cli in codex claude grok agy; do
     [[ "$placement:$count" == new-window:1 || "$placement:$count" == split:2 ]]
     wait_for "$worker.id"
     printf '%s pane=%s context=worker parent=%s\n' "$worker" "$pane" "$TMUX_PANE" | cmp - "$worker.id"
+    if [[ "$cli" == claude ]]; then
+      [[ "$(<"$worker.submits")" == submitted && ! -e unexpected-key ]]
+    fi
     formation reap "$worker"
   done
   echo "PASS: 2/2 $cli placements with an unresponsive default command"
 done
-echo 'PASS: 8/8 local placements, including 2/2 Claude prompt, paste and double Enter'
+echo 'PASS: 8/8 local placements, including 2/2 Claude initial prompts with no keystrokes'
 [[ "$(wc -l < deliveries)" -eq 2 ]] || exit 1
 
 for worker in probe-trust probe-approval; do
@@ -462,6 +485,23 @@ for worker in probe-trust probe-approval; do
   [[ ! -e "$FORMATION_HOME/formation/$worker.relay_pid" ]]
 done
 echo 'PASS: 2/2 Claude dialogs refused without input, registry row or relay'
+
+for worker in probe-draft probe-clipped probe-overlay; do
+  rc=0
+  FORMATION_SUBMIT_CONFIRM_S=3 formation spawn --cli claude --sandbox "brief file.md" "$worker" >spawn 2>&1 || rc=$?
+  [[ "$rc" == 11 && ! -e unexpected-key && ! -e "$worker.submits" ]]
+  grep -q 'relay=READY' spawn
+  tail -n 1 spawn | grep -q 'seed unconfirmed: check pane'
+  jq -se --arg id "$worker" 'any(.[]; .id == $id)' "$FORMATION_HOME/formation/registry.jsonl" >/dev/null
+  formation reap "$worker"
+done
+echo 'PASS: 3/3 ambiguous Claude editors kept the worker and warned without input'
+
+formation spawn --cli claude --sandbox "brief file.md" probe-reported >spawn
+grep -q 'relay=READY' spawn
+[[ ! -e unexpected-key ]]
+formation reap probe-reported
+echo 'PASS: a report from this Claude session survived a later dialog'
 
 rc=0
 formation spawn --cli codex "brief file.md" probe-retry >spawn 2>&1 || rc=$?

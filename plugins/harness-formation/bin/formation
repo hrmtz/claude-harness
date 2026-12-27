@@ -2134,6 +2134,40 @@ if not (address.is_loopback or address in ipaddress.IPv4Network("100.64.0.0/10")
 PY
 }
 
+# Claude already has its initial prompt. Observe the turn without touching
+# the editor, even if startup is slow or the screen looks like a draft (#940).
+wait_claude_seed() {
+  local pane="$1" name="$2" sid="$3" screen after dialog seen=0
+  local end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-30}))
+  local marker="❯ Formation bootstrap. Your Formation identity is '$name'"
+  local editor=$'\n[[:blank:]]*───[^\n]*\n[[:blank:]]*❯[[:blank:]]*\n[[:blank:]]*───'
+  while :; do
+    dialog=0
+    _pane_dialog_open "$pane" claude && dialog=1
+    screen="$(formation_tmux capture-pane -p -J -t "$pane" 2>/dev/null)" || screen=""
+    screen="${screen//$'\302\240'/ }"
+    if [[ "$screen" == *'Formation bootstrap.'* ]]; then
+      seen=1
+      # Claude can wrap between words even after tmux joins soft wraps.
+      after="${screen#*Formation bootstrap.}"
+      if [[ "$(tr -s '[:space:]' ' ' <<<"$screen")" == *"$marker"* ]] &&
+         { [[ "$after" =~ $editor ]] || _screen_turn_running "$after"; }; then
+        # A dialog can overlay the editor between the two captures.
+        if (( dialog )) || _pane_dialog_open "$pane" claude; then break; fi
+        return 0
+      fi
+    fi
+    (( ! dialog && SECONDS < end )) || break
+    sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || break
+  done
+  # The first turn can scroll away before a tool approval appears.
+  [[ -n "$(mailbox_last_report "$name" "$sid")" ]] && return 0
+  if (( dialog && ! seen )) && [[ -n "$screen" ]] && _pane_dialog_open "$pane" claude; then
+    return "$TMUX_SUBMIT_NOT_PASTED"
+  fi
+  return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
+}
+
 spawn_usage() {
   echo "usage: formation spawn [--cli claude|codex|kimi|grok|agy|qwen] [--account <label>] [--model <model>] [--effort <level>] [--task <label>] [--orchestrator] [--exclusive-input] [--memory-mib <MiB>] [--compact-window <tokens>] [--new-window|--split] [--bypass-sandbox|--sandbox] [--trust-cwd] <briefing.md> [name]"
   echo "usage: formation spawn --host <label> [--cli claude|codex|kimi|grok|agy] [--account <label>] [--model <model>] [--effort <level>] [--sandbox|--bypass-sandbox] <briefing.md> <id>"
@@ -2505,7 +2539,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     printf -v launch_command '%q ' "${launch_args[@]}" "$seed"
   elif [[ "$cli" == claude ]]; then
     session_name="formation-$name"
-    # Claude Code: launch interactive then inject seed once prompt is ready.
+    # Use the same interactive initial prompt as remote_launch (#940).
     # Default: permission bypass for an autonomous peer. --sandbox explicitly
     # opts back into Claude's normal approval mode.
     local claude_model_flag="" claude_perm_flag=""
@@ -2555,7 +2589,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     fi
     echo "formation: native auto-compact window=$compact_window tokens (source=$compact_source). Subject to model capacity and native auto-compact setting." >&2
     guard_command="env ${claude_env}CLAUDE_CODE_AUTO_COMPACT_WINDOW=$(printf '%q' "$compact_window") $guard_command"
-    launch_command="claude --name $(printf '%q' "$session_name") $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt")"
+    launch_command="claude --name $(printf '%q' "$session_name") $claude_perm_flag $claude_model_flag$lean_mcp_args --settings $(printf '%q' "$settings_json") --append-system-prompt $(printf '%q' "$goal_prompt") $(printf '%q' "$seed")"
   fi
 
   if [[ -n "$launch_channel" ]]; then
@@ -2632,7 +2666,7 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
     # Kimi: launch the interactive TUI, then inject the seed. Kimi has no
     # positional prompt arg (its -p is one-shot non-interactive), so we can't
     # pass the seed on the command line like Grok — we wait for the TUI and
-    # double-tap submit it, same as claude. Autonomy via kimi_launch_flags; the
+    # double-tap submit it. Autonomy via kimi_launch_flags; the
     # always-on harness-kimi guard is the real safety layer, not a CLI sandbox.
     worker_launch_args kimi kimi
     printf -v launch_command '%q ' "${launch_args[@]}"
@@ -2701,14 +2735,10 @@ Read it, then run 'formation report \"<1-line status>\"' to acknowledge receipt 
       # A failed check keeps the registered pane for the parent to review.
       codex_start_gate spawn "$name" "$pane_id" "$spawn_id" "$parent_id" "$parent_pane" || return $?
     elif [[ "$launch_rc" == 0 && "$cli" == claude ]]; then
-      if tmux_wait_prompt "$pane_id" claude; then
-        tmux_send_submit "$pane_id" "$seed" claude || launch_rc=$?
-      else
-        launch_rc=$TMUX_SUBMIT_NOT_PASTED
-      fi
+      wait_claude_seed "$pane_id" "$name" "$spawn_id" || launch_rc=$?
       if [[ "$launch_rc" == "$TMUX_SUBMIT_PASTED_UNCONFIRMED" ]]; then
-        # The seed is in the pane, as a draft or a running turn. Closing the
-        # pane would lose that worker, and a respawn would seed it twice (#818).
+        # Closing a worker that may already be running loses it, and a
+        # respawn would seed it twice (#818).
         # Warn after the relay line, so the warning is the last thing printed (#920).
         start_mailbox_relay "$name" "$pane_id" "$session_name" "$cli"
         echo "formation: claude worker '$name' seed submission failed (rc=$launch_rc)." >&2
