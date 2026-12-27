@@ -371,15 +371,24 @@ exec "{shutil.which("jq")}" "$@"
 
     def test_relay_restore_before_counter(self):
         self.follow_mail(b'{"seq":100,"to":"worker"}\n')
-        self.mail.write_bytes(b'{"seq":1,"to":"worker"}\n')
-        self.next_probe()
+        # A PID probe can predate the restore (#944). The FIFO writer waits
+        # for the reader to snapshot the log, then sends EOF (no saved seq).
+        lock_path = self.mail.with_suffix(".jsonl.lock")
+        lock_path.touch()
+        counter = self.mail.with_suffix(".jsonl.seq")
+        os.mkfifo(counter)
+        restored = self.root / "restored"
+        restored.write_bytes(b'{"seq":1,"to":"worker"}\n')
+        restored.replace(self.mail)
+        subprocess.run(["tee", counter], stdin=subprocess.DEVNULL, check=True, timeout=8, env=self.env)
+        counter.unlink()
         # The first writer after restore recreates the missing counter. Only
         # its new row should be announced, not the restored one.
-        with self.mail.with_suffix(".jsonl.lock").open("a") as lock:
+        with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             with self.mail.open("ab") as stream:
                 stream.write(b'{"seq":2,"to":"worker"}\n')
-            self.mail.with_suffix(".jsonl.seq").write_text("2\n")
+            counter.write_text("2\n")
         wait_for(lambda: self.badge() == "2")
         self.assertEqual(self.log.read_text().count("new msg seq="), 1)
 
