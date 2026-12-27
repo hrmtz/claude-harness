@@ -186,12 +186,31 @@ mailbox_done_row() {
     "$MAILBOX_ROWS_JQ"'mailbox_rows | select(.seq == $seq and .from == $from and .kind == "done")' | tail -n1
 }
 
+# Ordinary reports show the last line. DONE keeps its marker on the first.
+# Strip terminal controls from untrusted bodies before returning text (#37).
+MAILBOX_REPORT_JQ='def report_line:
+  (if startswith("[DONE]") then split("\n")[0] else split("\n")[-1] end // "")
+  | gsub("[\\x{00}-\\x{1f}\\x{7f}]"; "");'
+
+# Index only the requested worker/session pairs. An empty session matches all
+# generations for legacy workers. File order decides which report is last.
+mailbox_last_reports() {
+  jq -sc --rawfile log "$MAILBOX_LOG" "$MAILBOX_ROWS_JQ $MAILBOX_REPORT_JQ"'
+    (reduce (.[] | objects | select(.id | strings)) as $w
+       ({}; .[$w.id][$w.session_id // "" | tostring] = "")) as $wanted
+    | reduce (mailbox_rows | select(.from | strings) | select(.body | strings)) as $m
+        ($wanted;
+         if .[$m.from][""] != null then .[$m.from][""] = $m.body else . end
+         | if ($m.session_id | type) == "string" and .[$m.from][$m.session_id] != null
+           then .[$m.from][$m.session_id] = $m.body else . end)
+    | map_values(map_values(report_line | .[0:60]))' 2>/dev/null || printf '{}\n'
+}
+
 # A DONE from an earlier incarnation of the same worker cannot hide a dialog.
 mailbox_last_report() {
-  jq -Rr --arg id "$1" --arg sid "$2" '
-    fromjson? | select(.from == $id and ($sid == "" or .session_id == $sid))
-    | .body | strings | if startswith("[DONE]") then split("\n")[0] else . end
-  ' "$MAILBOX_LOG" 2>/dev/null | tail -n1 | tr -d '\000-\037\177' || true
+  jq -Rnr --arg id "$1" --arg sid "$2" "$MAILBOX_REPORT_JQ"'
+    last(inputs | fromjson? | objects | select(.from == $id and ($sid == "" or .session_id == $sid))
+         | .body | strings) | strings | report_line' "$MAILBOX_LOG" 2>/dev/null || true
 }
 
 mailbox_read() {

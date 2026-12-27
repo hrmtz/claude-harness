@@ -3,12 +3,14 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from runpy import run_path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
 CLI = BIN / "formation"
@@ -253,6 +255,71 @@ while read -r event <&8; do echo MODIFY; done
             stream.write(b'bad\n{"seq":12,"to":"elsewhere"}\n{"seq":13,"to":"worker"}\n')
         wait_for(lambda: self.badge() == "13")
         self.assertEqual(self.log.read_text().count("new msg seq="), 2)
+
+    def test_relay_append_during_scan(self):
+        reader = run_path(str(RELAY.with_name("mailbox_watch.py")))["Mailbox"](str(self.mail), "worker")
+        self.mail.write_bytes(b'{"seq":10,"to":"worker"}\n')
+        self.assertEqual(reader.scan(), [])
+        loads = json.loads
+        with self.mail.open("ab", buffering=0) as stream:
+            stream.write(b'{"seq":11,"to":"worker"}\n')
+
+            def append_while_decoding(line):
+                row = loads(line)
+                if row["seq"] == 11:
+                    stream.write(b'{"seq":12,"to":"worker"}\n')
+                return row
+
+            with patch("json.loads", append_while_decoding):
+                self.assertEqual(reader.scan(), [(11, "")])
+        self.assertEqual(reader.scan(), [(12, "")])
+        self.assertEqual(reader.scan(), [])
+
+    def test_status_reads_each_log_once(self):
+        # Count only paths passed to jq, never its inputs or the rendered status.
+        shim = self.root / "bin/jq"
+        shim.write_text(f'''#!/bin/bash
+for arg; do
+  case "$arg" in "$FORMATION_HOME"/*.jsonl) echo "${{arg##*/}}" >>"$HOME/reads" ;; esac
+done
+exec "{shutil.which("jq")}" "$@"
+''')
+        shim.chmod(0o700)
+        self.registry.write_text('{"id":"a","pane_id":"%1","session_id":"live"}\n'
+                                 '{"id":"b","pane_id":"%2"}\n')
+        remote = self.registry.with_name("remote_registry.jsonl")
+        remote.write_text('{"id":"other","host":"test","state":"active"}\n')
+        self.registry.with_name("registry.lock").touch()
+        self.mail.write_text('{"from":"a","session_id":"live","body":"first\\nlast\\u001b"}\n'
+                             'bad\n{"from":"a","session_id":"old","body":"stale"}\n'
+                             '{"from":"b","session_id":"any","body":"[DONE] ok\\nprivate"}\n')
+        # A restored events file may have no lock yet. Its ASK must still show.
+        ask = dict(event="ask", state="WAITING_PARENT", closed=False, worker_id="a",
+                   parent_id="lead", next_state="RUNNING", question="pick")
+        self.events.write_text("".join(json.dumps(event) + "\n" for event in (
+            dict(ask, request_id="r2", created_at="2026-01-02T00:00:00Z"),
+            dict(ask, request_id="r1", created_at="2026-01-01T00:00:00Z"),
+            dict(ask, request_id="r0", event="done", state="DONE_UNACKED", worker_id="gone"),
+        )))
+        out = subprocess.check_output([CLI, "status"], env=self.env, text=True, timeout=10)
+        self.assertCountEqual((self.root / "reads").read_text().splitlines(),
+                              [p.name for p in (self.registry, remote, self.mail, self.events)])
+        self.assertIn("DONE_UNACKED id=r0 worker=gone", out)
+        self.assertIn("WAITING_PARENT worker=a request=r1", out)
+        self.assertIn("unresolved=2 ask=pick", out)
+        self.assertIn(" last\n", out)
+        self.assertIn(" [DONE] ok\n", out)
+        self.assertIn("host=test", out)
+        self.assertNotRegex(out, "stale|first|private|\\x1b")
+        self.assertTrue(self.events.with_suffix(".jsonl.lock").is_file())
+
+    def test_status_skips_torn_registry_row(self):
+        first = dict(id="alpha", pane_id="%1", task="確認" * 1000)
+        self.registry.write_text(json.dumps(first, ensure_ascii=False) +
+                                 '\n{"id":"beta","pane_id":"%2"}\n{"id":"unfinished')
+        out = subprocess.check_output([CLI, "status"], env=self.env, text=True, timeout=10)
+        self.assertEqual([line.split()[0] for line in out.splitlines()], ["alpha", "beta"])
+        self.assertIn(first["task"], out)
 
     def test_relay_replace_and_shrink(self):
         first = b'{"seq":10,"to":"worker"}\n'
