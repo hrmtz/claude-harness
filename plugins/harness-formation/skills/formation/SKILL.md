@@ -210,7 +210,7 @@ Only the owner or the parent names a tactic, in an order.
 |---|---|
 | ガンガンいこうぜ | Speed first. Proceed without asking and report afterward. Flag concerns in one line and keep going. |
 | みんながんばれ | Review and run checks. Ask only before what cannot be undone. |
-| いのちをだいじに | Protect quota and context. Claude judges and reviews. A cheaper model family builds. Avoid wide fan-out. |
+| いのちをだいじに | Protect quota and context. Claude judges and reviews. A cheaper model family builds. No wide fan-out. |
 | いろいろやろうぜ | Explore. Run small trials, measure results and discard trials freely. Nothing reaches production. |
 | めいれいさせろ | The owner calls each move. The lead shows options and costs, waits, then does only the named move and returns. |
 
