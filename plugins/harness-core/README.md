@@ -330,11 +330,48 @@ unverified. The harness does not inspect the outer JavaScript.
 | `check_zsh_reserved_vars.sh`, `check_psycopg_placeholders.sh` | PreToolUse: Write, Edit | Deny assignments to zsh read-only variables, and two kinds of psycopg call that always fail |
 | `fat_output_advisor.sh`, `negative_claim_advisor.sh` | PreToolUse | Advice only: narrow a large output; say what was searched before writing that something does not exist |
 | `secret_delivery_prompt.py` | UserPromptSubmit | Records a one-time permission when the user's prompt authorizes one `scp` delivery of a secret file |
+| `mcp_failed_notice.py` | UserPromptSubmit, SessionStart | Reports recorded MCP connection failures on early prompts and after compaction or resume |
 | `fabricated_user_turn_advisor.py`, `fabricated_user_turn_guard.py` | Stop; before and after tool calls | Detect a user message that the model wrote itself (at Stop, and on Claude also before each tool call), then hold back tool calls in that session until the operator acknowledges it |
 | `stall_autocontinue.sh` | Stop | Continues a turn that ended on a malformed tool call, up to a limit |
 | `context_lifecycle.py` | Several | Keeps a small checkpoint for continuing after a compaction |
 | `temporal_anchor.sh`, `tmux_self_name.sh` | SessionStart | Add the date and recent repository activity; name the tmux window |
 | `ghost_inject.sh`, `recent_topics_inject.sh`, `codex_hippocampus_session_start.sh` | SessionStart | Add context from the optional hippocampus-mcp companion. Without it they do nothing |
+
+### MCP connection notices
+
+Claude Code can write MCP connection results after startup and even after
+the first prompt. Each prompt checks the latest recorded attempt for this
+session and server until the first notice. If no notice appears, the first
+prompt after ten minutes starts the final check. An incomplete check gets
+up to two retries on subsequent prompts. Compaction and resume always check
+again. There is no background polling.
+
+A `dial_failed` event asks Claude to tell the owner once to check `/mcp`
+at this pane and reconnect if needed. A later `dial_start` clears the warning
+even without a success event. Server stderr and plain error messages do
+not establish a connection failure. The log can lag behind a reconnect,
+so check `/mcp` for live status.
+
+The hook reads files in reverse timestamp order for each server from
+`claude-cli-nodejs/<project>/mcp-logs-<server>/` under `~/Library/Caches` on
+macOS or `~/.cache` on Linux. It stops at this session's latest dial attempt.
+An unreadable, damaged or oversized log (over 1 MiB) leaves the check
+incomplete and suppresses that server's notice. A 150 ms timeout leaves
+the check incomplete and suppresses all output. The hook never copies error
+text into context.
+
+The modification time of `~/.claude/state/mcp-first-<session hash>` starts
+the ten-minute window at the first check. The file starts empty. A notice
+records `notified` and ends prompt checks. Without a notice, the file records
+`1` or `2` for incomplete final checks. It records `closed` when a final
+check completes without a failure or when three final checks are incomplete.
+It persists across restarts without automatic cleanup.
+
+Register CLI alternatives in [mcp_fallbacks.py](hooks/mcp_fallbacks.py).
+For `capacity-oracle`, Claude can use `capacity-oracle headroom`. The hook only
+displays the command. It never starts a server or runs the fallback.
+Codex loads the same hook definitions and can require a one-time approval
+in `/hooks` after update. The notice exits silently there.
 
 ### Starting without hippocampus memory
 

@@ -275,6 +275,11 @@
             "type": "command",
             "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/secret_delivery_prompt.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/secret_delivery_prompt.py",
             "timeout": 5
+          },
+          {
+            "type": "command",
+            "command": "test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/mcp_failed_notice.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/mcp_failed_notice.py",
+            "timeout": 1
           }
         ]
       }
@@ -325,6 +330,16 @@
             "type": "command",
             "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/context_lifecycle.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/context_lifecycle.py",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "^(compact|resume)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "test -z \"${ANTIGRAVITY_CONVERSATION_ID:-}\" && test -x \"${HOME}/.local/bin/harness-hook\" && grep -Fqx '# HARNESS_HOOK_DISPATCHER_ID=claude-harness/v1' \"${HOME}/.local/bin/harness-hook\" 2>/dev/null || exec env PYTHONDONTWRITEBYTECODE=1 python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/mcp_failed_notice.py\"; exec \"${HOME}/.local/bin/harness-hook\" harness-core hooks/mcp_failed_notice.py",
+            "timeout": 1
           }
         ]
       }
