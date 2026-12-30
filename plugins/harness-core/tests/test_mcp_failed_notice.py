@@ -30,9 +30,12 @@ class FailedNotice(unittest.TestCase):
             for index, event in enumerate(events):
                 row = {"sessionId": session, "cwd": "/work",
                        "timestamp": f"2026-12-30T01:00:{second:02d}.{index:03d}Z"}
-                if event:
+                if event and event != "error-only":
                     row["event"] = event
-                row["error" if event == "dial_failed" else "debug"] = "private text dial_failed"
+                if event == "server_stderr":
+                    row["outputOffset"] = 0
+                field = "error" if event in ("dial_failed", "server_stderr", "error-only") else "debug"
+                row[field] = "private text dial_failed"
                 stream.write(json.dumps(row) + "\n")
         return path
 
@@ -58,21 +61,35 @@ class FailedNotice(unittest.TestCase):
         return context["additionalContext"]
 
     def test_only_matching_failures_and_registered_fallback(self):
-        for name in ("headroom", "other", "unsafe\nname", "x`cmd`"):
+        for name in ("capacity-oracle", "headroom", "unsafe\nname", "x`cmd`"):
             self.log(name, "dial_start", None, None, "dial_failed")
         self.log("unrelated", "dial_start", "dial_failed", session="s2")
-        self.log("headroom", "dial_start", session="s2", second=2)
+        self.log("capacity-oracle", "dial_start", session="s2", second=2)
         lines = self.notice().splitlines()
         self.assertEqual(len(lines), 2)
-        self.assertIn("`headroom`", lines[0])
+        self.assertIn("`capacity-oracle`", lines[0])
         self.assertIn("`capacity-oracle headroom`", lines[0])
-        self.assertIn("`other`", lines[1])
+        self.assertIn("`headroom`", lines[1])
         self.assertNotIn("capacity-oracle", lines[1])
         for line in lines:
             self.assertIn("earlier in this session", line)
             self.assertIn("owner once", line)
             self.assertIn("/mcp", line)
             self.assertIn("this pane", line)
+
+    def test_only_dial_events_change_the_outcome(self):
+        failed = ("dial_start", "server_stderr", "dial_failed")
+        for events, notify in (
+            (failed, True),
+            (failed + ("dial_start", "server_stderr"), False),
+            (failed + failed, True),
+            (("dial_start", "error-only", "dial_failed", "dial_start"), False),
+            (failed + ("server_stderr", "error-only"), True),
+            (failed + ("dial_unknown",), False),
+        ):
+            with self.subTest(events=events):
+                self.log("capacity-oracle", *events)
+                self.assertEqual(bool(self.notice()), notify)
 
     def test_later_dial_clears_failure_in_same_or_new_file(self):
         self.log("headroom", "dial_start", "dial_failed", "dial_start", None)
@@ -100,7 +117,7 @@ class FailedNotice(unittest.TestCase):
         self.assertEqual(len(markers), 1)
         self.assertEqual(markers[0].read_bytes(), b"")
         self.assertNotIn("s1", markers[0].name)
-        self.log("headroom", "dial_start", "dial_failed")
+        self.log("capacity-oracle", "dial_start", "server_stderr", "dial_failed")
         self.assertEqual(self.notice(None).count("capacity-oracle headroom"), 1)
         self.assertEqual(markers[0].read_bytes(), b"notified\n")
         self.assertEqual(self.notice(None), "")
@@ -149,7 +166,7 @@ class FailedNotice(unittest.TestCase):
         self.assertFalse((self.home / ".claude/state").exists())
 
     def test_ambiguous_cache_never_revives_an_older_failure(self):
-        for name in ("broken", "huge", "unknown", "pipe", "link", "no-event"):
+        for name in ("broken", "huge", "unknown", "pipe", "link"):
             self.log(name, "dial_start", "dial_failed")
         damaged = self.log("broken", "dial_start", "dial_failed", second=2)
         with damaged.open("a") as stream:
@@ -157,8 +174,7 @@ class FailedNotice(unittest.TestCase):
         huge = self.log("huge", "dial_start", "dial_failed", second=2)
         with huge.open("ab") as stream:
             stream.truncate(512 * 1024 * 1024)
-        self.log("unknown", "dial_start", "dial_failed", "changed_format", second=2)
-        self.log("no-event", None, second=2)
+        self.log("unknown", "dial_start", "dial_failed", "dial_changed_format", second=2)
         os.mkfifo(self.project / "mcp-logs-pipe/2026-12-30T01-00-02-000Z.jsonl")
         target = self.project / "mcp-logs-link/2026-12-30T01-00-01-000Z.jsonl"
         (self.project / "mcp-logs-link/2026-12-30T01-00-02-000Z.jsonl").symlink_to(target)

@@ -347,8 +347,9 @@ check again. There is no background polling.
 
 A `dial_failed` event asks Claude to tell the owner once to check `/mcp`
 at this pane and reconnect if needed. A later `dial_start` clears the warning
-even without a success event. The log can lag behind a reconnect, so check
-`/mcp` for live status.
+even without a success event. Server stderr and plain error messages do
+not establish a connection failure. The log can lag behind a reconnect,
+so check `/mcp` for live status.
 
 The hook reads up to 16 of the newest files per server from
 `claude-cli-nodejs/<project>/mcp-logs-<server>/` under `~/Library/Caches` on
@@ -362,7 +363,7 @@ records `notified` after the first notice or `closed` if the final check
 finds no failure. It persists across restarts without automatic cleanup.
 
 Register CLI alternatives in [mcp_fallbacks.py](hooks/mcp_fallbacks.py).
-For `headroom`, Claude can use `capacity-oracle headroom`. The hook only
+For `capacity-oracle`, Claude can use `capacity-oracle headroom`. The hook only
 displays the command. It never starts a server or runs the fallback.
 Codex loads the same hook definitions and can require a one-time approval
 in `/hooks` after update. The notice exits silently there.

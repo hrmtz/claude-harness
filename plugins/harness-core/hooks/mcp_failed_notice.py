@@ -31,18 +31,21 @@ def last_dial_failed(directory, session):
             data = stream.read(MAX_LOG_BYTES + 1)
         if len(data) != info.st_size or not data.endswith(b"\n"):
             return False
-        matched = False
         latest = None
         for line in data.splitlines():
             row = json.loads(line)
+            if not isinstance(row, dict):
+                return False
+            # server_stderr and plain error rows can occur during any attempt.
+            event = row.get("event")
+            if not isinstance(event, str) or not event.startswith("dial_"):
+                continue
             if row["sessionId"] != session:
                 continue
-            matched = True
-            if "event" in row:
-                latest = row["event"]
-                if latest not in ("dial_start", "dial_failed"):
-                    return False
-        if matched:
+            if event not in ("dial_start", "dial_failed"):
+                return False
+            latest = event
+        if latest:
             return latest == "dial_failed"
     return False
 

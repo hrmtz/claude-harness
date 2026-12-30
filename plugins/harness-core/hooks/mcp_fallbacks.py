@@ -1,3 +1,3 @@
 FALLBACKS = {
-    "headroom": "capacity-oracle headroom",
+    "capacity-oracle": "capacity-oracle headroom",
 }
