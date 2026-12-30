@@ -112,7 +112,10 @@ The converter imports `SessionStart`, `PreToolUse`, `PostToolUse` and `Stop`.
 Both native manifests follow the same rules. The converter skips `UserPromptSubmit`,
 `SessionEnd`, `SubagentStop`, `PreCompact`, `PostToolUseFailure`
 and unmatched tool patterns. The prompt-based delivery hook is therefore
-unavailable. The [agy hook contract](https://antigravity.google/docs/hooks/)
+unavailable. The native manifest also omits Claude's MCP failure notice.
+`compact` and `resume` are Claude session sources, and
+[agy ignores matchers on SessionStart](https://antigravity.google/docs/hooks/?tab=cli).
+The [agy hook contract](https://antigravity.google/docs/hooks/)
 supplies errors but omits the original tool result in `PostToolUse`. Scrubbers
 can inspect those errors only. User hooks can fail open on runtime errors
 and timeouts. Keep normal CLI permissions enabled for everyday use.
