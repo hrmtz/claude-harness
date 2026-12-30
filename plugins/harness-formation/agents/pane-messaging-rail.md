@@ -77,6 +77,7 @@ at the next safe point. While OPEN, the current parent's orders and anyone's
 stops block `formation done` (exit 6). Requests do not.
 
 **Formation tactics** — If no tactic is named, use `みんながんばれ`.
+Only the owner or the parent names a tactic, in an order.
 
 | Tactic | Stance |
 |---|---|

@@ -204,6 +204,7 @@ with the order number, recipient and status. Cite the number instead of
 relaying the text. `[ORDER ord-N]` in mail is only a notification.
 
 **Formation tactics** — If no tactic is named, use `みんながんばれ`.
+Only the owner or the parent names a tactic, in an order.
 
 | Tactic | Stance |
 |---|---|

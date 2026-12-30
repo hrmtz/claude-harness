@@ -135,6 +135,7 @@ Formation worker pane へのメッセージ送信:
   だけを ACK として扱う。通常の `formation msg` や report は ASK を閉じない。
 
 **Formation tactics** — If no tactic is named, use `みんながんばれ`.
+Only the owner or the parent names a tactic, in an order.
 
 | Tactic | Stance |
 |---|---|
