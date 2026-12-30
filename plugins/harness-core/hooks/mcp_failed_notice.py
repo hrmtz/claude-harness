@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Report the last recorded Claude MCP dial failure, without starting a server."""
+import fcntl
 import hashlib
 import heapq
 import json
@@ -9,6 +10,7 @@ import re
 import signal
 import stat
 import sys
+import time
 
 MAX_LOG_BYTES = 1024 * 1024
 MAX_INPUT_BYTES = 8 * 1024 * 1024
@@ -45,35 +47,13 @@ def last_dial_failed(directory, session):
     return False
 
 
-def main():
-    from hook_compat import host
+def connection_notices(project, session):
     from mcp_fallbacks import FALLBACKS
 
-    data = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-    if len(data) > MAX_INPUT_BYTES:
-        return
-    payload = json.loads(data)
-    if host(payload) != "claude":
-        return
-    event = payload["hook_event_name"]
-    session = payload["session_id"]
-    project = Path(payload["transcript_path"]).parent.name
-    if not isinstance(session, str) or not session or not re.fullmatch(r"[A-Za-z0-9_-]+", project):
-        return
-    home = Path.home()
-    if event == "UserPromptSubmit":
-        state = home / ".claude/state"
-        state.mkdir(mode=0o700, parents=True, exist_ok=True)
-        marker = state / ("mcp-first-" + hashlib.sha256(session.encode()).hexdigest())
-        # Exclusive creation admits just one prompt, even when two arrive together.
-        marker.touch(mode=0o600, exist_ok=False)
-    elif event != "SessionStart" or payload.get("source") not in ("compact", "resume"):
-        return
-
-    cache = home / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+    cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
     root = cache / "claude-cli-nodejs" / project
-    if root.is_symlink():
-        return
+    if root.is_symlink() or not root.is_dir():
+        return []
     notices = []
     with os.scandir(root) as entries:
         for entry in entries:
@@ -91,6 +71,46 @@ def main():
             if name in FALLBACKS:
                 line += f" If unavailable, use `{FALLBACKS[name]}`."
             notices.append(line)
+    return notices
+
+
+def main():
+    from hook_compat import host
+
+    data = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
+    if len(data) > MAX_INPUT_BYTES:
+        return
+    payload = json.loads(data)
+    if host(payload) != "claude":
+        return
+    event = payload["hook_event_name"]
+    prompt = event == "UserPromptSubmit"
+    if not prompt and not (event == "SessionStart" and payload.get("source") in ("compact", "resume")):
+        return
+    session = payload["session_id"]
+    project = Path(payload["transcript_path"]).parent.name
+    if not isinstance(session, str) or not session or not re.fullmatch(r"[A-Za-z0-9_-]+", project):
+        return
+
+    state = Path.home() / ".claude/state"
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    marker = state / ("mcp-first-" + hashlib.sha256(session.encode()).hexdigest())
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(marker, flags, 0o600), "ab", buffering=0) as out:
+        fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        info = os.fstat(out.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (prompt and info.st_size):
+            return
+        # An empty marker keeps its first-check mtime until notification or the final prompt scan.
+        final = prompt and time.time() - info.st_mtime >= 600
+        notices = []
+        try:
+            notices = connection_notices(project, session)
+        finally:
+            if notices and not info.st_size:
+                out.write(b"notified\n")
+            elif final:
+                out.write(b"closed\n")
     if notices:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": event, "additionalContext": "\n".join(sorted(notices))}}))

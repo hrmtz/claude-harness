@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -81,7 +82,7 @@ class FailedNotice(unittest.TestCase):
         self.log("other", "dial_start", None, "dial_failed", second=3)
         self.assertIn("`other`", self.notice("resume"))
 
-    def test_one_prompt_per_session_and_each_compact_or_resume(self):
+    def test_one_prompt_notice_per_session_and_each_compact_or_resume(self):
         self.log("headroom", "dial_start", "dial_failed")
         self.log("other", "dial_start", "dial_failed", session="s2")
         self.assertEqual(self.notice("startup"), "")
@@ -93,15 +94,43 @@ class FailedNotice(unittest.TestCase):
             self.assertTrue(self.notice(source))
         self.assertEqual(self.notice(None), "")
 
-    def test_no_retry_on_late_log_until_compaction(self):
+    def test_late_log_on_second_prompt_notifies_once(self):
         self.assertEqual(self.notice(None), "")
         markers = list((self.home / ".claude/state").glob("mcp-first-*"))
         self.assertEqual(len(markers), 1)
         self.assertEqual(markers[0].read_bytes(), b"")
         self.assertNotIn("s1", markers[0].name)
         self.log("headroom", "dial_start", "dial_failed")
+        self.assertEqual(self.notice(None).count("capacity-oracle headroom"), 1)
+        self.assertEqual(markers[0].read_bytes(), b"notified\n")
         self.assertEqual(self.notice(None), "")
         self.assertTrue(self.notice())
+
+    def test_one_last_check_after_ten_minutes_then_close(self):
+        self.assertEqual(self.notice(None), "")
+        marker, = (self.home / ".claude/state").glob("mcp-first-*")
+        early = int(time.time()) - 300
+        os.utime(marker, (early, early))
+        self.assertEqual(self.notice(None), "")
+        self.assertEqual(marker.stat().st_mtime, early)
+        old = time.time() - 601
+        os.utime(marker, (old, old))
+        self.assertEqual(self.notice(None), "")
+        self.assertEqual(marker.read_bytes(), b"closed\n")
+        self.log("headroom", "dial_start", "dial_failed")
+        self.assertEqual(self.notice(None), "")
+        self.assertTrue(self.notice("resume"))
+        self.assertTrue(self.notice("compact"))
+
+    def test_final_prompt_check_can_still_report_after_ten_minutes(self):
+        self.assertEqual(self.notice(None), "")
+        marker, = (self.home / ".claude/state").glob("mcp-first-*")
+        old = time.time() - 601
+        os.utime(marker, (old, old))
+        self.log("headroom", "dial_start", "dial_failed")
+        self.assertTrue(self.notice(None))
+        self.assertEqual(marker.read_bytes(), b"notified\n")
+        self.assertEqual(self.notice(None), "")
 
     def test_bounded_history_and_foreign_sessions(self):
         old = self.log("headroom", "dial_start", "dial_failed")
@@ -134,6 +163,8 @@ class FailedNotice(unittest.TestCase):
         target = self.project / "mcp-logs-link/2026-12-30T01-00-01-000Z.jsonl"
         (self.project / "mcp-logs-link/2026-12-30T01-00-02-000Z.jsonl").symlink_to(target)
         self.assertEqual(self.notice(), "")
+        self.log("valid", "dial_start", "dial_failed")
+        self.assertIn("`valid`", self.notice())
 
     def test_manifest_and_non_claude_hosts(self):
         self.log("headroom", "dial_start", "dial_failed")
