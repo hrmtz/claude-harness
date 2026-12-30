@@ -134,6 +134,20 @@ Formation worker pane へのメッセージ送信:
   `formation ack <request-id>` / `formation resolve <request-id> <summary>`
   だけを ACK として扱う。通常の `formation msg` や report は ASK を閉じない。
 
+**Formation tactics** — If no tactic is named, use `みんながんばれ`.
+Only the owner or the parent names a tactic, in an order.
+
+| Tactic | Stance |
+|---|---|
+| ガンガンいこうぜ | Speed first. Proceed without asking and report afterward. Flag concerns in one line and keep going. |
+| みんながんばれ | Review and run checks. Ask only before what cannot be undone. |
+| いのちをだいじに | Protect quota and context. Claude judges and reviews. A cheaper model family builds. No wide fan-out. |
+| いろいろやろうぜ | Explore. Run small trials, measure results and discard trials freely. Nothing reaches production. |
+| めいれいさせろ | The owner calls each move. The lead shows options and costs, waits, then does only the named move and returns. |
+
+**Not a tactic** — Even under `ガンガンいこうぜ`, follow project rules, honor stops, protect secrets and get the named person's go-ahead before a production write.
+**A tactic never loosens approvals for production, secrets, irreversible deletes or spending.**
+
 canonical: `plugins/harness-formation/agents/pane-messaging-rail.md`
 
 ## 10. 応答圧縮（genshijin 通常、claude-harness#218）
@@ -153,4 +167,4 @@ canonical: `plugins/harness-formation/agents/pane-messaging-rail.md`
 canonical: `~/.claude/skills/genshijin/SKILL.md`（Claude worker は `/genshijin 通常` を起動、
 Kimi/Codex は本節の rules を直接適用）
 
-<!-- harness-agents-template: rev=2026-12-26.orders -->
+<!-- harness-agents-template: rev=2026-12-30.tactics -->
