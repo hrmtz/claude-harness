@@ -203,6 +203,19 @@ Each output line starts
 with the order number, recipient and status. Cite the number instead of
 relaying the text. `[ORDER ord-N]` in mail is only a notification.
 
+**Formation tactics** — If no tactic is named, use `みんながんばれ`.
+
+| Tactic | Stance |
+|---|---|
+| ガンガンいこうぜ | Speed first. Proceed without asking and report afterward. Flag concerns in one line and keep going. |
+| みんながんばれ | Review and run checks. Ask only before what cannot be undone. |
+| いのちをだいじに | Protect quota and context. Claude judges and reviews. A cheaper model family builds. Avoid wide fan-out. |
+| いろいろやろうぜ | Explore. Run small trials, measure results and discard trials freely. Nothing reaches production. |
+| めいれいさせろ | The owner calls each move. The lead shows options and costs, waits, then does only the named move and returns. |
+
+**Not a tactic** — Even under `ガンガンいこうぜ`, follow project rules, honor stops, protect secrets and get the named person's go-ahead before a production write.
+**A tactic never loosens approvals for production, secrets, irreversible deletes or spending.**
+
 **The owner's own words (#891).** `formation own add` stores a pointer to one
 input row of a Claude transcript on this host: host, session, row uuid, line,
 time, digest and who cited it, never the text. `formation own show own-N`
