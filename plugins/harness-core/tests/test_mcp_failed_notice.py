@@ -25,11 +25,13 @@ class FailedNotice(unittest.TestCase):
     def log(self, server, *events, session="s1", second=1):
         directory = self.project / f"mcp-logs-{server}"
         directory.mkdir(parents=True, exist_ok=True)
-        path = directory / f"2026-12-30T01-00-{second:02d}-000Z.jsonl"
+        minute, second = divmod(second, 60)
+        stamp = f"2026-12-30T01:{minute:02d}:{second:02d}"
+        path = directory / (stamp.replace(":", "-") + "-000Z.jsonl")
         with path.open("w") as stream:
             for index, event in enumerate(events):
                 row = {"sessionId": session, "cwd": "/work",
-                       "timestamp": f"2026-12-30T01:00:{second:02d}.{index:03d}Z"}
+                       "timestamp": f"{stamp}.{index:03d}Z"}
                 if event and event != "error-only":
                     row["event"] = event
                 if event == "server_stderr":
@@ -139,24 +141,78 @@ class FailedNotice(unittest.TestCase):
         self.assertTrue(self.notice("resume"))
         self.assertTrue(self.notice("compact"))
 
-    def test_final_prompt_check_can_still_report_after_ten_minutes(self):
+    def aged_marker(self):
         self.assertEqual(self.notice(None), "")
         marker, = (self.home / ".claude/state").glob("mcp-first-*")
         old = time.time() - 601
         os.utime(marker, (old, old))
+        return marker
+
+    def test_final_prompt_check_can_still_report_after_ten_minutes(self):
+        marker = self.aged_marker()
         self.log("headroom", "dial_start", "dial_failed")
         self.assertTrue(self.notice(None))
         self.assertEqual(marker.read_bytes(), b"notified\n")
         self.assertEqual(self.notice(None), "")
 
-    def test_bounded_history_and_foreign_sessions(self):
-        old = self.log("headroom", "dial_start", "dial_failed")
-        for second in range(2, 18):
-            self.log("headroom", "dial_start", session="s2", second=second)
+    def test_unreadable_cache_and_timeout_retry_on_the_next_prompt(self):
+        marker = self.aged_marker()
+        self.log("capacity-oracle", "dial_start", "server_stderr", "dial_failed")
+        # Interrupt the actual scan without depending on chmod privileges or CPU speed.
+        script = """
+import os, runpy, signal, sys
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+def interrupt(event, args):
+    if event == "os.scandir" and str(args[0]) == sys.argv[2]:
+        if sys.argv[3] == "denied":
+            raise PermissionError
+        signal.raise_signal(signal.SIGALRM)
+sys.addaudithook(interrupt)
+runpy.run_path(sys.argv[1], run_name="__main__")
+"""
+        for attempt, fault in enumerate(("denied", "alarm"), 1):
+            command = [sys.executable, "-B", "-c", script, str(HOOK), str(self.project), fault]
+            self.assertEqual(self.notice(None, command=command), "")
+            self.assertEqual(marker.read_text(), f"{attempt}\n")
+        self.assertIn("capacity-oracle headroom", self.notice(None))
+        self.assertEqual(marker.read_bytes(), b"notified\n")
+        self.assertEqual(self.notice(None), "")
+
+    def test_complete_retry_can_close_without_a_failure(self):
+        marker = self.aged_marker()
+        path = self.log("capacity-oracle", "dial_start")
+        with path.open("a") as stream:
+            stream.write("{\n")
+        self.assertEqual(self.notice(None), "")
+        self.assertEqual(marker.read_bytes(), b"1\n")
+        self.log("capacity-oracle", "dial_start")
+        self.assertEqual(self.notice(None), "")
+        self.assertEqual(marker.read_bytes(), b"closed\n")
+
+    def test_three_incomplete_final_checks_stop_only_prompt_scans(self):
+        marker = self.aged_marker()
+        self.log("capacity-oracle", "dial_start", "dial_failed")
+        huge = self.log("capacity-oracle", "dial_start", second=2)
+        with huge.open("ab") as stream:
+            stream.truncate(512 * 1024 * 1024)
+        for status in (b"1\n", b"2\n", b"closed\n"):
+            self.assertEqual(self.notice(None), "")
+            self.assertEqual(self.notice("compact"), "")
+            self.assertEqual(marker.read_bytes(), status)
+        self.log("capacity-oracle", "dial_start", "server_stderr", "dial_failed", second=2)
+        self.assertEqual(self.notice(None), "")
+        self.assertTrue(self.notice("compact"))
+        self.assertTrue(self.notice("resume"))
+
+    def test_old_failure_behind_seventy_foreign_sessions(self):
+        old = self.log("capacity-oracle", "dial_start", "server_stderr", "dial_failed")
+        for second in range(2, 72):
+            self.log("capacity-oracle", "dial_start", "dial_failed", session=f"s{second}", second=second)
+        self.assertIn("capacity-oracle headroom", self.notice(None))
+        self.assertEqual(self.notice(session="absent"), "")
+        self.log("capacity-oracle", "dial_start", second=72)
         old.touch()  # Discovery uses Claude's timestamped filename, not mtime.
-        self.assertEqual(self.notice(), "")
-        self.log("headroom", "dial_start", "dial_failed", second=18)
-        self.assertTrue(self.notice())
+        self.assertEqual(self.notice("resume"), "")
 
     def test_invalid_inputs_are_silent(self):
         for data in (b"{", b"[]", b"{}", b'{"session_id":false}', b"x" * (9 * 1024 * 1024)):

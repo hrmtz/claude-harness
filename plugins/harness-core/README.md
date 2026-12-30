@@ -342,8 +342,9 @@ unverified. The harness does not inspect the outer JavaScript.
 Claude Code can write MCP connection results after startup and even after
 the first prompt. Each prompt checks the latest recorded attempt for this
 session and server until the first notice. If no notice appears, the first
-prompt after ten minutes gets one final check. Compaction and resume always
-check again. There is no background polling.
+prompt after ten minutes starts the final check. An incomplete check gets
+up to two retries on subsequent prompts. Compaction and resume always check
+again. There is no background polling.
 
 A `dial_failed` event asks Claude to tell the owner once to check `/mcp`
 at this pane and reconnect if needed. A later `dial_start` clears the warning
@@ -351,16 +352,20 @@ even without a success event. Server stderr and plain error messages do
 not establish a connection failure. The log can lag behind a reconnect,
 so check `/mcp` for live status.
 
-The hook reads up to 16 of the newest files per server from
+The hook reads files in reverse timestamp order for each server from
 `claude-cli-nodejs/<project>/mcp-logs-<server>/` under `~/Library/Caches` on
-macOS or `~/.cache` on Linux. Older attempts can go unnoticed. If a log
-is missing, damaged or over 1 MiB, the hook stays silent for that server.
-It never copies error text into context.
+macOS or `~/.cache` on Linux. It stops at this session's latest dial attempt.
+An unreadable, damaged or oversized log (over 1 MiB) leaves the check
+incomplete and suppresses that server's notice. A 150 ms timeout leaves
+the check incomplete and suppresses all output. The hook never copies error
+text into context.
 
 The modification time of `~/.claude/state/mcp-first-<session hash>` starts
-the ten-minute window at the first check. The file stays empty until it
-records `notified` after the first notice or `closed` if the final check
-finds no failure. It persists across restarts without automatic cleanup.
+the ten-minute window at the first check. The file starts empty. A notice
+records `notified` and ends prompt checks. Without a notice, the file records
+`1` or `2` for incomplete final checks. It records `closed` when a final
+check completes without a failure or when three final checks are incomplete.
+It persists across restarts without automatic cleanup.
 
 Register CLI alternatives in [mcp_fallbacks.py](hooks/mcp_fallbacks.py).
 For `capacity-oracle`, Claude can use `capacity-oracle headroom`. The hook only

@@ -2,7 +2,6 @@
 """Report the last recorded Claude MCP dial failure, without starting a server."""
 import fcntl
 import hashlib
-import heapq
 import json
 import os
 from pathlib import Path
@@ -14,28 +13,29 @@ import time
 
 MAX_LOG_BYTES = 1024 * 1024
 MAX_INPUT_BYTES = 8 * 1024 * 1024
+NEXT_INCOMPLETE = {b"": b"1\n", b"1\n": b"2\n", b"2\n": b"closed\n"}
 
 
 def last_dial_failed(directory, session):
+    """Return None if the latest attempt cannot be determined safely."""
     # Claude names each file with its UTC start time. A successful retry logs
     # dial_start but no success event, so never search past a newer attempt.
     with os.scandir(directory) as files:
-        # shortcut: read 16 recent files, increase if older sessions often fall outside this window.
-        newest = heapq.nlargest(16, (f.path for f in files if f.name.endswith(".jsonl")))
+        newest = sorted((f.path for f in files if f.name.endswith(".jsonl")), reverse=True)
     for path in newest:
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open(path, flags), "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_LOG_BYTES:
-                return False
+                return None
             data = stream.read(MAX_LOG_BYTES + 1)
         if len(data) != info.st_size or not data.endswith(b"\n"):
-            return False
+            return None
         latest = None
         for line in data.splitlines():
             row = json.loads(line)
             if not isinstance(row, dict):
-                return False
+                return None
             # server_stderr and plain error rows can occur during any attempt.
             event = row.get("event")
             if not isinstance(event, str) or not event.startswith("dial_"):
@@ -43,7 +43,7 @@ def last_dial_failed(directory, session):
             if row["sessionId"] != session:
                 continue
             if event not in ("dial_start", "dial_failed"):
-                return False
+                return None
             latest = event
         if latest:
             return latest == "dial_failed"
@@ -55,18 +55,25 @@ def connection_notices(project, session):
 
     cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
     root = cache / "claude-cli-nodejs" / project
-    if root.is_symlink() or not root.is_dir():
-        return []
+    try:
+        if not stat.S_ISDIR(root.lstat().st_mode):
+            return [], False
+    except FileNotFoundError:
+        return [], True
     notices = []
+    complete = True
     with os.scandir(root) as entries:
         for entry in entries:
             match = re.fullmatch(r"mcp-logs-([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})", entry.name)
             if not match or not entry.is_dir(follow_symlinks=False):
                 continue
             try:
-                if not last_dial_failed(entry.path, session):
-                    continue
+                failed = last_dial_failed(entry.path, session)
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                failed = None
+            if failed is None:
+                complete = False
+            if not failed:
                 continue
             name = match[1]
             line = (f"MCP `{name}` failed to connect earlier in this session. "
@@ -74,7 +81,7 @@ def connection_notices(project, session):
             if name in FALLBACKS:
                 line += f" If unavailable, use `{FALLBACKS[name]}`."
             notices.append(line)
-    return notices
+    return notices, complete
 
 
 def main():
@@ -98,22 +105,28 @@ def main():
     state = Path.home() / ".claude/state"
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     marker = state / ("mcp-first-" + hashlib.sha256(session.encode()).hexdigest())
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(marker, flags, 0o600), "ab", buffering=0) as out:
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(marker, flags, 0o600), "r+b", buffering=0) as out:
         fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
         info = os.fstat(out.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (prompt and info.st_size):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return
-        # An empty marker keeps its first-check mtime until notification or the final prompt scan.
-        final = prompt and time.time() - info.st_mtime >= 600
-        notices = []
+        previous = out.read(10)
+        if prompt and previous not in NEXT_INCOMPLETE:
+            return
+        # Recording a retry changes mtime. A counter means the ten minutes already elapsed.
+        final = prompt and (bool(previous) or time.time() - info.st_mtime >= 600)
+        notices, complete = [], False
         try:
-            notices = connection_notices(project, session)
+            notices, complete = connection_notices(project, session)
         finally:
-            if notices and not info.st_size:
+            # SIGALRM exits through here with an incomplete scan and no partial notice.
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            out.seek(0)
+            if notices and previous in NEXT_INCOMPLETE:
                 out.write(b"notified\n")
             elif final:
-                out.write(b"closed\n")
+                out.write(b"closed\n" if complete else NEXT_INCOMPLETE[previous])
     if notices:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": event, "additionalContext": "\n".join(sorted(notices))}}))
