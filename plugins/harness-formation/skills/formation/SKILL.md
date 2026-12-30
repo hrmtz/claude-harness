@@ -168,7 +168,7 @@ formation inbox           # open orders, objections, replies and unread mail
 formation inbox --history # last 50 addressed rows; does not move the unread cursor
 formation msg <id> "<x>"  # ordinary information
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
-formation wake <id>       # parent only; fixed nudge, never a message body
+formation wake <id>       # fixed nudge for a child or a local peer with unread mail from you
 formation peek <id> [lines]  # read-only capture, framed as untrusted data
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
@@ -249,7 +249,15 @@ your current parent or anyone's stop is still OPEN. Run `formation inbox`
 and answer it. Requests use the ordinary unread-mail reminder and never
 block `formation done`.
 
-`formation wake <id>` is parent-only, for a local child, an active child
+After `inject=skipped`, a registered sender can run `formation wake <id>` once for its unread mail to a local peer. Never use raw `tmux send-keys`.
+
+Peer wake checks the live pane and an empty editor before pasting the fixed
+nudge once. It treats a Claude or Codex hint as empty only when the entire
+hint is dim and the cursor is visible at the first input cell.
+It reports `turn started`, `typed-not-submitted` or `unknown` from the screen.
+Leave an unconfirmed nudge alone. Remote wake and all peeks require the parent.
+
+A parent can run `formation wake <id>` for a local child, an active child
 started with `formation spawn --host`, or a manual `remote-register` row
 whose live pane still matches that row. It types the fixed text
 `read formation inbox` and never a message body. It waits out a running turn,
@@ -257,10 +265,15 @@ types nothing into a dialog, and reports whether the nudge landed. A stale
 tmux server is refused. `formation peek <id> [lines]` is a read-only capture
 of that child's pane, framed as untrusted data. `lines` is 1–200; the default
 is the visible screen. Both check the pane, the tmux server and the session
-id on the child's host. A local row from `formation register` with no session
-id is accepted when the caller is its parent and the row's socket, server pid
-and pane match the live server. Wake still types only the fixed nudge. A
-missing socket or pane, a malformed or different server pid, or a malformed
+id on the child's host.
+
+For a local `formation register` row with a null `session_id`, the socket,
+server PID and pane must match the live server. The parent can use both
+`wake` and `peek`. A registered peer can use `wake` once for unread mail it
+sent. Peer wake also requires the pane's identity lock and CLI to match
+the row and the editor to be idle and empty.
+
+A missing socket or pane, a malformed or different server pid, or a malformed
 session id is refused with its own message (`socket absent`, `pane absent`,
 `server pid is malformed`, `server pid differs`, `row has no session id`)
 and nothing is typed. A spawned local row
@@ -270,7 +283,6 @@ still requires its session id on the pane. A remote manual row uses the same pro
 nothing is typed. A legacy manual row that never recorded those two fields
 cannot be woken. Peek of that row is allowed only when the remote tmux
 server was already running at `registered`, the same clock rule as `--kill`.
-Another parent's child is refused.
 
 For `report`, `done`, `ask`, `msg`, `order`, `object`, `cancel`, `ack`, `resolve`, `review-request` and
 `verdict`, use `-h` or `--help` to print usage without sending (exit 0).

@@ -460,16 +460,22 @@ open dialog gets no input. The command reports `result=landed`, `busy`,
 `peek` prints a read-only capture. Every line is untrusted data. `lines` is
 optional, from 1 to 200; the default is the visible screen.
 
-Both are parent-only. An active child started with `formation spawn`
+Remote wake and all peeks are parent-only. A [local peer](SKILL.md#3-supervise)
+can request a wake once for unread mail it sent. An active child started with `formation spawn`
 (including `--host`) keeps the spawn checks. The pane, tmux server and
-session id are checked on the child's host. A local row from `formation
-register` with no session id is accepted when the caller is its parent and
-the row's socket, server pid and pane match the live server. Wake still
-types only the fixed nudge. A missing socket or pane, a malformed or
-different server pid, or a malformed session id is refused with its own
+session id are checked on the child's host.
+
+For a local `formation register` row with a null `session_id`, the socket,
+server PID and pane must match the live server. The parent can use both
+`wake` and `peek`. A registered peer can use `wake` once for unread mail it
+sent. Peer wake also requires the pane's identity lock and CLI to match
+the row and the editor to be idle and empty.
+
+A missing socket or pane, a malformed or different server pid, or a
+malformed session id is refused with its own
 message (`socket absent`, `pane absent`, `server pid is malformed`,
 `server pid differs`, `row has no session id`) and nothing is typed. A remote child uses the same SSH route as `spawn --host`. A dead server, a
-pane whose session id does not match, or another parent's child is refused
+pane whose session id does not match, or another parent's remote child is refused
 and nothing is typed.
 
 A manual `remote-register` row has no spawn claim. Wake and peek accept it
