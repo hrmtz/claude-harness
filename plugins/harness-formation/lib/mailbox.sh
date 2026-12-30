@@ -218,19 +218,28 @@ mailbox_read() {
   local pane_alias="${2:-}"
   mailbox_init
   local cursor_file="$MAILBOX_CURSOR_DIR/$self.txt"
-  local after=0
-  [[ -f "$cursor_file" ]] && after="$(<"$cursor_file")"
-  [[ "$after" =~ ^[0-9]+$ ]] || after=0
+  local after=0 mode="${3:-}"
+  if [[ "$mode" == --latest-from && ( -e "$cursor_file" || -L "$cursor_file" ) ]]; then
+    # A damaged cursor must not authorize typing for old mail.
+    [[ -f "$cursor_file" && ! -L "$cursor_file" ]] || return 1
+    after="$(LC_ALL=C tr '\000' '?' <"$cursor_file")" || return 1
+    [[ "$after" =~ ^[0-9]+$ ]] || return 1
+  else
+    [[ -f "$cursor_file" ]] && after="$(<"$cursor_file")"
+    [[ "$after" =~ ^[0-9]+$ ]] || after=0
+  fi
   ! mailbox_seq_stale "$after" || after=0
   # Count in the same pass so advisory probes never copy message bodies into Bash.
   jq -nrc --rawfile log "$MAILBOX_LOG" --arg self "$self" --arg pane "$pane_alias" \
-        --argjson after "$after" --arg mode "${3:-}" \
+        --argjson after "$after" --arg mode "$mode" --arg from "${4:-}" \
         "$MAILBOX_ROWS_JQ"'def unread: mailbox_rows
          | select((.to == $self or ($pane != "" and .to == $pane))
                   and ((.seq? | type) == "number") and .seq > $after);
         if $mode == "--count" then
           [unread | {seq, ts}] |
           "\(length) \(map(.seq) | max // 0) \((min_by(.seq).ts // "-") | tostring)"
+        elif $mode == "--latest-from" then
+          [unread | select(.from == $from) | .seq] | max // 0
         else unread end'
 }
 

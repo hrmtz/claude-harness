@@ -71,8 +71,8 @@ After install:
    invocation or unreadable fixture input.
 4. Codex/Kimi panes: install the mailbox-first pane-messaging rail (gh #105/#130/#166)
    into the always-loaded AGENTS surface so agents that have not loaded the
-   Formation skill still route through durable `formation msg`; the rail keeps
-   `tmux_send_submit` only for explicitly exclusive prompt injection:
+   Formation skill still route through durable `formation msg`. The rail covers
+   fixed `formation wake` nudges and the exclusive-input requirement for `--inject`.
    ```bash
    RAIL=~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/bin/install-pane-messaging-rail.sh
    bash "$RAIL"                       # ~/AGENTS.md (Codex global)

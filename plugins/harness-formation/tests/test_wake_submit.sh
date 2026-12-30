@@ -212,3 +212,25 @@ fake_cli=claude busy="$approval" busy_for=99 nudge_case 'dialog before the paste
 fake_cli=codex busy="$approval" busy_for=99 nudge_case 'codex dialog before the paste' "$TMUX_SUBMIT_BUSY" 0
 fake_cli=claude busy_for=0 landed="$approval" second="" nudge_case 'dialog after the paste is not resent' 0 1
 echo 'PASS: 20/20 busy, idle, slow, dialog and landed panes (#809)'
+
+# A peer may press Enter again only on its own complete, single-line draft.
+binding='4242|%42|0|0|worker|codex'
+nudge='[FORMATION-NUDGE from=peer seq=12] read formation inbox'
+formation_tmux() {
+  [[ "$1" == display-message ]] || return 1
+  printf '%s\n────────\n› %s\n────────\n%s\n' "$binding" "$editor" "$footer"
+}
+peer_state() {
+  local editor="$1" footer="$2"
+  [[ "$(_claude_seed_state %42 "$nudge" "$binding")" == "$3" ]] || {
+    echo "FAIL: expected peer editor state $3" >&2
+    exit 1
+  }
+}
+peer_state "" "" empty
+peer_state "$nudge" "" draft
+peer_state "$nudge!" "" non-empty
+peer_state "$nudge"$'\n  more' "" unknown
+peer_state "$nudge" "enter to confirm" dialog
+peer_state "" "esc to interrupt" submitted
+echo 'PASS: 6/6 peer editor checks on Codex'
