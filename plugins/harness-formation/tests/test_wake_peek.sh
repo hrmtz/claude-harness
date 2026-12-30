@@ -60,7 +60,13 @@ def draw(*lines):
     sys.stdout.flush()
 
 def editor(text="", *footer):
+    if mode == "peer-hint" and not text:
+        text = "\x1b[2mExample hint\x1b[0m"
     draw("fake claude", "─" * 90, "❯\u00a0" + text, "─" * 90, *footer)
+    if mode in ("peer-hint", "peer-draft"):
+        # A human can move back to exactly the same cell as the idle cursor.
+        sys.stdout.write("\x1b[3;3H")
+        sys.stdout.flush()
 
 def note(chunk):
     with open(log, "ab") as fh:
@@ -603,5 +609,15 @@ printf '0\n' >"$MAILBOX_CURSOR_DIR/registered.txt"
 run 0 '"$BIN" wake registered'
 grep -Fxq 'wake registered result=turn started' "$FIXTURE/lead.out"
 echo '23 PASS session, live owner and unread cursor checked before a manual peer wake'
+
+peer hinted peer-hint 'Example hint'
+mailbox_append lead hinted 'synthetic' >/dev/null
+run 0 '"$BIN" wake hinted'
+grep -Fxq 'wake hinted result=turn started' "$FIXTURE/lead.out"
+run 8 '"$BIN" wake hinted'
+grep -Fq 'already woken' "$FIXTURE/lead.err"
+[[ "$(grep -c '^submitted$' "$FIXTURE/hinted.log")" == 1 ]]
+[[ "$(grep -oF 'read formation inbox' "$FIXTURE/hinted.log" | wc -l)" -eq 1 ]]
+echo '24 PASS dim hint at the first input cell permits one paste and one submit'
 
 echo 'test_wake_peek: passed'

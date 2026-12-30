@@ -252,7 +252,9 @@ block `formation done`.
 After `inject=skipped`, a registered sender can run `formation wake <id>` once for its unread mail to a local peer. Never use raw `tmux send-keys`.
 
 Peer wake checks the live pane and an empty editor before pasting the fixed
-nudge once. It reports `turn started`, `typed-not-submitted` or `unknown`.
+nudge once. It treats a Claude or Codex hint as empty only when the entire
+hint is dim and the cursor is visible at the first input cell.
+It reports `turn started`, `typed-not-submitted` or `unknown` from the screen.
 Leave an unconfirmed nudge alone. Remote wake and all peeks require the parent.
 
 A parent can run `formation wake <id>` for a local child, an active child

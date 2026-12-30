@@ -198,12 +198,17 @@ tmux_send_submit() {
 _claude_seed_state() {
   local pane_id="$1" seed="$2" binding="${3:-}" screen line prev="" row="" first
   local prompt=❯ frame=none running=0
+  local header cursor="" styled raw y=0
   if [[ -n "$binding" ]]; then
     screen="$(formation_tmux display-message -p -t "$pane_id" \
-      '#{pid}|#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@formation_identity_locked}|#{@formation_cli}' \
-      \; capture-pane -p -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
-    [[ "${screen%%$'\n'*}" == "$binding" ]] || { echo 'pane binding changed or in copy mode'; return; }
-    screen="${screen#*$'\n'}"
+      '#{pid}|#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@formation_identity_locked}|#{@formation_cli}|#{cursor_flag}|#{cursor_x}|#{cursor_y}' \
+      \; capture-pane -p -e -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
+    header="${screen%%$'\n'*}"
+    [[ "${header%|*|*|*}" == "$binding" ]] || { echo 'pane binding changed or in copy mode'; return; }
+    cursor="${header#"$binding|"}"
+    styled="${screen#*$'\n'}"
+    # Keep an unstyled copy of the same capture for dialog, busy and draft checks.
+    screen="$(LC_ALL=C sed -E $'s/\033\\[[0-9;:]*m//g' <<<"$styled")" || { echo unknown; return; }
     [[ "$binding" != *'|codex' ]] || prompt=›
   else
     screen="$(formation_tmux capture-pane -p -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
@@ -224,9 +229,22 @@ _claude_seed_state() {
       row="${line#"$prompt"}"
       row="${row# }"
       row="${row%"${row##*[![:blank:]]}"}"
+      # Like codex_gate.py idle_editor, accept only an entirely dim hint
+      # with the visible cursor on the first input cell of this exact row.
+      if [[ -n "$binding" && -n "$row" ]]; then
+        local sgr=$'(\033\\[[0-9;:]*m)*' dim=$'\033\\[(0;)?2m[^\033]+\033\\[0m'
+        local hint="^$sgr$prompt$sgr $dim$"
+        raw="$(LC_ALL=C sed -n "$((y + 1))p" <<<"$styled")" || { echo unknown; return; }
+        if [[ "${raw//$'\302\240'/ }" =~ $hint ]]; then
+          # A dim copy cannot prove either an editable draft or a submitted turn.
+          [[ -n "$seed" && "$row" == *"$seed"* ]] && { echo unknown; return; }
+          [[ "$cursor" == "1|2|$y" ]] && row=""
+        fi
+      fi
       frame=open
     fi
     prev="$line"
+    y=$((y + 1))
   done <<<"$screen"
   if [[ -n "$binding" ]]; then
     [[ "$frame" == closed ]] || { echo unknown; return; }
