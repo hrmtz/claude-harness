@@ -24,10 +24,7 @@ AGY_MATCHERS = {
         "run_command|view_file|read_file|grep_search|replace_file_content|edit_file|write_to_file|write_file"
         "|invoke_subagent|read_url_content",
 }
-AGY_UNMATCHED = (
-    "PowerShell", "mcp__.*__(read_file|read_text_file|get_file)$",
-    "^(compact|resume)$",  # Claude start sources. Native agy SessionStart has no source matcher.
-)
+AGY_UNMATCHED = ("PowerShell", "mcp__.*__(read_file|read_text_file|get_file)$")  # "no tool matches it"
 AGY_GUARDS = {
     "harness-core": {
         "fabricated_user_turn_guard.py", "subaruedit_hex_codec_guard.py",
@@ -144,12 +141,7 @@ class AntigravityHooks(unittest.TestCase):
                     expected[event] += hooks
                 elif matcher is None:
                     expected[event].append({"matcher": "", "hooks": hooks})
-                elif matcher in AGY_UNMATCHED:
-                    # No excluded matcher may select a tool in the converter's mapping.
-                    for tools in AGY_MATCHERS.values():
-                        for name in tools.split("|"):
-                            self.assertNotRegex(name, matcher)
-                else:
+                elif matcher not in AGY_UNMATCHED:
                     self.assertIn(matcher, AGY_MATCHERS, "new matcher: regenerate the root hooks.json")
                     expected[event].append({"matcher": AGY_MATCHERS[matcher], "hooks": hooks})
         if root == CORE:

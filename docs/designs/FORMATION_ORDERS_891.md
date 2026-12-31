@@ -168,12 +168,7 @@ objection stays in the sender's inbox and SessionStart list until it is settled.
 If the registry and the live pane both say `--exclusive-input`, Formation also sends a pull nudge.
 Local Codex workers receive it through the spawn thread's native queue. A parent's order or
 cancellation can also wake a shared Codex worker this way (#946). The sender checks for an idle
-worker once per new doorbell, and that result is remembered per recipient. A wake already queued
-for the worker does not suppress the objection wake for a different Codex recipient. If the queue
-refuses, or the worker is mid-turn, that worker's mailbox relay queues one wake when its rollout
-grows and the new tail is a `task_complete`. A refusal is retried once, at the next completed
-turn, and then left alone. An unchanged rollout does not start that check. `formation-mail-nudge`
-does not retry a Codex order wake. Nothing is typed into the pane.
+worker once per new doorbell. The relay and mail-nudge never retry it or type an order nudge into Codex.
 
 **The rest comes to the sender from the ledger, as one list, without mail.** It covers cancels too. The
 sender's `inbox` prints each pair of number and reason once and records the printed pairs in

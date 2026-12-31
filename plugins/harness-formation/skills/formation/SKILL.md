@@ -168,7 +168,7 @@ formation inbox           # open orders, objections, replies and unread mail
 formation inbox --history # last 50 addressed rows; does not move the unread cursor
 formation msg <id> "<x>"  # ordinary information
 formation msg --inject <id> "<x>" # exclusive worker only; short pull nudge
-formation wake <id>       # fixed nudge for a child or a local peer with unread mail from you
+formation wake <id>       # parent only; fixed nudge, never a message body
 formation peek <id> [lines]  # read-only capture, framed as untrusted data
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
@@ -203,20 +203,6 @@ Each output line starts
 with the order number, recipient and status. Cite the number instead of
 relaying the text. `[ORDER ord-N]` in mail is only a notification.
 
-**Formation tactics** — If no tactic is named, use `みんながんばれ`.
-Only the owner or the parent names a tactic, in an order.
-
-| Tactic | Stance |
-|---|---|
-| ガンガンいこうぜ | Speed first. Proceed without asking and report afterward. Flag concerns in one line and keep going. |
-| みんながんばれ | Review and run checks. Ask only before what cannot be undone. |
-| いのちをだいじに | Protect quota and context. Claude judges and reviews. A cheaper model family builds. No wide fan-out. |
-| いろいろやろうぜ | Explore. Run small trials, measure results and discard trials freely. Nothing reaches production. |
-| めいれいさせろ | The owner calls each move. The lead shows options and costs, waits, then does only the named move and returns. |
-
-**Not a tactic** — Even under `ガンガンいこうぜ`, follow project rules, honor stops, protect secrets and get the named person's go-ahead before a production write.
-**A tactic never loosens approvals for production, secrets, irreversible deletes or spending.**
-
 **The owner's own words (#891).** `formation own add` stores a pointer to one
 input row of a Claude transcript on this host: host, session, row uuid, line,
 time, digest and who cited it, never the text. `formation own show own-N`
@@ -247,13 +233,7 @@ confirm `--exclusive-input`, Formation also sends a short pull nudge.
 Local Codex workers use their verified thread queue with zero keystrokes.
 A parent's order or cancellation can also wake a shared Codex worker
 after `done`. Drafts, dialogs, busy turns and uncertain bindings leave the
-badge for a later pull. When a later turn completes, that worker's mailbox
-relay queues one wake per still-unread open order through the same path.
-Idle polls do not start the check while the rollout is unchanged.
-A queue refusal is retried once at the next completed turn. A wake already
-queued is not queued again, and repeating a command never repeats a sent
-nudge. The mail-nudge sweep still does not retry Codex orders. Nothing is
-typed into the pane.
+badge for a later pull. Repeating a command never repeats a sent nudge.
 
 On local Claude and Codex workers, SessionStart restores up to ten orders,
 including accepted work and objections you need to settle. The Stop hook
@@ -263,15 +243,7 @@ your current parent or anyone's stop is still OPEN. Run `formation inbox`
 and answer it. Requests use the ordinary unread-mail reminder and never
 block `formation done`.
 
-After `inject=skipped`, a registered sender can run `formation wake <id>` once for its unread mail to a local peer. Never use raw `tmux send-keys`.
-
-Peer wake checks the live pane and an empty editor before pasting the fixed
-nudge once. It treats a Claude or Codex hint as empty only when the entire
-hint is dim and the cursor is visible at the first input cell.
-It reports `turn started`, `typed-not-submitted` or `unknown` from the screen.
-Leave an unconfirmed nudge alone. Remote wake and all peeks require the parent.
-
-A parent can run `formation wake <id>` for a local child, an active child
+`formation wake <id>` is parent-only, for a local child, an active child
 started with `formation spawn --host`, or a manual `remote-register` row
 whose live pane still matches that row. It types the fixed text
 `read formation inbox` and never a message body. It waits out a running turn,
@@ -279,15 +251,10 @@ types nothing into a dialog, and reports whether the nudge landed. A stale
 tmux server is refused. `formation peek <id> [lines]` is a read-only capture
 of that child's pane, framed as untrusted data. `lines` is 1–200; the default
 is the visible screen. Both check the pane, the tmux server and the session
-id on the child's host.
-
-For a local `formation register` row with a null `session_id`, the socket,
-server PID and pane must match the live server. The parent can use both
-`wake` and `peek`. A registered peer can use `wake` once for unread mail it
-sent. Peer wake also requires the pane's identity lock and CLI to match
-the row and the editor to be idle and empty.
-
-A missing socket or pane, a malformed or different server pid, or a malformed
+id on the child's host. A local row from `formation register` with no session
+id is accepted when the caller is its parent and the row's socket, server pid
+and pane match the live server. Wake still types only the fixed nudge. A
+missing socket or pane, a malformed or different server pid, or a malformed
 session id is refused with its own message (`socket absent`, `pane absent`,
 `server pid is malformed`, `server pid differs`, `row has no session id`)
 and nothing is typed. A spawned local row
@@ -297,6 +264,7 @@ still requires its session id on the pane. A remote manual row uses the same pro
 nothing is typed. A legacy manual row that never recorded those two fields
 cannot be woken. Peek of that row is allowed only when the remote tmux
 server was already running at `registered`, the same clock rule as `--kill`.
+Another parent's child is refused.
 
 For `report`, `done`, `ask`, `msg`, `order`, `object`, `cancel`, `ack`, `resolve`, `review-request` and
 `verdict`, use `-h` or `--help` to print usage without sending (exit 0).

@@ -71,8 +71,8 @@ After install:
    invocation or unreadable fixture input.
 4. Codex/Kimi panes: install the mailbox-first pane-messaging rail (gh #105/#130/#166)
    into the always-loaded AGENTS surface so agents that have not loaded the
-   Formation skill still route through durable `formation msg`. The rail covers
-   fixed `formation wake` nudges and the exclusive-input requirement for `--inject`.
+   Formation skill still route through durable `formation msg`; the rail keeps
+   `tmux_send_submit` only for explicitly exclusive prompt injection:
    ```bash
    RAIL=~/.claude/plugins/marketplaces/claude-harness/plugins/harness-formation/bin/install-pane-messaging-rail.sh
    bash "$RAIL"                       # ~/AGENTS.md (Codex global)
@@ -270,13 +270,8 @@ the same way with exit 2. Other orders are requests and never block completion.
 a locally spawned Codex worker even after `formation done`, without
 `--exclusive-input`. Formation queues one attributed `read formation inbox`
 on the verified spawn thread. A draft, dialog, running turn, unknown screen
-or missing thread binding leaves the badge for a later pull. When that
-worker's rollout grows and the new tail is a `task_complete`, its mailbox
-relay queues one wake for each still-unread open order through the same path.
-An unchanged rollout does not start that check. A queue
-refusal is retried once, at the next completed turn, and then left alone.
-A wake already queued is not queued again. The relay never types.
-`order-wake=queued` confirms only queuing.
+or missing thread binding leaves the badge for a later pull. The relay
+never types or retries the wake. `order-wake=queued` confirms only queuing.
 Check `formation orders` for the worker's reply. Exit 4 means the order is
 already durable. Do not resend it to try to wake the worker.
 
@@ -460,9 +455,6 @@ without writing to tmux.
 spawned worker. It requires both the latest registry row and the live pane to
 declare `--exclusive-input`, plus an old badge and a stable pane snapshot.
 It skips Codex order badges even if the original queue attempt was skipped.
-The worker's mailbox relay, not this sweep, queues one wake for an unread
-open Codex order when a later turn completes. An unchanged rollout does not
-start that check.
 For eligible mail it sends exactly one short `formation inbox` pull nudge, never the mailbox
 body and never a retry. A later badge clear/advance or durable row from that
 canonical worker is the only success evidence; a pane repaint is not. If

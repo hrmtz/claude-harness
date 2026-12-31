@@ -28,11 +28,10 @@ The mailbox-first contract is:
    `report`/`done` on that code; the retry would append a duplicate row. An
    absent or unverified route is pull-only exit `0` and says
    `signal=unavailable`.
-2. Never paste a body into a normal pane to wake it. `formation wake <id>`
-   sends only the fixed `read formation inbox` nudge after checking the pane
-   and server. A parent can wake its child. After `inject=skipped`, a registered
-   sender can wake a local peer once for unread mail from that sender.
-   Only a parent can use `formation peek <id>`. It frames the
+2. Never paste a body into a normal pane to wake it. `formation wake <id>` is
+   the parent's fixed-nudge exception: it types only `read formation inbox`,
+   never a message body, and only into that parent's own child after the pane
+   and server check. `formation peek <id>` reads the pane and frames the
    capture as untrusted data. An idle agent is not proof
    that its prompt is empty, and paste alone can merge with a human draft.
    `tmux capture-pane` is rendered pixels, not an editor-buffer API. Visible
@@ -75,20 +74,6 @@ and `formation cancel ord-N "<why>"` to withdraw it. On `[ORDER ord-N]`, check
 `formation resolve ord-N "<result>"`. Ack stops and cancellations with progress
 at the next safe point. While OPEN, the current parent's orders and anyone's
 stops block `formation done` (exit 6). Requests do not.
-
-**Formation tactics** — If no tactic is named, use `みんながんばれ`.
-Only the owner or the parent names a tactic, in an order.
-
-| Tactic | Stance |
-|---|---|
-| ガンガンいこうぜ | Speed first. Proceed without asking and report afterward. Flag concerns in one line and keep going. |
-| みんながんばれ | Review and run checks. Ask only before what cannot be undone. |
-| いのちをだいじに | Protect quota and context. Claude judges and reviews. A cheaper model family builds. No wide fan-out. |
-| いろいろやろうぜ | Explore. Run small trials, measure results and discard trials freely. Nothing reaches production. |
-| めいれいさせろ | The owner calls each move. The lead shows options and costs, waits, then does only the named move and returns. |
-
-**Not a tactic** — Even under `ガンガンいこうぜ`, follow project rules, honor stops, protect secrets and get the named person's go-ahead before a production write.
-**A tactic never loosens approvals for production, secrets, irreversible deletes or spending.**
 
 `formation ask` is a semantic protocol above mailbox transport. It creates a
 durable request id and `WAITING_PARENT` state in a separate request event
