@@ -44,21 +44,21 @@ _order_bell() {
   }
   [[ "$receipt" == *" 1" || "$action" == pull ]] && return 0
   signal_registered_recipient "$peer" "" "${receipt%% *}" "$actor" "$peer" >&2 || return $?
-  nudges+=("$peer ${receipt%% *} $key")
+  nudges+=("$peer ${receipt%% *}")
 }
 
 _order_nudge() {
-  local peer="$1" seq="$2" action="$3" key="$4" row pane live TMUX="${TMUX:-}"
+  local peer="$1" seq="$2" row pane live TMUX="${TMUX:-}"
   row="$(registry_get "$peer")" || return 4
   pane="$(jq -r 'select(.cli == "codex" or .exclusive_input == true) | .pane_id // empty' <<<"$row")" || return 4
   [[ "$pane" =~ ^%[0-9]+$ ]] || return 0
   if jq -e '.cli == "codex"' <<<"$row" >/dev/null; then
     # Only a parent's order can wake a shared worker. Never fall back to typing.
-    jq -e --arg from "$MAILBOX_CALLER_WORKER" --arg action "$action" '
+    jq -e --arg from "$MAILBOX_CALLER_WORKER" --arg action "$3" '
       .session_id and .briefing and .briefing != "" and .tmux_socket and .tmux_server_pid and
       (.exclusive_input == true or (.parent_id == $from and $action != "object"))' \
       <<<"$row" >/dev/null || return 0
-    codex_wakes+=("$peer $pane $seq $key $row")
+    codex_wakes+=("$peer $pane $seq $row")
     return 0
   fi
   mailbox_bind_tmux "$row" || return 4
@@ -70,15 +70,15 @@ _order_nudge() {
 }
 
 _order_codex_wake() {
-  local peer pane seq key row marker result TMUX="${TMUX:-}"
+  local peer pane seq row marker result TMUX="${TMUX:-}"
   local FORMATION_NUDGE_CLI=codex FORMATION_INJECT_IDLE_WAIT_S=0
-  read -r peer pane seq key row <<<"$1"
+  read -r peer pane seq row <<<"$1"
   mailbox_bind_tmux "$row" || return 4
   _wait_pane_idle "$pane" || return 0
   codex_cache_launcher || return 4
   marker="$(_nudge_marker "$MAILBOX_CALLER_WORKER" "$seq")" || return 4
   result="$(python3 -IB "$LIB_DIR/codex_gate.py" wake "$CODEX_LAUNCH_BIN" \
-    "$marker $FORMATION_WAKE_NUDGE" "$REGISTRY" "$MAILBOX_LOG" "$seq" "$key" <<<"$row")" || {
+    "$marker $FORMATION_WAKE_NUDGE" "$REGISTRY" "$MAILBOX_LOG" "$seq" <<<"$row")" || {
     echo "WARN (exit 4): order durable, Codex wake unconfirmed for $peer; do not resend." >&2
     return 4
   }
@@ -152,9 +152,7 @@ _order_command() (
   } 207>>"$FORMATION_ORDER_LOCK"
   # The idle check can take seconds. Let recipients read and answer in the meantime.
   for nudge in ${nudges[@]+"${nudges[@]}"}; do
-    local peer seq key
-    read -r peer seq key <<<"$nudge"
-    _order_nudge "$peer" "$seq" "$action" "$key" >&2 || { [[ "$rc" != 0 ]] || rc=4; }
+    _order_nudge "${nudge% *}" "${nudge##* }" "$action" >&2 || { [[ "$rc" != 0 ]] || rc=4; }
   done
   # The Codex launcher can wait on a cache rebuild. Recheck the registration after it is ready.
   if (( ${#codex_wakes[@]} )); then

@@ -507,8 +507,6 @@ jobs:
           fi
       - name: Test post-hoc Formation registration (real tmux)
         run: bash plugins/harness-formation/tests/test_register_real_tmux.sh
-      - name: Test parent and peer wake on private tmux servers
-        run: bash plugins/harness-formation/tests/test_wake_peek.sh
       - name: Refuse unbound pane writes on colliding private tmux servers
         run: python3 -IB plugins/harness-formation/tests/test_tmux_context.py
       - name: Backfill existing registrations on private tmux servers

@@ -135,6 +135,20 @@ if ! read -r LAST_SEQ mode <&9; then
 fi
 echo "$LOG_PREFIX start, agent=$AGENT pane=$PANE mailbox=$MAILBOX last_seq=$LAST_SEQ"
 echo "$LOG_PREFIX mode=$mode"
+if [[ -n "$RELAY_READY_FILE" ]]; then
+  relay_publish_pid "$RELAY_READY_FILE" || {
+    echo "$LOG_PREFIX cannot publish ready marker" >&2
+    exit 70
+  }
+fi
+if ! relay_publish_pid "$RELAY_PID_FILE"; then
+  echo "$LOG_PREFIX cannot publish ready relay PID" >&2
+  exit 70
+fi
+if [[ -n "$RELAY_STARTING_PID_FILE" &&
+      "$(cat "$RELAY_STARTING_PID_FILE" 2>/dev/null || true)" == "$$" ]]; then
+  rm -f "$RELAY_STARTING_PID_FILE"
+fi
 
 # Only a spawn-owned relay may notify the verified parent. The observer
 # never acts as the worker, types into a pane or opens an ASK.
@@ -180,155 +194,9 @@ check_approval() {
   mailbox_signal_durable_row "$parent" "$target" "$seq" formation-relay "$dir" || return 0
 }
 
-# kill -0 stays true for a zombie, so distinguish with ps and then wait.
-relay_codex_reaped() {
-  local stat
-  stat="$(/bin/ps -p "$1" -o stat= 2>/dev/null | tr -d '[:space:]' || true)"
-  if [[ -n "$stat" && "$stat" != Z* ]]; then
-    return 1
-  fi
-  wait "$1" 2>/dev/null || true
-  return 0
-}
-
-relay_codex_launcher() {
-  local safe="${CODEX_CACHE_SAFE_BIN:-}"
-  if [[ -z "$safe" ]]; then
-    safe="$(command -v codex-cache-safe 2>/dev/null || true)"
-  fi
-  if [[ -z "$safe" && -x "$SCRIPT_DIR/../../harness-core/bin/codex-cache-safe" ]]; then
-    safe="$SCRIPT_DIR/../../harness-core/bin/codex-cache-safe"
-  fi
-  if [[ -n "$safe" && -x "$safe" ]]; then
-    printf '%s\n' "$safe"
-  fi
-}
-
-# Byte size. Idle heartbeats use this instead of python or jq. GNU and BSD
-# flags differ; OSTYPE is a bash builtin, so the branch itself starts nothing.
-relay_bytes() {
-  local n
-  if [[ "${OSTYPE:-}" == darwin* ]]; then
-    n="$(stat -f %z "$1" 2>/dev/null)" || return 1
-  else
-    n="$(stat -c %s -- "$1" 2>/dev/null)" || return 1
-  fi
-  [[ "$n" =~ ^[0-9]+$ ]] || return 1
-  printf '%s\n' "$n"
-}
-
-# Last line only, and only the two shapes Codex and the tests write.
-# A miss starts nothing; a false hit starts one turn-end, which no-ops.
-relay_codex_completed() {
-  local line
-  line="$(tail -n 1 "$1" 2>/dev/null || true)"
-  [[ "$line" == *'"type":"event_msg"'* || "$line" == *'"type": "event_msg"'* ]] || return 1
-  [[ "$line" == *'"type":"task_complete"'* || "$line" == *'"type": "task_complete"'* ]] || return 1
-}
-
-# One lookup per thread-index size. An unchanged database starts no python.
-# A failed read waits 60 shell seconds, measured with SECONDS, whether or
-# not the file size changes. An empty success (no thread yet) still sticks
-# until the database grows.
-relay_codex_bind() {
-  local db bytes path rc
-  RELAY_CODEX_ROLLOUT=""
-  db="${CODEX_HOME:-$HOME/.codex}/state_5.sqlite"
-  [[ -f "$db" ]] || return 1
-  if [[ "$RELAY_CODEX_DB_FAIL_SEC" -ge 0 &&
-        "$SECONDS" -lt $((RELAY_CODEX_DB_FAIL_SEC + 60)) ]]; then
-    return 1
-  fi
-  bytes="$(relay_bytes "$db")" || return 1
-  if [[ "$RELAY_CODEX_DB_FAIL_SEC" -lt 0 && "$bytes" == "$RELAY_CODEX_DB_BYTES" ]]; then
-    return 1
-  fi
-  path="$(python3 -IB "$SCRIPT_DIR/codex_gate.py" rollout-path "$AGENT" "$FORMATION_HOME" </dev/null 2>/dev/null)"
-  rc=$?
-  if [[ "$rc" != 0 ]]; then
-    RELAY_CODEX_DB_FAIL_SEC="$SECONDS"
-    return 1
-  fi
-  RELAY_CODEX_DB_FAIL_SEC=-1
-  RELAY_CODEX_DB_BYTES="$bytes"
-  [[ "$path" == /* && -f "$path" ]] || return 1
-  RELAY_CODEX_ROLLOUT="$path"
-}
-
-relay_codex_prepare() {
-  RELAY_CODEX_PID=""
-  RELAY_CODEX_SEEN=""
-  RELAY_CODEX_ROLLOUT=""
-  RELAY_CODEX_DB_BYTES=""
-  RELAY_CODEX_DB_FAIL_SEC=-1
-  RELAY_CODEX_LAUNCHER="$(relay_codex_launcher || true)"
-  RELAY_CODEX_CLI="${FORMATION_RELAY_CLI:-}"
-  if [[ -z "$RELAY_CODEX_CLI" ]]; then
-    # The registry row was already read above. Do not jq again.
-    if [[ "$row" == *'"cli":"codex"'* || "$row" == *'"cli": "codex"'* ]]; then
-      RELAY_CODEX_CLI=codex
-    else
-      RELAY_CODEX_CLI=other
-    fi
-  fi
-  [[ "$RELAY_CODEX_CLI" == codex && -n "$RELAY_CODEX_LAUNCHER" && -x "$RELAY_CODEX_LAUNCHER" ]] || return 0
-  relay_codex_bind || true
-  [[ -n "$RELAY_CODEX_ROLLOUT" ]] || return 0
-  # Baseline the file that already exists. A later size change is a new tail.
-  RELAY_CODEX_SEEN="$(relay_bytes "$RELAY_CODEX_ROLLOUT" || true)"
-}
-
-# Start one #949 wake check when the rollout grows. The same size returns
-# before python, jq, and ps. Nothing is typed. A refused wake waits for the
-# next size change, which is the next completion the checker can see.
-relay_codex_turn_end() {
-  [[ -s "$FORMATION_HOME/orders/events.jsonl" ]] || return 0
-  [[ "$RELAY_CODEX_CLI" == codex ]] || return 0
-  [[ -n "$RELAY_CODEX_LAUNCHER" && -x "$RELAY_CODEX_LAUNCHER" ]] || return 0
-  if [[ -z "$RELAY_CODEX_ROLLOUT" || ! -f "$RELAY_CODEX_ROLLOUT" ]]; then
-    relay_codex_bind || return 0
-  fi
-  local size
-  size="$(relay_bytes "$RELAY_CODEX_ROLLOUT")" || return 0
-  [[ "$size" != "$RELAY_CODEX_SEEN" ]] || return 0
-  if [[ -n "$RELAY_CODEX_PID" ]]; then
-    if ! relay_codex_reaped "$RELAY_CODEX_PID"; then
-      # Leave SEEN behind so this growth is still visible after the child exits.
-      return 0
-    fi
-    RELAY_CODEX_PID=""
-  fi
-  RELAY_CODEX_SEEN="$size"
-  relay_codex_completed "$RELAY_CODEX_ROLLOUT" || return 0
-  python3 -IB "$SCRIPT_DIR/codex_gate.py" turn-end "$AGENT" "$FORMATION_HOME" \
-    "$RELAY_CODEX_LAUNCHER" </dev/null &
-  RELAY_CODEX_PID=$!
-  return 0
-}
-
-# Cache the Codex rollout once, before heartbeats and before the public
-# pidfile. Callers that wait on the pidfile must not race the baseline.
-# An unchanged file must not start python or jq on the polls below.
-relay_codex_prepare
-if [[ -n "$RELAY_READY_FILE" ]]; then
-  relay_publish_pid "$RELAY_READY_FILE" || {
-    echo "$LOG_PREFIX cannot publish ready marker" >&2
-    exit 70
-  }
-fi
-if ! relay_publish_pid "$RELAY_PID_FILE"; then
-  echo "$LOG_PREFIX cannot publish ready relay PID" >&2
-  exit 70
-fi
-if [[ -n "$RELAY_STARTING_PID_FILE" &&
-      "$(cat "$RELAY_STARTING_PID_FILE" 2>/dev/null || true)" == "$$" ]]; then
-  rm -f "$RELAY_STARTING_PID_FILE"
-fi
-
 # A blank line is a heartbeat. Keep each notification pending through a
 # transient PID probe failure, even when no more mailbox writes arrive.
 while IFS=$'\t' read -r seq from <&9; do
-  relay_codex_turn_end
   check_approval
   if [[ -z "$seq" ]]; then
     [[ "$SECONDS" -lt "$NEXT_IDLE_CHECK" ]] || relay_check_server

@@ -62,19 +62,8 @@ answer_kimi_trust_dialog() {
   formation_tmux send-keys -t "$pane_id" Enter
 }
 
-# Check the same snapshot as the editor. A stale editor can sit behind a dialog.
-_screen_dialog_open() {
-  case "$1" in
-    *'No, exit'*|*'Yes, I trust'*|*'Do you trust'*|*'Quick safety check'*|*'Trust and continue'*|\
-    *'requires approval'*|*'Approval request'*|*'Approval required'*|*'Do you want to '*|\
-    *'Approve this action'*|*'Confirm execution'*|*'Confirm this action'*|\
-    *[Ee]'nter to confirm'*|*[Ee]'nter to select'*|*[Ee]'nter to continue'*|*[Ee]'sc to cancel'*) return 0 ;;
-  esac
-  local choice=$'(^|\n)[[:blank:]]*(❯|›)[[:blank:]]*([0-9]+[.)]|Yes|No|Approve|Allow|Deny|Reject|Cancel)'
-  [[ "$1" =~ $choice ]]
-}
-
-# A standalone ❯ can also be a shell prompt after Claude exits.
+# Only initial bootstraps supply a CLI. A stale editor can sit behind a dialog,
+# and a standalone ❯ can also be a shell prompt after Claude exits.
 # KIMI_TRUST_DIALOG=1 when the visible screen is Kimi's project trust dialog.
 _tmux_bootstrap_ready() {
   local pane_id="$1" cli="$2" action="${3:-paste}" screen
@@ -86,7 +75,14 @@ _tmux_bootstrap_ready() {
   if [[ "$cli" == kimi ]] && kimi_trust_dialog_screen "$screen"; then
     KIMI_TRUST_DIALOG=1
   fi
-  _screen_dialog_open "$screen" && return 2
+  case "$screen" in
+    *'No, exit'*|*'Yes, I trust'*|*'Do you trust'*|*'Quick safety check'*|*'Trust and continue'*|\
+    *'requires approval'*|*'Approval request'*|*'Approval required'*|*'Do you want to '*|\
+    *'Approve this action'*|*'Confirm execution'*|*'Confirm this action'*|\
+    *[Ee]'nter to confirm'*|*[Ee]'nter to select'*|*[Ee]'nter to continue'*|*[Ee]'sc to cancel'*) return 2 ;;
+  esac
+  local choice=$'(^|\n)[[:blank:]]*(❯|›)[[:blank:]]*([0-9]+[.)]|Yes|No|Approve|Allow|Deny|Reject|Cancel)'
+  [[ ! "$screen" =~ $choice ]] || return 2
 
   local box=$'(^|\n)[[:blank:]]*│ >([[:blank:]]|\n|$)'
   [[ "$screen" =~ $box ]] && return 0
@@ -103,16 +99,12 @@ _tmux_bootstrap_ready() {
 # visible but unsubmitted. Wait for the render tick, press Enter, then retry
 # after a second delay. Keep this separate from shell-command launch Enter.
 _submit_enter_twice() {
-  local pane_id="$1" cli="${2:-}" seed="${3:-}" binding="${4:-}"
+  local pane_id="$1" cli="${2:-}"
   sleep "${FORMATION_SUBMIT_SETTLE_S:-0.4}" || return
-  _bootstrap_ready_wait "$pane_id" "$cli" "$seed" "$binding" || return
+  _bootstrap_ready_wait "$pane_id" "$cli" || return
   formation_tmux send-keys -t "$pane_id" Enter || return
   sleep "${FORMATION_SUBMIT_RETRY_S:-0.5}" || return
-  if [[ -n "$binding" ]]; then
-    [[ "$(_claude_seed_state "$pane_id" "$seed" "$binding")" == draft ]] || return 0
-  else
-    _bootstrap_ready_wait "$pane_id" "$cli" || return
-  fi
+  _bootstrap_ready_wait "$pane_id" "$cli" || return
   formation_tmux send-keys -t "$pane_id" Enter || return
 }
 
@@ -123,15 +115,7 @@ _bootstrap_ready_wait() {
   local pane_id="$1" cli="$2" rc end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-10}))
   while :; do
     rc=0
-    if [[ -n "${4:-}" ]]; then
-      case "$(_claude_seed_state "$pane_id" "$3" "$4")" in
-        draft) return 0 ;;
-        empty) rc=1 ;;
-        *) return 2 ;;
-      esac
-    else
-      _tmux_bootstrap_ready "$pane_id" "$cli" enter || rc=$?
-    fi
+    _tmux_bootstrap_ready "$pane_id" "$cli" enter || rc=$?
     [[ "$rc" == 1 ]] && (( SECONDS < end )) || return "$rc"
     sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || return
   done
@@ -151,8 +135,8 @@ _bootstrap_ready_wait() {
 #      briefing submit early, and a resulting line starting with / @ # ! is
 #      interpreted as a slash-command / file-search / memory / bash trigger.
 #      Pasted prefixes do NOT trigger those modes — only typed ones do.
-# For a peer, the fourth argument binds the editor to the verified pane.
-# Both Enters require the exact nudge, and no third Enter is allowed.
+# The trailing guarded Enter is belt-and-suspenders for the rare swallow;
+# harmless on an already-submitted (empty) prompt and for Codex.
 # Return codes let callers distinguish retry-safe failures before paste from a
 # pasted-but-unconfirmed submit, where retrying could merge a second nudge into
 # the recipient draft.
@@ -161,103 +145,39 @@ TMUX_SUBMIT_PASTED_UNCONFIRMED=11
 TMUX_SUBMIT_KIMI_UNCONFIRMED=12
 TMUX_SUBMIT_BUSY=13
 TMUX_SUBMIT_NOT_LANDED=14
-TMUX_SUBMIT_DRAFT=15
 
 tmux_send_submit() {
-  local pane_id="$1" text="$2" cli="${3:-}" binding="${4:-}" ready=0
+  local pane_id="$1" text="$2" cli="${3:-}"
   local buf="njslyr-$$-$(date +%s%N)"
-  # A peer must leave a shared pane in copy-mode alone.
-  [[ -n "$binding" ]] || _exit_copy_mode "$pane_id" || return "$TMUX_SUBMIT_NOT_PASTED"
+  # Leave copy-mode first, or the submit Enter below is eaten by it.
+  _exit_copy_mode "$pane_id" || return "$TMUX_SUBMIT_NOT_PASTED"
   printf '%s' "$text" | formation_tmux load-buffer -b "$buf" - ||
     return "$TMUX_SUBMIT_NOT_PASTED"
-  if [[ -n "$binding" ]]; then
-    [[ "$(_claude_seed_state "$pane_id" "" "$binding")" == empty ]] || ready=1
-  else
-    _tmux_bootstrap_ready "$pane_id" "$cli" || ready=$?
-  fi
-  if [[ "$ready" != 0 ]] ||
+  if ! _tmux_bootstrap_ready "$pane_id" "$cli" ||
      ! formation_tmux paste-buffer -t "$pane_id" -b "$buf" -p -d; then
     formation_tmux delete-buffer -b "$buf" 2>/dev/null || true
     return "$TMUX_SUBMIT_NOT_PASTED"
   fi
-  if ! _submit_enter_twice "$pane_id" "$cli" "$text" "$binding"; then
-    if [[ -n "$binding" && "$(_claude_seed_state "$pane_id" "$text" "$binding")" == draft ]]; then
-      return "$TMUX_SUBMIT_DRAFT"
-    fi
+  _submit_enter_twice "$pane_id" "$cli" ||
     return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
-  fi
-  if [[ "$cli" == claude || -n "$binding" ]]; then
-    _claude_seed_confirm "$pane_id" "$text" "$binding"
-  fi
+  [[ "$cli" != claude ]] || _claude_seed_confirm "$pane_id" "$text" ||
+    return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
 }
 
 # Claude Code v2.1.352 can drop both Enters under a start-up notice, leaving
 # the seed as a draft (#920). Prints submitted, draft (our seed alone in the
-# editor row under a ─── rule) or unknown. A peer also requires a live
-# binding and both rules around one editor line, even before the paste.
+# editor row under a ─── rule) or unknown.
 _claude_seed_state() {
-  local pane_id="$1" seed="$2" binding="${3:-}" screen line prev="" row="" first
-  local prompt=❯ frame=none running=0
-  local header cursor="" styled raw y=0
-  if [[ -n "$binding" ]]; then
-    screen="$(formation_tmux display-message -p -t "$pane_id" \
-      '#{pid}|#{pane_id}|#{pane_dead}|#{pane_in_mode}|#{@formation_identity_locked}|#{@formation_cli}|#{cursor_flag}|#{cursor_x}|#{cursor_y}' \
-      \; capture-pane -p -e -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
-    header="${screen%%$'\n'*}"
-    [[ "${header%|*|*|*}" == "$binding" ]] || { echo 'pane binding changed or in copy mode'; return; }
-    cursor="${header#"$binding|"}"
-    styled="${screen#*$'\n'}"
-    # Keep an unstyled copy of the same capture for dialog, busy and draft checks.
-    screen="$(LC_ALL=C sed -E $'s/\033\\[[0-9;:]*m//g' <<<"$styled")" || { echo unknown; return; }
-    [[ "$binding" != *'|codex' ]] || prompt=›
-  else
-    screen="$(formation_tmux capture-pane -p -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
-  fi
+  local pane_id="$1" seed="$2" screen line prev="" row="" first
+  _pane_dialog_open "$pane_id" claude && { echo unknown; return; }
+  screen="$(formation_tmux capture-pane -p -t "$pane_id" 2>/dev/null)" || { echo unknown; return; }
   screen="${screen//$'\302\240'/ }"
-  _screen_dialog_open "$screen" && { echo dialog; return; }
-  if _screen_turn_running "$screen"; then
-    [[ -n "$binding" ]] || { echo submitted; return; }
-    [[ -n "$seed" ]] || { echo 'running turn'; return; }
-    running=1
-  fi
+  _screen_turn_running "$screen" && { echo submitted; return; }
   while IFS= read -r line; do
     line="${line#"${line%%[![:blank:]]*}"}"
-    if [[ "$frame" == open ]]; then
-      if [[ "$line" == ───* ]]; then frame=closed; else frame=multiline; fi
-    fi
-    if [[ "$prev" == ───* && "$line" == "$prompt"* ]]; then
-      row="${line#"$prompt"}"
-      row="${row# }"
-      row="${row%"${row##*[![:blank:]]}"}"
-      # Like codex_gate.py idle_editor, accept only an entirely dim hint
-      # with the visible cursor on the first input cell of this exact row.
-      if [[ -n "$binding" && -n "$row" ]]; then
-        local sgr=$'(\033\\[[0-9;:]*m)*' dim=$'\033\\[(0;)?2m[^\033]+\033\\[0m'
-        local hint="^$sgr$prompt$sgr $dim$"
-        raw="$(LC_ALL=C sed -n "$((y + 1))p" <<<"$styled")" || { echo unknown; return; }
-        if [[ "${raw//$'\302\240'/ }" =~ $hint ]]; then
-          # A dim copy cannot prove either an editable draft or a submitted turn.
-          [[ -n "$seed" && "$row" == *"$seed"* ]] && { echo unknown; return; }
-          [[ "$cursor" == "1|2|$y" ]] && row=""
-        fi
-      fi
-      frame=open
-    fi
+    [[ "$prev" == ───* && "$line" == ❯* ]] && row="${line#❯}" && row="${row# }" && row="${row%"${row##*[![:blank:]]}"}"
     prev="$line"
-    y=$((y + 1))
   done <<<"$screen"
-  if [[ -n "$binding" ]]; then
-    [[ "$frame" == closed ]] || { echo unknown; return; }
-    if [[ -z "$row" ]]; then
-      if [[ "$running" == 1 || ( -n "$seed" && "$screen" == *"$seed"* ) ]]; then
-        echo submitted
-      else
-        echo empty
-      fi
-      return
-    fi
-    [[ "$running" == 0 && "$row" == "$seed" ]] || { echo non-empty; return; }
-  fi
   first="${seed%%$'\n'*}"
   if [[ -z "$row" ]]; then
     # An empty editor alone is not proof: the paste may not be drawn yet.
@@ -275,19 +195,18 @@ _claude_seed_state() {
 # Wait for the seed to leave the editor. A draft that stays for the whole
 # window gets one more Enter, only while the editor holds our seed alone.
 _claude_seed_confirm() {
-  local pane_id="$1" seed="$2" binding="${3:-}" retried=0 state
+  local pane_id="$1" seed="$2" retried=0 state
   local end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-10}))
   while :; do
-    state="$(_claude_seed_state "$pane_id" "$seed" "$binding")"
+    state="$(_claude_seed_state "$pane_id" "$seed")"
     [[ "$state" == submitted ]] && return 0
     if (( SECONDS >= end )); then
-      [[ "$state" == draft && "$retried" == 0 ]] || return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
-      [[ -z "$binding" ]] || return "$TMUX_SUBMIT_DRAFT"
-      formation_tmux send-keys -t "$pane_id" Enter || return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
+      [[ "$state" == draft && "$retried" == 0 ]] || return 1
+      formation_tmux send-keys -t "$pane_id" Enter || return 1
       retried=1
       end=$((SECONDS + ${FORMATION_SUBMIT_CONFIRM_S:-10}))
     fi
-    sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || return "$TMUX_SUBMIT_PASTED_UNCONFIRMED"
+    sleep "${FORMATION_SUBMIT_CONFIRM_POLL_S:-0.5}" || return 1
   done
 }
 

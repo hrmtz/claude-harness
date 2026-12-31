@@ -722,10 +722,10 @@ Parent (lead) commands:
                                           Remote workers can message spawned peers on
                                           the same host without --inject.
   formation wake <id>                     Type the fixed nudge "read formation inbox"
-                                          into an idle local or remote child. A
-                                          registered peer can wake a local recipient
-                                          once per unread mail from that peer.
-                                          Refuses dialogs and stale tmux servers.
+                                          into this parent's idle child. Waits out a
+                                          running turn. Types nothing into a dialog.
+                                          Local or remote. Another parent's child is
+                                          refused. A stale tmux server is refused.
                                           A local register row with no session id
                                           is accepted when its socket, server pid
                                           and pane match. A bad field names itself.
@@ -3884,24 +3884,20 @@ cmd_inbox() {
   fi
 }
 
-# Local registry wins. Only wake can take the local peer route.
+# Parent-only. Local registry wins: a wrong parent is exit 8 and is not
+# retried as a remote id. Remote rows are reached only when no local row exists.
 child_prepare() {
-  local id="$1" usage="$2" action="${3:-}" row remote parent_here
+  local id="$1" usage="$2" row remote parent_here
   remote_require_parent || return $?
   [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] || { echo "$usage" >&2; return 2; }
   row="$(registry_get "$id")" || return 2
   if [[ -n "$row" ]]; then
     parent_here="$(jq -r '.parent_id // empty' <<<"$row")" || return 2
-    CHILD_KIND=local
     if [[ "$parent_here" != "$parent_id" ]]; then
-      [[ "$action" == wake ]] || { child_local_refuse "$id belongs to another parent"; return; }
-      if [[ "$MAILBOX_CALLER_CONTEXT" != worker || "$MAILBOX_CALLER_WORKER" != "$parent_id" ]]; then
-        child_local_refuse "$id belongs to another parent; peer wake requires a registered caller"
-        return
-      fi
-      [[ "$id" != "$parent_id" ]] || { child_local_refuse "cannot wake yourself"; return; }
-      CHILD_KIND=peer
+      echo "formation: REFUSED (exit 8): $id belongs to another parent" >&2
+      return 8
     fi
+    CHILD_KIND=local
     CHILD_ROW="$row"
     return 0
   fi
@@ -3912,7 +3908,7 @@ child_prepare() {
   fi
   parent_here="$(jq -r '.parent_id // empty' <<<"$remote")" || return 2
   if [[ "$parent_here" != "$parent_id" ]]; then
-    echo "formation: REFUSED (exit 8): remote recipient $id belongs to another parent" >&2
+    echo "formation: REFUSED (exit 8): $id belongs to another parent" >&2
     return 8
   fi
   if jq -e '.state == "active" and .origin == "spawn"' <<<"$remote" >/dev/null; then
@@ -3933,7 +3929,7 @@ child_prepare() {
 # Refuse a missing socket before any tmux call, which would start a server.
 # child_local_check runs under `||`, so set -e does not stop it. Return after
 # every refusal. A hand-registered row stores session_id null (#867). Socket,
-# server pid and pane are the proof. Peers also check the live identity lock.
+# server pid and pane are the proof; the caller is already the parent.
 # A spawn row still requires its session id on the pane.
 child_local_refuse() {
   echo "formation: REFUSED (exit 8): $1" >&2
@@ -4035,58 +4031,6 @@ child_local_wake() {
   [[ "$rc" == 0 ]] || return "$rc"
   child_wake_status "$id" "$word"
 }
-
-# Only called with the recipient directory locked.
-peer_wake_record() {
-  local dir="$1" seq="$2"
-  printf '%s\n' "$seq" >"$dir/.pending" && mv "$dir/.pending" "$dir/$parent_id" ||
-    { child_local_refuse "cannot save peer wake state"; return; }
-}
-
-# Serialize peers on the recipient, including senders with different mail.
-peer_local_wake() (
-  local id="$1" dir="$MAILBOX_DIR/peer-wake/$1" seq last=0 marker text binding state rc=0
-  [[ "$MAILBOX_LOG" == "$FORMATION_HOME/mailbox/log.jsonl" ]] ||
-    { child_local_refuse "peer wake requires the canonical mailbox"; return; }
-  umask 077
-  mkdir -p "$dir" && exec 201<"$dir" && h_flock -x 201 0 ||
-    { child_local_refuse "cannot lock peer wake state"; return; }
-  child_local_check || return
-  child_nudge_cli || return
-  [[ -n "$FORMATION_NUDGE_CLI" ]] || { child_local_refuse "unknown peer editor"; return; }
-  seq="$(mailbox_read "$id" "" --latest-from "$parent_id")" ||
-    { child_local_refuse "cannot read peer mail"; return; }
-  [[ "$seq" =~ ^[1-9][0-9]{0,17}$ ]] ||
-    { child_local_refuse "no unread mail from $parent_id to $id"; return; }
-  if [[ -e "$dir/$parent_id" || -L "$dir/$parent_id" ]]; then
-    [[ -f "$dir/$parent_id" && ! -L "$dir/$parent_id" ]] &&
-      last="$(LC_ALL=C tr '\000' '?' <"$dir/$parent_id")" && [[ "$last" =~ ^(0|[1-9][0-9]{0,17})$ ]] ||
-      { child_local_refuse "invalid peer wake state"; return; }
-    if [[ "$seq" -le "$last" ]] && ! mailbox_seq_stale "$last"; then
-      child_local_refuse "$id already woken for mail from $parent_id through seq=$last"
-      return
-    fi
-  fi
-  binding="$(jq -r '.tmux_server_pid' <<<"$CHILD_ROW")|$CHILD_PANE|0|0|$id|$FORMATION_NUDGE_CLI"
-  marker="$(_nudge_marker "$parent_id" "$seq")" || return
-  text="$marker $FORMATION_WAKE_NUDGE"
-  state="$(_claude_seed_state "$CHILD_PANE" "" "$binding")"
-  [[ "$state" == empty ]] || { child_local_refuse "peer prompt: $state"; return; }
-  # Reserve before input. Only a proven pre-paste failure permits a retry.
-  peer_wake_record "$dir" "$seq" || return
-  tmux_send_submit "$CHILD_PANE" "$text" "$FORMATION_NUDGE_CLI" "$binding" || rc=$?
-  case "$rc" in
-    0) state='turn started' ;;
-    "$TMUX_SUBMIT_NOT_PASTED")
-      peer_wake_record "$dir" "$last" || return
-      child_local_refuse "peer paste refused"
-      return ;;
-    "$TMUX_SUBMIT_DRAFT") state=typed-not-submitted; rc=$TMUX_SUBMIT_PASTED_UNCONFIRMED ;;
-    *) state=unknown; rc=$TMUX_SUBMIT_PASTED_UNCONFIRMED ;;
-  esac
-  printf 'wake %s result=%s\n' "$id" "$state"
-  return "$rc"
-)
 
 child_peek_lines() {
   local lines="${1:-}"
@@ -4281,10 +4225,9 @@ cmd_wake() {
     return 0
   fi
   [[ $# == 1 ]] || { echo "usage: formation wake <id>" >&2; return 2; }
-  child_prepare "$id" "usage: formation wake <id>" wake || return $?
+  child_prepare "$id" "usage: formation wake <id>" || return $?
   case "$CHILD_KIND" in
     local) child_local_wake "$id" ;;
-    peer) peer_local_wake "$id" ;;
     remote) child_remote_wake "$id" ;;
     remote_manual) child_manual_reach wake "$id" ;;
     *) echo "formation: remote wake failed" >&2; return 2 ;;
@@ -4661,7 +4604,8 @@ cmd_request_transition() {
   fi
   mailbox_signal_durable_row "$worker" "$pane" "$notify_seq" "$actor" \
     "$FORMATION_DIR" >&2 || signal_rc=$?
-  # The durable pre-transition snapshot proves the worker is waiting on this exact request
+  # ACK/resolve is the only nonexclusive prompt-wake exception. The durable
+  # pre-transition snapshot proves the worker is waiting on this exact request
   # and that the sender is its recorded parent. Retries do not inject twice.
   if [[ "$transitioned" == "true" ]]; then
     mailbox_inject_waiting_request_nudge "$pane" "$notify_seq" "$actor" \
