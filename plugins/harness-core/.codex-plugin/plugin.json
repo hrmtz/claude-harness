@@ -1,6 +1,6 @@
 {
   "name": "harness-core",
-  "version": "0.1.0+codex.20261227031958",
+  "version": "0.1.0+codex.20261231084922",
   "description": "Credential-leak prevention and workflow safety hooks for Codex.",
   "author": {
     "name": "hrmtz",
