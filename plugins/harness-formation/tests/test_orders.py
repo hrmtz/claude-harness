@@ -1214,6 +1214,90 @@ printf '%%s\\n' "$5" >>"$HOME/queued"
         self.refuse("worker", "orders", code=75)
         self.assertEqual(len(load(self.log)), 1)
 
+    def test_tactic_per_order_and_read_back(self):
+        names = ("ガンガンいこうぜ", "みんながんばれ", "いのちをだいじに", "いろいろやろうぜ", "めいれいさせろ")
+        text = "inspect the private fixture"
+        keys = [self.order(text, "--tactic", name) for name in names]
+        plain = self.order(text)
+        self.assertEqual(len(set(keys + [plain])), 6)
+        self.assertEqual(self.order(text, "--tactic", names[0]), keys[0])
+        self.assertEqual(self.order(text), plain)
+        rows = load(self.log)
+        self.assertEqual([r["tactic"] for r in rows[:-1]], list(names))
+        self.assertNotIn("tactic", rows[-1])
+        self.assertEqual([r["body"] for r in load(self.f.log)], [f"[ORDER {k}]" for k in keys + [plain]])
+        status = self.call("old", "status")
+        self.assertNotIn(text, status)
+        self.assertNotRegex(status, rf"(?m)^{plain} ")
+        for view in (status, self.call("worker", "orders"), self.call("worker", "inbox"),
+                     self.shell("order_view remote worker"),
+                     self.hook("worker", "SessionStart", source="startup")):
+            for key, name in zip(keys, names):
+                self.assertRegex(view, rf"(?m)^{key} order OPEN .*tactic={name}")
+            self.assertNotRegex(view, rf"(?m)^{plain} .*tactic=")
+
+        key, name = keys[0], names[0]
+        reading = "I will check the sample"
+        for _ in range(2):
+            self.assertEqual(self.call("worker", "ack", key, reading), f"{key} old IN_FORCE tactic={name}\n")
+        self.assertEqual(load(self.log)[-1]["reading"], reading)
+        self.assertEqual(load(self.log)[-1]["tactic"], name)
+        self.assertIn(f"{key} order IN_FORCE from=old to=worker tactic={name}", self.call("old", "status"))
+        reply = self.call("old", "inbox")
+        self.assertIn(f"{key} read from=worker IN_FORCE tactic={name}", reply)
+        self.assertIn(f"| read back: {reading}", reply)
+        for source in ("compact", "resume"):
+            view = self.hook("worker", "SessionStart", source=source)
+            self.assertIn(f"{key} order IN_FORCE tactic={name}  | read back: {reading}", view)
+            self.assertIn(f"{keys[1]} order OPEN tactic={names[1]}", view)
+        self.call("worker", "resolve", key, "checked")
+        self.assertNotIn(name, self.call("old", "status"))
+        self.assertIn(name, self.call("old", "orders", "--all"))
+        self.assertEqual(self.call("worker", "ack", plain, reading), f"{plain} old IN_FORCE\n")
+        self.assertNotIn("tactic", load(self.log)[-1])
+
+    def test_invalid_tactic_writes_nothing(self):
+        home = self.f.root / "unused"
+        for values in ([], [""], ["unknown"], ["みんながんばれ "], ["ガンガンいこうぜ\n"],
+                       ["いろいろやろうぜ", "--tactic", "めいれいさせろ"]):
+            args = ["order", "--why", "test", "--tactic", *values]
+            if values:
+                args.extend(["worker", "test"])
+            result = subprocess.run([fixture.CLI, *args], env=dict(self.f.env, FORMATION_HOME=str(home)),
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("--tactic", result.stderr)
+            self.assertFalse(home.exists())
+
+    def test_tactic_does_not_change_decisions(self):
+        key = self.order("review the sample")
+        self.call("worker", "inbox")
+        original = load(self.log)[0]
+        self.shell('request_create worker old "may I proceed?"')
+        ask = self.f.events.read_bytes()
+        workers = load(self.f.registry)
+        sid = str(uuid.uuid4())
+        workers[0].update(cli="codex", session_id=sid)
+        dump(self.f.registry, workers)
+        (self.f.directory / f"codex-gate-{sid}").touch()
+        for fields in ({}, {"tactic": "ガンガンいこうぜ"}, {"tactic": "めいれいさせろ"}, {"tactic": "unknown\nextra"}):
+            dump(self.log, [dict(original, **fields)])
+            status = self.call("old", "status")
+            self.assertIn("[APPROVAL] Briefing held", status)
+            self.assertIn("WAITING_PARENT worker=worker", status)
+            self.assertNotIn("unknown\nextra", status)
+            self.assertEqual(self.shell("order_view Stop worker"), f"block Run formation inbox. OPEN order {key}\n")
+            self.refuse("worker", "done", "too soon", contains=key)
+            self.refuse("new", "ack", key, "wrong actor", code=5, contains="not addressed to you")
+            self.refuse("worker", "ack", key, "ok", contains="own words")
+            self.refuse("worker", "resolve", key, "too soon", contains="read it back first")
+            self.assertEqual(self.f.events.read_bytes(), ask)
+            self.assertEqual(len(load(self.log)), 1)
+            self.assertEqual(len(load(self.f.log)), 1)
+            dump(self.log, [dict(original, parent_id="new", **fields)])
+            self.assertEqual(self.shell("order_view Stop worker"), f"mail Run formation inbox. OPEN request {key}\n")
+            self.assertEqual(self.shell("order_view done worker"), "")
+
     def test_distinct_fields_and_expired_unread_replacement(self):
         a = self.order("same")
         b = self.order("same", "--stop")

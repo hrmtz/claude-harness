@@ -131,7 +131,9 @@ order_require_caller() {
 
 _order_command() (
   local action="$1"; shift
-  local -a nudges=() codex_wakes=()
+  local -a nudges=() codex_wakes=() tactic=()
+  # Keep the validated stance out of the guard's input.
+  case "$action" in order|stop|cancel) tactic=("$1"); shift ;; esac
   local nudge rc=0
   h_flock -s 202 10 || exit 75
   mailbox_require_identity || exit $?
@@ -148,7 +150,7 @@ _order_command() (
   _order_store request_init || exit 1
   {
     h_flock -x 207 10 || exit 75
-    _order_apply "$action" "$MAILBOX_CALLER_WORKER" "$@" || rc=$?
+    _order_apply "$action" "$MAILBOX_CALLER_WORKER" ${tactic[@]+"${tactic[@]}"} "$@" || rc=$?
   } 207>>"$FORMATION_ORDER_LOCK"
   # The idle check can take seconds. Let recipients read and answer in the meantime.
   for nudge in ${nudges[@]+"${nudges[@]}"}; do
@@ -191,12 +193,12 @@ order_reap() {
 order_view() (
   # A busy ledger must leave time for the mail checks in hooks and observers.
   local wait=10
-  case "$1" in SessionStart|Stop|alerts|lead-alerts) wait=1 ;; esac
+  case "$1" in SessionStart|Stop|alerts|lead-alerts|status) wait=1 ;; esac
   h_flock -s 202 "$wait" || exit 75
   if [[ ! -e "$FORMATION_ORDER_LOG" && ! -L "$FORMATION_ORDER_LOG" ]]; then
     case "$1" in
       inbox|history|remote) exit 10 ;;
-      done|SessionStart|Stop|alerts|lead-alerts) exit 0 ;;
+      done|SessionStart|Stop|alerts|lead-alerts|status) exit 0 ;;
     esac
     echo "(empty)"
     exit 0
@@ -246,11 +248,16 @@ cmd_orders() {
 }
 
 cmd_order() {
-  local kind=order why="" free="" until="" answer_in=30m own="" text
+  local kind=order why="" free="" until="" answer_in=30m own="" tactic="" text
   local -a replaces=()
   while (( $# )); do
     case "$1" in
       --stop) kind=stop; shift ;;
+      --tactic)
+        [[ -z "$tactic" ]] || { echo 'formation: specify --tactic only once' >&2; return 2; }
+        python3 -IB "$LIB_DIR/orders.py" --check-tactic "${2:-}" || return $?
+        tactic="$2"
+        shift 2 ;;
       --why|--free|--until|--answer-in|--replaces|--own)
         [[ ${2:-} =~ [^[:space:]] ]] || { message_usage order >&2; return 2; }
         case "$1" in
@@ -271,7 +278,10 @@ cmd_order() {
   message_body order text 1 "$@" || return $?
   [[ -n "$text" ]] || return 0
   [[ "$kind" != order || -n "$until" ]] || until=24h
-  _order_command "$kind" "$1" "$text" "$why" "$free" "$until" "$answer_in" "$own" ${replaces[@]+"${replaces[@]}"}
+  # Invalid tactics must leave even a fresh Formation home untouched.
+  registry_init || return $?
+  lock_command_route order || return $?
+  _order_command "$kind" "$tactic" "$1" "$text" "$why" "$free" "$until" "$answer_in" "$own" ${replaces[@]+"${replaces[@]}"}
 }
 
 cmd_cancel() {
@@ -281,7 +291,7 @@ cmd_cancel() {
   [[ ${#keys[@]} -gt 0 ]] || { message_usage cancel >&2; return 2; }
   message_body cancel why 0 "$@" || return $?
   [[ -n "$why" ]] || return 0
-  _order_command cancel "" "stop this" "$why" "" "" 30m "" "${keys[@]}"
+  _order_command cancel "" "" "stop this" "$why" "" "" 30m "" "${keys[@]}"
 }
 
 order_answer() {
