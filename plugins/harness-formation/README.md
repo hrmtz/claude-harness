@@ -249,6 +249,12 @@ accepted work as a duration from issue (default `24h`) or a UTC time
 Give your own reading. A copy of the order or a bare `ok` fails.
 Act only while IN_FORCE. A late `ack` can return OVER.
 
+The owner or parent can add `--tactic いろいろやろうぜ` or another
+[listed tactic](skills/formation/SKILL.md#3-supervise) to an order. The name
+appears with that order in `orders`, `inbox`, the read-back and SessionStart.
+`formation status` lists active orders with named tactics. A tactic changes
+no permissions or approval requirements.
+
 **Change or cancel.** If the inputs are missing, the worker can object once
 before accepting with `formation object ord-1 "The old inputs are missing"`
 and wait. The sender or current parent can replace the order with

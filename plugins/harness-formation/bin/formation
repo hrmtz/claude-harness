@@ -47,7 +47,7 @@ message_usage() {
     msg) args='[--inject] <worker_id> <text>' ;;
     wake) args='<id>' ;;
     peek) args='<id> [lines]' ;;
-    order) args='--why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>' ;;
+    order) args='--why <purpose> [--tactic <name>] [--free <scope>] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>' ;;
     orders) args='[--all]' ;;
     object) args='ord-N <reason>' ;;
     cancel) args='ord-N... <why>' ;;
@@ -100,7 +100,7 @@ registry_init() {
 # Remote registration validates the stores first. A backfill preview must not touch them.
 if [[ "${BASH_SOURCE[0]}" != "$0" ||
       ( "${1:-}" != spawn && "${1:-}" != remote-register && "${1:-}" != claude-account && "${1:-}" != reparent &&
-        "${1:-}" != registry-backfill &&
+        "${1:-}" != registry-backfill && "${1:-}" != order &&
         ( "${1:-}" != msg || -z "${FORMATION_REMOTE_DIR:-}" ) ) ]]; then
   registry_init
 fi
@@ -732,7 +732,8 @@ Parent (lead) commands:
   formation peek <id> [lines]             Read-only pane capture, framed as untrusted
                                           data. lines is 1-200; default is the
                                           visible screen. Parent only.
-  formation status                        List workers, recorded MCP failures and remote heartbeat freshness
+  formation status                        List workers, active order tactics, recorded MCP failures
+                                          and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
   formation registry-backfill [--socket PATH]... [--apply]
@@ -755,9 +756,10 @@ Parent (lead) commands:
                                           Outside tmux use --operator before reparent.
   formation reparent --apply <handoff_id> Apply or resume a recorded handoff.
   formation reparent --cancel <handoff_id> Revoke an unused approval.
-  formation order --why <purpose> [--free <scope>] [--until 24h|UTC] [--answer-in 30m]
-                  [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>
+  formation order --why <purpose> [--tactic <name>] [--free <scope>] [--until 24h|UTC]
+                  [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>
                                           Send local orders, one number per recipient.
+                                          --tactic names the stance for this order only.
                                           --own cites the owner's words (formation own).
                                           A lead spawned by another host can also send,
                                           replace, cancel and view local orders when
@@ -3481,6 +3483,9 @@ cmd_status() (
     requests=''
     echo '!! DONE state unavailable'
   fi
+  if [[ -s "$FORMATION_ORDER_LOG" ]]; then
+    order_view status || echo '!! order status unavailable'
+  fi
   if [[ -z "$registry" ]]; then
     printf '%s\n' "${remote:-(no workers)}"; return
   fi
@@ -4727,6 +4732,19 @@ cmd_requests_compact() {
   esac
 }
 
+lock_command_route() {
+  local cmd="$1" actor; shift
+  formation_route_lock || return $?
+  if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
+    actor="$(mailbox_require_identity && self_id)" || return 8
+    case "$cmd" in
+      registry-prune) formation_route_ready "*" ;;
+      reap|repair-parent) formation_route_ready "$actor" "${!#}" ;;
+      *) formation_route_ready "$actor" ;;
+    esac
+  fi
+}
+
 # Only dispatch when executed directly; allow `source`-ing for unit tests
 # (tests exercise pure helpers like resolve_bypass_default / is_credential_like
 # without spawning tmux panes).
@@ -4736,16 +4754,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   # must stay on the same side of a handoff. Never pin a lock in a follower.
   case "$cmd:${1:-}" in
     inbox:--follow) ;;
-    report:*|done:*|ask:*|ack:*|resolve:*|order:*|orders:*|object:*|cancel:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*|wake:*|peek:*)
-      formation_route_lock || exit $?
-      if [[ -e "$FORMATION_DIR/reparent/pending" ]]; then
-        actor="$(mailbox_require_identity && self_id)" || exit 8
-        case "$cmd" in
-          registry-prune) formation_route_ready "*" ;;
-          reap|repair-parent) formation_route_ready "$actor" "${!#}" ;;
-          *) formation_route_ready "$actor" ;;
-        esac
-      fi ;;
+    report:*|done:*|ask:*|ack:*|resolve:*|orders:*|object:*|cancel:*|ack-done:*|inbox:*|review-request:*|reap:*|repair-parent:*|rebind-remote:*|registry-prune:*|wake:*|peek:*)
+      lock_command_route "$cmd" "$@" ;;
   esac
   case "$cmd" in
     spawn)  cmd_spawn  "$@" ;;

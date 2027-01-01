@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -31,6 +32,8 @@ from codex_deploy_release import Hold, require
 
 
 PHASES = ("inventory", "announce", "quiet", "switch", "probe", "reopen", "report")
+PROBE_SPAWN = ('CODEX_HOME="${PROFILE:?home required}" formation spawn --cli codex '
+               '--model gpt-6.3-astra --effort low "${BRIEF:?probe briefing required}"')
 
 
 def arguments(argv):
@@ -112,6 +115,7 @@ def announce(args, state, rows, homes, carried):
 def instructions(state):
     for home, worker in state["probe_ids"].items():
         print(f"probe={worker} parent={state['owner']} home={host.fingerprint(home)}")
+        print(PROBE_SPAWN, shlex.quote(worker))
     for thread, nonce in state["challenges"].items():
         print(f"exception={thread} challenge={nonce}")
 
