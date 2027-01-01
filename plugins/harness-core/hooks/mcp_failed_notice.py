@@ -13,11 +13,12 @@ import time
 
 MAX_LOG_BYTES = 1024 * 1024
 MAX_INPUT_BYTES = 8 * 1024 * 1024
+SCAN_SECONDS = 0.15
 NEXT_INCOMPLETE = {b"": b"1\n", b"1\n": b"2\n", b"2\n": b"closed\n"}
 
 
-def last_dial_failed(directory, session):
-    """Return None if the latest attempt cannot be determined safely."""
+def last_dial(directory, session):
+    """An empty string means no attempt was found. None means the scan was incomplete."""
     # Claude names each file with its UTC start time. A successful retry logs
     # dial_start but no success event, so never search past a newer attempt.
     with os.scandir(directory) as files:
@@ -46,21 +47,21 @@ def last_dial_failed(directory, session):
                 return None
             latest = event
         if latest:
-            return latest == "dial_failed"
-    return False
+            return latest
+    return ""
 
 
-def connection_notices(project, session):
-    from mcp_fallbacks import FALLBACKS
-
+def failed_servers(project, session):
+    """Return safe names and scan completeness. No matching dial means unknown."""
     cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
     root = cache / "claude-cli-nodejs" / project
     try:
         if not stat.S_ISDIR(root.lstat().st_mode):
-            return [], False
+            return None, False
     except FileNotFoundError:
-        return [], True
-    notices = []
+        return None, True
+    failures = []
+    seen = False
     complete = True
     with os.scandir(root) as entries:
         for entry in entries:
@@ -68,19 +69,29 @@ def connection_notices(project, session):
             if not match or not entry.is_dir(follow_symlinks=False):
                 continue
             try:
-                failed = last_dial_failed(entry.path, session)
+                event = last_dial(entry.path, session)
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                failed = None
-            if failed is None:
+                event = None
+            if event is None:
                 complete = False
-            if not failed:
-                continue
-            name = match[1]
-            line = (f"MCP `{name}` failed to connect earlier in this session. "
-                    "Tell the owner once to check `/mcp` at this pane and reconnect if needed.")
-            if name in FALLBACKS:
-                line += f" If unavailable, use `{FALLBACKS[name]}`."
-            notices.append(line)
+            elif event:
+                seen = True
+                if event == "dial_failed":
+                    failures.append(match[1])
+    return (failures if seen else None), complete
+
+
+def connection_notices(project, session):
+    from mcp_fallbacks import FALLBACKS
+
+    failures, complete = failed_servers(project, session)
+    notices = []
+    for name in failures or ():
+        line = (f"MCP `{name}` failed to connect earlier in this session. "
+                "Tell the owner once to check `/mcp` at this pane and reconnect if needed.")
+        if name in FALLBACKS:
+            line += f" If unavailable, use `{FALLBACKS[name]}`."
+        notices.append(line)
     return notices, complete
 
 
@@ -134,7 +145,7 @@ def main():
 
 if __name__ == "__main__":
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(0))
-    signal.setitimer(signal.ITIMER_REAL, 0.15)
+    signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
     try:
         main()
     except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):

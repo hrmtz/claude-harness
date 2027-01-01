@@ -158,7 +158,7 @@ directory when its case applies:
 ### 3. Supervise
 
 ```bash
-formation status          # all workers: task, age, last mailbox report (or last pane line)
+formation status          # task, age, MCP failures, last mailbox report (or last pane line)
 formation integration-audit --repo OWNER/REPO  # read-only reconciliation of work, PRs and issues
 formation registry-check  # read-only: each registry row vs live panes (ok | stale_dead_pane | stale_pane_reused)
 formation registry-backfill [--socket PATH]... [--apply]  # preview legacy tmux bindings before rollout
@@ -319,6 +319,10 @@ leaves it unread.
 
 `[PANE CLOSED]` in `formation status` marks a registry row whose pane is gone
 without a reap. The text after it is the last report, not a current state.
+
+For `mcp=failed:<servers>`, ask the owner to check `/mcp` in that Claude pane.
+`mcp=-` means no recorded failures were found for a session with dial records.
+`mcp=?` means unknown, including remote and non-Claude workers.
 
 #### Status text is not state (#288)
 

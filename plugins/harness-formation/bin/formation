@@ -732,7 +732,7 @@ Parent (lead) commands:
   formation peek <id> [lines]             Read-only pane capture, framed as untrusted
                                           data. lines is 1-200; default is the
                                           visible screen. Parent only.
-  formation status                        List workers and remote heartbeat freshness
+  formation status                        List workers, recorded MCP failures and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
   formation registry-backfill [--socket PATH]... [--apply]
@@ -3453,7 +3453,7 @@ remote_status() {
       now="${EPOCHSECONDS:-$(date +%s)}"  # Bash 3.2 lacks EPOCHSECONDS.
       if (( seen > now || now - seen >= limit )); then state=stale; fi
     fi
-    printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s\n' "$id" "$pane" "[$cli${account:+@$account}]" "$host" "$state" "$parent"
+    printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s mcp=?\n' "$id" "$pane" "[$cli${account:+@$account}]" "$host" "$state" "$parent"
   done <<<"$rows"
 }
 
@@ -3487,27 +3487,27 @@ cmd_status() {
     group_by(.worker_id) | map(length as $count | .[0]
       | {key: .worker_id, value: {request_id, count: $count, ts: (.created_at // .updated_at // ""),
           parent_id: (.parent_id | brief), question: (.question | brief)}}) | from_entries')"
-  local gone account_mismatches=unchecked
+  local gone claude_status=unchecked
   gone="$(registry_classify_rows <<<"$registry" 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
   while IFS= read -r row; do
     local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
-    local relay parent_id parent_pane parent_route approval sid
-    id="$(echo "$row" | jq -r '.id')"
-    pane="$(echo "$row" | jq -r '.pane_id // empty')"
-    cli="$(echo "$row" | jq -r '.cli // "claude"')"
-    account="$(echo "$row" | jq -r '.account // empty')"
-    if [[ "$cli" == claude && -n "$account" ]]; then
-      # Probe once, only when a local label needs checking. Unknown stays unmarked.
-      if [[ "$account_mismatches" == unchecked ]]; then
-        account_mismatches="$(python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)" || account_mismatches=""
+    local relay parent_id parent_pane parent_route approval sid mcp='?'
+    # Decode the fixed fields together. Keep free text out of the delimiter format.
+    IFS='|' read -r id pane cli account spawned parent_id parent_pane sid <<<"$(jq -r '
+      [.id, .pane_id, (.cli // "claude"), .account, .spawned, .parent_id, .parent_pane, .session_id]
+      | map(. // "" | tostring | gsub("[|\r\n]"; "?")) | join("|")' <<<"$row")"
+    if [[ "$cli" == claude ]]; then
+      if [[ "$claude_status" == unchecked ]]; then
+        claude_status="$(python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)" || claude_status=""
       fi
-      if [[ "$account_mismatches" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
+      if [[ -n "$account" && "$claude_status" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
+      if [[ "$claude_status" == *"|$id|$pane|mcp="* ]]; then
+        mcp="${claude_status#*"|$id|$pane|mcp="}"
+        mcp="${mcp%%|*}"
+      fi
     fi
-    task="$(echo "$row" | jq -r '.task // "-"')"
-    spawned="$(echo "$row" | jq -r '.spawned // empty')"
+    task="$(jq -r '.task // "-"' <<<"$row")"
     relay="$(relay_effective_state "$id" "$row")"
-    parent_id="$(echo "$row" | jq -r '.parent_id // empty')"
-    parent_pane="$(echo "$row" | jq -r '.parent_pane // empty')"
     if [[ "$parent_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
           "$parent_pane" =~ ^%[0-9]+$ ]]; then
       parent_route="parent=$parent_id@$parent_pane"
@@ -3541,7 +3541,6 @@ cmd_status() {
         "$ask_text"
     fi
     # Prefer the worker's current report over a spinner or prompt in its pane.
-    sid="$(printf '%s\n' "$row" | jq -r '.session_id // empty')"
     last="$(jq -r --arg id "$id" --arg sid "$sid" '.[$id][$sid] // ""' <<<"$reports")"
     if [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid" ]]; then
       last="[APPROVAL] Briefing held for hook check or cache preflight. See parent alert, then formation gate $id"
@@ -3556,8 +3555,8 @@ cmd_status() {
     fi
     last="${last:-(pane closed)}"
     if grep -Fqx -- "$id|$pane" <<<"$gone"; then last="[PANE CLOSED] $last"; fi
-    printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s %s\n' \
-      "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
+    printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s mcp=%s %s\n' \
+      "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$mcp" "$last"
   done <<<"$registry"
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
 }

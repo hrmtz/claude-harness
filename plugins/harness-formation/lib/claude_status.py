@@ -1,15 +1,21 @@
-"""Return only local registry keys with a confirmed Claude directory mismatch."""
+"""Match local Claude panes to account mismatches and recorded MCP failures."""
 
 import json
 import os
 from pathlib import Path
+import re
+import signal
+import stat
 import subprocess
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from claude_accounts import PRIMARY, load_config
+from claude_accounts import PRIMARY, load_config, unique_keys
 if sys.platform == "darwin":
     from darwin_process import process_args
+
+MAX_SESSION_BYTES = 64 * 1024
 
 
 def config_dir(pid):
@@ -46,24 +52,25 @@ def config_dir(pid):
 
 def claude_processes(roots):
     # One snapshot for all panes. Never ask ps for arguments or environments.
-    table = subprocess.check_output(["ps", "-eo", "pid=,ppid=,stat=,comm="], timeout=2)
-    parents, candidates, workers = {}, set(), {}
+    table = subprocess.check_output(["ps", "-eo", "pid=,ppid=,stat=,lstart=,comm="],
+                                    env=dict(os.environ, TZ="UTC", LC_ALL="C"), timeout=2)
+    parents, candidates, workers = {}, {}, {}
     for row in table.splitlines():
-        fields = row.split(None, 3)
-        if len(fields) != 4 or not fields[0].isdigit() or not fields[1].isdigit():
+        fields = row.split(None, 8)
+        if len(fields) != 9 or not fields[0].isdigit() or not fields[1].isdigit():
             continue
-        pid, parent, state, command = fields
+        pid, parent, state, *started, command = fields
         if state.startswith(b"Z"):
             continue
         parents[int(pid)] = int(parent)
         if os.path.basename(command.strip()) == b"claude":
-            candidates.add(int(pid))
-    for pid in candidates:
+            candidates[int(pid)] = b" ".join(started).decode("ascii")
+    for pid, started in candidates.items():
         ancestor = pid
         for _ in range(64):
             if ancestor in roots:
                 # Multiple independent Claude sessions in one pane are ambiguous.
-                workers[ancestor] = pid if ancestor not in workers else None
+                workers[ancestor] = (pid, started) if ancestor not in workers else None
                 break
             ancestor = parents.get(ancestor)
             if not ancestor or ancestor in candidates:
@@ -71,38 +78,114 @@ def claude_processes(roots):
     return workers
 
 
+def session_project(config, pid, started):
+    # The registry's session_id names a Formation launch, not a Claude conversation.
+    path = config / "sessions" / f"{pid}.json"
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_SESSION_BYTES:
+            return
+        data = stream.read(MAX_SESSION_BYTES + 1)
+    if len(data) != info.st_size:
+        return
+    record = json.loads(data, object_pairs_hook=unique_keys)
+    if not isinstance(record, dict) or record.get("pid") != pid:
+        return
+    start = record.get("procStart")
+    if not isinstance(start, str):
+        return
+    if sys.platform == "linux" and start.isdecimal():
+        # Field 22 is the process start tick, after the command in parentheses.
+        started = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    if start.split() != started.split():
+        return
+    session = record.get("sessionId")
+    if not isinstance(session, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session):
+        return
+    # Require exactly one transcript filename. Never open the transcript.
+    transcript, = (config / "projects").glob(f"*/{session}.jsonl")
+    project = transcript.parent.name
+    if (re.fullmatch(r"[A-Za-z0-9_-]+", project) and not transcript.parent.is_symlink()
+            and not transcript.is_symlink() and transcript.is_file()):
+        return project, session
+
+
 def main():
     _, accounts = load_config()
-    if not accounts:
-        return
-    labels = {}
+    rows = {}
     for line in sys.stdin:
         if not line.strip():
             continue
         row = json.loads(line)
-        if (row.get("cli") or "claude") == "claude" and row.get("account") in accounts:
-            labels[row.get("id"), row.get("pane_id")] = row["account"]
+        if (row.get("cli") or "claude") == "claude":
+            rows[row.get("id"), row.get("pane_id")] = row
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "harness-core/hooks"))
+    try:
+        from mcp_failed_notice import SCAN_SECONDS, failed_servers
+    except ImportError:
+        if not accounts:
+            return
+        failed_servers = None
+    checking_accounts = any(row.get("account") in accounts for row in rows.values())
+    if failed_servers:
+        # Count discovery against one roster deadline, but never cut an existing label check short.
+        deadline = time.monotonic() + SCAN_SECONDS
+        signal.signal(signal.SIGALRM, lambda *_: sys.exit(0))
+        if not checking_accounts:
+            signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
     panes = subprocess.check_output([
         "tmux", "list-panes", "-a", "-F",
-        "#{pane_id}|#{pane_pid}|#{pane_dead}|#{@formation_identity_locked}",
+        "#{pane_id}|#{pane_pid}|#{pane_dead}|#{@formation_identity_locked}|"
+        "#{@formation_cli}|#{@formation_spawn_id}|#{pid}|#{socket_path}",
     ], text=True, timeout=2)
     roots = {}
     for line in panes.splitlines():
-        pane, root, dead, owner = line.split("|", 3)
-        label = labels.get((owner, pane))
-        if owner and label and dead == "0" and root.isdecimal() and int(root) > 1:
-            roots[int(root)] = (owner, pane, label)
+        pane, root, dead, owner, cli, spawn, server, socket = line.split("|", 7)
+        row = rows.get((owner, pane))
+        if not row or not owner or dead != "0" or cli != "claude":
+            continue
+        if row.get("session_id") and row["session_id"] != spawn:
+            continue
+        if "tmux_socket" in row or "tmux_server_pid" in row:
+            if row.get("tmux_socket") != socket or str(row.get("tmux_server_pid")) != server:
+                continue
+        if root.isdecimal() and int(root) > 1:
+            roots[int(root)] = row
     if not roots:
         return
-    for root, pid in claude_processes(roots).items():
-        if not pid:
+    probes = []
+    for root, process in claude_processes(roots).items():
+        if not process:
             continue
-        worker, pane, label = roots[root]
+        pid, started = process
+        row = roots[root]
+        worker, pane, label = row["id"], row["pane_id"], row.get("account")
         try:
             actual = config_dir(pid)
-            if actual and actual.is_absolute() and actual.resolve() != accounts[label].resolve():
+            if not actual or not actual.is_absolute():
+                continue
+            if label in accounts and actual.resolve() != accounts[label].resolve():
                 print(f"|{worker}|{pane}|{label}|")
+            if failed_servers:
+                probes.append((worker, pane, actual, pid, started))
         except (OSError, ValueError, RuntimeError):
+            continue
+    if failed_servers and checking_accounts:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        signal.setitimer(signal.ITIMER_REAL, remaining)
+    for worker, pane, actual, pid, started in probes:
+        try:
+            binding = session_project(actual, pid, started)
+            if not binding:
+                continue
+            failures, complete = failed_servers(*binding)
+            if failures is None or (not failures and not complete):
+                continue
+            mark = "failed:" + ",".join(sorted(failures)) if failures else "-"
+            print(f"|{worker}|{pane}|mcp={mark}|")
+        except (OSError, ValueError, IndexError, RecursionError):
             continue
 
 

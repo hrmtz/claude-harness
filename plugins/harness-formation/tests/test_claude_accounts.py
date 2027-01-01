@@ -39,27 +39,41 @@ class ClaudeAccounts(unittest.TestCase):
     def setup_account(self, *args):
         return self.cli("claude-account", "init", "acct-b", self.second, *args)
 
-    def test_status_account_labels(self):
+    def child(self, directory=None):
+        # Stub the tree but read real, isolated process environments on each OS.
+        env = {"OTHER": "private-fixture CLAUDE_CONFIG_DIR=/wrong"}
+        if directory:
+            env["CLAUDE_CONFIG_DIR"] = str(directory)
+        proc = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()",
+                                 "CLAUDE_CONFIG_DIR=" + str(self.second)], env=env, stdin=subprocess.PIPE)
+        self.addCleanup(proc.wait, timeout=5)
+        self.addCleanup(proc.stdin.close)
+        return proc.pid
+
+    def status_fixture(self, rows, panes, tree):
         self.env.update(FORMATION_HOME=str(self.home / "state"), FORMATION_TEST_FIXTURE="1")
+        registry = self.home / "state/formation/registry.jsonl"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("\n".join(rows) + "\n")
+        (self.home / "panes").write_text("\n".join(panes) + "\n")
+        (self.home / "tree").write_text("\n".join(tree) + "\n")
+        (self.home / "tmux").write_text("""#!/bin/bash
+[[ "$1" == list-panes ]] || exit 1
+if [[ "$*" == *'#{pane_pid}'* ]]; then cat "$HOME/panes"
+else cut -d'|' -f1,3,4 "$HOME/panes"; fi
+""")
+        ps = self.home / "ps"
+        ps.write_text('#!/bin/bash\necho "$*" >>"$HOME/scans"\ncat "$HOME/tree"\n')
+        ps.chmod(0o700)
+        return registry
+
+    def test_status_account_labels(self):
         self.config.parent.mkdir(parents=True)
         self.config.write_text(json.dumps({"accounts": [
             {"label": "default", "config_dir": str(self.primary)},
             {"label": "alternate", "config_dir": str(self.second)},
         ]}))
-        registry = self.home / "state/formation/registry.jsonl"
-        registry.parent.mkdir(parents=True)
-
-        # Stub the tree but read real, isolated process environments on each OS.
-        def child(directory=None):
-            env = {"OTHER": "private-fixture CLAUDE_CONFIG_DIR=/wrong"}
-            if directory:
-                env["CLAUDE_CONFIG_DIR"] = str(directory)
-            proc = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()",
-                                     "CLAUDE_CONFIG_DIR=" + str(self.second)], env=env, stdin=subprocess.PIPE)
-            self.addCleanup(proc.wait, timeout=5)
-            self.addCleanup(proc.stdin.close)
-            return proc.pid
-
+        child = self.child
         cases = [
             ("match", "alternate", child(self.second), "[claude@alternate]"),
             ("different", "alternate", child(self.home / "other"), "[claude@alternate?]"),
@@ -80,37 +94,113 @@ class ClaudeAccounts(unittest.TestCase):
             cli = "codex" if worker == "codex" else "claude"
             rows.append(json.dumps(dict(id=worker, cli=cli, pane_id=pane, account=account)))
             owner = "other-worker" if worker == "reused" else worker
-            panes.append(f"{pane}|{root}|0|{owner}")
-            tree.append(f"{root} 1 S /bin/bash")
+            panes.append(f"{pane}|{root}|0|{owner}|{cli}||123|/fixture")
+            started = "Fri Jan  1 12:00:00 2027"
+            tree.append(f"{root} 1 S {started} /bin/bash")
             if pid:
-                tree.append(f"{root + 100} {root} S /usr/bin/python3")
-                tree.append(f"{pid} {root + 100} S+ /fixture path/claude")
+                tree.append(f"{root + 100} {root} S {started} /usr/bin/python3")
+                tree.append(f"{pid} {root + 100} S+ {started} /fixture path/claude")
             if worker == "missing":
-                tree.append(f"{root + 200} {root} Z claude")
+                tree.append(f"{root + 200} {root} Z {started} claude")
             if worker == "siblings":
-                tree.append(f"{child()} {root} S claude")
+                tree.append(f"{child()} {root} S {started} claude")
             if worker == "nested":
-                tree.append(f"{child(self.second)} {pid} S claude")
-        registry.write_text("\n".join(rows) + "\n")
-        (self.home / "panes").write_text("\n".join(panes) + "\n")
-        (self.home / "tree").write_text("\n".join(tree) + "\n")
-        (self.home / "tmux").write_text("""#!/bin/bash
-[[ "$1" == list-panes ]] || exit 1
-if [[ "$*" == *'#{pane_pid}'* ]]; then cat "$HOME/panes"
-else cut -d'|' -f1,3,4 "$HOME/panes"; fi
-""")
-        ps = self.home / "ps"
-        ps.write_text('#!/bin/bash\necho "$*" >>"$HOME/scans"\ncat "$HOME/tree"\n')
-        ps.chmod(0o700)
+                tree.append(f"{child(self.second)} {pid} S {started} claude")
+        registry = self.status_fixture(rows, panes, tree)
         out, err = self.cli("status", timeout=30)
         self.assertNotIn("private-fixture", out + err)
         self.assertNotIn(str(self.home), out + err)
         labels = {line.split()[0]: line.split()[2] for line in out.splitlines()}
         for worker, _, _, expected in cases:
             self.assertEqual(labels.get(worker), expected, worker)
-        self.assertEqual((self.home / "scans").read_text().splitlines(), ["-eo pid=,ppid=,stat=,comm="])
+        self.assertEqual((self.home / "scans").read_text().splitlines(), ["-eo pid=,ppid=,stat=,lstart=,comm="])
         self.assertEqual(registry.read_text().splitlines(), rows)
         print(f"{sys.platform} status account controls: {len(cases)}/{len(cases)}")
+
+    def test_status_mcp(self):
+        started = "Fri Jan  1 12:00:00 2027"
+        cases = ("first", "other", "absent", "missing", "stale", "reused", "foreign", "codex")
+        rows, panes, tree = [], [], []
+        for index, worker in enumerate(cases, 1):
+            cli = "codex" if worker == "codex" else "claude"
+            config = self.second if worker == "first" else self.primary
+            pid = self.child(config)
+            pane = f"%{index}"
+            rows.append(json.dumps(dict(id=worker, pane_id=pane, cli=cli, session_id=f"launch-{index}",
+                                        account="default" if worker == "first" else "",
+                                        tmux_socket="/fixture", tmux_server_pid=123, task="part | two")))
+            spawn = "old" if worker == "reused" else f"launch-{index}"
+            server = 456 if worker == "foreign" else 123
+            panes.append(f"{pane}|{pid}|0|{worker}|{cli}|{spawn}|{server}|/fixture")
+            tree.append(f"{pid} 1 S+ {started} /fixture/claude")
+            (config / "sessions").mkdir(exist_ok=True, parents=True)
+            session = worker if worker in ("first", "other", "absent") else "first"
+            record = dict(pid=pid, sessionId=session, procStart="old" if worker == "stale" else started)
+            if worker == "missing":
+                del record["sessionId"]
+            if worker == "first" and sys.platform == "linux":
+                record["procStart"] = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            (config / "sessions" / f"{pid}.json").write_text(json.dumps(record))
+            project = config / "projects/-work"
+            project.mkdir(exist_ok=True, parents=True)
+            (project / f"{session}.jsonl").write_text("private-fixture transcript")
+        registry = self.status_fixture(rows, panes, tree)
+        (registry.parent / "registry.lock").touch()
+        (registry.parent / "remote_registry.jsonl").write_text(json.dumps(dict(
+            id="remote", host="there", pane_id="%1", cli="claude", state="active", parent_id="lead")) + "\n")
+        base = "Library/Caches" if sys.platform == "darwin" else ".cache"
+        cache = self.home / base / "claude-cli-nodejs/-work"
+
+        def log(name, session, *events, second=1):
+            directory = cache / f"mcp-logs-{name}"
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / f"2027-01-01T12-00-0{second}-000Z.jsonl"
+            with path.open("w") as stream:
+                for n, event in enumerate(events):
+                    row = dict(sessionId=session, event=event, cwd="/work",
+                               timestamp=f"2027-01-01T12:00:0{second}.{n:03d}Z")
+                    row["debug" if event == "dial_start" else "error"] = "private-fixture"
+                    if event == "server_stderr":
+                        row["outputOffset"] = 0
+                    stream.write(json.dumps(row) + "\n")
+            return path
+
+        def marks():
+            out, err = self.cli("status", timeout=30)
+            self.assertEqual(err, "")
+            self.assertNotIn("private-fixture", out)
+            self.assertNotIn("headroom", out)
+            self.assertIn("part | two", out)
+            return {line.split()[0]: line.split("mcp=")[1].split()[0] for line in out.splitlines()}
+
+        expected = dict.fromkeys((*cases, "remote"), "?")
+        log("wrong", "launch-1", "dial_failed")
+        log("unsafe\nname", "first", "dial_failed")
+        log("zulu", "first", "dial_start", "server_stderr", "dial_failed")
+        log("capacity-oracle", "first", "dial_failed")
+        log("capacity-oracle", "other", "dial_start", second=2)
+        expected.update(first="failed:capacity-oracle,zulu", other="-")
+        self.assertEqual(marks(), expected)
+        log("zulu", "first", "dial_start", second=2)
+        log("capacity-oracle", "first", "dial_start", second=3)
+        expected["first"] = "-"
+        self.assertEqual(marks(), expected)
+        log("zulu", "first", "dial_failed", second=3).write_text("{")
+        expected.update(first="?", other="?")
+        self.assertEqual(marks(), expected)
+        log("zulu", "first", "dial_failed", second=4)
+        # A stalled roster probe must time out before it can return a positive match.
+        (self.home / "ps").write_text(
+            f"#!/bin/bash\nexec {shlex.quote(sys.executable)} -I -c 'import time; time.sleep(0.5); "
+            "print(open(\"tree\").read())'\n")
+        self.assertEqual(marks(), expected)
+        # An expired MCP budget must not hide a confirmed account mismatch.
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"accounts": [{"label": "default", "config_dir": str(self.primary)}]}))
+        out, _ = self.cli("status", timeout=30)
+        self.assertIn("[claude@default?]", out)
+        self.assertNotIn("failed:", out)
+        self.assertFalse((self.primary / "state").exists())
 
     def test_init_list_repeat_and_update(self):
         shared = ("projects", "plugins", "hooks", "skills", "settings.json", "CLAUDE.md", ".other")
