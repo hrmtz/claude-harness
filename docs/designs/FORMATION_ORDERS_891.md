@@ -79,8 +79,8 @@ ASK, DONE and review requests are the short form of the same rule: one side owes
 New: `order`, `object`, `cancel`, `orders`. Reused for `ord-` numbers: `ack` and `resolve`.
 
 ```
-formation order --why <purpose> [--free <what you may decide>] [--until 24h|<UTC time>]
-                [--answer-in 30m] [--replaces ord-N]... [--stop] <id>[,<id>...] <text>
+formation order --why <purpose> [--tactic <name>] [--free <what you may decide>] [--until 24h|<UTC time>]
+                [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] <text>
 formation ack ord-N "<how I read it>"
 formation object ord-N "<wait, because ...>"
 formation resolve ord-N "<result>"           only after ack
@@ -99,9 +99,10 @@ formation orders [--all]                     what I owe, what holds for me, what
 - **Ledger first, then the doorbell.** The doorbell uses the mailbox's existing `msg_id` rule and cannot be
   written twice. An interrupted broadcast is completed by repeating the command.
 - **An equal command never makes a second order silently.** Equal means sender, recipient, text, why,
-  free, until as typed, stop and replaces, judged per recipient. If the first is still OPEN, the same
-  number comes back and a missing doorbell is added. If it was answered, that recipient is refused and
-  the message prints the number to name with `--replaces` in order to give it again.
+  free, until as typed, stop, replaces, owner citation and tactic, judged per recipient.
+  If the first is still OPEN, the same number comes back and a missing doorbell is added.
+  If it was answered, that recipient is refused and the message prints the number to name
+  with `--replaces` in order to give it again.
 - **An order has at most one successor.** `--replaces` may name an order that was resolved or has
   expired, but not one that was already replaced. `cancel` may only name one that is not over.
 - `--why` is required. `--until` defaults to 24 hours. A stop has no default end.
@@ -151,6 +152,9 @@ registry now, or when it is a stop. Everything else is a request, whatever its t
 
 - **Inbox.** A section above the mail, like UNRESOLVED ASK today, shows every OPEN order in full until it
   is answered: number, sender, `order`, `request` or `stop`, why, free, until, and the possible answers.
+- **Tactic (#960).** A named tactic stays with its order and read-back across inbox pulls and
+  SessionStart. `formation status` shows the headings of active orders with a tactic. The name has
+  no effect on the order's force or any approval.
 - **After a context cut.** SessionStart prints open orders and those in force, one line each, at most ten
   and a count. An order in force shows its read-back and "may be done already: check, then resolve".
 - **At the end of a turn.** The Stop hook names the open numbers.

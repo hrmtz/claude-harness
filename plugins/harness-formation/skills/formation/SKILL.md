@@ -158,7 +158,7 @@ directory when its case applies:
 ### 3. Supervise
 
 ```bash
-formation status          # all workers: task, age, last mailbox report (or last pane line)
+formation status          # active order tactics, workers, task, age, last report (or last pane line)
 formation integration-audit --repo OWNER/REPO  # read-only reconciliation of work, PRs and issues
 formation registry-check  # read-only: each registry row vs live panes (ok | stale_dead_pane | stale_pane_reused)
 formation registry-backfill [--socket PATH]... [--apply]  # preview legacy tmux bindings before rollout
@@ -172,7 +172,7 @@ formation wake <id>       # fixed nudge for a child or a local peer with unread 
 formation peek <id> [lines]  # read-only capture, framed as untrusted data
 formation ack <request-id> ["summary"]
 formation resolve <request-id> "<summary>"
-formation order --why "<purpose>" [--free "<scope>"] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] "<text>"
+formation order --why "<purpose>" [--tactic <name>] [--free "<scope>"] [--until 24h|UTC] [--answer-in 30m] [--replaces ord-N]... [--own own-N] [--stop] <id>[,<id>...] "<text>"
 formation own add <session> <row-uuid>  # cite an owner input by pointer, prints own-N
 formation own show own-N  # check the digest, print the text and its label
 formation own export      # append typed Claude input metadata to $FORMATION_HOME/own/typed.jsonl
@@ -202,6 +202,11 @@ requests. Give the purpose with `--why` and allowed choices with `--free`.
 Each output line starts
 with the order number, recipient and status. Cite the number instead of
 relaying the text. `[ORDER ord-N]` in mail is only a notification.
+
+Use `--tactic <name>` with one exact name from the table below. Each order keeps
+its own tactic. `orders`, `inbox`, the read-back and SessionStart show it.
+`formation status` lists one line per active order with a named tactic.
+Omitting the flag leaves the order and its display unchanged.
 
 **Formation tactics** — If no tactic is named, use `みんながんばれ`.
 Only the owner or the parent names a tactic, in an order.
@@ -322,7 +327,7 @@ without a reap. The text after it is the last report, not a current state.
 
 #### Status text is not state (#288)
 
-The end of a `formation status` line is the worker's **last report string**. A
+The end of a worker line in `formation status` is its **last report string**. A
 worker that reported "waiting for ACK on X" shows that text until it reports
 again, even after every ACK for X has arrived. Never derive a pending, granted
 or released state from it, and never repeat it on a timer as if it were current.

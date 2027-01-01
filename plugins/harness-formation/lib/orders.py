@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reparent import IDENTITY, Refused, read, registry, replace, require
 
 LAST_UTC_SECOND = int(dt.datetime.max.replace(microsecond=0, tzinfo=dt.timezone.utc).timestamp())
+TACTICS = ("ガンガンいこうぜ", "みんながんばれ", "いのちをだいじに", "いろいろやろうぜ", "めいれいさせろ")
 
 
 def utc(seconds):
@@ -40,6 +41,12 @@ def data(label, value):
     # Fence every line, including a line that looks like a trusted heading.
     clean = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", value)
     return f"  | {label}: " + clean.replace("\n", "\n  | ")
+
+
+def tactic_label(row):
+    # Only known names can appear outside the untrusted text block.
+    name = row.get("tactic")
+    return f" tactic={name}" if name in TACTICS else ""
 
 
 class Orders:
@@ -95,7 +102,7 @@ class Orders:
         require(key in self.rows, "no such order", 2)
         return self.rows[key]
 
-    def issue(self, actor, kind, recipients, text, why, free, until_arg, answer_in, own, replaces):
+    def issue(self, actor, kind, tactic, recipients, text, why, free, until_arg, answer_in, own, *replaces):
         if own:
             import own as register
             register.get(own)  # the number must exist in this host's register
@@ -134,7 +141,8 @@ class Orders:
                           free=free, until_arg=until_arg, stop=kind == "stop", replaces=sorted(keys),
                           own=own or None)
             same = next((r for r in reversed(self.rows.values())
-                         if all(r.get(k) == v for k, v in fields.items())), None)
+                         if r.get("tactic", "") == tactic
+                         and all(r.get(k) == v for k, v in fields.items())), None)
             if same:
                 key = same["request_id"]
                 state, _ = self.state(same)
@@ -158,6 +166,8 @@ class Orders:
             event = dict(fields, request_id=key, event="order", state="OPEN", closed=False,
                          created_at=stamp, updated_at=stamp, next_state="IN_FORCE",
                          until=until, answer_by=answer_by)
+            if tactic:
+                event["tactic"] = tactic
             step(key, name, bell, "OPEN", event)
 
     def answer(self, actor, action, key, text):
@@ -168,7 +178,7 @@ class Orders:
         bell = "object" if action == "object" else "silent"
         # A retry of the answer that closed the order prints OVER; a void order still refuses.
         if row["event"] == action and row["summary"] == text and (state != "OVER" or row["closed"]):
-            step(key, peer, bell, self.status(row))
+            step(key, peer, bell, self.status(row) + tactic_label(row))
             return
         require(state != "OVER", f"{key} {self.status(row)}", 6)
         event = dict(row, event=action, actor=actor, summary=text, updated_at=utc(self.now))
@@ -189,7 +199,7 @@ class Orders:
         else:
             require(state == "IN_FORCE", "read it back first", 6)
             event.update(state="OVER", closed=True)
-        step(key, peer, bell, self.status(event), event)
+        step(key, peer, bell, self.status(event) + tactic_label(event), event)
 
     def reap(self, actor, worker):
         for key, row in self.rows.items():
@@ -206,11 +216,15 @@ class Orders:
                 yield old["request_id"]
             pending.extend(old["replaces"])
 
+    def heading(self, row):
+        return (f"{row['request_id']} {self.kind(row)} {self.status(row)} "
+                f"from={row['parent_id']} to={row['worker_id']}{tactic_label(row)}")
+
     def describe(self, row, actor, verb="formation", remote=False):
         key = row["request_id"]
         sender, worker = row["parent_id"], row["worker_id"]
         state, _ = self.state(row)
-        print(f"{key} {self.kind(row)} {self.status(row)} from={sender} to={worker}")
+        print(self.heading(row))
         if state == "OVER":
             return
         when = utc(row["until"]) if row["until"] is not None else "none"
@@ -275,7 +289,7 @@ class Orders:
             state = row["state"]
             label, field = {"OPEN": ("text", "question"), "IN_FORCE": ("read back", "reading"),
                             "OBJECTED": ("objection", "summary")}[state]
-            line = f"{row['request_id']} {self.kind(row)} {state}"
+            line = f"{row['request_id']} {self.kind(row)} {state}{tactic_label(row)}"
             line += data(label, " ".join(row[field].split()))
             print(line if len(line) <= width else line[:width - 1] + "…")
         print("  +-- END UNTRUSTED ORDER DATA --")
@@ -349,7 +363,7 @@ class Orders:
             for pair in shown:
                 key, reason = pair.split()
                 row = self.rows[key]
-                print(f"{pair} from={row['worker_id']} {self.status(row)}")
+                print(f"{pair} from={row['worker_id']} {self.status(row)}{tactic_label(row)}")
                 # A newer reply can arrive before the sender first sees the reading.
                 if row.get("reading") and f"{key} read" not in seen:
                     print(data("original", row["question"]))
@@ -371,7 +385,7 @@ def step(key, peer, action, status, event=None):
           sep="\t")
 
 
-def main(home, action, actor, *args):
+def main(home, action, actor=None, *args):
     rows = json.load(sys.stdin)
     require(isinstance(rows, list), "invalid order snapshot")
     local = registry(read(home / "formation/registry.jsonl"))
@@ -388,7 +402,11 @@ def main(home, action, actor, *args):
                 r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", sid)) and marker.is_file())
     orders = Orders(rows, local, int(time.time()))
     if action in ("order", "stop", "cancel"):
-        orders.issue(actor, action, *args[:7], args[7:])
+        orders.issue(actor, action, *args)
+    elif action == "status":
+        for row in orders.rows.values():
+            if tactic_label(row) and orders.state(row)[0] != "OVER":
+                print(orders.heading(row))
     elif action in ("ack", "object", "resolve"):
         orders.answer(actor, action, *args)
     elif action == "reap":
@@ -402,7 +420,10 @@ def main(home, action, actor, *args):
 
 if __name__ == "__main__":
     try:
-        main(Path(sys.argv[1]), *sys.argv[2:])
+        if sys.argv[1] == "--check-tactic":
+            require(sys.argv[2] in TACTICS, "--tactic must be one of " + ", ".join(TACTICS), 2)
+        else:
+            main(Path(sys.argv[1]), *sys.argv[2:])
     except Refused as error:
         print(f"formation: REFUSED: {error}", file=sys.stderr)
         sys.exit(error.code)
