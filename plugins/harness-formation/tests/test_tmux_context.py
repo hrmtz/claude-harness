@@ -545,6 +545,50 @@ exec "{shutil.which("jq")}" "$@"
         self.assertIn(b"skipping worker=legacy", errors)
         print("watch idle and ambiguous sweeps survived 2/2, recovery 1/1, legacy writes 0/1")
 
+    def test_reopen_registered_pane(self):
+        self.inside(self.owner, "%1", CLI, "register", "--cli", "codex", "lead")
+        self.inside(self.owner, "%0", CLI, "msg", "lead", "unread fixture")
+        mail = self.mail.read_bytes()
+        self.writes.write_text("")
+        for sock in (self.owner, self.default):
+            self.mux(sock, "set-option", "-pt", "%2", "@formation_identity_locked", "lead")
+
+        # No advice to reap a live pane, even if its number is absent on another server.
+        err = self.root / "err"
+        self.inside(self.owner, "%2", CLI, "whoami", code=8)
+        refusal = err.read_text()
+        self.assertIn("registered to another pane", refusal)
+        self.assertEqual(len(refusal.splitlines()), 1)
+        self.mux(self.default, "kill-pane", "-t", "%1")
+        self.inside(self.default, "%2", CLI, "whoami", code=8)
+        self.assertEqual(err.read_text(), refusal)
+
+        self.mux(self.owner, "kill-pane", "-t", "%1")
+        record = self.registry.read_text()
+        row = json.loads(record)
+        for invalid in (record * 2, json.dumps(dict(row, tmux_server_pid=row["tmux_server_pid"] + 1)),
+                        json.dumps(dict(row, relay_reason=None, briefing="fixture.md"))):
+            self.registry.write_text(invalid)
+            self.inside(self.owner, "%2", CLI, "whoami", code=8)
+            self.assertEqual(err.read_text(), refusal)
+        self.registry.write_text(record)
+        for args in (("whoami",), ("msg", "lead", "blocked"), ("inbox",)):
+            self.inside(self.owner, "%2", CLI, *args, code=8)
+            self.assertEqual((self.root / "out").read_text(), "")
+            self.assertEqual(err.read_text().splitlines(), [
+                refusal.strip(),
+                "formation: pane %1 is closed. Run 'formation reap lead' from another pane "
+                "on this server, then 'formation register --cli codex lead' here.",
+            ])
+        self.assertEqual(self.mail.read_bytes(), mail)
+        self.assertFalse((self.mail.parent / "cursor/lead.txt").exists())
+        self.assertFalse(self.writes.stat().st_size)
+
+        self.inside(self.owner, "%0", CLI, "reap", "lead")
+        self.inside(self.owner, "%2", CLI, "register", "--cli", "codex", "lead")
+        self.inside(self.owner, "%2", CLI, "whoami")
+        self.assertEqual((self.root / "out").read_text(), "lead pane=%2 context=worker\n")
+
     def test_bound(self):
         def owner_only(*expected):
             calls = self.writes.read_text().splitlines()

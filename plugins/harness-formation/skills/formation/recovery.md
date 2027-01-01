@@ -41,6 +41,23 @@ identity remains fail-closed pending inspection and an approved registry reset.
 If rollback itself fails, exit 8 reports `PARTIAL REGISTRATION`; inspect the
 named pane and registry before retrying.
 
+**Replacing a manually registered pane on the same tmux server.** Closing
+the pane leaves its registry row behind. Until you remove it, a new pane
+with the same identity lock gets exit 8 from `formation whoami` and
+`formation msg`. When Formation confirms the old pane is gone, the refusal
+includes both recovery commands.
+
+1. After the old pane closes, run `formation reap <id>` from another
+   working pane on that server. The refused pane cannot run `reap` itself.
+   If quitting the CLI left the pane open, keep its registration.
+2. Once the owner starts the new pane, they run
+   `formation register --cli <cli> <id>` **inside that pane** with the
+   original ID. For Codex, start `codex --no-daemon` first. Confirm the ID
+   and `context=worker` with `formation whoami`.
+
+If the tmux server restarted, pane numbers can be reused. Do not reap the
+old ID. See [Troubleshooting](#troubleshooting) for stale registry rows.
+
 ### Identity gate (#335)
 
 - **The environment is a claim, the pane is the proof (#335):** a Codex TUI
