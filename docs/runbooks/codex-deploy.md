@@ -488,6 +488,13 @@ can restart the managed app-server and make `switch` return
 `HOLD inventory-gap`. For Codex, allow only the printed probes and gated
 replacements.
 
+If the owner also closes a tmux pane registered with `formation register`,
+wait until the pane itself is gone. From another pane on the same running
+tmux server, run `formation reap <id>` before `quiet` to remove the old
+registration. Skip this if quitting Codex left the pane open. Never reap
+an old pane ID after a tmux server restart. Wait for [host release](#reopen-for-gated-starts)
+before registering a replacement.
+
 ```bash
 "${DEPLOY[@]}" quiet
 ```
@@ -759,6 +766,11 @@ a resumed old thread or an unverified survivor holds the host. Retain
 `~/.local/state/harness/codex-deploy/$RUN.json` privately. Share only
 IDs, counts and digests. Only fm-orch releases admission and tasks after
 the host is green. Parents relay the release to their own workers.
+
+For each manual registration removed before `quiet`, the owner starts
+`codex --no-daemon` in a new pane after fm-orch releases the host. The owner
+runs `formation register --cli codex <id>` **from the new pane** with the
+original ID. Check `formation whoami` for `context=worker`.
 
 ## Rollback and recovery
 

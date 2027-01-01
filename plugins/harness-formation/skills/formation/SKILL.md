@@ -319,6 +319,10 @@ leaves it unread.
 
 `[PANE CLOSED]` in `formation status` marks a registry row whose pane is gone
 without a reap. The text after it is the last report, not a current state.
+After closing a manually registered pane, run `formation reap <id>` from
+another pane on the same running tmux server. When the owner starts the
+new pane, they run `formation register --cli <cli> <id>` from inside it.
+See [registration and recovery](recovery.md#registering-a-pre-existing-pane).
 
 #### Status text is not state (#288)
 

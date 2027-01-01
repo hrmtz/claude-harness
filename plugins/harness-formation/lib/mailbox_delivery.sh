@@ -454,6 +454,7 @@ mailbox_prove_caller_pane() {
 
 _mailbox_refuse_identity() {
   echo "formation: REFUSED (exit 8): $1. Caller identity (FORMATION_SELF=${FORMATION_SELF:-<unset>}) cannot be verified; nothing was sent or read." >&2
+  if [[ -n "${2:-}" ]]; then echo "$2" >&2; fi
   return 8
 }
 
@@ -583,7 +584,25 @@ mailbox_guard_identity() {
   # two rows; both panes would then share a mailbox identity.
   if [[ -n "$locked" ]] && jq -e --arg id "$locked" --arg pane "$pane" \
        'any(.[]; .id == $id and .pane_id != $pane)' <<<"$rows" >/dev/null; then
-    _mailbox_refuse_identity "identity '$locked' is registered to another pane as well as locked on pane $pane. $reregister"
+    # Reap can close a live pane. Require one binding and a complete listing from that server.
+    local panes old cli hint=""
+    if [[ "$locked" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]] &&
+       panes="$(formation_tmux list-panes -a -F '#{pid} #{pane_id}' 2>/dev/null)" &&
+       row="$(jq -er --arg id "$locked" --arg pane "$pane" --arg mux "${TMUX:-}" \
+         --arg panes "$panes" "$FORMATION_TMUX_JQ"'
+         map(select(.id == $id or .pane_id == $pane)) | select(length == 1) | .[0]
+         | select(.relay_reason == "manual-registration-no-relay")
+         | select({tmux_socket, tmux_server_pid} == tmux_binding)
+         | .tmux_server_pid as $pid | .pane_id as $old
+         | ($panes | split("\n")) as $seen
+         | select(all($seen[]; test("^\($pid) %[0-9]+\\z") and . != "\($pid) \($old)"))
+         | select($seen | index("\($pid) \($pane)"))
+         | [.pane_id, .cli] | @tsv' <<<"$rows" 2>/dev/null)" &&
+       IFS=$'\t' read -r old cli <<<"$row" &&
+       [[ "$old" =~ ^%(0|[1-9][0-9]*)$ && "$cli" =~ ^(claude|codex|kimi|grok|agy)$ ]]; then
+      hint="formation: pane $old is closed. Run 'formation reap $locked' from another pane on this server, then 'formation register --cli $cli $locked' here."
+    fi
+    _mailbox_refuse_identity "identity '$locked' is registered to another pane as well as locked on pane $pane. $reregister" "$hint"
     return 8
   fi
   row="$(jq -c --arg id "$locked" --arg pane "$pane" \
