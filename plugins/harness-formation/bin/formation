@@ -3461,8 +3461,14 @@ status_epoch() {
   if [[ "$OSTYPE" == darwin* ]]; then h_date_parse "$1"; else date -d "$1" +%s; fi
 }
 
-cmd_status() {
+cmd_status() (
   local remote='' registry row requests asks reports request_mode=--existing
+  # Skip torn rows without splitting long UTF-8 fields at jq -R buffer boundaries.
+  registry="$(jq -nc --rawfile rows "$REGISTRY" '$rows | split("\n")[] | fromjson? | objects')"
+  # Overlap Claude discovery and log reads with the roster work. Scope fd 9 to this status call.
+  if [[ -n "$registry" ]]; then
+    exec 9< <(exec python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)
+  fi
   if [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]]; then
     remote="$(remote_status)" || remote='!! remote status unavailable'
   fi
@@ -3475,8 +3481,6 @@ cmd_status() {
     requests=''
     echo '!! DONE state unavailable'
   fi
-  # Skip torn rows without splitting long UTF-8 fields at jq -R buffer boundaries.
-  registry="$(jq -nc --rawfile rows "$REGISTRY" '$rows | split("\n")[] | fromjson? | objects')"
   if [[ -z "$registry" ]]; then
     printf '%s\n' "${remote:-(no workers)}"; return
   fi
@@ -3487,25 +3491,16 @@ cmd_status() {
     group_by(.worker_id) | map(length as $count | .[0]
       | {key: .worker_id, value: {request_id, count: $count, ts: (.created_at // .updated_at // ""),
           parent_id: (.parent_id | brief), question: (.question | brief)}}) | from_entries')"
-  local gone claude_status=unchecked
+  local gone claude_status i=0 notice detail
+  local -a workers notices details summaries
   gone="$(registry_classify_rows <<<"$registry" 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
   while IFS= read -r row; do
     local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
-    local relay parent_id parent_pane parent_route approval sid mcp='?'
+    local relay parent_id parent_pane parent_route approval sid
     # Decode the fixed fields together. Keep free text out of the delimiter format.
     IFS='|' read -r id pane cli account spawned parent_id parent_pane sid <<<"$(jq -r '
       [.id, .pane_id, (.cli // "claude"), .account, .spawned, .parent_id, .parent_pane, .session_id]
       | map(. // "" | tostring | gsub("[|\r\n]"; "?")) | join("|")' <<<"$row")"
-    if [[ "$cli" == claude ]]; then
-      if [[ "$claude_status" == unchecked ]]; then
-        claude_status="$(python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)" || claude_status=""
-      fi
-      if [[ -n "$account" && "$claude_status" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
-      if [[ "$claude_status" == *"|$id|$pane|mcp="* ]]; then
-        mcp="${claude_status#*"|$id|$pane|mcp="}"
-        mcp="${mcp%%|*}"
-      fi
-    fi
     task="$(jq -r '.task // "-"' <<<"$row")"
     relay="$(relay_effective_state "$id" "$row")"
     if [[ "$parent_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
@@ -3522,6 +3517,7 @@ cmd_status() {
       [[ -n "$then_s" ]] && age="$(( (now_s - then_s) / 60 ))m"
     fi
     ask="$(jq -c --arg id "$id" '.[$id] // empty' <<<"$asks")"
+    notice=''
     if [[ -n "$ask" ]]; then
       ask_id="$(jq -r '.request_id' <<<"$ask")"
       ask_parent="$(jq -r '.parent_id' <<<"$ask")"
@@ -3535,7 +3531,7 @@ cmd_status() {
       fi
       ask_text="$(jq -r '.question' <<<"$ask")"
       ask_count="$(jq -r '.count' <<<"$ask")"
-      printf '!! WAITING_PARENT worker=%s request=%s parent=%s age=%s%s ask=%s\n' \
+      printf -v notice '!! WAITING_PARENT worker=%s request=%s parent=%s age=%s%s ask=%s\n' \
         "$id" "$ask_id" "$ask_parent" "$ask_age" \
         "$([[ "$ask_count" -gt 1 ]] && printf ' unresolved=%s' "$ask_count")" \
         "$ask_text"
@@ -3555,11 +3551,30 @@ cmd_status() {
     fi
     last="${last:-(pane closed)}"
     if grep -Fqx -- "$id|$pane" <<<"$gone"; then last="[PANE CLOSED] $last"; fi
-    printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s mcp=%s %s\n' \
-      "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$mcp" "$last"
+    printf -v detail '%-28s %-5s %-13s %-28s' "$task" "$age" "relay=$relay" "$parent_route"
+    workers[i]="$id|$pane|$cli|$account"
+    notices[i]="$notice"
+    details[i]="$detail"
+    summaries[i]="$last"
+    ((++i))
   done <<<"$registry"
+  claude_status="$(cat <&9)" || claude_status=''
+  local count=$i mcp
+  for ((i=0; i<count; i++)); do
+    IFS='|' read -r id pane cli account <<<"${workers[i]}"
+    mcp='?'
+    if [[ "$cli" == claude ]]; then
+      if [[ -n "$account" && "$claude_status" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
+      if [[ "$claude_status" == *"|$id|$pane|mcp="* ]]; then
+        mcp="${claude_status#*"|$id|$pane|mcp="}"
+        mcp="${mcp%%|*}"
+      fi
+    fi
+    printf '%s%-16s %-6s %-7s %s mcp=%s %s\n' \
+      "${notices[i]}" "$id" "$pane" "[$cli${account:+@$account}]" "${details[i]}" "$mcp" "${summaries[i]}"
+  done
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
-}
+)
 
 cmd_reparent() {
   mailbox_require_identity || return $?

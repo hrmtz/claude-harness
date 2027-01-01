@@ -16,6 +16,25 @@ if sys.platform == "darwin":
     from darwin_process import process_args
 
 MAX_SESSION_BYTES = 64 * 1024
+STATUS_SCAN_SECONDS = 1.5
+
+
+def dial_scan():
+    plugin = Path(__file__).resolve().parents[1]
+    if plugin.parent.name == "harness-formation":
+        # Installed plugins have independent versions but share a marketplace and Codex build.
+        core = plugin.parent.parent / "harness-core"
+        build = plugin.name.partition("+codex.")[2]
+        candidates = sorted(core.glob("*/hooks/mcp_failed_notice.py"), reverse=True)
+        candidates.sort(key=lambda p: p.parents[1].name == plugin.name or
+                        bool(build and p.parents[1].name.endswith("+codex." + build)), reverse=True)
+    else:
+        candidates = [plugin.parent / "harness-core/hooks/mcp_failed_notice.py"]
+    for path in candidates:
+        if path.is_file():
+            sys.path.insert(0, str(path.parent))
+            from mcp_failed_notice import DialScan
+            return DialScan()
 
 
 def config_dir(pid):
@@ -119,20 +138,21 @@ def main():
         row = json.loads(line)
         if (row.get("cli") or "claude") == "claude":
             rows[row.get("id"), row.get("pane_id")] = row
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "harness-core/hooks"))
+    if not rows:
+        return
     try:
-        from mcp_failed_notice import SCAN_SECONDS, failed_servers
-    except ImportError:
-        if not accounts:
-            return
-        failed_servers = None
+        scan = dial_scan()
+    except (OSError, ImportError):
+        scan = None
     checking_accounts = any(row.get("account") in accounts for row in rows.values())
-    if failed_servers:
+    if not scan and not checking_accounts:
+        return
+    if scan:
         # Count discovery against one roster deadline, but never cut an existing label check short.
-        deadline = time.monotonic() + SCAN_SECONDS
+        deadline = time.monotonic() + STATUS_SCAN_SECONDS
         signal.signal(signal.SIGALRM, lambda *_: sys.exit(0))
         if not checking_accounts:
-            signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
+            signal.setitimer(signal.ITIMER_REAL, STATUS_SCAN_SECONDS)
     panes = subprocess.check_output([
         "tmux", "list-panes", "-a", "-F",
         "#{pane_id}|#{pane_pid}|#{pane_dead}|#{@formation_identity_locked}|"
@@ -165,12 +185,12 @@ def main():
             if not actual or not actual.is_absolute():
                 continue
             if label in accounts and actual.resolve() != accounts[label].resolve():
-                print(f"|{worker}|{pane}|{label}|")
-            if failed_servers:
+                print(f"|{worker}|{pane}|{label}|", flush=True)
+            if scan:
                 probes.append((worker, pane, actual, pid, started))
         except (OSError, ValueError, RuntimeError):
             continue
-    if failed_servers and checking_accounts:
+    if scan and checking_accounts:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
@@ -180,11 +200,11 @@ def main():
             binding = session_project(actual, pid, started)
             if not binding:
                 continue
-            failures, complete = failed_servers(*binding)
+            failures, complete = scan.failed_servers(*binding)
             if failures is None or (not failures and not complete):
                 continue
             mark = "failed:" + ",".join(sorted(failures)) if failures else "-"
-            print(f"|{worker}|{pane}|mcp={mark}|")
+            print(f"|{worker}|{pane}|mcp={mark}|", flush=True)
         except (OSError, ValueError, IndexError, RecursionError):
             continue
 

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -117,6 +118,24 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
         self.assertEqual(registry.read_text().splitlines(), rows)
         print(f"{sys.platform} status account controls: {len(cases)}/{len(cases)}")
 
+    def mcp_log(self, name, session, *events, second=1):
+        base = "Library/Caches" if sys.platform == "darwin" else ".cache"
+        cache = self.home / base / "claude-cli-nodejs/-work"
+        directory = cache / f"mcp-logs-{name}"
+        directory.mkdir(parents=True, exist_ok=True)
+        minute, second = divmod(second, 60)
+        stamp = f"2027-01-01T12:{minute:02d}:{second:02d}"
+        path = directory / (stamp.replace(":", "-") + "-000Z.jsonl")
+        with path.open("w") as stream:
+            for n, event in enumerate(events):
+                row = dict(sessionId=session, event=event, cwd="/work",
+                           timestamp=f"{stamp}.{n:03d}Z")
+                row["debug" if event == "dial_start" else "error"] = "private-fixture"
+                if event == "server_stderr":
+                    row["outputOffset"] = (n - 1) * 1024
+                stream.write(json.dumps(row) + "\n")
+        return path
+
     def test_status_mcp(self):
         started = "Fri Jan  1 12:00:00 2027"
         cases = ("first", "other", "absent", "missing", "stale", "reused", "foreign", "codex")
@@ -148,22 +167,7 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
         (registry.parent / "registry.lock").touch()
         (registry.parent / "remote_registry.jsonl").write_text(json.dumps(dict(
             id="remote", host="there", pane_id="%1", cli="claude", state="active", parent_id="lead")) + "\n")
-        base = "Library/Caches" if sys.platform == "darwin" else ".cache"
-        cache = self.home / base / "claude-cli-nodejs/-work"
-
-        def log(name, session, *events, second=1):
-            directory = cache / f"mcp-logs-{name}"
-            directory.mkdir(parents=True, exist_ok=True)
-            path = directory / f"2027-01-01T12-00-0{second}-000Z.jsonl"
-            with path.open("w") as stream:
-                for n, event in enumerate(events):
-                    row = dict(sessionId=session, event=event, cwd="/work",
-                               timestamp=f"2027-01-01T12:00:0{second}.{n:03d}Z")
-                    row["debug" if event == "dial_start" else "error"] = "private-fixture"
-                    if event == "server_stderr":
-                        row["outputOffset"] = 0
-                    stream.write(json.dumps(row) + "\n")
-            return path
+        log = self.mcp_log
 
         def marks():
             out, err = self.cli("status", timeout=30)
@@ -191,7 +195,7 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
         log("zulu", "first", "dial_failed", second=4)
         # A stalled roster probe must time out before it can return a positive match.
         (self.home / "ps").write_text(
-            f"#!/bin/bash\nexec {shlex.quote(sys.executable)} -I -c 'import time; time.sleep(0.5); "
+            f"#!/bin/bash\nexec {shlex.quote(sys.executable)} -I -c 'import time; time.sleep(1.65); "
             "print(open(\"tree\").read())'\n")
         self.assertEqual(marks(), expected)
         # An expired MCP budget must not hide a confirmed account mismatch.
@@ -201,6 +205,71 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
         self.assertIn("[claude@default?]", out)
         self.assertNotIn("failed:", out)
         self.assertFalse((self.primary / "state").exists())
+
+    def test_status_mcp_volume(self):
+        # Four sessions share the oldest files in a project with 7 servers and 240 logs each.
+        started = "Fri Jan  1 12:00:00 2027"
+        rows, panes, tree, records = [], [], [], []
+        (self.primary / "sessions").mkdir()
+        project = self.primary / "projects/-work"
+        project.mkdir(parents=True)
+        for i in range(4):
+            pid = self.child()
+            rows.append(json.dumps(dict(id=f"w{i}", pane_id=f"%{i}", cli="claude")))
+            panes.append(f"%{i}|{pid}|0|w{i}|claude||123|/fixture")
+            tree.append(f"{pid} 1 S+ {started} /fixture/claude")
+            record = self.primary / "sessions" / f"{pid}.json"
+            record.write_text(json.dumps(dict(pid=pid, sessionId=f"s{i}", procStart=started)))
+            records.append(record)
+            (project / f"s{i}.jsonl").touch()
+        registry = self.status_fixture(rows, panes, tree)
+        for server in range(7):
+            for i in range(240):
+                events = ["dial_start"] + ["server_stderr"] * 9
+                if i == server or i >= 4:
+                    events.append("dial_failed")
+                path = self.mcp_log(f"server-{server}", f"s{i}", *events, second=i)
+        out, err = self.cli("status", timeout=30)
+        self.assertEqual(err, "")
+        self.assertNotIn("private-fixture", out)
+        self.assertEqual([(line.split()[0], line.split("mcp=")[1].split()[0]) for line in out.splitlines()],
+                         [(f"w{i}", f"failed:server-{i}") for i in range(4)])
+
+        # Exercise the installed layout and count actual directory listings and file reads.
+        market = self.home / "plugins/cache/claude-harness"
+        lib = market / "harness-formation/0.2.0+codex.1/lib"
+        hooks = market / "harness-core/0.1.0+codex.1/hooks"
+        lib.mkdir(parents=True)
+        hooks.mkdir(parents=True)
+        for name in ("claude_status.py", "claude_accounts.py", "darwin_process.py"):
+            shutil.copyfile(BIN.parents[1] / "lib" / name, lib / name)
+        shutil.copyfile(BIN.parents[2] / "harness-core/hooks/mcp_failed_notice.py", hooks / "mcp_failed_notice.py")
+        unrelated = market / "harness-core/0.1.0+codex.2/hooks"
+        unrelated.mkdir(parents=True)
+        (unrelated / "mcp_failed_notice.py").write_text("raise AssertionError('wrong build')")
+        script = """
+import runpy, signal, sys
+seen = set()
+def audit(event, args):
+    if event not in ("os.scandir", "open"):
+        return
+    path = str(args[0])
+    if path == sys.argv[3]:
+        signal.raise_signal(signal.SIGALRM)
+    if path.startswith(sys.argv[2]):
+        assert path not in seen, path
+        seen.add(path)
+sys.addaudithook(audit)
+runpy.run_path(sys.argv[1], run_name="__main__")
+assert len(seen) == 1 + 7 + 7 * 240, len(seen)
+"""
+        expected = [f"|w{i}|%{i}|mcp=failed:server-{i}|" for i in range(4)]
+        for stop, lines in (("", expected), (records[1], expected[:1])):
+            result = subprocess.run([sys.executable, "-IB", "-c", script, lib / "claude_status.py",
+                                     path.parent.parent, stop], cwd=self.home, env=self.env,
+                                    input=registry.read_text(), text=True, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(result.stdout.splitlines(), lines)
 
     def test_init_list_repeat_and_update(self):
         shared = ("projects", "plugins", "hooks", "skills", "settings.json", "CLAUDE.md", ".other")
