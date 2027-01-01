@@ -524,7 +524,10 @@ Record the printed `probe=` ID for each `home=` hash and every exception
 challenge. The first Codex start in **each** home is its owner's probe.
 From the named parent in its original local tmux session, set `PROFILE`
 to the approved absolute home and `PROBE` to the corresponding printed ID.
-Only now run the check-only launcher and a no-work probe.
+Only now run the check-only launcher and a no-work probe. The command
+printed under each `probe=` line matches the last line below with the ID
+filled in. The probe must copy the gate calls verbatim.
+Review the model and effort each release and update this block with [`PROBE_SPAWN`](../../scripts/codex_deploy.py).
 
 ```bash
 (
@@ -533,7 +536,7 @@ Only now run the check-only launcher and a no-work probe.
   CODEX_HOME="${PROFILE:?home required}" CODEX_CACHE_SAFE_CHECK_ONLY=1 "$HOME/.local/bin/codex-cache-safe"
   BRIEF="$(mktemp -d)/check.md"
   printf '%s\n' '## Mission' 'Gate rehearsal only. Report ready and hold. Do no project work.' > "$BRIEF"
-  CODEX_HOME="$PROFILE" formation spawn --cli codex "$BRIEF" "${PROBE:?printed probe ID required}"
+  CODEX_HOME="${PROFILE:?home required}" formation spawn --cli codex --model gpt-6.3-astra --effort low "${BRIEF:?probe briefing required}" "${PROBE:?printed probe ID required}"
 )
 ```
 

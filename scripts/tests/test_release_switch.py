@@ -37,13 +37,17 @@ case "$input" in
 esac
 exit 0
 """
-DEPLOY = """#!/usr/bin/env python3
+PROBE_COMMAND = ('CODEX_HOME="${PROFILE:?home required}" formation spawn --cli codex '
+                 '--model fixture --effort medium "${BRIEF:?probe briefing required}" probe-0123456789abcdef')
+DEPLOY = f"""#!/usr/bin/env python3
 import os, sys
 path = os.environ.get("RELEASE_SWITCH_LOG")
 if path:
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(" ".join(sys.argv[1:]) + "\\n")
 phase = sys.argv[-1]
+if phase == "switch":
+    print({PROBE_COMMAND!r})
 if phase == "probe" and os.environ.get("RELEASE_SWITCH_PROBE_RC"):
     raise SystemExit(int(os.environ["RELEASE_SWITCH_PROBE_RC"]))
 raise SystemExit(0)
@@ -213,6 +217,7 @@ class ReleaseSwitchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="rs835-probe-") as tmp:
             home, repo, sha, build = self._fixture(Path(tmp), pin_matches=True, guard=True)
             proc = self._run(home, repo, sha, build, PAST, extra_env={"RELEASE_SWITCH_PROBE_RC": "3"})
+            self.assertIn(PROBE_COMMAND, proc.stdout.splitlines())
             self.assertIn("probe: HOLD", proc.stdout)
             self.assertNotIn("probe-exit-3", proc.stdout)
             self.assertIn("run=", proc.stdout)
