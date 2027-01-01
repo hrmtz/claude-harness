@@ -1,13 +1,16 @@
 """Offline CLI tests. All account data and launch probes live under a temporary HOME."""
 
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -205,6 +208,57 @@ else cut -d'|' -f1,3,4 "$HOME/panes"; fi
         self.assertIn("[claude@default?]", out)
         self.assertNotIn("failed:", out)
         self.assertFalse((self.primary / "state").exists())
+
+    def test_status_reaps_interrupted_scan(self):
+        self.status_fixture([json.dumps(dict(id="w", pane_id="%1", cli="claude"))],
+                            ["%1|12345|0|w|claude||123|/fixture"], [])
+        self.env["TMPDIR"] = str(self.home)
+        # Keep the real Python helper inside its process scan until the roster aborts.
+        (self.home / "ps").write_text("""#!/bin/bash
+echo "$PPID $$" >"$HOME/probe"
+exec sleep 5
+""")
+        jq = self.home / "jq"
+        real_jq = shlex.quote(shutil.which("jq", path=self.env["PATH"]))
+        jq.write_text(f"""#!/bin/bash
+if [[ "$*" == *'def brief:'* ]]; then
+    while [[ ! -s "$HOME/probe" ]]; do sleep 0.01; done
+    if [[ "$ABORT" == error ]]; then exit 73; fi
+    touch "$HOME/ready"
+    sleep 0.3
+fi
+exec {real_jq} "$@"
+""")
+        jq.chmod(0o700)
+        for mode, code in (("interrupt", 130), ("terminate", 143), ("error", 73)):
+            with self.subTest(mode=mode):
+                probe, ready = self.home / "probe", self.home / "ready"
+                probe.unlink(missing_ok=True)
+                ready.unlink(missing_ok=True)
+                with subprocess.Popen([BIN, "status"], cwd=self.home, env=dict(self.env, ABORT=mode),
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+                    try:
+                        if mode != "error":
+                            deadline = time.monotonic() + 5
+                            while not ready.exists() and time.monotonic() < deadline and proc.poll() is None:
+                                time.sleep(0.01)
+                            self.assertTrue(ready.exists())
+                            if mode == "interrupt":
+                                os.killpg(proc.pid, signal.SIGINT)
+                            else:
+                                proc.terminate()
+                        rc = proc.wait(timeout=5)
+                        self.assertEqual(128 - rc if rc < 0 else rc, code)
+                        for pid in probe.read_text().split():
+                            with self.assertRaises(ProcessLookupError, msg=f"pid {pid} still present"):
+                                os.kill(int(pid), 0)
+                        self.assertFalse(list(self.home.glob("formation-status.*")))
+                    except BaseException:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        raise
 
     def test_status_mcp_volume(self):
         # Four sessions share the oldest files in a project with 7 servers and 240 logs each.

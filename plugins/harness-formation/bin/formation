@@ -3463,13 +3463,40 @@ status_epoch() {
   if [[ "$OSTYPE" == darwin* ]]; then h_date_parse "$1"; else date -d "$1" +%s; fi
 }
 
-cmd_status() (
+cmd_status() {
+  # Handle signals sent to the CLI itself. When sourced, keep traps out of the caller.
+  if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then status_roster; else (status_roster); fi
+}
+
+status_stop_scan() {
+  trap '' HUP INT TERM
+  if [[ -n "$status_scan_pid" ]]; then
+    kill -TERM "$status_scan_pid" 2>/dev/null || :
+    wait "$status_scan_pid" 2>/dev/null || :
+  fi
+  if [[ -n "$status_scan_file" ]]; then rm -f -- "$status_scan_file"; fi
+}
+
+status_roster() {
   local remote='' registry row requests asks reports request_mode=--existing
   # Skip torn rows without splitting long UTF-8 fields at jq -R buffer boundaries.
   registry="$(jq -nc --rawfile rows "$REGISTRY" '$rows | split("\n")[] | fromjson? | objects')"
-  # Overlap Claude discovery and log reads with the roster work. Scope fd 9 to this status call.
   if [[ -n "$registry" ]]; then
-    exec 9< <(exec python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)
+    # Bash 3.2 drops locals before EXIT and cannot wait for a process substitution.
+    status_scan_file='' status_scan_pid=''
+    trap status_stop_scan EXIT
+    # Defer a signal during launch until we have the child's PID.
+    local interrupted=''
+    trap 'interrupted=129' HUP
+    trap 'interrupted=130' INT
+    trap 'interrupted=143' TERM
+    status_scan_file="$(mktemp "${TMPDIR:-/tmp}/formation-status.XXXXXXXX")"
+    python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" >"$status_scan_file" 2>/dev/null &
+    status_scan_pid=$!
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ -n "$interrupted" ]]; then exit "$interrupted"; fi
   fi
   if [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]]; then
     remote="$(remote_status)" || remote='!! remote status unavailable'
@@ -3563,7 +3590,9 @@ cmd_status() (
     summaries[i]="$last"
     ((++i))
   done <<<"$registry"
-  claude_status="$(cat <&9)" || claude_status=''
+  wait "$status_scan_pid" 2>/dev/null || :
+  status_scan_pid=''
+  claude_status="$(<"$status_scan_file")"
   local count=$i mcp
   for ((i=0; i<count; i++)); do
     IFS='|' read -r id pane cli account <<<"${workers[i]}"
@@ -3579,7 +3608,7 @@ cmd_status() (
       "${notices[i]}" "$id" "$pane" "[$cli${account:+@$account}]" "${details[i]}" "$mcp" "${summaries[i]}"
   done
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
-)
+}
 
 cmd_reparent() {
   mailbox_require_identity || return $?

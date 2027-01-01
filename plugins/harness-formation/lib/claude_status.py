@@ -210,4 +210,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # Bash can start background jobs with SIGINT ignored. Unwind check_output to reap tmux or ps.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda number, _: sys.exit(128 + number))
     main()
