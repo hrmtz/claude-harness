@@ -33,6 +33,9 @@ codex_gate_alert() {
     summary+=" Codex queue preflight refused, timed out or failed to launch. Briefing held."
     summary+=" Check the cache deployment and launcher, then run formation gate $worker."
   else
+    if [[ "$why" == "unexpected-call" ]]; then
+      summary+=" A call did not match the expected line. Check the exact text and order."
+    fi
     [[ "$why" == DENY=* ]] || why="DENY/ALLOW unverified ($why)"
     summary+=" $why. Briefing held. Parent must review /hooks in this pane, then run formation gate $worker."
   fi
