@@ -293,6 +293,12 @@ formation resolve ord-1 "旧版の入力はすべて通りました"
 有効期限を過ぎても OPEN なら回答が必要。指示の丸写しや `ok` だけの復唱は通らない。
 作業するのは IN_FORCE の間だけ。遅れて `ack` して OVER が返ったら着手しない。
 
+オーナーまたは親は、指示ごとに `--tactic いろいろやろうぜ` のように
+[5 種類の作戦](skills/formation/SKILL.md#3-supervise)から 1 つ指定できる。
+指定した作戦名は `orders`、`inbox`、復唱、SessionStart の復元時に表示される。
+`formation status` には、作戦を指定した未終了の指示だけが 1 件 1 行で加わる。
+作戦によって権限や承認条件は変わらない。
+
 **変更と取消**　入力がそろわなければ、worker は受諾前に一度だけ
 `formation object ord-1 "旧版の入力がありません"` で異議を伝えて待てる。発行者または現在の親が
 `formation order --why "互換性の確認" --replaces ord-1 worker "テストデータを確認して"`
