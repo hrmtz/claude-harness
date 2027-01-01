@@ -158,7 +158,7 @@ directory when its case applies:
 ### 3. Supervise
 
 ```bash
-formation status          # active order tactics, workers, task, age, last report (or last pane line)
+formation status          # active order tactics, workers, task, age, MCP failures, last report (or last pane line)
 formation integration-audit --repo OWNER/REPO  # read-only reconciliation of work, PRs and issues
 formation registry-check  # read-only: each registry row vs live panes (ok | stale_dead_pane | stale_pane_reused)
 formation registry-backfill [--socket PATH]... [--apply]  # preview legacy tmux bindings before rollout
@@ -328,6 +328,10 @@ After closing a manually registered pane, run `formation reap <id>` from
 another pane on the same running tmux server. When the owner starts the
 new pane, they run `formation register --cli <cli> <id>` from inside it.
 See [registration and recovery](recovery.md#registering-a-pre-existing-pane).
+
+For `mcp=failed:<servers>`, ask the owner to check `/mcp` in that Claude pane.
+`mcp=-` means no recorded failures were found for a session with dial records.
+`mcp=?` means unknown, including remote and non-Claude workers.
 
 #### Status text is not state (#288)
 

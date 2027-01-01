@@ -13,74 +13,107 @@ import time
 
 MAX_LOG_BYTES = 1024 * 1024
 MAX_INPUT_BYTES = 8 * 1024 * 1024
+SCAN_SECONDS = 0.15
 NEXT_INCOMPLETE = {b"": b"1\n", b"1\n": b"2\n", b"2\n": b"closed\n"}
 
 
-def last_dial_failed(directory, session):
-    """Return None if the latest attempt cannot be determined safely."""
-    # Claude names each file with its UTC start time. A successful retry logs
-    # dial_start but no success event, so never search past a newer attempt.
-    with os.scandir(directory) as files:
-        newest = sorted((f.path for f in files if f.name.endswith(".jsonl")), reverse=True)
-    for path in newest:
-        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_LOG_BYTES:
-                return None
-            data = stream.read(MAX_LOG_BYTES + 1)
-        if len(data) != info.st_size or not data.endswith(b"\n"):
+def file_dials(path):
+    """Keep only the last dial per session. An unknown dial invalidates that session."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_LOG_BYTES:
             return None
-        latest = None
-        for line in data.splitlines():
-            row = json.loads(line)
-            if not isinstance(row, dict):
+        data = stream.read(MAX_LOG_BYTES + 1)
+    if len(data) != info.st_size or not data.endswith(b"\n"):
+        return None
+    latest = {}
+    for line in data.splitlines():
+        row = json.loads(line)
+        if not isinstance(row, dict):
+            return None
+        # server_stderr and plain error rows can occur during any attempt.
+        event = row.get("event")
+        if not isinstance(event, str) or not event.startswith("dial_"):
+            continue
+        session = row["sessionId"]
+        if isinstance(session, str) and latest.get(session, "") is not None:
+            latest[session] = event if event in ("dial_start", "dial_failed") else None
+    return latest
+
+
+class DialScan:
+    """One snapshot per status invocation or hook. Never cache log text."""
+
+    def __init__(self):
+        self.servers = {}
+        self.files = {}
+        self.dials = {}
+
+    def last_dial(self, directory, session):
+        # Claude names files by UTC start time. A retry's dial_start supersedes older failures.
+        if directory not in self.files:
+            with os.scandir(directory) as files:
+                self.files[directory] = sorted(
+                    (f.path for f in files if f.name.endswith(".jsonl")), reverse=True)
+        for path in self.files[directory]:
+            if path not in self.dials:
+                try:
+                    self.dials[path] = file_dials(path)
+                except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                    self.dials[path] = None
+            events = self.dials[path]
+            if events is None:
                 return None
-            # server_stderr and plain error rows can occur during any attempt.
-            event = row.get("event")
-            if not isinstance(event, str) or not event.startswith("dial_"):
-                continue
-            if row["sessionId"] != session:
-                continue
-            if event not in ("dial_start", "dial_failed"):
-                return None
-            latest = event
-        if latest:
-            return latest == "dial_failed"
-    return False
+            if session in events:
+                return events[session]
+        return ""
+
+    def failed_servers(self, project, session):
+        """Return safe names and scan completeness. No matching dial means unknown."""
+        if project not in self.servers:
+            cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+            root = cache / "claude-cli-nodejs" / project
+            try:
+                if not stat.S_ISDIR(root.lstat().st_mode):
+                    return None, False
+            except FileNotFoundError:
+                return None, True
+            servers = {}
+            with os.scandir(root) as entries:
+                for entry in entries:
+                    match = re.fullmatch(r"mcp-logs-([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})", entry.name)
+                    if match and entry.is_dir(follow_symlinks=False):
+                        servers[match[1]] = entry.path
+            self.servers[project] = servers
+        failures = []
+        seen = False
+        complete = True
+        for name, directory in self.servers[project].items():
+            try:
+                event = self.last_dial(directory, session)
+            except OSError:
+                event = None
+            if event is None:
+                complete = False
+            elif event:
+                seen = True
+                if event == "dial_failed":
+                    failures.append(name)
+        return (failures if seen else None), complete
 
 
 def connection_notices(project, session):
     from mcp_fallbacks import FALLBACKS
 
-    cache = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
-    root = cache / "claude-cli-nodejs" / project
-    try:
-        if not stat.S_ISDIR(root.lstat().st_mode):
-            return [], False
-    except FileNotFoundError:
-        return [], True
+    failures, complete = DialScan().failed_servers(project, session)
     notices = []
-    complete = True
-    with os.scandir(root) as entries:
-        for entry in entries:
-            match = re.fullmatch(r"mcp-logs-([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})", entry.name)
-            if not match or not entry.is_dir(follow_symlinks=False):
-                continue
-            try:
-                failed = last_dial_failed(entry.path, session)
-            except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                failed = None
-            if failed is None:
-                complete = False
-            if not failed:
-                continue
-            name = match[1]
-            line = (f"MCP `{name}` failed to connect earlier in this session. "
-                    "Tell the owner once to check `/mcp` at this pane and reconnect if needed.")
-            if name in FALLBACKS:
-                line += f" If unavailable, use `{FALLBACKS[name]}`."
-            notices.append(line)
+    for name in failures or ():
+        line = (f"MCP `{name}` failed to connect earlier in this session. "
+                "Tell the owner once to check `/mcp` at this pane and reconnect if needed.")
+        if name in FALLBACKS:
+            line += f" If unavailable, use `{FALLBACKS[name]}`."
+        notices.append(line)
     return notices, complete
 
 
@@ -134,7 +167,7 @@ def main():
 
 if __name__ == "__main__":
     signal.signal(signal.SIGALRM, lambda *_: sys.exit(0))
-    signal.setitimer(signal.ITIMER_REAL, 0.15)
+    signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
     try:
         main()
     except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):

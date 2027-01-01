@@ -1,12 +1,16 @@
 """Offline CLI tests. All account data and launch probes live under a temporary HOME."""
 
 import json
+import os
 from pathlib import Path
 import shlex
+import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -39,27 +43,41 @@ class ClaudeAccounts(unittest.TestCase):
     def setup_account(self, *args):
         return self.cli("claude-account", "init", "acct-b", self.second, *args)
 
-    def test_status_account_labels(self):
+    def child(self, directory=None):
+        # Stub the tree but read real, isolated process environments on each OS.
+        env = {"OTHER": "private-fixture CLAUDE_CONFIG_DIR=/wrong"}
+        if directory:
+            env["CLAUDE_CONFIG_DIR"] = str(directory)
+        proc = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()",
+                                 "CLAUDE_CONFIG_DIR=" + str(self.second)], env=env, stdin=subprocess.PIPE)
+        self.addCleanup(proc.wait, timeout=5)
+        self.addCleanup(proc.stdin.close)
+        return proc.pid
+
+    def status_fixture(self, rows, panes, tree):
         self.env.update(FORMATION_HOME=str(self.home / "state"), FORMATION_TEST_FIXTURE="1")
+        registry = self.home / "state/formation/registry.jsonl"
+        registry.parent.mkdir(parents=True)
+        registry.write_text("\n".join(rows) + "\n")
+        (self.home / "panes").write_text("\n".join(panes) + "\n")
+        (self.home / "tree").write_text("\n".join(tree) + "\n")
+        (self.home / "tmux").write_text("""#!/bin/bash
+[[ "$1" == list-panes ]] || exit 1
+if [[ "$*" == *'#{pane_pid}'* ]]; then cat "$HOME/panes"
+else cut -d'|' -f1,3,4 "$HOME/panes"; fi
+""")
+        ps = self.home / "ps"
+        ps.write_text('#!/bin/bash\necho "$*" >>"$HOME/scans"\ncat "$HOME/tree"\n')
+        ps.chmod(0o700)
+        return registry
+
+    def test_status_account_labels(self):
         self.config.parent.mkdir(parents=True)
         self.config.write_text(json.dumps({"accounts": [
             {"label": "default", "config_dir": str(self.primary)},
             {"label": "alternate", "config_dir": str(self.second)},
         ]}))
-        registry = self.home / "state/formation/registry.jsonl"
-        registry.parent.mkdir(parents=True)
-
-        # Stub the tree but read real, isolated process environments on each OS.
-        def child(directory=None):
-            env = {"OTHER": "private-fixture CLAUDE_CONFIG_DIR=/wrong"}
-            if directory:
-                env["CLAUDE_CONFIG_DIR"] = str(directory)
-            proc = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()",
-                                     "CLAUDE_CONFIG_DIR=" + str(self.second)], env=env, stdin=subprocess.PIPE)
-            self.addCleanup(proc.wait, timeout=5)
-            self.addCleanup(proc.stdin.close)
-            return proc.pid
-
+        child = self.child
         cases = [
             ("match", "alternate", child(self.second), "[claude@alternate]"),
             ("different", "alternate", child(self.home / "other"), "[claude@alternate?]"),
@@ -80,37 +98,232 @@ class ClaudeAccounts(unittest.TestCase):
             cli = "codex" if worker == "codex" else "claude"
             rows.append(json.dumps(dict(id=worker, cli=cli, pane_id=pane, account=account)))
             owner = "other-worker" if worker == "reused" else worker
-            panes.append(f"{pane}|{root}|0|{owner}")
-            tree.append(f"{root} 1 S /bin/bash")
+            panes.append(f"{pane}|{root}|0|{owner}|{cli}||123|/fixture")
+            started = "Fri Jan  1 12:00:00 2027"
+            tree.append(f"{root} 1 S {started} /bin/bash")
             if pid:
-                tree.append(f"{root + 100} {root} S /usr/bin/python3")
-                tree.append(f"{pid} {root + 100} S+ /fixture path/claude")
+                tree.append(f"{root + 100} {root} S {started} /usr/bin/python3")
+                tree.append(f"{pid} {root + 100} S+ {started} /fixture path/claude")
             if worker == "missing":
-                tree.append(f"{root + 200} {root} Z claude")
+                tree.append(f"{root + 200} {root} Z {started} claude")
             if worker == "siblings":
-                tree.append(f"{child()} {root} S claude")
+                tree.append(f"{child()} {root} S {started} claude")
             if worker == "nested":
-                tree.append(f"{child(self.second)} {pid} S claude")
-        registry.write_text("\n".join(rows) + "\n")
-        (self.home / "panes").write_text("\n".join(panes) + "\n")
-        (self.home / "tree").write_text("\n".join(tree) + "\n")
-        (self.home / "tmux").write_text("""#!/bin/bash
-[[ "$1" == list-panes ]] || exit 1
-if [[ "$*" == *'#{pane_pid}'* ]]; then cat "$HOME/panes"
-else cut -d'|' -f1,3,4 "$HOME/panes"; fi
-""")
-        ps = self.home / "ps"
-        ps.write_text('#!/bin/bash\necho "$*" >>"$HOME/scans"\ncat "$HOME/tree"\n')
-        ps.chmod(0o700)
+                tree.append(f"{child(self.second)} {pid} S {started} claude")
+        registry = self.status_fixture(rows, panes, tree)
         out, err = self.cli("status", timeout=30)
         self.assertNotIn("private-fixture", out + err)
         self.assertNotIn(str(self.home), out + err)
         labels = {line.split()[0]: line.split()[2] for line in out.splitlines()}
         for worker, _, _, expected in cases:
             self.assertEqual(labels.get(worker), expected, worker)
-        self.assertEqual((self.home / "scans").read_text().splitlines(), ["-eo pid=,ppid=,stat=,comm="])
+        self.assertEqual((self.home / "scans").read_text().splitlines(), ["-eo pid=,ppid=,stat=,lstart=,comm="])
         self.assertEqual(registry.read_text().splitlines(), rows)
         print(f"{sys.platform} status account controls: {len(cases)}/{len(cases)}")
+
+    def mcp_log(self, name, session, *events, second=1):
+        base = "Library/Caches" if sys.platform == "darwin" else ".cache"
+        cache = self.home / base / "claude-cli-nodejs/-work"
+        directory = cache / f"mcp-logs-{name}"
+        directory.mkdir(parents=True, exist_ok=True)
+        minute, second = divmod(second, 60)
+        stamp = f"2027-01-01T12:{minute:02d}:{second:02d}"
+        path = directory / (stamp.replace(":", "-") + "-000Z.jsonl")
+        with path.open("w") as stream:
+            for n, event in enumerate(events):
+                row = dict(sessionId=session, event=event, cwd="/work",
+                           timestamp=f"{stamp}.{n:03d}Z")
+                row["debug" if event == "dial_start" else "error"] = "private-fixture"
+                if event == "server_stderr":
+                    row["outputOffset"] = (n - 1) * 1024
+                stream.write(json.dumps(row) + "\n")
+        return path
+
+    def test_status_mcp(self):
+        started = "Fri Jan  1 12:00:00 2027"
+        cases = ("first", "other", "absent", "missing", "stale", "reused", "foreign", "codex")
+        rows, panes, tree = [], [], []
+        for index, worker in enumerate(cases, 1):
+            cli = "codex" if worker == "codex" else "claude"
+            config = self.second if worker == "first" else self.primary
+            pid = self.child(config)
+            pane = f"%{index}"
+            rows.append(json.dumps(dict(id=worker, pane_id=pane, cli=cli, session_id=f"launch-{index}",
+                                        account="default" if worker == "first" else "",
+                                        tmux_socket="/fixture", tmux_server_pid=123, task="part | two")))
+            spawn = "old" if worker == "reused" else f"launch-{index}"
+            server = 456 if worker == "foreign" else 123
+            panes.append(f"{pane}|{pid}|0|{worker}|{cli}|{spawn}|{server}|/fixture")
+            tree.append(f"{pid} 1 S+ {started} /fixture/claude")
+            (config / "sessions").mkdir(exist_ok=True, parents=True)
+            session = worker if worker in ("first", "other", "absent") else "first"
+            record = dict(pid=pid, sessionId=session, procStart="old" if worker == "stale" else started)
+            if worker == "missing":
+                del record["sessionId"]
+            if worker == "first" and sys.platform == "linux":
+                record["procStart"] = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+            (config / "sessions" / f"{pid}.json").write_text(json.dumps(record))
+            project = config / "projects/-work"
+            project.mkdir(exist_ok=True, parents=True)
+            (project / f"{session}.jsonl").write_text("private-fixture transcript")
+        registry = self.status_fixture(rows, panes, tree)
+        (registry.parent / "registry.lock").touch()
+        (registry.parent / "remote_registry.jsonl").write_text(json.dumps(dict(
+            id="remote", host="there", pane_id="%1", cli="claude", state="active", parent_id="lead")) + "\n")
+        log = self.mcp_log
+
+        def marks():
+            out, err = self.cli("status", timeout=30)
+            self.assertEqual(err, "")
+            self.assertNotIn("private-fixture", out)
+            self.assertNotIn("headroom", out)
+            self.assertIn("part | two", out)
+            return {line.split()[0]: line.split("mcp=")[1].split()[0] for line in out.splitlines()}
+
+        expected = dict.fromkeys((*cases, "remote"), "?")
+        log("wrong", "launch-1", "dial_failed")
+        log("unsafe\nname", "first", "dial_failed")
+        log("zulu", "first", "dial_start", "server_stderr", "dial_failed")
+        log("capacity-oracle", "first", "dial_failed")
+        log("capacity-oracle", "other", "dial_start", second=2)
+        expected.update(first="failed:capacity-oracle,zulu", other="-")
+        self.assertEqual(marks(), expected)
+        log("zulu", "first", "dial_start", second=2)
+        log("capacity-oracle", "first", "dial_start", second=3)
+        expected["first"] = "-"
+        self.assertEqual(marks(), expected)
+        log("zulu", "first", "dial_failed", second=3).write_text("{")
+        expected.update(first="?", other="?")
+        self.assertEqual(marks(), expected)
+        log("zulu", "first", "dial_failed", second=4)
+        # A stalled roster probe must time out before it can return a positive match.
+        (self.home / "ps").write_text(
+            f"#!/bin/bash\nexec {shlex.quote(sys.executable)} -I -c 'import time; time.sleep(1.65); "
+            "print(open(\"tree\").read())'\n")
+        self.assertEqual(marks(), expected)
+        # An expired MCP budget must not hide a confirmed account mismatch.
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(json.dumps({"accounts": [{"label": "default", "config_dir": str(self.primary)}]}))
+        out, _ = self.cli("status", timeout=30)
+        self.assertIn("[claude@default?]", out)
+        self.assertNotIn("failed:", out)
+        self.assertFalse((self.primary / "state").exists())
+
+    def test_status_reaps_interrupted_scan(self):
+        self.status_fixture([json.dumps(dict(id="w", pane_id="%1", cli="claude"))],
+                            ["%1|12345|0|w|claude||123|/fixture"], [])
+        self.env["TMPDIR"] = str(self.home)
+        # Keep the real Python helper inside its process scan until the roster aborts.
+        (self.home / "ps").write_text("""#!/bin/bash
+echo "$PPID $$" >"$HOME/probe"
+exec sleep 5
+""")
+        jq = self.home / "jq"
+        real_jq = shlex.quote(shutil.which("jq", path=self.env["PATH"]))
+        jq.write_text(f"""#!/bin/bash
+if [[ "$*" == *'def brief:'* ]]; then
+    while [[ ! -s "$HOME/probe" ]]; do sleep 0.01; done
+    if [[ "$ABORT" == error ]]; then exit 73; fi
+    touch "$HOME/ready"
+    sleep 0.3
+fi
+exec {real_jq} "$@"
+""")
+        jq.chmod(0o700)
+        for mode, code in (("interrupt", 130), ("terminate", 143), ("error", 73)):
+            with self.subTest(mode=mode):
+                probe, ready = self.home / "probe", self.home / "ready"
+                probe.unlink(missing_ok=True)
+                ready.unlink(missing_ok=True)
+                with subprocess.Popen([BIN, "status"], cwd=self.home, env=dict(self.env, ABORT=mode),
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True) as proc:
+                    try:
+                        if mode != "error":
+                            deadline = time.monotonic() + 5
+                            while not ready.exists() and time.monotonic() < deadline and proc.poll() is None:
+                                time.sleep(0.01)
+                            self.assertTrue(ready.exists())
+                            if mode == "interrupt":
+                                os.killpg(proc.pid, signal.SIGINT)
+                            else:
+                                proc.terminate()
+                        rc = proc.wait(timeout=5)
+                        self.assertEqual(128 - rc if rc < 0 else rc, code)
+                        for pid in probe.read_text().split():
+                            with self.assertRaises(ProcessLookupError, msg=f"pid {pid} still present"):
+                                os.kill(int(pid), 0)
+                        self.assertFalse(list(self.home.glob("formation-status.*")))
+                    except BaseException:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        raise
+
+    def test_status_mcp_volume(self):
+        # Four sessions share the oldest files in a project with 7 servers and 240 logs each.
+        started = "Fri Jan  1 12:00:00 2027"
+        rows, panes, tree, records = [], [], [], []
+        (self.primary / "sessions").mkdir()
+        project = self.primary / "projects/-work"
+        project.mkdir(parents=True)
+        for i in range(4):
+            pid = self.child()
+            rows.append(json.dumps(dict(id=f"w{i}", pane_id=f"%{i}", cli="claude")))
+            panes.append(f"%{i}|{pid}|0|w{i}|claude||123|/fixture")
+            tree.append(f"{pid} 1 S+ {started} /fixture/claude")
+            record = self.primary / "sessions" / f"{pid}.json"
+            record.write_text(json.dumps(dict(pid=pid, sessionId=f"s{i}", procStart=started)))
+            records.append(record)
+            (project / f"s{i}.jsonl").touch()
+        registry = self.status_fixture(rows, panes, tree)
+        for server in range(7):
+            for i in range(240):
+                events = ["dial_start"] + ["server_stderr"] * 9
+                if i == server or i >= 4:
+                    events.append("dial_failed")
+                path = self.mcp_log(f"server-{server}", f"s{i}", *events, second=i)
+        out, err = self.cli("status", timeout=30)
+        self.assertEqual(err, "")
+        self.assertNotIn("private-fixture", out)
+        self.assertEqual([(line.split()[0], line.split("mcp=")[1].split()[0]) for line in out.splitlines()],
+                         [(f"w{i}", f"failed:server-{i}") for i in range(4)])
+
+        # Exercise the installed layout and count actual directory listings and file reads.
+        market = self.home / "plugins/cache/claude-harness"
+        lib = market / "harness-formation/0.2.0+codex.1/lib"
+        hooks = market / "harness-core/0.1.0+codex.1/hooks"
+        lib.mkdir(parents=True)
+        hooks.mkdir(parents=True)
+        for name in ("claude_status.py", "claude_accounts.py", "darwin_process.py"):
+            shutil.copyfile(BIN.parents[1] / "lib" / name, lib / name)
+        shutil.copyfile(BIN.parents[2] / "harness-core/hooks/mcp_failed_notice.py", hooks / "mcp_failed_notice.py")
+        unrelated = market / "harness-core/0.1.0+codex.2/hooks"
+        unrelated.mkdir(parents=True)
+        (unrelated / "mcp_failed_notice.py").write_text("raise AssertionError('wrong build')")
+        script = """
+import runpy, signal, sys
+seen = set()
+def audit(event, args):
+    if event not in ("os.scandir", "open"):
+        return
+    path = str(args[0])
+    if path == sys.argv[3]:
+        signal.raise_signal(signal.SIGALRM)
+    if path.startswith(sys.argv[2]):
+        assert path not in seen, path
+        seen.add(path)
+sys.addaudithook(audit)
+runpy.run_path(sys.argv[1], run_name="__main__")
+assert len(seen) == 1 + 7 + 7 * 240, len(seen)
+"""
+        expected = [f"|w{i}|%{i}|mcp=failed:server-{i}|" for i in range(4)]
+        for stop, lines in (("", expected), (records[1], expected[:1])):
+            result = subprocess.run([sys.executable, "-IB", "-c", script, lib / "claude_status.py",
+                                     path.parent.parent, stop], cwd=self.home, env=self.env,
+                                    input=registry.read_text(), text=True, capture_output=True, timeout=10)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(result.stdout.splitlines(), lines)
 
     def test_init_list_repeat_and_update(self):
         shared = ("projects", "plugins", "hooks", "skills", "settings.json", "CLAUDE.md", ".other")

@@ -156,8 +156,9 @@ jobs:
       - name: Test mail nudge with system tools and stub tmux (macOS)
         if: runner.os == 'macOS'
         run: /bin/bash plugins/harness-formation/tests/test_mail_nudge.sh
-      - name: Check local Claude labels with isolated process environments
-        run: python3 plugins/harness-formation/tests/test_claude_accounts.py ClaudeAccounts.test_status_account_labels
+      - name: Check Claude labels and MCP status with isolated process environments
+        run: |
+          python3 plugins/harness-formation/tests/test_claude_accounts.py -k test_status
       - name: Test remote dispatch with macOS system Bash and stub tmux and SSH
         if: runner.os == 'macOS'
         run: /bin/bash plugins/harness-formation/tests/test_remote_dispatch.sh

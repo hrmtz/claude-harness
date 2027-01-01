@@ -344,6 +344,22 @@ that file too. Neither is written to the worker pane. Stderr keeps the limit
 stop (`worker tree footprint exceeded limit`). The command never starts if
 the supervisor cannot verify the worker pane.
 
+### MCP connection failures
+
+On a local Claude row, `mcp=failed:alpha,beta` lists servers whose last
+recorded dial for that session failed. Check `/mcp` in that pane to reconnect.
+A new `dial_start` clears the mark. `mcp=-` means the scan found a dial and
+no recorded failures. It does not confirm a live connection.
+
+`formation status` matches the pane's Claude process and start time to
+`sessions/<pid>.json` in its config directory. It uses the unique transcript
+filename to find the project and shares the [Claude log detector](../harness-core/README.md#mcp-connection-notices).
+It never opens the transcript or prints log messages. The scan runs alongside
+the other status checks and shares each project's log listings and dial results
+across workers. The roster has a 1.5 second scan budget. Completed results survive
+a timeout. `mcp=?` means unknown, including unfinished scans, remote workers,
+other CLIs and missing session data. The Claude hook keeps its 150 ms budget.
+
 ### Worker approval prompts
 
 `formation status` shows `[APPROVAL]` ahead of a stale report when a worker

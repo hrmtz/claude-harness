@@ -218,7 +218,7 @@ formation spawn --host <label> ./briefing.md refactor-3
 formation register --cli claude --task coordination lead
 
 # 監視
-formation status              # 全 worker と最新 pane 行
+formation status              # 全 worker の MCP 接続失敗、最新報告など
 formation inbox               # worker からの未読報告
 
 # 情報共有
@@ -332,6 +332,21 @@ OPEN の間、ローカルの `formation done` は送信前に exit 6 を返す�
 **コスト**　[合成データでの測定](tests/test_orders.py)では、指示・依頼・停止の各例で
 `formation msg` より推定 176〜199 トークン（文字数の差を 4 で割った値）増えた。
 `ack` を単独で返すと応答が 1 回増えた。テストの上限は各例で追加 250 トークンと応答 1 回。
+
+### MCP 接続失敗
+
+ローカルの Claude で `mcp=failed:alpha,beta` と出たら、そのセッションで最後の
+接続試行が失敗したサーバーを示す。該当 pane の `/mcp` で確認・再接続する。
+次の `dial_start` で表示が消える。`mcp=-` は接続試行の記録があり、失敗が
+見つからなかった場合。現在の接続を保証するものではない。
+
+`formation status` は Claude の PID と起動時刻を設定ディレクトリの
+`sessions/<pid>.json` と照合する。会話ファイル名からプロジェクトを特定し、
+[Claude のフックと同じ判定処理](../harness-core/README.md#mcp-connection-notices)を使う。
+会話ファイルは開かず、ログ本文も表示しない。ほかの状態確認と並行して検査し、
+同じプロジェクトの worker 間でログ一覧と接続判定を共有する。検査時間の上限は
+全 worker 合計で 1.5 秒。時間切れでも検査済みの結果は残る。未検査、リモート、
+他の CLI、セッション不明の場合は `mcp=?` と表示する。Claude フックの上限は従来どおり 150 ms。
 
 ### 承認待ちの検知
 

@@ -732,7 +732,8 @@ Parent (lead) commands:
   formation peek <id> [lines]             Read-only pane capture, framed as untrusted
                                           data. lines is 1-200; default is the
                                           visible screen. Parent only.
-  formation status                        List workers, active order tactics and remote heartbeat freshness
+  formation status                        List workers, active order tactics, recorded MCP failures
+                                          and remote heartbeat freshness
   formation registry-check                Read-only: classify each registry row against live panes
                                           (ok | stale_dead_pane | stale_pane_reused)
   formation registry-backfill [--socket PATH]... [--apply]
@@ -3454,7 +3455,7 @@ remote_status() {
       now="${EPOCHSECONDS:-$(date +%s)}"  # Bash 3.2 lacks EPOCHSECONDS.
       if (( seen > now || now - seen >= limit )); then state=stale; fi
     fi
-    printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s\n' "$id" "$pane" "[$cli${account:+@$account}]" "$host" "$state" "$parent"
+    printf '%-16s %-6s %-7s host=%s heartbeat=%s parent=%s mcp=?\n' "$id" "$pane" "[$cli${account:+@$account}]" "$host" "$state" "$parent"
   done <<<"$rows"
 }
 
@@ -3463,7 +3464,40 @@ status_epoch() {
 }
 
 cmd_status() {
+  # Handle signals sent to the CLI itself. When sourced, keep traps out of the caller.
+  if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then status_roster; else (status_roster); fi
+}
+
+status_stop_scan() {
+  trap '' HUP INT TERM
+  if [[ -n "$status_scan_pid" ]]; then
+    kill -TERM "$status_scan_pid" 2>/dev/null || :
+    wait "$status_scan_pid" 2>/dev/null || :
+  fi
+  if [[ -n "$status_scan_file" ]]; then rm -f -- "$status_scan_file"; fi
+}
+
+status_roster() {
   local remote='' registry row requests asks reports request_mode=--existing
+  # Skip torn rows without splitting long UTF-8 fields at jq -R buffer boundaries.
+  registry="$(jq -nc --rawfile rows "$REGISTRY" '$rows | split("\n")[] | fromjson? | objects')"
+  if [[ -n "$registry" ]]; then
+    # Bash 3.2 drops locals before EXIT and cannot wait for a process substitution.
+    status_scan_file='' status_scan_pid=''
+    trap status_stop_scan EXIT
+    # Defer a signal during launch until we have the child's PID.
+    local interrupted=''
+    trap 'interrupted=129' HUP
+    trap 'interrupted=130' INT
+    trap 'interrupted=143' TERM
+    status_scan_file="$(mktemp "${TMPDIR:-/tmp}/formation-status.XXXXXXXX")"
+    python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" >"$status_scan_file" 2>/dev/null &
+    status_scan_pid=$!
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [[ -n "$interrupted" ]]; then exit "$interrupted"; fi
+  fi
   if [[ -f "$REMOTE_REGISTRY" && -s "$REMOTE_REGISTRY" ]]; then
     remote="$(remote_status)" || remote='!! remote status unavailable'
   fi
@@ -3479,8 +3513,6 @@ cmd_status() {
   if [[ -s "$FORMATION_ORDER_LOG" ]]; then
     order_view status || echo '!! order status unavailable'
   fi
-  # Skip torn rows without splitting long UTF-8 fields at jq -R buffer boundaries.
-  registry="$(jq -nc --rawfile rows "$REGISTRY" '$rows | split("\n")[] | fromjson? | objects')"
   if [[ -z "$registry" ]]; then
     printf '%s\n' "${remote:-(no workers)}"; return
   fi
@@ -3491,27 +3523,18 @@ cmd_status() {
     group_by(.worker_id) | map(length as $count | .[0]
       | {key: .worker_id, value: {request_id, count: $count, ts: (.created_at // .updated_at // ""),
           parent_id: (.parent_id | brief), question: (.question | brief)}}) | from_entries')"
-  local gone account_mismatches=unchecked
+  local gone claude_status i=0 notice detail
+  local -a workers notices details summaries
   gone="$(registry_classify_rows <<<"$registry" 2>/dev/null | awk -F'|' '$1 == "stale_dead_pane" { print $2 "|" $3 }' || true)"
   while IFS= read -r row; do
     local id pane cli account task spawned age last ask ask_id ask_ts ask_age ask_text ask_count ask_parent
     local relay parent_id parent_pane parent_route approval sid
-    id="$(echo "$row" | jq -r '.id')"
-    pane="$(echo "$row" | jq -r '.pane_id // empty')"
-    cli="$(echo "$row" | jq -r '.cli // "claude"')"
-    account="$(echo "$row" | jq -r '.account // empty')"
-    if [[ "$cli" == claude && -n "$account" ]]; then
-      # Probe once, only when a local label needs checking. Unknown stays unmarked.
-      if [[ "$account_mismatches" == unchecked ]]; then
-        account_mismatches="$(python3 -I -B "$LIB_DIR/claude_status.py" <<<"$registry" 2>/dev/null)" || account_mismatches=""
-      fi
-      if [[ "$account_mismatches" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
-    fi
-    task="$(echo "$row" | jq -r '.task // "-"')"
-    spawned="$(echo "$row" | jq -r '.spawned // empty')"
+    # Decode the fixed fields together. Keep free text out of the delimiter format.
+    IFS='|' read -r id pane cli account spawned parent_id parent_pane sid <<<"$(jq -r '
+      [.id, .pane_id, (.cli // "claude"), .account, .spawned, .parent_id, .parent_pane, .session_id]
+      | map(. // "" | tostring | gsub("[|\r\n]"; "?")) | join("|")' <<<"$row")"
+    task="$(jq -r '.task // "-"' <<<"$row")"
     relay="$(relay_effective_state "$id" "$row")"
-    parent_id="$(echo "$row" | jq -r '.parent_id // empty')"
-    parent_pane="$(echo "$row" | jq -r '.parent_pane // empty')"
     if [[ "$parent_id" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ &&
           "$parent_pane" =~ ^%[0-9]+$ ]]; then
       parent_route="parent=$parent_id@$parent_pane"
@@ -3526,6 +3549,7 @@ cmd_status() {
       [[ -n "$then_s" ]] && age="$(( (now_s - then_s) / 60 ))m"
     fi
     ask="$(jq -c --arg id "$id" '.[$id] // empty' <<<"$asks")"
+    notice=''
     if [[ -n "$ask" ]]; then
       ask_id="$(jq -r '.request_id' <<<"$ask")"
       ask_parent="$(jq -r '.parent_id' <<<"$ask")"
@@ -3539,13 +3563,12 @@ cmd_status() {
       fi
       ask_text="$(jq -r '.question' <<<"$ask")"
       ask_count="$(jq -r '.count' <<<"$ask")"
-      printf '!! WAITING_PARENT worker=%s request=%s parent=%s age=%s%s ask=%s\n' \
+      printf -v notice '!! WAITING_PARENT worker=%s request=%s parent=%s age=%s%s ask=%s\n' \
         "$id" "$ask_id" "$ask_parent" "$ask_age" \
         "$([[ "$ask_count" -gt 1 ]] && printf ' unresolved=%s' "$ask_count")" \
         "$ask_text"
     fi
     # Prefer the worker's current report over a spinner or prompt in its pane.
-    sid="$(printf '%s\n' "$row" | jq -r '.session_id // empty')"
     last="$(jq -r --arg id "$id" --arg sid "$sid" '.[$id][$sid] // ""' <<<"$reports")"
     if [[ "$cli" == codex && "$sid" =~ ^[0-9a-f-]{36}$ && -f "$FORMATION_DIR/codex-gate-$sid" ]]; then
       last="[APPROVAL] Briefing held for hook check or cache preflight. See parent alert, then formation gate $id"
@@ -3560,9 +3583,30 @@ cmd_status() {
     fi
     last="${last:-(pane closed)}"
     if grep -Fqx -- "$id|$pane" <<<"$gone"; then last="[PANE CLOSED] $last"; fi
-    printf '%-16s %-6s %-7s %-28s %-5s %-13s %-28s %s\n' \
-      "$id" "$pane" "[$cli${account:+@$account}]" "$task" "$age" "relay=$relay" "$parent_route" "$last"
+    printf -v detail '%-28s %-5s %-13s %-28s' "$task" "$age" "relay=$relay" "$parent_route"
+    workers[i]="$id|$pane|$cli|$account"
+    notices[i]="$notice"
+    details[i]="$detail"
+    summaries[i]="$last"
+    ((++i))
   done <<<"$registry"
+  wait "$status_scan_pid" 2>/dev/null || :
+  status_scan_pid=''
+  claude_status="$(<"$status_scan_file")"
+  local count=$i mcp
+  for ((i=0; i<count; i++)); do
+    IFS='|' read -r id pane cli account <<<"${workers[i]}"
+    mcp='?'
+    if [[ "$cli" == claude ]]; then
+      if [[ -n "$account" && "$claude_status" == *"|$id|$pane|$account|"* ]]; then account+='?'; fi
+      if [[ "$claude_status" == *"|$id|$pane|mcp="* ]]; then
+        mcp="${claude_status#*"|$id|$pane|mcp="}"
+        mcp="${mcp%%|*}"
+      fi
+    fi
+    printf '%s%-16s %-6s %-7s %s mcp=%s %s\n' \
+      "${notices[i]}" "$id" "$pane" "[$cli${account:+@$account}]" "${details[i]}" "$mcp" "${summaries[i]}"
+  done
   if [[ -n "$remote" ]]; then printf '%s\n' "$remote"; fi
 }
 
